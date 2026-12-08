@@ -1,0 +1,112 @@
+{
+  "description": "Call any Tailscale admin API endpoint with any method (path relative to /api/v2). A body carrying a credential as a value is refused unsent: give credential fields as secret://NAME, which the worker resolves when the operator listed it in api.body_secrets. Credentials in the answer are withheld; for endpoints that mint one (new keys, webhooks, rotations) name store_secret_as and the value is stored as secret://NAME. Use the typed functions where they exist: they validate and explain.",
+  "function_id": "tailscale::api::call",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "HttpMethod": {
+        "enum": [
+          "GET",
+          "POST",
+          "PUT",
+          "PATCH",
+          "DELETE"
+        ],
+        "type": "string"
+      }
+    },
+    "properties": {
+      "body": {
+        "default": null,
+        "description": "JSON body; with `hujson: true`, a string sent as HuJSON text."
+      },
+      "consumers": {
+        "default": [],
+        "description": "Workers besides this one that may read a stored credential.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "hujson": {
+        "default": false,
+        "description": "Send `body` (a string) as `application/hujson`.",
+        "type": "boolean"
+      },
+      "method": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/HttpMethod"
+          }
+        ],
+        "description": "GET, POST, PUT, PATCH or DELETE."
+      },
+      "path": {
+        "description": "Path relative to /api/v2, starting with `/`.",
+        "type": "string"
+      },
+      "query": {
+        "additionalProperties": true,
+        "default": {},
+        "description": "Query parameters; a list value repeats the parameter.",
+        "type": "object"
+      },
+      "store_secret_as": {
+        "default": null,
+        "description": "Store a credential the answer carries as secret://<store_secret_as>; required for endpoints that mint one.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "method",
+      "path"
+    ],
+    "title": "CallInput",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "body": {
+        "description": "The answer, with credentials replaced by \"[withheld]\"."
+      },
+      "etag": {
+        "description": "ETag of the answer, when it has one.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "status": {
+        "description": "HTTP status.",
+        "format": "uint16",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "stored": {
+        "description": "Where a credential from the answer was stored (secret://NAME).",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "withheld": {
+        "description": "JSON pointers of the values withheld.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "body",
+      "status",
+      "withheld"
+    ],
+    "title": "RawOutput",
+    "type": "object"
+  }
+}

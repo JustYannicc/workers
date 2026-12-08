@@ -69,6 +69,10 @@ pub struct ApiConfig {
     /// policy file's `tests` shape (`{"src": …, "accept": […], "deny": […]}`).
     /// Use them to keep yourself from being locked out.
     pub policy_required_tests: Vec<serde_json::Value>,
+    /// Secrets `api::call` may put into a request body's credential fields (a log
+    /// streaming token, a posture integration's client secret), as `secret://NAME`.
+    /// Only these; never the worker's own OAuth client secret or API key.
+    pub body_secrets: Vec<String>,
 }
 
 impl Default for ApiConfig {
@@ -83,11 +87,20 @@ impl Default for ApiConfig {
             api_key: String::new(),
             timeout_ms: 20_000,
             policy_required_tests: Vec::new(),
+            body_secrets: Vec::new(),
         }
     }
 }
 
 impl ApiConfig {
+    /// `body_secrets`, normalised.
+    pub fn allowed_body_secrets(&self) -> Vec<String> {
+        self.body_secrets
+            .iter()
+            .filter_map(|value| crate::api::secrets::reference(value))
+            .collect()
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         validate_api_base_url(&self.base_url)?;
         // The tailnet is a path segment of every request: `-`, or a name that is one segment as given.
@@ -111,6 +124,25 @@ impl ApiConfig {
         }
         if !self.oauth_client_secret.is_empty() && self.oauth_client_id.trim().is_empty() {
             return Err("api.oauth_client_secret needs api.oauth_client_id".to_string());
+        }
+        let own: Vec<String> = [&self.oauth_client_secret, &self.api_key]
+            .into_iter()
+            .filter_map(|value| crate::api::secrets::reference(value))
+            .collect();
+        for listed in &self.body_secrets {
+            match crate::api::secrets::reference(listed) {
+                None => {
+                    return Err(format!(
+                        "api.body_secrets entries are secret://NAME or env://NAME; `{listed}` is not"
+                    ));
+                }
+                Some(reference) if own.contains(&reference) => {
+                    return Err(format!(
+                        "api.body_secrets must not list the worker's own credential {reference}"
+                    ));
+                }
+                Some(_) => {}
+            }
         }
         for test in &self.policy_required_tests {
             if test

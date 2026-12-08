@@ -93,6 +93,8 @@ fn catalog_lists_all_functions_in_registration_order() {
             "tailscale::users::role::set",
             "tailscale::tailnet::settings::get",
             "tailscale::tailnet::settings::set",
+            "tailscale::api::get",
+            "tailscale::api::call",
         ]
     );
 }

@@ -65,7 +65,8 @@ unless `serve::reset` is called with `confirm=true`.
 - Policy, tag, route, user and DNS changes can cut devices off, the person's
   own included: run `policy::validate` and `policy::preview` first, pass
   `policy::set` the etag from `policy::get`, and undo with `policy::rollback`.
-- No function returns a key: `keys::create` returns `secret://NAME`.
+- No function returns a key: `keys::create` returns `secret://NAME`. Prefer
+  the typed functions; `api::*` is for the admin API's other endpoints.
 
 ## Functions
 
@@ -116,3 +117,4 @@ Tailnet (admin API):
 - `tailscale::policy::get` / `tailscale::policy::validate` / `tailscale::policy::preview` / `tailscale::policy::set` / `tailscale::policy::rollback` — read the access policy, test a draft, see which rules match, save a validated one, undo the last save.
 - `tailscale::dns::config::get` / `tailscale::dns::config::set` / `tailscale::tailnet::settings::get` / `tailscale::tailnet::settings::set` — the tailnet's DNS (nameservers, split DNS, MagicDNS) and settings (approval, key duration, HTTPS).
 - `tailscale::users::list` / `tailscale::users::get` / `tailscale::users::approve` / `tailscale::users::suspend` / `tailscale::users::restore` / `tailscale::users::delete` / `tailscale::users::role::set` — the tailnet's users.
+- `tailscale::api::get` / `tailscale::api::call` — any other admin API endpoint, with credentials withheld.

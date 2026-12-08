@@ -1,0 +1,66 @@
+{
+  "description": "GET any Tailscale admin API endpoint (path relative to /api/v2, `-` for this tailnet, e.g. /tailnet/-/webhooks). Use it for what the typed functions do not cover. Credentials in the answer are withheld.",
+  "function_id": "tailscale::api::get",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "path": {
+        "description": "Path relative to /api/v2, starting with `/`.",
+        "type": "string"
+      },
+      "query": {
+        "additionalProperties": true,
+        "default": {},
+        "description": "Query parameters; a list value repeats the parameter.",
+        "type": "object"
+      }
+    },
+    "required": [
+      "path"
+    ],
+    "title": "GetInput",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "body": {
+        "description": "The answer, with credentials replaced by \"[withheld]\"."
+      },
+      "etag": {
+        "description": "ETag of the answer, when it has one.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "status": {
+        "description": "HTTP status.",
+        "format": "uint16",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "stored": {
+        "description": "Where a credential from the answer was stored (secret://NAME).",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "withheld": {
+        "description": "JSON pointers of the values withheld.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "body",
+      "status",
+      "withheld"
+    ],
+    "title": "RawOutput",
+    "type": "object"
+  }
+}

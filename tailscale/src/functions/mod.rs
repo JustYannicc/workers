@@ -5,6 +5,7 @@ pub mod keys;
 pub mod node;
 pub mod peers;
 pub mod policy;
+pub mod raw;
 pub mod share;
 pub mod tailnet;
 
@@ -116,6 +117,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
     specs.extend(keys::catalog());
     specs.extend(policy::catalog());
     specs.extend(tailnet::catalog());
+    specs.extend(raw::catalog());
     specs
 }
 
@@ -134,6 +136,7 @@ pub fn register_all(iii: &IIIClient, config: SharedConfig) {
     keys::register(iii, &api);
     policy::register(iii, &api);
     tailnet::register(iii, &api);
+    raw::register(iii, &api);
 }
 
 pub(crate) async fn run_output(config: &WorkerConfig, args: &[&str]) -> Result<Vec<u8>, String> {

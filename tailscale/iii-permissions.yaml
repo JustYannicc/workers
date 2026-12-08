@@ -42,3 +42,4 @@ rules:
   - tailscale::users::list
   - tailscale::users::get
   - tailscale::tailnet::settings::get
+  - tailscale::api::get

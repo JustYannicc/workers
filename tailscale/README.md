@@ -59,7 +59,7 @@ command_timeout_ms: 20000            # per CLI invocation
 
 ## Tailnet admin API
 
-The `devices::*`, `keys::*`, `policy::*`, `dns::config::*`, `users::*` and `tailnet::settings::*` functions call `https://api.tailscale.com/api/v2` instead of the CLI, so they need a credential, never stored in the configuration as a value. The worker takes the first that applies:
+The `devices::*`, `keys::*`, `policy::*`, `dns::config::*`, `users::*`, `tailnet::settings::*` and `api::*` functions call `https://api.tailscale.com/api/v2` instead of the CLI, so they need a credential, never stored in the configuration as a value. The worker takes the first that applies:
 
 1. `auth::get_token` with `{ "provider": "tailscale" }` (`api.auth_provider`), when a worker serves it (the worker checks `engine::functions::list` first, so an engine without one logs nothing). It answers `{ "access_token": "...", "expires_at": <unix seconds> }`, or `{ "api_key": "..." }`. This keeps the OAuth client in the vault and gives the worker only short-lived tokens.
 2. An [OAuth client](https://tailscale.com/kb/1215/oauth-clients): `api.oauth_client_id` with `api.oauth_client_secret: secret://NAME` (or `env://NAME`), resolved through the [`secrets`](../secrets) worker, which must list `tailscale` among the secret's consumers. The worker exchanges it for an access token at `/api/v2/oauth/token`.
@@ -76,6 +76,7 @@ api:
   api_key: ""                         # secret://TS_API_KEY
   timeout_ms: 20000
   policy_required_tests: []           # tests every saved policy must also pass
+  body_secrets: []                    # secret://NAME api::call may put into a body
 ```
 
 The token is kept in memory until a minute before it expires and renewed once when the API refuses it. `base_url` takes only `https://api.tailscale.com`, since the token and the client secret go there; a loopback stand-in (for tests) also needs `III_TAILSCALE_API_LOOPBACK=1` in the worker's environment, which the settings cannot set; requests never follow a redirect and never leave it.
@@ -90,7 +91,7 @@ policy_required_tests:
     accept: ["tag:server:22", "tag:server:443"]
 ```
 
-**Credentials never pass through a function.** Answers have every key, token and secret withheld (`"[withheld]"`). `keys::create` stores a new auth key or OAuth client secret in `secrets` under the name given in `store_as`, created only if the name is free (checked before the key is minted), and returns `secret://NAME`.
+**Credentials never pass through a function.** Answers have every key, token and secret withheld (`"[withheld]"`). `keys::create` stores a new auth key or OAuth client secret in `secrets` under the name given in `store_as`, created only if the name is free (checked before the key is minted), and returns `secret://NAME`. `api::call` refuses, before sending, a body that carries a credential as a value. A credential field may name `secret://NAME` only when `api.body_secrets` lists it, and never the worker's own OAuth client or API key. A secret listed there can still be sent wherever the call points it (a log-streaming endpoint takes any URL), so list only what callers may use that way. `store_secret_as` is accepted only by calls that create a credential. Calls that mint a credential (keys, webhooks, rotations, OAuth apps, new tailnets) need `store_secret_as`.
 
 ## Run from source with compose
 
@@ -116,4 +117,4 @@ The first build runs `pnpm install && pnpm build` inside `ui/` (Node 22 on PATH)
 - Serve routes are reachable only by devices your tailnet policy admits and carry `Tailscale-User-Login` / `Tailscale-User-Name` headers. Funnel routes are public and carry no identity headers; both locks (`allow_funnel` and `confirm_public`) are required and the page confirms before publishing.
 - `serve::add` targets must be a local port, a loopback URL, or an absolute path; the Console target for `share` must be a loopback URL pointing at the Console root.
 - Responses never include node keys, private keys, capability maps, or login secrets; `tailscale debug prefs` is read for preferences and its `Config` block is dropped.
-- Admin API reads (`devices::list`, `get`, `routes::list`, `keys::list`, `get`, `policy::get`, `validate`, `preview`, `dns::config::get`, `users::list`, `get`, `tailnet::settings::get`) are allowed for agents by default; every admin API change needs approval. Changing the policy, a device's tags or routes, users or DNS can cut devices off, including the one you are on; the admin console stays reachable over the internet to undo it.
+- Admin API reads (`devices::list`, `get`, `routes::list`, `keys::list`, `get`, `policy::get`, `validate`, `preview`, `dns::config::get`, `users::list`, `get`, `tailnet::settings::get`, `api::get`) are allowed for agents by default; every admin API change, `api::call` included, needs approval. Changing the policy, a device's tags or routes, users or DNS can cut devices off, including the one you are on; the admin console stays reachable over the internet to undo it.

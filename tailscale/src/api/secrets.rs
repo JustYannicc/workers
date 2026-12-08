@@ -5,7 +5,10 @@
 //!   string that is a Tailscale key, `tskey-…`) with `"[withheld]"`.
 //! - **Bodies:** [`prepare_body`] refuses, unsent, a body carrying a
 //!   credential as a value. A credential field may hold `secret://NAME` or
-//!   `env://NAME`; the worker resolves it and sends the value.
+//!   `env://NAME` when the operator listed that reference in
+//!   `api.body_secrets`; the worker resolves it and sends the value. Any
+//!   other reference is refused, so a caller cannot send a secret the worker
+//!   can read (its own OAuth client, a key it stored) to an address of theirs.
 //! - **New keys:** [`store`] files a key the API just minted in the `secrets`
 //!   worker under a name the caller picked, created only if absent, and the
 //!   caller gets `secret://NAME` back.
@@ -163,19 +166,35 @@ fn walk(value: Value, path: &str, taken: &mut Vec<Withheld>) -> Value {
     }
 }
 
-/// The body to send: credential fields holding a reference get its value; a
-/// credential anywhere as a value is refused before anything is sent.
-pub async fn prepare_body(engine: &EngineCall, body: Value) -> Result<Value, String> {
+/// The body to send: credential fields holding an `allowed` reference get its
+/// value; a credential anywhere as a value, or a reference not allowed, is
+/// refused before anything is sent.
+/// Also returns the values it put in, so an error that echoes one can be cleaned.
+pub async fn prepare_body(
+    engine: &EngineCall,
+    body: Value,
+    allowed: &[String],
+) -> Result<(Value, Vec<String>), String> {
     let mut references = Vec::new();
     check(&body, "", &mut references)?;
+    if let Some((pointer, reference)) = references
+        .iter()
+        .find(|(_, reference)| !allowed.contains(reference))
+    {
+        return Err(format!(
+            "credential_in_body: `{pointer}` names {reference}, which api.body_secrets does not list; nothing was sent"
+        ));
+    }
     let mut body = body;
+    let mut values = Vec::new();
     for (pointer, reference) in references {
         let value = resolve(engine, &reference).await?;
         if let Some(slot) = body.pointer_mut(&pointer) {
-            *slot = Value::String(value);
+            *slot = Value::String(value.clone());
         }
+        values.push(value);
     }
-    Ok(body)
+    Ok((body, values))
 }
 
 fn check(

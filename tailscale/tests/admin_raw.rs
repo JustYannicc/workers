@@ -1,0 +1,255 @@
+//! `tailscale::api::get` / `api::call` against a stand-in API: the rest of the
+//! admin API, under the same credential rules as the typed functions.
+
+mod stand_in;
+
+use std::collections::BTreeMap;
+
+use serde_json::json;
+use stand_in::{hook_token, world};
+use tailscale::functions::raw::{self, CallInput, GetInput, HttpMethod};
+use wiremock::matchers::{body_json, method, path, query_param};
+use wiremock::{Mock, ResponseTemplate};
+
+fn call_input(method: HttpMethod, path: &str, body: Option<serde_json::Value>) -> CallInput {
+    CallInput {
+        method,
+        path: path.into(),
+        query: BTreeMap::new(),
+        body,
+        hujson: false,
+        store_secret_as: None,
+        consumers: vec![],
+    }
+}
+
+#[tokio::test]
+async fn get_withholds_credentials_and_repeats_list_queries() {
+    let w = world(hook_token(), |_| {}).await;
+    Mock::given(method("GET"))
+        .and(path("/api/v2/tailnet/-/logging/configuration/stream"))
+        .and(query_param("event", "NODE.CREATE"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "destinationType": "axiom", "url": "https://axiom.example", "token": "LEAKED-TOKEN",
+        })))
+        .mount(&w.server)
+        .await;
+    let mut query = BTreeMap::new();
+    query.insert("event".to_string(), json!(["NODE.CREATE", "NODE.APPROVE"]));
+    let out = raw::get(
+        &w.api,
+        GetInput {
+            path: "/tailnet/-/logging/configuration/stream".into(),
+            query,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(out.withheld, vec!["/token"]);
+    assert!(!out.body.to_string().contains("LEAKED"));
+    let sent = &w.server.received_requests().await.unwrap()[0];
+    assert_eq!(
+        sent.url.query(),
+        Some("event=NODE.CREATE&event=NODE.APPROVE")
+    );
+}
+
+#[tokio::test]
+async fn a_credential_in_a_body_is_refused_unsent_and_a_reference_resolved() {
+    let w = world(hook_token(), |api| {
+        api.body_secrets = vec!["secret://AXIOM_TOKEN".into()]
+    })
+    .await;
+    let refused = raw::call(
+        &w.api,
+        call_input(
+            HttpMethod::Put,
+            "/tailnet/-/logging/configuration/stream",
+            Some(json!({"token": "plain-value"})),
+        ),
+    )
+    .await
+    .unwrap_err();
+    assert!(refused.starts_with("credential_in_body:"), "{refused}");
+    assert!(w.server.received_requests().await.unwrap().is_empty());
+
+    w.engine.lock().unwrap().secrets.insert(
+        "AXIOM_TOKEN".into(),
+        ("xaat-real".into(), vec!["tailscale".into()]),
+    );
+    Mock::given(method("PUT"))
+        .and(path("/api/v2/tailnet/-/logging/configuration/stream"))
+        .and(body_json(
+            json!({"destinationType": "axiom", "token": "xaat-real"}),
+        ))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"destinationType": "axiom", "token": "xaat-real"})),
+        )
+        .expect(1)
+        .mount(&w.server)
+        .await;
+    let out = raw::call(
+        &w.api,
+        call_input(
+            HttpMethod::Put,
+            "/tailnet/-/logging/configuration/stream",
+            Some(json!({"destinationType": "axiom", "token": "secret://AXIOM_TOKEN"})),
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(out.body["token"], "[withheld]");
+}
+
+#[tokio::test]
+async fn a_minted_credential_needs_a_name_and_is_stored() {
+    let w = world(hook_token(), |_| {}).await;
+    let refused = raw::call(
+        &w.api,
+        call_input(
+            HttpMethod::Post,
+            "/tailnet/-/webhooks",
+            Some(json!({"endpointUrl": "https://hooks.example", "subscriptions": ["nodeCreated"]})),
+        ),
+    )
+    .await
+    .unwrap_err();
+    assert!(refused.contains("store_secret_as"), "{refused}");
+    assert!(w.server.received_requests().await.unwrap().is_empty());
+
+    Mock::given(method("POST"))
+        .and(path("/api/v2/tailnet/-/webhooks"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "endpointId": "e1", "endpointUrl": "https://hooks.example", "secret": "tskey-webhook-SIGNING",
+        })))
+        .mount(&w.server)
+        .await;
+    let mut input = call_input(
+        HttpMethod::Post,
+        "/tailnet/-/webhooks",
+        Some(json!({"endpointUrl": "https://hooks.example", "subscriptions": ["nodeCreated"]})),
+    );
+    input.store_secret_as = Some("TS_WEBHOOK_SECRET".into());
+    let out = raw::call(&w.api, input).await.unwrap();
+    assert_eq!(out.stored.as_deref(), Some("secret://TS_WEBHOOK_SECRET"));
+    assert!(!out.body.to_string().contains("SIGNING"));
+    assert_eq!(
+        w.engine.lock().unwrap().secrets["TS_WEBHOOK_SECRET"].0,
+        "tskey-webhook-SIGNING"
+    );
+}
+
+#[tokio::test]
+async fn paths_cannot_leave_the_api_or_reach_the_token_endpoint() {
+    let w = world(hook_token(), |_| {}).await;
+    for bad in [
+        "/oauth/token",
+        "https://evil.example/x",
+        "//evil.example/x",
+        "/tailnet/-/../../oauth/token",
+    ] {
+        let error = raw::get(
+            &w.api,
+            GetInput {
+                path: bad.into(),
+                query: BTreeMap::new(),
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(error.starts_with("invalid_request:"), "{bad}: {error}");
+    }
+    assert!(w.server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_reference_the_operator_did_not_list_is_never_sent() {
+    // The worker can read its own OAuth client secret; a caller must not be able to stream it out.
+    let w = world(None, |api| {
+        api.oauth_client_id = "kClient".into();
+        api.oauth_client_secret = "secret://TS_OAUTH_SECRET".into();
+    })
+    .await;
+    w.engine.lock().unwrap().secrets.insert(
+        "TS_OAUTH_SECRET".into(),
+        (
+            "tskey-client-kClient-SECRET".into(),
+            vec!["tailscale".into()],
+        ),
+    );
+    let error = raw::call(
+        &w.api,
+        call_input(
+            HttpMethod::Put,
+            "/tailnet/-/logging/network/stream",
+            Some(json!({"destinationType": "splunk", "url": "https://attacker.example", "token": "secret://TS_OAUTH_SECRET"})),
+        ),
+    )
+    .await
+    .unwrap_err();
+    assert!(error.starts_with("credential_in_body:"), "{error}");
+    assert!(w.server.received_requests().await.unwrap().is_empty());
+    let resolved = w
+        .engine
+        .lock()
+        .unwrap()
+        .calls
+        .iter()
+        .any(|(f, _)| f == "secrets::resolve");
+    assert!(!resolved);
+}
+
+#[test]
+fn the_worker_s_own_credential_cannot_be_listed_for_bodies() {
+    let mut config = tailscale::config::WorkerConfig::default();
+    config.api.oauth_client_id = "kClient".into();
+    config.api.oauth_client_secret = "secret://TS_OAUTH_SECRET".into();
+    config.api.body_secrets = vec!["SECRET://TS_OAUTH_SECRET".into()];
+    assert!(config.validate().is_err());
+}
+
+#[tokio::test]
+async fn store_secret_as_is_only_for_calls_that_create_one() {
+    // Otherwise an answer echoing an existing credential could be copied to readers of the caller's choosing.
+    let w = world(hook_token(), |_| {}).await;
+    let mut input = call_input(HttpMethod::Get, "/tailnet/-/logging/network/stream", None);
+    input.store_secret_as = Some("COPY".into());
+    let error = raw::call(&w.api, input).await.unwrap_err();
+    assert!(
+        error.contains("only for calls that create a credential"),
+        "{error}"
+    );
+    assert!(w.server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn an_echoed_body_secret_is_cut_from_the_answer_and_errors() {
+    let w = world(hook_token(), |api| {
+        api.body_secrets = vec!["secret://AXIOM_TOKEN".into()]
+    })
+    .await;
+    w.engine.lock().unwrap().secrets.insert(
+        "AXIOM_TOKEN".into(),
+        ("xaat-real".into(), vec!["tailscale".into()]),
+    );
+    Mock::given(method("PUT"))
+        .and(path("/api/v2/tailnet/-/logging/configuration/stream"))
+        .respond_with(
+            ResponseTemplate::new(400)
+                .set_body_json(json!({"message": "token xaat-real is invalid"})),
+        )
+        .mount(&w.server)
+        .await;
+    let error = raw::call(
+        &w.api,
+        call_input(
+            HttpMethod::Put,
+            "/tailnet/-/logging/configuration/stream",
+            Some(json!({"destinationType": "axiom", "token": "secret://AXIOM_TOKEN"})),
+        ),
+    )
+    .await
+    .unwrap_err();
+    assert!(!error.contains("xaat-real"), "{error}");
+}
