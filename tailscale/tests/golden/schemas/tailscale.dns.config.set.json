@@ -1,0 +1,152 @@
+{
+  "description": "Replace the tailnet's whole DNS configuration; every field is required, so start from dns::config::get. Wrong nameservers break name resolution on every device; turning MagicDNS off breaks every device name and Serve link.",
+  "function_id": "tailscale::dns::config::set",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "DnsConfig": {
+        "description": "The whole DNS configuration. Every field is required: `dns::config::set` replaces all of it, so a field left out would turn MagicDNS off or drop split DNS.",
+        "properties": {
+          "magic_dns": {
+            "description": "MagicDNS on.",
+            "type": "boolean"
+          },
+          "nameservers": {
+            "description": "Global nameservers.",
+            "items": {
+              "$ref": "#/definitions/Nameserver"
+            },
+            "type": "array"
+          },
+          "override_local_dns": {
+            "description": "Devices use the global nameservers instead of their local DNS.",
+            "type": "boolean"
+          },
+          "search_paths": {
+            "description": "Search domains.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "split_dns": {
+            "additionalProperties": {
+              "items": {
+                "$ref": "#/definitions/Nameserver"
+              },
+              "type": "array"
+            },
+            "description": "Split DNS: domain -> nameservers for it.",
+            "type": "object"
+          }
+        },
+        "required": [
+          "magic_dns",
+          "nameservers",
+          "override_local_dns",
+          "search_paths",
+          "split_dns"
+        ],
+        "type": "object"
+      },
+      "Nameserver": {
+        "properties": {
+          "address": {
+            "description": "Resolver address (IP, or a DoH URL).",
+            "type": "string"
+          },
+          "use_with_exit_node": {
+            "default": false,
+            "description": "Also used while an exit node is in use.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "address"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "config": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/DnsConfig"
+          }
+        ],
+        "description": "The whole new configuration."
+      }
+    },
+    "required": [
+      "config"
+    ],
+    "title": "DnsSetInput",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Nameserver": {
+        "properties": {
+          "address": {
+            "description": "Resolver address (IP, or a DoH URL).",
+            "type": "string"
+          },
+          "use_with_exit_node": {
+            "default": false,
+            "description": "Also used while an exit node is in use.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "address"
+        ],
+        "type": "object"
+      }
+    },
+    "description": "The whole DNS configuration. Every field is required: `dns::config::set` replaces all of it, so a field left out would turn MagicDNS off or drop split DNS.",
+    "properties": {
+      "magic_dns": {
+        "description": "MagicDNS on.",
+        "type": "boolean"
+      },
+      "nameservers": {
+        "description": "Global nameservers.",
+        "items": {
+          "$ref": "#/definitions/Nameserver"
+        },
+        "type": "array"
+      },
+      "override_local_dns": {
+        "description": "Devices use the global nameservers instead of their local DNS.",
+        "type": "boolean"
+      },
+      "search_paths": {
+        "description": "Search domains.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "split_dns": {
+        "additionalProperties": {
+          "items": {
+            "$ref": "#/definitions/Nameserver"
+          },
+          "type": "array"
+        },
+        "description": "Split DNS: domain -> nameservers for it.",
+        "type": "object"
+      }
+    },
+    "required": [
+      "magic_dns",
+      "nameservers",
+      "override_local_dns",
+      "search_paths",
+      "split_dns"
+    ],
+    "title": "DnsConfig",
+    "type": "object"
+  }
+}

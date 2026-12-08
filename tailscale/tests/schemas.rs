@@ -82,6 +82,17 @@ fn catalog_lists_all_functions_in_registration_order() {
             "tailscale::policy::preview",
             "tailscale::policy::set",
             "tailscale::policy::rollback",
+            "tailscale::dns::config::get",
+            "tailscale::dns::config::set",
+            "tailscale::users::list",
+            "tailscale::users::get",
+            "tailscale::users::approve",
+            "tailscale::users::suspend",
+            "tailscale::users::restore",
+            "tailscale::users::delete",
+            "tailscale::users::role::set",
+            "tailscale::tailnet::settings::get",
+            "tailscale::tailnet::settings::set",
         ]
     );
 }

@@ -1,0 +1,89 @@
+{
+  "description": "The tailnet's settings: device and user approval, key duration, auto-updates, HTTPS, flow logging, regional routing.",
+  "function_id": "tailscale::tailnet::settings::get",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "EmptyInput",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "Tailnet settings; in `settings::set`, only fields given change.",
+    "properties": {
+      "acls_externally_managed_on": {
+        "description": "The policy is managed outside the admin console (GitOps).",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "devices_approval_on": {
+        "description": "New devices wait for an admin's approval.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "devices_auto_updates_on": {
+        "description": "Clients update themselves.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "devices_key_duration_days": {
+        "description": "Days until a device's key expires (1–180).",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "https_enabled": {
+        "description": "HTTPS certificates for MagicDNS names.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "network_flow_logging_on": {
+        "description": "Network flow logs are recorded.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "posture_identity_collection_on": {
+        "description": "Device posture identity collection.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "regional_routing_on": {
+        "description": "Regional routing for subnet routers.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "users_approval_on": {
+        "description": "New users wait for an admin's approval.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "users_role_allowed_to_join_external_tailnets": {
+        "description": "Who may join other tailnets: `none`, `admin` or `member`.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "title": "TailnetSettings",
+    "type": "object"
+  }
+}

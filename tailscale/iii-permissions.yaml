@@ -38,3 +38,7 @@ rules:
   - tailscale::policy::get
   - tailscale::policy::validate
   - tailscale::policy::preview
+  - tailscale::dns::config::get
+  - tailscale::users::list
+  - tailscale::users::get
+  - tailscale::tailnet::settings::get

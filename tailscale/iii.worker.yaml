@@ -6,8 +6,8 @@ iii_engine_version: ">=0.26.0"
 manifest: Cargo.toml
 license: Apache-2.0
 bin: tailscale
-tags: [tailscale, tailnet, vpn, remote-access, serve, funnel, taildrop, exit-node, dns, console, acl]
-description: Tailscale as an iii worker — tailscale::* functions for connectivity and peers, exit nodes and preferences, Serve and Funnel publishing, Taildrop, certificates, Taildrive, accounts, tailnet lock, and updates, plus the tailnet admin API (devices, keys, access policy with rollback) and a Console page with QR links.
+tags: [tailscale, tailnet, vpn, remote-access, serve, funnel, taildrop, exit-node, dns, console, acl, admin]
+description: Tailscale as an iii worker — tailscale::* functions for connectivity and peers, exit nodes and preferences, Serve and Funnel publishing, Taildrop, certificates, Taildrive, accounts, tailnet lock, and updates, plus the tailnet admin API (devices, keys, access policy with rollback, DNS, users, settings) and a Console page with QR links.
 
 dependencies:
   configuration: "latest"
