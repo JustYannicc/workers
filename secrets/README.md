@@ -138,13 +138,13 @@ atomically and left owner-only (`0600`).
 
 | Function | Purpose | Agents |
 |---|---|---|
-| `secrets::set` | Create or rotate `{name, value, consumers?, description?, store?}`; omitted `consumers` keep the current list. `store: "env"` writes the value to `.env` | denied |
-| `secrets::compare-and-set` | Worker-only vault update `{name, expected, value, consumers?}`. `expected: null` creates only if absent; otherwise matches the exact current value. The caller must be an authorized consumer; creation requires consumers including that caller. Existing consumers are preserved. Returns only `{swapped}`; successful writes call `secrets::on-changed` | denied |
-| `secrets::import` | Store a value from `process_env`, `dotenv` or `login_shell`, re-read by the worker. With `store: "env"`, a value already in `.env` or the worker's environment is shared as it is, and one from the login shell is copied into `.env` | denied |
-| `secrets::access` | Replace a secret's `consumers`; `[]` revokes everyone. With `store: "env"`, shares the variable, whether or not it is set yet | denied |
-| `secrets::delete` | Delete a secret and revoke all access. With `store: "env"`, stops sharing the variable; it stays in `.env` | denied |
+| `secrets::set` | Create or rotate `{name, value, consumers?, description?, store?}`; omitted `consumers` keep the current list. `store: "env"` writes the value to `.env`. Managers only (Access scope) | denied |
+| `secrets::compare-and-set` | Worker-only vault update `{name, expected, value, consumers?}`. `expected: null` creates only if absent; otherwise matches the exact current value. The caller must be an authorized consumer; creation requires the caller as the only consumer (a manager may name others), and records it as `created_by`. Existing consumers are preserved. Returns only `{swapped}`; successful writes call `secrets::on-changed` | denied |
+| `secrets::import` | Managers only. Store a value from `process_env`, `dotenv` or `login_shell`, re-read by the worker. With `store: "env"`, a value already in `.env` or the worker's environment is shared as it is, and one from the login shell is copied into `.env` | denied |
+| `secrets::access` | Managers only. Replace a secret's `consumers`; `[]` revokes everyone. With `store: "env"`, shares the variable, whether or not it is set yet | denied |
+| `secrets::delete` | Managers, or the only consumer of a vault secret. Delete a secret and revoke all access. With `store: "env"`, stops sharing the variable; it stays in `.env` | denied |
 | `secrets::resolve` | Return `{name, value}` for `secret://NAME` or `env://NAME` to a listed consumer | denied |
-| `secrets::get` / `secrets::list` | Metadata: `ref`, `store`, masked `hint`, `fingerprint` (vault), `location` (env), `consumers`, timestamps, last resolver. `get` takes `store` too | allowed |
+| `secrets::get` / `secrets::list` | Metadata: `ref`, `store`, masked `hint`, `fingerprint` (vault), `location` (env), `consumers`, timestamps, last resolver, and `created_by` for a secret a worker created. `get` takes `store` too | allowed |
 | `secrets::status` | Vault path, key source (`env` or `file`) and key path, count, vault format version, the `.env` the env store uses and how many variables it shares | allowed |
 | `secrets::detect` | Where existing values of the given names are, with masked hints and whether each equals the stored value | approval |
 | `secrets::on-changed` | Private: the worker calls it with every change event (below); other workers observe it | denied |
@@ -177,6 +177,25 @@ engine overwrites on every call), mapped to its worker name through
 `engine::workers::list`. A worker registered in another namespace never
 matches, even with the same name. Each successful resolution records
 `last_resolved_at` and `last_resolved_by`.
+
+Changing a secret is checked the same way. A **manager** may create a secret
+with `secrets::set`, set its value, share it with `secrets::access`, import
+one and delete one. Managers are the worker names in the configuration's
+`managers`, `["ade"]` by default: the Console, acting for the person. `iii
+call` from a terminal connects under a name of its own (`<host>:<pid>` on iii
+0.27), so it is not a manager: the changes in Quickstart are made in the
+Console. Any other worker writes only its own secrets, with
+`secrets::compare-and-set`: it creates one with itself as the only consumer
+(a manager may name others), and may delete a vault secret it is the only
+consumer of. Everything else is `SECRET_FORBIDDEN`, so a worker cannot add
+itself to a secret's consumers and resolve it, nor create one that hands
+another worker a value of its choosing. Any consumer of a shared secret can
+still rotate it for all of them with `secrets::compare-and-set`, as before. A secret a worker created carries `created_by`, and a
+manager may not write into it or share it with more workers (taking
+consumers away stays allowed): the worker could have taken the name before the
+person stored a key under it. Delete it first, or use another name. Each of these checks is made on the secret as it is under the vault
+lock. Managers are matched by name like consumers: add a worker only when it
+decides who gets what for the person.
 
 ## Detection sources
 
@@ -299,6 +318,7 @@ Other workers can adopt the same pattern, for example `judge-typesafe` with
 data_dir: data/secrets   # vault folder; relative paths resolve against the project
 key_file: null           # master key file; absolute or ~/, outside the project
 env_file: .env           # the env file env:// references read and the console writes
+managers: [ade]          # workers that may change any secret (Access scope)
 ```
 
 Every Compose namespace has its own `secrets` entry (`<namespace>-secrets`),
@@ -342,7 +362,11 @@ This first version is a local protected store, not a hardware-backed vault.
   are the only barrier, and they are not narrowed on Windows.
 - Consumer identity is a worker name. Any process that can connect to the
   engine and register as `llm-router` in this namespace while the real router
-  is not connected is treated as the router.
+  is not connected is treated as the router. The same holds for a manager's
+  name (`ade` when the Console is not running).
+- `managers` is a setting like any other: whoever can call
+  `configuration::set` on the engine can add a worker to it. The caller checks
+  are as strong as that function is closed to the workers you do not trust.
 - `III_SECRETS_KEY` stays readable in the process table entry for the
   worker (`/proc/<pid>/environ`) by the same user, even after the worker
   removes it from its environment.

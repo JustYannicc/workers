@@ -88,6 +88,10 @@ pub struct SecretMeta {
     /// Worker name of the last successful resolver.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_resolved_by: Option<String>,
+    /// The worker that created it with `secrets::compare-and-set`; absent
+    /// when it was created with `secrets::set` or `secrets::import`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_by: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -106,6 +110,10 @@ pub struct SetRequest {
     /// Omit to keep the current description; an empty string clears it.
     #[serde(default)]
     pub description: Option<String>,
+    /// Engine-stamped id of the calling connection; any client value is overwritten.
+    #[serde(rename = "_caller_worker_id", default)]
+    #[schemars(skip)]
+    pub caller_worker_id: Option<String>,
 }
 
 /// Worker-owned conditional writes to the encrypted vault only.
@@ -137,6 +145,10 @@ pub struct AccessRequest {
     /// variable, whether or not it is set yet).
     #[serde(default)]
     pub store: StoreKind,
+    /// Engine-stamped id of the calling connection; any client value is overwritten.
+    #[serde(rename = "_caller_worker_id", default)]
+    #[schemars(skip)]
+    pub caller_worker_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -145,6 +157,10 @@ pub struct NameRequest {
     /// `vault` (default) or `env`.
     #[serde(default)]
     pub store: StoreKind,
+    /// Engine-stamped id of the calling connection; any client value is overwritten.
+    #[serde(rename = "_caller_worker_id", default)]
+    #[schemars(skip)]
+    pub caller_worker_id: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -182,6 +198,10 @@ pub struct ImportRequest {
     /// Omit to keep the current description; an empty string clears it.
     #[serde(default)]
     pub description: Option<String>,
+    /// Engine-stamped id of the calling connection; any client value is overwritten.
+    #[serde(rename = "_caller_worker_id", default)]
+    #[schemars(skip)]
+    pub caller_worker_id: Option<String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -286,7 +306,29 @@ mod tests {
             serde_json::from_value::<SetRequest>(payload).unwrap();
         }
         serde_json::from_value::<EmptyRequest>(json!({"_caller_worker_id":"w"})).unwrap();
-        serde_json::from_value::<NameRequest>(json!({"name":"A","_caller_worker_id":"w"})).unwrap();
+        let set: SetRequest =
+            serde_json::from_value(json!({"name":"A","value":"v","_caller_worker_id":"w-2"}))
+                .unwrap();
+        assert_eq!(set.caller_worker_id.as_deref(), Some("w-2"));
+        let access: AccessRequest =
+            serde_json::from_value(json!({"name":"A","consumers":[],"_caller_worker_id":"w-3"}))
+                .unwrap();
+        assert_eq!(access.caller_worker_id.as_deref(), Some("w-3"));
+        let name: NameRequest =
+            serde_json::from_value(json!({"name":"A","_caller_worker_id":"w-4"})).unwrap();
+        assert_eq!(name.caller_worker_id.as_deref(), Some("w-4"));
+        let import: ImportRequest =
+            serde_json::from_value(json!({"name":"A","source":"dotenv","_caller_worker_id":"w-5"}))
+                .unwrap();
+        assert_eq!(import.caller_worker_id.as_deref(), Some("w-5"));
+        for schema in [
+            serde_json::to_value(schemars::schema_for!(SetRequest)).unwrap(),
+            serde_json::to_value(schemars::schema_for!(AccessRequest)).unwrap(),
+            serde_json::to_value(schemars::schema_for!(NameRequest)).unwrap(),
+            serde_json::to_value(schemars::schema_for!(ImportRequest)).unwrap(),
+        ] {
+            assert!(schema["properties"].get("_caller_worker_id").is_none());
+        }
     }
 
     #[test]

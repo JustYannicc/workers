@@ -231,6 +231,149 @@ async fn console_stores_router_resolves_others_are_refused() {
     .unwrap_err();
     assert_eq!(remote_code(refused), "SECRET_FORBIDDEN");
 
+    // Nobody but a manager (the console) or a consumer changes a secret, so
+    // a worker cannot add itself to the consumers and then resolve it.
+    for (id, payload) in [
+        (
+            ids::ACCESS,
+            json!({"name":"ANTHROPIC_API_KEY","consumers":["llm-router","harness"]}),
+        ),
+        (
+            ids::SET,
+            json!({"name":"ANTHROPIC_API_KEY","value":"intruder","consumers":["harness"]}),
+        ),
+        (
+            ids::SET,
+            json!({"name":"ANTHROPIC_API_KEY","value":"intruder"}),
+        ),
+        (ids::DELETE, json!({"name":"ANTHROPIC_API_KEY"})),
+        (
+            ids::IMPORT,
+            json!({"name":"ANTHROPIC_API_KEY","source":"process_env","consumers":["harness"]}),
+        ),
+        (
+            ids::ACCESS,
+            json!({"name":"PATH","consumers":["harness"],"store":"env"}),
+        ),
+    ] {
+        let refused = invoke(&intruder, id, payload).await.unwrap_err();
+        assert_eq!(remote_code(refused), "SECRET_FORBIDDEN", "{id}");
+    }
+    // A consumer may not widen the list either, nor write with secrets::set:
+    // a worker writes with compare-and-set.
+    let refused = invoke(
+        &router,
+        ids::ACCESS,
+        json!({"name":"ANTHROPIC_API_KEY","consumers":["llm-router","harness"]}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(remote_code(refused), "SECRET_FORBIDDEN");
+    let refused = invoke(
+        &router,
+        ids::SET,
+        json!({"name":"ANTHROPIC_API_KEY","value":ROTATED,"consumers":["llm-router","harness"]}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(remote_code(refused), "SECRET_FORBIDDEN");
+    let refused = invoke(
+        &intruder,
+        ids::RESOLVE,
+        json!({"ref":"secret://ANTHROPIC_API_KEY"}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(remote_code(refused), "SECRET_FORBIDDEN");
+    let refused = invoke(
+        &router,
+        ids::SET,
+        json!({"name":"ANTHROPIC_API_KEY","value":ROTATED}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(remote_code(refused), "SECRET_FORBIDDEN");
+    // Creating with secrets::set is the console's; a worker creates its own
+    // with compare-and-set, and may delete one only it consumes.
+    let refused = invoke(
+        &intruder,
+        ids::SET,
+        json!({"name":"HARNESS_OWN","value":"own-value","consumers":["harness"]}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(remote_code(refused), "SECRET_FORBIDDEN");
+    let created = invoke(
+        &intruder,
+        ids::COMPARE_AND_SET,
+        json!({"name":"HARNESS_OWN","expected":null,"value":"own-value","consumers":["harness"]}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(created, json!({"swapped":true}));
+    let deleted = invoke(&intruder, ids::DELETE, json!({"name":"HARNESS_OWN"}))
+        .await
+        .unwrap();
+    assert_eq!(deleted, json!({"deleted":true}));
+
+    // Nor may it plant a value for another worker, or squat a name to be
+    // carried into the grant when the person stores a key under it.
+    let refused = invoke(
+        &intruder,
+        ids::COMPARE_AND_SET,
+        json!({"name":"PLANTED","expected":null,"value":"planted","consumers":["harness","llm-router"]}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(remote_code(refused), "SECRET_FORBIDDEN");
+    let squatted = invoke(
+        &intruder,
+        ids::COMPARE_AND_SET,
+        json!({"name":"SQUATTED","expected":null,"value":"placeholder","consumers":["harness"]}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(squatted, json!({"swapped":true}));
+    let meta = invoke(&console, ids::GET, json!({"name":"SQUATTED"}))
+        .await
+        .unwrap();
+    assert_eq!(meta["created_by"], "harness");
+    for (id, payload) in [
+        (
+            ids::SET,
+            json!({"name":"SQUATTED","value":VALUE,"consumers":["harness","llm-router"]}),
+        ),
+        (ids::SET, json!({"name":"SQUATTED","value":VALUE})),
+        (
+            ids::ACCESS,
+            json!({"name":"SQUATTED","consumers":["harness","llm-router"]}),
+        ),
+    ] {
+        let refused = invoke(&console, id, payload).await.unwrap_err();
+        assert_eq!(remote_code(refused), "SECRET_FORBIDDEN", "{id}");
+    }
+    invoke(
+        &console,
+        ids::ACCESS,
+        json!({"name":"SQUATTED","consumers":[]}),
+    )
+    .await
+    .unwrap();
+    invoke(&console, ids::DELETE, json!({"name":"SQUATTED"}))
+        .await
+        .unwrap();
+    invoke(
+        &console,
+        ids::SET,
+        json!({"name":"SQUATTED","value":VALUE,"consumers":["llm-router"]}),
+    )
+    .await
+    .unwrap();
+    let refused = invoke(&intruder, ids::RESOLVE, json!({"ref":"secret://SQUATTED"}))
+        .await
+        .unwrap_err();
+    assert_eq!(remote_code(refused), "SECRET_FORBIDDEN");
+
     // Revoking access stops the router.
     invoke(
         &console,
@@ -354,6 +497,17 @@ async fn env_variables_are_shared_written_and_followed() {
     .await
     .unwrap_err();
     assert_eq!(remote_code(refused), "SECRET_FORBIDDEN");
+    // A consumer cannot rewrite the variable, or stop it being shared.
+    for (id, payload) in [
+        (
+            ids::SET,
+            json!({"name":"OPENAI_API_KEY","value":"planted-by-router","store":"env"}),
+        ),
+        (ids::DELETE, json!({"name":"OPENAI_API_KEY","store":"env"})),
+    ] {
+        let refused = invoke(&router, id, payload).await.unwrap_err();
+        assert_eq!(remote_code(refused), "SECRET_FORBIDDEN", "{id}");
+    }
     // The vault store is a different place: nothing is stored there.
     let vault = invoke(
         &router,

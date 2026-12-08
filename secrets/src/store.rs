@@ -159,6 +159,7 @@ fn write_value(
     value: &SecretString,
     consumers: Option<Vec<String>>,
     description: Option<Option<String>>,
+    created_by: Option<&str>,
 ) -> Result<(SecretMeta, ChangedEvent), SecretsError> {
     let (sealed, fingerprint) = {
         let key = state.key(env_key, true)?;
@@ -190,6 +191,7 @@ fn write_value(
                 updated_at: at.clone(),
                 last_resolved_at: None,
                 last_resolved_by: None,
+                created_by: created_by.map(str::to_owned),
                 hint: mask(value.expose()),
                 fingerprint: fingerprint.clone(),
                 nonce: String::new(),
@@ -328,13 +330,36 @@ impl Store {
         consumers: Option<Vec<String>>,
         description: Option<String>,
     ) -> Result<(SecretMeta, ChangedEvent), SecretsError> {
+        self.set_checked(name, value, consumers, description, |_| Ok(()))
+            .await
+    }
+
+    /// [`Store::set`], refused when `check` refuses the record as it is
+    /// under the vault lock (`None` when there is none).
+    pub async fn set_checked(
+        &self,
+        name: &str,
+        value: &SecretString,
+        consumers: Option<Vec<String>>,
+        description: Option<String>,
+        check: impl FnOnce(Option<&SecretRecord>) -> Result<(), SecretsError>,
+    ) -> Result<(SecretMeta, ChangedEvent), SecretsError> {
         validate_name(name)?;
         validate_value(value)?;
         let consumers = consumers.map(normalize_consumers).transpose()?;
         let description = normalize_description(description)?;
         let mut guard = self.state.lock().await;
         let state = &mut *guard;
-        write_value(state, &self.env_key, name, value, consumers, description)
+        check(state.vault()?.secrets.get(name))?;
+        write_value(
+            state,
+            &self.env_key,
+            name,
+            value,
+            consumers,
+            description,
+            None,
+        )
     }
 
     /// Authorize, compare and commit under the same vault lock.
@@ -345,6 +370,21 @@ impl Store {
         value: &SecretString,
         consumers: Option<Vec<String>>,
         caller: Option<&str>,
+    ) -> Result<Option<ChangedEvent>, SecretsError> {
+        self.compare_and_set_checked(name, expected, value, consumers, caller, false)
+            .await
+    }
+
+    /// [`Store::compare_and_set`]; with `sole_creator`, a new secret's
+    /// consumers must be the caller alone, checked under the same lock.
+    pub async fn compare_and_set_checked(
+        &self,
+        name: &str,
+        expected: Option<&SecretString>,
+        value: &SecretString,
+        consumers: Option<Vec<String>>,
+        caller: Option<&str>,
+        sole_creator: bool,
     ) -> Result<Option<ChangedEvent>, SecretsError> {
         validate_name(name)?;
         validate_value(value)?;
@@ -361,6 +401,12 @@ impl Store {
         if !is_authorized(grants, caller) {
             return Err(forbidden(StoreKind::Vault, name, caller, grants.is_empty()));
         }
+        if sole_creator && current.is_none() && grants.len() != 1 {
+            return Err(SecretsError::new(
+                codes::SECRET_FORBIDDEN,
+                "a worker creates a secret with itself as its only consumer; a manager shares it with others",
+            ));
+        }
         match (current.as_ref(), expected) {
             (None, None) => {}
             (Some(record), Some(expected)) => {
@@ -375,7 +421,15 @@ impl Store {
         }
         // An update cannot use this API to change the existing read allowlist.
         let consumers = current.is_none().then_some(consumers).flatten();
-        let (_, event) = write_value(&mut state, &self.env_key, name, value, consumers, None)?;
+        let (_, event) = write_value(
+            &mut state,
+            &self.env_key,
+            name,
+            value,
+            consumers,
+            None,
+            caller,
+        )?;
         Ok(Some(event))
     }
 
@@ -384,6 +438,17 @@ impl Store {
         &self,
         name: &str,
         consumers: Vec<String>,
+    ) -> Result<(SecretMeta, ChangedEvent), SecretsError> {
+        self.access_checked(name, consumers, |_| Ok(())).await
+    }
+
+    /// [`Store::access`], refused when `check` refuses the record as it is
+    /// under the vault lock.
+    pub async fn access_checked(
+        &self,
+        name: &str,
+        consumers: Vec<String>,
+        check: impl FnOnce(Option<&SecretRecord>) -> Result<(), SecretsError>,
     ) -> Result<(SecretMeta, ChangedEvent), SecretsError> {
         validate_name(name)?;
         let consumers = normalize_consumers(consumers)?;
@@ -394,6 +459,7 @@ impl Store {
             .secrets
             .get_mut(name)
             .ok_or_else(|| SecretsError::not_found(name))?;
+        check(Some(record))?;
         let at = now();
         record.consumers = consumers;
         record.updated_at = at.clone();
@@ -410,9 +476,20 @@ impl Store {
 
     /// `None` when there was nothing to delete.
     pub async fn delete(&self, name: &str) -> Result<Option<ChangedEvent>, SecretsError> {
+        self.delete_checked(name, |_| Ok(())).await
+    }
+
+    /// [`Store::delete`], refused when `check` refuses the record as it is
+    /// under the vault lock (`None` when there is none).
+    pub async fn delete_checked(
+        &self,
+        name: &str,
+        check: impl FnOnce(Option<&SecretRecord>) -> Result<(), SecretsError>,
+    ) -> Result<Option<ChangedEvent>, SecretsError> {
         validate_name(name)?;
         let mut guard = self.state.lock().await;
         let state = &mut *guard;
+        check(state.vault()?.secrets.get(name))?;
         if !state.vault()?.secrets.contains_key(name) {
             return Ok(None);
         }

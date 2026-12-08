@@ -67,6 +67,7 @@ pub fn bind_reload(iii: &Arc<IIIClient>, ctx: Arc<Ctx>) -> Reload {
             async move {
                 match fetch(&engine).await {
                     Ok(config) => {
+                        ctx.callers.set_managers(config.managers.clone());
                         if ctx
                             .store
                             .reconfigure(StorePaths::from_config(&config))

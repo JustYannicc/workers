@@ -1,4 +1,4 @@
-//! Who may resolve a value.
+//! Who may resolve a value, and who may change one.
 //!
 //! The engine overwrites `_caller_worker_id` on every invocation with the id
 //! of the connection that made it, so a caller cannot claim another worker's
@@ -14,6 +14,7 @@ use iii_sdk::{CallRequest, IIIClient};
 use serde_json::{Value, json};
 use tokio::sync::RwLock;
 
+use crate::config::default_managers;
 use crate::error::{SecretsError, codes};
 
 const WORKERS_LIST: &str = "engine::workers::list";
@@ -28,6 +29,12 @@ pub fn is_authorized(consumers: &[String], caller: Option<&str>) -> bool {
         Some(caller) if !caller.is_empty() => consumers.iter().any(|consumer| consumer == caller),
         _ => false,
     }
+}
+
+/// Whether `caller` is a secret's only consumer: a worker that is not a
+/// manager may delete such a secret, and no other.
+pub fn sole_consumer(consumers: &[String], caller: Option<&str>) -> bool {
+    consumers.len() == 1 && is_authorized(consumers, caller)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -74,11 +81,13 @@ pub fn authorized_name<'a>(identity: &'a WorkerIdentity, own_namespace: &str) ->
     }
 }
 
-/// id → identity cache over `engine::workers::list`.
+/// id → identity cache over `engine::workers::list`, and the configured
+/// managers: the workers that may change any secret.
 pub struct CallerDirectory {
     iii: Arc<IIIClient>,
     own_namespace: String,
     cache: RwLock<HashMap<String, WorkerIdentity>>,
+    managers: std::sync::RwLock<Vec<String>>,
 }
 
 impl CallerDirectory {
@@ -91,7 +100,21 @@ impl CallerDirectory {
             iii,
             own_namespace,
             cache: RwLock::new(HashMap::new()),
+            managers: std::sync::RwLock::new(default_managers()),
         }
+    }
+
+    /// Replace the managers with the configuration's list.
+    pub fn set_managers(&self, managers: Vec<String>) {
+        *self.managers.write().unwrap_or_else(|p| p.into_inner()) = managers;
+    }
+
+    /// Whether `caller` (a worker name, `None` when unidentified) is a manager.
+    pub fn is_manager(&self, caller: Option<&str>) -> bool {
+        is_authorized(
+            &self.managers.read().unwrap_or_else(|p| p.into_inner()),
+            caller,
+        )
     }
 
     /// The caller's worker name for authorization, `None` when the engine
@@ -157,6 +180,18 @@ mod tests {
         assert!(!is_authorized(&consumers, Some("llm-router ")));
         assert!(!is_authorized(&consumers, Some("")));
         assert!(!is_authorized(&consumers, None));
+    }
+
+    #[test]
+    fn only_the_sole_consumer_owns_a_secret() {
+        assert!(sole_consumer(&names(&["llm-router"]), Some("llm-router")));
+        assert!(!sole_consumer(
+            &names(&["llm-router", "judge"]),
+            Some("judge")
+        ));
+        assert!(!sole_consumer(&names(&["llm-router"]), Some("judge")));
+        assert!(!sole_consumer(&names(&["llm-router"]), None));
+        assert!(!sole_consumer(&[], Some("llm-router")));
     }
 
     #[test]

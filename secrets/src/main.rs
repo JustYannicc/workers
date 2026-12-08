@@ -83,6 +83,7 @@ async fn run(cli: Cli, env_key: EnvKey) -> anyhow::Result<()> {
         detector: Detector::from_env(),
         env_watch: Default::default(),
     });
+    ctx.callers.set_managers(config.managers.clone());
     secrets::register(&ctx);
     secrets::envwatch::follow(&ctx).await;
     configuration::bind_reload(&iii, ctx.clone()).run().await;

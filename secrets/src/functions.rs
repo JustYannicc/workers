@@ -13,7 +13,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use crate::access::CallerDirectory;
+use crate::access::{CallerDirectory, sole_consumer};
 use crate::api::{
     AccessRequest, CompareAndSetRequest, CompareAndSetResponse, DeleteResponse, DetectRequest,
     DetectResponse, EmptyRequest, ImportRequest, ListResponse, NameRequest, ResolveRequest,
@@ -25,6 +25,7 @@ use crate::error::{SecretsError, codes};
 use crate::events::{self, ChangedEvent};
 use crate::names::{parse_reference, validate_name};
 use crate::store::{Store, validate_detect_names};
+use crate::vault::SecretRecord;
 
 /// Everything a handler needs.
 pub struct Ctx {
@@ -46,11 +47,67 @@ impl Ctx {
         }
     }
 
+    /// The caller's worker name, as the engine-stamped id names it (never the
+    /// request), and whether it is one of the configuration's managers.
+    async fn caller(
+        &self,
+        caller_worker_id: Option<&str>,
+    ) -> Result<(Option<String>, bool), SecretsError> {
+        let caller = self.callers.name_of(caller_worker_id).await?;
+        let manager = self.callers.is_manager(caller.as_deref());
+        Ok((caller, manager))
+    }
+
+    /// Creating, sharing, importing and writing a secret with `secrets::set`
+    /// are the managers'. A worker writes its own secrets with
+    /// `secrets::compare-and-set`; otherwise it could add itself to a
+    /// secret's consumers and resolve it, or give a consumer a value of its
+    /// choosing.
+    async fn manager_only(
+        &self,
+        caller_worker_id: Option<&str>,
+        what: &str,
+    ) -> Result<(), SecretsError> {
+        match self.caller(caller_worker_id).await? {
+            (_, true) => Ok(()),
+            (caller, false) => Err(refused(caller.as_deref(), what)),
+        }
+    }
+
+    /// Under the vault lock: a manager may not write into or share a secret
+    /// a worker that is not a manager created. That worker would be its
+    /// consumer, and could have taken the name before the person stored a
+    /// key under it.
+    fn not_worker_created(&self) -> impl FnOnce(Option<&SecretRecord>) -> Result<(), SecretsError> {
+        move |record| match record.and_then(|record| record.created_by.as_deref()) {
+            Some(creator) if !self.callers.is_manager(Some(creator)) => Err(SecretsError::new(
+                codes::SECRET_FORBIDDEN,
+                format!(
+                    "worker `{creator}` created this secret and is its consumer; delete it first, or use another name"
+                ),
+            )),
+            _ => Ok(()),
+        }
+    }
+
     /// Log one change and call `secrets::on-changed` with it.
     pub fn changed(&self, event: &ChangedEvent) {
         tracing::info!(name = event.name, action = ?event.action, "secret changed");
         events::emit(&self.iii, event);
     }
+}
+
+fn refused(caller: Option<&str>, what: &str) -> SecretsError {
+    let who = caller.map_or_else(
+        || "an unidentified caller".to_owned(),
+        |name| format!("worker `{name}`"),
+    );
+    SecretsError::new(
+        codes::SECRET_FORBIDDEN,
+        format!(
+            "{who} may not {what}: only the secrets configuration's managers may; a worker writes its own secrets with secrets::compare-and-set"
+        ),
+    )
 }
 
 /// Register `secrets::on-changed` and every function.
@@ -65,7 +122,7 @@ pub fn register(ctx: &Arc<Ctx>) {
     register_fn::<CompareAndSetRequest, CompareAndSetResponse, _, _>(
         ctx,
         ids::COMPARE_AND_SET,
-        "Atomically replace a vault secret if its value matches expected; null expects absence. Only an authorized consumer may update; creation requires consumers including the calling worker. Existing consumers are preserved. Returns only swapped, never a value.",
+        "Atomically replace a vault secret if its value matches expected; null expects absence. Only an authorized consumer may update; creation requires the calling worker as the only consumer (a manager may name others). Existing consumers are preserved. Returns only swapped, never a value.",
         compare_and_set,
     );
     register_fn::<AccessRequest, SecretMeta, _, _>(
@@ -179,14 +236,17 @@ pub fn parse_request<T: DeserializeOwned>(payload: Value) -> Result<T, SecretsEr
 }
 
 async fn set(ctx: Arc<Ctx>, request: SetRequest) -> Result<SecretMeta, SecretsError> {
+    ctx.manager_only(request.caller_worker_id.as_deref(), "set a secret")
+        .await?;
     let (meta, event) = match request.store {
         StoreKind::Vault => {
             ctx.store
-                .set(
+                .set_checked(
                     &request.name,
                     &request.value,
                     request.consumers,
                     request.description,
+                    ctx.not_worker_created(),
                 )
                 .await?
         }
@@ -209,18 +269,16 @@ async fn compare_and_set(
     ctx: Arc<Ctx>,
     request: CompareAndSetRequest,
 ) -> Result<CompareAndSetResponse, SecretsError> {
-    let caller = ctx
-        .callers
-        .name_of(request.caller_worker_id.as_deref())
-        .await?;
+    let (caller, manager) = ctx.caller(request.caller_worker_id.as_deref()).await?;
     let event = ctx
         .store
-        .compare_and_set(
+        .compare_and_set_checked(
             &request.name,
             request.expected.as_ref(),
             &request.value,
             request.consumers,
             caller.as_deref(),
+            !manager,
         )
         .await?;
     if let Some(event) = &event {
@@ -232,8 +290,30 @@ async fn compare_and_set(
 }
 
 async fn access(ctx: Arc<Ctx>, request: AccessRequest) -> Result<SecretMeta, SecretsError> {
+    ctx.manager_only(request.caller_worker_id.as_deref(), "share a secret")
+        .await?;
+    // Taking consumers away is always the person's to do, even from a secret
+    // a worker created; adding any is not.
+    let narrows = |record: Option<&SecretRecord>| {
+        record.is_some_and(|record| {
+            request.consumers.iter().all(|name| {
+                record.consumers.iter().any(|c| c == name.trim()) || name.trim().is_empty()
+            })
+        })
+    };
     let (meta, event) = match request.store {
-        StoreKind::Vault => ctx.store.access(&request.name, request.consumers).await?,
+        StoreKind::Vault => {
+            let check = ctx.not_worker_created();
+            ctx.store
+                .access_checked(&request.name, request.consumers.clone(), |record| {
+                    if narrows(record) {
+                        Ok(())
+                    } else {
+                        check(record)
+                    }
+                })
+                .await?
+        }
         StoreKind::Env => {
             ctx.store
                 .set_env(&request.name, None, Some(request.consumers), None)
@@ -245,9 +325,24 @@ async fn access(ctx: Arc<Ctx>, request: AccessRequest) -> Result<SecretMeta, Sec
 }
 
 async fn delete(ctx: Arc<Ctx>, request: NameRequest) -> Result<DeleteResponse, SecretsError> {
+    // A worker that is not a manager may delete a vault secret it is the
+    // only consumer of, as it is under the vault lock.
+    let (caller, manager) = ctx.caller(request.caller_worker_id.as_deref()).await?;
     let event = match request.store {
-        StoreKind::Vault => ctx.store.delete(&request.name).await?,
-        StoreKind::Env => ctx.store.delete_env(&request.name).await?,
+        StoreKind::Vault if manager => ctx.store.delete(&request.name).await?,
+        StoreKind::Vault => {
+            ctx.store
+                .delete_checked(&request.name, |record| match record {
+                    Some(record) if sole_consumer(&record.consumers, caller.as_deref()) => Ok(()),
+                    _ => Err(refused(
+                        caller.as_deref(),
+                        "delete a secret it is not the only consumer of",
+                    )),
+                })
+                .await?
+        }
+        StoreKind::Env if manager => ctx.store.delete_env(&request.name).await?,
+        StoreKind::Env => return Err(refused(caller.as_deref(), "stop sharing a variable")),
     };
     if let Some(event) = &event {
         ctx.changed(event);
@@ -313,6 +408,8 @@ async fn detect(ctx: Arc<Ctx>, request: DetectRequest) -> Result<DetectResponse,
 }
 
 async fn import(ctx: Arc<Ctx>, request: ImportRequest) -> Result<SecretMeta, SecretsError> {
+    ctx.manager_only(request.caller_worker_id.as_deref(), "import a secret")
+        .await?;
     validate_name(&request.name)?;
     let names = [request.name.clone()];
     let found = ctx
@@ -338,11 +435,12 @@ async fn import(ctx: Arc<Ctx>, request: ImportRequest) -> Result<SecretMeta, Sec
     let (meta, event) = match request.store {
         StoreKind::Vault => {
             ctx.store
-                .set(
+                .set_checked(
                     &request.name,
                     &found.value,
                     request.consumers,
                     request.description,
+                    ctx.not_worker_created(),
                 )
                 .await?
         }
