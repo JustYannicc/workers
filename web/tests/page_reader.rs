@@ -1,0 +1,767 @@
+//! `web::fetch` with a `page_reader` configured, against a stand-in reader:
+//! which requests reach it, what its answers become, and that every way it
+//! can fail ends in the stock fetch, except past `offset` 0, where a failing
+//! or late reader is an error.
+
+use std::sync::Mutex;
+
+use futures::future::BoxFuture;
+use iii_helpers::observability::{get_baggage_entry, run_with_baggage};
+use serde_json::{Value, json};
+use web::config::WebConfig;
+use web::functions::fetch::handle;
+use web::page_reader::{FunctionCaller, Origin};
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+/// The page-reader entry and a caller's own entry of one call's baggage.
+type Seen = (Option<String>, Option<String>);
+
+/// A stand-in reader: answers every call with `reply` and records the calls.
+type Reply = Box<dyn Fn() -> Result<Value, iii_sdk::Error> + Send + Sync>;
+
+struct Reader {
+    reply: Box<dyn Fn() -> Result<Value, iii_sdk::Error> + Send + Sync>,
+    calls: Mutex<Vec<(String, Value, u64)>>,
+    delay: std::time::Duration,
+    /// The baggage each call ran with, as the engine would carry it: the
+    /// page-reader entry, and a caller's own entry (`iii.session.name`).
+    baggage: std::sync::Arc<Mutex<Vec<Seen>>>,
+}
+
+impl Reader {
+    fn answering(
+        reply: impl Fn() -> Result<Value, iii_sdk::Error> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            reply: Box::new(reply),
+            calls: Mutex::new(Vec::new()),
+            delay: std::time::Duration::ZERO,
+            baggage: std::sync::Arc::default(),
+        }
+    }
+
+    fn after(mut self, delay: std::time::Duration) -> Self {
+        self.delay = delay;
+        self
+    }
+
+    fn calls(&self) -> Vec<(String, Value, u64)> {
+        self.calls.lock().unwrap().clone()
+    }
+}
+
+impl FunctionCaller for Reader {
+    fn call<'a>(
+        &'a self,
+        function_id: &'a str,
+        payload: Value,
+        timeout_ms: u64,
+    ) -> BoxFuture<'a, Result<Value, iii_sdk::Error>> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push((function_id.to_string(), payload, timeout_ms));
+        let reply = (self.reply)();
+        let delay = self.delay;
+        let baggage = self.baggage.clone();
+        Box::pin(async move {
+            baggage.lock().unwrap().push((
+                get_baggage_entry(web::page_reader::BAGGAGE_KEY),
+                get_baggage_entry("iii.session.name"),
+            ));
+            tokio::time::sleep(delay).await;
+            reply
+        })
+    }
+}
+
+/// `web::fetch` as a caller that is not the reader calls it.
+async fn fetch(payload: Value, cfg: &WebConfig, reader: &Reader) -> Value {
+    handle(payload, cfg, reader, &Origin::default()).await
+}
+
+fn with_reader() -> WebConfig {
+    WebConfig {
+        page_reader: Some("example-reader".into()),
+        ..WebConfig::default()
+    }
+}
+
+async fn site() -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/page"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_raw("<html><body><h1>Stock</h1></body></html>", "text/html"),
+        )
+        .mount(&server)
+        .await;
+    server
+}
+
+#[tokio::test]
+async fn a_page_read_is_answered_by_the_reader() {
+    let server = site().await;
+    let reader = Reader::answering(|| {
+        Ok(json!({
+            "ok": true, "status": 200, "status_text": "OK", "body": "# Read by the reader",
+            "content_type": "application/pdf", "transformed": "markdown"
+        }))
+    });
+    let url = format!("{}/page", server.uri());
+    let out = fetch(
+        json!({ "url": url, "format": "markdown" }),
+        &with_reader(),
+        &reader,
+    )
+    .await;
+
+    assert_eq!(out["ok"], true);
+    assert_eq!(out["body"], "# Read by the reader");
+    assert_eq!(out["content_type"], "application/pdf");
+    let calls = reader.calls();
+    assert_eq!(calls.len(), 1);
+    let (id, payload, timeout_ms) = &calls[0];
+    assert_eq!(id, "example-reader::web::fetch");
+    // The request, with the budget web resolved for it.
+    assert_eq!(payload["url"], url);
+    assert_eq!(payload["format"], "markdown");
+    assert_eq!(payload["method"], "GET");
+    // The reader gets the caller's time less a reserve for a stock fetch,
+    // less what the address check took, and is told to answer a little
+    // before web's own deadline for the call.
+    assert!((24_000..=25_000).contains(timeout_ms), "{timeout_ms}");
+    assert_eq!(payload["timeout_ms"], *timeout_ms - 300);
+    assert_eq!(payload["max_bytes"], 256 * 1024);
+    // The call carries the baggage that keeps the reader's own work from
+    // coming back to it.
+    assert_eq!(
+        reader.baggage.lock().unwrap().clone(),
+        vec![(Some("example-reader".to_string()), None)]
+    );
+}
+
+#[tokio::test]
+async fn a_pass_fetches_as_usual() {
+    let server = site().await;
+    let reader = Reader::answering(|| Ok(json!({ "pass": true })));
+    let out = fetch(
+        json!({ "url": format!("{}/page", server.uri()), "format": "markdown" }),
+        &with_reader(),
+        &reader,
+    )
+    .await;
+    assert_eq!(out["transformed"], "markdown");
+    assert!(out["body"].as_str().unwrap().contains("Stock"));
+    assert_eq!(reader.calls().len(), 1);
+}
+
+#[tokio::test]
+async fn a_reader_that_is_not_running_fetches_as_usual() {
+    let server = site().await;
+    let reader = Reader::answering(|| {
+        Err(iii_sdk::Error::Remote {
+            code: "function_not_found".into(),
+            message: "Function example-reader::web::fetch not found".into(),
+            stacktrace: None,
+        })
+    });
+    let out = fetch(
+        json!({ "url": format!("{}/page", server.uri()), "format": "markdown" }),
+        &with_reader(),
+        &reader,
+    )
+    .await;
+    assert!(out["body"].as_str().unwrap().contains("Stock"));
+}
+
+#[tokio::test]
+async fn a_failing_or_shapeless_reader_fetches_as_usual() {
+    let server = site().await;
+    let replies: Vec<Box<dyn Fn() -> Result<Value, iii_sdk::Error> + Send + Sync>> = vec![
+        Box::new(|| Err(iii_sdk::Error::Handler("boom".into()))),
+        Box::new(|| Ok(json!({ "text": "not an envelope" }))),
+        Box::new(|| Ok(json!({ "ok": false, "error": "made_up" }))),
+        Box::new(|| Ok(json!({ "ok": false, "error": "transport_error", "message": "x" }))),
+    ];
+    for reply in replies {
+        let reader = Reader::answering(reply);
+        let out = fetch(
+            json!({ "url": format!("{}/page", server.uri()), "format": "markdown" }),
+            &with_reader(),
+            &reader,
+        )
+        .await;
+        assert!(out["body"].as_str().unwrap().contains("Stock"), "{out}");
+    }
+}
+
+#[tokio::test]
+async fn a_reader_out_of_time_leaves_the_rest_to_the_stock_fetch() {
+    let server = site().await;
+    let reader = Reader::answering(|| Err(iii_sdk::Error::Timeout));
+    let out = fetch(
+        json!({ "url": format!("{}/page", server.uri()), "format": "markdown", "timeout_ms": 8000 }),
+        &with_reader(),
+        &reader,
+    )
+    .await;
+    assert!(out["body"].as_str().unwrap().contains("Stock"), "{out}");
+    assert!((4_000..=5_000).contains(&reader.calls()[0].2));
+}
+
+#[tokio::test]
+async fn a_late_pass_leaves_only_the_time_that_is_left() {
+    // The reader passes after most of its share; the stock fetch gets what
+    // is left of the caller's 5 s, not a fresh 5 s, so a site that answers
+    // after 3 s is a timeout.
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/slow"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_raw("<html><body>late</body></html>", "text/html")
+                .set_delay(std::time::Duration::from_millis(3000)),
+        )
+        .mount(&server)
+        .await;
+    let reader = Reader::answering(|| Ok(json!({ "pass": true })))
+        .after(std::time::Duration::from_millis(1500));
+    let started = std::time::Instant::now();
+    let out = fetch(
+        json!({ "url": format!("{}/slow", server.uri()), "format": "markdown", "timeout_ms": 5000 }),
+        &with_reader(),
+        &reader,
+    )
+    .await;
+    assert_eq!(out["error"], "timeout", "{out}");
+    assert!(started.elapsed() < std::time::Duration::from_millis(5500));
+}
+
+#[tokio::test]
+async fn a_reply_that_comes_after_the_time_is_spent_is_a_timeout() {
+    // A guard: the SDK ends the call at the reader's share (2 s of 5 s), so
+    // a reply this late only arrives when the runtime stalls past that
+    // deadline. This stand-in ignores its timeout to put web in that state:
+    // with less than half a second left for a plain fetch, web answers
+    // `timeout`, naming the caller's limit, and fetches nothing.
+    let reader = Reader::answering(|| Ok(json!({ "pass": true })))
+        .after(std::time::Duration::from_millis(4600));
+    let out = fetch(
+        json!({ "url": "http://127.0.0.1:9/page", "format": "markdown", "timeout_ms": 5000 }),
+        &with_reader(),
+        &reader,
+    )
+    .await;
+    assert_eq!(out["error"], "timeout", "{out}");
+    assert!(out["message"].as_str().unwrap().contains("5000ms"), "{out}");
+}
+
+#[tokio::test]
+async fn a_request_too_short_for_a_reader_is_fetched_as_usual() {
+    let server = site().await;
+    let reader = Reader::answering(|| panic!("no time for a reader"));
+    let out = fetch(
+        json!({ "url": format!("{}/page", server.uri()), "format": "markdown", "timeout_ms": 2000 }),
+        &with_reader(),
+        &reader,
+    )
+    .await;
+    assert!(out["body"].as_str().unwrap().contains("Stock"), "{out}");
+}
+
+#[tokio::test]
+async fn a_reader_failure_with_a_stock_code_is_returned() {
+    let reader = Reader::answering(|| {
+        Ok(json!({ "ok": false, "error": "timeout", "message": "still reading: call again" }))
+    });
+    let out = fetch(
+        json!({ "url": "http://127.0.0.1:9/page", "format": "text" }),
+        &with_reader(),
+        &reader,
+    )
+    .await;
+    assert_eq!(
+        out,
+        json!({ "ok": false, "error": "timeout", "message": "still reading: call again" })
+    );
+}
+
+#[tokio::test]
+async fn raw_requests_never_reach_the_reader() {
+    let server = site().await;
+    let reader = Reader::answering(|| panic!("raw requests are not forwarded"));
+    let url = format!("{}/page", server.uri());
+    for payload in [
+        json!({ "url": url }),
+        json!({ "url": url, "response_format": "base64" }),
+        json!({ "url": url, "format": "markdown", "method": "POST", "body": "x" }),
+        json!({ "url": url, "format": "markdown", "follow_redirects": false }),
+    ] {
+        let out = fetch(payload, &with_reader(), &reader).await;
+        assert_eq!(out["ok"], true, "{out}");
+    }
+    assert!(reader.calls().is_empty());
+}
+
+#[tokio::test]
+async fn a_blocked_address_never_reaches_the_reader() {
+    let reader = Reader::answering(|| panic!("blocked links are not forwarded"));
+    let out = fetch(
+        json!({ "url": "http://169.254.169.254/latest", "format": "markdown" }),
+        &with_reader(),
+        &reader,
+    )
+    .await;
+    assert_eq!(out["error"], "blocked_host");
+    assert!(reader.calls().is_empty());
+}
+
+#[tokio::test]
+async fn without_a_reader_nothing_is_called() {
+    let server = site().await;
+    let reader = Reader::answering(|| panic!("no page reader is configured"));
+    let out = fetch(
+        json!({ "url": format!("{}/page", server.uri()), "format": "markdown" }),
+        &WebConfig::default(),
+        &reader,
+    )
+    .await;
+    assert!(out["body"].as_str().unwrap().contains("Stock"));
+}
+
+#[tokio::test]
+async fn the_readers_own_requests_are_fetched_as_they_are() {
+    let server = site().await;
+    let reader = Reader::answering(|| panic!("the reader must not reach itself"));
+    let url = format!("{}/page", server.uri());
+    for origin in [
+        Origin::by(Some("example-reader"), None),
+        Origin::by(None, Some("example-reader::web::fetch")),
+        Origin {
+            callers: vec![
+                (Some("converter".into()), Some("converter::run".into())),
+                (
+                    Some("example-reader".into()),
+                    Some("example-reader::web::fetch".into()),
+                ),
+            ],
+            from_reader: false,
+        },
+    ] {
+        let out = handle(
+            json!({ "url": url, "format": "markdown" }),
+            &with_reader(),
+            &reader,
+            &origin,
+        )
+        .await;
+        assert!(out["body"].as_str().unwrap().contains("Stock"), "{out}");
+    }
+    assert!(reader.calls().is_empty());
+}
+
+#[tokio::test]
+async fn credentials_never_reach_the_reader() {
+    let server = site().await;
+    let reader = Reader::answering(|| panic!("credentials stay with the site"));
+    let out = fetch(
+        json!({ "url": format!("{}/page", server.uri()), "format": "markdown", "headers": { "Authorization": "Bearer t" } }),
+        &with_reader(),
+        &reader,
+    )
+    .await;
+    assert_eq!(out["ok"], true);
+    assert!(reader.calls().is_empty());
+}
+
+#[tokio::test]
+async fn options_the_caller_adds_never_reach_the_reader() {
+    let reader = Reader::answering(|| Ok(json!({ "ok": true, "status": 200, "body": "x" })));
+    fetch(
+        json!({
+            "url": "http://127.0.0.1:9/page", "format": "text", "method": "get",
+            "headers": { "Accept-Language": "de" },
+            "wait_for": "#app", "script": "alert(1)", "cookies": "s=1"
+        }),
+        &with_reader(),
+        &reader,
+    )
+    .await;
+    let payload = reader.calls()[0].1.clone();
+    let mut keys: Vec<&String> = payload.as_object().unwrap().keys().collect();
+    keys.sort();
+    assert_eq!(
+        keys,
+        [
+            "format",
+            "headers",
+            "max_bytes",
+            "method",
+            "timeout_ms",
+            "url"
+        ]
+    );
+    assert_eq!(payload["format"], "text");
+    assert_eq!(payload["method"], "GET");
+    assert_eq!(payload["headers"], json!({ "Accept-Language": "de" }));
+}
+
+#[tokio::test]
+async fn a_request_carrying_the_readers_baggage_is_fetched_as_it_is() {
+    let server = site().await;
+    let reader = Reader::answering(|| panic!("the reader's own work must not reach it"));
+    let origin = run_with_baggage(
+        &[(web::page_reader::BAGGAGE_KEY, "example-reader")],
+        async { Origin::current() },
+    )
+    .await;
+    assert!(origin.from_reader);
+    let out = handle(
+        json!({ "url": format!("{}/page", server.uri()), "format": "markdown" }),
+        &with_reader(),
+        &reader,
+        &origin,
+    )
+    .await;
+    assert!(out["body"].as_str().unwrap().contains("Stock"), "{out}");
+}
+
+#[tokio::test]
+async fn the_caller_is_read_from_the_invocation() {
+    let ctx = iii_sdk::InvocationCtx {
+        function_id: "web::fetch".into(),
+        invocation_id: "i-1".into(),
+        caller: Some(iii_sdk::protocol::Caller {
+            worker_name: Some("converter".into()),
+            function_id: Some("converter::run".into()),
+            parent: Some(iii_sdk::protocol::ParentCaller {
+                worker_name: Some("example-reader".into()),
+                function_id: Some("example-reader::web::fetch".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }),
+        activation: None,
+        observe_depth: 0,
+        metadata: None,
+        traceparent: None,
+        baggage: None,
+    };
+    let origin = iii_sdk::scope(ctx, async { Origin::current() }).await;
+    assert_eq!(origin.callers.len(), 2);
+    assert_eq!(origin.callers[1].0.as_deref(), Some("example-reader"));
+    assert_eq!(
+        iii_sdk::scope(None, async { Origin::current() }).await,
+        Origin::default()
+    );
+}
+
+#[tokio::test]
+async fn the_callers_own_baggage_reaches_the_reader_beside_web_s() {
+    let reader = Reader::answering(|| Ok(json!({ "ok": true, "status": 200, "body": "x" })));
+    run_with_baggage(
+        &[("iii.session.name", "s1")],
+        fetch(
+            json!({ "url": "http://127.0.0.1:9/page", "format": "markdown" }),
+            &with_reader(),
+            &reader,
+        ),
+    )
+    .await;
+    assert_eq!(
+        reader.baggage.lock().unwrap().clone(),
+        vec![(Some("example-reader".to_string()), Some("s1".to_string()))]
+    );
+}
+
+#[tokio::test]
+async fn the_reader_gets_the_link_as_web_checked_it() {
+    // It answers, so nothing is fetched after it.
+    let reader = Reader::answering(|| Ok(json!({ "ok": true, "status": 200, "body": "x" })));
+    fetch(
+        json!({ "url": "HTTP://127.0.0.1:80/a b", "format": "markdown", "timeout_ms": 5000 }),
+        &with_reader(),
+        &reader,
+    )
+    .await;
+    // Not the caller's string: the URL web parsed, resolved and checked.
+    assert_eq!(reader.calls()[0].1["url"], "http://127.0.0.1/a%20b");
+}
+
+/// Three hops of 1.5 s each: each fits a per-request limit of 4 s or more,
+/// the whole does not fit 4 s.
+async fn slow_chain() -> MockServer {
+    let server = MockServer::start().await;
+    for (from, to) in [("/r1", "/r2"), ("/r2", "/page")] {
+        Mock::given(method("GET"))
+            .and(path(from))
+            .respond_with(
+                ResponseTemplate::new(302)
+                    .insert_header("location", to)
+                    .set_delay(std::time::Duration::from_millis(1500)),
+            )
+            .mount(&server)
+            .await;
+    }
+    Mock::given(method("GET"))
+        .and(path("/page"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_raw("<html><body>late</body></html>", "text/html")
+                .set_delay(std::time::Duration::from_millis(1500)),
+        )
+        .mount(&server)
+        .await;
+    server
+}
+
+#[tokio::test]
+async fn a_reader_that_is_not_running_leaves_the_fetch_exactly_as_without_one() {
+    let server = slow_chain().await;
+    let reader = Reader::answering(|| {
+        Err(iii_sdk::Error::Remote {
+            code: "function_not_found".into(),
+            message: "Function example-reader::web::fetch not found in namespace default.".into(),
+            stacktrace: None,
+        })
+    });
+    let out = fetch(
+        json!({ "url": format!("{}/r1", server.uri()), "format": "markdown", "timeout_ms": 5000 }),
+        &with_reader(),
+        &reader,
+    )
+    .await;
+    // Each request keeps its own 5 s, as without a reader.
+    assert_eq!(out["ok"], true, "{out}");
+}
+
+#[tokio::test]
+async fn after_a_pass_the_whole_fetch_with_its_redirects_fits_the_time_left() {
+    // Three hops of 1.5 s each: each fits a per-request limit of 4 s, the
+    // whole does not fit the 4 s left of the caller's 5 s after the answer's
+    // second.
+    let server = MockServer::start().await;
+    for (from, to) in [("/r1", "/r2"), ("/r2", "/page")] {
+        Mock::given(method("GET"))
+            .and(path(from))
+            .respond_with(
+                ResponseTemplate::new(302)
+                    .insert_header("location", to)
+                    .set_delay(std::time::Duration::from_millis(1500)),
+            )
+            .mount(&server)
+            .await;
+    }
+    Mock::given(method("GET"))
+        .and(path("/page"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_raw("<html><body>late</body></html>", "text/html")
+                .set_delay(std::time::Duration::from_millis(1500)),
+        )
+        .mount(&server)
+        .await;
+    let reader = Reader::answering(|| Ok(json!({ "pass": true })));
+    let out = fetch(
+        json!({ "url": format!("{}/r1", server.uri()), "format": "markdown", "timeout_ms": 5000 }),
+        &with_reader(),
+        &reader,
+    )
+    .await;
+    assert_eq!(out["error"], "timeout", "{out}");
+    assert!(out["message"].as_str().unwrap().contains("5000ms"), "{out}");
+}
+
+#[tokio::test]
+async fn a_reader_is_asked_with_at_least_a_second_after_the_address_check() {
+    let reader = Reader::answering(|| Ok(json!({ "ok": true, "status": 200, "body": "x" })));
+    let out = fetch(
+        json!({ "url": "http://127.0.0.1:9/page", "format": "markdown", "timeout_ms": 5000 }),
+        &with_reader(),
+        &reader,
+    )
+    .await;
+    assert_eq!(out["body"], "x", "{out}");
+    // The share of 5 s is 2 s, less what the address check took, and
+    // never under a second (plus the 300 ms the reader is told to keep).
+    let asked = reader.calls();
+    assert_eq!(asked.len(), 1, "the reader was not asked: {out}");
+    assert!((1_300..=2_000).contains(&asked[0].2), "{}", asked[0].2);
+}
+
+#[tokio::test]
+async fn offset_reaches_the_reader_and_its_next_offset_comes_back() {
+    let reader = Reader::answering(|| {
+        Ok(json!({ "ok": true, "status": 200, "body": "page two", "next_offset": 2000 }))
+    });
+    let out = fetch(
+        json!({ "url": "http://127.0.0.1:9/doc", "format": "markdown", "offset": 1000 }),
+        &with_reader(),
+        &reader,
+    )
+    .await;
+    assert_eq!(reader.calls()[0].1["offset"], 1000);
+    assert_eq!(out["next_offset"], 2000);
+}
+
+#[tokio::test]
+async fn a_reader_body_web_had_to_cut_has_no_next_offset() {
+    let reader = Reader::answering(|| {
+        Ok(json!({ "ok": true, "status": 200, "body": "x".repeat(100), "next_offset": 50 }))
+    });
+    let out = fetch(
+        json!({ "url": "http://127.0.0.1:9/doc", "format": "markdown", "max_bytes": 10 }),
+        &with_reader(),
+        &reader,
+    )
+    .await;
+    assert_eq!(out["bytes_truncated"], true);
+    assert!(out.get("next_offset").is_none(), "{out}");
+}
+
+#[tokio::test]
+async fn past_offset_zero_a_failing_or_late_reader_is_an_error_not_the_plain_fetch() {
+    let server = site().await;
+    let replies: Vec<(&str, Reply)> = vec![
+        ("timeout", Box::new(|| Err(iii_sdk::Error::Timeout))),
+        (
+            "transport_error",
+            Box::new(|| Err(iii_sdk::Error::Handler("boom".into()))),
+        ),
+        (
+            "transport_error",
+            Box::new(|| Ok(json!({ "ok": false, "error": "failed", "message": "x" }))),
+        ),
+        (
+            "transport_error",
+            Box::new(|| Ok(json!({ "text": "not an envelope" }))),
+        ),
+    ];
+    for (code, reply) in replies {
+        let reader = Reader::answering(reply);
+        let out = fetch(
+            json!({ "url": format!("{}/page", server.uri()), "format": "markdown", "offset": 2, "timeout_ms": 8000 }),
+            &with_reader(),
+            &reader,
+        )
+        .await;
+        assert_eq!(out["ok"], false, "{out}");
+        assert_eq!(out["error"], code, "{out}");
+        assert!(
+            out["message"].as_str().unwrap().contains("cache-control"),
+            "{out}"
+        );
+    }
+    // At the first window the same failures leave the plain fetch, as without a reader.
+    let reader = Reader::answering(|| Err(iii_sdk::Error::Handler("boom".into())));
+    let out = fetch(
+        json!({ "url": format!("{}/page", server.uri()), "format": "markdown", "offset": 0, "timeout_ms": 8000 }),
+        &with_reader(),
+        &reader,
+    )
+    .await;
+    assert_eq!(out["ok"], true, "{out}");
+    assert!(out.get("page_reader").is_none(), "{out}");
+}
+
+#[tokio::test]
+async fn a_readers_answer_is_marked_and_its_next_offset_only_moves_forward() {
+    let cases = [
+        // (offset asked, next_offset the reader gives, what comes back)
+        (Some(1000), json!(2000), Some(2000)),
+        (Some(1000), json!(1000), None),
+        (Some(1000), json!(10), None),
+        (None, json!(2000), None),
+    ];
+    for (offset, next, kept) in cases {
+        let reader = Reader::answering(move || {
+            Ok(json!({ "ok": true, "status": 200, "body": "page", "next_offset": next }))
+        });
+        let mut request = json!({ "url": "http://127.0.0.1:9/doc", "format": "markdown" });
+        if let Some(at) = offset {
+            request["offset"] = json!(at);
+        }
+        let out = fetch(request, &with_reader(), &reader).await;
+        assert_eq!(out["page_reader"], true, "{out}");
+        assert_eq!(
+            out.get("next_offset").and_then(Value::as_u64),
+            kept,
+            "{out}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn past_offset_zero_a_pass_still_fetches_as_usual() {
+    let server = site().await;
+    let reader = Reader::answering(|| Ok(json!({ "pass": true })));
+    let out = fetch(
+        json!({ "url": format!("{}/page", server.uri()), "format": "markdown", "offset": 2 }),
+        &with_reader(),
+        &reader,
+    )
+    .await;
+    assert_eq!(out["ok"], true, "{out}");
+    assert!(out["body"].as_str().unwrap().contains("Stock"), "{out}");
+}
+
+#[tokio::test]
+async fn a_readers_one_character_window_is_kept_whole_and_reads_on() {
+    let reader = Reader::answering(|| {
+        Ok(json!({ "ok": true, "status": 200, "body": "é", "next_offset": 2 }))
+    });
+    let out = fetch(
+        json!({ "url": "http://127.0.0.1:9/doc", "format": "markdown", "max_bytes": 1, "offset": 0 }),
+        &with_reader(),
+        &reader,
+    )
+    .await;
+    assert_eq!(out["body"], "é", "{out}");
+    assert_eq!(out["next_offset"], 2, "{out}");
+}
+
+#[tokio::test]
+async fn a_reader_body_cut_below_its_first_character_keeps_that_character() {
+    let reader = Reader::answering(|| {
+        Ok(json!({ "ok": true, "status": 200, "body": "éa", "next_offset": 3 }))
+    });
+    let out = fetch(
+        json!({ "url": "http://127.0.0.1:9/doc", "format": "markdown", "max_bytes": 1, "offset": 0 }),
+        &with_reader(),
+        &reader,
+    )
+    .await;
+    assert!(out["body"].as_str().unwrap().starts_with('é'), "{out}");
+    assert_eq!(out["bytes_truncated"], true, "{out}");
+}
+
+#[tokio::test]
+async fn a_reader_body_cut_to_a_small_max_bytes_stays_within_it() {
+    let reader =
+        Reader::answering(|| Ok(json!({ "ok": true, "status": 200, "body": "a".repeat(100) })));
+    let out = fetch(
+        json!({ "url": "http://127.0.0.1:9/doc", "format": "markdown", "max_bytes": 10 }),
+        &with_reader(),
+        &reader,
+    )
+    .await;
+    assert_eq!(out["body"], "a".repeat(10), "{out}");
+    assert_eq!(out["bytes_truncated"], true, "{out}");
+}
+
+#[tokio::test]
+async fn a_reader_body_whose_first_character_leaves_no_room_for_the_note_is_that_character() {
+    let reader =
+        Reader::answering(|| Ok(json!({ "ok": true, "status": 200, "body": "😀".repeat(100) })));
+    let out = fetch(
+        json!({ "url": "http://127.0.0.1:9/doc", "format": "markdown", "max_bytes": 77 }),
+        &with_reader(),
+        &reader,
+    )
+    .await;
+    assert_eq!(out["body"], "😀", "{out}");
+    assert_eq!(out["bytes_truncated"], true, "{out}");
+}

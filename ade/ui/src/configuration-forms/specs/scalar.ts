@@ -677,6 +677,12 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
             defaultValue: true,
           }),
           toggle('inject_guidance', 'Inject guidance', guidanceDescription, { defaultValue: true }),
+          text(
+            'page_reader',
+            'Page reader',
+            'Worker that web::fetch asks first for page reads (format markdown or text): a plain worker name, not web; empty for none.',
+            { optional: true },
+          ),
         ],
       },
     ],
@@ -690,6 +696,7 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
       'user_agent',
       'allow_loopback',
       'inject_guidance',
+      'page_reader',
     ],
   },
   {
