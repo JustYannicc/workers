@@ -1,0 +1,117 @@
+//! `tailscale::keys::*` against a stand-in API: a key's value never comes back.
+
+mod stand_in;
+
+use serde_json::json;
+use stand_in::{hook_token, world};
+use tailscale::functions::keys::{self, CreateInput, KeyInput, KeyType, ListInput};
+use wiremock::matchers::{body_partial_json, method, path, query_param};
+use wiremock::{Mock, ResponseTemplate};
+
+fn create_input(name: &str) -> CreateInput {
+    CreateInput {
+        store_as: name.into(),
+        key_type: KeyType::Auth,
+        description: Some("hub".into()),
+        reusable: false,
+        ephemeral: false,
+        preauthorized: true,
+        tags: vec!["tag:hub".into()],
+        scopes: vec![],
+        expiry_seconds: Some(3600),
+        consumers: vec!["installer".into()],
+    }
+}
+
+#[tokio::test]
+async fn a_new_key_is_stored_and_only_its_reference_returned() {
+    let w = world(hook_token(), |_| {}).await;
+    Mock::given(method("POST"))
+        .and(path("/api/v2/tailnet/-/keys"))
+        .and(body_partial_json(json!({
+            "keyType": "auth",
+            "expirySeconds": 3600,
+            "capabilities": {"devices": {"create": {"preauthorized": true, "tags": ["tag:hub"]}}},
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id": "k123",
+            "key": "tskey-auth-k123-VALUE",
+            "created": "2026-12-08T10:00:00Z",
+            "expires": "2026-12-08T11:00:00Z",
+            "capabilities": {"devices": {"create": {"preauthorized": true, "tags": ["tag:hub"]}}},
+        })))
+        .expect(1)
+        .mount(&w.server)
+        .await;
+
+    let created = keys::create(&w.api, create_input("HUB_AUTH_KEY"))
+        .await
+        .unwrap();
+    assert_eq!(created.secret, "secret://HUB_AUTH_KEY");
+    assert_eq!(created.key.id, "k123");
+    assert!(created.key.preauthorized);
+    assert!(!serde_json::to_string(&created).unwrap().contains("VALUE"));
+
+    let engine = w.engine.lock().unwrap();
+    let (value, consumers) = engine.secrets.get("HUB_AUTH_KEY").unwrap();
+    assert_eq!(value, "tskey-auth-k123-VALUE");
+    assert_eq!(
+        consumers,
+        &vec!["tailscale".to_string(), "installer".to_string()]
+    );
+}
+
+#[tokio::test]
+async fn a_taken_name_is_refused_before_a_key_is_minted() {
+    let w = world(hook_token(), |_| {}).await;
+    w.engine.lock().unwrap().secrets.insert(
+        "HUB_AUTH_KEY".into(),
+        ("old".into(), vec!["tailscale".into()]),
+    );
+    let error = keys::create(&w.api, create_input("HUB_AUTH_KEY"))
+        .await
+        .unwrap_err();
+    assert!(error.starts_with("secret_exists:"), "{error}");
+    assert!(w.server.received_requests().await.unwrap().is_empty());
+    assert_eq!(w.engine.lock().unwrap().secrets["HUB_AUTH_KEY"].0, "old");
+}
+
+#[tokio::test]
+async fn listing_never_shows_a_value() {
+    let w = world(hook_token(), |_| {}).await;
+    Mock::given(method("GET"))
+        .and(path("/api/v2/tailnet/-/keys"))
+        .and(query_param("all", "true"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "keys": [
+                {"id": "k1", "keyType": "auth", "description": "a", "key": "tskey-auth-LEAK"},
+                {"id": "k2", "keyType": "client", "scopes": ["devices:core"], "secret": "LEAK2"},
+            ]
+        })))
+        .mount(&w.server)
+        .await;
+    let listed = keys::list(&w.api, ListInput { all: true }).await.unwrap();
+    assert_eq!(listed.keys.len(), 2);
+    assert_eq!(listed.keys[1].scopes, vec!["devices:core"]);
+    assert!(!serde_json::to_string(&listed).unwrap().contains("LEAK"));
+}
+
+#[tokio::test]
+async fn delete_names_the_key() {
+    let w = world(hook_token(), |_| {}).await;
+    Mock::given(method("DELETE"))
+        .and(path("/api/v2/tailnet/-/keys/k1"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&w.server)
+        .await;
+    let deleted = keys::delete(
+        &w.api,
+        KeyInput {
+            key_id: "k1".into(),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(deleted.deleted);
+}

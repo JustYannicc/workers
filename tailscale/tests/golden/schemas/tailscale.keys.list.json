@@ -1,0 +1,114 @@
+{
+  "description": "List the tailnet's auth keys and OAuth clients (with all=true, every user's), without their values.",
+  "function_id": "tailscale::keys::list",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "all": {
+        "default": false,
+        "description": "Every user's keys, not only the credential owner's.",
+        "type": "boolean"
+      }
+    },
+    "title": "ListInput",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Key": {
+        "properties": {
+          "created": {
+            "description": "When it was created (RFC 3339).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": {
+            "description": "Description given at creation.",
+            "type": "string"
+          },
+          "ephemeral": {
+            "description": "Auth keys: devices it adds are removed once offline.",
+            "type": "boolean"
+          },
+          "expires": {
+            "description": "When it expires (RFC 3339).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "Key id.",
+            "type": "string"
+          },
+          "invalid": {
+            "description": "Whether it can no longer be used.",
+            "type": "boolean"
+          },
+          "key_type": {
+            "description": "`auth` (adds devices), `client` (an OAuth client), `api` (an API access token) or `federated`.",
+            "type": "string"
+          },
+          "preauthorized": {
+            "description": "Auth keys: devices it adds need no approval.",
+            "type": "boolean"
+          },
+          "reusable": {
+            "description": "Auth keys: usable more than once.",
+            "type": "boolean"
+          },
+          "revoked": {
+            "description": "When it was revoked, if it was.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "scopes": {
+            "description": "OAuth clients: granted scopes.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "tags": {
+            "description": "Tags given to the devices it adds, or that an OAuth client may set.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "description",
+          "ephemeral",
+          "id",
+          "invalid",
+          "key_type",
+          "preauthorized",
+          "reusable",
+          "scopes",
+          "tags"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "keys": {
+        "description": "Keys, without values.",
+        "items": {
+          "$ref": "#/definitions/Key"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "keys"
+    ],
+    "title": "ListOutput",
+    "type": "object"
+  }
+}

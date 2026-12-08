@@ -3,7 +3,7 @@ name: tailscale
 description: >-
   Operate this host's Tailscale node and administer the whole tailnet from iii:
   connectivity and peers, exit nodes and preferences, Serve and Funnel,
-  Taildrop, certificates, and through the admin API every device
+  Taildrop, certificates, and through the admin API every device, auth key,
   and its routes. Use it for anything a person
   would otherwise do with the `tailscale` CLI, the Tailscale app or the admin
   console.
@@ -40,7 +40,8 @@ unless `serve::reset` is called with `confirm=true`.
 - A person wants to send a file to another device or collect files from the
   Taildrop inbox, get an HTTPS certificate for this node, switch accounts,
   check tailnet lock, or update the client.
-- A person wants a device approved, tagged or removed, or its routes enabled.
+- A person wants a device approved, tagged or removed, its routes enabled, or an
+  auth key.
 
 ## Boundaries
 
@@ -63,6 +64,7 @@ unless `serve::reset` is called with `confirm=true`.
 - The worker does not run `tailscale ssh`, `nc`, or `web`, and it does not
   edit the tailnet policy file.
 - Tag and route changes can cut devices off, the person's own included.
+- No function returns a key: `keys::create` returns `secret://NAME`.
 
 ## Functions
 
@@ -109,3 +111,4 @@ Tailnet (admin API):
 
 - `tailscale::devices::list` / `tailscale::devices::get` / `tailscale::devices::routes::list` — every device: owner, OS, tags, online, last seen, key expiry, routes and exit node.
 - `tailscale::devices::authorize` / `tailscale::devices::delete` / `tailscale::devices::expire` / `tailscale::devices::rename` / `tailscale::devices::tags::set` / `tailscale::devices::ip::set` / `tailscale::devices::key-expiry::set` / `tailscale::devices::routes::set` — approve, remove or expire a device; change its name, tags, IPv4 or key expiry; enable its subnet routes or exit node.
+- `tailscale::keys::list` / `tailscale::keys::get` / `tailscale::keys::create` / `tailscale::keys::delete` — auth keys and OAuth clients; a new value is stored, never returned.

@@ -33,3 +33,5 @@ rules:
   - tailscale::devices::list
   - tailscale::devices::get
   - tailscale::devices::routes::list
+  - tailscale::keys::list
+  - tailscale::keys::get
