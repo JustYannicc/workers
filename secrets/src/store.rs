@@ -210,7 +210,17 @@ struct Write<'a> {
     value: &'a SecretString,
     consumers: Option<Vec<String>>,
     description: Option<Option<String>>,
+    /// The worker that creates it with `secrets::compare-and-set`, kept
+    /// as `created_by` on a new record.
+    created_by: Option<&'a str>,
+    /// Refuses the write on the record as it is under the vault lock
+    /// (`None` when there is none), checked again at the commit.
+    check: Option<&'a RecordCheck<'a>>,
 }
+
+/// A caller check on a record as it is under the vault lock.
+pub type RecordCheck<'f> =
+    dyn Fn(Option<&SecretRecord>) -> Result<(), SecretsError> + Send + Sync + 'f;
 
 /// An item a worker keeps that no record points at, to drop once the vault
 /// lock is released.
@@ -252,7 +262,12 @@ fn commit_write(
         value,
         consumers,
         description,
+        created_by,
+        check,
     } = write;
+    if let Some(check) = check {
+        check(state.vault()?.secrets.get(name))?;
+    }
     let new_item = match &placed {
         Placed::Kept(remote) => Some(remote.clone()),
         Placed::Sealed => None,
@@ -299,6 +314,7 @@ fn commit_write(
                 updated_at: at.clone(),
                 last_resolved_at: None,
                 last_resolved_by: None,
+                created_by: created_by.map(str::to_owned),
                 hint: mask(value.expose()),
                 fingerprint: fingerprint.clone(),
                 nonce: String::new(),
@@ -701,6 +717,21 @@ impl Store {
         consumers: Option<Vec<String>>,
         description: Option<String>,
     ) -> Result<(SecretMeta, ChangedEvent), SecretsError> {
+        self.set_checked(name, value, consumers, description, &|_| Ok(()))
+            .await
+    }
+
+    /// [`Store::set`], refused when `check` refuses the record as it is
+    /// under the vault lock (`None` when there is none): before a worker is
+    /// asked, and again at the commit.
+    pub async fn set_checked(
+        &self,
+        name: &str,
+        value: &SecretString,
+        consumers: Option<Vec<String>>,
+        description: Option<String>,
+        check: &RecordCheck<'_>,
+    ) -> Result<(SecretMeta, ChangedEvent), SecretsError> {
         validate_name(name)?;
         validate_value(value)?;
         let consumers = consumers.map(normalize_consumers).transpose()?;
@@ -710,9 +741,12 @@ impl Store {
             value,
             consumers,
             description,
+            created_by: None,
+            check: Some(check),
         };
         for _ in 0..ATTEMPTS {
             let mut guard = self.state.lock().await;
+            check(guard.vault()?.secrets.get(name))?;
             let configured = guard.backend.clone();
             let current = guard.vault()?.secrets.get(name).cloned();
             let values = Values::at(current.as_ref(), self.remotes(&configured));
@@ -753,6 +787,23 @@ impl Store {
         caller: Option<&str>,
         started: Instant,
     ) -> Result<Option<ChangedEvent>, SecretsError> {
+        self.compare_and_set_checked(name, expected, value, consumers, caller, false, started)
+            .await
+    }
+
+    /// [`Store::compare_and_set`]; with `sole_creator`, a new secret's
+    /// consumers must be the caller alone, checked under the same lock.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn compare_and_set_checked(
+        &self,
+        name: &str,
+        expected: Option<&SecretString>,
+        value: &SecretString,
+        consumers: Option<Vec<String>>,
+        caller: Option<&str>,
+        sole_creator: bool,
+        started: Instant,
+    ) -> Result<Option<ChangedEvent>, SecretsError> {
         validate_name(name)?;
         validate_value(value)?;
         if let Some(expected) = expected {
@@ -781,6 +832,12 @@ impl Store {
             if !is_authorized(grants, caller) {
                 return Err(forbidden(StoreKind::Vault, name, caller, grants.is_empty()));
             }
+            if sole_creator && current.is_none() && grants.len() != 1 {
+                return Err(SecretsError::new(
+                    codes::SECRET_FORBIDDEN,
+                    "a worker creates a secret with itself as its only consumer; a manager shares it with others",
+                ));
+            }
             let expected = match (current.as_ref(), expected) {
                 (None, None) => None,
                 (Some(record), Some(expected)) => Some((record, expected)),
@@ -792,6 +849,8 @@ impl Store {
                 value,
                 consumers: current.is_none().then(|| consumers.clone()).flatten(),
                 description: None,
+                created_by: current.is_none().then_some(caller).flatten(),
+                check: None,
             };
             let values = Values::at(current.as_ref(), remotes);
             if let Values::File = values {
@@ -904,6 +963,17 @@ impl Store {
         name: &str,
         consumers: Vec<String>,
     ) -> Result<(SecretMeta, ChangedEvent), SecretsError> {
+        self.access_checked(name, consumers, |_| Ok(())).await
+    }
+
+    /// [`Store::access`], refused when `check` refuses the record as it is
+    /// under the vault lock.
+    pub async fn access_checked(
+        &self,
+        name: &str,
+        consumers: Vec<String>,
+        check: impl FnOnce(Option<&SecretRecord>) -> Result<(), SecretsError>,
+    ) -> Result<(SecretMeta, ChangedEvent), SecretsError> {
         validate_name(name)?;
         let consumers = normalize_consumers(consumers)?;
         let mut guard = self.state.lock().await;
@@ -913,6 +983,7 @@ impl Store {
             .secrets
             .get_mut(name)
             .ok_or_else(|| SecretsError::not_found(name))?;
+        check(Some(record))?;
         let at = now();
         record.consumers = consumers;
         record.updated_at = at.clone();
@@ -929,9 +1000,20 @@ impl Store {
 
     /// `None` when there was nothing to delete.
     pub async fn delete(&self, name: &str) -> Result<Option<ChangedEvent>, SecretsError> {
+        self.delete_checked(name, |_| Ok(())).await
+    }
+
+    /// [`Store::delete`], refused when `check` refuses the record as it is
+    /// under the vault lock (`None` when there is none).
+    pub async fn delete_checked(
+        &self,
+        name: &str,
+        check: impl FnOnce(Option<&SecretRecord>) -> Result<(), SecretsError>,
+    ) -> Result<Option<ChangedEvent>, SecretsError> {
         validate_name(name)?;
         let mut guard = self.state.lock().await;
         let state = &mut *guard;
+        check(state.vault()?.secrets.get(name))?;
         if !state.vault()?.secrets.contains_key(name) {
             return Ok(None);
         }
