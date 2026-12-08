@@ -184,6 +184,18 @@ cannot make consumers refetch.
    any secret does until a rotation lands (`file`: the old copy is the
    record's own `nonce` and `ciphertext`, so there is nothing to reconcile). A
    failure before the switch leaves the secret where it was.
+
+   **After the switch, until the old copy is gone,** the record keeps
+   `moved_from: {backend, backend_ref, version, switched_version}` in
+   `vault.json`, written in the same commit as the switch. A crash or a timeout
+   therefore loses nothing. When `secrets` starts, and on each `status`, it
+   resumes reconciling every record that has `moved_from`, under the name's
+   lease, and drops the field only once the old copy is removed. Writes made
+   through `secrets` after the switch take precedence. If the record's
+   `backend_version` is no longer `switched_version`, a write landed on the new
+   backend since, so the old copy is removed without being carried over, and
+   the conflict is logged with the name and both backends. A record with
+   `moved_from` is listed in `secrets::status` until it is reconciled.
 3. **`secrets::status` reports backends.** It gains
    `backends: [{id, ready, reason?, count}]`, one entry per registered backend
    and per backend that still holds secrets but is not registered
