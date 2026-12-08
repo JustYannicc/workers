@@ -4,7 +4,7 @@ description: >-
   Operate this host's Tailscale node and administer the whole tailnet from iii:
   connectivity and peers, exit nodes and preferences, Serve and Funnel,
   Taildrop, certificates, and through the admin API every device, auth key,
-  and its routes. Use it for anything a person
+  the access policy. Use it for anything a person
   would otherwise do with the `tailscale` CLI, the Tailscale app or the admin
   console.
 ---
@@ -40,8 +40,8 @@ unless `serve::reset` is called with `confirm=true`.
 - A person wants to send a file to another device or collect files from the
   Taildrop inbox, get an HTTPS certificate for this node, switch accounts,
   check tailnet lock, or update the client.
-- A person wants a device approved, tagged or removed, its routes enabled, or an
-  auth key.
+- A person wants a device approved, tagged or removed, its routes enabled, an
+  auth key, or the access policy changed.
 
 ## Boundaries
 
@@ -61,9 +61,10 @@ unless `serve::reset` is called with `confirm=true`.
   in its own settings); expect an error there.
 - `serve::add` targets must be a local port, a loopback URL, or an absolute
   path; `file::send` paths and `cert` output paths must be absolute.
-- The worker does not run `tailscale ssh`, `nc`, or `web`, and it does not
-  edit the tailnet policy file.
-- Tag and route changes can cut devices off, the person's own included.
+- The worker does not run `tailscale ssh`, `nc`, or `web`.
+- Policy, tag and route changes can cut devices off, the person's own
+  included: run `policy::validate` and `policy::preview` first, pass
+  `policy::set` the etag from `policy::get`, and undo with `policy::rollback`.
 - No function returns a key: `keys::create` returns `secret://NAME`.
 
 ## Functions
@@ -112,3 +113,4 @@ Tailnet (admin API):
 - `tailscale::devices::list` / `tailscale::devices::get` / `tailscale::devices::routes::list` — every device: owner, OS, tags, online, last seen, key expiry, routes and exit node.
 - `tailscale::devices::authorize` / `tailscale::devices::delete` / `tailscale::devices::expire` / `tailscale::devices::rename` / `tailscale::devices::tags::set` / `tailscale::devices::ip::set` / `tailscale::devices::key-expiry::set` / `tailscale::devices::routes::set` — approve, remove or expire a device; change its name, tags, IPv4 or key expiry; enable its subnet routes or exit node.
 - `tailscale::keys::list` / `tailscale::keys::get` / `tailscale::keys::create` / `tailscale::keys::delete` — auth keys and OAuth clients; a new value is stored, never returned.
+- `tailscale::policy::get` / `tailscale::policy::validate` / `tailscale::policy::preview` / `tailscale::policy::set` / `tailscale::policy::rollback` — read the access policy, test a draft, see which rules match, save a validated one, undo the last save.

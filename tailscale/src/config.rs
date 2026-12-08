@@ -65,6 +65,10 @@ pub struct ApiConfig {
     pub api_key: String,
     /// Maximum time for one admin API request.
     pub timeout_ms: u64,
+    /// Access-policy tests every policy this worker saves must also pass, in the
+    /// policy file's `tests` shape (`{"src": …, "accept": […], "deny": […]}`).
+    /// Use them to keep yourself from being locked out.
+    pub policy_required_tests: Vec<serde_json::Value>,
 }
 
 impl Default for ApiConfig {
@@ -78,6 +82,7 @@ impl Default for ApiConfig {
             oauth_scopes: String::new(),
             api_key: String::new(),
             timeout_ms: 20_000,
+            policy_required_tests: Vec::new(),
         }
     }
 }
@@ -106,6 +111,15 @@ impl ApiConfig {
         }
         if !self.oauth_client_secret.is_empty() && self.oauth_client_id.trim().is_empty() {
             return Err("api.oauth_client_secret needs api.oauth_client_id".to_string());
+        }
+        for test in &self.policy_required_tests {
+            if test
+                .get("src")
+                .and_then(serde_json::Value::as_str)
+                .is_none()
+            {
+                return Err("each api.policy_required_tests entry needs a `src`".to_string());
+            }
         }
         Ok(())
     }

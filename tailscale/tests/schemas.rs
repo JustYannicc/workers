@@ -77,6 +77,11 @@ fn catalog_lists_all_functions_in_registration_order() {
             "tailscale::keys::get",
             "tailscale::keys::create",
             "tailscale::keys::delete",
+            "tailscale::policy::get",
+            "tailscale::policy::validate",
+            "tailscale::policy::preview",
+            "tailscale::policy::set",
+            "tailscale::policy::rollback",
         ]
     );
 }

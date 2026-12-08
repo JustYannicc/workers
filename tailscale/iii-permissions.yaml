@@ -35,3 +35,6 @@ rules:
   - tailscale::devices::routes::list
   - tailscale::keys::list
   - tailscale::keys::get
+  - tailscale::policy::get
+  - tailscale::policy::validate
+  - tailscale::policy::preview

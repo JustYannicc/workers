@@ -83,10 +83,15 @@ fn answer(shared: &Shared, function_id: &str, payload: Value) -> Result<Value, S
             Ok(json!({ "swapped": true }))
         }
         "state::claim-namespace" => {
+            let mut claimed = false;
             for scope in payload["scopes"].as_array().into_iter().flatten() {
-                engine.claimed.push(scope.as_str().unwrap().to_string());
+                let scope = scope.as_str().unwrap().to_string();
+                if !engine.claimed.contains(&scope) {
+                    engine.claimed.push(scope);
+                    claimed = true;
+                }
             }
-            Ok(json!({ "claimed": true }))
+            Ok(json!({ "claimed": claimed }))
         }
         "tailscale::state::get" => {
             let key = (text("scope"), text("key"));
@@ -108,7 +113,11 @@ fn answer(shared: &Shared, function_id: &str, payload: Value) -> Result<Value, S
             if !matches {
                 return Ok(json!({ "swapped": false, "current": current }));
             }
-            engine.state.insert(key, payload["value"].clone());
+            if payload["value"].is_null() {
+                engine.state.remove(&key);
+            } else {
+                engine.state.insert(key, payload["value"].clone());
+            }
             Ok(json!({ "swapped": true }))
         }
         other => Err(format!("remote error (function_not_found): {other}")),
