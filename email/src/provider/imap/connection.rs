@@ -17,6 +17,7 @@ use crate::config::{ImapConfig, WorkerConfig};
 use crate::events::dispatcher::EventDispatcher;
 
 use super::Session;
+use super::resume::{Place, Resume};
 
 pub async fn open_and_select(
     account: &str,
@@ -24,11 +25,22 @@ pub async fn open_and_select(
     cfg: &ImapConfig,
     connect_timeout_ms: u64,
 ) -> Result<Session, Error> {
-    let cred = match cfg.credential() {
-        Some(cred) => cred,
-        None => fetch_credential(account).await?,
-    };
+    let cred = credential(account, cfg).await?;
     open_and_select_with_cred(account, folder, cfg, connect_timeout_ms, &cred).await
+}
+
+async fn credential(account: &str, cfg: &ImapConfig) -> Result<Value, Error> {
+    match cfg.credential() {
+        Some(cred) => Ok(cred),
+        None => fetch_credential(account).await,
+    }
+}
+
+/// The login a credential signs in with.
+fn login(cred: &Value) -> Result<&str, Error> {
+    cred.get("username")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| handler_err("E608", "credential missing `username`"))
 }
 
 pub async fn open_and_select_with_cred(
@@ -38,10 +50,7 @@ pub async fn open_and_select_with_cred(
     connect_timeout_ms: u64,
     cred: &Value,
 ) -> Result<Session, Error> {
-    let user = cred
-        .get("username")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| handler_err("E608", "credential missing `username`"))?;
+    let user = login(cred)?;
     let pass = cred
         .get("password")
         .and_then(|v| v.as_str())
@@ -117,6 +126,7 @@ pub async fn run_until_shutdown(
     folder: String,
     cfg: Arc<WorkerConfig>,
     dispatcher: Arc<dyn EventDispatcher>,
+    resume: Resume,
 ) {
     let acct_cfg = match cfg.accounts.get(&account) {
         Some(a) => a.clone(),
@@ -144,18 +154,26 @@ pub async fn run_until_shutdown(
             super::reconnect::backoff(connect_attempt).await;
         }
 
-        let session = match open_and_select(
-            &account,
-            &folder,
-            &imap_cfg,
-            cfg.limits.imap_connect_timeout_ms,
-        )
-        .await
-        {
-            Ok(s) => {
+        // The login is read anew on every pass: a credential that now signs
+        // in to another mailbox gets that mailbox's mark.
+        let opened = async {
+            let cred = credential(&account, &imap_cfg).await?;
+            let session = open_and_select_with_cred(
+                &account,
+                &folder,
+                &imap_cfg,
+                cfg.limits.imap_connect_timeout_ms,
+                &cred,
+            )
+            .await?;
+            Ok::<_, Error>((session, login(&cred)?.to_string()))
+        }
+        .await;
+        let (session, login) = match opened {
+            Ok(opened) => {
                 let mut g = attempts.lock().await;
                 *g = 0;
-                s
+                opened
             }
             Err(e) => {
                 tracing::warn!(
@@ -172,10 +190,21 @@ pub async fn run_until_shutdown(
         };
 
         // Hand the session to the IDLE loop; returns only when the connection
-        // dies or shutdown fires. No timer-based polling inside.
-        if let Err(e) =
-            super::idle::run(session, dispatcher.clone(), account.clone(), folder.clone()).await
-        {
+        // dies or shutdown fires. No timer-based polling inside. It logs in
+        // anew above on every pass, then catches up from the stored mark.
+        let feed = super::idle::Feed {
+            dispatcher: dispatcher.clone(),
+            marks: resume.marks.clone(),
+            place: Place {
+                account: account.clone(),
+                host: imap_cfg.host.clone(),
+                port: imap_cfg.port,
+                login,
+                folder: folder.clone(),
+            },
+            max_catch_up: resume.max_catch_up.clone(),
+        };
+        if let Err(e) = super::idle::run(session, feed).await {
             tracing::warn!(account = %account, folder = %folder, error = %e, "imap IDLE loop exited");
         }
 

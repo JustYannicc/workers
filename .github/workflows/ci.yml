@@ -370,10 +370,13 @@ jobs:
 
       # iii-cloud: its real-engine tests (delivery, traces: a secret value is
       # not recorded) need III_ENGINE_BIN. Under CI=true they fail without it.
-      - name: Install pinned iii engine (iii-cloud)
-        if: matrix.worker == 'iii-cloud'
+      # email: its new-mail and mark-store tests run against an engine.
+      - name: Install pinned iii engine (iii-cloud, email)
+        if: matrix.worker == 'iii-cloud' || matrix.worker == 'email'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # email runs iii-sdk 0.27: the engine of the same minor.
+          VERSION: ${{ matrix.worker == 'email' && '0.27.1' || '' }}
         run: |
           set -euo pipefail
           curl -fsSL https://install.iii.dev/iii/main/install.sh -o /tmp/install-iii.sh
