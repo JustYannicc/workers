@@ -324,10 +324,12 @@ the cookies the tab's current page would send, so a cookie scoped to another
 path (a sign-in provider's `Path=/auth` refresh cookie) or another host of the
 site is left out. To save and restore a tab's session, name the pages whose
 cookies you need: `urls` takes up to 32 absolute http(s) URLs and covers every
-cookie a request to one of them would send. Each URL must be one the session
-could navigate to (`allowed_schemes` and the origin policy's `access`), so
-`urls` reaches no cookie of a site the tab may not visit. URLs with a user or
-password are refused, and a refused URL is named by its index, not repeated.
+cookie a request to one of them would send, on this site or another (a
+sign-in provider). Each URL passes the checks navigation does
+(`allowed_schemes` and the origin policy's `access`). Origin policies match
+whole origins while cookies ignore the port, so deny every port and scheme of
+a host whose cookies `urls` must not reach. URLs with a user or password are
+refused, and a refused URL is named by its index, not repeated.
 
 File transfer functions:
 
