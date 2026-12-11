@@ -420,3 +420,40 @@ async fn a_route_can_have_an_http_proxy_behind_the_same_gate() {
     );
     assert!(gate_forwards(http_port).await);
 }
+
+#[tokio::test]
+async fn a_route_without_its_key_starts_nothing_and_asks_once_a_minute() {
+    let rig = rig_with(OnDown::FailClosed, &["home"], |r| {
+        r.auth_key = "secret://NOT_THERE".into();
+    })
+    .await;
+    rig.egress.tick().await;
+    rig.egress.tick().await;
+    let state = status(&rig);
+    assert!(!state.up);
+    assert!(
+        state
+            .reason
+            .as_deref()
+            .unwrap_or("")
+            .contains("nothing is started"),
+        "{state:?}"
+    );
+    assert!(
+        !rig.dir.join("tailscaled.args").exists(),
+        "no daemon was started"
+    );
+    assert!(
+        std::net::TcpStream::connect(("127.0.0.1", rig.port)).is_err(),
+        "the route's port is not even open"
+    );
+    let asked = rig
+        .engine
+        .lock()
+        .unwrap()
+        .calls
+        .iter()
+        .filter(|(f, _)| f == "secrets::resolve")
+        .count();
+    assert_eq!(asked, 1, "the key is looked for once, not on every pass");
+}

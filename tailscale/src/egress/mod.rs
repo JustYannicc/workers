@@ -144,7 +144,12 @@ pub struct Egress {
     runtimes: tokio::sync::Mutex<HashMap<String, Runtime>>,
     states: Arc<RwLock<BTreeMap<String, RouteState>>>,
     http: Mutex<Option<(u16, reqwest::Client)>>,
+    /// Routes waiting for their auth key: when it was last looked for, and why it was not there.
+    waiting: Mutex<HashMap<String, (Instant, String)>>,
 }
+
+/// How often a route that cannot start yet looks for its auth key again.
+const KEY_RECHECK: Duration = Duration::from_secs(60);
 
 fn now_unix() -> u64 {
     SystemTime::now()
@@ -166,6 +171,7 @@ impl Egress {
             runtimes: tokio::sync::Mutex::new(HashMap::new()),
             states: Arc::new(RwLock::new(BTreeMap::new())),
             http: Mutex::new(None),
+            waiting: Mutex::new(HashMap::new()),
         }
     }
 
@@ -201,6 +207,18 @@ impl Egress {
             .retain(|name, _| settings.egress.routes.contains_key(name));
         for (name, route) in &settings.egress.routes {
             if !runtimes.contains_key(name) {
+                // A route whose node has never joined starts nothing (no daemon, no ports) until
+                // its auth key is there.
+                let joined = settings
+                    .egress
+                    .state_root()
+                    .join(name)
+                    .join("tailscaled.state")
+                    .exists();
+                if !joined && let Err(reason) = self.key_ready(name, route).await {
+                    self.publish(name, route, None, false, Some(reason), Hint::default());
+                    continue;
+                }
                 match self.start_runtime(name, route).await {
                     Ok(runtime) => {
                         runtimes.insert(name.clone(), runtime);
@@ -213,6 +231,49 @@ impl Egress {
             }
             let runtime = runtimes.get_mut(name).expect("inserted above");
             self.step(&settings, name, runtime).await;
+        }
+    }
+
+    /// Whether the route's auth key resolves, asked at most once a minute and logged only when
+    /// the answer changes.
+    async fn key_ready(&self, name: &str, route: &RouteConfig) -> Result<(), String> {
+        let previous = self.waiting.lock().unwrap().get(name).cloned();
+        if let Some((at, reason)) = &previous
+            && at.elapsed() < KEY_RECHECK
+        {
+            return Err(reason.clone());
+        }
+        let outcome = if route.auth_key.is_empty() {
+            Err(
+                "the route's node has not joined and the route has no auth_key: nothing is started"
+                    .to_string(),
+            )
+        } else {
+            crate::api::secrets::resolve(&self.engine, &route.auth_key)
+                .await
+                .map(|_| ())
+                .map_err(|_| {
+                    format!(
+                        "the route's node has not joined and its auth key {} is not available: nothing is started",
+                        route.auth_key
+                    )
+                })
+        };
+        match outcome {
+            Ok(()) => {
+                self.waiting.lock().unwrap().remove(name);
+                Ok(())
+            }
+            Err(reason) => {
+                if previous.as_ref().map(|(_, r)| r) != Some(&reason) {
+                    tracing::warn!(route = name, %reason, "egress route waits for its auth key");
+                }
+                self.waiting
+                    .lock()
+                    .unwrap()
+                    .insert(name.to_string(), (Instant::now(), reason.clone()));
+                Err(reason)
+            }
         }
     }
 
