@@ -7,6 +7,8 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::config::{WorkerConfig, origin_policy_for};
+
 /// One cookie as read from or written to the session. A subset of the CDP
 /// cookie shape: what a person setting a cookie actually provides.
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
@@ -82,9 +84,15 @@ pub struct CookiesClearOutput {
 
 /// Check a caller's `urls` before they reach `Network.getCookies`: a
 /// non-empty list of at most [`MAX_URLS`] absolute http(s) URLs with a host
-/// and no userinfo. Errors name the entry by index and never repeat it, since
-/// a URL can carry a token.
-pub fn check_urls(urls: Option<Vec<String>>) -> Result<Option<Vec<String>>, String> {
+/// and no userinfo, each one a URL the session could navigate to
+/// (`allowed_schemes`, and the origin policy's `access`), so `urls` reaches
+/// no cookie a page of the session could not. Errors name the entry by index
+/// with a fixed reason and never repeat any part of it, since a URL can carry
+/// a token.
+pub fn check_urls(
+    config: &WorkerConfig,
+    urls: Option<Vec<String>>,
+) -> Result<Option<Vec<String>>, String> {
     let Some(urls) = urls else {
         return Ok(None);
     };
@@ -99,33 +107,54 @@ pub fn check_urls(urls: Option<Vec<String>>) -> Result<Option<Vec<String>>, Stri
     }
     urls.iter()
         .enumerate()
-        .map(|(i, raw)| {
-            let target = crate::ssrf::parse_target(raw).map_err(|e| format!("urls[{i}]: {e}"))?;
-            if !target.url.username().is_empty() || target.url.password().is_some() {
-                return Err(format!("urls[{i}]: credentials in a URL are not accepted"));
-            }
-            Ok(target.url.to_string())
-        })
+        .map(|(i, raw)| check_url(config, raw).map_err(|reason| format!("urls[{i}]: {reason}")))
         .collect::<Result<Vec<_>, _>>()
         .map(Some)
 }
 
+fn check_url(config: &WorkerConfig, raw: &str) -> Result<String, &'static str> {
+    let url = url::Url::parse(raw).map_err(|_| "not an absolute URL")?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err("not an http(s) URL");
+    }
+    if !config.allowed_schemes.iter().any(|s| s == url.scheme()) {
+        return Err("its scheme is not in allowed_schemes");
+    }
+    if url.host_str().is_none_or(str::is_empty) {
+        return Err("has no host");
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("credentials in a URL are not accepted");
+    }
+    if !origin_policy_for(config, url.as_str()).access {
+        return Err("its origin is denied by the origin policy (access)");
+    }
+    Ok(url.into())
+}
+
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use super::*;
+    use crate::config::{OriginPolicy, OriginPolicyDecision};
 
     fn urls(list: &[&str]) -> Option<Vec<String>> {
         Some(list.iter().map(|s| s.to_string()).collect())
     }
 
+    fn check(list: Option<Vec<String>>) -> Result<Option<Vec<String>>, String> {
+        check_urls(&WorkerConfig::default(), list)
+    }
+
     #[test]
     fn omitted_urls_mean_the_current_page() {
-        assert_eq!(check_urls(None), Ok(None));
+        assert_eq!(check(None), Ok(None));
     }
 
     #[test]
     fn http_and_https_urls_pass() {
-        let checked = check_urls(urls(&[
+        let checked = check(urls(&[
             "https://example.com/auth/refresh",
             "http://127.0.0.1:8080/",
             "https://api.example.com",
@@ -143,11 +172,27 @@ mod tests {
 
     #[test]
     fn an_empty_or_oversized_list_is_refused() {
-        assert!(check_urls(Some(Vec::new())).is_err());
+        assert!(check(Some(Vec::new())).is_err());
         let many = vec!["https://example.com/".to_string(); MAX_URLS + 1];
-        assert!(check_urls(Some(many)).is_err());
+        assert!(check(Some(many)).is_err());
         let most = vec!["https://example.com/".to_string(); MAX_URLS];
-        assert!(check_urls(Some(most)).is_ok());
+        assert!(check(Some(most)).is_ok());
+    }
+
+    /// The schema's `maxItems` is a literal (schemars takes no constant);
+    /// keep it on [`MAX_URLS`].
+    #[test]
+    fn the_schema_bound_is_max_urls() {
+        for schema in [
+            serde_json::to_value(schemars::schema_for!(CookiesListInput)),
+            serde_json::to_value(schemars::schema_for!(CookiesClearInput)),
+        ] {
+            let schema = schema.expect("schema");
+            assert_eq!(
+                schema["properties"]["urls"]["maxItems"], MAX_URLS,
+                "{schema}"
+            );
+        }
     }
 
     #[test]
@@ -160,22 +205,48 @@ mod tests {
             "/relative/path",
             "not a url",
         ] {
-            assert!(check_urls(urls(&[bad])).is_err(), "{bad} passed");
+            assert!(check(urls(&[bad])).is_err(), "{bad} passed");
         }
     }
 
-    /// Errors name the entry, never its text: a URL can carry a token.
+    /// Errors name the entry, never any of its text: a URL can carry a token,
+    /// and a scheme-less `user:token@host` parses with `user` as its scheme.
     #[test]
     fn errors_never_repeat_the_url() {
         for bad in [
             "https://user:hunter2@example.com/",
             "https://hunter2@example.com/",
             "ftp://example.com/hunter2",
+            "hunter2:pw@example.com",
             "https://[hunter2/",
         ] {
-            let err = check_urls(urls(&["https://example.com/", bad])).expect_err(bad);
+            let err = check(urls(&["https://example.com/", bad])).expect_err(bad);
             assert!(err.starts_with("urls[1]: "), "{err}");
             assert!(!err.contains("hunter2"), "{err}");
         }
+    }
+
+    /// `urls` reaches no cookie of a site the session may not visit.
+    #[test]
+    fn the_navigation_policy_applies() {
+        let deny = OriginPolicy {
+            access: Some(OriginPolicyDecision::Deny),
+            ..OriginPolicy::default()
+        };
+        let config = WorkerConfig {
+            origin_policies: Some(BTreeMap::from([("accounts.example.com".to_string(), deny)])),
+            ..WorkerConfig::default()
+        };
+        assert!(check_urls(&config, urls(&["https://app.example.com/"])).is_ok());
+        let err = check_urls(&config, urls(&["https://accounts.example.com/x"]))
+            .expect_err("denied origin");
+        assert!(!err.contains("accounts"), "{err}");
+
+        let https_only = WorkerConfig {
+            allowed_schemes: vec!["https".to_string()],
+            ..WorkerConfig::default()
+        };
+        assert!(check_urls(&https_only, urls(&["https://example.com/"])).is_ok());
+        assert!(check_urls(&https_only, urls(&["http://example.com/"])).is_err());
     }
 }
