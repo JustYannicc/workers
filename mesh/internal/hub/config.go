@@ -6,12 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"github.com/iii-hq/workers/mesh/internal/client"
+	"github.com/iii-hq/workers/mesh/internal/join"
 	"io"
 	"net"
 	"net/netip"
 	"net/url"
 	"regexp"
 	"strconv"
+	"strings"
 )
 
 type Config struct {
@@ -36,7 +38,29 @@ type Config struct {
 	Tunnel *TunnelConfig `json:"tunnel,omitempty"`
 	// Hub mode only: hub workers every joined machine may call.
 	Share []string `json:"share,omitempty"`
+	// Hub mode only: machines on the hub's tailnet join without a code.
+	TailnetJoin *TailnetJoinConfig `json:"tailnet_join,omitempty"`
 }
+
+// TailnetJoinConfig lets a machine on the hub's tailnet join by asking: the
+// hub asks its own Tailscale node who is calling (tailscale::whois on the
+// connection) and admits a machine the tailnet policy grants the capability
+// `{"join": true}`, or an untagged machine whose owner is listed in logins.
+type TailnetJoinConfig struct {
+	Enabled bool `json:"enabled"`
+	// No comma in the description: the jsonschema tag splits on them.
+	Capability string   `json:"capability,omitempty" jsonschema:"description=App capability the tailnet policy grants as {\"join\": true}; default iii.dev/cap/mesh"`
+	Logins     []string `json:"logins,omitempty" jsonschema:"description=Owners whose untagged machines may join without the grant; empty means only the grant admits"`
+}
+
+// capability is the configured app capability or the default.
+func (t *TailnetJoinConfig) capability() string {
+	if t == nil || strings.TrimSpace(t.Capability) == "" {
+		return join.DefaultCapability
+	}
+	return strings.TrimSpace(t.Capability)
+}
+
 type TunnelConfig struct {
 	Enabled  bool   `json:"enabled"`
 	TunnelID string `json:"tunnel_id,omitempty"` // default "mesh"
@@ -101,8 +125,22 @@ func (c Config) Validate() error {
 			return fmt.Errorf("trusted_proxies: %w", err)
 		}
 	}
+	if t := c.TailnetJoin; t != nil {
+		if cp := t.capability(); !capabilityPattern.MatchString(cp) {
+			return fmt.Errorf("invalid tailnet_join.capability %q", cp)
+		}
+		for _, login := range t.Logins {
+			if strings.TrimSpace(login) == "" || strings.ContainsAny(login, " \t") {
+				return fmt.Errorf("invalid tailnet_join.logins entry %q", login)
+			}
+		}
+	}
 	return nil
 }
+
+// An app capability: a domain and a path, as Tailscale names them.
+var capabilityPattern = regexp.MustCompile(`^[A-Za-z0-9.-]+/[A-Za-z0-9._/:-]+$`)
+
 func validURL(raw string, schemes ...string) error {
 	u, err := url.Parse(raw)
 	if err != nil {

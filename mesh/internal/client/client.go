@@ -477,6 +477,9 @@ func (r *runner) isUnused(ctx context.Context, c Config, st *joinState) bool {
 	if c.Join == "" || st.JoinDigest == "" {
 		return false
 	}
+	if c.Join == JoinTailnet {
+		return joinDigest(JoinTailnet) != st.JoinDigest
+	}
 	value, err := resolveJoin(ctx, r.o.Local, c.Join)
 	return err == nil && joinDigest(value) != st.JoinDigest
 }
@@ -646,8 +649,19 @@ func (r *runner) join(ctx context.Context, c Config) (st *joinState, fresh bool,
 		r.set("waiting for join", nil)
 		return nil, false, nil
 	}
-	value, err := resolveJoin(ctx, r.o.Local, c.Join)
-	if err != nil {
+	var value string
+	if c.Join == JoinTailnet {
+		if c.HubURL == "" {
+			err = invalidJoin{errors.New("client.hub_url is required with join: tailnet")}
+			r.set("waiting for join", err)
+			return nil, false, err
+		}
+		// A single-use token, admitted by the hub for this machine's tailnet identity.
+		if value, err = join.RequestTailnet(ctx, c.HubURL); err != nil {
+			r.fail("waiting for join", err) // a grant added to the tailnet policy later announces nothing: retried
+			return nil, false, err
+		}
+	} else if value, err = resolveJoin(ctx, r.o.Local, c.Join); err != nil {
 		r.retry = !strings.HasPrefix(c.Join, "env://") // this process's environment never changes
 		r.set("waiting for join", fmt.Errorf("resolve %s: %w", c.Join, err))
 		return nil, false, err
@@ -662,6 +676,10 @@ func (r *runner) join(ctx context.Context, c Config) (st *joinState, fresh bool,
 		// Saved before registering: the hub replaces the code when it accepts the
 		// node, so an interrupted join must come back with this secret.
 		enrolled.Pending, enrolled.JoinDigest = true, joinDigest(value)
+		if c.Join == JoinTailnet {
+			// The setting, not the token: every tailnet join gets a fresh one.
+			enrolled.JoinDigest = joinDigest(JoinTailnet)
+		}
 		err = savePrivate(r.dir, "join.json", enrolled)
 	}
 	if spent || err == nil {
@@ -710,7 +728,18 @@ func (r *runner) left(ctx context.Context, c Config) bool {
 		return true
 	}
 	value := ""
-	if c.Join != "" {
+	if c.Join == JoinTailnet {
+		value = JoinTailnet
+	} else if c.Join == "" && note.JoinDigest == joinDigest(JoinTailnet) {
+		// A machine that left a tailnet join joins again once client.join is cleared and set
+		// back to tailnet: there is no new value to tell it apart otherwise.
+		if err = os.Remove(path); err != nil {
+			r.fail("error", err)
+		} else {
+			r.set(leftState, warning)
+		}
+		return true
+	} else if c.Join != "" {
 		if value, err = resolveJoin(ctx, r.o.Local, c.Join); err != nil {
 			r.retry = !strings.HasPrefix(c.Join, "env://")
 			r.set(leftState, errors.Join(warning, fmt.Errorf("resolve %s: %w", c.Join, err)))

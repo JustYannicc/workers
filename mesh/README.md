@@ -421,6 +421,25 @@ keys. `mesh::join::cycle` and the page's **Generate new code** button replace it
 by hand. `mesh::nodes::remove name=<node>`, or **Remove** on the machine's
 card, removes a node, revokes its token and replaces the code.
 
+### Join by being on the tailnet
+
+A hub reached over a [Tailscale](https://tailscale.com) tailnet can admit machines with no code or token. The hub decides from its own Tailscale node, never from what the caller sends: it asks the [`tailscale`](https://github.com/iii-hq/workers/tree/main/tailscale) worker on its engine (`tailscale::whois`) who is at the other end of the connection, and admits a machine the tailnet policy grants the app capability `iii.dev/cap/mesh` as `{"join": true}`. Being on the tailnet is not enough, since devices shared in from other tailnets and tagged appliances are on it too. The grant is a line in the policy:
+
+```hujson
+{"src": ["autogroup:member"], "dst": ["tag:hub"], "app": {"iii.dev/cap/mesh": [{"join": true}]}}
+```
+
+On the hub (off by default):
+
+```yaml
+tailnet_join:
+  enabled: true
+  capability: iii.dev/cap/mesh   # the default
+  logins: []                     # owners whose untagged machines may join without the grant
+```
+
+On the machine, `client.join: tailnet` with `client.hub_url` set to the hub's address on the tailnet: its tailnet IP and port, or a `tailscale serve` address that forwards to it (the hub's node names the machine behind a connection it forwarded). The client posts to `/join/tailnet`. An admitted machine gets a single-use token that expires in five minutes, and joins with it as with any token. A connection that did not come over the tailnet (a public tunnel, a process on the hub) is refused, and every request counts against the join limit. Its log line names the machine and its owner, never the token. A machine that left stays out while `client.join` is `tailnet`: clear it and set it again to rejoin.
+
 ## Namespaces
 
 A machine name is an engine namespace. The hub engine holds each machine's
@@ -603,7 +622,7 @@ listener and writes no hub state.
 mode: client                          # absent means hub
 client:
   hub_url: https://mesh.example.com   # needed with a join code; a token carries its URL
-  join: secret://MESH_JOIN            # secret://NAME or env://NAME, never the code itself
+  join: secret://MESH_JOIN            # secret://NAME or env://NAME, never the code itself; or tailnet
   name: laptop                   # requested; the hub may assign laptop-2
   share: [mesh-probe]                 # local workers or single function ids the mesh may call; [] shares nothing
   peer_to_peer: false                 # true: call machines that also turned this on directly, without the hub

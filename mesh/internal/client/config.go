@@ -24,6 +24,10 @@ type Config struct {
 	PeerToPeer bool `json:"peer_to_peer,omitempty" jsonschema:"description=Call machines that also turn this on directly and take their calls without the hub project in between."`
 }
 
+// JoinTailnet as client.join: ask the hub to admit this machine for being on its
+// tailnet (the hub's tailnet_join), with no code or token.
+const JoinTailnet = "tailnet"
+
 var namePattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,30}$`)
 var workerPattern = regexp.MustCompile(`^[a-z0-9-]+$`)
 
@@ -36,8 +40,8 @@ var functionPattern = regexp.MustCompile(`^[A-Za-z0-9_.-]+::[A-Za-z0-9_.:-]+$`)
 var deniedWorkers = map[string]bool{"mesh": true, "secrets": true, "configuration": true, "rbac-proxy": true, "mesh-mirror": true}
 
 func (c Config) Validate() error {
-	if c.Join != "" && !strings.HasPrefix(c.Join, "secret://") && !strings.HasPrefix(c.Join, "env://") {
-		return errors.New("join must be a secret:// or env:// reference, never a literal")
+	if c.Join != "" && c.Join != JoinTailnet && !strings.HasPrefix(c.Join, "secret://") && !strings.HasPrefix(c.Join, "env://") {
+		return errors.New("join must be a secret:// or env:// reference, never a literal, or \"tailnet\"")
 	}
 	if c.Name != "" && !namePattern.MatchString(c.Name) {
 		return fmt.Errorf("invalid name %q", c.Name)

@@ -200,6 +200,7 @@ func (h *Hub) frontHandler() http.Handler {
 		}
 		join.Handler(h.Coordinator.Identity(), h.Coordinator.Code, h.limit, trustedPrefixes(cfg)).ServeHTTP(w, r)
 	}))
+	mux.Handle(join.TailnetPath, h.tailnetJoinHandler())
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// OpenTunnel hands a visitor's bytes to loopback unchanged, so a forwarding
 		// header from a loopback peer is the visitor's, whatever trusted_proxies says.
@@ -210,7 +211,7 @@ func (h *Hub) frontHandler() http.Handler {
 			}
 		}
 		switch r.URL.Path {
-		case "/id", "/ts2021", "/derp", "/derp/probe", "/derp/latency-check", "/join":
+		case "/id", "/ts2021", "/derp", "/derp/probe", "/derp/latency-check", "/join", join.TailnetPath:
 			mux.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
