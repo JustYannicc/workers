@@ -72,7 +72,7 @@ Node and session:
 - `tailscale::ip` — Tailscale IPs of this node or of a peer.
 - `tailscale::netcheck` — UDP, IPv4/IPv6, NAT mapping, port mapping, preferred DERP and relay latencies.
 - `tailscale::ping` — ping a peer at the Tailscale layer; each reply says DERP or direct.
-- `tailscale::whois` — machine and user behind a Tailscale IP.
+- `tailscale::whois` — machine and user behind a Tailscale IP or a connection `serve` forwarded; with `capability`, what the tailnet policy grants that machine.
 - `tailscale::dns::status` / `tailscale::dns::query` — MagicDNS and split-DNS configuration; resolve a name through the forwarder.
 
 Peers and preferences:

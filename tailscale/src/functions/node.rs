@@ -46,8 +46,7 @@ const VERSION_DESC: &str =
 const IP_DESC: &str = "Get this node's Tailscale IP addresses, or a peer's by name or IP.";
 const NETCHECK_DESC: &str = "Analyse the local network for Tailscale: UDP reachability, IPv4/IPv6, NAT mapping, port-mapping protocols, the preferred DERP relay and relay latencies.";
 const PING_DESC: &str = "Ping a peer at the Tailscale layer and report whether each reply came over a DERP relay or a direct path.";
-const WHOIS_DESC: &str =
-    "Identify the machine and user behind a Tailscale IP. Keys and endpoints are omitted.";
+const WHOIS_DESC: &str = "Identify the machine and user behind a Tailscale IP, or behind a connection this node forwarded with `tailscale serve` (its loopback address and port). With `capability`, also return what the tailnet policy grants that machine under that app capability, so a service can decide what a caller may do. Keys and endpoints are omitted.";
 const DNS_STATUS_DESC: &str =
     "Report the MagicDNS and split-DNS configuration the local Tailscale DNS forwarder is using.";
 const DNS_QUERY_DESC: &str =
@@ -308,8 +307,13 @@ pub struct PingReply {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct WhoisInput {
-    /// Tailscale IPv4 or IPv6 address, optionally with `:port`.
+    /// Tailscale IPv4 or IPv6 address, optionally with `:port`; or the remote address of a
+    /// connection `tailscale serve` forwarded to a local service.
     pub ip: String,
+    /// An app capability name (such as `example.com/cap/app`): return the tailnet policy's
+    /// grants of it from that machine to this node.
+    #[serde(default)]
+    pub capability: Option<String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -328,6 +332,8 @@ pub struct WhoisOutput {
     pub user_login: Option<String>,
     /// Display name of the user who owns the node.
     pub user_display_name: Option<String>,
+    /// With `capability`: the policy's grants of it to that machine (empty when none).
+    pub capability_grants: Option<Vec<serde_json::Value>>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -750,16 +756,49 @@ async fn whois(config: &WorkerConfig, input: WhoisInput) -> Result<WhoisOutput, 
     if ip.is_empty() || ip.starts_with('-') {
         return Err("ip must be a Tailscale IPv4 or IPv6 address".to_string());
     }
+    let capability = match input.capability.as_deref().map(str::trim) {
+        Some(name) if !valid_capability(name) => {
+            return Err(format!(
+                "capability `{name}` must be an app capability name such as example.com/cap/app"
+            ));
+        }
+        other => other.map(ToOwned::to_owned),
+    };
     let value = run_json(config, &["whois", "--json", &ip]).await?;
-    Ok(WhoisOutput {
-        node_name: string_at(&value, "/Node/Name").map(|n| n.trim_end_matches('.').to_string()),
-        node_id: string_at(&value, "/Node/StableID"),
-        addresses: strings_at(&value, "/Node/Addresses"),
-        os: string_at(&value, "/Node/Hostinfo/OS"),
-        tags: strings_at(&value, "/Node/Tags"),
-        user_login: string_at(&value, "/UserProfile/LoginName"),
-        user_display_name: string_at(&value, "/UserProfile/DisplayName"),
-    })
+    Ok(parse_whois(&value, capability.as_deref()))
+}
+
+/// The caller-facing part of `tailscale whois --json`; with `capability`, only that
+/// capability's grants leave the capability map.
+pub fn parse_whois(value: &Value, capability: Option<&str>) -> WhoisOutput {
+    let capability_grants = capability.map(|name| {
+        value
+            .get("CapMap")
+            .and_then(|map| map.get(name))
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+    });
+    WhoisOutput {
+        node_name: string_at(value, "/Node/Name").map(|n| n.trim_end_matches('.').to_string()),
+        node_id: string_at(value, "/Node/StableID"),
+        addresses: strings_at(value, "/Node/Addresses"),
+        os: string_at(value, "/Node/Hostinfo/OS"),
+        tags: strings_at(value, "/Node/Tags"),
+        user_login: string_at(value, "/UserProfile/LoginName"),
+        user_display_name: string_at(value, "/UserProfile/DisplayName"),
+        capability_grants,
+    }
+}
+
+/// An app capability: a domain, a path and nothing that could select another field.
+fn valid_capability(name: &str) -> bool {
+    name.len() <= 200
+        && name.contains('/')
+        && !name.starts_with('/')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '/' | ':'))
 }
 
 async fn dns_status(config: &WorkerConfig, _: EmptyInput) -> Result<DnsStatusOutput, String> {
@@ -828,6 +867,37 @@ async fn dns_query(config: &WorkerConfig, input: DnsQueryInput) -> Result<DnsQue
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn whois_returns_only_the_capability_asked_for() {
+        let value = serde_json::json!({
+            "Node": {"Name": "laptop.example.ts.net.", "StableID": "n1", "Addresses": ["100.64.0.9/32"],
+                     "Hostinfo": {"OS": "macOS"}, "Tags": []},
+            "UserProfile": {"LoginName": "person@example.com", "DisplayName": "Person"},
+            "CapMap": {"example.com/cap/mesh": [{"join": true}], "example.com/cap/other": [{"secret": 1}]},
+        });
+        let out = parse_whois(&value, Some("example.com/cap/mesh"));
+        assert_eq!(
+            out.capability_grants,
+            Some(vec![serde_json::json!({"join": true})])
+        );
+        assert_eq!(out.user_login.as_deref(), Some("person@example.com"));
+        assert!(!serde_json::to_string(&out).unwrap().contains("other"));
+        assert_eq!(
+            parse_whois(&value, Some("example.com/cap/none")).capability_grants,
+            Some(vec![])
+        );
+        assert_eq!(parse_whois(&value, None).capability_grants, None);
+    }
+
+    #[test]
+    fn capability_names_are_checked() {
+        assert!(super::valid_capability("example.com/cap/mesh"));
+        assert!(super::valid_capability("tailscale.com/cap/drive"));
+        assert!(!super::valid_capability("mesh"));
+        assert!(!super::valid_capability("/cap"));
+        assert!(!super::valid_capability("example.com/cap mesh"));
+    }
+
     use super::*;
 
     #[test]
