@@ -13,6 +13,7 @@ pub mod row_changes;
 pub mod runtime;
 pub mod secrets;
 pub mod ssh;
+pub mod trace_payloads;
 pub mod transaction;
 pub mod ui;
 pub mod value;

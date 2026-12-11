@@ -240,10 +240,16 @@ pub async fn apply_config(
     // Swap pools and the config snapshot inside one critical section (pools
     // lock first, then config) so a concurrent reader never observes new
     // pools paired with the old config or vice-versa.
+    //
+    // From just before the swap, what either configuration keeps out of
+    // traces stays out, for a call that decides now and runs on the new
+    // pools. A call that decided before this point keeps its decision.
+    runtime.trace_payloads.widen(&cfg);
     let mut pools_guard = state.pools.write().await;
     let mut config_guard = state.config.write().await;
     *pools_guard = new_pools;
     *config_guard = cfg;
+    runtime.trace_payloads.update(&config_guard);
     runtime.replace(errors, connectors);
     drop(config_guard);
     drop(pools_guard);

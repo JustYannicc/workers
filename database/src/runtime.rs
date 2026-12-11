@@ -20,6 +20,8 @@ pub struct Runtime {
     pub(crate) saves: tokio::sync::Mutex<()>,
     /// Native-capture listeners, reconciled on every reload.
     listeners: std::sync::OnceLock<Arc<crate::row_changes::NativeListeners>>,
+    /// Which calls record their payloads in the traces, by connection.
+    pub trace_payloads: crate::trace_payloads::TracePayloads,
 }
 
 #[derive(Default)]
@@ -44,6 +46,7 @@ impl Runtime {
             reload: tokio::sync::Mutex::new(()),
             saves: tokio::sync::Mutex::new(()),
             listeners: std::sync::OnceLock::new(),
+            trace_payloads: Default::default(),
         }
     }
 

@@ -38,6 +38,8 @@ pub struct TxHandleResponse {
 
 struct TxEntry {
     db_name: String,
+    /// Whether its connection's calls recorded payloads when it began.
+    traced: bool,
     driver: DriverKind,
     started_at: DateTime<Utc>,
     deadline: DateTime<Utc>,
@@ -83,6 +85,7 @@ impl TxRegistry {
     pub async fn insert(
         &self,
         db_name: String,
+        traced: bool,
         driver: DriverKind,
         conn: PinnedConn,
         timeout: Duration,
@@ -96,6 +99,7 @@ impl TxRegistry {
             now + CDuration::from_std(timeout).unwrap_or_else(|_| CDuration::seconds(30));
         let entry = TxEntry {
             db_name,
+            traced,
             driver,
             started_at: now,
             deadline,
@@ -106,6 +110,16 @@ impl TxRegistry {
             id,
             expires_at: deadline,
         }
+    }
+
+    /// The connection of transaction `id` and whether its calls recorded
+    /// payloads when it began, if the registry can be read without waiting
+    /// (for a synchronous caller) and holds it.
+    pub fn origin(&self, id: &str) -> Option<(String, bool)> {
+        let entries = self.inner.try_read().ok()?;
+        entries
+            .get(id)
+            .map(|entry| (entry.db_name.clone(), entry.traced))
     }
 
     /// Acquire an exclusive lock on the pinned conn for query/execute.
@@ -298,6 +312,7 @@ mod tests {
         let h = reg
             .insert(
                 "primary".into(),
+                true,
                 DriverKind::Sqlite,
                 conn,
                 Duration::from_secs(30),
@@ -319,6 +334,7 @@ mod tests {
         let h = reg
             .insert(
                 "primary".into(),
+                true,
                 DriverKind::Sqlite,
                 conn,
                 Duration::from_secs(30),
@@ -341,6 +357,7 @@ mod tests {
         let h = reg
             .insert(
                 "primary".into(),
+                true,
                 DriverKind::Sqlite,
                 conn,
                 Duration::from_secs(30),
@@ -384,6 +401,7 @@ mod tests {
         let h = reg
             .insert(
                 "primary".into(),
+                true,
                 DriverKind::Sqlite,
                 conn,
                 Duration::from_millis(1),
@@ -414,6 +432,7 @@ mod tests {
         let h = reg
             .insert(
                 "primary".into(),
+                true,
                 DriverKind::Sqlite,
                 conn,
                 Duration::from_millis(1),
@@ -458,6 +477,7 @@ mod tests {
         let _h = reg
             .insert(
                 "primary".into(),
+                true,
                 DriverKind::Sqlite,
                 conn,
                 Duration::from_secs(60),

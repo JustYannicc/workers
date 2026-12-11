@@ -105,6 +105,7 @@ databases:
     folder: /home/me/shop/queries                   # absolute path of its .sql query files
     pool: { max: 10 }
     capture: statements
+    trace_payloads: true          # false keeps its SQL, parameters and rows out of traces
 ```
 
 - `display` and `folder` are metadata for clients; the worker validates and stores them, never reads the folder. `folder` must be absolute; neither `folder` nor a sqlite `database` path may contain `..` segments.
@@ -130,6 +131,23 @@ The worker resolves them through `secrets::resolve` as consumer **`database`**, 
 **Where a credential may go.** `database::testConnection` (denied to agents) sends credentials only where they belong: a `"__redacted__"` value taken from the stored entry `name`, or a `secret://` / `env://` reference that a stored connection already uses, is accepted only when the candidate targets that connection's server — the same driver, every host, address and port the driver would try (read from the driver's own parse of the entry, not the url's text), the same SSH server and user, and an effective TLS mode (see the url `sslmode` note under TLS) no weaker than the stored one (for `ssh.*` fields: the same SSH server and user). Anything else is refused with `stage: "config"` before a connection is made; enter the value itself to test against a different server. References no stored connection uses (a new connection's fresh secret) are free.
 
 An unresolvable reference fails only its connection, with a message that names the reference and what to do (`secret://X did not resolve: database is not allowed to read secret X; add database to the secret's consumers`), never a value.
+
+### Keeping a connection's data out of traces
+
+The iii SDK records each call's input and output on the call's trace span: for `database::query` that is the SQL, its parameters and the rows. For a connection that holds a person's own data, set `trace_payloads: false` on its entry:
+
+```yaml
+databases:
+  notes:
+    url: sqlite:./data/notes.db
+    trace_payloads: false
+```
+
+Every call that names that connection then records its span without the input and output. Each function names its connection one way: by `db` (or by leaving `db` out when it is the default connection), by the `transaction_id` of a transaction begun on it (`transactionQuery`, `transactionExecute`, `commitTransaction`, `rollbackTransaction`), or by the `handle_id` of a statement prepared on it (`runStatement`). That covers `query`, `execute`, `executeBatch`, the transaction and prepared-statement functions, the schema, browsing, saved-query, history and operations functions, `formatSql`, and the connection's `database::on-row-changed` events. A transaction or prepared statement opened while its connection had the setting off keeps its own calls untraced, even after the connection is renamed, removed or traced again; one opened while it was on stops being traced when it is turned off. The `database::on-row-changed` events a commit announces name the connection, so they follow its setting at the time of the commit. Its log lines (`db_tx_statement` and the like) leave the SQL out too.
+
+Until a connection has had the setting off, every call is traced as before. From then on, a call is traced only when the connection it names is configured and traced: a call naming a connection that does not exist (or a `db` that is not a string), an unknown or expired `transaction_id` or `handle_id`, or one the worker cannot look up at that moment because a transaction or statement is being opened or closed, records nothing. The decision is made once per call, as it starts: a change of the setting, or of which connection is the default, applies to the calls that start after it, and a call already started keeps its decision.
+
+What stays: the span itself, its timing and status, and a failed call's error message (on the span and in the log line), so a driver error that quotes a value still shows it. The setting covers the database worker's own spans: observers of any database function (`database::on-row-changed`, or `database::query` itself) and the callers that send the SQL and receive the rows record what they handle under their own settings. `database::health` on another connection reports the SQL other sessions are running on its server, which can include this connection's when both point at the same server. Saved queries (`saveQuery`) and, with query history on (`history_max_entries`), executed SQL are stored in the `state` worker, which traces its own calls. Default `true`. Applied live, without rebuilding the connection's pool. To keep every call's payloads out of traces, set `III_DISABLE_TRACE_PAYLOADS=1` in the worker's environment instead.
 
 ### Hot reload
 

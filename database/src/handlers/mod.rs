@@ -214,6 +214,35 @@ impl AppState {
 }
 
 impl AppState {
+    /// Whether a call records its payloads in the traces, from its input,
+    /// which names its connection as `names` says: for
+    /// `RegisterFunction::trace_payloads_when` on every function that names
+    /// a connection (see [`crate::trace_payloads`]).
+    pub fn trace_payloads(
+        &self,
+        names: crate::trace_payloads::Names,
+    ) -> impl Fn(&serde_json::Value) -> bool + Send + Sync + 'static {
+        let runtime = self.runtime.clone();
+        let transactions = self.transactions.clone();
+        let handles = self.handles.clone();
+        move |input| {
+            runtime
+                .trace_payloads
+                .records(names, input, &transactions, &handles)
+        }
+    }
+
+    /// Whether the worker's own log lines may carry the SQL of a call in
+    /// transaction `transaction_id`: as its call's payloads may.
+    pub fn logs_statement_of(&self, transaction_id: &str) -> bool {
+        self.runtime.trace_payloads.records(
+            crate::trace_payloads::Names::Transaction,
+            &serde_json::json!({ "transaction_id": transaction_id }),
+            &self.transactions,
+            &self.handles,
+        )
+    }
+
     /// Resolve an optional logical db name to a concrete pool key.
     ///
     /// `Some(name)` passes through untouched (unknown names still surface

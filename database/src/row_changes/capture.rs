@@ -50,12 +50,17 @@ pub const ROW_CHANGED_DESCRIPTION: &str = "One event per committed write stateme
 
 /// Registers `database::on-row-changed` with `capture` as its added and
 /// removed hooks and the db/table/op keys as its match hook, and attaches
-/// the returned ref to `capture`.
+/// the returned ref to `capture`. `trace_payloads` says, from an event,
+/// whether its call records the event in the traces.
 ///
 /// The hooks are set by id before the function registers, so they run for
 /// every observer, including those the engine hands over with the
 /// registration.
-pub fn register(iii: &IIIClient, capture: &Arc<NativeCapture>) -> FunctionRef {
+pub fn register(
+    iii: &IIIClient,
+    capture: &Arc<NativeCapture>,
+    trace_payloads: impl Fn(&Value) -> bool + Send + Sync + 'static,
+) -> FunctionRef {
     let added = capture.clone();
     iii.on_observer_added_for(ROW_CHANGED_FN, move |obs: Observer| {
         let capture = added.clone();
@@ -78,7 +83,8 @@ pub fn register(iii: &IIIClient, capture: &Arc<NativeCapture>) -> FunctionRef {
         RegisterFunction::new(|event: RowChangedEvent| Ok::<_, Error>(event))
             .description(ROW_CHANGED_DESCRIPTION)
             .args_format::<RowChangedArgs>()
-            .private(),
+            .private()
+            .trace_payloads_when(trace_payloads),
     );
     capture.attach(function.clone());
     function

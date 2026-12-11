@@ -34,6 +34,9 @@ pub struct TxQueryReq {
 }
 
 pub async fn handle(state: &AppState, req: TxQueryReq) -> Result<QueryResp, String> {
+    // A transaction on a connection whose payloads stay out of traces
+    // keeps its SQL out of the worker's log lines too.
+    let log_statement = state.logs_statement_of(&req.transaction_id);
     if req.sql.trim().is_empty() {
         return Err(err_to_str(DbError::DriverError {
             driver: "(tx)".into(),
@@ -52,7 +55,7 @@ pub async fn handle(state: &AppState, req: TxQueryReq) -> Result<QueryResp, Stri
             Some(json!({
                 "db.transaction.id": req.transaction_id,
                 "db.operation": "QUERY",
-                "db.statement": req.sql.trim(),
+                "db.statement": log_statement.then(|| req.sql.trim()),
             })),
         );
         return Err(err_to_str(DbError::InvalidParam {
@@ -105,7 +108,7 @@ pub async fn handle(state: &AppState, req: TxQueryReq) -> Result<QueryResp, Stri
                     "db.name": db_name,
                     "db.transaction.id": req.transaction_id,
                     "db.operation": "QUERY",
-                    "db.statement": req.sql.trim(),
+                    "db.statement": log_statement.then(|| req.sql.trim()),
                     "row_count": qr.rows.len(),
                 })),
             );
@@ -127,7 +130,7 @@ pub async fn handle(state: &AppState, req: TxQueryReq) -> Result<QueryResp, Stri
                     "db.name": db_name,
                     "db.transaction.id": req.transaction_id,
                     "db.operation": "QUERY",
-                    "db.statement": req.sql.trim(),
+                    "db.statement": log_statement.then(|| req.sql.trim()),
                     "error": serde_json::to_value(&e).ok(),
                 })),
             );

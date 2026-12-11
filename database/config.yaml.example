@@ -54,6 +54,7 @@ databases:
   #     client_key: secret://SHOP_CLIENT_KEY
   #   display: { icon: database, color: "#22C55E" }
   #   folder: /home/me/shop/queries
+  #   trace_payloads: false       # keep its SQL, parameters and rows out of traces (default true)
   # Behind a bastion: the host/port above are as the SSH server sees them.
   # private:
   #   driver: mysql

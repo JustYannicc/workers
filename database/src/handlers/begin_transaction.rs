@@ -98,7 +98,13 @@ pub async fn handle(state: &AppState, req: BeginTxReq) -> Result<BeginTxResp, St
 
     let handle = state
         .transactions
-        .insert(db.clone(), driver, pinned, timeout)
+        .insert(
+            db.clone(),
+            state.runtime.trace_payloads.traces(&db),
+            driver,
+            pinned,
+            timeout,
+        )
         .await;
 
     state.log.info(

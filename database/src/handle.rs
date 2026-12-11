@@ -31,6 +31,10 @@ pub enum PinnedConn {
 }
 
 struct Entry {
+    /// The connection the statement was prepared on.
+    db: String,
+    /// Whether that connection's calls recorded payloads then.
+    traced: bool,
     sql: String,
     expires_at: DateTime<Utc>,
     conn: Arc<Mutex<PinnedConn>>,
@@ -48,44 +52,72 @@ impl HandleRegistry {
 
     pub async fn insert_sqlite(
         &self,
+        db: String,
+        traced: bool,
         sql: String,
         conn: crate::pool::sqlite::SqliteConn,
         ttl: Duration,
     ) -> HandleResponse {
-        self.insert(sql, PinnedConn::Sqlite(Some(conn)), ttl).await
+        self.insert(db, traced, sql, PinnedConn::Sqlite(Some(conn)), ttl)
+            .await
     }
 
     pub async fn insert_postgres(
         &self,
+        db: String,
+        traced: bool,
         sql: String,
         conn: crate::pool::postgres::PgClient,
         ttl: Duration,
     ) -> HandleResponse {
-        self.insert(sql, PinnedConn::Postgres(conn), ttl).await
+        self.insert(db, traced, sql, PinnedConn::Postgres(conn), ttl)
+            .await
     }
 
     pub async fn insert_mysql(
         &self,
+        db: String,
+        traced: bool,
         sql: String,
         conn: crate::pool::mysql::MysqlConn,
         ttl: Duration,
     ) -> HandleResponse {
-        self.insert(sql, PinnedConn::Mysql(conn), ttl).await
+        self.insert(db, traced, sql, PinnedConn::Mysql(conn), ttl)
+            .await
     }
 
-    async fn insert(&self, sql: String, conn: PinnedConn, ttl: Duration) -> HandleResponse {
+    async fn insert(
+        &self,
+        db: String,
+        traced: bool,
+        sql: String,
+        conn: PinnedConn,
+        ttl: Duration,
+    ) -> HandleResponse {
         let id = Uuid::new_v4().to_string();
         let expires_at =
             Utc::now() + CDuration::from_std(ttl).unwrap_or_else(|_| CDuration::seconds(3600));
         self.inner.write().await.insert(
             id.clone(),
             Entry {
+                db,
+                traced,
                 sql,
                 expires_at,
                 conn: Arc::new(Mutex::new(conn)),
             },
         );
         HandleResponse { id, expires_at }
+    }
+
+    /// The connection statement `id` was prepared on and whether its calls
+    /// recorded payloads then, if the registry can be read without waiting
+    /// (for a synchronous caller) and holds it.
+    pub fn origin(&self, id: &str) -> Option<(String, bool)> {
+        let entries = self.inner.try_read().ok()?;
+        entries
+            .get(id)
+            .map(|entry| (entry.db.clone(), entry.traced))
     }
 
     pub async fn contains(&self, id: &str) -> bool {
@@ -146,9 +178,17 @@ mod tests {
         let p = pool();
         let conn = p.acquire().await.unwrap();
         let handle = reg
-            .insert_sqlite("hot SQL".into(), conn, Duration::from_secs(60))
+            .insert_sqlite(
+                "primary".into(),
+                true,
+                "hot SQL".into(),
+                conn,
+                Duration::from_secs(60),
+            )
             .await;
         assert!(reg.contains(&handle.id).await);
+        assert_eq!(reg.origin(&handle.id), Some(("primary".to_string(), true)));
+        assert_eq!(reg.origin("unknown"), None);
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -157,7 +197,13 @@ mod tests {
         let p = pool();
         let conn = p.acquire().await.unwrap();
         let handle = reg
-            .insert_sqlite("hot SQL".into(), conn, Duration::from_millis(50))
+            .insert_sqlite(
+                "primary".into(),
+                true,
+                "hot SQL".into(),
+                conn,
+                Duration::from_millis(50),
+            )
             .await;
         tokio::time::sleep(Duration::from_millis(120)).await;
         reg.evict_expired().await;
@@ -183,7 +229,13 @@ mod tests {
         let p = pool();
         let conn = p.acquire().await.unwrap();
         let h = reg
-            .insert_sqlite("SELECT 1".into(), conn, Duration::from_millis(1))
+            .insert_sqlite(
+                "primary".into(),
+                true,
+                "SELECT 1".into(),
+                conn,
+                Duration::from_millis(1),
+            )
             .await;
         // Wait past the TTL.
         tokio::time::sleep(Duration::from_millis(20)).await;

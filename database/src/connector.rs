@@ -252,7 +252,13 @@ impl std::fmt::Debug for Connector {
 /// The change-detection hash of an entry and its resolved values.
 pub fn fingerprint(db: &DatabaseConfig, material: &Material) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    serde_json::to_string(db)
+    // Whether its calls are traced is no part of the connection: turning it
+    // off keeps the pool.
+    let entry = DatabaseConfig {
+        trace_payloads: true,
+        ..db.clone()
+    };
+    serde_json::to_string(&entry)
         .unwrap_or_default()
         .hash(&mut hasher);
     material.digest(&mut hasher);

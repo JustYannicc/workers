@@ -147,7 +147,7 @@ impl DatabaseWorker {
                 }),
             );
         }
-        let row_changed = row_changes::capture::register(&iii, &capture);
+        let row_changed = row_changes::capture::register(&iii, &capture, |_| true);
         iii.wait_until_registered(WAIT).await.unwrap();
         // The engine confirmed the function (functionregistered): its calls
         // run in-process.

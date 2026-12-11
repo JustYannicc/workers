@@ -32,6 +32,7 @@ use database::handlers::{
     transaction_query::{self, TxQueryReq},
 };
 use database::row_changes::NativeCapture;
+use database::trace_payloads::Names;
 use database::transaction::TxRegistry;
 use iii_helpers::observability::{Logger, OtelConfig};
 use iii_sdk::{InitOptions, RegisterFunction, register_worker};
@@ -191,7 +192,8 @@ async fn main() -> Result<()> {
                         .map_err(iii_sdk::errors::Error::from)
                 }
             })
-            .description("Run a read-only SQL query and return the result rows."),
+            .description("Run a read-only SQL query and return the result rows.")
+            .trace_payloads_when(state.trace_payloads(Names::Db)),
         );
     }
     {
@@ -209,7 +211,8 @@ async fn main() -> Result<()> {
             // The const carries the discovery rule (first sentence ≤ 160
             // bytes — all `directory::search_functions` shows an agent) and
             // is pinned by a test in `handlers::execute`.
-            .description(execute::DESCRIPTION),
+            .description(execute::DESCRIPTION)
+            .trace_payloads_when(state.trace_payloads(Names::Db)),
         );
     }
     {
@@ -228,7 +231,8 @@ async fn main() -> Result<()> {
                 "Run an ordered batch of SQL statements atomically (bare strings or \
                  {sql, params} objects); rolls back on first failure. A statement's \
                  RETURNING rows come back in results[].rows.",
-            ),
+            )
+            .trace_payloads_when(state.trace_payloads(Names::Db)),
         );
     }
     {
@@ -243,7 +247,8 @@ async fn main() -> Result<()> {
                         .map_err(iii_sdk::errors::Error::from)
                 }
             })
-            .description("Prepare a parameterized SQL statement once for repeated runs."),
+            .description("Prepare a parameterized SQL statement once for repeated runs.")
+            .trace_payloads_when(state.trace_payloads(Names::Db)),
         );
     }
     {
@@ -258,7 +263,8 @@ async fn main() -> Result<()> {
                         .map_err(iii_sdk::errors::Error::from)
                 }
             })
-            .description("Run a prepared SQL statement by handle, passing fresh parameters."),
+            .description("Run a prepared SQL statement by handle, passing fresh parameters.")
+            .trace_payloads_when(state.trace_payloads(Names::Handle)),
         );
     }
     {
@@ -276,7 +282,8 @@ async fn main() -> Result<()> {
             .description(
                 "Run a list of SQL statements in one atomic transaction. A statement's \
                  RETURNING rows come back in results[].rows and ride its row-changed event.",
-            ),
+            )
+            .trace_payloads_when(state.trace_payloads(Names::Db)),
         );
     }
     {
@@ -294,7 +301,8 @@ async fn main() -> Result<()> {
             .description(
                 "Open an interactive transaction; returns a handle to use with \
                  transactionQuery/transactionExecute/commitTransaction/rollbackTransaction.",
-            ),
+            )
+            .trace_payloads_when(state.trace_payloads(Names::Db)),
         );
     }
     {
@@ -309,7 +317,8 @@ async fn main() -> Result<()> {
                         .map_err(iii_sdk::errors::Error::from)
                 }
             })
-            .description("Query rows inside an open transaction."),
+            .description("Query rows inside an open transaction.")
+            .trace_payloads_when(state.trace_payloads(Names::Transaction)),
         );
     }
     {
@@ -327,7 +336,8 @@ async fn main() -> Result<()> {
             .description(
                 "Execute a write inside an open transaction; put RETURNING in the SQL to get \
                  rows back. BEGIN/COMMIT/ROLLBACK are rejected; use commit/rollbackTransaction.",
-            ),
+            )
+            .trace_payloads_when(state.trace_payloads(Names::Transaction)),
         );
     }
     {
@@ -342,7 +352,8 @@ async fn main() -> Result<()> {
                         .map_err(iii_sdk::errors::Error::from)
                 }
             })
-            .description("Commit an open SQL transaction, making its writes permanent."),
+            .description("Commit an open SQL transaction, making its writes permanent.")
+            .trace_payloads_when(state.trace_payloads(Names::Transaction)),
         );
     }
     {
@@ -357,7 +368,8 @@ async fn main() -> Result<()> {
                         .map_err(iii_sdk::errors::Error::from)
                 }
             })
-            .description("Roll back an open SQL transaction, discarding its uncommitted writes."),
+            .description("Roll back an open SQL transaction, discarding its uncommitted writes.")
+            .trace_payloads_when(state.trace_payloads(Names::Transaction)),
         );
     }
     {
@@ -484,7 +496,8 @@ async fn main() -> Result<()> {
                 "Get a table's column layout for reading: widths, hidden columns and \
                  column order. Stored in the state worker rather than a browser, so it \
                  survives a restart and any caller can set it up for someone else.",
-            ),
+            )
+            .trace_payloads_when(state.trace_payloads(Names::Db)),
         );
     }
     {
@@ -508,7 +521,8 @@ async fn main() -> Result<()> {
                 "Replace the stored layout for a table. Widths are clamped to a usable \
                  range; columns the table no longer has are kept rather than rejected, \
                  so a rename degrades to a missing width instead of an error.",
-            ),
+            )
+            .trace_payloads_when(state.trace_payloads(Names::Db)),
         );
     }
     {
@@ -534,7 +548,8 @@ async fn main() -> Result<()> {
                  it into the connection's queries folder (listDatabases `folder`) with the \
                  file tools — that is what the apps list. Saving under an existing name \
                  replaces it.",
-            ),
+            )
+            .trace_payloads_when(state.trace_payloads(Names::Db)),
         );
     }
     {
@@ -554,7 +569,8 @@ async fn main() -> Result<()> {
                         .map_err(iii_sdk::errors::Error::from)
                 }
             })
-            .description("List the saved queries for a database, sorted by name."),
+            .description("List the saved queries for a database, sorted by name.")
+            .trace_payloads_when(state.trace_payloads(Names::Db)),
         );
     }
     {
@@ -574,7 +590,8 @@ async fn main() -> Result<()> {
                         .map_err(iii_sdk::errors::Error::from)
                 }
             })
-            .description("Delete a saved query by id or by name."),
+            .description("Delete a saved query by id or by name.")
+            .trace_payloads_when(state.trace_payloads(Names::Db)),
         );
     }
     {
@@ -600,7 +617,8 @@ async fn main() -> Result<()> {
                  an audit log. For an audit trail observe database::on-row-changed. Off by \
                  default: recorded only while history_max_entries > 0 in the database \
                  configuration; earlier entries stay readable.",
-            ),
+            )
+            .trace_payloads_when(state.trace_payloads(Names::Db)),
         );
     }
     {
@@ -620,7 +638,8 @@ async fn main() -> Result<()> {
                  keys as routed edges. Also reports hub degree per table, isolated \
                  tables and remaining edge crossings. Reads the whole catalog in a \
                  handful of queries rather than one per table.",
-            ),
+            )
+            .trace_payloads_when(state.trace_payloads(Names::Db)),
         );
     }
     {
@@ -640,7 +659,8 @@ async fn main() -> Result<()> {
                  default, which is free and approximate; `exact` runs real aggregates \
                  and scans the table. To profile rows you already hold, pipe a \
                  browseTable result through the fp worker instead.",
-            ),
+            )
+            .trace_payloads_when(state.trace_payloads(Names::Db)),
         );
     }
     {
@@ -660,7 +680,8 @@ async fn main() -> Result<()> {
                  locks and cache hit ratio. Each section reports separately as \
                  available, unsupported or denied, so a driver gap or a restricted role \
                  never reads as an empty result.",
-            ),
+            )
+            .trace_payloads_when(state.trace_payloads(Names::Db)),
         );
     }
     {
@@ -679,7 +700,8 @@ async fn main() -> Result<()> {
                 "Terminate a backend session, or cancel just its running statement \
                  with `cancel_only`. Takes an id from database::health. Separate from \
                  health because it is a write.",
-            ),
+            )
+            .trace_payloads_when(state.trace_payloads(Names::Db)),
         );
     }
     {
@@ -699,7 +721,8 @@ async fn main() -> Result<()> {
                  estimates and warnings. `analyze` collects real timings by RUNNING the \
                  statement, so it defaults to false and is refused for anything that is \
                  not a single read.",
-            ),
+            )
+            .trace_payloads_when(state.trace_payloads(Names::Db)),
         );
     }
     {
@@ -720,7 +743,8 @@ async fn main() -> Result<()> {
                  compile to a parameterised WHERE for the driver in hand; the \
                  total honours the same filters. Use an equality filter at \
                  page_size 1 to follow a foreign key.",
-            ),
+            )
+            .trace_payloads_when(state.trace_payloads(Names::Db)),
         );
     }
     {
@@ -739,7 +763,8 @@ async fn main() -> Result<()> {
                 "List every table and view in a database, with its kind and (on \
                  postgres) its schema. Reads the driver's own catalog, so no \
                  dialect-specific SQL is needed from the caller.",
-            ),
+            )
+            .trace_payloads_when(state.trace_payloads(Names::Db)),
         );
     }
     {
@@ -759,7 +784,8 @@ async fn main() -> Result<()> {
                  default, primary-key membership and foreign-key target; plus \
                  indexes and a planner row estimate. Foreign keys are structured \
                  (schema, table, column), not a joined string.",
-            ),
+            )
+            .trace_payloads_when(state.trace_payloads(Names::Db)),
         );
     }
     {
@@ -779,7 +805,8 @@ async fn main() -> Result<()> {
                  but one catalog query per aspect across the whole database \
                  instead of one call per table. Use this to reason about \
                  relationships; set include_indexes only when you need them.",
-            ),
+            )
+            .trace_payloads_when(state.trace_payloads(Names::Db)),
         );
     }
 
@@ -799,7 +826,8 @@ async fn main() -> Result<()> {
                 "List the distinct values of one column, most frequent first, with their row \
                  counts — for a filter's value picker. `search` narrows by a case-insensitive \
                  substring of the text form.",
-            ),
+            )
+            .trace_payloads_when(state.trace_payloads(Names::Db)),
         );
     }
     {
@@ -818,7 +846,8 @@ async fn main() -> Result<()> {
                 "Insert one row from a {column: value} map; values are cast to each column's \
                  catalog type (numbers and dates as strings, bytea/blob as base64) and the \
                  inserted row comes back. Columns left out take their default.",
-            ),
+            )
+            .trace_payloads_when(state.trace_payloads(Names::Db)),
         );
     }
     {
@@ -836,7 +865,8 @@ async fn main() -> Result<()> {
             .description(
                 "Pretty-print SQL for a driver's dialect: keywords cased, clauses indented, \
                  statements and comments kept. Pure text; nothing runs.",
-            ),
+            )
+            .trace_payloads_when(state.trace_payloads(Names::Db)),
         );
     }
 
@@ -882,7 +912,7 @@ async fn main() -> Result<()> {
     // The worker announces its own writes by calling a private function its
     // observers observe. Registered AFTER the other functions so the console
     // can attribute it.
-    database::row_changes::capture::register(&iii, &capture);
+    database::row_changes::capture::register(&iii, &capture, state.trace_payloads(Names::Db));
 
     // Configuration and secret changes reach the worker through observers of
     // `configuration::on-updated` and `secrets::on-changed`. Each stays
@@ -966,5 +996,54 @@ mod tests {
         );
         // Garbage strings fall through unchanged — no logging-time panics.
         assert_eq!(redact_url("not a url"), "not a url");
+    }
+
+    /// Every function whose input names a connection decides, by the one
+    /// key its handler reads, whether its payloads are traced; those that
+    /// name no connection's data do not.
+    #[test]
+    fn every_function_naming_a_connection_decides_its_tracing() {
+        const SOURCE: &str = include_str!("main.rs");
+        const WITHOUT: &[&str] = &[
+            "testConnection",
+            "getConnection",
+            "saveConnection",
+            "deleteConnection",
+            "listDatabases",
+        ];
+        let mut deciding = 0;
+        for block in SOURCE.split(concat!("iii.register_", "function(")).skip(1) {
+            let block = &block[..block.find("\n        );").unwrap_or(block.len())];
+            let Some(name) = block
+                .trim_start()
+                .strip_prefix("\"database::")
+                .and_then(|rest| rest.split('"').next())
+            else {
+                continue;
+            };
+            if WITHOUT.contains(&name) {
+                assert!(!block.contains("trace_payloads_when"), "{name}");
+                continue;
+            }
+            let names = match name {
+                "transactionQuery"
+                | "transactionExecute"
+                | "commitTransaction"
+                | "rollbackTransaction" => "Names::Transaction",
+                "runStatement" => "Names::Handle",
+                _ => "Names::Db",
+            };
+            assert!(
+                block.contains(&format!(
+                    ".trace_payloads_when(state.trace_payloads({names}))"
+                )),
+                "database::{name} does not decide its tracing by {names}"
+            );
+            deciding += 1;
+        }
+        assert_eq!(
+            deciding, 29,
+            "a function was added or dropped: update this test"
+        );
     }
 }

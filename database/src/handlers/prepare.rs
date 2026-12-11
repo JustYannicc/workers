@@ -35,6 +35,7 @@ pub async fn handle(state: &AppState, req: PrepareReq) -> Result<PrepareResp, St
     let ttl = Duration::from_secs(req.ttl_seconds.min(MAX_TTL_SECONDS));
     let db = state.resolve_db(req.db).await.map_err(err_to_str)?;
     let pool = state.pool(&db).await.map_err(err_to_str)?;
+    let traced = state.runtime.trace_payloads.traces(&db);
     // Reject empty SQL at the handler boundary, mirroring query.rs / execute.rs.
     // Without this, prepareStatement happily acquires a pool connection and
     // pins it under a UUID handle that can never run successfully — the
@@ -57,19 +58,22 @@ pub async fn handle(state: &AppState, req: PrepareReq) -> Result<PrepareResp, St
             let conn = p.acquire().await.map_err(err_to_str)?;
             state
                 .handles
-                .insert_sqlite(req.sql.clone(), conn, ttl)
+                .insert_sqlite(db.clone(), traced, req.sql.clone(), conn, ttl)
                 .await
         }
         Pool::Postgres(p) => {
             let conn = p.acquire().await.map_err(err_to_str)?;
             state
                 .handles
-                .insert_postgres(req.sql.clone(), conn, ttl)
+                .insert_postgres(db.clone(), traced, req.sql.clone(), conn, ttl)
                 .await
         }
         Pool::Mysql(p) => {
             let conn = p.acquire().await.map_err(err_to_str)?;
-            state.handles.insert_mysql(req.sql.clone(), conn, ttl).await
+            state
+                .handles
+                .insert_mysql(db.clone(), traced, req.sql.clone(), conn, ttl)
+                .await
         }
     };
 

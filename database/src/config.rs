@@ -57,6 +57,11 @@ pub struct WorkerConfig {
     #[serde(skip)]
     #[schemars(skip)]
     pub invalid: std::collections::BTreeMap<String, String>,
+    /// The entries in `invalid` whose `trace_payloads` is anything but
+    /// `true`: their calls still record nothing.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub invalid_untraced: std::collections::BTreeSet<String>,
 }
 
 fn worker_config_example() -> WorkerConfig {
@@ -153,6 +158,16 @@ pub struct DatabaseConfig {
     /// binlog replication stream (needs REPLICATION SLAVE + CLIENT).
     #[serde(default, skip_serializing_if = "CaptureMode::is_statements")]
     pub capture: CaptureMode,
+    /// Whether the calls that name this connection record their payloads
+    /// (SQL, parameters, rows) in the engine's traces. Default `true`.
+    /// `false` keeps them out for every function that names the connection:
+    /// by `db` (or as the default connection), by the `transaction_id` of a
+    /// transaction on it or the `handle_id` of a statement prepared on it,
+    /// and its `database::on-row-changed` events. Once any connection has it
+    /// off, a call whose connection cannot be told records nothing either.
+    /// The spans and error messages stay. Applied live.
+    #[serde(default = "trace_payloads_default", skip_serializing_if = "is_true")]
+    pub trace_payloads: bool,
     /// Populated by [`WorkerConfig::finalize`] from the URL scheme or the
     /// structured `driver`. Do not construct `DatabaseConfig` directly
     /// without calling `finalize` — the default `Sqlite` value will silently
@@ -160,6 +175,14 @@ pub struct DatabaseConfig {
     #[serde(skip)]
     #[schemars(skip)]
     pub driver: DriverKind,
+}
+
+fn trace_payloads_default() -> bool {
+    true
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
 }
 
 fn structured_example() -> Value {
@@ -192,6 +215,7 @@ impl DatabaseConfig {
             display: None,
             folder: None,
             capture: CaptureMode::default(),
+            trace_payloads: true,
             driver: DriverKind::default(),
         }
     }
@@ -551,8 +575,20 @@ fn url_retargeting(driver: DriverKind, url: &str) -> Option<String> {
 /// `ssh.Passphrase`) would be silently ignored by the parser — and its value,
 /// possibly a credential, would ride along unused and unnoticed.
 const ENTRY_KEYS: &[&str] = &[
-    "url", "driver", "host", "port", "user", "password", "database", "pool", "tls", "ssh",
-    "display", "folder", "capture",
+    "url",
+    "driver",
+    "host",
+    "port",
+    "user",
+    "password",
+    "database",
+    "pool",
+    "tls",
+    "ssh",
+    "display",
+    "folder",
+    "capture",
+    "trace_payloads",
 ];
 const TLS_KEYS: &[&str] = &[
     "mode",
@@ -990,6 +1026,7 @@ impl WorkerConfig {
             history_max_entries: default_history_max_entries(),
             history_max_bytes: default_history_max_bytes(),
             invalid: Default::default(),
+            invalid_untraced: Default::default(),
         })
         .expect("built-in default config is valid")
     }
@@ -1025,6 +1062,9 @@ impl WorkerConfig {
         let mut cfg: WorkerConfig = serde_json::from_value(rest)
             .map_err(|e| format!("json parse: {}", sanitize_serde_error(&e.to_string())))?;
         for (name, entry) in entries {
+            let untraced = entry
+                .get("trace_payloads")
+                .is_some_and(|value| value != &Value::Bool(true));
             let unknown = unknown_entry_keys(&entry);
             if !unknown.is_empty() {
                 // Stored by hand or another client: ignored, but said.
@@ -1038,6 +1078,9 @@ impl WorkerConfig {
                     cfg.databases.insert(name, db);
                 }
                 Err(e) => {
+                    if untraced {
+                        cfg.invalid_untraced.insert(name.clone());
+                    }
                     cfg.invalid.insert(name, e);
                 }
             }
