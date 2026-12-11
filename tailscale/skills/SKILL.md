@@ -59,6 +59,11 @@ unless `serve::reset` is called with `confirm=true`.
   path; `file::send` paths and `cert` output paths must be absolute.
 - The worker does not run `tailscale ssh`, `nc`, or `web`, and it does not
   edit the tailnet policy file.
+- An operator's `node_guard` setting can refuse protected serve ports and
+  node-wide changes (reset, Funnel, exit node, shields, logout, down) for
+  every caller: a `refused:` answer is final, do not retry another way.
+- `share` and `serve::add` need `https_port` unless a default is configured;
+  `serve::reset` removes only routes this worker published.
 
 ## Functions
 

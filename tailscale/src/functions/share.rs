@@ -9,6 +9,7 @@ use serde_json::Value;
 use super::node::{dns_name, funnel_allowed, status_json};
 use super::{EmptyInput, FunctionSpec, register_fn, run, run_json, spec, string_at, u64_at};
 use crate::config::{SharedConfig, WorkerConfig, validate_console_url};
+use crate::guard::{self, NodeAction};
 
 pub const SHARE_ID: &str = "tailscale::share";
 pub const STOP_ID: &str = "tailscale::share::stop";
@@ -23,7 +24,7 @@ const SERVE_LIST_DESC: &str =
     "List every Serve and Funnel route on this node with its URL, target, and visibility.";
 const SERVE_ADD_DESC: &str = "Publish any local service, port, or directory on this node over Tailscale Serve (tailnet only) or Funnel (public; needs allow_funnel and confirm_public).";
 const SERVE_REMOVE_DESC: &str = "Remove one route by mode, HTTPS port, and path. mode=funnel removes public access and keeps the tailnet-only route with its original target; mode=serve removes the route entirely.";
-const SERVE_RESET_DESC: &str = "Remove every Serve and Funnel route on this node (`serve reset` and `funnel reset`). Requires confirm=true.";
+const SERVE_RESET_DESC: &str = "Remove every Serve and Funnel route this worker published, and no other route on this node. Requires confirm=true.";
 
 const FUNNEL_PORTS: [u16; 3] = [443, 8443, 10000];
 const CONSOLE_STATUS_ID: &str = "ade::status";
@@ -292,9 +293,15 @@ async fn publish(
     target: &str,
     confirm_public: bool,
 ) -> Result<ShareOutput, String> {
-    let port = https_port.unwrap_or(config.default_https_port);
+    let port = https_port
+        .or((config.default_https_port != 0).then_some(config.default_https_port))
+        .ok_or("https_port is required: name the port to publish on")?;
     let path = normalize_path(path)?;
     validate_port(mode, port)?;
+    guard::allow_port(config, port)?;
+    if mode == ShareMode::Funnel {
+        guard::allow(config, NodeAction::Funnel)?;
+    }
     if mode == ShareMode::Funnel && (!config.allow_funnel || !confirm_public) {
         return Err("public Funnel requires allow_funnel=true in the configuration and confirm_public=true in this request".to_string());
     }
@@ -342,6 +349,11 @@ async fn publish(
     )
     .await?;
 
+    guard::published::record(guard::published::Entry {
+        mode,
+        port,
+        path: path.clone(),
+    })?;
     let url = route_url(&dns_name, port, &path);
     Ok(ShareOutput {
         stage: ShareStage::Ready,
@@ -376,6 +388,7 @@ async fn stop_route(
 ) -> Result<StopOutput, String> {
     let path = normalize_path(&input.path)?;
     validate_port(input.mode, input.https_port)?;
+    guard::allow_port(config, input.https_port)?;
     let port = input.https_port.to_string();
     let existing = serve_status(config)
         .await
@@ -436,6 +449,20 @@ async fn stop_route(
         .unwrap_or_default()
         .into_iter()
         .find(|route| route.port == input.https_port && route.path == path);
+    // Keep the record of this worker's own routes true; a route it did not publish stays unrecorded.
+    if guard::published::all()
+        .iter()
+        .any(|e| e.port == input.https_port && e.path == path)
+    {
+        match &remaining {
+            None => guard::published::forget(input.https_port, &path)?,
+            Some(route) => guard::published::record(guard::published::Entry {
+                mode: route.mode,
+                port: route.port,
+                path: path.clone(),
+            })?,
+        }
+    }
     Ok(StopOutput {
         stopped: true,
         mode: input.mode,
@@ -473,12 +500,40 @@ async fn serve_list(config: &WorkerConfig, _: EmptyInput) -> Result<RoutesOutput
     })
 }
 
+/// Removes the routes this worker published, and no others: routes other software on this
+/// node depends on stay.
 async fn serve_reset(config: &WorkerConfig, input: ResetInput) -> Result<RoutesOutput, String> {
     if !input.confirm {
-        return Err("serve reset removes every route on this node; pass confirm=true".to_string());
+        return Err(
+            "serve reset removes every route this worker published; pass confirm=true".to_string(),
+        );
     }
-    run(config, &["funnel", "reset"]).await?;
-    run(config, &["serve", "reset"]).await?;
+    guard::allow(config, NodeAction::Reset)?;
+    for entry in guard::published::all() {
+        if guard::allow_port(config, entry.port).is_err() {
+            continue;
+        }
+        let port = entry.port.to_string();
+        for command in ["funnel", "serve"] {
+            if command == "funnel" && entry.mode != ShareMode::Funnel {
+                continue;
+            }
+            run(
+                config,
+                &[
+                    command,
+                    "--yes",
+                    "--https",
+                    &port,
+                    "--set-path",
+                    &entry.path,
+                    "off",
+                ],
+            )
+            .await?;
+        }
+        guard::published::forget(entry.port, &entry.path)?;
+    }
     let value = serve_status(config).await?;
     Ok(RoutesOutput {
         routes: normalize_routes(&value),
@@ -638,6 +693,148 @@ pub fn normalize_routes(config: &Value) -> Vec<Route> {
 
 #[cfg(test)]
 mod tests {
+    use crate::guard::{NodeAction, NodeGuard};
+
+    fn guarded() -> WorkerConfig {
+        WorkerConfig {
+            // Never reached: every case below is refused before the CLI runs.
+            tailscale_binary: "/nonexistent/tailscale".into(),
+            node_guard: NodeGuard {
+                protected_ports: vec![443, 8443],
+                refuse: vec![NodeAction::Reset, NodeAction::Funnel],
+            },
+            ..WorkerConfig::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn protected_ports_and_refused_actions_never_reach_the_cli() {
+        let config = guarded();
+        let to_443 = publish(
+            &config,
+            ShareMode::Serve,
+            Some(443),
+            "/",
+            "http://127.0.0.1:1",
+            false,
+        )
+        .await;
+        assert!(to_443.unwrap_err().starts_with("refused:"));
+        let funnel = publish(
+            &config,
+            ShareMode::Funnel,
+            Some(10000),
+            "/",
+            "http://127.0.0.1:1",
+            true,
+        )
+        .await;
+        assert!(funnel.unwrap_err().contains("`funnel`"));
+        let stop = stop_route(
+            &config,
+            StopInput {
+                mode: ShareMode::Serve,
+                https_port: 8443,
+                path: "/".into(),
+            },
+            None,
+        )
+        .await;
+        assert!(stop.unwrap_err().starts_with("refused:"));
+        let reset = serve_reset(&config, ResetInput { confirm: true }).await;
+        assert!(reset.unwrap_err().contains("`reset`"));
+    }
+
+    #[tokio::test]
+    async fn a_publish_without_a_port_is_refused_by_default() {
+        let config = WorkerConfig {
+            tailscale_binary: "/nonexistent/tailscale".into(),
+            ..WorkerConfig::default()
+        };
+        let error = publish(
+            &config,
+            ShareMode::Serve,
+            None,
+            "/",
+            "http://127.0.0.1:1",
+            false,
+        )
+        .await
+        .unwrap_err();
+        assert!(error.contains("https_port is required"), "{error}");
+    }
+
+    /// A stand-in CLI that records its arguments and answers `serve status` with nothing.
+    fn fake_cli(dir: &std::path::Path) -> String {
+        let path = dir.join("tailscale");
+        std::fs::write(
+            &path,
+            format!(
+                "#!/bin/sh\necho \"$@\" >> {}/calls.log\ncase \"$1 $2\" in \"serve status\") echo '{{}}' ;; esac\n",
+                dir.display()
+            ),
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        path.display().to_string()
+    }
+
+    #[tokio::test]
+    async fn reset_removes_only_the_routes_this_worker_published() {
+        let dir = std::env::temp_dir().join(format!("ts-guard-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // SAFETY: only this test reads the state directory, and it sets it before anything else.
+        unsafe { std::env::set_var("III_TAILSCALE_STATE_DIR", &dir) };
+        crate::guard::published::record(crate::guard::published::Entry {
+            mode: ShareMode::Funnel,
+            port: 10000,
+            path: "/".into(),
+        })
+        .unwrap();
+        crate::guard::published::record(crate::guard::published::Entry {
+            mode: ShareMode::Serve,
+            port: 443,
+            path: "/".into(),
+        })
+        .unwrap();
+        let config = WorkerConfig {
+            tailscale_binary: fake_cli(&dir),
+            node_guard: NodeGuard {
+                protected_ports: vec![443],
+                refuse: vec![],
+            },
+            ..WorkerConfig::default()
+        };
+        serve_reset(&config, ResetInput { confirm: true })
+            .await
+            .unwrap();
+        let calls = std::fs::read_to_string(dir.join("calls.log")).unwrap();
+        assert!(
+            !calls.contains("reset"),
+            "never `serve reset` or `funnel reset`: {calls}"
+        );
+        assert!(
+            calls.contains("funnel --yes --https 10000 --set-path / off"),
+            "{calls}"
+        );
+        assert!(
+            calls.contains("serve --yes --https 10000 --set-path / off"),
+            "{calls}"
+        );
+        assert!(
+            !calls.contains("443 --set-path"),
+            "a protected port is left alone: {calls}"
+        );
+        let left = crate::guard::published::all();
+        assert_eq!(left.len(), 1, "the protected route stays recorded");
+        assert_eq!(left[0].port, 443);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     use super::*;
 
     #[test]

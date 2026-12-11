@@ -1,5 +1,5 @@
 {
-  "description": "Remove every Serve and Funnel route on this node (`serve reset` and `funnel reset`). Requires confirm=true.",
+  "description": "Remove every Serve and Funnel route this worker published, and no other route on this node. Requires confirm=true.",
   "function_id": "tailscale::serve::reset",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",

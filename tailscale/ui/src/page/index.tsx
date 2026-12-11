@@ -329,14 +329,15 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
 
   const [share, setShare] = useState<Share | null>(null)
   const [mode, setMode] = useState<Mode>('serve')
-  const [port, setPort] = useState('443')
+  const [port, setPort] = useState('')
   const [path, setPath] = useState('/')
   const [target, setTarget] = useState('')
   const [confirming, setConfirming] = useState(false)
   const [stoppingRoute, setStoppingRoute] = useState<string | null>(null)
 
   useEffect(() => {
-    if (configuration && port === '443') setPort(String(configuration.default_https_port))
+    // No default port unless the settings name one: a share names the port it takes.
+    if (configuration && port === '' && configuration.default_https_port > 0) setPort(String(configuration.default_https_port))
   }, [configuration, port])
 
   const funnelLocked = mode === 'funnel' && configuration !== null && !configuration.allow_funnel
