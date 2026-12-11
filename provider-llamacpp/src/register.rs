@@ -65,6 +65,7 @@ fn declaration_with(default_models: Option<Vec<String>>) -> ProviderDeclaration 
         // llama-server asks for a key only when started with --api-key, so
         // the router reports llama.cpp configured without one.
         credential_optional: Some(true),
+        supports_tool_choice: None,
         // No static slice: refresh_models discovers the catalog live from
         // the resolved server's `/v1/models` + `/props` right after
         // registration (see declare_and_refresh) — no credential required.

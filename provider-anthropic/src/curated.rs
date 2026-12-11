@@ -113,6 +113,23 @@ pub fn supports_fast(model_id: &str) -> bool {
     fast_mode_card(model_id).is_some()
 }
 
+/// Whether `model` accepts `tool_choice` `any` / `tool`
+/// (tool-use/define-tools#forcing-tool-use). Substring matches, so dated
+/// snapshots and gateway prefixes count; an unknown model is sent the forced
+/// choice and a refusal surfaces as Anthropic's own permanent error.
+pub fn supports_forced_tool_choice(model: &str) -> bool {
+    const REFUSING: &[&str] = &[
+        "opus-5-5",
+        "sonnet-5-5",
+        "fable-5-1",
+        "fable-5-2",
+        "mythos-5-1",
+        "mythos-5-2",
+    ];
+    let id = model.to_ascii_lowercase();
+    !REFUSING.iter().any(|family| id.contains(family))
+}
+
 /// Models billed on a second card once the prompt (input + cache reads +
 /// cache writes) passes a size: `(threshold tokens, long-prompt card)`.
 fn long_prompt_card(model_id: &str) -> Option<(u64, Pricing)> {

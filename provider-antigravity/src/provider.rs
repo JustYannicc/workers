@@ -794,6 +794,7 @@ pub fn declaration(models: &[AgentModel]) -> ProviderDeclaration {
         context_overflow_hint: None,
         // agy owns its login; there is no key for the router to hold.
         credential_optional: Some(true),
+        supports_tool_choice: None,
     }
 }
 

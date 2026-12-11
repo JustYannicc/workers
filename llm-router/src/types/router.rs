@@ -18,6 +18,111 @@ pub struct ResponseFormat {
     pub schema: Option<Value>,
 }
 
+/// Whether the model may, must or must not call one of the turn's `tools`:
+/// `"auto"` (it decides, the default), `"none"` (no call), `"required"` (at
+/// least one call) or `{"function_id": "<id>"}` (a call to that function,
+/// one of `tools`). Providers map it onto their own wire field.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(untagged)]
+pub enum ToolChoice {
+    Mode(ToolChoiceMode),
+    Function(ToolChoiceFunction),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ToolChoiceMode {
+    Auto,
+    None,
+    Required,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ToolChoiceFunction {
+    /// The iii function id, as it appears in `tools[].name`.
+    pub function_id: String,
+}
+
+const TOOL_CHOICE_SHAPE: &str =
+    r#"tool_choice must be "auto", "none", "required" or {"function_id": "<one of tools>"}"#;
+
+// Hand-written so a malformed value names the field instead of serde's
+// "did not match any variant of untagged enum".
+impl<'de> Deserialize<'de> for ToolChoice {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Wire {
+            Mode(ToolChoiceMode),
+            Function(ToolChoiceFunction),
+        }
+        match Wire::deserialize(deserializer) {
+            Ok(Wire::Mode(mode)) => Ok(ToolChoice::Mode(mode)),
+            Ok(Wire::Function(function)) => Ok(ToolChoice::Function(function)),
+            Err(_) => Err(serde::de::Error::custom(TOOL_CHOICE_SHAPE)),
+        }
+    }
+}
+
+impl ToolChoice {
+    pub const AUTO: ToolChoice = ToolChoice::Mode(ToolChoiceMode::Auto);
+    pub const NONE: ToolChoice = ToolChoice::Mode(ToolChoiceMode::None);
+    pub const REQUIRED: ToolChoice = ToolChoice::Mode(ToolChoiceMode::Required);
+
+    pub fn function(function_id: impl Into<String>) -> Self {
+        ToolChoice::Function(ToolChoiceFunction {
+            function_id: function_id.into(),
+        })
+    }
+
+    /// Why `provider` cannot be sent this choice for a turn with or without
+    /// tools, if it cannot: anything but `auto` needs a provider that declares
+    /// `supports_tool_choice`, so a forced or forbidden call is never dropped
+    /// by one that ignores it. `none` with no tools changes nothing and
+    /// passes, so a caller that always sends its framework's choice is not
+    /// refused a plain generation.
+    pub fn unsupported_by(
+        &self,
+        provider: &ProviderDeclaration,
+        has_tools: bool,
+    ) -> Option<String> {
+        let no_op = *self == ToolChoice::AUTO || (*self == ToolChoice::NONE && !has_tools);
+        if no_op || provider.supports_tool_choice == Some(true) {
+            return None;
+        }
+        let asked = serde_json::to_string(self).unwrap_or_default();
+        Some(format!(
+            "provider \"{}\" does not apply tool_choice, so {asked} cannot be honoured; choose a provider that does, or leave tool_choice out",
+            provider.id
+        ))
+    }
+
+    /// Whether the choice obliges the model to call a function.
+    pub fn forces_call(&self) -> bool {
+        !matches!(
+            self,
+            ToolChoice::Mode(ToolChoiceMode::Auto | ToolChoiceMode::None)
+        )
+    }
+
+    /// Why this choice cannot apply to a turn offering functions named
+    /// `tools`, if it cannot: `required` needs at least one, and a named
+    /// function must be one of them.
+    pub fn problem<'a>(&self, mut tools: impl Iterator<Item = &'a str>) -> Option<String> {
+        match self {
+            ToolChoice::Mode(ToolChoiceMode::Required) if tools.next().is_none() => {
+                Some(r#"tool_choice is "required" but tools is empty"#.into())
+            }
+            ToolChoice::Function(ToolChoiceFunction { function_id }) => {
+                (!tools.any(|name| name == function_id)).then(|| {
+                    format!("tool_choice names function \"{function_id}\", which is not in tools")
+                })
+            }
+            _ => None,
+        }
+    }
+}
+
 /// One ordered system-prompt section. `cache_boundary` marks the end of a
 /// cumulative prefix worth its own provider cache entry (the frozen
 /// agent-profile surface). Adapters without a boundary concept read the
@@ -62,6 +167,10 @@ pub struct ChatRequest {
     pub messages: Vec<AgentMessage>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tools: Option<Vec<AgentFunction>>, // adapter boundary (pending rename → functions)
+    /// Whether the model may, must or must not call one of `tools`. Omitted
+    /// leaves the choice to the model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_choice: Option<ToolChoice>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub response_format: Option<ResponseFormat>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -254,6 +363,12 @@ pub struct ProviderDeclaration {
     /// key is required.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub credential_optional: Option<bool>,
+    /// `true` when the provider maps `tool_choice` onto its upstream request.
+    /// For a provider that does not declare it, the router refuses a
+    /// `tool_choice` other than `auto` before dispatch, so a forced or
+    /// forbidden call is never dropped in silence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supports_tool_choice: Option<bool>,
 }
 
 /// Upper bound the router accepts for [`ProviderDeclaration::icon_svg`].
@@ -377,6 +492,10 @@ pub struct ProviderStreamInput {
     pub messages: Vec<AgentMessage>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tools: Option<Vec<AgentFunction>>,
+    /// The caller's tool choice, verbatim; the router has checked it against
+    /// `tools`. Absent leaves the choice to the model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_choice: Option<ToolChoice>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub response_format: Option<ResponseFormat>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -759,6 +878,77 @@ pub struct SecretChangedObserved {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct RouterAck {
     pub ok: bool,
+}
+
+#[cfg(test)]
+mod tool_choice_tests {
+    use super::ToolChoice;
+    use serde_json::json;
+
+    #[test]
+    fn the_wire_form_round_trips() {
+        for (wire, choice) in [
+            (json!("auto"), ToolChoice::AUTO),
+            (json!("none"), ToolChoice::NONE),
+            (json!("required"), ToolChoice::REQUIRED),
+            (
+                json!({"function_id": "todo::add"}),
+                ToolChoice::function("todo::add"),
+            ),
+        ] {
+            assert_eq!(
+                serde_json::from_value::<ToolChoice>(wire.clone()).unwrap(),
+                choice
+            );
+            assert_eq!(serde_json::to_value(&choice).unwrap(), wire);
+        }
+    }
+
+    #[test]
+    fn a_malformed_choice_names_the_field() {
+        for wire in [
+            json!("any"),
+            json!("Auto"),
+            json!({"name": "todo::add"}),
+            json!({"type": "function", "function": {"name": "todo::add"}}),
+            json!(1),
+            json!(null),
+        ] {
+            let err = serde_json::from_value::<ToolChoice>(wire.clone())
+                .unwrap_err()
+                .to_string();
+            assert!(err.starts_with("tool_choice must be"), "{wire}: {err}");
+        }
+    }
+
+    #[test]
+    fn only_a_forcing_choice_needs_tools() {
+        let none: [&str; 0] = [];
+        assert_eq!(ToolChoice::AUTO.problem(none.into_iter()), None);
+        assert_eq!(ToolChoice::NONE.problem(none.into_iter()), None);
+        assert_eq!(
+            ToolChoice::REQUIRED.problem(none.into_iter()).as_deref(),
+            Some(r#"tool_choice is "required" but tools is empty"#)
+        );
+        assert_eq!(ToolChoice::REQUIRED.problem(["a::b"].into_iter()), None);
+        assert!(!ToolChoice::AUTO.forces_call() && !ToolChoice::NONE.forces_call());
+        assert!(ToolChoice::REQUIRED.forces_call() && ToolChoice::function("a").forces_call());
+    }
+
+    #[test]
+    fn a_named_function_must_be_one_of_tools() {
+        let choice = ToolChoice::function("todo::add");
+        assert_eq!(
+            choice.problem(["todo::list", "todo::add"].into_iter()),
+            None
+        );
+        for tools in [vec![], vec!["todo::list"], vec!["todo__add"]] {
+            assert_eq!(
+                choice.problem(tools.into_iter()).as_deref(),
+                Some("tool_choice names function \"todo::add\", which is not in tools")
+            );
+        }
+    }
 }
 
 #[cfg(test)]

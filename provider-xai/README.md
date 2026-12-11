@@ -81,6 +81,15 @@ standard one, xAI's flat priority rate. The response's `service_tier` says
 whether priority was granted: `default` adds a warning and keeps standard
 pricing. A 400/403 about the tier is retried once without it; a 429 is not.
 
+## Tool choice
+
+The router's `tool_choice` is sent on Chat Completions whenever the turn has
+tools: `auto`, `none` and `required` as those strings, and `{function_id}`
+as `{type: "function", function: {name}}` with the function's encoded tool
+name. The Agent Tools Responses path runs only for turns without client
+functions, so `auto` changes nothing there; any other choice is not applied
+and adds a warning, like that path's other per-request controls.
+
 ## Tests
 
 ```bash

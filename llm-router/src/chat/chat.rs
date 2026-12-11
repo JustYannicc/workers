@@ -11,7 +11,9 @@ use std::sync::atomic::Ordering;
 use crate::types::errors::{RouterCode, RouterError};
 use crate::types::events::{AssistantMessageEvent, ErrorKind, StopReason};
 use crate::types::model::SpeechModality;
-use crate::types::router::{ChatResponse, ErrorShape, PromptCacheIntent, PromptSection};
+use crate::types::router::{
+    ChatResponse, ErrorShape, PromptCacheIntent, PromptSection, ToolChoice,
+};
 use iii_helpers::observability::opentelemetry::trace::FutureExt as _;
 use iii_sdk::errors::Error;
 use iii_sdk::protocol::StreamChannelRef;
@@ -44,7 +46,8 @@ use super::synthesize::{synthesize_aborted, synthesize_error};
 /// `messages` / `tools` / `response_format` / `thinking_level` /
 /// `provider_options` stay `Value`: they are forwarded to the provider verbatim,
 /// so the router does not re-validate their full types (`messages` only gets
-/// the shape check in `message_shape_problem`). The struct
+/// the shape check in `message_shape_problem`). `tool_choice` is typed: the
+/// router checks it against the names in `tools` before dispatch. The struct
 /// still derives `JsonSchema` so the SDK emits a real request schema (the
 /// freeform sub-fields surface as permissive sub-schemas).
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -66,6 +69,10 @@ pub struct ChatCall {
     pub messages: Value, // forwarded verbatim after message_shape_problem
     #[serde(default)]
     pub tools: Option<Value>,
+    /// Whether the model may, must or must not call one of `tools`. Omitted
+    /// leaves the choice to the model.
+    #[serde(default)]
+    pub tool_choice: Option<ToolChoice>,
     #[serde(default)]
     pub response_format: Option<Value>,
     #[serde(default)]
@@ -201,6 +208,40 @@ fn message_shape_problem(messages: &Value) -> Option<String> {
         }
     }
     None
+}
+
+/// The turn's tool names. `tools` stays `Value` here, so only the entries'
+/// string `name`s are read.
+fn tool_names(call: &ChatCall) -> impl Iterator<Item = &str> {
+    call.tools
+        .as_ref()
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|tool| tool.get("name").and_then(Value::as_str))
+}
+
+/// The refusal `router::chat` and `router::count_tokens` both make before
+/// dispatch: the `tool_choice` cannot be sent to `provider`, the turn's
+/// resolved provider, as `records` declare it ([`ToolChoice::unsupported_by`]).
+/// `None` for a provider not among `records`: routing reports that itself.
+pub(crate) fn tool_choice_refusal(
+    choice: Option<&ToolChoice>,
+    has_tools: bool,
+    records: &[crate::registry::store::ProviderRecord],
+    provider: &str,
+) -> Option<String> {
+    let record = records
+        .iter()
+        .find(|record| record.declaration.id == provider)?;
+    choice?.unsupported_by(&record.declaration, has_tools)
+}
+
+/// Checked before dispatch so a forced call the turn cannot honour (no
+/// `tools`, or a function outside them) fails as a request error naming
+/// `tool_choice`, not as a provider rejection.
+fn tool_choice_problem(call: &ChatCall) -> Option<String> {
+    call.tool_choice.as_ref()?.problem(tool_names(call))
 }
 
 type ProviderCallOutcome = Result<Value, Error>;
@@ -580,6 +621,13 @@ impl ChatPipeline {
                 format!("The chat history is invalid: {problem}."),
             ));
         }
+        if let Some(problem) = tool_choice_problem(&call) {
+            return Err(fail_pre_stream(
+                "",
+                RouterCode::InvalidRequest,
+                format!("The tool choice is invalid: {problem}."),
+            ));
+        }
 
         let config = snapshot(&self.config);
         let settings = config.settings().clone();
@@ -599,6 +647,19 @@ impl ChatPipeline {
         })
         .map_err(|e| fail_pre_stream("", e.code, e.message))?;
         let provider = candidates[0].clone(); // MVP consumes candidates[0]
+        let has_tools = tool_names(&call).next().is_some();
+        if let Some(problem) = tool_choice_refusal(
+            call.tool_choice.as_ref(),
+            has_tools,
+            &provider_records,
+            &provider,
+        ) {
+            return Err(fail_pre_stream(
+                &provider,
+                RouterCode::InvalidRequest,
+                format!("The tool choice is invalid: {problem}."),
+            ));
+        }
         let record = match provider_records
             .into_iter()
             .find(|record| record.declaration.id == provider)
@@ -1220,6 +1281,13 @@ fn build_stream_input(
             .and_then(|intent| serde_json::to_value(intent).ok()),
     );
     insert_present(&mut input, "tools", call.tools.clone());
+    insert_present(
+        &mut input,
+        "tool_choice",
+        call.tool_choice
+            .as_ref()
+            .and_then(|choice| serde_json::to_value(choice).ok()),
+    );
     insert_present(&mut input, "response_format", call.response_format.clone());
     insert_present(&mut input, "thinking_level", call.thinking_level.clone());
     insert_present(
@@ -1756,6 +1824,244 @@ mod tests {
         );
     }
 
+    /// A provider that does not declare `supports_tool_choice` is refused
+    /// anything but `auto`, so it never drops a forced or forbidden call.
+    #[test]
+    fn a_tool_choice_reaches_only_a_provider_that_applies_it() {
+        // The registry as chat and count_tokens read it: one provider per
+        // declaration, the one the turn routed to looked up by id.
+        let records = |supports: Option<bool>| -> Vec<crate::registry::store::ProviderRecord> {
+            let mut declaration = json!({ "id": "p" });
+            if let Some(flag) = supports {
+                declaration["supports_tool_choice"] = json!(flag);
+            }
+            vec![
+                serde_json::from_value(json!({
+                    "declaration": declaration,
+                    "token_hash": "",
+                    "worker_id": null,
+                    "available": true,
+                    "registered_at": 0,
+                }))
+                .unwrap(),
+            ]
+        };
+        let choice = |value: Value| -> ToolChoice { serde_json::from_value(value).unwrap() };
+        for asked in [
+            json!("none"),
+            json!("required"),
+            json!({ "function_id": "todo::add" }),
+        ] {
+            for silent in [None, Some(false)] {
+                let problem =
+                    tool_choice_refusal(Some(&choice(asked.clone())), true, &records(silent), "p")
+                        .unwrap_or_else(|| panic!("{asked} reached a provider that ignores it"));
+                assert!(problem.contains("does not apply tool_choice"), "{problem}");
+            }
+            let honoured = tool_choice_refusal(
+                Some(&choice(asked.clone())),
+                true,
+                &records(Some(true)),
+                "p",
+            );
+            assert_eq!(honoured, None, "{asked}");
+        }
+        // auto, or no choice at all, goes to every provider
+        let auto = choice(json!("auto"));
+        assert_eq!(
+            tool_choice_refusal(Some(&auto), true, &records(None), "p"),
+            None
+        );
+        assert_eq!(tool_choice_refusal(None, true, &records(None), "p"), None);
+        // none with no tools changes nothing, so a provider without support takes it
+        let none = choice(json!("none"));
+        assert_eq!(
+            tool_choice_refusal(Some(&none), false, &records(None), "p"),
+            None
+        );
+        // a provider routing did not find is routing's to report
+        let required = choice(json!("required"));
+        assert_eq!(
+            tool_choice_refusal(Some(&required), true, &records(None), "q"),
+            None
+        );
+    }
+
+    /// A tool choice the turn cannot honour fails before routing as
+    /// `router/invalid_request` naming `tool_choice`, with exactly one
+    /// permanent terminal frame, like every other pre-stream failure.
+    #[tokio::test]
+    async fn an_impossible_tool_choice_fails_before_dispatch() {
+        use crate::catalog::store::CatalogStore;
+        use crate::chat::inflight::InflightMap;
+        use crate::chat::relay::{ReadEvent, RelayRead};
+        use crate::config::state::new_config_cell;
+        use crate::events::RouterEvents;
+        use crate::registry::store::RegistryStore;
+        use crate::testkit::fake_channels::FakeChannel;
+        use std::time::Duration;
+
+        let iii = iii_sdk::register_worker("ws://127.0.0.1:0", iii_sdk::InitOptions::default());
+        let events = RouterEvents::register(&iii);
+        let pipeline = ChatPipeline {
+            iii: iii.clone(),
+            registry: Arc::new(RegistryStore::new(iii.clone())),
+            catalog: Arc::new(CatalogStore::new(iii.clone())),
+            inflight: Arc::new(InflightMap::default()),
+            config: new_config_cell(Value::Null),
+            secrets: Arc::new(SecretCache::new(crate::secrets::bus_fetch(iii.clone()))),
+            events,
+        };
+        let tool = json!({ "name": "todo::list", "description": "d", "parameters": {} });
+        for (extra, want) in [
+            (
+                json!({ "tool_choice": "required" }),
+                r#"tool_choice is "required" but tools is empty"#,
+            ),
+            (
+                json!({ "tool_choice": { "function_id": "todo::add" } }),
+                "tool_choice names function \"todo::add\", which is not in tools",
+            ),
+            (
+                json!({ "tools": [tool], "tool_choice": { "function_id": "todo::add" } }),
+                "tool_choice names function \"todo::add\", which is not in tools",
+            ),
+        ] {
+            let mut body = json!({
+                // routes nowhere: only the tool choice check can fail first
+                "model": "ghost-model-routes-nowhere",
+                "messages": [{ "role": "user", "content": [{ "type": "text", "text": "hi" }], "timestamp": 1 }],
+            });
+            body.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            let call: ChatCall = serde_json::from_value(body).unwrap();
+            let ch = FakeChannel::new();
+            let sink: Arc<dyn FrameSink> = Arc::new(ch.writer.clone());
+
+            let Err(Error::Remote { code, message, .. }) = pipeline.run(call, sink).await else {
+                panic!("{extra}: expected a router error");
+            };
+            assert_eq!(code, "router/invalid_request", "{extra}");
+            assert_eq!(message, format!("The tool choice is invalid: {want}."));
+
+            let mut reader = ch.reader;
+            let ReadEvent::Msg(frame) = reader.next(Duration::from_millis(50)).await else {
+                panic!("{extra}: expected a terminal error frame");
+            };
+            let AssistantMessageEvent::Error { error } = serde_json::from_str(&frame).unwrap()
+            else {
+                panic!("{extra}: the frame must be a terminal error");
+            };
+            assert_eq!(
+                error.error_kind,
+                Some(crate::types::events::ErrorKind::Permanent)
+            );
+            assert!(matches!(
+                reader.next(Duration::from_millis(50)).await,
+                ReadEvent::Eof | ReadEvent::Timeout
+            ));
+        }
+    }
+
+    #[test]
+    fn the_tool_choice_check_reads_tool_names_only() {
+        let call = |body: Value| -> ChatCall { serde_json::from_value(body).unwrap() };
+        let tools = json!([
+            { "name": "todo::list", "description": "d", "parameters": {} },
+            { "description": "no name" },
+            "not an object",
+        ]);
+        for (choice, problem) in [
+            (json!(null), false),
+            (json!("auto"), false),
+            (json!("none"), false),
+            (json!("required"), false),
+            (json!({ "function_id": "todo::list" }), false),
+            (json!({ "function_id": "todo::add" }), true),
+        ] {
+            let with_tools = call(json!({
+                "model": "m", "messages": [], "tools": tools, "tool_choice": choice,
+            }));
+            assert_eq!(
+                tool_choice_problem(&with_tools).is_some(),
+                problem,
+                "{choice}"
+            );
+        }
+        // `auto` and `none` need no tools; anything that forces a call does.
+        for (choice, problem) in [
+            (json!("auto"), false),
+            (json!("none"), false),
+            (json!("required"), true),
+            (json!({ "function_id": "todo::list" }), true),
+        ] {
+            for tools in [json!(null), json!([]), json!("not a list")] {
+                let without = call(json!({
+                    "model": "m", "messages": [], "tools": tools, "tool_choice": choice,
+                }));
+                assert_eq!(
+                    tool_choice_problem(&without).is_some(),
+                    problem,
+                    "{choice} with tools {tools}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_malformed_tool_choice_is_a_request_error_naming_the_field() {
+        let err = serde_json::from_value::<ChatFnInput>(json!({
+            "writer_ref": { "channel_id": "c", "access_key": "k", "direction": "write" },
+            "model": "m", "messages": [], "tool_choice": "any",
+        }))
+        .unwrap_err();
+        let Error::Remote { code, message, .. } =
+            crate::types::errors::invalid_request_from_serde(err)
+        else {
+            panic!("expected a router error");
+        };
+        assert_eq!(code, "router/invalid_request");
+        assert!(message.starts_with("tool_choice must be"), "{message}");
+    }
+
+    #[test]
+    fn stream_input_forwards_the_tool_choice_verbatim() {
+        let writer_ref = json!({ "channel_id": "c", "access_key": "k", "direction": "write" });
+        for choice in [
+            json!("auto"),
+            json!("none"),
+            json!("required"),
+            json!({ "function_id": "todo::add" }),
+        ] {
+            let call: ChatCall = serde_json::from_value(json!({
+                "model": "m",
+                "messages": [],
+                "tools": [{ "name": "todo::add", "description": "d", "parameters": {} }],
+                "tool_choice": choice,
+            }))
+            .unwrap();
+            let input = build_stream_input(&call, "anthropic", writer_ref.clone(), None, None, "r");
+            assert_eq!(input["tool_choice"], choice);
+            // and the provider reads back the same choice
+            let typed: crate::types::router::ProviderStreamInput =
+                serde_json::from_value(input).unwrap();
+            assert_eq!(
+                serde_json::to_value(typed.tool_choice.unwrap()).unwrap(),
+                choice
+            );
+        }
+        // Absent (or null) stays absent: the payload is what it was before.
+        for body in [
+            json!({ "model": "m", "messages": [] }),
+            json!({ "model": "m", "messages": [], "tool_choice": null }),
+        ] {
+            let call: ChatCall = serde_json::from_value(body).unwrap();
+            let input = build_stream_input(&call, "anthropic", writer_ref.clone(), None, None, "r");
+            assert!(input.get("tool_choice").is_none(), "{input}");
+        }
+    }
+
     /// Provider-side schemas reject `null` where a string or array is
     /// expected, so absent options must be omitted keys, never null values.
     /// `resolution_key` must always be present and stable across the retry
@@ -1797,6 +2103,7 @@ mod tests {
             "system_sections",
             "cache_intent",
             "tools",
+            "tool_choice",
             "response_format",
             "thinking_level",
             "provider_options",

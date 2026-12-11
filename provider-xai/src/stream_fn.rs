@@ -23,7 +23,9 @@ use llm_router::provider_scaffold::cache::ScaffoldCache;
 use llm_router::provider_scaffold::cache::derive_affinity_id;
 use llm_router::provider_scaffold::pump::{PING_INTERVAL, pump, pump_abortable, send_event};
 use llm_router::types::events::{AssistantMessageEvent, ErrorKind};
-use llm_router::types::router::{PromptCacheIntent, ProviderStreamInput, ProviderStreamOutput};
+use llm_router::types::router::{
+    PromptCacheIntent, ProviderStreamInput, ProviderStreamOutput, ToolChoice,
+};
 use tokio::sync::{mpsc, watch};
 
 /// Body cache key for the Responses path: the shared profile surface when the
@@ -107,6 +109,42 @@ pub(crate) fn uses_responses_agent_tools(
     config.tools_enabled && !config.tool_sources.is_empty() && !has_client_functions
 }
 
+/// Report-and-continue: the Responses path carries server-side tools, but
+/// not the Chat Completions per-request controls.
+fn agent_tools_warnings(input: &ProviderStreamInput) -> Vec<String> {
+    let mut warnings = Vec::new();
+    if input.response_format.is_some() {
+        warnings.push("response_format is not applied on the xAI Agent Tools path".to_string());
+    }
+    if input.thinking_level.is_some() {
+        warnings.push("thinking_level is not applied on the xAI Agent Tools path".to_string());
+    }
+    // The path is taken only without client functions, so `auto` changes
+    // nothing; any other choice would have to steer the server-side tools.
+    if input
+        .tool_choice
+        .as_ref()
+        .is_some_and(|choice| *choice != ToolChoice::AUTO)
+    {
+        warnings.push("tool_choice is not applied on the xAI Agent Tools path".to_string());
+    }
+    if matches!(
+        decide_speed(
+            input.provider_options.as_ref(),
+            &input.model,
+            None,
+            |speed| speed == FAST
+        ),
+        SpeedDecision::Route(_)
+    ) {
+        warnings.push(
+            "fast mode is not applied on the xAI Agent Tools path; ran at standard speed"
+                .to_string(),
+        );
+    }
+    warnings
+}
+
 async fn run_stream_call(
     iii: &IIIClient,
     http: reqwest::Client,
@@ -168,24 +206,7 @@ async fn run_stream_call(
     // Agent Tools are a server-tool-only path. Client function calls retain
     // Chat Completions so their tool definitions are forwarded intact.
     if uses_responses_agent_tools(wc, has_client_functions) {
-        // Report-and-continue: the Responses path carries server-side tools,
-        // but not the Chat Completions per-request controls.
-        if input.response_format.is_some() {
-            warnings.push("response_format is not applied on the xAI Agent Tools path".to_string());
-        }
-        if input.thinking_level.is_some() {
-            warnings.push("thinking_level is not applied on the xAI Agent Tools path".to_string());
-        }
-        if matches!(
-            decide_speed(input.provider_options.as_ref(), &model, None, |speed| speed
-                == FAST),
-            SpeedDecision::Route(_)
-        ) {
-            warnings.push(
-                "fast mode is not applied on the xAI Agent Tools path; ran at standard speed"
-                    .to_string(),
-            );
-        }
+        warnings.extend(agent_tools_warnings(&input));
         let system_prompt = input.system_prompt.clone().unwrap_or_default();
         let tool_types: Vec<String> = wc
             .tool_sources
@@ -276,6 +297,7 @@ async fn run_stream_call(
         system_prompt: input.system_prompt.unwrap_or_default(),
         messages: input.messages,
         tools: input.tools.unwrap_or_default(),
+        tool_choice: input.tool_choice,
         reasoning_effort,
         response_format: input.response_format,
         service_tier: fast.as_ref().map(|_| PRIORITY_TIER),
@@ -327,6 +349,31 @@ mod tests {
             Some("session-uuid")
         );
         assert_eq!(resolve_prompt_cache_key(None, None), None);
+    }
+
+    #[test]
+    fn the_agent_tools_path_warns_about_a_tool_choice_it_cannot_apply() {
+        let input = |extra: serde_json::Value| -> ProviderStreamInput {
+            let mut input = serde_json::json!({
+                "writer_ref": { "channel_id": "c", "access_key": "k", "direction": "write" },
+                "model": "grok-4",
+                "messages": [],
+            });
+            input
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            serde_json::from_value(input).unwrap()
+        };
+        let warned = |extra| {
+            agent_tools_warnings(&input(extra))
+                .iter()
+                .any(|w| w.starts_with("tool_choice"))
+        };
+        assert!(!warned(serde_json::json!({})));
+        assert!(!warned(serde_json::json!({ "tool_choice": "auto" })));
+        assert!(warned(serde_json::json!({ "tool_choice": "none" })));
+        assert!(warned(serde_json::json!({ "tool_choice": "required" })));
     }
 
     #[test]
