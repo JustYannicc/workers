@@ -522,6 +522,7 @@ async fn connect(config: &WorkerConfig, _: EmptyInput) -> Result<ConnectOutput, 
 }
 
 async fn disconnect(config: &WorkerConfig, _: EmptyInput) -> Result<DisconnectOutput, String> {
+    crate::guard::allow(config, crate::guard::NodeAction::Down)?;
     run(config, &["down"]).await?;
     disconnect_output(config).await
 }
@@ -535,11 +536,13 @@ async fn disconnect_output(config: &WorkerConfig) -> Result<DisconnectOutput, St
 }
 
 async fn login(config: &WorkerConfig, _: EmptyInput) -> Result<ConnectOutput, String> {
+    crate::guard::allow(config, crate::guard::NodeAction::Login)?;
     let authorization_url = run_with_login_watch(config, &["login"], LOGIN_TIMEOUT_SECS).await?;
     connect_output(config, authorization_url).await
 }
 
 async fn logout(config: &WorkerConfig, _: EmptyInput) -> Result<DisconnectOutput, String> {
+    crate::guard::allow(config, crate::guard::NodeAction::Logout)?;
     run(config, &["logout"]).await?;
     disconnect_output(config).await
 }
@@ -896,6 +899,38 @@ mod tests {
         assert!(!super::valid_capability("mesh"));
         assert!(!super::valid_capability("/cap"));
         assert!(!super::valid_capability("example.com/cap mesh"));
+    }
+
+    use crate::guard::{NodeAction, NodeGuard};
+
+    #[tokio::test]
+    async fn down_logout_and_login_can_be_refused_whoever_calls() {
+        let config = WorkerConfig {
+            tailscale_binary: "/nonexistent/tailscale".into(),
+            node_guard: NodeGuard {
+                protected_ports: vec![],
+                refuse: vec![NodeAction::Down, NodeAction::Logout, NodeAction::Login],
+            },
+            ..WorkerConfig::default()
+        };
+        assert!(
+            disconnect(&config, EmptyInput {})
+                .await
+                .unwrap_err()
+                .contains("`down`")
+        );
+        assert!(
+            logout(&config, EmptyInput {})
+                .await
+                .unwrap_err()
+                .contains("`logout`")
+        );
+        assert!(
+            login(&config, EmptyInput {})
+                .await
+                .unwrap_err()
+                .contains("`login`")
+        );
     }
 
     use super::*;

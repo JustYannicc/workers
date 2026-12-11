@@ -191,6 +191,7 @@ async fn accounts_switch(
     config: &WorkerConfig,
     input: AccountSwitchInput,
 ) -> Result<AccountsOutput, String> {
+    crate::guard::allow(config, crate::guard::NodeAction::AccountSwitch)?;
     let account = input.account.trim().to_string();
     if account.is_empty() || account.starts_with('-') || account.chars().any(char::is_whitespace) {
         return Err("account must be an id, tailnet, login name, or nickname".to_string());
@@ -200,6 +201,9 @@ async fn accounts_switch(
 }
 
 async fn update(config: &WorkerConfig, input: UpdateInput) -> Result<TextOutput, String> {
+    if !input.dry_run {
+        crate::guard::allow(config, crate::guard::NodeAction::Update)?;
+    }
     let output = if input.dry_run {
         run_text(config, &["update", "--dry-run"]).await?
     } else {

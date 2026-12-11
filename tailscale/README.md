@@ -52,7 +52,10 @@ Settings live in the `configuration` worker under the id `tailscale`; edit them 
 ```yaml
 tailscale_binary: tailscale          # CLI name or absolute path
 console_url: ""                      # loopback Console root that tailscale::share publishes; empty asks this project's ADE
-default_https_port: 443              # port used when a publish request omits one
+default_https_port: 0                # port used when a publish request omits one; 0: the request must name it
+node_guard:                          # what the worker refuses on this node, whoever calls
+  protected_ports: []                # serve ports never published on, changed or removed
+  refuse: []                         # reset, funnel, exit-node, shields, logout, login, down, account-switch, update
 allow_funnel: false                  # operator lock for public Funnel routes
 command_timeout_ms: 20000            # per CLI invocation
 ```
@@ -128,6 +131,17 @@ An exit node can look online and pass no traffic. With `probe_seconds` on, the w
 Each machine runs its own `tailscale` worker for its own routes, since a route's proxy listens on that machine's loopback. Several machines on one engine keep apart by engine namespace: share a machine's worker through [`mesh`](../mesh), or start it with `III_NAMESPACE` and `III_CONFIG_NAME` set, and call `tailscale::egress::*` in that namespace.
 
 The route's node needs an [auth key](https://tailscale.com/kb/1085/auth-keys) (`keys::create` makes one and stores it as `secret://NAME`; give the route's node a tag of its own), and the tailnet policy must let that tag use exit nodes (a grant to `autogroup:internet`). The key goes to the CLI as a file readable by this user only, removed straight after, and is used once: the node keeps its identity in its state folder.
+### Guarding the node the worker runs on
+
+The worker drives the node of the machine it runs on, so on a machine whose own services depend on that node (the routes it publishes with `tailscale serve`, the tailnet it is reached over), set `node_guard`. `protected_ports` lists serve ports no function publishes on, changes or removes; `refuse` lists node-wide changes the worker refuses outright. Both hold for every caller (agents, other workers, the Console page), not only for agents' approvals, and a refused call answers `refused: …` before the CLI runs. For a server reached over its tailnet:
+
+```yaml
+node_guard:
+  protected_ports: [443, 8443]
+  refuse: [reset, funnel, exit-node, shields, logout, login, down, account-switch, update]
+```
+
+`serve::reset` removes only the routes this worker published (kept in `published.json` under `$III_TAILSCALE_STATE_DIR`, else `$III_COMPOSE_DIR/data/tailscale`), never routes other software made, and never a protected port's.
 
 ## Run from source with compose
 

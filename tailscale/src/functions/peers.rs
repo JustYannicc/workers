@@ -342,6 +342,7 @@ pub fn parse_suggestion(message: &str) -> Option<String> {
 }
 
 async fn exit_node_set(config: &WorkerConfig, input: ExitNodeSetInput) -> Result<Prefs, String> {
+    crate::guard::allow(config, crate::guard::NodeAction::ExitNode)?;
     let exit_node = input.exit_node.unwrap_or_default();
     let exit_node = exit_node.trim();
     if exit_node.starts_with('-') || exit_node.chars().any(char::is_whitespace) {
@@ -493,6 +494,12 @@ pub fn up_args(prefs: &Prefs) -> Vec<String> {
 }
 
 async fn prefs_set(config: &WorkerConfig, input: PrefsSetInput) -> Result<Prefs, String> {
+    if input.advertise_exit_node.is_some() || input.exit_node_allow_lan_access.is_some() {
+        crate::guard::allow(config, crate::guard::NodeAction::ExitNode)?;
+    }
+    if input.shields_up.is_some() {
+        crate::guard::allow(config, crate::guard::NodeAction::Shields)?;
+    }
     let args = prefs_set_args(&input)?;
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
     run(config, &refs).await?;
@@ -501,6 +508,52 @@ async fn prefs_set(config: &WorkerConfig, input: PrefsSetInput) -> Result<Prefs,
 
 #[cfg(test)]
 mod tests {
+    use crate::guard::{NodeAction, NodeGuard};
+
+    fn refusing(actions: Vec<NodeAction>) -> WorkerConfig {
+        WorkerConfig {
+            tailscale_binary: "/nonexistent/tailscale".into(),
+            node_guard: NodeGuard {
+                protected_ports: vec![],
+                refuse: actions,
+            },
+            ..WorkerConfig::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn exit_node_and_shields_changes_can_be_refused() {
+        let config = refusing(vec![NodeAction::ExitNode, NodeAction::Shields]);
+        let set = exit_node_set(
+            &config,
+            ExitNodeSetInput {
+                exit_node: Some("home".into()),
+                allow_lan_access: None,
+            },
+        );
+        assert!(set.await.unwrap_err().contains("`exit-node`"));
+        let advertise = PrefsSetInput {
+            advertise_exit_node: Some(true),
+            ..PrefsSetInput::default()
+        };
+        assert!(
+            prefs_set(&config, advertise)
+                .await
+                .unwrap_err()
+                .contains("`exit-node`")
+        );
+        let shields = PrefsSetInput {
+            shields_up: Some(true),
+            ..PrefsSetInput::default()
+        };
+        assert!(
+            prefs_set(&config, shields)
+                .await
+                .unwrap_err()
+                .contains("`shields`")
+        );
+    }
+
     use super::*;
 
     #[test]

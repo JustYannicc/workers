@@ -57,8 +57,7 @@ unless `serve::reset` is called with `confirm=true`.
 - `tailscale up` refuses flags when non-default preferences exist, so
   `connect` runs it bare; change preferences with `prefs::set`, never by
   reconnecting.
-- Taildrive commands are rejected by the macOS GUI app (it manages Taildrive
-  in its own settings); expect an error there.
+- Taildrive commands fail under the macOS GUI app, which manages Taildrive.
 - `serve::add` targets must be a local port, a loopback URL, or an absolute
   path; `file::send` paths and `cert` output paths must be absolute.
 - The worker does not run `tailscale ssh`, `nc`, or `web`.
@@ -67,6 +66,7 @@ unless `serve::reset` is called with `confirm=true`.
   `policy::set` the etag from `policy::get`, and undo with `policy::rollback`.
 - No function returns a key (`keys::create` gives `secret://NAME`); `api::*` is
   for endpoints the typed functions miss. Egress proxies fail closed.
+- A `refused:` answer is the operator's `node_guard`: final, for every caller.
 
 ## Functions
 
