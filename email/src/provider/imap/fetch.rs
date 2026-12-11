@@ -10,6 +10,8 @@ use iii_sdk::OutputStream;
 use mail_parser::MessageParser;
 use schemars::JsonSchema;
 use serde::Serialize;
+use std::fmt::Debug;
+use tokio::io::{AsyncRead, AsyncWrite};
 
 use super::Session;
 
@@ -25,7 +27,13 @@ pub struct HeaderSummary {
     pub flagged: bool,
 }
 
-pub async fn uids_above(session: &mut Session, high_water: u32) -> Result<Vec<u32>> {
+pub async fn uids_above<T>(
+    session: &mut async_imap::Session<T>,
+    high_water: u32,
+) -> Result<Vec<u32>>
+where
+    T: AsyncRead + AsyncWrite + Unpin + Debug + Send,
+{
     let query = format!("UID {}:*", high_water.saturating_add(1));
     let result = session
         .uid_search(&query)
@@ -36,7 +44,51 @@ pub async fn uids_above(session: &mut Session, high_water: u32) -> Result<Vec<u3
     Ok(uids)
 }
 
-pub async fn header_summary(session: &mut Session, uid: u32) -> Result<HeaderSummary> {
+/// The highest UID in the selected folder, `0` when it is empty. For servers
+/// whose `SELECT` leaves out `UIDNEXT`.
+pub async fn highest_uid<T>(session: &mut async_imap::Session<T>) -> Result<u32>
+where
+    T: AsyncRead + AsyncWrite + Unpin + Debug + Send,
+{
+    let result = session
+        .uid_search("UID *")
+        .await
+        .map_err(|e| anyhow!("uid_search UID * failed: {e}"))?;
+    Ok(result.into_iter().max().unwrap_or(0))
+}
+
+/// `uid`'s headers; a fetch the server answered with nothing (a `NO`, which
+/// the fetch stream does not report as an error, or a message already gone)
+/// gives a summary with every field empty.
+pub async fn header_summary<T>(
+    session: &mut async_imap::Session<T>,
+    uid: u32,
+) -> Result<HeaderSummary>
+where
+    T: AsyncRead + AsyncWrite + Unpin + Debug + Send,
+{
+    Ok(fetched_headers(session, uid)
+        .await?
+        .unwrap_or(HeaderSummary {
+            uid,
+            message_id: None,
+            from: None,
+            subject: None,
+            snippet: None,
+            ts: None,
+            seen: false,
+            flagged: false,
+        }))
+}
+
+/// `uid`'s headers, or `None` when the server sent no `FETCH` for it.
+pub async fn fetched_headers<T>(
+    session: &mut async_imap::Session<T>,
+    uid: u32,
+) -> Result<Option<HeaderSummary>>
+where
+    T: AsyncRead + AsyncWrite + Unpin + Debug + Send,
+{
     let query = "(UID FLAGS INTERNALDATE RFC822.HEADER BODY.PEEK[TEXT]<0.512>)";
     let mut stream = session
         .uid_fetch(uid.to_string(), query)
@@ -54,8 +106,14 @@ pub async fn header_summary(session: &mut Session, uid: u32) -> Result<HeaderSum
         flagged: false,
     };
 
+    let mut found = false;
     while let Some(msg) = stream.next().await {
         let msg = msg.map_err(|e| anyhow!("fetch stream: {e}"))?;
+        // Unsolicited FETCH responses about other messages can arrive too.
+        if msg.uid != Some(uid) {
+            continue;
+        }
+        found = true;
         if let Some(flags) = msg.flags().next() {
             // Iterate via flags() lazily — async-imap exposes Flag enum per item.
             // We re-iterate below to scan all flags.
@@ -91,7 +149,7 @@ pub async fn header_summary(session: &mut Session, uid: u32) -> Result<HeaderSum
         }
     }
 
-    Ok(summary)
+    Ok(found.then_some(summary))
 }
 
 pub async fn full_body(session: &mut Session, uid: u32) -> Result<Vec<u8>> {
