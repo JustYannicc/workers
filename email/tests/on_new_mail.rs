@@ -3,8 +3,11 @@
 //! function is private with the `NewMailEvent` formats, the dispatcher calls
 //! it only while it is observed and without waiting for targets, and iii
 //! delivers each event to the observers whose filters on `input.account` and
-//! `input.folder` match it.
+//! `input.folder` match it. The listeners' marks go through `state::get` and
+//! `state::set`, and a missing `state` worker leaves them unstored instead of
+//! failing.
 
+use std::collections::HashMap;
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -12,8 +15,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use email::events::Event;
-use email::events::dispatcher::{EngineDispatcher, EventDispatcher};
+use email::events::dispatcher::{Delivery, EngineDispatcher, EventDispatcher};
 use email::events::new_mail::{self, NewMailEvent, ON_NEW_MAIL_FN};
+use email::provider::imap::resume::{Mark, MarkStore, STATE_SCOPE, StateMarks, Stored, state_key};
 use iii_sdk::runtime::{IIIConnectionState, WorkerMetadata};
 use iii_sdk::{
     CallRequest, Capture, IIIClient, InitOptions, RegisterFunction, Source, register_worker,
@@ -129,6 +133,7 @@ fn mail(account: &str, folder: &str, uid: u32) -> Event {
         account: account.into(),
         folder: folder.into(),
         uid,
+        uid_validity: Some(7),
         message_id: Some(format!("<{uid}@mx.example.com>")),
         from: Some("alice@example.com".into()),
         subject: Some(format!("Ticket #{uid}")),
@@ -177,10 +182,16 @@ async fn on_new_mail_is_private_and_reaches_the_matching_observers() {
     assert!(refused.to_string().contains("FORBIDDEN"), "{refused}");
 
     let dispatcher = EngineDispatcher::new(iii.clone());
-    // Unobserved: the dispatch builds and calls nothing, and the event is lost
-    // to an observer added later.
+    // Unobserved: the dispatch makes no call; the listener keeps its mark.
     assert!(!iii.is_observed(ON_NEW_MAIL_FN));
-    dispatcher.dispatch(mail("support", "INBOX", 1)).await;
+    assert_eq!(
+        dispatcher.dispatch(mail("support", "INBOX", 1)).await,
+        Delivery::Unobserved,
+        "nothing observes: no call, and the listener keeps its mark"
+    );
+    let mut added = dispatcher
+        .observers_added()
+        .expect("the engine dispatcher counts observers");
 
     let received: Arc<Mutex<Vec<Value>>> = Arc::default();
     let log = received.clone();
@@ -214,11 +225,23 @@ async fn on_new_mail_is_private_and_reaches_the_matching_observers() {
         iii.is_observed(ON_NEW_MAIL_FN)
     })
     .await;
+    tokio::time::timeout(Duration::from_secs(10), added.changed())
+        .await
+        .expect("the added observer is counted once accepted")
+        .unwrap();
 
     let started = Instant::now();
-    dispatcher.dispatch(mail("sales", "INBOX", 2)).await;
-    dispatcher.dispatch(mail("support", "Archive", 3)).await;
-    dispatcher.dispatch(mail("support", "INBOX", 4)).await;
+    // Observed: each call goes out, and the observer's filters pick.
+    for (account, folder, uid) in [
+        ("sales", "INBOX", 2),
+        ("support", "Archive", 3),
+        ("support", "INBOX", 4),
+    ] {
+        assert_eq!(
+            dispatcher.dispatch(mail(account, folder, uid)).await,
+            Delivery::Sent
+        );
+    }
     assert!(
         started.elapsed() < Duration::from_secs(1),
         "the dispatch does not wait for targets"
@@ -239,10 +262,151 @@ async fn on_new_mail_is_private_and_reaches_the_matching_observers() {
         !iii.is_observed(ON_NEW_MAIL_FN)
     })
     .await;
-    dispatcher.dispatch(mail("support", "INBOX", 5)).await;
+    assert_eq!(
+        dispatcher.dispatch(mail("support", "INBOX", 5)).await,
+        Delivery::Unobserved
+    );
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(received.lock().unwrap().len(), 1);
 
     consumer.shutdown_async().await;
+    iii.shutdown_async().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn marks_are_kept_in_state_and_missing_state_is_not_fatal() {
+    let Some(engine) = RealEngine::start().await else {
+        eprintln!("skipping: set III_ENGINE_BIN to run against a real engine");
+        return;
+    };
+    let iii = engine.client("email").await;
+    let marks = StateMarks::new(iii.clone());
+    let mark = Mark {
+        uid_validity: 7,
+        uid: 42,
+    };
+
+    // No `state` worker: unreadable, and saving does not fail. What this
+    // process saved still answers for the folder.
+    assert_eq!(marks.load("support", "INBOX").await, Stored::Unreadable);
+    marks.save("support", "INBOX", mark).await;
+    assert_eq!(marks.load("support", "INBOX").await, Stored::Mark(mark));
+    assert_eq!(marks.load("support", "Archive").await, Stored::Unreadable);
+
+    // A stand-in `state` worker with the stock `state::get` / `state::set`
+    // contract: `{ scope, key[, value] }`, the raw value or null back.
+    let state = engine.client("state").await;
+    let store: Arc<Mutex<HashMap<(String, String), Value>>> = Arc::default();
+    let kept = store.clone();
+    state.register_function(
+        "state::set",
+        RegisterFunction::new_async(move |input: Value| {
+            let kept = kept.clone();
+            async move {
+                let key = (
+                    input["scope"].as_str().unwrap().to_string(),
+                    input["key"].as_str().unwrap().to_string(),
+                );
+                kept.lock().unwrap().insert(key, input["value"].clone());
+                Ok::<_, iii_sdk::Error>(Value::Null)
+            }
+        }),
+    );
+    let kept = store.clone();
+    state.register_function(
+        "state::get",
+        RegisterFunction::new_async(move |input: Value| {
+            let kept = kept.clone();
+            async move {
+                let key = (
+                    input["scope"].as_str().unwrap().to_string(),
+                    input["key"].as_str().unwrap().to_string(),
+                );
+                Ok::<_, iii_sdk::Error>(
+                    kept.lock()
+                        .unwrap()
+                        .get(&key)
+                        .cloned()
+                        .unwrap_or(Value::Null),
+                )
+            }
+        }),
+    );
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while call(
+            &iii,
+            "state::get",
+            json!({ "scope": "probe", "key": "probe" }),
+        )
+        .await
+        .is_err()
+        {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("the stand-in state worker answers");
+
+    // A store with nothing in memory reads what `state` holds.
+    let restarted = StateMarks::new(iii.clone());
+    assert_eq!(
+        restarted.load("support", "INBOX").await,
+        Stored::Nothing,
+        "nothing stored yet"
+    );
+    let newer = Mark { uid: 43, ..mark };
+    marks.save("support", "INBOX", newer).await;
+    assert_eq!(
+        store
+            .lock()
+            .unwrap()
+            .get(&(STATE_SCOPE.to_string(), state_key("support", "INBOX"))),
+        Some(&json!({ "uid_validity": 7, "uid": 43 }))
+    );
+    assert_eq!(
+        restarted.load("support", "INBOX").await,
+        Stored::Mark(newer)
+    );
+    assert_eq!(
+        restarted.load("support", "Archive").await,
+        Stored::Nothing,
+        "one mark per folder"
+    );
+
+    // A save `state` missed: the newer mark in memory wins.
+    store.lock().unwrap().insert(
+        (STATE_SCOPE.to_string(), state_key("support", "INBOX")),
+        json!(mark),
+    );
+    assert_eq!(marks.load("support", "INBOX").await, Stored::Mark(newer));
+    assert_eq!(restarted.load("support", "INBOX").await, Stored::Mark(mark));
+
+    // An older listener still running beside its replacement saves a lower
+    // mark: neither memory nor `state` moves back.
+    let behind = Mark { uid: 42, ..mark };
+    let ahead = Mark { uid: 45, ..mark };
+    let overlapping = StateMarks::new(iii.clone());
+    overlapping.save("support", "Sent", ahead).await;
+    overlapping.save("support", "Sent", behind).await;
+    assert_eq!(
+        store
+            .lock()
+            .unwrap()
+            .get(&(STATE_SCOPE.to_string(), state_key("support", "Sent"))),
+        Some(&json!(ahead))
+    );
+    assert_eq!(
+        overlapping.load("support", "Sent").await,
+        Stored::Mark(ahead)
+    );
+
+    // A value that is not a mark counts as nothing stored.
+    store.lock().unwrap().insert(
+        (STATE_SCOPE.to_string(), state_key("support", "INBOX")),
+        json!("garbage"),
+    );
+    assert_eq!(restarted.load("support", "INBOX").await, Stored::Nothing);
+
+    state.shutdown_async().await;
     iii.shutdown_async().await;
 }

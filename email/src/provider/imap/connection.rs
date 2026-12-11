@@ -17,6 +17,7 @@ use crate::config::{ImapConfig, WorkerConfig};
 use crate::events::dispatcher::EventDispatcher;
 
 use super::Session;
+use super::resume::Resume;
 
 pub async fn open_and_select(
     account: &str,
@@ -117,6 +118,7 @@ pub async fn run_until_shutdown(
     folder: String,
     cfg: Arc<WorkerConfig>,
     dispatcher: Arc<dyn EventDispatcher>,
+    resume: Resume,
 ) {
     let acct_cfg = match cfg.accounts.get(&account) {
         Some(a) => a.clone(),
@@ -172,10 +174,16 @@ pub async fn run_until_shutdown(
         };
 
         // Hand the session to the IDLE loop; returns only when the connection
-        // dies or shutdown fires. No timer-based polling inside.
-        if let Err(e) =
-            super::idle::run(session, dispatcher.clone(), account.clone(), folder.clone()).await
-        {
+        // dies or shutdown fires. No timer-based polling inside. It logs in
+        // anew above on every pass, then catches up from the stored mark.
+        let feed = super::idle::Feed {
+            dispatcher: dispatcher.clone(),
+            marks: resume.marks.clone(),
+            account: account.clone(),
+            folder: folder.clone(),
+            max_catch_up: resume.max_catch_up.clone(),
+        };
+        if let Err(e) = super::idle::run(session, feed).await {
             tracing::warn!(account = %account, folder = %folder, error = %e, "imap IDLE loop exited");
         }
 

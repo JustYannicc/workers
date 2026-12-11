@@ -3,7 +3,8 @@
 Email worker for the iii engine. SMTP send + real-time IMAP read with
 `IDLE` push. The worker refuses to fall back to polling: an IMAP server
 without `IDLE` fails fast at startup with `E610`. Each inbound message is a
-call of `email::on-new-mail`, made the moment the server pushes `EXISTS`;
+call of `email::on-new-mail`, made the moment the server pushes `EXISTS`
+(or, for mail that landed while the listener was away, when it is back);
 observe that function to react to new mail.
 
 Accounts, limits, and logins live in the worker's `configuration` entry
@@ -150,6 +151,7 @@ containers:
         max_recipients: 100                   # to + cc + bcc combined
         send_timeout_ms: 30000
         imap_connect_timeout_ms: 15000
+        max_catch_up_messages: 100            # most messages one catch-up announces
 ```
 
 `${NAME}` placeholders are expanded by the configuration worker against the
@@ -174,7 +176,7 @@ https://myaccount.google.com/apppasswords — the worker accepts both spaced
 
 | Function | Args | Delivery | Called when |
 |---|---|---|---|
-| `email::on-new-mail` | none; filter on `input.account`, `input.folder` | iii delivers each call to every observer whose filters match | IMAP `IDLE` pushes a new message to a configured `(account, folder)` |
+| `email::on-new-mail` | none; filter on `input.account`, `input.folder` | iii delivers each call to every observer whose filters match | IMAP `IDLE` pushes a new message to a configured `(account, folder)`, or the listener reconnects and finds mail that arrived while it was away |
 
 `email::on-new-mail` is private: only this worker calls it, and any worker
 may observe it. Its handler returns the event it is called with, so an
@@ -209,13 +211,14 @@ iii.observe(
 );
 ```
 
-The event (`NewMailEvent`), once per inbound message:
+The event (`NewMailEvent`), for each inbound message:
 
 ```json
 {
   "account":    "support",
   "folder":     "INBOX",
   "uid":        12345,
+  "uid_validity": 7,
   "message_id": "<abc@mx.example.com>",
   "from":       "sender@example.com",
   "subject":    "Ticket #42",
@@ -229,6 +232,36 @@ milliseconds of a new message landing in the watched folder. The worker
 watches every folder listed in an account's `imap.folders`; an observer of a
 folder no account lists receives nothing. While nothing observes the
 function, the worker builds no event.
+
+### After a reconnect or a restart
+
+Each listener keeps the last UID it announced per `(account, folder)` in the
+`state` worker (scope `email`), with the folder's `UIDVALIDITY`. When it
+connects again (after a dropped connection, a worker restart or an account
+change), it announces the mail that arrived in between before it goes back
+to `IDLE`, oldest first.
+
+- **A message can come twice** (the mark is saved after each call): dedupe
+  on `(account, folder, uid_validity, uid)`.
+- **Held for a minute:** for 60 seconds (fixed) after a listener has caught
+  up, mail that nothing observes is kept, and announced once the first
+  observer is back, so a catch-up that runs before observers are back (an
+  engine or worker restart brings the listener up before them) is not lost.
+  It goes to the observers there at that moment: one that returns later,
+  or one whose filters do not match, does not receive it.
+  When the minute ends, what is still held is passed over, as mail nothing
+  observes always was.
+- **Capped:** one catch-up announces at most `limits.max_catch_up_messages`
+  (default 100), the newest; the skipped ones are logged (with their UID
+  range unless catch-up is off) and `email::list` still reads them. `0`
+  turns catch-up off. Mail that arrives while something observes is never
+  capped.
+- **Passed over:** mail past that cap, mail after a `UIDVALIDITY` change, a
+  message whose call fails, mail that arrived while `state` could not be read
+  and no mark was kept, and mail nothing observes after the hold. A header
+  fetch that fails is retried until a later message is announced.
+- **`state` is best effort:** the listener never fails because of it, and
+  keeps its last mark in memory for when `state` cannot be read.
 
 ## Local development & testing
 
