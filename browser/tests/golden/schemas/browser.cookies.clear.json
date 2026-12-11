@@ -1,6 +1,6 @@
 {
   "function_id": "browser::cookies::clear",
-  "description": "Delete the cookies the tab's current page would send, or with urls the cookies sent to those URLs (a site's cookies on other paths or hosts). Other sites keep theirs; browser::clear-browser-data removes everything.",
+  "description": "Delete the cookies the tab's current page would send; other sites keep theirs. With urls, delete the cookies sent to those URLs instead, whichever site they are on. browser::clear-browser-data removes everything.",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "title": "CookiesClearInput",
@@ -13,7 +13,7 @@
         "type": "string"
       },
       "urls": {
-        "description": "The http(s) URLs whose cookies to delete, as in `browser::cookies::list`. Omitted: the cookies of the current page and its frames. At most 32; no credentials in them.",
+        "description": "The http(s) URLs whose cookies to delete, as in `browser::cookies::list`: every cookie a request to one of them would send, on whichever site. Omitted: the cookies of the current page and its frames. At most 32; no credentials in them.",
         "default": null,
         "type": [
           "array",

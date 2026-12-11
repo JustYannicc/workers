@@ -38,9 +38,10 @@ pub const MAX_URLS: usize = 32;
 pub struct CookiesListInput {
     pub session_id: String,
     /// The http(s) URLs whose cookies to list: every cookie a request to one
-    /// of them would send, including cookies scoped to another path or host
-    /// of the site than the current page's. Omitted: the cookies of the
-    /// current page and its frames. At most 32; no credentials in them.
+    /// of them would send. Any URL the session could navigate to, on this
+    /// site (another path or host) or another one (a sign-in provider).
+    /// Omitted: the cookies of the current page and its frames. At most 32;
+    /// no credentials in them.
     #[serde(default)]
     #[schemars(length(min = 1, max = 32))]
     pub urls: Option<Vec<String>>,
@@ -70,7 +71,8 @@ pub struct CookiesSetOutput {
 pub struct CookiesClearInput {
     pub session_id: String,
     /// The http(s) URLs whose cookies to delete, as in
-    /// `browser::cookies::list`. Omitted: the cookies of the current page and
+    /// `browser::cookies::list`: every cookie a request to one of them would
+    /// send, on whichever site. Omitted: the cookies of the current page and
     /// its frames. At most 32; no credentials in them.
     #[serde(default)]
     #[schemars(length(min = 1, max = 32))]

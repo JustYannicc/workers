@@ -1,6 +1,6 @@
 {
   "function_id": "browser::cookies::list",
-  "description": "List the cookies on the session's current page (name, value, domain, path, flags), or with urls the cookies sent to those URLs, which reaches cookies scoped to another path or host of the site. Cookie values are credentials (logged-in sessions), so the function is not observable.",
+  "description": "List the cookies on the session's current page (name, value, domain, path, flags), or with urls the cookies sent to those URLs: cookies on another path or host of the site, or of another site the session may visit. Cookie values are credentials (logged-in sessions), so the function is not observable.",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "title": "CookiesListInput",
@@ -13,7 +13,7 @@
         "type": "string"
       },
       "urls": {
-        "description": "The http(s) URLs whose cookies to list: every cookie a request to one of them would send, including cookies scoped to another path or host of the site than the current page's. Omitted: the cookies of the current page and its frames. At most 32; no credentials in them.",
+        "description": "The http(s) URLs whose cookies to list: every cookie a request to one of them would send. Any URL the session could navigate to, on this site (another path or host) or another one (a sign-in provider). Omitted: the cookies of the current page and its frames. At most 32; no credentials in them.",
         "default": null,
         "type": [
           "array",
