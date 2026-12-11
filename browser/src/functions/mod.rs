@@ -300,9 +300,9 @@ pub const COOKIES_SET_DESC: &str = "Set cookies on the session, like importing a
      scoped to the current page's URL. same_site is Strict, Lax, or None. Cookie values are \
      credentials (logged-in sessions), so the function is not observable.";
 pub const COOKIES_CLEAR_ID: &str = "browser::cookies::clear";
-pub const COOKIES_CLEAR_DESC: &str = "Delete the cookies the tab's current page would send; other sites keep theirs. With urls, \
-     delete the cookies sent to those URLs instead, whichever site they are on. \
-     browser::clear-browser-data removes everything.";
+pub const COOKIES_CLEAR_DESC: &str = "Delete the cookies the tab's current page and its frames would send; other sites keep \
+     theirs. With urls, delete the cookies sent to those URLs instead, whichever site they are \
+     on. browser::clear-browser-data removes everything.";
 
 /// One wire-surface entry: everything the golden schema test pins.
 pub struct FunctionSpec {
