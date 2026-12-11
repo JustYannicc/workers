@@ -7,7 +7,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::config::{WorkerConfig, origin_policy_for};
+use crate::config::{WorkerConfig, origin_policy_config_key_for, origin_policy_for};
 
 /// One cookie as read from or written to the session. A subset of the CDP
 /// cookie shape: what a person setting a cookie actually provides.
@@ -114,22 +114,24 @@ pub fn check_urls(
         .map(Some)
 }
 
-fn check_url(config: &WorkerConfig, raw: &str) -> Result<String, &'static str> {
-    let url = url::Url::parse(raw).map_err(|_| "not an absolute URL")?;
+/// The reasons are fixed text (and a config key name), never the URL's. The
+/// `url` crate refuses an http(s) URL without a host, so a passing URL has one.
+fn check_url(config: &WorkerConfig, raw: &str) -> Result<String, String> {
+    let url = url::Url::parse(raw).map_err(|_| "not an absolute URL".to_string())?;
     if !matches!(url.scheme(), "http" | "https") {
-        return Err("not an http(s) URL");
+        return Err("not an http(s) URL".to_string());
     }
     if !config.allowed_schemes.iter().any(|s| s == url.scheme()) {
-        return Err("its scheme is not in allowed_schemes");
-    }
-    if url.host_str().is_none_or(str::is_empty) {
-        return Err("has no host");
+        return Err("its scheme is not in allowed_schemes".to_string());
     }
     if !url.username().is_empty() || url.password().is_some() {
-        return Err("credentials in a URL are not accepted");
+        return Err("credentials in a URL are not accepted".to_string());
     }
     if !origin_policy_for(config, url.as_str()).access {
-        return Err("its origin is denied by the origin policy (access)");
+        return Err(format!(
+            "its origin is denied by {} (access)",
+            origin_policy_config_key_for(config, url.as_str())
+        ));
     }
     Ok(url.into())
 }
@@ -242,7 +244,10 @@ mod tests {
         assert!(check_urls(&config, urls(&["https://app.example.com/"])).is_ok());
         let err = check_urls(&config, urls(&["https://accounts.example.com/x"]))
             .expect_err("denied origin");
-        assert!(!err.contains("accounts"), "{err}");
+        assert_eq!(
+            err,
+            "urls[0]: its origin is denied by origin_policies (access)"
+        );
 
         let https_only = WorkerConfig {
             allowed_schemes: vec!["https".to_string()],
