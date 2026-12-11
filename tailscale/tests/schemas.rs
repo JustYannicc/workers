@@ -95,6 +95,8 @@ fn catalog_lists_all_functions_in_registration_order() {
             "tailscale::tailnet::settings::set",
             "tailscale::api::get",
             "tailscale::api::call",
+            "tailscale::egress::status",
+            "tailscale::egress::verify",
         ]
     );
 }

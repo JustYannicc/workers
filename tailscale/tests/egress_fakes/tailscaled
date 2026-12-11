@@ -1,0 +1,38 @@
+#!/usr/bin/env python3
+# Stand-in for a userspace `tailscaled`: records its arguments and serves a SOCKS5 proxy on
+# --socks5-server that connects straight to the target (the test plays the exit node).
+import os, socket, struct, sys, threading
+args = sys.argv[1:]
+opts = dict(a[2:].split("=", 1) for a in args if a.startswith("--") and "=" in a)
+with open(os.path.join(opts["statedir"], "tailscaled.args"), "w") as f:
+    f.write(" ".join(args))
+host, port = opts["socks5-server"].rsplit(":", 1)
+def pump(a, b):
+    try:
+        while (data := a.recv(65536)):
+            b.sendall(data)
+    except OSError:
+        pass
+    finally:
+        for s in (a, b):
+            try: s.shutdown(socket.SHUT_RDWR)
+            except OSError: pass
+def serve(c):
+    try:
+        n = c.recv(2)[1]; c.recv(n); c.sendall(b"\x05\x00")
+        _, cmd, _, atyp = c.recv(4)
+        if atyp == 1: addr = socket.inet_ntoa(c.recv(4))
+        elif atyp == 3: addr = c.recv(c.recv(1)[0]).decode()
+        else: addr = socket.inet_ntop(socket.AF_INET6, c.recv(16))
+        dport = struct.unpack(">H", c.recv(2))[0]
+        upstream = socket.create_connection((addr, dport))
+        c.sendall(b"\x05\x00\x00\x01" + socket.inet_aton("127.0.0.1") + struct.pack(">H", 0))
+        threading.Thread(target=pump, args=(c, upstream), daemon=True).start()
+        pump(upstream, c)
+    except Exception:
+        c.close()
+server = socket.socket(); server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+server.bind((host, int(port))); server.listen(16)
+while True:
+    conn, _ = server.accept()
+    threading.Thread(target=serve, args=(conn,), daemon=True).start()

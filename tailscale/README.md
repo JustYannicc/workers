@@ -93,6 +93,33 @@ policy_required_tests:
 
 **Credentials never pass through a function.** Answers have every key, token and secret withheld (`"[withheld]"`). `keys::create` stores a new auth key or OAuth client secret in `secrets` under the name given in `store_as`, created only if the name is free (checked before the key is minted), and returns `secret://NAME`. `api::call` refuses, before sending, a body that carries a credential as a value. A credential field may name `secret://NAME` only when `api.body_secrets` lists it, and never the worker's own OAuth client or API key. A secret listed there can still be sent wherever the call points it (a log-streaming endpoint takes any URL), so list only what callers may use that way. `store_secret_as` is accepted only by calls that create a credential. Calls that mint a credential (keys, webhooks, rotations, OAuth apps, new tailnets) need `store_secret_as`.
 
+## Egress routes
+
+An egress route sends the traffic of the programs pointed at it out through a chosen exit node, without touching the host's own Tailscale: a site that must see one address (home, an office) gets it, and nothing else on the host changes. Each route runs a userspace `tailscaled` of its own (its own node on the tailnet, its state under `egress.state_dir`, no TUN device, no root) with the route's exit node fixed, and serves a SOCKS5 proxy on loopback.
+
+```yaml
+egress:
+  tailscaled_binary: tailscaled       # the daemon, run once per route
+  state_dir: ""                       # empty: $III_COMPOSE_DIR/data/tailscale-egress
+  check_seconds: 5                    # how often each route's daemon is read
+  check_url: https://api.ipify.org    # answers with the caller's public address, for egress::verify
+  routes:
+    home:
+      exit_nodes: [home-router]       # by host name, MagicDNS name or Tailscale IP, in order
+      on_down: fail-closed            # or fail-over: the next online node, back after switch_back_minutes
+      switch_back_minutes: 10
+      socks5_port: 1055               # the route's proxy: socks5h://127.0.0.1:1055
+      auth_key: secret://HOME_EGRESS_AUTH_KEY   # used once, when the route's node first joins
+      hostname: ""                    # empty: iii-egress-<route>
+      expect_addresses: []            # addresses egress::verify must see; empty accepts any
+```
+
+A program sends its traffic through the `proxy` that `tailscale::egress::status` returns (`socks5h`, so names resolve at the exit node too). Before a burst of calls it asks `status` or `verify` and stops when `up` is false; `reason` says why.
+
+**It fails closed.** The route's port is the worker's gate, not the daemon's: it forwards a connection to the daemon's own proxy only while the route is up (its node signed in, its exit node in use and online) and refuses it otherwise. A daemon that has just started, before its exit node takes effect, is never reachable through it, and with `fail-closed` the exit node never changes: while it is down, traffic through the route fails and nothing leaves directly. `fail-over` moves to the next online node in `exit_nodes` and back once an earlier one has been online for `switch_back_minutes`. `tailscale::egress::on-changed` is called with the route's state on every change.
+
+The route's node needs an [auth key](https://tailscale.com/kb/1085/auth-keys) (`keys::create` makes one and stores it as `secret://NAME`; give the route's node a tag of its own), and the tailnet policy must let that tag use exit nodes (a grant to `autogroup:internet`). The key goes to the CLI as a file readable by this user only, removed straight after, and is used once: the node keeps its identity in its state folder.
+
 ## Run from source with compose
 
 Workers in this repository run locally through [`iii compose`](https://github.com/iii-hq/workers/blob/main/harness/DEVELOPMENT.md). Add a container after the ADE worker:
@@ -118,3 +145,4 @@ The first build runs `pnpm install && pnpm build` inside `ui/` (Node 22 on PATH)
 - `serve::add` targets must be a local port, a loopback URL, or an absolute path; the Console target for `share` must be a loopback URL pointing at the Console root.
 - Responses never include node keys, private keys, capability maps, or login secrets; `tailscale debug prefs` is read for preferences and its `Config` block is dropped.
 - Admin API reads (`devices::list`, `get`, `routes::list`, `keys::list`, `get`, `policy::get`, `validate`, `preview`, `dns::config::get`, `users::list`, `get`, `tailnet::settings::get`, `api::get`) are allowed for agents by default; every admin API change, `api::call` included, needs approval. Changing the policy, a device's tags or routes, users or DNS can cut devices off, including the one you are on; the admin console stays reachable over the internet to undo it.
+- `egress::status` and `egress::verify` are allowed for agents; routes are settings, so only whoever may change the worker's settings adds one. Each route's daemon listens on its own loopback port, behind the route's gate, which local processes could reach directly.

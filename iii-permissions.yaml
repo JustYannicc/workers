@@ -630,6 +630,7 @@ rules:
   # approval-gated. Config-reload callback and Console asset are bus-internal.
   - '!tailscale::on-config-change'
   - '!tailscale::ui-content'
+  - '!tailscale::egress::on-changed'
   - tailscale::status
   - tailscale::configuration
   - tailscale::version
@@ -662,6 +663,8 @@ rules:
   - tailscale::users::get
   - tailscale::tailnet::settings::get
   - tailscale::api::get
+  - tailscale::egress::status
+  - tailscale::egress::verify
   # Read-only code surface (coder::*, now served by the shell worker).
   # Mutating ops (create/update/move/delete-file) stay approval-gated, and so
   # does coder::scaffold-worker: it writes a whole worker package, so it has

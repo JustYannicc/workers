@@ -1,0 +1,204 @@
+//! Settings for egress routes: named ways out to the internet through a
+//! chosen exit node, each served by a userspace `tailscaled` of its own.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct EgressConfig {
+    /// Routes by name (lowercase letters, digits and `-`). Empty runs nothing.
+    pub routes: BTreeMap<String, RouteConfig>,
+    /// `tailscaled` executable name or absolute path.
+    pub tailscaled_binary: String,
+    /// Where each route keeps its node state. Empty: `$III_COMPOSE_DIR/data/tailscale-egress`,
+    /// else `./data/tailscale-egress`.
+    pub state_dir: String,
+    /// Seconds between reading each route's daemon.
+    pub check_seconds: u64,
+    /// A page that answers with the caller's public address, fetched by `egress::verify`.
+    pub check_url: String,
+}
+
+impl Default for EgressConfig {
+    fn default() -> Self {
+        Self {
+            routes: BTreeMap::new(),
+            tailscaled_binary: "tailscaled".to_string(),
+            state_dir: String::new(),
+            check_seconds: 5,
+            check_url: "https://api.ipify.org".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum OnDown {
+    /// Keep the first exit node; while it is down, traffic through the route fails.
+    #[default]
+    FailClosed,
+    /// Move to the next exit node in the list that is online, and back once an earlier one has
+    /// been online for `switch_back_minutes`.
+    FailOver,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct RouteConfig {
+    /// Exit nodes in order of preference, by host name, MagicDNS name or Tailscale IP.
+    pub exit_nodes: Vec<String>,
+    /// What to do while the exit node in use is down.
+    pub on_down: OnDown,
+    /// With `fail-over`: how long an earlier exit node must be back before the route returns to it.
+    pub switch_back_minutes: u64,
+    /// Loopback port of the route's SOCKS5 proxy. Each route needs its own.
+    pub socks5_port: u16,
+    /// Auth key for the route's node, as `secret://NAME`; used once, when the node first joins.
+    pub auth_key: String,
+    /// Host name of the route's node on the tailnet. Empty: `<this host>-egress-<route>`.
+    pub hostname: String,
+    /// Addresses `egress::verify` must see; empty accepts any address the check page reports.
+    pub expect_addresses: Vec<String>,
+}
+
+impl Default for RouteConfig {
+    fn default() -> Self {
+        Self {
+            exit_nodes: Vec::new(),
+            on_down: OnDown::FailClosed,
+            switch_back_minutes: 10,
+            socks5_port: 0,
+            auth_key: String::new(),
+            hostname: String::new(),
+            expect_addresses: Vec::new(),
+        }
+    }
+}
+
+pub fn valid_route_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 40
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        && !name.starts_with('-')
+}
+
+impl EgressConfig {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.tailscaled_binary.trim().is_empty() {
+            return Err("egress.tailscaled_binary must not be empty".to_string());
+        }
+        if self.check_seconds == 0 {
+            return Err("egress.check_seconds must be greater than zero".to_string());
+        }
+        if !self.check_url.is_empty() {
+            let url = url::Url::parse(&self.check_url)
+                .map_err(|error| format!("egress.check_url is not a URL: {error}"))?;
+            let loopback = matches!(url.host_str(), Some("127.0.0.1" | "[::1]"))
+                && std::env::var(crate::config::LOOPBACK_ENV).is_ok_and(|v| v == "1");
+            if url.scheme() != "https" && !loopback {
+                return Err("egress.check_url must be https".to_string());
+            }
+        }
+        let mut ports = std::collections::HashSet::new();
+        for (name, route) in &self.routes {
+            let at = format!("egress.routes.{name}");
+            if !valid_route_name(name) {
+                return Err(format!(
+                    "{at}: a route name is lowercase letters, digits and `-`"
+                ));
+            }
+            if route.exit_nodes.is_empty() || route.exit_nodes.iter().any(|n| n.trim().is_empty()) {
+                return Err(format!("{at}.exit_nodes must name at least one exit node"));
+            }
+            if route.socks5_port == 0 {
+                return Err(format!("{at}.socks5_port must be set"));
+            }
+            if !ports.insert(route.socks5_port) {
+                return Err(format!("{at}.socks5_port is used by another route"));
+            }
+            if !route.auth_key.is_empty()
+                && crate::api::secrets::reference(&route.auth_key).is_none()
+            {
+                return Err(format!(
+                    "{at}.auth_key must be a reference (secret://NAME or env://NAME), never the key"
+                ));
+            }
+            if !route.hostname.is_empty() && !valid_hostname(&route.hostname) {
+                return Err(format!("{at}.hostname must be a DNS label"));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn state_root(&self) -> PathBuf {
+        if !self.state_dir.trim().is_empty() {
+            return PathBuf::from(self.state_dir.trim());
+        }
+        match std::env::var("III_COMPOSE_DIR") {
+            Ok(dir) if !dir.trim().is_empty() => PathBuf::from(dir).join("data/tailscale-egress"),
+            _ => PathBuf::from("data/tailscale-egress"),
+        }
+    }
+}
+
+fn valid_hostname(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 63
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        && !name.starts_with('-')
+        && !name.ends_with('-')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn route(port: u16) -> RouteConfig {
+        RouteConfig {
+            exit_nodes: vec!["home".into()],
+            socks5_port: port,
+            ..RouteConfig::default()
+        }
+    }
+
+    #[test]
+    fn routes_are_checked() {
+        let mut config = EgressConfig::default();
+        config.routes.insert("home".into(), route(1055));
+        config.validate().unwrap();
+
+        config.routes.insert("Bad Name".into(), route(1056));
+        assert!(config.validate().is_err());
+        config.routes.remove("Bad Name");
+
+        config.routes.insert("other".into(), route(1055));
+        assert!(
+            config
+                .validate()
+                .unwrap_err()
+                .contains("used by another route")
+        );
+        config.routes.remove("other");
+
+        config.routes.get_mut("home").unwrap().auth_key = "tskey-auth-x".into();
+        assert!(config.validate().unwrap_err().contains("never the key"));
+        config.routes.get_mut("home").unwrap().auth_key = "secret://HOME_EGRESS_KEY".into();
+        config.validate().unwrap();
+
+        config.routes.get_mut("home").unwrap().exit_nodes.clear();
+        assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn on_down_is_kebab_case() {
+        let route: RouteConfig =
+            serde_json::from_value(serde_json::json!({"on_down": "fail-over"})).unwrap();
+        assert_eq!(route.on_down, OnDown::FailOver);
+    }
+}

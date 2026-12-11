@@ -1,0 +1,183 @@
+//! `tailscale::egress::status`, `tailscale::egress::verify` and the
+//! `tailscale::egress::on-changed` event.
+
+use std::sync::Arc;
+
+use iii_sdk::errors::Error;
+use iii_sdk::{CallAction, CallRequest, IIIClient, RegisterFunction};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use super::{Egress, Emit, RouteState};
+use crate::functions::{FunctionSpec, spec};
+
+pub const STATUS_ID: &str = "tailscale::egress::status";
+pub const VERIFY_ID: &str = "tailscale::egress::verify";
+pub const ON_CHANGED_ID: &str = "tailscale::egress::on-changed";
+
+const STATUS_DESC: &str = "Whether an egress route is up: its own userspace node runs, its exit node is in use and online. Returns the route's proxy (socks5h on loopback), which forwards only while the route is up and refuses otherwise, so traffic never leaves directly. Call it before sending through the route; when `up` is false, `reason` says why.";
+const VERIFY_DESC: &str = "Fetch the check page through an egress route and report the public address it saw, so a caller knows its traffic leaves at the exit node. `ok` is false when the route is down, the fetch fails, or the address is not one the route's settings expect.";
+const ON_CHANGED_DESC: &str = "Called with an egress route's state whenever it changes (up or down, exit node, reason). Observe it; only this worker calls it.";
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct RouteInput {
+    /// Route name, as in the worker's `egress.routes` settings.
+    pub route: String,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct VerifyOutput {
+    /// Traffic through the route reached the check page from an expected address.
+    pub ok: bool,
+    /// Route name.
+    pub route: String,
+    /// The public address the check page saw.
+    pub address_seen: Option<String>,
+    /// The exit node the route uses.
+    pub exit_node: String,
+    /// Why `ok` is false.
+    pub reason: Option<String>,
+}
+
+pub fn catalog() -> Vec<FunctionSpec> {
+    vec![
+        spec::<RouteInput, RouteState>(STATUS_ID, STATUS_DESC),
+        spec::<RouteInput, VerifyOutput>(VERIFY_ID, VERIFY_DESC),
+    ]
+}
+
+/// The emitter for `tailscale::egress::on-changed`: a fire-and-forget call, skipped while nobody observes.
+pub fn register_event(iii: &IIIClient) -> Emit {
+    let function = iii.register_function(
+        ON_CHANGED_ID,
+        RegisterFunction::new(|event: serde_json::Value| Ok::<_, Error>(event))
+            .description(ON_CHANGED_DESC)
+            .request_format(
+                serde_json::to_value(schemars::schema_for!(RouteState)).unwrap_or_default(),
+            )
+            .response_format(
+                serde_json::to_value(schemars::schema_for!(RouteState)).unwrap_or_default(),
+            )
+            .private(),
+    );
+    let iii = iii.clone();
+    Arc::new(move |state: RouteState| {
+        if !function.is_observed() {
+            return;
+        }
+        let iii = iii.clone();
+        tokio::spawn(async move {
+            let request = CallRequest {
+                function_id: ON_CHANGED_ID.to_string(),
+                payload: serde_json::to_value(&state).unwrap_or_default(),
+                action: Some(CallAction::Void),
+                timeout_ms: None,
+            };
+            if let Err(error) = iii.call(request).await {
+                tracing::warn!(%error, "egress change not emitted");
+            }
+        });
+    })
+}
+
+pub fn register(iii: &IIIClient, egress: &Arc<Egress>) {
+    let shared = egress.clone();
+    iii.register_function(
+        STATUS_ID,
+        RegisterFunction::new_async(move |input: RouteInput| {
+            let egress = shared.clone();
+            async move { status(&egress, input).map_err(Error::Handler) }
+        })
+        .description(STATUS_DESC),
+    );
+    let shared = egress.clone();
+    iii.register_function(
+        VERIFY_ID,
+        RegisterFunction::new_async(move |input: RouteInput| {
+            let egress = shared.clone();
+            async move { verify(&egress, input).await.map_err(Error::Handler) }
+        })
+        .description(VERIFY_DESC),
+    );
+}
+
+fn known(egress: &Egress, route: &str) -> Result<(), String> {
+    let settings = egress.settings();
+    if settings.egress.routes.contains_key(route) {
+        return Ok(());
+    }
+    let names: Vec<&str> = settings.egress.routes.keys().map(String::as_str).collect();
+    Err(format!(
+        "unknown_route: no egress route `{route}`; configured: {}",
+        if names.is_empty() {
+            "none".to_string()
+        } else {
+            names.join(", ")
+        }
+    ))
+}
+
+pub fn status(egress: &Egress, input: RouteInput) -> Result<RouteState, String> {
+    known(egress, &input.route)?;
+    egress.state(&input.route).ok_or_else(|| {
+        format!(
+            "starting: route `{}` has not been read yet; ask again in a few seconds",
+            input.route
+        )
+    })
+}
+
+pub async fn verify(egress: &Egress, input: RouteInput) -> Result<VerifyOutput, String> {
+    let state = status(
+        egress,
+        RouteInput {
+            route: input.route.clone(),
+        },
+    )?;
+    let settings = egress.settings();
+    let route = settings
+        .egress
+        .routes
+        .get(&input.route)
+        .cloned()
+        .unwrap_or_default();
+    let fail = |reason: String| VerifyOutput {
+        ok: false,
+        route: input.route.clone(),
+        address_seen: None,
+        exit_node: state.exit_node.name.clone(),
+        reason: Some(reason),
+    };
+    if !state.up {
+        return Ok(fail(
+            state
+                .reason
+                .clone()
+                .unwrap_or_else(|| "the route is down".into()),
+        ));
+    }
+    if settings.egress.check_url.is_empty() {
+        return Ok(fail("egress.check_url is empty".into()));
+    }
+    let client = egress.client_for(route.socks5_port)?;
+    let answer = match client.get(&settings.egress.check_url).send().await {
+        Ok(answer) if answer.status().is_success() => answer.text().await.unwrap_or_default(),
+        Ok(answer) => return Ok(fail(format!("the check page answered {}", answer.status()))),
+        Err(error) => {
+            return Ok(fail(format!(
+                "the check page did not answer through the route: {}",
+                error.without_url()
+            )));
+        }
+    };
+    let seen: String = answer.trim().chars().take(64).collect();
+    let expected =
+        route.expect_addresses.is_empty() || route.expect_addresses.iter().any(|a| a == &seen);
+    Ok(VerifyOutput {
+        ok: expected,
+        route: input.route,
+        address_seen: Some(seen.clone()),
+        exit_node: state.exit_node.name,
+        reason: (!expected).then(|| format!("`{seen}` is not an address this route expects")),
+    })
+}

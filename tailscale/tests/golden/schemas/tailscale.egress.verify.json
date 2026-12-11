@@ -1,0 +1,56 @@
+{
+  "description": "Fetch the check page through an egress route and report the public address it saw, so a caller knows its traffic leaves at the exit node. `ok` is false when the route is down, the fetch fails, or the address is not one the route's settings expect.",
+  "function_id": "tailscale::egress::verify",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "route": {
+        "description": "Route name, as in the worker's `egress.routes` settings.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "route"
+    ],
+    "title": "RouteInput",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "address_seen": {
+        "description": "The public address the check page saw.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "exit_node": {
+        "description": "The exit node the route uses.",
+        "type": "string"
+      },
+      "ok": {
+        "description": "Traffic through the route reached the check page from an expected address.",
+        "type": "boolean"
+      },
+      "reason": {
+        "description": "Why `ok` is false.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "route": {
+        "description": "Route name.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "exit_node",
+      "ok",
+      "route"
+    ],
+    "title": "VerifyOutput",
+    "type": "object"
+  }
+}

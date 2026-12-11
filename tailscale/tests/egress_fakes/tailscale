@@ -1,0 +1,20 @@
+#!/bin/sh
+# Stand-in for the `tailscale` CLI against one route's daemon: answers `status --json` from
+# status.json beside the socket (written by the test), and records `up` and `set`.
+socket=""
+for arg in "$@"; do
+  case "$arg" in --socket=*) socket="${arg#--socket=}" ;; esac
+done
+dir=$(dirname "$socket")
+shift
+case "$1" in
+  status)
+    if [ -f "$dir/status.json" ]; then cat "$dir/status.json"; else echo '{"BackendState":"NeedsLogin"}'; exit 1; fi ;;
+  up)
+    echo "$@" > "$dir/up.args"
+    for arg in "$@"; do
+      case "$arg" in --auth-key=file:*) cat "${arg#--auth-key=file:}" > "$dir/up.key" ;; esac
+    done ;;
+  set)
+    echo "$@" >> "$dir/set.args" ;;
+esac

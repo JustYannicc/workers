@@ -11,6 +11,7 @@ version: 1
 rules:
   - '!tailscale::on-config-change'
   - '!tailscale::ui-content'
+  - '!tailscale::egress::on-changed'
   - tailscale::status
   - tailscale::configuration
   - tailscale::version
@@ -43,3 +44,5 @@ rules:
   - tailscale::users::get
   - tailscale::tailnet::settings::get
   - tailscale::api::get
+  - tailscale::egress::status
+  - tailscale::egress::verify

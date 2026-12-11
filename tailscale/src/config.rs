@@ -26,6 +26,8 @@ pub struct WorkerConfig {
     pub command_timeout_ms: u64,
     /// The tailnet admin API (`tailscale::devices::*`, `keys::*`, `policy::*`, …).
     pub api: ApiConfig,
+    /// Egress routes: programs' traffic out through a chosen exit node (`tailscale::egress::*`).
+    pub egress: crate::egress::config::EgressConfig,
 }
 
 impl Default for WorkerConfig {
@@ -37,6 +39,7 @@ impl Default for WorkerConfig {
             allow_funnel: false,
             command_timeout_ms: 20_000,
             api: ApiConfig::default(),
+            egress: crate::egress::config::EgressConfig::default(),
         }
     }
 }
@@ -236,7 +239,8 @@ impl WorkerConfig {
         if !self.console_url.is_empty() {
             validate_console_url(&self.console_url)?;
         }
-        self.api.validate()
+        self.api.validate()?;
+        self.egress.validate()
     }
 }
 

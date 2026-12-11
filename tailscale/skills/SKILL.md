@@ -40,8 +40,8 @@ unless `serve::reset` is called with `confirm=true`.
 - A person wants to send a file to another device or collect files from the
   Taildrop inbox, get an HTTPS certificate for this node, switch accounts,
   check tailnet lock, or update the client.
-- A person wants a device approved, tagged or removed, its routes enabled, an
-  auth key, or the access policy, DNS, users or settings changed.
+- A person wants a device approved, tagged, removed or routed, an auth key, the
+  policy, DNS, users or settings changed, or traffic out through an exit node.
 
 ## Boundaries
 
@@ -65,8 +65,8 @@ unless `serve::reset` is called with `confirm=true`.
 - Policy, tag, route, user and DNS changes can cut devices off, the person's
   own included: run `policy::validate` and `policy::preview` first, pass
   `policy::set` the etag from `policy::get`, and undo with `policy::rollback`.
-- No function returns a key: `keys::create` returns `secret://NAME`. Prefer
-  the typed functions; `api::*` is for the admin API's other endpoints.
+- No function returns a key (`keys::create` gives `secret://NAME`); `api::*` is
+  for endpoints the typed functions miss. Egress proxies fail closed.
 
 ## Functions
 
@@ -115,6 +115,6 @@ Tailnet (admin API):
 - `tailscale::devices::authorize` / `tailscale::devices::delete` / `tailscale::devices::expire` / `tailscale::devices::rename` / `tailscale::devices::tags::set` / `tailscale::devices::ip::set` / `tailscale::devices::key-expiry::set` / `tailscale::devices::routes::set` — approve, remove or expire a device; change its name, tags, IPv4 or key expiry; enable its subnet routes or exit node.
 - `tailscale::keys::list` / `tailscale::keys::get` / `tailscale::keys::create` / `tailscale::keys::delete` — auth keys and OAuth clients; a new value is stored, never returned.
 - `tailscale::policy::get` / `tailscale::policy::validate` / `tailscale::policy::preview` / `tailscale::policy::set` / `tailscale::policy::rollback` — read the access policy, test a draft, see which rules match, save a validated one, undo the last save.
-- `tailscale::dns::config::get` / `tailscale::dns::config::set` / `tailscale::tailnet::settings::get` / `tailscale::tailnet::settings::set` — the tailnet's DNS (nameservers, split DNS, MagicDNS) and settings (approval, key duration, HTTPS).
-- `tailscale::users::list` / `tailscale::users::get` / `tailscale::users::approve` / `tailscale::users::suspend` / `tailscale::users::restore` / `tailscale::users::delete` / `tailscale::users::role::set` — the tailnet's users.
+- `tailscale::dns::config::get` / `tailscale::dns::config::set` / `tailscale::tailnet::settings::get` / `tailscale::tailnet::settings::set` / `tailscale::users::list` / `tailscale::users::get` / `tailscale::users::approve` / `tailscale::users::suspend` / `tailscale::users::restore` / `tailscale::users::delete` / `tailscale::users::role::set` — the tailnet's DNS (nameservers, split DNS, MagicDNS), settings (approval, key duration, HTTPS) and users.
 - `tailscale::api::get` / `tailscale::api::call` — any other admin API endpoint, with credentials withheld.
+- `tailscale::egress::status` / `tailscale::egress::verify` — whether an egress route is up and its proxy; the address its traffic leaves from. Refuse to send when `up` is false.

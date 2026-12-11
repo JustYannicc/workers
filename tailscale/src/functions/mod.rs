@@ -118,6 +118,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
     specs.extend(policy::catalog());
     specs.extend(tailnet::catalog());
     specs.extend(raw::catalog());
+    specs.extend(crate::egress::functions::catalog());
     specs
 }
 
@@ -128,15 +129,18 @@ pub fn register_all(iii: &IIIClient, config: SharedConfig) {
     files::register(iii, &config);
     admin::register(iii, &config);
 
-    let api = std::sync::Arc::new(crate::api::Api::new(
-        config,
-        crate::api::engine(iii.clone()),
-    ));
+    let engine = crate::api::engine(iii.clone());
+    let api = std::sync::Arc::new(crate::api::Api::new(config.clone(), engine.clone()));
     devices::register(iii, &api);
     keys::register(iii, &api);
     policy::register(iii, &api);
     tailnet::register(iii, &api);
     raw::register(iii, &api);
+
+    let emit = crate::egress::functions::register_event(iii);
+    let egress = std::sync::Arc::new(crate::egress::Egress::new(config, engine, emit));
+    crate::egress::functions::register(iii, &egress);
+    egress.spawn();
 }
 
 pub(crate) async fn run_output(config: &WorkerConfig, args: &[&str]) -> Result<Vec<u8>, String> {
