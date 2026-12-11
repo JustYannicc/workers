@@ -221,6 +221,20 @@ pub struct PendingApprovalRecord {
     /// a record stored before the mark existed included.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub approved: bool,
+
+    /// `sha256:<hex>` of the canonical JSON of the call's full arguments, as
+    /// the gate saw them (keys sorted, no whitespace, integral numbers as
+    /// integers, the engine's top-level `_caller_worker_id` left out). The
+    /// key of the receipt a person's allow writes. Absent from
+    /// records written before receipts existed and from `filesystem_access`
+    /// records.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arguments_digest: Option<String>,
+    /// One line from the held function's `approval_describe` function, saying
+    /// what the call does. Absent when the function names none or it did not
+    /// answer in time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
 }
 
 /// Event of `approval::on-pending-created` — the inbox record just written,
@@ -569,6 +583,32 @@ pub struct ClearSettingsResponse {
     pub cleared: bool,
 }
 
+/// Take the receipt a person's allow left for exactly this call, once.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct ConsumeReceiptRequest {
+    /// The session the call runs in (the harness's `__harness_session`
+    /// metadata stamp).
+    pub session_id: String,
+    /// The id of the function that was called.
+    pub function_id: String,
+    /// The arguments the function received, whole. Compared by their
+    /// `sha256` digest over canonical JSON.
+    pub arguments: serde_json::Value,
+    /// The namespace the function runs in; absent means the implicit one.
+    #[serde(default)]
+    pub namespace: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct ConsumeReceiptResponse {
+    /// True only when a person allowed exactly this call and this consume is
+    /// the first to take its receipt.
+    pub approved: bool,
+    /// When the person allowed it, ms epoch. Present when `approved`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decided_at: Option<i64>,
+}
+
 /// ms epoch now.
 pub fn now_ms() -> i64 {
     std::time::SystemTime::now()
@@ -686,6 +726,8 @@ mod tests {
             session_metadata: None,
             depth: 0,
             assistant_excerpt: None,
+            arguments_digest: None,
+            summary: None,
             kind: PendingKind::Function,
             access_request: None,
             approved: false,
@@ -725,6 +767,8 @@ mod tests {
             session_metadata: None,
             depth: 0,
             assistant_excerpt: None,
+            arguments_digest: None,
+            summary: None,
             kind: PendingKind::FilesystemAccess,
             access_request: Some(AccessRequest {
                 requested_root: "/a/b".into(),
