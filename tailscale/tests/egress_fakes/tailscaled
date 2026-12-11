@@ -31,8 +31,14 @@ def serve(c):
         pump(upstream, c)
     except Exception:
         c.close()
-server = socket.socket(); server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-server.bind((host, int(port))); server.listen(16)
-while True:
-    conn, _ = server.accept()
-    threading.Thread(target=serve, args=(conn,), daemon=True).start()
+def listen(h, p):
+    server = socket.socket(); server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    server.bind((h, int(p))); server.listen(16)
+    while True:
+        conn, _ = server.accept()
+        threading.Thread(target=serve, args=(conn,), daemon=True).start()
+# The HTTP proxy port answers the same way: the test only needs to see the gate reach it.
+if "outbound-http-proxy-listen" in opts:
+    h2, p2 = opts["outbound-http-proxy-listen"].rsplit(":", 1)
+    threading.Thread(target=listen, args=(h2, p2), daemon=True).start()
+listen(host, port)

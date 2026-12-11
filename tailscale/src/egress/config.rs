@@ -57,6 +57,14 @@ pub struct RouteConfig {
     pub switch_back_minutes: u64,
     /// Loopback port of the route's SOCKS5 proxy. Each route needs its own.
     pub socks5_port: u16,
+    /// Loopback port of the route's HTTP proxy (CONNECT and plain HTTP); 0: none.
+    pub http_port: u16,
+    /// Seconds between probes that fetch `check_url` through the route, to catch an exit node
+    /// that looks online but passes no traffic; 0: off. With probes on, the route is up only
+    /// after a probe through its exit node has passed.
+    pub probe_seconds: u64,
+    /// Probes that must fail in a row before the exit node in use counts as down.
+    pub probe_failures: u32,
     /// Auth key for the route's node, as `secret://NAME`; used once, when the node first joins.
     pub auth_key: String,
     /// Host name of the route's node on the tailnet. Empty: `<this host>-egress-<route>`.
@@ -72,6 +80,9 @@ impl Default for RouteConfig {
             on_down: OnDown::FailClosed,
             switch_back_minutes: 10,
             socks5_port: 0,
+            http_port: 0,
+            probe_seconds: 0,
+            probe_failures: 2,
             auth_key: String::new(),
             hostname: String::new(),
             expect_addresses: Vec::new(),
@@ -121,6 +132,15 @@ impl EgressConfig {
             }
             if !ports.insert(route.socks5_port) {
                 return Err(format!("{at}.socks5_port is used by another route"));
+            }
+            if route.http_port != 0 && !ports.insert(route.http_port) {
+                return Err(format!("{at}.http_port is used by another port of a route"));
+            }
+            if route.probe_failures == 0 {
+                return Err(format!("{at}.probe_failures must be at least 1"));
+            }
+            if route.probe_seconds > 0 && self.check_url.is_empty() {
+                return Err(format!("{at}.probe_seconds needs egress.check_url"));
             }
             if !route.auth_key.is_empty()
                 && crate::api::secrets::reference(&route.auth_key).is_none()

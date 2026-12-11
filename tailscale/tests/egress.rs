@@ -53,10 +53,18 @@ struct Rig {
     root: PathBuf,
     port: u16,
     engine: stand_in::Shared,
-    _check: MockServer,
+    check: MockServer,
 }
 
 async fn rig(on_down: OnDown, exit_nodes: &[&str]) -> Rig {
+    rig_with(on_down, exit_nodes, |_| {}).await
+}
+
+async fn rig_with(
+    on_down: OnDown,
+    exit_nodes: &[&str],
+    configure: impl FnOnce(&mut RouteConfig),
+) -> Rig {
     stand_in::allow_loopback();
     let check = MockServer::start().await;
     Mock::given(method("GET"))
@@ -74,16 +82,15 @@ async fn rig(on_down: OnDown, exit_nodes: &[&str]) -> Rig {
     config.egress.tailscaled_binary = fakes().join("tailscaled").display().to_string();
     config.egress.state_dir = root.display().to_string();
     config.egress.check_url = format!("{}/ip", check.uri());
-    config.egress.routes.insert(
-        "home".into(),
-        RouteConfig {
-            exit_nodes: exit_nodes.iter().map(|n| n.to_string()).collect(),
-            on_down,
-            socks5_port: port,
-            auth_key: "secret://HOME_EGRESS_KEY".into(),
-            ..RouteConfig::default()
-        },
-    );
+    let mut route = RouteConfig {
+        exit_nodes: exit_nodes.iter().map(|n| n.to_string()).collect(),
+        on_down,
+        socks5_port: port,
+        auth_key: "secret://HOME_EGRESS_KEY".into(),
+        ..RouteConfig::default()
+    };
+    configure(&mut route);
+    config.egress.routes.insert("home".into(), route);
     config.validate().unwrap();
     let engine: stand_in::Shared = Arc::new(Mutex::new(stand_in::Engine::default()));
     engine.lock().unwrap().secrets.insert(
@@ -104,7 +111,7 @@ async fn rig(on_down: OnDown, exit_nodes: &[&str]) -> Rig {
         root,
         port,
         engine,
-        _check: check,
+        check,
     }
 }
 
@@ -274,4 +281,142 @@ async fn an_unknown_route_says_which_exist() {
         error.starts_with("unknown_route:") && error.contains("home"),
         "{error}"
     );
+}
+
+use tailscale::egress::Cause;
+use tailscale::egress::functions::UseInput;
+
+/// Ticks until the route's state passes `done`, for up to ten seconds.
+async fn tick_until(rig: &Rig, pause_ms: u64, done: impl Fn(&RouteState) -> bool) -> RouteState {
+    for _ in 0..(10_000 / pause_ms) {
+        rig.egress.tick().await;
+        if let Some(state) = rig.egress.state("home")
+            && done(&state)
+        {
+            return state;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(pause_ms)).await;
+    }
+    panic!(
+        "the route never reached the state: {:?}",
+        rig.egress.state("home")
+    );
+}
+
+/// Signs the route in and brings it up through `home`, in use and online.
+async fn bring_up(rig: &Rig, peers: &[(&str, bool, bool)]) {
+    rig.egress.tick().await;
+    read_when_written(rig.dir.join("tailscaled.args")).await;
+    write_status(&rig.dir, peers);
+    rig.egress.tick().await;
+}
+
+#[tokio::test]
+async fn with_probes_on_a_route_is_up_only_after_one_passes_and_a_dead_node_is_left() {
+    let rig = rig_with(OnDown::FailOver, &["home", "hub"], |r| {
+        r.probe_seconds = 1;
+        r.probe_failures = 2;
+    })
+    .await;
+    bring_up(&rig, &[("home", true, true), ("hub", true, false)]).await;
+    // Up once a probe through home has passed (the stand-in's proxy may still be starting).
+    tick_until(&rig, 100, |s| s.up).await;
+
+    // home still looks online, but the check page stops answering through it.
+    rig.check.reset().await;
+    Mock::given(method("GET"))
+        .and(path("/ip"))
+        .respond_with(ResponseTemplate::new(502))
+        .mount(&rig.check)
+        .await;
+    let state = tick_until(&rig, 1100, |s| s.cause == Cause::ProbeFailed).await;
+    assert!(!state.up);
+
+    // The next pass moves to hub.
+    rig.egress.tick().await;
+    let set = std::fs::read_to_string(rig.dir.join("set.args")).unwrap();
+    assert!(
+        set.lines().last().unwrap().contains("--exit-node=hub"),
+        "{set}"
+    );
+    assert_eq!(status(&rig).cause, Cause::SwitchedOver);
+}
+
+#[tokio::test]
+async fn a_change_made_outside_the_worker_is_reported_and_put_back() {
+    let rig = rig(OnDown::FailClosed, &["home"]).await;
+    bring_up(&rig, &[("home", true, false)]).await;
+    write_status(&rig.dir, &[("home", true, true), ("hub", true, false)]);
+    rig.egress.tick().await;
+    assert!(status(&rig).up);
+
+    // Someone points the route's daemon at hub.
+    write_status(&rig.dir, &[("home", true, false), ("hub", true, true)]);
+    rig.egress.tick().await;
+    let state = status(&rig);
+    assert!(!state.up);
+    assert_eq!(state.cause, Cause::Outside);
+    let set = std::fs::read_to_string(rig.dir.join("set.args")).unwrap();
+    assert!(
+        set.lines().last().unwrap().contains("--exit-node=home"),
+        "put back: {set}"
+    );
+}
+
+#[tokio::test]
+async fn an_exit_node_chosen_by_hand_holds_and_can_be_released() {
+    let rig = rig(OnDown::FailOver, &["home", "hub"]).await;
+    bring_up(&rig, &[("home", true, true), ("hub", true, false)]).await;
+    assert!(status(&rig).up);
+
+    let refused = functions::use_exit_node(
+        &rig.egress,
+        UseInput {
+            route: "home".into(),
+            exit_node: Some("office".into()),
+            hold_minutes: None,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(refused.starts_with("invalid_request:"), "{refused}");
+
+    let state = functions::use_exit_node(
+        &rig.egress,
+        UseInput {
+            route: "home".into(),
+            exit_node: Some("hub".into()),
+            hold_minutes: Some(30),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(state.exit_node.name, "hub");
+    assert_eq!(state.cause, Cause::ByHand);
+    let set = std::fs::read_to_string(rig.dir.join("set.args")).unwrap();
+    assert!(
+        set.lines().last().unwrap().contains("--exit-node=hub"),
+        "{set}"
+    );
+}
+
+#[tokio::test]
+async fn a_route_can_have_an_http_proxy_behind_the_same_gate() {
+    let http_port = free_port();
+    let rig = rig_with(OnDown::FailClosed, &["home"], |r| r.http_port = http_port).await;
+    rig.egress.tick().await;
+    let args = read_when_written(rig.dir.join("tailscaled.args")).await;
+    assert!(
+        args.contains("--outbound-http-proxy-listen=127.0.0.1:"),
+        "{args}"
+    );
+    assert!(!gate_forwards(http_port).await, "refused while down");
+    write_status(&rig.dir, &[("home", true, true)]);
+    rig.egress.tick().await;
+    let state = status(&rig);
+    assert_eq!(
+        state.http_proxy,
+        Some(format!("http://127.0.0.1:{http_port}"))
+    );
+    assert!(gate_forwards(http_port).await);
 }

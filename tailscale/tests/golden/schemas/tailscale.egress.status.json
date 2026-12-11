@@ -18,6 +18,67 @@
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "definitions": {
+      "Cause": {
+        "description": "Why a route's state last changed.",
+        "oneOf": [
+          {
+            "description": "The worker started the route.",
+            "enum": [
+              "started"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The exit node in use went down (offline, or its node stopped answering).",
+            "enum": [
+              "exit-node-down"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The exit node came back and the route is up again.",
+            "enum": [
+              "exit-node-back"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The route moved to the next exit node in its list.",
+            "enum": [
+              "switched-over"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The route returned to an earlier exit node after it had been back long enough.",
+            "enum": [
+              "switched-back"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Probes through the exit node failed: it looks online but passes no traffic.",
+            "enum": [
+              "probe-failed"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Someone chose the exit node with `tailscale::egress::use`.",
+            "enum": [
+              "by-hand"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The route's exit node was changed outside this worker; the worker puts its choice back.",
+            "enum": [
+              "outside"
+            ],
+            "type": "string"
+          }
+        ]
+      },
       "ExitNodeState": {
         "properties": {
           "in_use": {
@@ -43,6 +104,14 @@
     },
     "description": "Where a route stands, as `tailscale::egress::status` reports it.",
     "properties": {
+      "cause": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/Cause"
+          }
+        ],
+        "description": "What caused the last change."
+      },
       "exit_node": {
         "allOf": [
           {
@@ -50,6 +119,13 @@
           }
         ],
         "description": "The exit node the route uses or is waiting for."
+      },
+      "http_proxy": {
+        "description": "The route's HTTP proxy, when it has one.",
+        "type": [
+          "string",
+          "null"
+        ]
       },
       "proxy": {
         "description": "The route's SOCKS5 proxy (`socks5h`: names resolve through the exit node too).",
@@ -78,6 +154,7 @@
       }
     },
     "required": [
+      "cause",
       "exit_node",
       "proxy",
       "route",

@@ -43,10 +43,53 @@ pub struct RouteState {
     pub reason: Option<String>,
     /// The route's SOCKS5 proxy (`socks5h`: names resolve through the exit node too).
     pub proxy: String,
+    /// The route's HTTP proxy, when it has one.
+    pub http_proxy: Option<String>,
     /// The exit node the route uses or is waiting for.
     pub exit_node: ExitNodeState,
+    /// What caused the last change.
+    pub cause: Cause,
     /// Unix seconds since `up` last changed.
     pub since: u64,
+}
+
+/// Why a route's state last changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum Cause {
+    /// The worker started the route.
+    Started,
+    /// The exit node in use went down (offline, or its node stopped answering).
+    ExitNodeDown,
+    /// The exit node came back and the route is up again.
+    ExitNodeBack,
+    /// The route moved to the next exit node in its list.
+    SwitchedOver,
+    /// The route returned to an earlier exit node after it had been back long enough.
+    SwitchedBack,
+    /// Probes through the exit node failed: it looks online but passes no traffic.
+    ProbeFailed,
+    /// Someone chose the exit node with `tailscale::egress::use`.
+    ByHand,
+    /// The route's exit node was changed outside this worker; the worker puts its choice back.
+    Outside,
+}
+
+/// What `step` knew about a change, for its cause.
+#[derive(Default, Clone, Copy)]
+struct Hint {
+    outside: bool,
+    by_hand: bool,
+    probe_failed: bool,
+}
+
+#[derive(Default)]
+struct Probe {
+    last: Option<Instant>,
+    streak: u32,
+    /// The exit node the last passing probe went through, since the daemon last started.
+    passed_through: Option<String>,
+    failed: decide::Failed,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
@@ -67,7 +110,15 @@ struct Runtime {
     child: Option<Child>,
     /// The daemon's own SOCKS5 port, behind the gate.
     inner_port: u16,
+    /// The daemon's own HTTP proxy port, behind the HTTP gate.
+    inner_http_port: Option<u16>,
     gate: Option<JoinHandle<()>>,
+    http_gate: Option<JoinHandle<()>>,
+    /// An exit node chosen with `tailscale::egress::use`, and until when.
+    by_hand: Option<(String, Instant)>,
+    /// The exit node this worker last set on the daemon.
+    last_set: Option<String>,
+    probe: Probe,
     next_start: Instant,
     failures: u32,
     last_login: Option<Instant>,
@@ -76,7 +127,10 @@ struct Runtime {
 
 impl Drop for Runtime {
     fn drop(&mut self) {
-        if let Some(gate) = self.gate.take() {
+        for gate in [self.gate.take(), self.http_gate.take()]
+            .into_iter()
+            .flatten()
+        {
             gate.abort();
         }
         // `kill_on_drop` stops the daemon with the child handle.
@@ -152,7 +206,7 @@ impl Egress {
                         runtimes.insert(name.clone(), runtime);
                     }
                     Err(reason) => {
-                        self.publish(name, route, None, false, Some(reason));
+                        self.publish(name, route, None, false, Some(reason), Hint::default());
                         continue;
                     }
                 }
@@ -179,11 +233,34 @@ impl Egress {
             inner_port,
             self.states.clone(),
         ));
+        let (inner_http_port, http_gate) = if route.http_port == 0 {
+            (None, None)
+        } else {
+            let listener = TcpListener::bind(("127.0.0.1", route.http_port))
+                .await
+                .map_err(|error| {
+                    format!("the route's port {} is not free: {error}", route.http_port)
+                })?;
+            let inner =
+                free_port().map_err(|error| format!("no port for the route's daemon: {error}"))?;
+            let handle = tokio::spawn(self::gate(
+                listener,
+                name.to_string(),
+                inner,
+                self.states.clone(),
+            ));
+            (Some(inner), Some(handle))
+        };
         Ok(Runtime {
             config: route.clone(),
             child: None,
             inner_port,
+            inner_http_port,
             gate: Some(gate),
+            http_gate,
+            by_hand: None,
+            last_set: None,
+            probe: Probe::default(),
             next_start: Instant::now(),
             failures: 0,
             last_login: None,
@@ -195,7 +272,7 @@ impl Egress {
         let route = runtime.config.clone();
         let dir = settings.egress.state_root().join(name);
         if let Err(reason) = self.ensure_daemon(settings, &dir, runtime).await {
-            return self.publish(name, &route, None, false, Some(reason));
+            return self.publish(name, &route, None, false, Some(reason), Hint::default());
         }
         let socket = dir.join("tailscaled.sock");
         let status = match cli(settings, &socket, &["status", "--json"]).await {
@@ -216,19 +293,36 @@ impl Egress {
         if status.backend_state == "NeedsLogin"
             && let Err(reason) = self.sign_in(settings, &dir, &socket, name, runtime).await
         {
-            return self.publish(name, &route, None, false, Some(reason));
+            return self.publish(name, &route, None, false, Some(reason), Hint::default());
         }
         let current = status
             .peers
             .iter()
             .find(|p| p.in_use)
             .and_then(|p| route.exit_nodes.iter().find(|n| p.is(n)).cloned());
+        let now = Instant::now();
+        if runtime
+            .by_hand
+            .as_ref()
+            .is_some_and(|(_, until)| now >= *until)
+        {
+            runtime.by_hand = None;
+        }
+        // An exit node in use that this worker did not set: someone else changed it.
+        // Any peer, in the route's list or not, counts.
+        let outside = match (&runtime.last_set, status.peers.iter().find(|p| p.in_use)) {
+            (Some(set), Some(peer)) => !peer.is(set),
+            _ => false,
+        };
+        let by_hand = runtime.by_hand.as_ref().map(|(node, _)| node.clone());
         let choice = choose(
             &route,
             &status,
             current.as_deref(),
             &mut runtime.online_since,
-            Instant::now(),
+            now,
+            by_hand.as_deref(),
+            &runtime.probe.failed,
         );
         if status.backend_state == "Running" && current.as_deref() != Some(choice.node.as_str()) {
             let peer = status.peers.iter().find(|p| p.is(&choice.node));
@@ -236,15 +330,40 @@ impl Egress {
             // node the node does not know fails. Until then the route stays down.
             if peer.is_some_and(|p| p.exit_option) {
                 let flag = format!("--exit-node={}", choice.node);
-                if let Err(error) = cli(
+                match cli(
                     settings,
                     &socket,
                     &["set", &flag, "--exit-node-allow-lan-access=false"],
                 )
                 .await
                 {
-                    tracing::warn!(route = name, %error, "could not set the route's exit node");
+                    Ok(_) => runtime.last_set = Some(choice.node.clone()),
+                    Err(error) => {
+                        tracing::warn!(route = name, %error, "could not set the route's exit node")
+                    }
                 }
+            }
+        }
+        if current.as_deref() == Some(choice.node.as_str()) && runtime.last_set.is_none() {
+            // Taken over from a daemon that kept its exit node across a restart of this worker.
+            runtime.last_set = current.clone();
+        }
+        let (mut up, mut reason) = (choice.up, choice.reason);
+        let mut probe_failed = false;
+        if route.probe_seconds > 0 && up {
+            probe_failed = self
+                .probe(settings, &route, &choice.node, runtime, now)
+                .await;
+            if runtime.probe.passed_through.as_deref() != Some(choice.node.as_str()) {
+                up = false;
+                reason = Some(if probe_failed {
+                    format!(
+                        "exit node `{}` looks online but passes no traffic (the probe failed)",
+                        choice.node
+                    )
+                } else {
+                    format!("waiting for a probe through `{}` to pass", choice.node)
+                });
             }
         }
         let peer = status.peers.iter().find(|p| p.is(&choice.node));
@@ -256,9 +375,88 @@ impl Egress {
                 online: peer.is_some_and(|p| p.online),
                 in_use: peer.is_some_and(|p| p.in_use),
             }),
-            choice.up,
-            choice.reason,
+            up,
+            reason,
+            Hint {
+                outside,
+                by_hand: by_hand.is_some(),
+                probe_failed,
+            },
         );
+    }
+
+    /// Fetches the check page through the route's daemon when a probe is due. Returns whether
+    /// this probe made the exit node count as down.
+    async fn probe(
+        &self,
+        settings: &WorkerConfig,
+        route: &RouteConfig,
+        node: &str,
+        runtime: &mut Runtime,
+        now: Instant,
+    ) -> bool {
+        let probe = &mut runtime.probe;
+        let due = probe.passed_through.as_deref() != Some(node)
+            || probe.last.is_none_or(|at| {
+                now.duration_since(at) >= Duration::from_secs(route.probe_seconds)
+            });
+        if !due {
+            return false;
+        }
+        probe.last = Some(now);
+        let passed = match reqwest::Proxy::all(proxy_url(runtime.inner_port)).and_then(|proxy| {
+            reqwest::Client::builder()
+                .proxy(proxy)
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(Duration::from_secs(10))
+                .build()
+        }) {
+            Ok(client) => client
+                .get(&settings.egress.check_url)
+                .send()
+                .await
+                .is_ok_and(|answer| answer.status().is_success()),
+            Err(_) => false,
+        };
+        if passed {
+            probe.streak = 0;
+            probe.passed_through = Some(node.to_string());
+            probe.failed.remove(node);
+            return false;
+        }
+        probe.streak += 1;
+        if probe.streak >= route.probe_failures {
+            probe.streak = 0;
+            probe.passed_through = None;
+            probe.failed.insert(node.to_string(), now);
+            return true;
+        }
+        false
+    }
+
+    /// Uses `node` for the route until `until`, whatever its order says; `None` hands the
+    /// route back to its settings.
+    pub async fn set_by_hand(
+        &self,
+        route: &str,
+        node: Option<(String, Instant)>,
+    ) -> Result<(), String> {
+        let mut runtimes = self.runtimes.lock().await;
+        let runtime = runtimes.get_mut(route).ok_or_else(|| {
+            format!(
+                "starting: route `{route}` has not been started yet; ask again in a few seconds"
+            )
+        })?;
+        if let Some((name, _)) = &node
+            && !runtime.config.exit_nodes.contains(name)
+        {
+            return Err(format!(
+                "invalid_request: `{name}` is not one of route `{route}`'s exit nodes ({})",
+                runtime.config.exit_nodes.join(", ")
+            ));
+        }
+        runtime.by_hand = node;
+        Ok(())
     }
 
     /// Starts the route's daemon when it is not running, with a growing pause after failures.
@@ -300,6 +498,11 @@ impl Egress {
             ))
             .arg("--port=0")
             .arg(format!("--socks5-server=127.0.0.1:{}", runtime.inner_port))
+            .args(
+                runtime
+                    .inner_http_port
+                    .map(|port| format!("--outbound-http-proxy-listen=127.0.0.1:{port}")),
+            )
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(log)
@@ -314,6 +517,8 @@ impl Egress {
                 )
             })?;
         runtime.child = Some(child);
+        // A new daemon has passed no probe yet.
+        runtime.probe.passed_through = None;
         // Its socket appears after a moment; this tick reads whatever it answers.
         tokio::time::sleep(Duration::from_millis(300)).await;
         Ok(())
@@ -377,6 +582,7 @@ impl Egress {
         exit_node: Option<ExitNodeState>,
         up: bool,
         reason: Option<String>,
+        hint: Hint,
     ) {
         let exit_node = exit_node.unwrap_or_else(|| ExitNodeState {
             name: route.exit_nodes[0].clone(),
@@ -389,12 +595,42 @@ impl Egress {
             Some(p) if p.up == up => p.since,
             _ => now_unix(),
         };
+        let order = |node: &str| route.exit_nodes.iter().position(|n| n == node);
+        let cause = match previous {
+            None => Cause::Started,
+            Some(p) if p.exit_node.name != exit_node.name => {
+                if hint.outside {
+                    Cause::Outside
+                } else if hint.by_hand {
+                    Cause::ByHand
+                } else if order(&exit_node.name) < order(&p.exit_node.name) {
+                    Cause::SwitchedBack
+                } else {
+                    Cause::SwitchedOver
+                }
+            }
+            Some(p) if p.up && !up => {
+                if hint.probe_failed {
+                    Cause::ProbeFailed
+                } else if hint.outside {
+                    Cause::Outside
+                } else {
+                    Cause::ExitNodeDown
+                }
+            }
+            Some(p) if !p.up && up => Cause::ExitNodeBack,
+            Some(_) if hint.outside => Cause::Outside,
+            Some(p) => p.cause,
+        };
         let next = RouteState {
             route: name.to_string(),
             up,
             reason,
             proxy: proxy_url(route.socks5_port),
+            http_proxy: (route.http_port != 0)
+                .then(|| format!("http://127.0.0.1:{}", route.http_port)),
             exit_node,
+            cause,
             since,
         };
         if previous == Some(&next) {

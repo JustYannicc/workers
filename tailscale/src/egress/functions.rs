@@ -14,15 +14,29 @@ use crate::functions::{FunctionSpec, spec};
 pub const STATUS_ID: &str = "tailscale::egress::status";
 pub const VERIFY_ID: &str = "tailscale::egress::verify";
 pub const ON_CHANGED_ID: &str = "tailscale::egress::on-changed";
+pub const USE_ID: &str = "tailscale::egress::use";
 
 const STATUS_DESC: &str = "Whether an egress route is up: its own userspace node runs, its exit node is in use and online. Returns the route's proxy (socks5h on loopback), which forwards only while the route is up and refuses otherwise, so traffic never leaves directly. Call it before sending through the route; when `up` is false, `reason` says why.";
 const VERIFY_DESC: &str = "Fetch the check page through an egress route and report the public address it saw, so a caller knows its traffic leaves at the exit node. `ok` is false when the route is down, the fetch fails, or the address is not one the route's settings expect.";
+const USE_DESC: &str = "Send an egress route through one of its exit nodes by hand, whatever its order says, for hold_minutes (default 60); exit_node null hands the route back to its settings. The address the route's traffic leaves from changes; while that node is down the route stays down.";
 const ON_CHANGED_DESC: &str = "Called with an egress route's state whenever it changes (up or down, exit node, reason). Observe it; only this worker calls it.";
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct RouteInput {
     /// Route name, as in the worker's `egress.routes` settings.
     pub route: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct UseInput {
+    /// Route name.
+    pub route: String,
+    /// One of the route's exit nodes; null hands the route back to its settings.
+    #[serde(default)]
+    pub exit_node: Option<String>,
+    /// How long the choice holds, in minutes (1 to 10080).
+    #[serde(default)]
+    pub hold_minutes: Option<u64>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -43,6 +57,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
     vec![
         spec::<RouteInput, RouteState>(STATUS_ID, STATUS_DESC),
         spec::<RouteInput, VerifyOutput>(VERIFY_ID, VERIFY_DESC),
+        spec::<UseInput, RouteState>(USE_ID, USE_DESC),
     ]
 }
 
@@ -92,6 +107,15 @@ pub fn register(iii: &IIIClient, egress: &Arc<Egress>) {
     );
     let shared = egress.clone();
     iii.register_function(
+        USE_ID,
+        RegisterFunction::new_async(move |input: UseInput| {
+            let egress = shared.clone();
+            async move { use_exit_node(&egress, input).await.map_err(Error::Handler) }
+        })
+        .description(USE_DESC),
+    );
+    let shared = egress.clone();
+    iii.register_function(
         VERIFY_ID,
         RegisterFunction::new_async(move |input: RouteInput| {
             let egress = shared.clone();
@@ -99,6 +123,23 @@ pub fn register(iii: &IIIClient, egress: &Arc<Egress>) {
         })
         .description(VERIFY_DESC),
     );
+}
+
+pub async fn use_exit_node(egress: &Egress, input: UseInput) -> Result<RouteState, String> {
+    known(egress, &input.route)?;
+    let hold = input.hold_minutes.unwrap_or(60);
+    if !(1..=10_080).contains(&hold) {
+        return Err("invalid_request: hold_minutes is 1 to 10080".to_string());
+    }
+    let choice = input.exit_node.map(|node| {
+        (
+            node,
+            std::time::Instant::now() + std::time::Duration::from_secs(hold * 60),
+        )
+    });
+    egress.set_by_hand(&input.route, choice).await?;
+    egress.tick().await;
+    status(egress, RouteInput { route: input.route })
 }
 
 fn known(egress: &Egress, route: &str) -> Result<(), String> {

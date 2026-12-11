@@ -109,6 +109,9 @@ egress:
       on_down: fail-closed            # or fail-over: the next online node, back after switch_back_minutes
       switch_back_minutes: 10
       socks5_port: 1055               # the route's proxy: socks5h://127.0.0.1:1055
+      http_port: 0                    # an HTTP proxy as well, behind the same gate; 0: none
+      probe_seconds: 0                # fetch check_url through the route this often; 0: off
+      probe_failures: 2               # failed probes in a row before the exit node counts as down
       auth_key: secret://HOME_EGRESS_AUTH_KEY   # used once, when the route's node first joins
       hostname: ""                    # empty: iii-egress-<route>
       expect_addresses: []            # addresses egress::verify must see; empty accepts any
@@ -116,7 +119,13 @@ egress:
 
 A program sends its traffic through the `proxy` that `tailscale::egress::status` returns (`socks5h`, so names resolve at the exit node too). Before a burst of calls it asks `status` or `verify` and stops when `up` is false; `reason` says why.
 
-**It fails closed.** The route's port is the worker's gate, not the daemon's: it forwards a connection to the daemon's own proxy only while the route is up (its node signed in, its exit node in use and online) and refuses it otherwise. A daemon that has just started, before its exit node takes effect, is never reachable through it, and with `fail-closed` the exit node never changes: while it is down, traffic through the route fails and nothing leaves directly. `fail-over` moves to the next online node in `exit_nodes` and back once an earlier one has been online for `switch_back_minutes`. `tailscale::egress::on-changed` is called with the route's state on every change.
+**It fails closed.** The route's port is the worker's gate, not the daemon's: it forwards a connection to the daemon's own proxy only while the route is up (its node signed in, its exit node in use and online) and refuses it otherwise. A daemon that has just started, before its exit node takes effect, is never reachable through it, and with `fail-closed` the exit node never changes: while it is down, traffic through the route fails and nothing leaves directly. `fail-over` moves to the next online node in `exit_nodes` and back once an earlier one has been online for `switch_back_minutes`.
+
+An exit node can look online and pass no traffic. With `probe_seconds` on, the worker fetches `check_url` through the route's daemon on that interval, and after `probe_failures` failures in a row the node in use counts as down for `switch_back_minutes` (fail-over moves on; fail-closed stays down). The route is then up only once a probe through its exit node has passed, after every start and every switch.
+
+`tailscale::egress::on-changed` is called with the route's state on every change, and `cause` says why: `started`, `exit-node-down`, `exit-node-back`, `switched-over`, `switched-back`, `probe-failed`, `by-hand`, or `outside` (the route's daemon was pointed at another exit node by something else; the worker puts its own choice back). `tailscale::egress::use` sends a route through one of its exit nodes by hand for `hold_minutes`, and `exit_node: null` hands it back.
+
+Each machine runs its own `tailscale` worker for its own routes, since a route's proxy listens on that machine's loopback. Several machines on one engine keep apart by engine namespace: share a machine's worker through [`mesh`](../mesh), or start it with `III_NAMESPACE` and `III_CONFIG_NAME` set, and call `tailscale::egress::*` in that namespace.
 
 The route's node needs an [auth key](https://tailscale.com/kb/1085/auth-keys) (`keys::create` makes one and stores it as `secret://NAME`; give the route's node a tag of its own), and the tailnet policy must let that tag use exit nodes (a grant to `autogroup:internet`). The key goes to the CLI as a file readable by this user only, removed straight after, and is used once: the node keeps its identity in its state folder.
 

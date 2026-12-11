@@ -89,12 +89,19 @@ pub struct Choice {
 /// When each configured exit node was last seen come online (to hold a switch back).
 pub type OnlineSince = HashMap<String, Instant>;
 
+/// Nodes a probe found passing no traffic, and since when; one counts as down for
+/// `switch_back_minutes` after that.
+pub type Failed = HashMap<String, Instant>;
+
+#[allow(clippy::too_many_arguments)]
 pub fn choose(
     route: &RouteConfig,
     status: &Status,
     current: Option<&str>,
     online_since: &mut OnlineSince,
     now: Instant,
+    by_hand: Option<&str>,
+    failed: &Failed,
 ) -> Choice {
     if status.backend_state != "Running" {
         return Choice {
@@ -118,12 +125,19 @@ pub fn choose(
             }
         }
     }
-    let usable = |name: &String| find(name).is_some_and(|p| p.online && p.exit_option);
+    let hold = Duration::from_secs(route.switch_back_minutes * 60);
+    let dead = |name: &str| {
+        failed
+            .get(name)
+            .is_some_and(|at| now.duration_since(*at) < hold)
+    };
+    let usable =
+        |name: &String| find(name).is_some_and(|p| p.online && p.exit_option) && !dead(name);
 
-    let node = match route.on_down {
-        OnDown::FailClosed => route.exit_nodes[0].clone(),
-        OnDown::FailOver => {
-            let hold = Duration::from_secs(route.switch_back_minutes * 60);
+    let node = match (by_hand, route.on_down) {
+        (Some(node), _) => node.to_string(),
+        (None, OnDown::FailClosed) => route.exit_nodes[0].clone(),
+        (None, OnDown::FailOver) => {
             let current_index = current.and_then(|c| route.exit_nodes.iter().position(|n| n == c));
             match current_index {
                 // In use and usable: stay, unless an earlier one has been back long enough.
@@ -156,6 +170,9 @@ pub fn choose(
             Some(format!("`{node}` does not offer itself as an exit node"))
         }
         Some(peer) if !peer.online => Some(format!("exit node `{node}` is offline")),
+        Some(_) if dead(&node) => Some(format!(
+            "exit node `{node}` looks online but passes no traffic (the probe failed)"
+        )),
         Some(peer) if !peer.in_use => Some(format!("exit node `{node}` is not in use yet")),
         Some(_) => None,
     };
@@ -215,7 +232,15 @@ mod tests {
         let r = route(&["home", "hub"], OnDown::FailClosed);
         let mut since = OnlineSince::new();
         let down = status(&[("home", false, true), ("hub", true, false)]);
-        let choice = choose(&r, &down, Some("home"), &mut since, Instant::now());
+        let choice = choose(
+            &r,
+            &down,
+            Some("home"),
+            &mut since,
+            Instant::now(),
+            None,
+            &Failed::new(),
+        );
         assert_eq!(choice.node, "home");
         assert!(!choice.up);
         assert_eq!(
@@ -230,7 +255,15 @@ mod tests {
         let mut since = OnlineSince::new();
         let t0 = Instant::now();
         let home_down = status(&[("home", false, true), ("hub", true, false)]);
-        let choice = choose(&r, &home_down, Some("home"), &mut since, t0);
+        let choice = choose(
+            &r,
+            &home_down,
+            Some("home"),
+            &mut since,
+            t0,
+            None,
+            &Failed::new(),
+        );
         assert_eq!(choice.node, "hub");
 
         // home is back, but not for long enough yet.
@@ -241,12 +274,22 @@ mod tests {
             Some("hub"),
             &mut since,
             t0 + Duration::from_secs(60),
+            None,
+            &Failed::new(),
         );
         assert_eq!(choice.node, "hub");
         assert!(choice.up);
 
         let later = t0 + Duration::from_secs(60 + 10 * 60);
-        let choice = choose(&r, &home_back, Some("hub"), &mut since, later);
+        let choice = choose(
+            &r,
+            &home_back,
+            Some("hub"),
+            &mut since,
+            later,
+            None,
+            &Failed::new(),
+        );
         assert_eq!(choice.node, "home");
         assert!(!choice.up, "not in use until the switch is applied");
     }
@@ -256,9 +299,55 @@ mod tests {
         let r = route(&["home", "hub"], OnDown::FailOver);
         let mut since = OnlineSince::new();
         let all_down = status(&[("home", false, false), ("hub", false, true)]);
-        let choice = choose(&r, &all_down, Some("hub"), &mut since, Instant::now());
+        let choice = choose(
+            &r,
+            &all_down,
+            Some("hub"),
+            &mut since,
+            Instant::now(),
+            None,
+            &Failed::new(),
+        );
         assert_eq!(choice.node, "hub");
         assert!(!choice.up);
+    }
+
+    #[test]
+    fn a_probe_failure_takes_a_node_out_until_the_hold_passes() {
+        let r = route(&["home", "hub"], OnDown::FailOver);
+        let mut since = OnlineSince::new();
+        let t0 = Instant::now();
+        let both = status(&[("home", true, true), ("hub", true, false)]);
+        let mut failed = Failed::new();
+        failed.insert("home".into(), t0);
+        let choice = choose(&r, &both, Some("home"), &mut since, t0, None, &failed);
+        assert_eq!(choice.node, "hub");
+        let later = t0 + Duration::from_secs(10 * 60 + 1);
+        let choice = choose(&r, &both, Some("hub"), &mut since, later, None, &failed);
+        assert_eq!(choice.node, "home", "back once the hold has passed");
+
+        let closed = route(&["home"], OnDown::FailClosed);
+        let choice = choose(&closed, &both, Some("home"), &mut since, t0, None, &failed);
+        assert!(!choice.up);
+        assert!(choice.reason.unwrap().contains("passes no traffic"));
+    }
+
+    #[test]
+    fn a_node_chosen_by_hand_wins_until_released() {
+        let r = route(&["home", "hub"], OnDown::FailOver);
+        let mut since = OnlineSince::new();
+        let both = status(&[("home", true, true), ("hub", true, false)]);
+        let choice = choose(
+            &r,
+            &both,
+            Some("home"),
+            &mut since,
+            Instant::now(),
+            Some("hub"),
+            &Failed::new(),
+        );
+        assert_eq!(choice.node, "hub");
+        assert!(!choice.up, "not in use until applied");
     }
 
     #[test]
@@ -269,7 +358,15 @@ mod tests {
             backend_state: "NeedsLogin".into(),
             peers: vec![],
         };
-        let choice = choose(&r, &st, None, &mut since, Instant::now());
+        let choice = choose(
+            &r,
+            &st,
+            None,
+            &mut since,
+            Instant::now(),
+            None,
+            &Failed::new(),
+        );
         assert!(!choice.up);
         assert!(choice.reason.unwrap().contains("not signed in"));
     }
