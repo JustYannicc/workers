@@ -152,6 +152,10 @@ on navigation; re-snapshot before acting after any page change.
 - `browser::clear-data` — clear the cookies, storage and cache of the site the
   tab is on; other sites stay signed in. `browser::clear-browser-data` wipes
   the whole profile (every tab signed out).
+- `browser::cookies::list` / `browser::cookies::set` /
+  `browser::cookies::clear` — read, import or delete the session's cookies.
+  List and clear cover the current page's cookies; pass `urls` to reach
+  cookies scoped to another path or host of the site.
 - `browser::dom::read` — DOM tag outline with refs, for structure the
   accessibility tree hides.
 - `browser::styles::read` / `browser::styles::write` — computed styles and

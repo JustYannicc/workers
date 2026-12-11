@@ -2868,3 +2868,161 @@ async fn doctor_is_not_ok_when_the_executable_prints_no_version() {
 
     client.shutdown_async().await;
 }
+
+/// A loopback page that sets one cookie for the whole site and one scoped to
+/// `/auth`, the way a sign-in provider scopes its refresh cookie.
+fn serve_path_scoped_cookies() -> String {
+    const PAGE: &str = "<!doctype html><title>signed in</title><p>home</p>";
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let addr = listener.local_addr().expect("local addr");
+    std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        for stream in listener.incoming().flatten() {
+            let mut stream = stream;
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf);
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n\
+                 Set-Cookie: site=1; Path=/\r\n\
+                 Set-Cookie: refresh=r1; Path=/auth; HttpOnly\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n{PAGE}",
+                PAGE.len()
+            );
+            let _ = stream.write_all(response.as_bytes());
+        }
+    });
+    format!("http://{addr}/")
+}
+
+fn cookie_names(listed: &serde_json::Value) -> Vec<String> {
+    let mut names: Vec<String> = listed["cookies"]
+        .as_array()
+        .expect("cookies")
+        .iter()
+        .map(|c| c["name"].as_str().expect("name").to_string())
+        .collect();
+    names.sort();
+    names
+}
+
+/// `browser::cookies::list` without `urls` sees only what the current page
+/// would send, so a cookie scoped to another path is missing; naming a URL
+/// under that path reaches it. `clear` takes the same `urls`. Saving and
+/// restoring a tab's sign-in depends on this, in regular and private tabs.
+#[tokio::test]
+async fn cookies_list_and_clear_reach_other_paths_through_urls() {
+    let Some(h) = boot().await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = register_worker(&h.engine_ws, InitOptions::default());
+    sleep(Duration::from_millis(500)).await;
+    let call = |function_id: &'static str, payload: serde_json::Value| {
+        let client = &client;
+        async move {
+            timeout(
+                Duration::from_secs(60),
+                client.call(CallRequest {
+                    function_id: function_id.into(),
+                    payload,
+                    action: None,
+                    timeout_ms: Some(50_000),
+                }),
+            )
+            .await
+            .expect("call timed out")
+        }
+    };
+    let site = serve_path_scoped_cookies();
+    let auth_url = format!("{site}auth/x");
+
+    for incognito in [false, true] {
+        let opened = call(
+            "browser::sessions::start",
+            json!({ "url": site, "incognito": incognito }),
+        )
+        .await
+        .expect("start");
+        let id = opened["session_id"].as_str().expect("id").to_string();
+
+        let page = call("browser::cookies::list", json!({ "session_id": id }))
+            .await
+            .expect("list the page's cookies");
+        assert_eq!(
+            cookie_names(&page),
+            ["site"],
+            "incognito={incognito}: {page}"
+        );
+
+        let auth = call(
+            "browser::cookies::list",
+            json!({ "session_id": id, "urls": [auth_url] }),
+        )
+        .await
+        .expect("list the cookies sent to /auth");
+        assert_eq!(
+            cookie_names(&auth),
+            ["refresh", "site"],
+            "incognito={incognito}: {auth}"
+        );
+        let refresh = auth["cookies"]
+            .as_array()
+            .expect("cookies")
+            .iter()
+            .find(|c| c["name"] == "refresh")
+            .expect("refresh");
+        assert_eq!(refresh["path"], "/auth", "{refresh}");
+        assert_eq!(refresh["value"], "r1", "{refresh}");
+        assert_eq!(refresh["http_only"], true, "{refresh}");
+
+        // A refused URL is named by index, never repeated.
+        let refused = call(
+            "browser::cookies::list",
+            json!({ "session_id": id, "urls": ["https://user:hunter2@example.com/"] }),
+        )
+        .await
+        .expect_err("credentials in a url are refused");
+        let refused = format!("{refused:?}");
+        assert!(refused.contains("urls[0]"), "{refused}");
+        assert!(!refused.contains("hunter2"), "{refused}");
+
+        // Clearing the page's cookies leaves the /auth one ...
+        call("browser::cookies::clear", json!({ "session_id": id }))
+            .await
+            .expect("clear the page's cookies");
+        let left = call(
+            "browser::cookies::list",
+            json!({ "session_id": id, "urls": [auth_url] }),
+        )
+        .await
+        .expect("list after clearing the page");
+        assert_eq!(
+            cookie_names(&left),
+            ["refresh"],
+            "incognito={incognito}: {left}"
+        );
+
+        // ... and clearing with urls reaches it.
+        call(
+            "browser::cookies::clear",
+            json!({ "session_id": id, "urls": [auth_url] }),
+        )
+        .await
+        .expect("clear the cookies sent to /auth");
+        let none = call(
+            "browser::cookies::list",
+            json!({ "session_id": id, "urls": [auth_url] }),
+        )
+        .await
+        .expect("list after clearing /auth");
+        assert!(
+            cookie_names(&none).is_empty(),
+            "incognito={incognito}: {none}"
+        );
+
+        call("browser::sessions::stop", json!({ "session_id": id }))
+            .await
+            .expect("stop");
+    }
+    client.shutdown_async().await;
+}

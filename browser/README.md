@@ -318,6 +318,14 @@ takes them. Cookie values are credentials (a logged-in session, an attached
 profile's logins), so both functions are registered with `observable: false`:
 observing either fails with `NOT_OBSERVABLE`.
 
+Without `urls`, `browser::cookies::list` and `browser::cookies::clear` cover
+the cookies the tab's current page would send, so a cookie scoped to another
+path (a sign-in provider's `Path=/auth` refresh cookie) or another host of the
+site is left out. To save and restore a tab's session, name the pages whose
+cookies you need: `urls` takes up to 32 absolute http(s) URLs and covers every
+cookie a request to one of them would send. URLs with a user or password are
+refused, and errors name a refused entry by its index, never by its text.
+
 File transfer functions:
 
 | Function | Purpose |

@@ -291,15 +291,18 @@ pub const RESIZE_DESC: &str = "Set the session's live viewport size (CSS pixels)
      1:1; the device toolbar calls it with a preset. Clamped 200..4000. mobile=true emulates a \
      phone (touch input, an Android Chrome user agent); reload once when mode_changed.";
 pub const COOKIES_LIST_ID: &str = "browser::cookies::list";
-pub const COOKIES_LIST_DESC: &str = "List the cookies on the session's current page (name, value, domain, path, flags). Cookie \
-     values are credentials (logged-in sessions), so the function is not observable.";
+pub const COOKIES_LIST_DESC: &str = "List the cookies on the session's current page (name, value, domain, path, flags), or with \
+     urls the cookies sent to those URLs, which reaches cookies scoped to another path or host \
+     of the site. Cookie values are credentials (logged-in sessions), so the function is not \
+     observable.";
 pub const COOKIES_SET_ID: &str = "browser::cookies::set";
 pub const COOKIES_SET_DESC: &str = "Set cookies on the session, like importing a cookie file. A cookie without a domain is \
      scoped to the current page's URL. same_site is Strict, Lax, or None. Cookie values are \
      credentials (logged-in sessions), so the function is not observable.";
 pub const COOKIES_CLEAR_ID: &str = "browser::cookies::clear";
-pub const COOKIES_CLEAR_DESC: &str = "Delete the cookies the tab's current page can see (its site's cookies). Other sites keep \
-     theirs; browser::clear-browser-data removes everything.";
+pub const COOKIES_CLEAR_DESC: &str = "Delete the cookies the tab's current page can see (its site's cookies), or with urls the \
+     cookies sent to those URLs. Other sites keep theirs; browser::clear-browser-data removes \
+     everything.";
 
 /// One wire-surface entry: everything the golden schema test pins.
 pub struct FunctionSpec {
@@ -2761,15 +2764,10 @@ fn register_cookies_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         RegisterFunction::new_async(move |req: cookies::CookiesListInput| {
             let sx = sx.clone();
             async move {
+                let urls = cookies::check_urls(req.urls).map_err(handler_err)?;
                 let session = get_session(&sx, &req.session_id).await?;
-                let result = session
-                    .page
-                    .execute(cdp_network::GetCookiesParams::default())
-                    .await
-                    .map_err(|e| handler_err(format!("get cookies failed: {e}")))?;
-                let cookies = result
-                    .result
-                    .cookies
+                let cookies = get_cookies(&session, urls)
+                    .await?
                     .iter()
                     .map(|c| cookies::CookieSpec {
                         name: c.name.clone(),
@@ -2844,17 +2842,28 @@ fn register_cookies_set(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     );
 }
 
-/// Delete the cookies the tab's current page can see, one by one: the
-/// profile is shared by every regular tab, so the browser-wide
-/// `Network.clearBrowserCookies` would sign every other site out too.
-async fn delete_site_cookies(session: &Session) -> Result<usize, Error> {
+/// The cookies a request to `urls` would send, or with `None` those of the
+/// tab's current page and its frames (CDP's default for `Network.getCookies`).
+/// `urls` must have passed [`cookies::check_urls`].
+async fn get_cookies(
+    session: &Session,
+    urls: Option<Vec<String>>,
+) -> Result<Vec<cdp_network::Cookie>, Error> {
     let result = session
         .page
-        .execute(cdp_network::GetCookiesParams::default())
+        .execute(cdp_network::GetCookiesParams { urls })
         .await
         .map_err(|e| handler_err(format!("get cookies failed: {e}")))?;
-    let cookies = &result.result.cookies;
-    for cookie in cookies {
+    Ok(result.result.cookies)
+}
+
+/// Delete the cookies a request to `urls` would send (the tab's current page
+/// when `None`), one by one: the profile is shared by every regular tab, so
+/// the browser-wide `Network.clearBrowserCookies` would sign every other site
+/// out too.
+async fn delete_site_cookies(session: &Session, urls: Option<Vec<String>>) -> Result<usize, Error> {
+    let cookies = get_cookies(session, urls).await?;
+    for cookie in &cookies {
         let mut params = cdp_network::DeleteCookiesParams::new(cookie.name.clone());
         params.domain = Some(cookie.domain.clone());
         params.path = Some(cookie.path.clone());
@@ -2874,10 +2883,11 @@ fn register_cookies_clear(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         RegisterFunction::new_async(move |req: cookies::CookiesClearInput| {
             let sx = sx.clone();
             async move {
+                let urls = cookies::check_urls(req.urls).map_err(handler_err)?;
                 let session = get_session(&sx, &req.session_id).await?;
                 ensure_writable(&session, "browser::cookies::clear")?;
                 session.touch();
-                delete_site_cookies(&session).await?;
+                delete_site_cookies(&session, urls).await?;
                 Ok::<_, Error>(cookies::CookiesClearOutput { ok: true })
             }
         })
@@ -2982,7 +2992,7 @@ fn register_clear_data(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 session.touch();
                 let mut cleared = Vec::new();
                 if req.cookies.unwrap_or(true) {
-                    delete_site_cookies(&session).await?;
+                    delete_site_cookies(&session, None).await?;
                     cleared.push("cookies".to_string());
                 }
                 if req.cache.unwrap_or(true) {
