@@ -508,6 +508,8 @@ async fn connect_output(
 }
 
 async fn connect(config: &WorkerConfig, _: EmptyInput) -> Result<ConnectOutput, String> {
+    // `tailscale up` signs in a node that needs it, as `login` does.
+    crate::guard::allow(config, crate::guard::NodeAction::Login)?;
     let prefs = parse_prefs(&run_json(config, &["debug", "prefs"]).await?);
     let args = up_args(&prefs);
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -861,6 +863,8 @@ mod tests {
                 .unwrap_err()
                 .contains("`login`")
         );
+        let connect = connect(&config, EmptyInput {}).await.unwrap_err();
+        assert!(connect.contains("`login`"), "{connect}");
     }
 
     use super::*;

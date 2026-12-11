@@ -6,7 +6,7 @@
     "properties": {
       "confirm": {
         "default": false,
-        "description": "Must be `true`: every Serve and Funnel route on this node is removed.",
+        "description": "Must be `true`: every Serve and Funnel route this worker published is removed.",
         "type": "boolean"
       }
     },

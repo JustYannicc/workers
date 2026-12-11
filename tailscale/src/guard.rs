@@ -29,9 +29,13 @@ pub enum NodeAction {
     ExitNode,
     /// Shields-up, which refuses every incoming connection (`prefs::set` with `shields_up`).
     Shields,
+    /// Any change of the node's preferences (`prefs::set`): host name (and so every MagicDNS
+    /// and serve address), SSH, routes, DNS, auto-update and the rest.
+    Prefs,
     /// `logout`: expire the node's key and sign it out.
     Logout,
-    /// `login`: sign the node in again, possibly as another account.
+    /// `login`, and `connect` (which signs a node in that needs it): sign the node in again,
+    /// possibly as another account.
     Login,
     /// `disconnect` (`tailscale down`).
     Down,
@@ -48,6 +52,7 @@ impl NodeAction {
             Self::Funnel => "funnel",
             Self::ExitNode => "exit-node",
             Self::Shields => "shields",
+            Self::Prefs => "prefs",
             Self::Logout => "logout",
             Self::Login => "login",
             Self::Down => "down",
@@ -64,7 +69,7 @@ pub struct NodeGuard {
     /// such as the routes the host's own services depend on.
     pub protected_ports: Vec<u16>,
     /// Node-wide changes the worker refuses outright: `reset`, `funnel`, `exit-node`,
-    /// `shields`, `logout`, `login`, `down`, `account-switch`, `update`.
+    /// `shields`, `prefs`, `logout`, `login`, `down`, `account-switch`, `update`.
     pub refuse: Vec<NodeAction>,
 }
 
