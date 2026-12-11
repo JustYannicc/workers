@@ -494,6 +494,10 @@ pub fn up_args(prefs: &Prefs) -> Vec<String> {
 }
 
 async fn prefs_set(config: &WorkerConfig, input: PrefsSetInput) -> Result<Prefs, String> {
+    crate::guard::allow(config, crate::guard::NodeAction::Prefs)?;
+    if input.auto_update == Some(true) {
+        crate::guard::allow(config, crate::guard::NodeAction::Update)?;
+    }
     if input.advertise_exit_node.is_some() || input.exit_node_allow_lan_access.is_some() {
         crate::guard::allow(config, crate::guard::NodeAction::ExitNode)?;
     }
@@ -519,6 +523,32 @@ mod tests {
             },
             ..WorkerConfig::default()
         }
+    }
+
+    #[tokio::test]
+    async fn any_prefs_change_or_turning_on_auto_update_can_be_refused() {
+        let all = refusing(vec![NodeAction::Prefs]);
+        let hostname = PrefsSetInput {
+            hostname: Some("elsewhere".into()),
+            ..PrefsSetInput::default()
+        };
+        assert!(
+            prefs_set(&all, hostname)
+                .await
+                .unwrap_err()
+                .contains("`prefs`")
+        );
+        let update = refusing(vec![NodeAction::Update]);
+        let auto = PrefsSetInput {
+            auto_update: Some(true),
+            ..PrefsSetInput::default()
+        };
+        assert!(
+            prefs_set(&update, auto)
+                .await
+                .unwrap_err()
+                .contains("`update`")
+        );
     }
 
     #[tokio::test]

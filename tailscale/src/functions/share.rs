@@ -217,7 +217,7 @@ pub struct StopOutput {
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct ResetInput {
-    /// Must be `true`: every Serve and Funnel route on this node is removed.
+    /// Must be `true`: every Serve and Funnel route this worker published is removed.
     #[serde(default)]
     pub confirm: bool,
 }
@@ -514,23 +514,21 @@ async fn serve_reset(config: &WorkerConfig, input: ResetInput) -> Result<RoutesO
             continue;
         }
         let port = entry.port.to_string();
-        for command in ["funnel", "serve"] {
-            if command == "funnel" && entry.mode != ShareMode::Funnel {
-                continue;
-            }
-            run(
-                config,
-                &[
-                    command,
-                    "--yes",
-                    "--https",
-                    &port,
-                    "--set-path",
-                    &entry.path,
-                    "off",
-                ],
-            )
-            .await?;
+        // `funnel … off` removes the whole route; `serve … off` a tailnet-only one. A route
+        // already gone (removed outside the worker) is not an error: it is forgotten too.
+        let off = [
+            entry.mode.command(),
+            "--yes",
+            "--https",
+            &port,
+            "--set-path",
+            &entry.path,
+            "off",
+        ];
+        match run(config, &off).await {
+            Ok(()) => {}
+            Err(error) if error.contains("does not exist") || error.contains("not found") => {}
+            Err(error) => return Err(error),
         }
         guard::published::forget(entry.port, &entry.path)?;
     }
@@ -770,7 +768,7 @@ mod tests {
         std::fs::write(
             &path,
             format!(
-                "#!/bin/sh\necho \"$@\" >> {}/calls.log\ncase \"$1 $2\" in \"serve status\") echo '{{}}' ;; esac\n",
+                "#!/bin/sh\necho \"$@\" >> {}/calls.log\ncase \"$*\" in *\"--https 11000\"*) echo 'error: handler does not exist' >&2; exit 1 ;; esac\ncase \"$1 $2\" in \"serve status\") echo '{{}}' ;; esac\n",
                 dir.display()
             ),
         )
@@ -792,6 +790,12 @@ mod tests {
         crate::guard::published::record(crate::guard::published::Entry {
             mode: ShareMode::Funnel,
             port: 10000,
+            path: "/".into(),
+        })
+        .unwrap();
+        crate::guard::published::record(crate::guard::published::Entry {
+            mode: ShareMode::Serve,
+            port: 11000,
             path: "/".into(),
         })
         .unwrap();
@@ -822,8 +826,8 @@ mod tests {
             "{calls}"
         );
         assert!(
-            calls.contains("serve --yes --https 10000 --set-path / off"),
-            "{calls}"
+            !calls.contains("serve --yes --https 10000"),
+            "one off per route: {calls}"
         );
         assert!(
             !calls.contains("443 --set-path"),
