@@ -320,18 +320,17 @@ profile's logins), so both functions are registered with `observable: false`:
 observing either fails with `NOT_OBSERVABLE`.
 
 Without `urls`, `browser::cookies::list` and `browser::cookies::clear` cover
-the cookies the tab's current page and its frames would send, so a cookie scoped to another
-path (a sign-in provider's `Path=/auth` refresh cookie) or another host of the
-site is left out. To save and restore a tab's session, name the pages whose
+the cookies the tab's current page and its frames would send, so a cookie
+scoped to another path (a sign-in provider's `Path=/auth` refresh cookie) or
+another host of the site is left out. To save and restore a tab's session, name the pages whose
 cookies you need: `urls` takes up to 32 absolute http(s) URLs and covers every
 cookie a request to one of them would send, on this site or another (a
 sign-in provider). Each URL passes the checks navigation does
 (`allowed_schemes` and the origin policy's `access`). Cookies ignore the port
-and a `Domain=` cookie is sent to every host under its domain, so to keep a
-host's cookies out of reach, deny it with a bare-host key and give no exact
-origin of it `access`; its parent domain's cookies stay reachable through any
-allowed sibling host, as they do by navigating there. URLs with a user or
-password are refused, and a refused URL is named by its index, not repeated.
+and a `Domain=` cookie is sent to every host under its domain, so a URL the
+policy allows can return cookies that a denied port or sibling host set, as a
+page at that URL would receive them. URLs with a user or password are refused,
+and a refused URL is named by its index, not repeated.
 
 File transfer functions:
 

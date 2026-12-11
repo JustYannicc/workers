@@ -154,9 +154,9 @@ on navigation; re-snapshot before acting after any page change.
   the whole profile (every tab signed out).
 - `browser::cookies::list` / `browser::cookies::set` /
   `browser::cookies::clear` — read, import or delete the session's cookies.
-  List and clear cover the current page's cookies; pass `urls` to cover the
-  cookies sent to those URLs instead (another path or host, or another site
-  such as a sign-in provider).
+  List and clear cover the cookies the current page and its frames would
+  send; pass `urls` to cover the cookies sent to those URLs instead (another
+  path or host, or another site such as a sign-in provider).
 - `browser::dom::read` — DOM tag outline with refs, for structure the
   accessibility tree hides.
 - `browser::styles::read` / `browser::styles::write` — computed styles and
