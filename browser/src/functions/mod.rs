@@ -291,18 +291,18 @@ pub const RESIZE_DESC: &str = "Set the session's live viewport size (CSS pixels)
      1:1; the device toolbar calls it with a preset. Clamped 200..4000. mobile=true emulates a \
      phone (touch input, an Android Chrome user agent); reload once when mode_changed.";
 pub const COOKIES_LIST_ID: &str = "browser::cookies::list";
-pub const COOKIES_LIST_DESC: &str = "List the cookies on the session's current page (name, value, domain, path, flags), or with \
-     urls the cookies sent to those URLs: cookies on another path or host of the site, or of \
-     another site the session may visit. Cookie values are credentials (logged-in sessions), so \
+pub const COOKIES_LIST_DESC: &str = "List the cookies the session's current page and its frames would send (name, value, \
+     domain, path, flags), or with urls the cookies sent to those URLs: cookies on another path \
+     or host of the site, or of another site the session may visit. Cookie values are credentials (logged-in sessions), so \
      the function is not observable.";
 pub const COOKIES_SET_ID: &str = "browser::cookies::set";
 pub const COOKIES_SET_DESC: &str = "Set cookies on the session, like importing a cookie file. A cookie without a domain is \
      scoped to the current page's URL. same_site is Strict, Lax, or None. Cookie values are \
      credentials (logged-in sessions), so the function is not observable.";
 pub const COOKIES_CLEAR_ID: &str = "browser::cookies::clear";
-pub const COOKIES_CLEAR_DESC: &str = "Delete the cookies the tab's current page and its frames would send; other sites keep \
-     theirs. With urls, delete the cookies sent to those URLs instead, whichever site they are \
-     on. browser::clear-browser-data removes everything.";
+pub const COOKIES_CLEAR_DESC: &str = "Delete the cookies the tab's current page and its frames would send (an embedded site's \
+     too), or with urls the cookies sent to those URLs, whichever site they are on. \
+     browser::clear-browser-data removes everything.";
 
 /// One wire-surface entry: everything the golden schema test pins.
 pub struct FunctionSpec {
