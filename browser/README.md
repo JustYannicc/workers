@@ -306,7 +306,8 @@ downloaded), `browser::clear-data` (this site's cookies, storage, and the
 cache), `browser::clear-browser-data` (the whole profile), `browser::resize`
 (live viewport size / device presets; `mobile: true` emulates a phone),
 `browser::cookies::list` / `set` /
-`clear` (import a cookie file; clear is per site), `browser::network::read`
+`clear` (import a cookie file; list and clear cover the current page, or
+the `urls` given), `browser::network::read`
 (requests + failures), `browser::dom::read` (DOM tree with refs),
 `browser::styles::read` / `browser::styles::write` (computed styles + live
 inline edits, the design panel backing), and `browser::sessions::list` /
@@ -326,8 +327,7 @@ cookies you need: `urls` takes up to 32 absolute http(s) URLs and covers every
 cookie a request to one of them would send. Each URL must be one the session
 could navigate to (`allowed_schemes` and the origin policy's `access`), so
 `urls` reaches no cookie of a site the tab may not visit. URLs with a user or
-password are refused, and errors name a refused entry by its index, never by
-its text.
+password are refused, and a refused URL is named by its index, not repeated.
 
 File transfer functions:
 
