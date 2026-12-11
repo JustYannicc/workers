@@ -2880,14 +2880,21 @@ fn serve_path_scoped_cookies() -> String {
         for stream in listener.incoming().flatten() {
             let mut stream = stream;
             let mut buf = [0u8; 4096];
-            let _ = stream.read(&mut buf);
-            let response = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n\
-                 Set-Cookie: site=1; Path=/\r\n\
-                 Set-Cookie: refresh=r1; Path=/auth; HttpOnly\r\n\
-                 Content-Length: {}\r\nConnection: close\r\n\r\n{PAGE}",
-                PAGE.len()
-            );
+            let n = stream.read(&mut buf).unwrap_or(0);
+            // Only the page sets cookies: a late favicon request must not
+            // set them again after the test clears them.
+            let response = if buf[..n].starts_with(b"GET / ") {
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n\
+                     Set-Cookie: site=1; Path=/\r\n\
+                     Set-Cookie: refresh=r1; Path=/auth; HttpOnly\r\n\
+                     Content-Length: {}\r\nConnection: close\r\n\r\n{PAGE}",
+                    PAGE.len()
+                )
+            } else {
+                "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    .to_string()
+            };
             let _ = stream.write_all(response.as_bytes());
         }
     });

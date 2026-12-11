@@ -2764,7 +2764,7 @@ fn register_cookies_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         RegisterFunction::new_async(move |req: cookies::CookiesListInput| {
             let sx = sx.clone();
             async move {
-                let urls = cookies::check_urls(req.urls).map_err(handler_err)?;
+                let urls = cookies::check_urls(&sx.config.load(), req.urls).map_err(handler_err)?;
                 let session = get_session(&sx, &req.session_id).await?;
                 let cookies = get_cookies(&session, urls)
                     .await?
@@ -2844,7 +2844,8 @@ fn register_cookies_set(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
 
 /// The cookies a request to `urls` would send, or with `None` those of the
 /// tab's current page and its frames (CDP's default for `Network.getCookies`).
-/// `urls` must have passed [`cookies::check_urls`].
+/// `urls` must have passed [`cookies::check_urls`], which holds them to the
+/// session's navigation policy.
 async fn get_cookies(
     session: &Session,
     urls: Option<Vec<String>>,
@@ -2883,7 +2884,7 @@ fn register_cookies_clear(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         RegisterFunction::new_async(move |req: cookies::CookiesClearInput| {
             let sx = sx.clone();
             async move {
-                let urls = cookies::check_urls(req.urls).map_err(handler_err)?;
+                let urls = cookies::check_urls(&sx.config.load(), req.urls).map_err(handler_err)?;
                 let session = get_session(&sx, &req.session_id).await?;
                 ensure_writable(&session, "browser::cookies::clear")?;
                 session.touch();
