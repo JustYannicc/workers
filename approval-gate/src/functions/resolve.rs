@@ -25,6 +25,10 @@
 //! emit — a crash between the first two leaks one record until turn/session
 //! cleanup; it can never lose a decision.
 //!
+//! A person's `allow` of a `function` record issues an approval receipt
+//! (`crate::receipts`, in this worker's memory) just before the release and
+//! withdraws it when the harness call ends.
+//!
 //! `filesystem_access` records (held by `approval::filesystem-access-watch`) additionally
 //! apply `req.access_duration` on allow (spec-pr3-approval-gate.md § Resolve
 //! orchestration): `once` rides the release as a one-shot `fs_scope.grants`,
@@ -47,6 +51,7 @@ use crate::filesystem_access_state;
 use crate::harness;
 use crate::ladder::{self, CallView, Denial};
 use crate::pending;
+use crate::receipts;
 use crate::shell_config;
 use crate::types::{
     AccessDuration, AccessRequest, DenialEnvelope, PendingApprovalRecord, PendingKind,
@@ -173,10 +178,25 @@ async fn resolve_record(
         None
     };
 
+    // A person's allow of a `function` call leaves a receipt the released
+    // function can take once (`approval::receipt::consume`). It is issued
+    // before the release, since the function runs during the harness call,
+    // and withdrawn when that call ends, whether it worked or not: what the
+    // function did not take by then it never will. Only an allow that
+    // marked the record issues one.
+    let issued = match (&req.decision, &floor, record.kind, &marked) {
+        (ResolveDecision::Allow, None, PendingKind::Function, Some(_)) => {
+            receipts::for_allow(&record, now_ms()).map(|r| deps.receipts.issue(r))
+        }
+        _ => None,
+    };
+
     // The record is kept on failure — never delete before the harness
     // acknowledged. Its approval mark is removed, so the call is pending
     // again and a new decision can settle it.
-    let reply = match harness::function_resolve(iii, payload).await {
+    let released = harness::function_resolve(iii, payload).await;
+    drop(issued);
+    let reply = match released {
         Ok(reply) => reply,
         Err(e) => {
             if let Some(marked) = &marked {
@@ -654,6 +674,8 @@ mod tests {
             session_metadata: Some(serde_json::from_value(json!({ "owner": "u_1" })).unwrap()),
             depth: 0,
             assistant_excerpt: None,
+            arguments_digest: None,
+            summary: None,
             kind: PendingKind::Function,
             access_request: None,
             approved: false,
@@ -682,6 +704,8 @@ mod tests {
             session_metadata: Some(serde_json::from_value(json!({ "owner": "u_1" })).unwrap()),
             depth: 0,
             assistant_excerpt: None,
+            arguments_digest: None,
+            summary: None,
             kind: PendingKind::FilesystemAccess,
             access_request: Some(AccessRequest {
                 requested_root: "/private/tmp".into(),
@@ -1342,6 +1366,8 @@ mod tests {
             session_metadata: None,
             depth: 0,
             assistant_excerpt: None,
+            arguments_digest: None,
+            summary: None,
             kind: PendingKind::FilesystemAccess,
             access_request: Some(AccessRequest {
                 requested_root: requested_root.to_string(),

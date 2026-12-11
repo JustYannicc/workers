@@ -292,8 +292,18 @@ async fn hold(
         );
         return deny(&envelope.reason);
     }
-    let (session_title, session_description, session_metadata) =
-        fetch_session_context(deps, &input.session_id, left.min(SESSION_CONTEXT_BUDGET)).await;
+    // The session read and the call's summary run side by side, each within
+    // what is left.
+    let ((session_title, session_description, session_metadata), summary) = tokio::join!(
+        fetch_session_context(deps, &input.session_id, left.min(SESSION_CONTEXT_BUDGET)),
+        crate::describe::summary(
+            &deps.iii,
+            &call.function_id,
+            call.namespace.as_deref(),
+            &call.arguments,
+            left.min(crate::describe::DESCRIBE_BUDGET),
+        ),
+    );
 
     let pending_at = now_ms();
     let record = PendingApprovalRecord {
@@ -313,6 +323,8 @@ async fn hold(
         kind: PendingKind::Function,
         access_request: None,
         approved: false,
+        arguments_digest: Some(crate::receipts::arguments_digest(&call.arguments)),
+        summary,
     };
 
     match pending::put(iii, &record).await {
@@ -651,6 +663,8 @@ mod tests {
             kind,
             access_request: None,
             approved,
+            arguments_digest: None,
+            summary: None,
         }
     }
 

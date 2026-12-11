@@ -71,6 +71,13 @@
         "description": "Set by `approval::resolve` on an allowed `function` record while the harness resumes the call, so a later `approval::gate` binding lets the same function id and namespace pass. Absent (false) otherwise, a record stored before the mark existed included.",
         "type": "boolean"
       },
+      "arguments_digest": {
+        "description": "`sha256:<hex>` of the canonical JSON of the call's full arguments, as the gate saw them (keys sorted, no whitespace, integral numbers as integers, the engine's top-level `_caller_worker_id` left out). The key of the receipt a person's allow writes. Absent from records written before receipts existed and from `filesystem_access` records.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "arguments_excerpt": {
         "default": null,
         "description": "Redacted — safe to forward to notification channels."
@@ -146,6 +153,13 @@
       },
       "status": {
         "$ref": "#/definitions/PendingStatus"
+      },
+      "summary": {
+        "description": "One line from the held function's `approval_describe` function, saying what the call does. Absent when the function names none or it did not answer in time.",
+        "type": [
+          "string",
+          "null"
+        ]
       },
       "turn_id": {
         "type": "string"
@@ -233,6 +247,13 @@
         "description": "Set by `approval::resolve` on an allowed `function` record while the harness resumes the call, so a later `approval::gate` binding lets the same function id and namespace pass. Absent (false) otherwise, a record stored before the mark existed included.",
         "type": "boolean"
       },
+      "arguments_digest": {
+        "description": "`sha256:<hex>` of the canonical JSON of the call's full arguments, as the gate saw them (keys sorted, no whitespace, integral numbers as integers, the engine's top-level `_caller_worker_id` left out). The key of the receipt a person's allow writes. Absent from records written before receipts existed and from `filesystem_access` records.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "arguments_excerpt": {
         "default": null,
         "description": "Redacted — safe to forward to notification channels."
@@ -308,6 +329,13 @@
       },
       "status": {
         "$ref": "#/definitions/PendingStatus"
+      },
+      "summary": {
+        "description": "One line from the held function's `approval_describe` function, saying what the call does. Absent when the function names none or it did not answer in time.",
+        "type": [
+          "string",
+          "null"
+        ]
       },
       "turn_id": {
         "type": "string"

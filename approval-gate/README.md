@@ -17,7 +17,9 @@ worker:
    See [Folder-access grant watch](#folder-access-grant-watch) below.
 3. **The decision plane** — `approval::resolve` plus the per-session settings
    RPCs (`set_mode`, `add_always_allow`, `approve_always`, …). Human/console
-   only.
+   only. A person's `allow` leaves a single-use receipt the released function
+   can take with `approval::receipt::consume`
+   (see [Approval receipts](#approval-receipts)).
 4. **The pending inbox** — an **ephemeral** index of held calls
    (`approval::list-pending` / `approval::get-pending`) plus two event
    functions (`approval::on-pending-created` /
@@ -26,7 +28,7 @@ worker:
    `"filesystem_access"`) tells a console which prompt to render.
 
 The worker keeps **no resolved-approval history**: a record exists only while
-a call is held; every record has an explicit deletion path (resolve, turn
+a call is held (a receipt, in memory, only while the released call runs); every record has an explicit deletion path (resolve, turn
 abort, session delete). The transcript's `function_result` and the calls of
 `approval::on-pending-resolved` are the audit trail. Holds do not expire:
 they wait until a human resolves or the turn/session is purged.
@@ -313,6 +315,92 @@ written by an operator. A grant stored before namespaces existed
 covers only the namespace a call without `namespace` runs in. Modes are
 unchanged.
 
+## Approval receipts
+
+No function can tell from its call whether a person allowed it: a call
+`approval::resolve` released arrives exactly as one an `allow` rule, a grant
+or mode `full` let through. Finding the call in `approval::list-pending` is not
+approval either: the record is there while the person is still deciding. A
+function that spends money or sends something on a person's behalf asks
+instead, from inside its handler:
+
+```bash
+iii call approval::receipt::consume session_id=s_1 function_id=pay::send \
+  arguments='{"to":"a","amount":10}'
+# → { "approved": true, "decided_at": 1765400000000 }   the first time
+# → { "approved": false }                                 every time after
+```
+
+- **Who issues one.** Only `approval::resolve`, for a held `function` call a
+  person allows and the floor does not refuse, just before it asks the harness
+  to release the call; the harness runs the function during that call. The
+  gate withdraws the receipt when the harness call ends, worked or not, or
+  when the gate stops waiting for it (the SDK's default 30 s), so the function
+  must ask first thing in its own run. A `deny`, a floor refusal, a grant
+  (`approved_always`), mode `full`, an `allow` rule and a policy `allow` issue
+  none. "Approve always" releases the held call through `resolve`, so that
+  call has one and the later calls the grant lets through do not.
+- **Where.** In the gate's memory, keyed
+  `<session_id>/<function_id>/<arguments_digest>`, never in the state worker:
+  a state scope is writable by anything that can call `state::set`, so a
+  receipt there could be forged. A receipt lives one harness call; a gate that
+  stops loses its receipts, which refuses the calls in flight. Turn
+  completion and session deletion drop any left over.
+- **`consume`.** Takes `{ session_id, function_id, arguments, namespace? }`
+  (`session_id` is the harness's `__harness_session` metadata stamp;
+  `namespace` is the one the function runs in, absent for the implicit one)
+  and answers `{ approved, decided_at? }`. Under one lock it digests
+  `arguments`, finds the receipt, checks the namespace and removes it: of any
+  number of racing consumes, one answers `true`. Each allow issues its own
+  receipt, so two allowed calls with identical arguments in one session are
+  answered once each. The gate denies it to agents, as every `approval::*`
+  function; a caller that reaches it another way can spend a receipt (and so
+  refuse a call), never make one.
+- **The digest.** The pending record's `arguments_digest`, taken at hold of
+  the whole arguments as the gate saw them: `sha256:<hex>` of their JSON with
+  object keys sorted by UTF-8 bytes, no whitespace, an integral number within
+  ±2^53 written as an integer (`1.0` as `1`), every other number, string and
+  literal as `serde_json` writes it, after leaving out a top-level
+  `_caller_worker_id` (the engine adds it to every payload it delivers, so
+  a function can pass what it received as is). `{"b":1,"a":[1.0,2]}` and
+  `{"a":[1,2],"b":1.0}` have one digest; a changed value does not. The digest
+  is of the arguments before redaction and is not salted: a short secret among
+  otherwise visible arguments can be guessed from it, and it travels with the
+  record to `list-pending` and notification observers.
+
+A function that wants "a person approved exactly this" goes in `always_ask`,
+so every call to it is held in every mode, and refuses unless `consume`
+answers `approved: true`; calls an "approve always" grant lets through are
+then refused too. `consume` answers `false` when the function's arguments are
+not the ones the gate held: a later `pre_call` hook changed them, or the
+harness stamped them at release (it re-stamps `fs_scope` on `shell::*` /
+`coder::*` calls, so a folder grant made while the call waited changes
+them). A hook that holds the released call again releases it after the
+receipt is gone.
+
+What a receipt proves rests on what the gate reads. The digest comes from the
+pending record, and the harness runs the arguments in its turn record, both
+in public state scopes: anything that can write state can swap the
+arguments and the digest together, and the receipt then vouches for the swap.
+Keep `state::*` writes away from agents, as `always_ask` already needs (see
+[Permission model](#permission-model)). Receipts live in one gate process, so
+run one gate per engine.
+
+**Summaries.** A function can register engine metadata
+`approval_describe: "<function id>"` naming a describer under its own prefix
+(`pay::describe` for `pay::send`; one under another prefix is ignored). The
+prefix is a name, not proof of who registered it: a describer id the
+function's own worker never registers can be registered by another worker,
+which then gets the arguments. When
+the gate holds a call to it, it calls the describer with `{ arguments }`
+(whole, unredacted) in the call's namespace, waits what is left of the hook's
+budget and at most 500 ms, and stores the reply's `summary` string, made one
+line and clipped like a policy reason, as `summary` on the pending record (and
+so on `approval::on-pending-created`). A failure, a reply without one or no
+answer in time means no summary, never a deny. The summary goes wherever the
+record goes, notification channels included: a describer must not repeat
+secrets.
+
 ## Event functions
 
 Both are private functions: only this worker calls them, anyone may observe
@@ -325,7 +413,7 @@ are counted per function and reason) and unordered. Reconcile with one
 
 | Function | Args | Called when | Event (`input` and `output`) |
 |---|---|---|---|
-| `approval::on-pending-created` | none; filter on `input.session_id`, `input.session_metadata.<key>` | a call was held and its inbox record written (async, off the hook's hot path) | `PendingApprovalRecord & { status: "pending" }` — redacted args, session context: self-sufficient for notification copy |
+| `approval::on-pending-created` | none; filter on `input.session_id`, `input.session_metadata.<key>` | a call was held and its inbox record written (async, off the hook's hot path) | `PendingApprovalRecord & { status: "pending" }` — redacted args, `arguments_digest`, the describer's `summary` when there is one, session context: self-sufficient for notification copy |
 | `approval::on-pending-resolved` | none; filter on `input.session_id`, `input.session_metadata.<key>` | a pending call left the inbox (exactly once per record) | `PendingResolvedEvent { session_id, turn_id, function_call_id, function_id, outcome: "allow" \| "deny" \| "aborted", reason?, session_metadata?, resolved_at }` — `reason` is the operator's, on deny |
 
 A multi-tenant notification worker observes only its own sessions by

@@ -20,6 +20,7 @@ operational contract).
 | `approval::set-mode` | console (human-only) | `manual` / `auto` / `full`. |
 | `approval::add-always-allow` / `remove-always-allow` | console (human-only) | Curate the auto-mode trust list (idempotent add / no-op remove). `namespace?` is the namespace the entry covers (absent = the implicit namespace); add and remove match the exact `(namespace, function_id)` pair, so a remove without it leaves a namespaced entry in place. |
 | `approval::approve-always` | console (human-only) | Per-session grant honoured in **every** mode; call it right before `resolve { decision: "allow" }` for an "Approve always" button. Pass the pending record's `namespace`: the grant's `namespace` and `function_id` are compared exactly (a `*` in the id is a plain character, not a glob); one sent without `namespace` covers only the implicit namespace, not the namespace the prompt showed. |
+| `approval::receipt::consume` | the released function itself (human-only for agents) | `{ session_id, function_id, arguments, namespace? }` → `{ approved, decided_at? }`: take, once, the receipt a person's `allow` through `approval::resolve` left for exactly these arguments. See [Approval receipts](#approval-receipts). |
 | `approval::get-settings` | console | Effective settings + `source: "stored" \| "defaults"`. Never writes. |
 | `approval::clear-settings` | console | Drop the stored record; revert to deployment defaults. |
 | `approval::on-config-change` / `on-session-deleted` / `on-turn-completed` | targets of this worker's observers of `configuration::on-updated`, `session::on-deleted`, `harness::on-turn-completed` | Internal — never call directly. |
@@ -51,8 +52,10 @@ Event: the `PendingApprovalRecord` plus `status: "pending"` — ids
 `arguments_excerpt`, `pending_at`, `namespace` / `implicit_namespace` (the call's namespace and the
 caller's own, so a surface can show where the call runs), denormalized
 `session_title` / `session_description` / `session_metadata` (omitted when
-session-manager was unreachable at hold time), sub-agent `depth`, `kind`
-and, for a `filesystem_access` hold, `access_request`. The optional
+session-manager was unreachable at hold time), sub-agent `depth`, `kind`,
+`arguments_digest` (absent on `filesystem_access` holds and older records),
+`summary` (one line from the function's `approval_describe` describer, when it
+answered) and, for a `filesystem_access` hold, `access_request`. The optional
 `approved` field is `true` only while `approval::resolve` resumes an allowed
 `function` call, so a later gate binding of the same call in the same turn
 continues; it is absent (false) on a new hold.
@@ -109,6 +112,58 @@ On `deny`, the gate calls `harness::function::resolve` with
 `action: "deliver"`, `is_error: true`, a text rendering of the reason in
 `content`, and the full `DenialEnvelope` in `details` — the model sees it
 and can adapt.
+
+## Approval receipts
+
+For a function that must not act unless a person allowed exactly this call
+(a payment, a message sent as someone):
+
+1. Put the function in the floor's `always_ask`, so every call to it is held
+   in every mode.
+2. At the top of its handler, call `approval::receipt::consume` with the
+   session (the harness's `__harness_session` metadata stamp), its own id,
+   the arguments it received (as received; the engine's `_caller_worker_id`
+   is ignored), and its namespace (absent for the implicit one). Refuse
+   unless the answer is `approved: true`.
+
+Only `approval::resolve` issues a receipt: for a person's `allow` of a held
+`function` call the floor does not refuse, just before the release, keyed
+`<session_id>/<function_id>/<arguments_digest>` in the gate's memory (never
+in `state`, where anything with `state::set` could forge one). The gate
+withdraws it when the harness's release call ends (or the gate stops waiting
+for it, the SDK's default 30 s), so the function must consume first thing in
+its own run. Each allow issues its own receipt. A `deny`, a grant (`approved_always`), mode
+`full`, an `allow` rule and a policy `allow` leave none: calls a grant lets
+through are refused by such a function, and an "approve always" prompt still
+gives the call it releases a receipt, since it goes through `resolve`. A
+second consume, or one with any argument changed, answers `false`. Do not
+treat a call's presence in `approval::list-pending` as approval: the record
+is there while the person decides.
+
+The digest is `sha256:<hex>` of the arguments' JSON with keys sorted by
+UTF-8 bytes, no whitespace, integral numbers within ±2^53 as integers and
+everything else as `serde_json` writes it, with a top-level
+`_caller_worker_id` left out. It is unsalted and taken before redaction, and
+it is on the record observers receive: a short secret among otherwise visible
+arguments can be guessed from it. `consume` answers `false` when a hook after
+the gate changed the arguments, or the harness stamped them at release (it
+re-stamps `fs_scope` on `shell::*` / `coder::*` calls).
+
+A receipt vouches for what the pending record and the harness's turn record
+say, both in public state: keep `state::*` writes away from agents, or an
+agent that can write both can swap a held call's arguments and digest
+together. The gate denies `approval::receipt::consume` to agents; a caller
+that reaches it another way can spend a receipt (refusing the call), never
+make one. Receipts live in one gate process: run one gate per engine.
+
+To give the prompt a line of its own, register the function with engine
+metadata `approval_describe: "<describer id>"`, the describer under the
+function's own prefix (`pay::describe` for `pay::send`; another prefix is
+ignored; the prefix is a name, so register the describer from the function's
+own worker). The gate calls it with `{ arguments }` at hold, waits at most
+500 ms, and stores its reply's `summary` (one line, clipped) on the record.
+No answer means no summary. The summary reaches notification channels: never
+put secrets in it.
 
 ## Harness contract
 

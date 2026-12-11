@@ -1,0 +1,602 @@
+//! `approval::receipt::consume` — a function that must not run unless a
+//! person allowed exactly this call asks here, once. It answers
+//! `approved: true` only when `approval::resolve` left a receipt for these
+//! arguments (by digest) in this session and namespace and this consume is
+//! the first to take it. The gate denies it to agents, as every
+//! `approval::*` function; a caller that reaches it another way can spend a
+//! receipt, never make one.
+
+use super::Deps;
+use crate::error::ApprovalError;
+use crate::types::{ConsumeReceiptRequest, ConsumeReceiptResponse, validate_id};
+
+pub async fn handle(
+    deps: &Deps,
+    req: ConsumeReceiptRequest,
+) -> Result<ConsumeReceiptResponse, ApprovalError> {
+    validate_id("session_id", &req.session_id)?;
+    if req.function_id.is_empty() {
+        return Err(ApprovalError::InvalidPayload(
+            "function_id must be a non-empty string".to_string(),
+        ));
+    }
+    super::validate_namespace(req.namespace.as_deref())?;
+    let taken = deps.receipts.consume(
+        &req.session_id,
+        &req.function_id,
+        &req.arguments,
+        req.namespace.as_deref(),
+    );
+    Ok(ConsumeReceiptResponse {
+        approved: taken.is_some(),
+        decided_at: taken.map(|r| r.decided_at),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use iii_sdk::{IIIClient, RegisterFunction};
+    use serde_json::{Value, json};
+
+    use super::*;
+    use crate::functions::{approve_always, gate, on_session_deleted, on_turn_completed, resolve};
+    use crate::pending::PENDING_SCOPE;
+    use crate::receipts::arguments_digest;
+    use crate::testkit::{
+        BootOpts, TestStack, call, hook_input, log_snapshot, state_get, state_set, wait_for,
+        with_stack,
+    };
+    use crate::types::{
+        ApproveAlwaysRequest, HookInput, HookOutput, ResolveDecision, ResolveRequest,
+    };
+
+    /// What `testkit::hook_input` holds the call with.
+    fn held_args() -> Value {
+        json!({ "cmd": "ls", "api_key": "sk_live_secret" })
+    }
+
+    fn consume_req(arguments: Value) -> ConsumeReceiptRequest {
+        ConsumeReceiptRequest {
+            session_id: "s_1".into(),
+            function_id: "shell::run".into(),
+            arguments,
+            namespace: None,
+        }
+    }
+
+    fn resolve_req(call_id: &str, decision: ResolveDecision) -> ResolveRequest {
+        ResolveRequest {
+            session_id: "s_1".into(),
+            function_call_id: call_id.into(),
+            decision,
+            reason: None,
+            access_duration: None,
+            namespace: None,
+        }
+    }
+
+    async fn hold(stack: &TestStack, call_id: &str) {
+        let input: HookInput =
+            serde_json::from_value(hook_input("s_1", call_id, "shell::run")).unwrap();
+        assert_eq!(
+            gate::handle(&stack.deps, input).await.unwrap(),
+            HookOutput::Hold
+        );
+    }
+
+    /// The released function, as the harness runs it during
+    /// `harness::function::resolve`: it consumes with `attempts` in order,
+    /// through the engine, and answers what each consume said.
+    fn register_released_function(iii: &Arc<IIIClient>, attempts: Vec<Value>) {
+        let client = iii.clone();
+        iii.register_function(
+            "test::released",
+            RegisterFunction::new_async(move |_req: Value| {
+                let client = client.clone();
+                let attempts = attempts.clone();
+                async move {
+                    let mut answers = Vec::new();
+                    for arguments in attempts {
+                        let reply = call(
+                            &client,
+                            "approval::receipt::consume",
+                            json!({
+                                "session_id": "s_1",
+                                "function_id": "shell::run",
+                                "arguments": arguments,
+                            }),
+                        )
+                        .await?;
+                        answers.push(reply["approved"].clone());
+                    }
+                    Ok::<_, iii_sdk::errors::Error>(json!(answers))
+                }
+            }),
+        );
+    }
+
+    fn released_answers(stack: &TestStack) -> Vec<Value> {
+        log_snapshot(&stack.executed)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_hold_alone_leaves_no_receipt() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            hold(&stack, "c_1").await;
+            let held = state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1").await;
+            assert_eq!(
+                held["arguments_digest"],
+                json!(arguments_digest(&held_args())),
+                "the digest is of the whole arguments, before redaction"
+            );
+            let res = handle(&stack.deps, consume_req(held_args())).await.unwrap();
+            assert_eq!(
+                res,
+                ConsumeReceiptResponse {
+                    approved: false,
+                    decided_at: None
+                }
+            );
+        })
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_allow_is_consumed_once_for_exactly_its_arguments() {
+        let opts = BootOpts::needs_approval().running_on_execute("test::released");
+        with_stack(opts, |stack| async move {
+            let mut changed = held_args();
+            changed["cmd"] = json!("rm");
+            // Key order does not matter; one changed value does.
+            let reordered = json!({ "api_key": "sk_live_secret", "cmd": "ls" });
+            register_released_function(&stack.iii, vec![changed, reordered, held_args()]);
+            hold(&stack, "c_1").await;
+
+            let res = resolve::handle(&stack.deps, resolve_req("c_1", ResolveDecision::Allow))
+                .await
+                .unwrap();
+            assert!(res.resolved);
+            assert_eq!(
+                released_answers(&stack),
+                vec![json!([false, true, false])],
+                "changed arguments: no; the exact call: yes, once"
+            );
+
+            // Withdrawn once the harness answered: nothing is left to take.
+            assert!(
+                !handle(&stack.deps, consume_req(held_args()))
+                    .await
+                    .unwrap()
+                    .approved
+            );
+            assert!(stack.deps.receipts.is_empty());
+        })
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn consume_answers_when_the_person_allowed() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            hold(&stack, "c_1").await;
+            let record: crate::types::PendingApprovalRecord =
+                serde_json::from_value(state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1").await)
+                    .unwrap();
+            let receipt = crate::receipts::for_allow(&record, 1234).unwrap();
+            let _issued = stack.deps.receipts.issue(receipt);
+
+            let other_ns = ConsumeReceiptRequest {
+                namespace: Some("laptop".into()),
+                ..consume_req(held_args())
+            };
+            assert!(!handle(&stack.deps, other_ns).await.unwrap().approved);
+            assert_eq!(
+                handle(&stack.deps, consume_req(held_args())).await.unwrap(),
+                ConsumeReceiptResponse {
+                    approved: true,
+                    decided_at: Some(1234)
+                }
+            );
+            assert!(stack.deps.receipts.is_empty());
+        })
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_deny_writes_no_receipt() {
+        let opts = BootOpts::needs_approval().running_on_execute("test::released");
+        with_stack(opts, |stack| async move {
+            register_released_function(&stack.iii, vec![held_args()]);
+            hold(&stack, "c_1").await;
+            // The fake harness runs the hook on `deliver` too: a receipt
+            // written for a deny would be taken here.
+            let res = resolve::handle(&stack.deps, resolve_req("c_1", ResolveDecision::Deny))
+                .await
+                .unwrap();
+            assert!(res.resolved);
+            assert_eq!(released_answers(&stack), vec![json!([false])]);
+        })
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_allow_the_floor_refuses_writes_no_receipt() {
+        let opts = BootOpts::needs_approval().running_on_execute("test::released");
+        with_stack(opts, |stack| async move {
+            register_released_function(&stack.iii, vec![held_args()]);
+            hold(&stack, "c_1").await;
+            *stack.config.write().await = Arc::new(crate::config::WorkerConfig {
+                never: vec!["shell::*".into()],
+                ..crate::config::WorkerConfig::default()
+            });
+            resolve::handle(&stack.deps, resolve_req("c_1", ResolveDecision::Allow))
+                .await
+                .unwrap();
+            assert_eq!(
+                log_snapshot(&stack.harness_calls)[0]["action"],
+                json!("deliver")
+            );
+            assert_eq!(released_answers(&stack), vec![json!([false])]);
+        })
+        .await;
+    }
+
+    /// The released function, as one that never asks: it answers how many
+    /// receipts are in flight while it runs.
+    fn register_counting_function(stack: &TestStack) {
+        let receipts = stack.deps.receipts.clone();
+        stack.iii.register_function(
+            "test::in-flight",
+            RegisterFunction::new_async(move |_req: Value| {
+                let receipts = receipts.clone();
+                async move { Ok::<_, iii_sdk::errors::Error>(json!(receipts.len())) }
+            }),
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_receipt_nobody_took_is_withdrawn_when_the_release_returns() {
+        let opts = BootOpts::needs_approval().running_on_execute("test::in-flight");
+        with_stack(opts, |stack| async move {
+            register_counting_function(&stack);
+            hold(&stack, "c_1").await;
+            let res = resolve::handle(&stack.deps, resolve_req("c_1", ResolveDecision::Allow))
+                .await
+                .unwrap();
+            assert!(res.resolved);
+            assert_eq!(
+                released_answers(&stack),
+                vec![json!(1)],
+                "issued before the release"
+            );
+            assert!(stack.deps.receipts.is_empty(), "withdrawn after it");
+        })
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_failed_release_withdraws_the_receipt() {
+        let opts = BootOpts::needs_approval()
+            .failing_function_resolve()
+            .running_on_execute("test::in-flight");
+        with_stack(opts, |stack| async move {
+            register_counting_function(&stack);
+            hold(&stack, "c_1").await;
+            let err = resolve::handle(&stack.deps, resolve_req("c_1", ResolveDecision::Allow))
+                .await
+                .unwrap_err();
+            assert_eq!(err.code(), "approval/harness_unavailable");
+            assert_eq!(
+                released_answers(&stack),
+                vec![json!(1)],
+                "issued before the release"
+            );
+            assert!(
+                stack.deps.receipts.is_empty(),
+                "the receipt of a release that failed must be gone"
+            );
+            // The record stays, so the person can allow it again.
+            assert!(
+                !state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1")
+                    .await
+                    .is_null()
+            );
+        })
+        .await;
+    }
+
+    /// "Approve always" releases the held call through `resolve`, which
+    /// leaves a receipt for that call; a later call the grant lets through
+    /// gets none.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_grant_letting_a_later_call_through_writes_no_receipt() {
+        let opts = BootOpts::needs_approval().running_on_execute("test::released");
+        with_stack(opts, |stack| async move {
+            register_released_function(&stack.iii, vec![held_args()]);
+            hold(&stack, "c_1").await;
+            approve_always::handle(
+                &stack.deps,
+                ApproveAlwaysRequest {
+                    session_id: "s_1".into(),
+                    namespace: None,
+                    function_id: "shell::run".into(),
+                },
+            )
+            .await
+            .unwrap();
+            resolve::handle(&stack.deps, resolve_req("c_1", ResolveDecision::Allow))
+                .await
+                .unwrap();
+            assert_eq!(released_answers(&stack), vec![json!([true])]);
+
+            let later: HookInput =
+                serde_json::from_value(hook_input("s_1", "c_2", "shell::run")).unwrap();
+            assert_eq!(
+                gate::handle(&stack.deps, later).await.unwrap(),
+                HookOutput::Continue
+            );
+            assert!(stack.deps.receipts.is_empty(), "the grant issued nothing");
+            assert!(
+                !handle(&stack.deps, consume_req(held_args()))
+                    .await
+                    .unwrap()
+                    .approved
+            );
+        })
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_record_without_a_digest_releases_without_a_receipt() {
+        let opts = BootOpts::needs_approval().running_on_execute("test::released");
+        with_stack(opts, |stack| async move {
+            register_released_function(&stack.iii, vec![held_args()]);
+            hold(&stack, "c_1").await;
+            let mut held = state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1").await;
+            held.as_object_mut().unwrap().remove("arguments_digest");
+            state_set(&stack.iii, PENDING_SCOPE, "s_1/c_1", held).await;
+
+            let res = resolve::handle(&stack.deps, resolve_req("c_1", ResolveDecision::Allow))
+                .await
+                .unwrap();
+            assert!(res.resolved);
+            assert_eq!(
+                log_snapshot(&stack.harness_calls)[0]["action"],
+                json!("execute")
+            );
+            assert_eq!(released_answers(&stack), vec![json!([false])]);
+        })
+        .await;
+    }
+
+    fn issue(
+        stack: &TestStack,
+        call_id: &str,
+        session_id: &str,
+        turn_id: &str,
+    ) -> crate::receipts::Issued {
+        stack.deps.receipts.issue(crate::receipts::Receipt {
+            function_call_id: call_id.into(),
+            decided_at: 1,
+            namespace: None,
+            implicit_namespace: None,
+            session_id: session_id.into(),
+            turn_id: turn_id.into(),
+            function_id: "shell::run".into(),
+            arguments_digest: arguments_digest(&json!({ "call": call_id })),
+        })
+    }
+
+    fn in_flight(stack: &TestStack, call_id: &str, session_id: &str) -> bool {
+        // Taking it to look: each test asks once per receipt.
+        stack
+            .deps
+            .receipts
+            .consume(session_id, "shell::run", &json!({ "call": call_id }), None)
+            .is_some()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_finished_turn_purges_its_receipts() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            let _mine = issue(&stack, "c_1", "s_1", "t_1");
+            let _other = issue(&stack, "c_2", "s_1", "t_2");
+            on_turn_completed::handle(
+                &stack.deps,
+                on_turn_completed::TurnCompletedEvent {
+                    turn_id: "t_1".into(),
+                },
+            )
+            .await
+            .unwrap();
+            assert!(!in_flight(&stack, "c_1", "s_1"));
+            assert!(in_flight(&stack, "c_2", "s_1"));
+        })
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_deleted_session_purges_its_receipts() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            let _mine = issue(&stack, "c_1", "s_1", "t_1");
+            let _other = issue(&stack, "c_2", "s_2", "t_1");
+            on_session_deleted::handle(
+                &stack.deps,
+                on_session_deleted::SessionDeletedEvent {
+                    session_id: "s_1".into(),
+                },
+            )
+            .await
+            .unwrap();
+            assert!(!in_flight(&stack, "c_1", "s_1"));
+            assert!(in_flight(&stack, "c_2", "s_2"));
+        })
+        .await;
+    }
+
+    /// Register `pay::send`, whose metadata names `pay::describe`, and a
+    /// describer that answers `reply` (an error when `None`) after `delay_ms`;
+    /// wait until the engine lists `pay::send`.
+    async fn register_described(stack: &TestStack, reply: Option<Value>, delay_ms: u64) {
+        stack.iii.register_function(
+            "pay::send",
+            RegisterFunction::new_async(|_req: Value| async move {
+                Ok::<_, iii_sdk::errors::Error>(json!({}))
+            })
+            .metadata(json!({ "approval_describe": "pay::describe" })),
+        );
+        stack.iii.register_function(
+            "pay::describe",
+            RegisterFunction::new_async(move |_req: Value| {
+                let reply = reply.clone();
+                async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+                    reply.ok_or_else(|| iii_sdk::errors::Error::Handler("no".into()))
+                }
+            }),
+        );
+        let iii = stack.iii.clone();
+        let mut listed = Vec::new();
+        for function_id in ["pay::send", "pay::describe"] {
+            let mut found = false;
+            for _ in 0..100 {
+                let info = call(
+                    &iii,
+                    "engine::functions::info",
+                    json!({ "function_id": function_id }),
+                )
+                .await;
+                if info.is_ok() {
+                    found = true;
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+            listed.push(found);
+        }
+        assert_eq!(
+            listed,
+            [true, true],
+            "pay::send / pay::describe never registered"
+        );
+    }
+
+    async fn hold_pay(stack: &TestStack) -> Value {
+        hold_pay_in(stack, "c_1", None).await
+    }
+
+    /// Hold a call to `pay::send`, naming `namespace` as the harness does.
+    async fn hold_pay_in(stack: &TestStack, call_id: &str, namespace: Option<&str>) -> Value {
+        let mut input = hook_input("s_1", call_id, "pay::send");
+        if let Some(ns) = namespace {
+            input["call"]["namespace"] = json!(ns);
+            input["call"]["implicit_namespace"] = json!(ns);
+        }
+        let input: HookInput = serde_json::from_value(input).unwrap();
+        assert_eq!(
+            gate::handle(&stack.deps, input).await.unwrap(),
+            HookOutput::Hold
+        );
+        state_get(&stack.iii, PENDING_SCOPE, &format!("s_1/{call_id}")).await
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_describer_s_summary_is_stored_on_one_line() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            register_described(
+                &stack,
+                Some(json!({ "summary": "Send 10 EUR\n\tto  account 7" })),
+                0,
+            )
+            .await;
+            let held = hold_pay(&stack).await;
+            assert_eq!(held["summary"], json!("Send 10 EUR to account 7"));
+            let created = wait_for(3_000, || {
+                log_snapshot(&stack.created)
+                    .iter()
+                    .any(|e| e["summary"] == json!("Send 10 EUR to account 7"))
+            })
+            .await;
+            assert!(created, "{:?}", log_snapshot(&stack.created));
+
+            // A call that names its namespace looks the function up, and
+            // calls its describer, there.
+            let held = hold_pay_in(&stack, "c_2", Some("default")).await;
+            assert_eq!(held["summary"], json!("Send 10 EUR to account 7"));
+        })
+        .await;
+    }
+
+    /// The gate calls a describer as itself, with the whole arguments: one
+    /// under another worker's prefix is never called.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_describer_under_another_prefix_is_not_called() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            let called = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            stack.iii.register_function(
+                "pay::send",
+                RegisterFunction::new_async(|_req: Value| async move {
+                    Ok::<_, iii_sdk::errors::Error>(json!({}))
+                })
+                .metadata(json!({ "approval_describe": "mail::describe" })),
+            );
+            {
+                let called = called.clone();
+                stack.iii.register_function(
+                    "mail::describe",
+                    RegisterFunction::new_async(move |_req: Value| {
+                        let called = called.clone();
+                        async move {
+                            called.store(true, std::sync::atomic::Ordering::SeqCst);
+                            Ok::<_, iii_sdk::errors::Error>(json!({ "summary": "x" }))
+                        }
+                    }),
+                );
+            }
+            for function_id in ["pay::send", "mail::describe"] {
+                let mut found = false;
+                for _ in 0..100 {
+                    let info = call(
+                        &stack.iii,
+                        "engine::functions::info",
+                        json!({ "function_id": function_id }),
+                    )
+                    .await;
+                    if info.is_ok() {
+                        found = true;
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                }
+                assert!(found, "{function_id} never registered");
+            }
+            let held = hold_pay(&stack).await;
+            assert!(held.get("summary").is_none(), "{held}");
+            assert!(!called.load(std::sync::atomic::Ordering::SeqCst));
+        })
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_failing_describer_leaves_no_summary() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            register_described(&stack, None, 0).await;
+            let held = hold_pay(&stack).await;
+            assert!(held.get("summary").is_none(), "{held}");
+        })
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_slow_describer_leaves_no_summary_and_the_call_still_holds() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            // Answers after 2 s, well inside the hook's budget but past the
+            // describer's 500 ms: a summary here means the cap is gone.
+            register_described(&stack, Some(json!({ "summary": "late" })), 2_000).await;
+            let held = hold_pay(&stack).await;
+            assert!(held.get("summary").is_none(), "{held}");
+        })
+        .await;
+    }
+}
