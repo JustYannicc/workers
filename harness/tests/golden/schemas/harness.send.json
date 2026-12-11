@@ -139,6 +139,13 @@
               "null"
             ]
           },
+          "force": {
+            "description": "Only with a `/compact` message: compact even when the conversation still fits, keeping only the last exchange verbatim. Ignored on a prompt.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "functions": {
             "anyOf": [
               {
@@ -206,6 +213,13 @@
               }
             ],
             "description": "The turn's deliverable; default `{ type: \"text\" }`."
+          },
+          "parallel": {
+            "description": "Run this request in parallel (chat-ux W3.5): the turn's first step asks the agent to split it into the parts it names, one sub-agent each (a `parallel-request` notice). Ignored on a session that may not start sub-agents, and on `/compact`.",
+            "type": [
+              "boolean",
+              "null"
+            ]
           },
           "provider_options": {
             "additionalProperties": true,
@@ -341,7 +355,7 @@
     },
     "properties": {
       "harness": {
-        "description": "The harness that runs the conversation (`harness::harnesses::list`). Omit it to run in the session's own harness, else in `iii`, this worker's own loop; a conversation keeps the harness it started in. Another described harness runs in its worker, which writes the replies. Refused with `unsupported_harness` when nobody describes the id, `harness_unavailable` when its worker is not running, `harness_mismatch` when the session runs in another harness, and `unsupported_by_harness` for `/compact` outside `iii`.",
+        "description": "The harness that runs the conversation (`harness::harnesses::list`). Omit it to run in the session's own harness, else in `iii`, this worker's own loop; only `harness::switch` moves a conversation to another harness. Another described harness runs in its worker, which writes the replies. Refused with `unsupported_harness` when nobody describes the id, `harness_unavailable` when its worker is not running, `harness_mismatch` when the session runs in another harness, and `unsupported_by_harness` for `/compact` outside `iii`.",
         "type": [
           "string",
           "null"

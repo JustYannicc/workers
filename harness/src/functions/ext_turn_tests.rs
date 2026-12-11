@@ -10,24 +10,40 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
 #[derive(Default)]
-struct Data {
-    state: BTreeMap<(String, String), Value>,
-    messages: BTreeMap<String, Vec<Value>>,
-    calls: Vec<(String, Value)>,
+pub(crate) struct Data {
+    pub(crate) state: BTreeMap<(String, String), Value>,
+    pub(crate) messages: BTreeMap<String, Vec<Value>>,
+    pub(crate) calls: Vec<(String, Value)>,
     /// `session::get` answers null: the session does not exist.
-    gone: bool,
+    pub(crate) gone: bool,
     /// The stored `harness` `session::get` answers; unset, it is absent.
-    harness: Value,
+    pub(crate) harness: Value,
     /// The stored `harness` `session::ensure` answers; unset, `harness`.
-    ensured_harness: Value,
+    pub(crate) ensured_harness: Value,
     /// `acp-fake::harness::turn` answers an error.
-    fail_turn: bool,
+    pub(crate) fail_turn: bool,
     /// The ids `engine::functions::list` answers.
-    registry: Vec<String>,
+    pub(crate) registry: Vec<String>,
     /// The session is `working` (`session::get`, `session::list`).
-    working: bool,
+    pub(crate) working: bool,
     /// The metadata `session::get` answers; unset, `{}`.
-    metadata: Value,
+    pub(crate) metadata: Value,
+    /// A compare-and-set of the foreign turn record answers an error.
+    pub(crate) fail_record_swap: bool,
+    /// `session::append` answers an error.
+    pub(crate) fail_append: bool,
+    /// `session::messages` answers an error.
+    pub(crate) fail_messages: bool,
+    /// Listing the ask store answers an error.
+    pub(crate) fail_ask_list: bool,
+    /// Describe answers by namespace, in place of the built-in ones.
+    pub(crate) describe: BTreeMap<String, Value>,
+    /// What `*::harness::release` answers; unset, `{"status":"released"}`.
+    pub(crate) release: Value,
+    pub(crate) fail_release: bool,
+    pub(crate) fail_set_harness: bool,
+    /// The rows `session::list` answers for a `metadata.parent_session_id` filter.
+    pub(crate) children: Vec<Value>,
 }
 impl Data {
     fn get(&self, scope: &str, key: &str) -> Value {
@@ -45,6 +61,38 @@ impl Data {
         let key = p["key"].as_str().unwrap_or_default();
         let session = p["session_id"].as_str().unwrap_or_default();
         match function {
+            f if f
+                .strip_suffix("::harness::describe")
+                .is_some_and(|ns| self.describe.contains_key(ns)) =>
+            {
+                Ok(self.describe[f.strip_suffix("::harness::describe").unwrap()].clone())
+            }
+            f if f.ends_with("::harness::release") && self.fail_release => {
+                Err("release crashed".into())
+            }
+            f if f.ends_with("::harness::release") => Ok(if self.release.is_null() {
+                json!({"status":"released"})
+            } else {
+                self.release.clone()
+            }),
+            "session::set-harness" if self.fail_set_harness => Err("store unavailable".into()),
+            "session::set-harness" => {
+                self.harness = p["harness"].clone();
+                Ok(json!({"meta":{"session_id":session}}))
+            }
+            "session::list" if p["metadata"]["parent_session_id"].is_string() => Ok(json!({
+                "sessions": self
+                    .children
+                    .iter()
+                    .filter(|c| c["metadata"]["parent_session_id"] == p["metadata"]["parent_session_id"])
+                    .collect::<Vec<_>>()
+            })),
+            "acp-two::harness::describe" => Ok(
+                json!({"id":"acp-two","name":"Two","worker":"two","state":"ready",
+                "capabilities":{"switch_from":true,"switch_to":true}}),
+            ),
+            "acp-two::harness::turn" => Ok(json!({"accepted":true})),
+            "acp-two::harness::cancel" => Ok(json!({"cancelling":true})),
             "state::get" | "harness::state::get" => Ok(self.get(scope, key)),
             "state::set" => {
                 self.state
@@ -55,6 +103,11 @@ impl Data {
                 self.state.remove(&(scope.into(), key.into()));
                 Ok(json!({}))
             }
+            "state::list" | "harness::state::list"
+                if self.fail_ask_list && scope == crate::ask_store::SCOPE =>
+            {
+                Err("state unavailable".into())
+            }
             "state::list" | "harness::state::list" => Ok(json!(
                 self.state
                     .iter()
@@ -62,6 +115,9 @@ impl Data {
                     .map(|(_, v)| v)
                     .collect::<Vec<_>>()
             )),
+            "harness::state::compare-and-set" if self.fail_record_swap && scope == SCOPE => {
+                Err("state unavailable".into())
+            }
             "harness::state::compare-and-set" => {
                 let old = self.get(scope, key);
                 let swapped = old == p["expected"];
@@ -105,6 +161,11 @@ impl Data {
                 Ok(json!({"session_id":"s-new"}))
             }
             "session::set-meta" | "session::set-status" => Ok(json!({})),
+            "session::messages" if self.fail_messages => Err("store unavailable".into()),
+            "session::messages" => {
+                Ok(json!({"messages": self.messages.get(session).cloned().unwrap_or_default()}))
+            }
+            "session::append" if self.fail_append => Err("store unavailable".into()),
             "session::append" => {
                 let id = p["entry_id"].as_str().ok_or("entry id missing")?;
                 let entries = self.messages.entry(session.into()).or_default();
@@ -113,9 +174,10 @@ impl Data {
                 }
                 Ok(json!({"entry_id":id}))
             }
-            "acp-fake::harness::describe" => {
-                Ok(json!({"id":"acp-fake","name":"Fake","worker":"fake","state":"ready"}))
-            }
+            "acp-fake::harness::describe" => Ok(
+                json!({"id":"acp-fake","name":"Fake","worker":"fake","state":"ready",
+                "capabilities":{"switch_from":true,"switch_to":true}}),
+            ),
             "acp-fake::harness::turn" if self.fail_turn => Err("no agent here".into()),
             "acp-fake::harness::turn" => Ok(json!({"accepted":true})),
             "acp-fake::harness::cancel" => Ok(json!({"cancelling":true})),
@@ -130,9 +192,9 @@ impl Data {
         }
     }
 }
-struct Stack {
-    deps: Deps,
-    data: Arc<Mutex<Data>>,
+pub(crate) struct Stack {
+    pub(crate) deps: Deps,
+    pub(crate) data: Arc<Mutex<Data>>,
     server: tokio::task::JoinHandle<()>,
 }
 impl Drop for Stack {
@@ -141,8 +203,19 @@ impl Drop for Stack {
         self.server.abort();
     }
 }
+pub(crate) const SWITCH_REGISTRY: [&str; 9] = [
+    "acp-fake::harness::describe",
+    "acp-fake::harness::turn",
+    "acp-fake::harness::cancel",
+    "acp-fake::harness::release",
+    "acp-two::harness::describe",
+    "acp-two::harness::turn",
+    "acp-two::harness::cancel",
+    "acp-two::harness::release",
+    "session::set-harness",
+];
 impl Stack {
-    async fn new() -> Self {
+    pub(crate) async fn new() -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}", listener.local_addr().unwrap());
         let data = Arc::new(Mutex::new(Data::default()));
@@ -234,7 +307,19 @@ impl Stack {
         .await;
         self
     }
-    fn calls(&self, function: &str) -> Vec<Value> {
+    pub(crate) async fn with_registry(self, ids: &[&str]) -> Self {
+        crate::discovery::apply_with_internal(
+            &self.deps.functions,
+            vec![],
+            Some(ids.iter().map(|id| id.to_string()).collect()),
+        )
+        .await;
+        self
+    }
+    pub(crate) async fn with_switch_workers(self) -> Self {
+        self.with_registry(&SWITCH_REGISTRY).await
+    }
+    pub(crate) fn calls(&self, function: &str) -> Vec<Value> {
         self.data
             .lock()
             .unwrap()
@@ -244,7 +329,7 @@ impl Stack {
             .map(|(_, p)| p.clone())
             .collect()
     }
-    fn appended(&self, session: &str) -> Vec<Value> {
+    pub(crate) fn appended(&self, session: &str) -> Vec<Value> {
         self.data
             .lock()
             .unwrap()
@@ -253,16 +338,16 @@ impl Stack {
             .cloned()
             .unwrap_or_default()
     }
-    async fn record(&self, session: &str) -> ExtTurnRecord {
+    pub(crate) async fn record(&self, session: &str) -> ExtTurnRecord {
         get_record(&self.deps, session).await.unwrap().unwrap()
     }
 }
 
-fn request(value: Value) -> SendRequest {
+pub(crate) fn request(value: Value) -> SendRequest {
     serde_json::from_value(value).unwrap()
 }
 
-fn foreign_session(stack: &Stack) {
+pub(crate) fn foreign_session(stack: &Stack) {
     stack.data.lock().unwrap().harness = json!("acp-fake");
 }
 
@@ -529,6 +614,53 @@ async fn require_existing_session_refuses_a_new_foreign_session() {
     assert!(stack.calls("acp-fake::harness::turn").is_empty());
 }
 
+// Prevents: a send that read the harness before a switch starting a turn
+// in the old agent after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_require_existing_session_send_that_loses_the_race_starts_no_turn() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    stack.data.lock().unwrap().harness = json!("acp-two");
+    let target = ForeignTarget {
+        harness: "acp-fake".into(),
+        namespace: "acp-fake".into(),
+        name: "Fake".into(),
+        worker: "fake".into(),
+    };
+    let read_before = StoredSession {
+        harness: Some("acp-fake".into()),
+        metadata: Default::default(),
+    };
+    let send_once = || {
+        send(
+            &stack.deps,
+            request(json!({"session_id":"s1","message":"hello",
+                "options":{"require_existing_session":true}})),
+            target.clone(),
+            Some(read_before.clone()),
+        )
+    };
+
+    let error = send_once().await.unwrap_err();
+
+    assert_eq!(error.rejected_code().as_deref(), Some("harness_mismatch"));
+    assert!(stack.calls("session::append").is_empty());
+    assert!(stack.calls("acp-fake::harness::turn").is_empty());
+    assert!(get_record(&stack.deps, "s1").await.unwrap().is_none());
+    assert!(
+        crate::state::list_queued(&stack.deps.iii, "s1", 1000)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    foreign_session(&stack);
+    send_once().await.unwrap();
+    assert_eq!(
+        stack.calls("acp-fake::harness::turn").len(),
+        1,
+        "a chat that did not move still sends"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_send_to_a_session_whose_worker_is_gone_is_unavailable() {
     let stack = Stack::new().await;
@@ -690,11 +822,11 @@ fn the_foreign_context_meter_never_goes_below_zero() {
     );
 }
 
-fn report_req(value: Value) -> TurnReportRequest {
+pub(crate) fn report_req(value: Value) -> TurnReportRequest {
     serde_json::from_value(value).unwrap()
 }
 
-async fn start(stack: &Stack, text: &str) -> String {
+pub(crate) async fn start(stack: &Stack, text: &str) -> String {
     handle(
         &stack.deps,
         request(json!({ "session_id": "s1", "message": text })),
@@ -955,7 +1087,7 @@ fn the_report_request_tolerates_engine_keys() {
     assert_eq!(progress.error_kind, Some(ErrorKind::AuthRequired));
 }
 
-fn stop_req(turn_id: Option<&str>) -> StopRequest {
+pub(crate) fn stop_req(turn_id: Option<&str>) -> StopRequest {
     StopRequest {
         session_id: "s1".into(),
         turn_id: turn_id.map(str::to_string),
@@ -1393,6 +1525,7 @@ async fn retry_and_compact_are_refused_on_a_foreign_session() {
         &stack.deps,
         crate::accounts::RetryRequest {
             session_id: "s1".into(),
+            report_to_parent: None,
         },
     )
     .await
@@ -1780,4 +1913,462 @@ async fn a_turn_the_harness_ends_withdraws_its_open_card() {
         crate::ask_store::AskState::Open
     );
     assert!(settled(&stack).is_empty());
+}
+
+fn direct_observe_req(value: Value) -> crate::functions::observe::DirectObserveRequest {
+    serde_json::from_value(value).unwrap()
+}
+
+// Prevents: an agent another harness runs that can never leave a wake for its
+// own conversation (it reaches iii only through the CLI, outside any turn).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_direct_wake_for_a_foreign_session_starts_a_turn_in_its_worker() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    let observed = crate::functions::observe::direct_observe(
+        &stack.deps,
+        direct_observe_req(json!({
+            "session_id": "s1", "function_id": "state::on-changed", "namespace": "default",
+            "filters": { "input.scope": { "$eq": "run" } }, "label": "run done",
+            "lifecycle": { "expires_in_ms": 60_000 }, "_caller_worker_id": "cli"
+        })),
+    )
+    .await
+    .unwrap();
+    let binding = stack
+        .deps
+        .bindings()
+        .await
+        .get(&observed.observer_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(binding.owner.session_id, "s1");
+    assert_eq!(binding.target.function_id, crate::functions::SEND_ID);
+    // No iii turn to take a policy from: the one every parentless direct call gets.
+    assert_eq!(
+        binding.capability,
+        WorkerConfig::default().default_functions
+    );
+
+    let delivered = crate::functions::observer_deliver::handle(
+        &stack.deps,
+        json!({ "scope": "run", "key": "k" }),
+        Some(json!({ "__binding": observed.observer_id })),
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(delivered.delivered, "{delivered:?}");
+    let turns = stack.calls("acp-fake::harness::turn");
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0]["session_id"], "s1");
+    assert!(
+        turns[0]["message"].to_string().contains("run done"),
+        "{}",
+        turns[0]["message"]
+    );
+    let wake = stack
+        .appended("s1")
+        .into_iter()
+        .find(|e| e["entry_id"] == turns[0]["user_entry_id"])
+        .expect("the wake is in the transcript");
+    assert_eq!(wake["origin"]["notification"], true);
+    assert_eq!(stack.record("s1").await.status, TurnStatus::Running);
+}
+
+// Prevents: a wake that lands mid-turn and never runs, or runs as if a person
+// typed it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_wake_during_a_foreign_turn_runs_after_it_as_a_notification() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    let turn = start(&stack, "first").await;
+    let origin = json!({ "notification": true, "binding": "sub_1" });
+    let outcome = crate::functions::send::inject(
+        &stack.deps,
+        "s1",
+        AgentMessage::user_text("[notification] done"),
+        Some("e_fire_1"),
+        Some(&origin),
+    )
+    .await
+    .unwrap();
+    assert!(outcome.queued);
+    assert_eq!(outcome.turn_id, turn);
+    assert_eq!(stack.calls("acp-fake::harness::turn").len(), 1);
+
+    report(
+        &stack.deps,
+        report_req(json!({ "session_id": "s1", "turn_id": turn, "kind": "completed" })),
+    )
+    .await
+    .unwrap();
+
+    let turns = stack.calls("acp-fake::harness::turn");
+    assert_eq!(turns.len(), 2);
+    assert_eq!(turns[1]["user_entry_id"], "e_fire_1");
+    let wake = stack
+        .appended("s1")
+        .into_iter()
+        .find(|e| e["entry_id"] == "e_fire_1")
+        .unwrap();
+    assert_eq!(wake["origin"], origin);
+}
+
+// Prevents: a direct observe that names no session, or one that does not exist.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_direct_observe_names_an_existing_session() {
+    let stack = Stack::new().await;
+    stack.data.lock().unwrap().gone = true;
+    let body = json!({ "function_id": "state::on-changed", "namespace": "default" });
+    let err = crate::functions::observe::direct_observe(&stack.deps, direct_observe_req(body))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("needs `session_id`"), "{err}");
+    let err = crate::functions::observe::direct_observe(
+        &stack.deps,
+        direct_observe_req(json!({
+            "session_id": "s-none", "function_id": "state::on-changed", "namespace": "default"
+        })),
+    )
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("session `s-none` does not exist"), "{err}");
+}
+
+// Prevents: a wake on an iii session that never ran a turn, which could only
+// fail at delivery (no model to run it on).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_direct_wake_for_an_iii_session_without_a_turn_is_refused() {
+    let stack = Stack::new().await;
+    let err = crate::functions::observe::direct_observe(
+        &stack.deps,
+        direct_observe_req(json!({
+            "session_id": "s1", "function_id": "state::on-changed", "namespace": "default"
+        })),
+    )
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("has never run a turn"), "{err}");
+}
+
+// Prevents: a model that names another session in an in-turn observe and gets
+// its observer bound there; the turn's own session is the only owner.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_in_turn_observe_ignores_a_session_id_it_names() {
+    let stack = Stack::new().await;
+    let policy = crate::policy::CompiledPolicy::from(Some(&crate::types::turn::FunctionPolicy {
+        allow: vec!["*".into()],
+        ..Default::default()
+    }));
+    let result = crate::functions::observe::invoke(
+        &stack.deps,
+        &stack.deps.engine().await,
+        &policy,
+        crate::functions::observe::OBSERVE_ID,
+        None,
+        &json!({
+            "session_id": "victim", "function_id": "state::on-changed", "namespace": "default",
+            "lifecycle": { "expires_in_ms": 60_000 }
+        }),
+        "caller",
+        true,
+        None,
+    )
+    .await;
+    assert!(!result.is_error, "{:?}", result.details);
+    let id = result.details["observer_id"].as_str().unwrap();
+    let binding = stack.deps.bindings().await.get(id).await.unwrap().unwrap();
+    assert_eq!(binding.owner.session_id, "caller");
+    assert_eq!(
+        binding.target.payload.as_ref().unwrap()["session_id"],
+        "caller"
+    );
+}
+
+async fn try_notice(
+    stack: &Stack,
+    entry_id: &str,
+) -> Result<crate::functions::send::StartOutcome, HarnessError> {
+    crate::functions::send::inject(
+        &stack.deps,
+        "s1",
+        AgentMessage::user_text("[notification] condition failed"),
+        Some(entry_id),
+        Some(&json!({ "notification": true, "binding": "sub_1" })),
+    )
+    .await
+}
+
+async fn notice(stack: &Stack, entry_id: &str) -> crate::functions::send::StartOutcome {
+    try_notice(stack, entry_id).await.unwrap()
+}
+
+// Prevents: a once-per-binding notice (or a redelivered fire) that runs one
+// paid foreign turn per repeat, queued or not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_repeated_notification_runs_one_foreign_turn() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    let turn = start(&stack, "first").await;
+    assert!(notice(&stack, "e_condfail_sub_1").await.queued);
+    assert!(notice(&stack, "e_condfail_sub_1").await.queued);
+    let rows = crate::state::list_queued(&stack.deps.iii, "s1", 1000)
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+
+    report(
+        &stack.deps,
+        report_req(json!({ "session_id": "s1", "turn_id": turn, "kind": "completed" })),
+    )
+    .await
+    .unwrap();
+    assert_eq!(stack.calls("acp-fake::harness::turn").len(), 2);
+
+    let next = stack.record("s1").await.turn_id;
+    report(
+        &stack.deps,
+        report_req(json!({ "session_id": "s1", "turn_id": next, "kind": "completed" })),
+    )
+    .await
+    .unwrap();
+    let again = notice(&stack, "e_condfail_sub_1").await;
+    assert!(again.deduplicated);
+    assert_eq!(stack.calls("acp-fake::harness::turn").len(), 2);
+}
+
+// Prevents: a notice whose entry landed in the transcript but whose turn never
+// started, then deduplicated on every repeat.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_notification_whose_launch_failed_runs_on_a_repeat() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    stack.data.lock().unwrap().fail_record_swap = true;
+    assert!(try_notice(&stack, "e_condfail_sub_1").await.is_err());
+    assert!(
+        stack
+            .appended("s1")
+            .iter()
+            .any(|e| e["entry_id"] == "e_condfail_sub_1")
+    );
+    assert!(stack.calls("acp-fake::harness::turn").is_empty());
+
+    stack.data.lock().unwrap().fail_record_swap = false;
+    let again = notice(&stack, "e_condfail_sub_1").await;
+    assert!(!again.deduplicated);
+    let turns = stack.calls("acp-fake::harness::turn");
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0]["user_entry_id"], "e_condfail_sub_1");
+    assert!(notice(&stack, "e_condfail_sub_1").await.deduplicated);
+}
+
+// Prevents: a queued notice a failed drain left behind that runs a second
+// turn after a repeat of it already ran one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_repeat_of_a_notice_a_failed_drain_left_queued_runs_one_turn() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    let turn = start(&stack, "first").await;
+    assert!(notice(&stack, "e_condfail_sub_1").await.queued);
+    stack.data.lock().unwrap().fail_append = true;
+    let _ = report(
+        &stack.deps,
+        report_req(json!({ "session_id": "s1", "turn_id": turn, "kind": "completed" })),
+    )
+    .await;
+    stack.data.lock().unwrap().fail_append = false;
+    assert_eq!(stack.record("s1").await.status, TurnStatus::Completed);
+    let rows = crate::state::list_queued(&stack.deps.iii, "s1", 1000)
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+
+    let again = notice(&stack, "e_condfail_sub_1").await;
+    assert!(!again.queued && !again.deduplicated);
+    assert_eq!(stack.calls("acp-fake::harness::turn").len(), 2);
+    report(
+        &stack.deps,
+        report_req(json!({ "session_id": "s1", "turn_id": again.turn_id, "kind": "completed" })),
+    )
+    .await
+    .unwrap();
+    assert_eq!(stack.calls("acp-fake::harness::turn").len(), 2);
+    assert!(
+        crate::state::list_queued(&stack.deps.iii, "s1", 1000)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+// Prevents: a wake lost while the owning worker restarts under a running
+// turn; the queue needs no route.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_notification_queues_while_the_running_turns_worker_is_gone() {
+    let stack = Stack::new().await;
+    foreign_session(&stack);
+    put(&stack, &running("t1")).await;
+    let outcome = notice(&stack, "e_fire_sub_1_0").await;
+    assert!(outcome.queued);
+    assert_eq!(outcome.turn_id, "t1");
+    let rows = crate::state::list_queued(&stack.deps.iii, "s1", 1000)
+        .await
+        .unwrap();
+    assert_eq!(rows[0].entry_id, "e_fire_sub_1_0");
+}
+
+// Prevents: a post-turn validator bound to a session whose turns never run one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_direct_post_turn_observe_on_a_foreign_session_is_refused() {
+    let stack = Stack::new().await;
+    foreign_session(&stack);
+    let err = crate::functions::observe::direct_observe(
+        &stack.deps,
+        direct_observe_req(json!({
+            "session_id": "s1", "function_id": crate::hooks::ON_POST_TURN_FN,
+            "target": { "function_id": "fp::pipe" }
+        })),
+    )
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("never run a post-turn validator"), "{err}");
+}
+
+// Prevents: an agent another harness runs that spawns an iii sub-agent naming
+// its own session as the parent and is never woken when the child ends. The
+// report a direct spawn arms (no parent turn) reaches it through its worker.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_direct_spawns_child_report_wakes_a_foreign_parent_once() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    let link = crate::types::turn::ParentLink {
+        session_id: "s1".into(),
+        turn_id: "e_spawn_1".into(),
+        function_call_id: "c1".into(),
+    };
+    let armed = crate::child_report::arm(&stack.deps, &link, None, "c1", "Reader")
+        .await
+        .unwrap();
+    assert_eq!(
+        armed.report(),
+        crate::child_report::Report::On(crate::child_report::Mode::All)
+    );
+    let mut child = crate::types::turn::tests::record();
+    child.session_id = "c1".into();
+    child.turn_id = "t-c1".into();
+    child.status = TurnStatus::Completed;
+    child.result = Some(json!("42"));
+    child.updated_at = AgentMessage::now_ms() + 1;
+    child.exchange_finished = true;
+    child.display_parent_session_id = Some("s1".into());
+    crate::state::put_turn(&stack.deps.iii, &child, 1000)
+        .await
+        .unwrap();
+
+    let id = crate::ids::child_report_binding_id("e_spawn_1", "c1");
+    let delivered = crate::child_report::catch_up(&stack.deps, &id)
+        .await
+        .unwrap();
+    assert!(delivered.delivered, "{delivered:?}");
+    assert!(
+        crate::child_report::catch_up(&stack.deps, &id)
+            .await
+            .is_none()
+    );
+    let turns = stack.calls("acp-fake::harness::turn");
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0]["session_id"], "s1");
+    let wake = stack
+        .appended("s1")
+        .into_iter()
+        .find(|e| e["entry_id"] == turns[0]["user_entry_id"])
+        .expect("the report is in the transcript");
+    let text = wake["message"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        text.starts_with("[notification] child Reader finished: session c1"),
+        "{text}"
+    );
+    assert_eq!(wake["origin"]["notification"], true);
+}
+
+fn handoff_path() -> Vec<Value> {
+    vec![
+        json!({"entry_id": "e1", "message": {"role": "user", "content": [{"type": "text", "text": "Fix it."}], "timestamp": 0}}),
+        json!({"entry_id": "e2", "message": {"role": "assistant", "content": [{"type": "function_call", "id": "q1",
+            "function_id": "harness::ask", "arguments": {"questions": [{"header": "Fix", "question": "Patch or rewrite?"}]}}],
+            "stop_reason": "function_call", "model": "m", "provider": "acp-fake", "timestamp": 0}}),
+        json!({"entry_id": "e3", "message": {"role": "user", "content": [{"type": "text", "text": "Go."}], "timestamp": 0}}),
+    ]
+}
+fn handoff_req(before: &str) -> crate::handoff::HandoffRequest {
+    crate::handoff::HandoffRequest {
+        session_id: "s1".into(),
+        before_entry_id: before.into(),
+    }
+}
+
+// Prevents: the card answer missing from the context, or the read pulling image bytes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn handoff_render_reads_the_path_and_the_card_answers() {
+    let stack = Stack::new().await;
+    {
+        let mut data = stack.data.lock().unwrap();
+        data.messages.insert("s1".into(), handoff_path());
+        data.state.insert((crate::ask_store::SCOPE.into(), "s1/q1".into()), json!({
+            "session_id": "s1", "question_id": "q1", "turn_id": "t1",
+            "questions": [{"header": "Fix", "question": "Patch or rewrite?", "options": [{"label": "Patch"}, {"label": "Rewrite"}]}],
+            "about": {}, "asked_at": 0, "on_expiry": "block", "state": "answered", "outcome": "answered",
+            "answer_text": "Fix: Patch"}));
+    }
+    let rendered = crate::handoff::render(&stack.deps, handoff_req("e3"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(rendered.text.contains("[person] e1\nFix it.\n\n[card acp-fake] e2\nquestion: Patch or rewrite?\nanswer: Fix: Patch"), "{}", rendered.text);
+    assert_eq!(rendered.omitted, None);
+    let read = &stack.calls("session::messages")[0];
+    assert_eq!(read["include_image_data"], false);
+    assert_eq!(
+        crate::handoff::render(&stack.deps, handoff_req("e1"))
+            .await
+            .unwrap(),
+        None
+    );
+}
+
+// Prevents: a context lost because the ask store is down, or one silently
+// empty because the transcript could not be read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn handoff_render_fails_only_when_the_transcript_cannot_be_read() {
+    let stack = Stack::new().await;
+    {
+        let mut data = stack.data.lock().unwrap();
+        data.messages.insert("s1".into(), handoff_path());
+        data.fail_ask_list = true;
+    }
+    let rendered = crate::handoff::render(&stack.deps, handoff_req("e3"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        rendered
+            .text
+            .contains("question: Patch or rewrite?\nanswer: no recorded answer"),
+        "{}",
+        rendered.text
+    );
+    stack.data.lock().unwrap().fail_messages = true;
+    assert!(
+        crate::handoff::render(&stack.deps, handoff_req("e3"))
+            .await
+            .is_err()
+    );
 }

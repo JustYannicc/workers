@@ -23,7 +23,7 @@ const CHECK_RETRY_SECONDS: u64 = 60;
 /// Stop looking for a session that never shows up.
 const GIVE_UP_SECONDS: u64 = 1800;
 const CURRENT_MAX: usize = 120;
-const QUESTION_MAX: usize = 200;
+const QUESTION_MAX: usize = 1000;
 /// The failed run's lines in the brief.
 const RUN_LOG_LINES: usize = 40;
 /// "Continue" messages per hand-off before the state is `stalled`.
@@ -471,7 +471,7 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
         }) {
             return Err(CloudError::new(
                 "NOT_IMPORTED",
-                "The project is not in iii cloud yet: the person imports it first, then asks for the whole way.",
+                "The project is not in iii cloud yet: the person adds it on the page first (Add a project, then Create), then asks for the whole way.",
             ));
         }
         if request.check_id.is_none() {
@@ -751,6 +751,12 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
             question_source: None,
             problem_ids: request.problem_ids.clone().unwrap_or_default(),
             draft: request.draft == Some(true),
+            unreachable: false,
+            chat_unsupported: false,
+            pr_open: None,
+            environment_id: Some(sel.env.id.clone()),
+            path: None,
+            cloud_project_id: None,
         },
         checked: false,
         pending_text: None,
@@ -885,6 +891,18 @@ pub(crate) async fn deliver(
 }
 
 fn emit(ctx: &Ctx, agent: &AgentState) {
+    // Every event says which environment it is for: the page drops another environment's.
+    let mut tagged = agent.clone();
+    if matches!(tagged.state, AgentPhase::Done | AgentPhase::Stopped) {
+        tagged.chat_unsupported = false;
+    }
+    tagged.environment_id = ctx.store.read(|s| {
+        s.handoffs
+            .iter()
+            .find(|h| h.id == agent.handoff_id)
+            .map(|h| h.environment_id.clone())
+    });
+    let agent = &tagged;
     let terminal = matches!(agent.state, AgentPhase::Done | AgentPhase::Stopped);
     let summary = match (&agent.state, &agent.current) {
         (AgentPhase::Working, Some(c)) => format!("the agent is working: {c}"),
@@ -917,6 +935,7 @@ pub async fn stop(ctx: &Arc<Ctx>, request: HandoffStopRequest) -> Res<HandoffSto
         let agent = ctx.store.update(|s| {
             let h = s.handoffs.iter_mut().find(|h| h.id == request.id)?;
             h.agent.state = AgentPhase::Stopped;
+            h.agent.unreachable = false;
             h.agent.working_on.clear();
             h.agent.note = None;
             Some(h.agent.clone())
@@ -934,6 +953,7 @@ pub async fn stop(ctx: &Arc<Ctx>, request: HandoffStopRequest) -> Res<HandoffSto
         let h = s.handoffs.iter_mut().find(|h| h.id == request.id)?;
         let before = h.agent.clone();
         h.agent.state = AgentPhase::Stopped;
+        h.agent.unreachable = false;
         h.agent.working_on.clear();
         h.agent.note = None;
         Some(before)
@@ -1110,6 +1130,8 @@ struct Local {
     other: HashSet<String>,
     watermark: Option<String>,
     steps: u32,
+    /// Reads of the agent's chat that failed in a row.
+    failed_reads: u32,
     seen_working: bool,
     /// The fast check of this idle stretch has run (reset when the session works again).
     idle_checked: bool,
@@ -1226,6 +1248,57 @@ async fn count_steps(ctx: &Ctx, session: &str, local: &mut Local) {
     }
 }
 
+/// The engine has no such function (an older harness): not a failed read, a missing feature.
+pub(crate) fn function_missing(e: &CloudError) -> bool {
+    e.code == "function_not_found" || e.message.contains("(function_not_found)")
+}
+
+/// Failed reads of the agent's chat in a row before its state is marked as not current.
+const UNREACHABLE_AFTER: u32 = 6;
+
+/// A read of the agent's chat failed: this poll judges nothing. After `UNREACHABLE_AFTER` in a row the
+/// stored state is marked `unreachable`, so the page stops showing the last heard state as current.
+fn unread(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
+    local.failed_reads += 1;
+    if local.failed_reads == UNREACHABLE_AFTER {
+        let marked = ctx.store.update(|s| {
+            let h = s.handoffs.iter_mut().find(|h| h.id == id)?;
+            // No chat to read is not a chat that can't be reached.
+            if h.agent.unreachable
+                || h.agent.chat_unsupported
+                || h.agent.state == AgentPhase::Stopped
+            {
+                return None;
+            }
+            h.agent.unreachable = true;
+            Some(h.agent.clone())
+        });
+        if let Some(agent) = marked {
+            emit(ctx, &agent);
+        }
+    }
+    Poll::Continue
+}
+
+/// The harness has no way to read the chat: mark it `chat_unsupported` (never `unreachable`, which an older
+/// worker may have stored) and keep the recorded state.
+fn no_chat(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
+    local.failed_reads = 0;
+    let changed = ctx.store.update(|s| {
+        let h = s.handoffs.iter_mut().find(|h| h.id == id)?;
+        if h.agent.chat_unsupported && !h.agent.unreachable {
+            return None;
+        }
+        h.agent.chat_unsupported = true;
+        h.agent.unreachable = false;
+        Some(h.agent.clone())
+    });
+    if let Some(agent) = changed {
+        emit(ctx, &agent);
+    }
+    Poll::Continue
+}
+
 async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
     let Some(handoff) = ctx
         .store
@@ -1318,6 +1391,7 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
             let ended = ctx.store.update(|s| {
                 let h = s.handoffs.iter_mut().find(|h| h.id == id)?;
                 h.agent.state = AgentPhase::Stopped;
+                h.agent.unreachable = false;
                 h.agent.working_on.clear();
                 h.agent.note = Some(note);
                 Some(h.agent.clone())
@@ -1330,13 +1404,16 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
     }
     let mut obs = Observed::default();
     // The session's own status.
-    // A read that fails says nothing: this poll judges nothing and the next one tries again.
-    let Ok(meta) = ctx
+    // A read that fails says nothing: this poll judges nothing and the next one tries again. No session worker at
+    // all (an older harness) is not a chat that can't be reached: the state stays what the hand-off recorded.
+    let meta = match ctx
         .plat
         .call("session::get", json!({ "session_id": session }))
         .await
-    else {
-        return Poll::Continue;
+    {
+        Ok(meta) => meta,
+        Err(e) if function_missing(&e) => return no_chat(ctx, id, local),
+        Err(_) => return unread(ctx, id, local),
     };
     // The chat is gone: the record ends with the reason, or it stays "working" for ever and
     // blocks every new hand-off of the environment.
@@ -1347,6 +1424,7 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
                 return None;
             }
             h.agent.state = AgentPhase::Stopped;
+            h.agent.unreachable = false;
             h.agent.working_on.clear();
             h.agent.note = Some("The agent's chat is gone.".into());
             Some(h.agent.clone())
@@ -1367,16 +1445,23 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
     let secrets = env_values(ctx);
     let mut current = agent.current.clone();
     let confirm_pending;
-    // A failed read judges nothing (a pending folder confirmation could hide in it).
-    let Ok(tail) = ctx
+    // A failed read judges nothing (a pending folder confirmation could hide in it). A harness without the
+    // function can't be read at all: its chat is unsupported, not unreachable.
+    let mut unsupported = false;
+    let tail = match ctx
         .plat
         .call(
             "session::messages-tail",
             json!({ "session_id": session, "limit": 4 }),
         )
         .await
-    else {
-        return Poll::Continue;
+    {
+        Ok(tail) => tail,
+        Err(e) if function_missing(&e) => {
+            unsupported = true;
+            json!({})
+        }
+        Err(_) => return unread(ctx, id, local),
     };
     {
         let items = tail
@@ -1419,20 +1504,37 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
         }
     }
     // An open question for the person.
-    let Ok(asks) = ctx
+    let asks = match ctx
         .plat
         .call(
             "harness::ask::list",
             json!({ "session_id": session, "state": "open", "limit": 3 }),
         )
         .await
-    else {
-        return Poll::Continue;
+    {
+        Ok(asks) => Some(asks),
+        Err(e) if function_missing(&e) => {
+            unsupported = true;
+            None
+        }
+        Err(_) => return unread(ctx, id, local),
     };
-    obs.question = asks
-        .pointer("/entries/0/questions/0/question")
-        .and_then(Value::as_str)
-        .map(|q| cut(q.trim(), QUESTION_MAX));
+    // Every read answered (or can't be asked): whatever the page showed as unreachable is reachable again.
+    local.failed_reads = 0;
+    agent.unreachable = false;
+    agent.chat_unsupported = unsupported;
+    obs.question = match &asks {
+        Some(asks) => asks
+            .pointer("/entries/0/questions/0/question")
+            .and_then(Value::as_str)
+            .map(|q| cut(q.trim(), QUESTION_MAX)),
+        // No way to ask the harness: the question stays what was stored.
+        None => handoff
+            .agent
+            .question
+            .clone()
+            .filter(|_| handoff.agent.question_source == Some(QuestionSource::Agent)),
+    };
     local.seen_working |= obs.status == "working";
     obs.has_assistant |= local.steps > 0;
     let phase = derive_phase(
@@ -1809,6 +1911,8 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
         &before.current,
         &before.question,
         &before.waiting_for,
+        before.unreachable,
+        before.chat_unsupported,
     ) != (
         agent.state,
         &agent.session_id,
@@ -1816,6 +1920,8 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
         &agent.current,
         &agent.question,
         &agent.waiting_for,
+        agent.unreachable,
+        agent.chat_unsupported,
     );
     if changed {
         emit(ctx, &agent);
@@ -2186,7 +2292,7 @@ pub fn waits_for_person_text(theirs: &[(String, String)], value_names: &[String]
             value_names.len()
         };
         return format!(
-            "Your agent's part is done for now. It waits for {n} value{}: set {} in Secrets and variables.",
+            "Your agent's part is done for now. It waits for {n} value{}: set {} in Secrets & variables.",
             if n == 1 { "" } else { "s" },
             if n == 1 { "it" } else { "them" }
         );
@@ -2611,7 +2717,11 @@ pub fn brief(s: &crate::store::State, h: &Handoff, secrets: &[String]) -> Handof
             .as_ref()
             .or_else(|| project.and_then(|p| p.environment.as_ref()))
     };
-    let check = h.check_id.as_deref().and_then(|id| s.find_check(id));
+    // The newest check this hand-off owns (its agent's checks come after the one it was made from), else
+    // the one it was made from: the problems below are of the check the agent last saw.
+    let check = own_checks(s, h)
+        .next()
+        .or_else(|| h.check_id.as_deref().and_then(|id| s.find_check(id)));
     let clean = |t: &str, max: usize| cut(&crate::run::redact(t, secrets), max);
     let scope = &h.agent.problem_ids;
     let problems = |owner: Owner| -> Vec<BriefProblem> {
@@ -2663,7 +2773,7 @@ pub fn brief(s: &crate::store::State, h: &Handoff, secrets: &[String]) -> Handof
     let next_step = match h.kind {
         HandoffKind::Ready => "Fix the problems that are yours in the worktree, commit, push the branch (a check of an unpushed commit answers `plan.status` `not_pushed`), run `iii-cloud::check {}`, then `iii-cloud::check {run: true}` until it is ready, then open the pull request.",
         HandoffKind::DeployFix => "Read the failure, fix it in the worktree, commit, push the branch (a check of an unpushed commit answers `plan.status` `not_pushed`), run `iii-cloud::check {}`, then `iii-cloud::check {run: true}` until it is ready, then open a new pull request.",
-        HandoffKind::Import => "You cannot import the project: the person imports it on the page (the GitHub install is their one click). Wait for that: observe `iii-cloud::on-change` with kind `project`, and call `iii-cloud::project::resolve` until it shows the project. Then call `iii-cloud::project::use`.",
+        HandoffKind::Import => "You cannot import the project: the person adds it on the page (Add a project, then Create; the GitHub install is their one click). Wait for that: observe `iii-cloud::on-change` with kind `project`, and call `iii-cloud::project::resolve` until it shows the project. Then call `iii-cloud::project::use`. If the person's message asks you for a compose file instead, write it as step 2 of iii://iii-cloud/onboarding says: on a new branch from the default branch, in a worktree of the folder at `checkout_path`, never in that folder itself; push and open a pull request to the default branch.",
         HandoffKind::PullRequest => "Push the worktree's branch and open the pull request with `gh pr create`, using the ready check's report as the body.",
         // The whole way, from an imported environment: Ready's work, and on a non-production
         // environment the deploy is the agent's own (the pushes_directly text below). On production
@@ -2776,6 +2886,9 @@ pub fn brief(s: &crate::store::State, h: &Handoff, secrets: &[String]) -> Handof
         other_compose_files,
         remote_branch_note,
         handoff_id: h.id.clone(),
+        team_id: h.team_id.clone(),
+        environment_id: h.environment_id.clone(),
+        checked_at: check.map(|c| c.checked_at.clone()),
         kind: h.kind,
         repository: source.map(|p| p.repository.clone()),
         project: source.map(|p| {

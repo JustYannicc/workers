@@ -408,15 +408,29 @@ pub struct SecretAsk {
 }
 
 /// `iii-cloud::secret::provide` input. Page only.
-#[derive(Deserialize, JsonSchema)]
+#[derive(Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ProvideRequest {
+    /// The open request to answer. Empty when `name` is given: the page then makes the request itself.
+    #[serde(default)]
     pub request_id: String,
+    /// A name the person adds on the page (no compose-file check). Used when `request_id` is empty.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Why the name is needed, for the request's note.
+    #[serde(default)]
+    pub description: Option<String>,
+    /// The name is the person's own database, outside iii cloud.
+    #[serde(default)]
+    pub external: Option<bool>,
     /// The secret value. Never logged, never returned.
     #[serde(default)]
     pub value: Option<String>,
     #[serde(default)]
     pub leave_empty: Option<bool>,
+    /// With `name`: the environment the page is showing. Refused with ENVIRONMENT_CHANGED when another is selected now.
+    #[serde(default)]
+    pub environment_id: Option<String>,
 }
 
 /// `iii-cloud::deploy` input.
@@ -618,6 +632,16 @@ pub struct FeedAsk {
     pub choices: Vec<FeedChoice>,
     /// One question, one pick: `iii-cloud::agent::answer` can take it. Any other ask is answered in the chat.
     pub answerable: bool,
+    /// The ask's other questions, for the page to show read-only: an ask with more than one is answered in the chat.
+    #[serde(default)]
+    pub more: Vec<FeedQuestion>,
+}
+
+/// A further question of a several-question ask.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FeedQuestion {
+    pub question: String,
+    pub choices: Vec<FeedChoice>,
 }
 
 /// `iii-cloud::agent::feed` output: nothing (no session) when the environment has no agent.
@@ -743,6 +767,27 @@ pub struct AgentState {
     /// marker, the agent has not started.
     #[serde(default)]
     pub draft: bool,
+    /// The worker could not read the agent's chat for a while: `state` is the last one it heard and
+    /// `last_activity_at` is when it last heard from it. The page must not show it as current.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unreachable: bool,
+    /// This machine's harness has no chat functions (`function_not_found` on `harness::ask::list` or
+    /// `session::messages-tail`): `state` is what the hand-off itself last recorded, and `unreachable` is never set.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub chat_unsupported: bool,
+    /// In `Status.agents`, for a done hand-off: `true` when its pull request is known to be open; absent when
+    /// the worker can't tell (another project's: it is listed for 24 h after the agent finished).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr_open: Option<bool>,
+    /// The environment the hand-off is for (set on `Status.agent`, `Status.agents` and every `agent` change event).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment_id: Option<String>,
+    /// The project folder the hand-off is for (in `Status.agents`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// The iii cloud project the hand-off is for (in `Status.agents`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud_project_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -956,6 +1001,14 @@ pub struct BriefWorkspace {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct HandoffBrief {
     pub handoff_id: String,
+    /// The team and the environment this hand-off is of: the ids the `iii-cloud::api` paths take.
+    #[serde(default)]
+    pub team_id: String,
+    #[serde(default)]
+    pub environment_id: String,
+    /// When the check the problems below are of was made.
+    #[serde(default)]
+    pub checked_at: Option<String>,
     /// The base branch and its sha when the worktree was made: reset to it to
     /// start again (`OLD_ATTEMPT_COMMITS`).
     #[serde(default)]
@@ -1295,6 +1348,9 @@ pub struct RecentProject {
     pub environment_name: Option<String>,
     pub mode: WorkspaceMode,
     pub used_at: String,
+    /// The folder is no longer at `path` (moved or deleted): kept so the page can say so; the person removes it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub missing: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1400,6 +1456,17 @@ pub struct PlanPart {
     pub summary: Option<PlanSummary>,
 }
 
+/// Records this worker could not read when it started and set aside (`state.json` is kept whole in
+/// `file`). Nothing changed in iii cloud. Shown on Home until the person dismisses it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct StateReset {
+    pub at: String,
+    /// The sections that were dropped (`connection`, `checks`, …); `everything` when the file was not readable at all.
+    pub sections: Vec<String>,
+    /// Where the unreadable `state.json` was kept; empty when it could not be set aside (it is then left as it was, and nothing is saved).
+    pub file: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PlanSummary {
     pub workers: u32,
@@ -1411,6 +1478,8 @@ pub struct PlanSummary {
 pub struct HerePart {
     pub problems: u32,
     pub iii_version: Option<String>,
+    /// Absent in records of releases before it was recorded.
+    #[serde(default)]
     pub accepts_cloud_block: bool,
 }
 
@@ -1855,8 +1924,7 @@ pub struct Status {
     /// latest 20, and the ones a merge, hand-off, pull request or deploy points at).
     #[serde(default)]
     pub checks: Vec<CheckSummary>,
-    /// Projects used before, newest first: not the current one, nor a folder
-    /// that is gone.
+    /// Projects used before, newest first, not the current one. A folder that is gone stays, with `missing`.
     #[serde(default)]
     pub recent_projects: Vec<RecentProject>,
     /// A folder `project::resolve` read while another project is selected:
@@ -1875,9 +1943,23 @@ pub struct Status {
     pub deploys: Vec<Deploy>,
     /// The agent's work on the selected environment's open hand-off.
     pub agent: Option<AgentState>,
+    /// Every open hand-off on this machine (not stopped; a done one while its pull request is open), of every
+    /// project and environment, newest first, each with `environment_id`, `path` and `cloud_project_id`.
+    #[serde(default)]
+    pub agents: Vec<AgentState>,
     /// What the agent needs for the open hand-off, in one place.
     pub handoff_brief: Option<HandoffBrief>,
+    /// When iii cloud last answered a refresh (not when one was tried).
     pub refreshed_at: Option<String>,
+    /// The last refresh could not reach iii cloud: `refreshed_at` stays the time it last answered.
+    #[serde(default)]
+    pub refresh_error: Option<WorkerError>,
+    /// The selected project's folder is gone from disk (the project in use is not in `recent_projects`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub project_missing: bool,
+    /// This worker set some of its local records aside when it started (see `StateReset`).
+    #[serde(default)]
+    pub reset: Option<StateReset>,
     /// The worktree's tracked compose files that declare `containers:`, for the
     /// page's app file picker. `choosable` is false for a file iii cloud can't
     /// plan by its name (`issue`: `NOT_WORKER_COMPOSE`).
@@ -2015,6 +2097,11 @@ pub struct Alerts {
     pub alerts: Vec<Alert>,
 }
 
+/// `iii-cloud::state::reset::dismiss` input: none.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ResetDismiss {}
+
 /// `iii-cloud::alerts::dismiss` input: one alert by id, or `all: true`.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -2054,6 +2141,9 @@ pub struct ValuesRequest {
     /// Default `workspace`.
     #[serde(default)]
     pub from: Option<ValuesFrom>,
+    /// The hand-off whose environment this reads; default the selected one.
+    #[serde(default)]
+    pub handoff_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

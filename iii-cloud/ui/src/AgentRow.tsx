@@ -5,7 +5,7 @@ import { clearRefusal, useLaunch } from './asked'
 import { canOpenChat, chatOf, handOff, handoffTarget, openChatFor, reopenDraft } from './handoff'
 import { hubOf, useActions } from './hub'
 import { MarkIcon } from './marks'
-import { ACTIVE_AGENT, chatDidntStart, unsent } from './model'
+import { ACTIVE_AGENT, chatDidntStart, envName, unsent } from './model'
 import { Dot, ErrorPanel, Notice } from './parts'
 import type { AgentRun, Status } from './types'
 
@@ -37,7 +37,7 @@ export function AgentBar({
       <StateMark mark={mark} />
       <span className="iii-cloud-cs-agenttext">
         <span className="iii-cloud-cs-agenttitle">{title}</span>
-        {sub ? <span className="iii-cloud-cs-detail">{sub}</span> : null}
+        {sub ? <span className="iii-cloud-cs-detail iii-cloud-clamp4">{sub}</span> : null}
       </span>
       <span className="iii-cloud-cs-agentacts">{acts}</span>
     </section>
@@ -206,7 +206,7 @@ export function ChatDidntStart({ host, status }: { host: Host; status: Status })
       <Notice
         variant="warn"
         headline="The chat didn't start"
-        detail="Your agent never got the message. Hand it off again."
+        detail={`Your agent${envName(status) ? ` for ${envName(status)}` : ''} never got the message. Hand it off again.`}
         action={
           <Button
             variant="secondary"

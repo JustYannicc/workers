@@ -151,8 +151,8 @@ export const LiveRegion = ({ announcement }: P) => (
     {(announcement as { text: string } | null)?.text}
   </div>
 )
-export const StatusPanel = ({ variant, headline, detail, action, className }: P) => (
-  <div role="status" data-variant={variant as string} className={className as string}>
+export const StatusPanel = ({ variant, headline, detail, action, className, role }: P) => (
+  <div role={role as string | undefined} data-variant={variant as string} className={className as string}>
     <b>{headline as ReactNode}</b>
     <span>{detail as ReactNode}</span>
     {action as ReactNode}
@@ -314,10 +314,11 @@ export const SettingsRow = ({ label, description }: P) => (
     {label as ReactNode} {description as ReactNode}
   </div>
 )
-export const SettingsField = ({ id, label, meta, renderControl }: P) => (
+export const SettingsField = ({ id, label, meta, description, renderControl }: P) => (
   <div>
     <label htmlFor={id as string}>{label as ReactNode}</label>
     <span>{meta as ReactNode}</span>
+    <span>{description as ReactNode}</span>
     {(renderControl as (p: { id: string }) => ReactNode)({ id: id as string })}
   </div>
 )

@@ -47,6 +47,11 @@ pub fn spawn_entry_id() -> String {
     format!("e_spawn_{}", short_uuid())
 }
 
+/// The marker entry of a harness switch (`e_switch_<uuid>`).
+pub fn switch_entry_id() -> String {
+    format!("e_switch_{}", short_uuid())
+}
+
 /// The assistant message of a generate step: `e_<turn_id>_<step>_assistant`.
 /// A resumed step streams into this same entry rather than appending a second.
 pub fn assistant_entry_id(turn_id: &str, step: u64) -> String {
@@ -145,6 +150,12 @@ pub fn model_key(provider: &str, model: &str) -> String {
 /// request names the entry (the sender's `e_idem_` row).
 pub fn compaction_started_entry_id(compaction_id: &str) -> String {
     format!("e_{}_started", sanitize(compaction_id))
+}
+
+/// The `command` row a `/compact` sent without an idempotency key writes
+/// (`e_cmd_<compaction id>`); with a key it is the sender's `e_idem_` id.
+pub fn compaction_command_entry_id(compaction_id: &str) -> String {
+    format!("e_cmd_{}", sanitize(compaction_id))
 }
 
 /// The row an explicit compaction ends with: the `compaction` record, or the

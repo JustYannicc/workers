@@ -70,13 +70,17 @@ const SECRET_MIN_CHARS: usize = 8;
 const REDACTED: &str = "[redacted]";
 
 /// The agent's whole environment, sorted by name: the `BASE_ENV` names the
-/// parent has, `III_URL` when `engine_url` is given, then the entry's own
-/// `env` over them, so an entry can point its agent at another address.
-/// Copied from `mcp-client/src/stdio.rs`.
+/// parent has, `III_URL` and `iii_env` (with `"{III_URL}"` filled in) when
+/// `engine_url` is given, `III_SESSION_ID` and `III_HARNESS_ID` when
+/// `session` (the iii session id, the harness id) is given, then the
+/// entry's own `env` over them, so an entry can point its agent at another
+/// address. Copied from `mcp-client/src/stdio.rs`.
 pub fn child_env(
     parent: &dyn Fn(&str) -> Option<String>,
     entry_env: &BTreeMap<String, String>,
     engine_url: Option<&str>,
+    iii_env: &[(&str, &str)],
+    session: Option<(&str, &str)>,
 ) -> Vec<(String, String)> {
     let mut env: BTreeMap<String, String> = BASE_ENV
         .iter()
@@ -84,6 +88,17 @@ pub fn child_env(
         .collect();
     if let Some(url) = engine_url {
         env.insert("III_URL".into(), url.into());
+        // A value may carry the address inside JSON: written as a JSON string.
+        let quoted = serde_json::Value::String(url.into()).to_string();
+        env.extend(
+            iii_env
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.replace("\"{III_URL}\"", &quoted))),
+        );
+    }
+    if let Some((session_id, harness_id)) = session {
+        env.insert("III_SESSION_ID".into(), session_id.into());
+        env.insert("III_HARNESS_ID".into(), harness_id.into());
     }
     env.extend(entry_env.iter().map(|(k, v)| (k.clone(), v.clone())));
     env.into_iter().collect()
@@ -124,7 +139,7 @@ pub fn find_on_agent_path(
     agent_path: Option<&str>,
     cwd: &Path,
 ) -> Result<(), String> {
-    let env = child_env(&parent_env(agent_path), entry_env, None);
+    let env = child_env(&parent_env(agent_path), entry_env, None, &[], None);
     let path = path_of(&env);
     // No PATH at all is no lookup, not a lookup in `cwd`.
     let found = !path.is_empty()
@@ -243,6 +258,12 @@ pub struct SpawnSpec<'a> {
     pub env: &'a BTreeMap<String, String>,
     /// Set as `III_URL`, under the entry's own `env`.
     pub engine_url: Option<&'a str>,
+    /// Set with `III_URL`, under the entry's own `env`.
+    pub iii_env: &'a [(&'a str, &'a str)],
+    /// The iii session id and harness id the process serves, set as
+    /// `III_SESSION_ID` and `III_HARNESS_ID` under the entry's own `env`; a
+    /// probe has none.
+    pub session: Option<(&'a str, &'a str)>,
     /// The agent PATH, under the entry's own `env`; `None` is no `PATH`.
     pub path: Option<&'a str>,
     pub cwd: &'a Path,
@@ -282,7 +303,13 @@ pub fn spawn(spec: &SpawnSpec) -> Result<(AgentProcess, UnboundedReceiver<Inboun
             "working directory `{cwd}` does not exist"
         )));
     }
-    let env = child_env(&parent_env(spec.path), spec.env, spec.engine_url);
+    let env = child_env(
+        &parent_env(spec.path),
+        spec.env,
+        spec.engine_url,
+        spec.iii_env,
+        spec.session,
+    );
     let mut command = CommandWrap::with_new(spec.command, |c| {
         c.args(spec.args)
             .env_clear()
@@ -519,7 +546,7 @@ mod tests {
             ("SECRET", "s3cr3t-value"),
         ]);
         let entry = map(&[("PATH", "/opt/agent/bin"), ("AGENT_KEY", "k")]);
-        let env = child_env(&|k| parent.get(k).cloned(), &entry, None);
+        let env = child_env(&|k| parent.get(k).cloned(), &entry, None, &[], None);
         let expected = map(&[
             ("AGENT_KEY", "k"),
             ("HOME", "/home/me"),
@@ -535,20 +562,43 @@ mod tests {
         let parent = |k: &str| parent.get(k).cloned();
         let engine = Some("ws://engine:49134");
         let entry = map(&[("ZED", "z")]);
+        let iii = [("CODEX_CONFIG", "{}")];
         assert_eq!(
-            child_env(&parent, &entry, engine),
+            child_env(&parent, &entry, engine, &iii, None),
             vec![
+                ("CODEX_CONFIG".to_string(), "{}".to_string()),
                 ("III_URL".to_string(), "ws://engine:49134".to_string()),
                 ("PATH".to_string(), "/usr/bin".to_string()),
                 ("ZED".to_string(), "z".to_string()),
             ]
         );
-        let own = map(&[("III_URL", "ws://rbac-proxy:1")]);
-        let env = child_env(&parent, &own, engine);
+        let own = map(&[("III_URL", "ws://rbac-proxy:1"), ("CODEX_CONFIG", "mine")]);
+        let env = child_env(&parent, &own, engine, &iii, None);
         assert!(env.contains(&("III_URL".into(), "ws://rbac-proxy:1".into())));
-        assert_eq!(env.len(), 2);
-        let env = child_env(&parent, &entry, None);
-        assert!(env.iter().all(|(k, _)| k != "III_URL"), "{env:?}");
+        assert!(env.contains(&("CODEX_CONFIG".into(), "mine".into())));
+        assert_eq!(env.len(), 3);
+        let env = child_env(&parent, &entry, None, &iii, None);
+        let named = |k: &String| k == "III_URL" || k == "CODEX_CONFIG";
+        assert!(!env.iter().any(|(k, _)| named(k)), "{env:?}");
+    }
+
+    #[test]
+    fn the_session_and_harness_ids_are_in_the_agents_environment_under_the_entrys_own() {
+        let parent = map(&[("PATH", "/usr/bin"), ("III_SESSION_ID", "parent")]);
+        let parent = |k: &str| parent.get(k).cloned();
+        let session = Some(("s1", "acp-codex"));
+        assert_eq!(
+            child_env(&parent, &BTreeMap::new(), None, &[], session),
+            vec![
+                ("III_HARNESS_ID".to_string(), "acp-codex".to_string()),
+                ("III_SESSION_ID".to_string(), "s1".to_string()),
+                ("PATH".to_string(), "/usr/bin".to_string()),
+            ]
+        );
+        let own = map(&[("III_SESSION_ID", "mine")]);
+        let env = child_env(&parent, &own, None, &[], session);
+        assert!(env.contains(&("III_SESSION_ID".into(), "mine".into())));
+        assert_eq!(env.len(), 3);
     }
 
     /// `name` as an executable file in `dir`.
@@ -649,6 +699,8 @@ mod tests {
             args: &args,
             env: &env,
             engine_url: None,
+            iii_env: &[],
+            session: None,
             path: path.as_deref(),
             cwd: &cwd,
         };

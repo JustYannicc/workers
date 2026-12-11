@@ -12,6 +12,7 @@
  * (harness::on-turn-completed).
  */
 
+import { errorCode } from '@iii-dev/console-ui/format'
 import { parseSnapshotAutocompact } from '@/lib/autocompact'
 import { parseCatalogModelKey } from '@/lib/catalog-model-key'
 import { errText } from '@/lib/errors'
@@ -47,6 +48,7 @@ import {
   listSessionObservers,
   type SessionObserverInfo,
 } from './observers'
+import { parseProjectError } from './projects'
 import {
   isTerminalSource,
   type TurnSourceEvent,
@@ -65,6 +67,7 @@ import type {
   ChatStreamOptions,
   CompactResult,
   ContextUsageReport,
+  HarnessSwitchResult,
   QueuedMessagePreview,
   StreamEvent,
 } from './types'
@@ -476,6 +479,7 @@ async function* realStream(
   signal?.addEventListener('abort', onAbort, { once: true })
 
   let kickoffError: Error | null = null
+  let kickoffCode: string | undefined
   try {
     // Reconnect recovery: rebuild any pending-approval cards a prior turn left
     // held (e.g. resending after a reload). Best-effort; skipped without the gate.
@@ -510,6 +514,7 @@ async function* realStream(
       .then((response) => push({ kind: 'send-resolved', response }))
       .catch((err) => {
         kickoffError = toHarnessSendError(err)
+        kickoffCode = errorCode(err)
         if (import.meta.env.DEV) {
           console.warn('[real-backend] harness::send failed', err)
         }
@@ -524,6 +529,7 @@ async function* realStream(
           kind: 'stop-reason',
           reason: 'error',
           message: `harness::send failed — ${err.message}`,
+          ...(kickoffCode ? { code: kickoffCode } : {}),
         }
         yield { kind: 'assistant-end' }
         return
@@ -1025,12 +1031,44 @@ async function realCompactSession(
   }
 }
 
+async function realSwitchHarness(
+  sessionId: string,
+  harness: string,
+): Promise<HarnessSwitchResult> {
+  try {
+    const client = await getIiiClient()
+    const outcome = await client.call<{ from?: string; to?: string } | null>(
+      'harness::switch',
+      { session_id: sessionId, harness },
+      // The switch waits for the session lock and gives release 15 s, past
+      // the SDK's default 30 s invocation timeout.
+      { timeoutMs: 60_000 },
+    )
+    return {
+      status: 'switched',
+      from: outcome?.from ?? '',
+      to: outcome?.to ?? harness,
+    }
+  } catch (err) {
+    const parsed = parseProjectError(err)
+    return {
+      status: 'refused',
+      code: parsed?.code ?? null,
+      message: parsed?.message ?? errText(err),
+    }
+  }
+}
+
 /**
  * `/compact` typed in the chat: sent through `harness::send` like any message,
  * which runs it as a server-side compaction instead of a turn. It resolves once
  * the harness accepted it; progress and outcome arrive as session events every
- * client sees — the start notice takes this message's `e_idem_` entry id, so
- * the optimistic `/compact` row turns into it.
+ * client sees. The harness keeps the command as a `command` row under this
+ * message's `e_idem_` entry id, which the optimistic `/compact` row becomes
+ * (the same row, live or re-read); the start notice and the outcome have ids
+ * of their own. A `/compact` sent while another compaction runs writes no row:
+ * its `busy` notice takes that id instead. A harness before 1.15 gave the id
+ * to the start notice.
  */
 async function realSendCompactCommand(
   sessionId: string,
@@ -1071,5 +1109,6 @@ export const realBackend: ChatBackend = {
   abortRun: realAbortRun,
   compactSession: realCompactSession,
   sendCompactCommand: realSendCompactCommand,
+  switchHarness: realSwitchHarness,
   previewModelSwitch: realPreviewModelSwitch,
 }

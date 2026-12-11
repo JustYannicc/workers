@@ -17,6 +17,7 @@ const STATUS_KEYS: Record<keyof Status, true> = {
   pr_error: true,
   deploys: true,
   refreshed_at: true,
+  reset: true,
   agent: true,
   handoff_brief: true,
   auto_fix: true,
@@ -27,6 +28,9 @@ const STATUS_KEYS: Record<keyof Status, true> = {
   skipped_values: true,
   work_file: true,
   running_deploys: true,
+  agents: true,
+  project_missing: true,
+  refresh_error: true,
   override_choices: true,
   skipped_problems: true,
 }

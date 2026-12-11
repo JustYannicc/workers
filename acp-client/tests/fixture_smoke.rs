@@ -34,6 +34,8 @@ fn start_with(
         args: &[],
         env: &env,
         engine_url: None,
+        iii_env: &[],
+        session: None,
         path: path.as_deref(),
         cwd: agent.dir.path(),
     };
@@ -315,6 +317,8 @@ async fn a_missing_command_is_not_found() {
         args: &[],
         env: &env,
         engine_url: None,
+        iii_env: &[],
+        session: None,
         path: path.as_deref(),
         cwd: &cwd,
     };

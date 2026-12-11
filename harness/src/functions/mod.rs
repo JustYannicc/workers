@@ -28,6 +28,7 @@ pub mod spawn;
 pub mod status;
 pub mod stop;
 pub mod sweep_pending;
+pub mod switch;
 pub mod system_prompt;
 pub mod teardown;
 pub mod turn;
@@ -109,7 +110,9 @@ pub const METRICS_DESC: &str = "Aggregate durable model usage, function outcomes
      for the session tree `root_session_id` belongs to (`session_id` is accepted as an alias, \
      and a sub-agent id is resolved to its root). `complete` is true only after every session \
      in the durable tree has reached a terminal turn. Pass `omit_context: true` when you only \
-     need the counters and cost: each session's context snapshot is then left out.";
+     need the counters and cost: each session's context snapshot is then left out. A forked \
+     session (a side chat) does not count the history it copied: its row reports it apart \
+     as `forked`, and `totals` leave it out.";
 
 pub const TEARDOWN_ID: &str = "harness::teardown";
 pub const TEARDOWN_DESC: &str =
@@ -373,25 +376,21 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         |d, r| async move { link_card::handle(&d, r).await },
     );
     // Catalog-visible so the model finds the observe controls; the turn loop
-    // intercepts the calls, and these handlers only answer direct calls
-    // (always an error).
+    // intercepts the calls, and these handlers answer direct calls, which
+    // name the session they act for.
     register(
         iii,
         deps,
         observe::OBSERVE_ID,
-        observe::OBSERVE_TOOL_DESC,
-        |_d, _r: observe::ObserveRequest| async move {
-            observe::direct_handle::<observe::ObserveResponse>(observe::OBSERVE_ID).await
-        },
+        observe::OBSERVE_DIRECT_DESC,
+        |d, r| async move { observe::direct_observe(&d, r).await },
     );
     register(
         iii,
         deps,
         observe::UNOBSERVE_ID,
-        observe::UNOBSERVE_TOOL_DESC,
-        |_d, _r: observe::UnobserveRequest| async move {
-            observe::direct_handle::<observe::UnobserveResponse>(observe::UNOBSERVE_ID).await
-        },
+        observe::UNOBSERVE_DIRECT_DESC,
+        |d, r| async move { observe::direct_unobserve(&d, r).await },
     );
     // The ONE target every agent-created observer delivers to. Registered,
     // kept off the catalog: agents describe their target when they observe
@@ -672,6 +671,15 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         crate::accounts::ACCOUNT_SPLIT_DESC,
         |d, r| async move { crate::accounts::account_split(&d, r).await },
     );
+    // Usage over a window, from the daily ledger (chat-ux W1.9): the
+    // settings page's usage part, found by presence.
+    register_internal(
+        iii,
+        deps,
+        crate::usage_daily::USAGE_ID,
+        crate::usage_daily::USAGE_DESC,
+        |d, r| async move { crate::usage_daily::usage(&d, r).await },
+    );
 
     // Autocompact (chat-projects phase 3, D165, D166): control-plane for the
     // settings page, denied to agents. `harness::autocompact::models` is how
@@ -726,6 +734,13 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     register_internal(
         iii,
         deps,
+        harnesses::COMMANDS_ID,
+        harnesses::COMMANDS_DESC,
+        |d, r| async move { harnesses::commands(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
         ext_turn::REPORT_ID,
         ext_turn::REPORT_DESC,
         |d, r| async move { ext_turn::report(&d, r).await },
@@ -736,6 +751,20 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         ext_turn::ASK_OPEN_ID,
         ext_turn::ASK_OPEN_DESC,
         |d, r| async move { ext_turn::ask_open(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        crate::handoff::RENDER_ID,
+        crate::handoff::RENDER_DESC,
+        |d, r| async move { crate::handoff::render(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        switch::SWITCH_ID,
+        switch::SWITCH_DESC,
+        |d, r| async move { switch::handle(&d, r).await },
     );
     // Internal llm-router change observer — registered, kept off the catalog.
     register_internal(
@@ -894,12 +923,16 @@ mod tests {
             "harness::side-chat::summarize",
             "harness::retry",
             "harness::metrics::account-split",
+            "harness::metrics::usage",
             "harness::harnesses::list",
             "harness::harnesses::models",
+            "harness::harnesses::commands",
             "harness::harnesses::on-router-changed",
             "harness::harnesses::on-models-changed",
             "harness::turn::report",
             "harness::ask::open",
+            "harness::handoff::render",
+            "harness::switch",
         ] {
             assert_eq!(
                 seen.get(id),

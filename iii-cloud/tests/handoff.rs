@@ -588,6 +588,38 @@ async fn stop_with_no_chat_yet_ends_the_hand_off_without_the_harness() {
 }
 
 #[tokio::test]
+async fn a_stopped_agent_is_no_longer_unreachable() {
+    let (h, _s, _r, _ws) = setup().await;
+    let created = create(&h.ctx, ready_req()).await.unwrap();
+    h.ctx.store.update(|s| {
+        s.handoffs
+            .iter_mut()
+            .find(|x| x.id == created.id)
+            .unwrap()
+            .agent
+            .unreachable = true
+    });
+    stop(
+        &h.ctx,
+        HandoffStopRequest {
+            id: created.id.clone(),
+        },
+    )
+    .await
+    .unwrap();
+    let agent = h.ctx.store.read(|s| {
+        s.handoffs
+            .iter()
+            .find(|x| x.id == created.id)
+            .unwrap()
+            .agent
+            .clone()
+    });
+    assert_eq!(agent.state, AgentPhase::Stopped);
+    assert!(!agent.unreachable);
+}
+
+#[tokio::test]
 async fn stop_uses_the_harnesss_own_stop_and_marks_the_hand_off_stopped() {
     let (h, _s, _r, _ws) = setup().await;
     let w = world();
@@ -1389,7 +1421,7 @@ async fn only_problems_for_the_person_left_waits_for_you_and_names_them() {
     assert_eq!(
         a.question.as_deref(),
         Some(
-            "Your agent's part is done for now. It waits for 1 value: set it in Secrets and variables."
+            "Your agent's part is done for now. It waits for 1 value: set it in Secrets & variables."
         )
     );
     assert_eq!(a.question_source, Some(QuestionSource::Check));
@@ -2297,6 +2329,18 @@ async fn a_hand_off_from_a_check_of_another_file_keeps_the_agents_checks_on_it()
     .unwrap();
     assert_eq!(c.manifest.as_deref(), Some("worker-compose-next.yaml"));
     assert_eq!(c.plan.status, PlanStatus::Clean);
+    // AD-02, AD-04: the brief is of the agent's newest check, and names the team and environment.
+    let brief = iii_cloud::status::status(&h.ctx, StatusRequest::default())
+        .await
+        .unwrap()
+        .handoff_brief
+        .unwrap();
+    assert_eq!(brief.check_id.as_deref(), Some(c.id.as_str()));
+    assert_eq!(brief.checked_at.as_deref(), Some(c.checked_at.as_str()));
+    let stored = h.ctx.store.read(|s| s.handoffs[0].clone());
+    assert_eq!(brief.team_id, stored.team_id);
+    assert_eq!(brief.environment_id, stored.environment_id);
+    assert!(!brief.team_id.is_empty() && !brief.environment_id.is_empty());
     let asked: Vec<String> = server
         .received_requests()
         .await
@@ -3436,7 +3480,7 @@ fn what_waits_for_the_person_is_said_in_their_voice_without_codes_or_repeats() {
         .collect();
     assert_eq!(
         waits_for_person_text(&values, &[]),
-        "Your agent's part is done for now. It waits for 8 values: set them in Secrets and variables."
+        "Your agent's part is done for now. It waits for 8 values: set them in Secrets & variables."
     );
     // Not only values: one line per distinct title, a count when it repeats, four lines at most.
     let mixed = vec![
@@ -3459,7 +3503,7 @@ fn what_waits_for_the_person_is_said_in_their_voice_without_codes_or_repeats() {
     ];
     assert_eq!(
         waits_for_person_text(&two, &["STRIPE_KEY".to_string()]),
-        "Your agent's part is done for now. It waits for 1 value: set it in Secrets and variables."
+        "Your agent's part is done for now. It waits for 1 value: set it in Secrets & variables."
     );
 }
 
@@ -4414,9 +4458,13 @@ async fn the_feed_is_the_newest_chat_lines_with_secrets_redacted_and_the_open_ch
             .collect::<Vec<_>>(),
         vec![&Some("api/worker-compose-prod.yaml")]
     );
-    assert_eq!(out.asks.len(), 1);
+    // A several-question ask is listed too, read-only: the page says to answer it in the full chat.
+    assert_eq!(out.asks.len(), 2);
     assert_eq!(out.asks[0].question_id, "q1");
     assert!(out.asks[0].answerable);
+    assert_eq!(out.asks[1].question_id, "q2");
+    assert!(!out.asks[1].answerable);
+    assert_eq!(out.asks[1].more.len(), 1);
     assert_eq!(
         out.asks[0]
             .choices
@@ -4425,6 +4473,302 @@ async fn the_feed_is_the_newest_chat_lines_with_secrets_redacted_and_the_open_ch
             .collect::<Vec<_>>(),
         vec![true, false]
     );
+}
+
+/// UX-10 + N2: the ask's question is not cut, and the questions come back though the chat lines fail to read.
+#[tokio::test]
+async fn the_feed_keeps_its_asks_when_the_lines_fail_and_never_cuts_a_question() {
+    let (h, _s, _r, _ws) = setup().await;
+    let w = world();
+    let created = create(&h.ctx, ready_req()).await.unwrap();
+    install(&h.fake, &created.marker, &w, NOW_FN() + 1_000);
+    until(&h, "working", |a| a.state == AgentPhase::Working).await;
+    let long = "Which database should the service use? ".repeat(30);
+    let q = long.clone();
+    h.fake.on("harness::ask::list", move |_| {
+        Ok(json!({"entries": [{"session_id": "s-ours", "question_id": "q1", "questions": [{"header": "D", "question": q, "options": [{"label": "A"}]}]}]}))
+    });
+    h.fake.on("session::messages-tail", |_| {
+        Err(iii_cloud::error::CloudError::new("TIMEOUT", "slow"))
+    });
+    let out = feed(&h.ctx, AgentFeedRequest {}).await.unwrap();
+    assert!(out.lines.is_empty());
+    assert_eq!(out.asks.len(), 1);
+    assert_eq!(out.asks[0].question, long.trim());
+    // A several-question ask is not answered from the page.
+    h.fake.on("harness::ask::list", |_| {
+        Ok(json!({"entries": [{"session_id": "s-ours", "question_id": "q2", "questions": [{"header": "A", "question": "One?"}, {"header": "B", "question": "Two?"}]}]}))
+    });
+    let err = answer(
+        &h.ctx,
+        AgentAnswerRequest {
+            question_id: "q2".into(),
+            choice: Some("x".into()),
+            text: None,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.code, "NOT_ANSWERABLE");
+}
+
+/// A stale agent state: after reads of the chat fail in a row the state says it is unreachable, and it clears.
+#[tokio::test]
+async fn an_agent_whose_chat_cannot_be_read_is_marked_unreachable_and_recovers() {
+    let (h, _s, _r, _ws) = setup().await;
+    let w = world();
+    let created = create(&h.ctx, ready_req()).await.unwrap();
+    install(&h.fake, &created.marker, &w, NOW_FN() + 1_000);
+    until(&h, "working", |a| a.state == AgentPhase::Working).await;
+    h.fake.on("session::messages-tail", |_| {
+        Err(iii_cloud::error::CloudError::new("TIMEOUT", "slow"))
+    });
+    let a = until(&h, "unreachable", |a| a.unreachable).await;
+    assert_eq!(a.state, AgentPhase::Working, "the last heard state stays");
+    install(&h.fake, &created.marker, &w, NOW_FN() + 1_000);
+    until(&h, "reachable again", |a| !a.unreachable).await;
+}
+
+/// A harness without the chat functions (`function_not_found`) is not an unreachable agent: it is an unsupported
+/// chat, the state stays what the hand-off recorded, and `feed` says so in a plain code.
+#[tokio::test]
+async fn a_harness_without_chat_functions_marks_the_chat_unsupported_never_unreachable() {
+    let (h, _s, _r, _ws) = setup().await;
+    let w = world();
+    let created = create(&h.ctx, ready_req()).await.unwrap();
+    install(&h.fake, &created.marker, &w, NOW_FN() + 1_000);
+    until(&h, "working", |a| a.state == AgentPhase::Working).await;
+    // The engine's real shape: one code, the cause in the message.
+    for f in ["session::messages-tail", "harness::ask::list"] {
+        h.fake.on(f, move |_| {
+            Err(iii_cloud::error::CloudError::new(
+                "ENGINE_CALL_FAILED",
+                format!("{f} failed (function_not_found)"),
+            ))
+        });
+    }
+    let a = until(&h, "unsupported", |a| a.chat_unsupported).await;
+    assert_eq!(a.state, AgentPhase::Working, "the recorded state stays");
+    // Well past the failed reads a real outage needs before it says unreachable.
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let a = until(&h, "still unsupported", |a| a.chat_unsupported).await;
+    assert!(!a.unreachable);
+    let err = feed(&h.ctx, AgentFeedRequest {}).await.unwrap_err();
+    assert_eq!(err.code, "CHAT_UNSUPPORTED");
+    // The harness gets the functions: the flag clears.
+    install(&h.fake, &created.marker, &w, NOW_FN() + 1_000);
+    until(&h, "supported again", |a| !a.chat_unsupported).await;
+}
+
+/// The dev stack's case: no session worker at all, so `session::get` is missing too. A hand-off 0.2.13 left marked
+/// `unreachable` becomes `chat_unsupported`, with its recorded state, and is never "can't reach" again.
+#[tokio::test]
+async fn a_harness_without_a_session_worker_marks_the_chat_unsupported_and_clears_unreachable() {
+    let (h, _s, _r, _ws) = setup().await;
+    let w = world();
+    let created = create(&h.ctx, ready_req()).await.unwrap();
+    install(&h.fake, &created.marker, &w, NOW_FN() + 1_000);
+    until(&h, "working", |a| a.state == AgentPhase::Working).await;
+    // What an older worker stored: the chat was "unreachable".
+    h.ctx.store.update(|s| {
+        s.handoffs
+            .iter_mut()
+            .find(|x| x.id == created.id)
+            .unwrap()
+            .agent
+            .unreachable = true
+    });
+    for f in [
+        "session::get",
+        "session::messages-tail",
+        "harness::ask::list",
+    ] {
+        h.fake.on(f, move |_| {
+            Err(iii_cloud::error::CloudError::new(
+                "ENGINE_CALL_FAILED",
+                format!("{f} failed (function_not_found)"),
+            ))
+        });
+    }
+    let a = until(&h, "unsupported", |a| a.chat_unsupported).await;
+    assert!(
+        !a.unreachable,
+        "no chat to read is not a chat that can't be reached"
+    );
+    assert_eq!(a.state, AgentPhase::Working, "the recorded state stays");
+}
+
+/// A chat the harness can't show is never an unreachable one, even when a later read fails another way.
+#[tokio::test]
+async fn failed_reads_never_mark_an_unsupported_chat_unreachable() {
+    let (h, _s, _r, _ws) = setup().await;
+    let w = world();
+    let created = create(&h.ctx, ready_req()).await.unwrap();
+    install(&h.fake, &created.marker, &w, NOW_FN() + 1_000);
+    until(&h, "working", |a| a.state == AgentPhase::Working).await;
+    h.ctx.store.update(|s| {
+        s.handoffs
+            .iter_mut()
+            .find(|x| x.id == created.id)
+            .unwrap()
+            .agent
+            .chat_unsupported = true
+    });
+    h.fake.on("session::messages-tail", |_| {
+        Err(iii_cloud::error::CloudError::new("TIMEOUT", "slow"))
+    });
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let a = h.ctx.store.read(|s| {
+        s.handoffs
+            .iter()
+            .find(|x| x.id == created.id)
+            .unwrap()
+            .agent
+            .clone()
+    });
+    assert!(!a.unreachable);
+}
+
+/// The flag matters only for a live chat: a done or stopped hand-off never shows it.
+#[tokio::test]
+async fn an_ended_handoff_never_reports_an_unsupported_chat() {
+    let (h, _s, _r, _ws) = setup().await;
+    let created = create(&h.ctx, ready_req()).await.unwrap();
+    h.ctx.store.update(|s| {
+        let a = &mut s
+            .handoffs
+            .iter_mut()
+            .find(|x| x.id == created.id)
+            .unwrap()
+            .agent;
+        a.chat_unsupported = true;
+        a.state = AgentPhase::Stopped;
+    });
+    let status = iii_cloud::status::status(&h.ctx, StatusRequest::default())
+        .await
+        .unwrap();
+    assert!(!status.agent.unwrap().chat_unsupported);
+}
+
+/// Home reads every open hand-off from `Status.agents`, each with its environment; the `agent` events say theirs.
+#[tokio::test]
+async fn status_lists_every_open_handoff_with_its_environment_and_events_name_it() {
+    let (h, _s, _r, _ws) = setup().await;
+    let created = create(&h.ctx, ready_req()).await.unwrap();
+    // Another environment's open hand-off, and one that ended.
+    h.ctx.store.update(|s| {
+        let mut other = s.handoffs[0].clone();
+        other.id = "other".into();
+        other.environment_id = "env-other".into();
+        other.agent.handoff_id = "other".into();
+        other.asked_at_ms += 10;
+        let mut stopped = other.clone();
+        stopped.id = "stopped".into();
+        stopped.environment_id = "env-stopped".into();
+        stopped.agent.handoff_id = "stopped".into();
+        stopped.agent.state = AgentPhase::Stopped;
+        s.handoffs.push(other);
+        s.handoffs.push(stopped);
+    });
+    let status = iii_cloud::status::status(&h.ctx, StatusRequest::default())
+        .await
+        .unwrap();
+    let ids: Vec<_> = status
+        .agents
+        .iter()
+        .map(|a| (a.handoff_id.as_str(), a.environment_id.as_deref()))
+        .collect();
+    assert_eq!(
+        ids,
+        vec![
+            ("other", Some("env-other")),
+            (created.id.as_str(), Some(ENV))
+        ]
+    );
+    assert_eq!(
+        status.agent.unwrap().environment_id.as_deref(),
+        Some(ENV),
+        "the selected agent names its environment too"
+    );
+    let event = h
+        .fake
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|e| e.kind == EventKind::Agent && e.id == created.id)
+        .cloned()
+        .expect("an agent event");
+    assert_eq!(event.record["environment_id"], json!(ENV));
+}
+
+/// A done hand-off of another project is listed for 24 h after it ended, its pull request unknown (`pr_open`
+/// absent): Home can say the agent finished.
+#[tokio::test]
+async fn a_done_handoff_of_another_environment_is_listed_for_a_day_with_its_pull_request_unknown() {
+    let (h, _s, _r, _ws) = setup().await;
+    create(&h.ctx, ready_req()).await.unwrap();
+    let ago = |hours: i64| (chrono::Utc::now() - chrono::Duration::hours(hours)).to_rfc3339();
+    h.ctx.store.update(|s| {
+        for (id, at) in [("fresh", ago(2)), ("old", ago(30))] {
+            let mut done = s.handoffs[0].clone();
+            done.id = id.into();
+            done.environment_id = format!("env-{id}");
+            done.agent.handoff_id = id.into();
+            done.agent.state = AgentPhase::Done;
+            done.agent.last_activity_at = Some(at);
+            s.handoffs.push(done);
+        }
+    });
+    let status = iii_cloud::status::status(&h.ctx, StatusRequest::default())
+        .await
+        .unwrap();
+    let fresh = status
+        .agents
+        .iter()
+        .find(|a| a.handoff_id == "fresh")
+        .expect("listed");
+    assert_eq!(fresh.pr_open, None);
+    assert!(status.agents.iter().all(|a| a.handoff_id != "old"));
+}
+
+/// A hand-off on another environment of the selected project is placed by the project's own environment list.
+#[tokio::test]
+async fn a_handoff_on_another_environment_of_the_selected_project_carries_its_path_and_cloud_project()
+ {
+    let (h, _s, _r, _ws) = setup().await;
+    create(&h.ctx, ready_req()).await.unwrap();
+    h.ctx.store.update(|s| {
+        let mut other = s.handoffs[0].clone();
+        other.id = "other".into();
+        other.environment_id = "env-other".into();
+        other.agent.handoff_id = "other".into();
+        s.handoffs.push(other);
+        let p = s.project.as_mut().unwrap();
+        p.environments.push(EnvironmentBrief {
+            id: "env-other".into(),
+            name: "staging".into(),
+            production: false,
+            branch: "staging".into(),
+        });
+    });
+    let (path, cp) = h.ctx.store.read(|s| {
+        let p = s.project.as_ref().unwrap();
+        (
+            p.path.clone(),
+            p.cloud_project.as_ref().map(|c| c.id.clone()),
+        )
+    });
+    let status = iii_cloud::status::status(&h.ctx, StatusRequest::default())
+        .await
+        .unwrap();
+    let other = status
+        .agents
+        .iter()
+        .find(|a| a.handoff_id == "other")
+        .unwrap();
+    assert_eq!(other.path.as_deref(), Some(path.as_str()));
+    assert_eq!(other.cloud_project_id, cp);
 }
 
 #[tokio::test]

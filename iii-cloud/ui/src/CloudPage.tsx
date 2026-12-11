@@ -1,16 +1,17 @@
 import type { Host, PageRenderProps } from '@iii-dev/console-ui'
-import { Button, EmptyState, PageBody, PageHeader, PageMain, PageShell, Skeleton } from '@iii-dev/console-ui'
+import { EmptyState, PageBody, PageHeader, PageMain, PageShell, Skeleton } from '@iii-dev/console-ui'
 import { useContainerNarrow, usePaneState } from '@iii-dev/console-ui/hooks'
 import { Cloud } from 'lucide-react'
 import { useCallback, useEffect, useRef } from 'react'
 import { ChatDidntStart, LaunchNote } from './AgentRow'
 import { clearRefusal } from './asked'
+import { ConnectView } from './ConnectView'
 import { DeployArea } from './DeployFlow'
 import { useActions, useStatus } from './hub'
 import { ManageArea } from './Manage'
 import { WithMiniChat } from './MiniChat'
-import { isConnected, needsConnect, needsProject, signInRequired, whoLine } from './model'
-import { ErrorPanel, Guard, Notice } from './parts'
+import { drafts, needsConnect, needsProject, signInRequired, whoLine } from './model'
+import { ErrorPanel, Guard, Notice, ResetNotice, RetryButton } from './parts'
 import { type AreaProps, defaultRoute, envState, type Route, routeFromContext } from './route'
 import { SetupArea } from './Setup'
 import { ProjectShell } from './Sidebar'
@@ -19,6 +20,10 @@ import type { Status } from './types'
 
 const NARROW_BELOW = 640
 
+/** The connection dropped while the person has something typed and not saved, on a place of a project. */
+const keptSignedOut = (r: Route, s: Status) =>
+  drafts.size > 0 && needsConnect(s) && !needsProject(s) && r.at !== 'start' && r.at !== 'setup' && !!r.env
+
 /**
  * The route the page shows: the stored one (else the default) with its '' env filled in. Start and setup
  * open always; any other place needs a sign-in and a project in use, else the default.
@@ -26,6 +31,8 @@ const NARROW_BELOW = 640
 function shown(stored: Route | null, s: Status): Route {
   const r = stored ?? defaultRoute(s)
   if (r.at === 'start' || r.at === 'setup') return r
+  // Signed out while a dialog holds what the person typed: stay, and say so in place (N1).
+  if (keptSignedOut(r, s)) return r
   if (needsConnect(s) || needsProject(s)) return defaultRoute(s)
   if (!r.env) {
     const id = s.project?.environment?.id
@@ -123,12 +130,8 @@ export function CloudPage({
             <Notice
               variant="alert"
               headline="The iii cloud worker is not answering"
-              detail="Check that the worker is running. This page keeps trying."
-              action={
-                <Button size="sm" variant="secondary" onClick={() => refresh(true)}>
-                  Retry
-                </Button>
-              }
+              detail="Open the console's Workers page to see if iii-cloud runs. This page keeps trying."
+              action={<RetryButton label="Retry" onRetry={() => refresh(true)} />}
             />
           ) : loaded ? (
             <EmptyState icon={Cloud} title="No status yet" description="The iii-cloud worker has not reported." />
@@ -143,6 +146,21 @@ export function CloudPage({
     <>
       {status ? <LaunchNote check={status.check?.id} /> : null}
       {status ? <ChatDidntStart host={host} status={status} /> : null}
+      {status?.reset && route?.at !== 'start' ? (
+        <div className="iii-cloud-body">
+          <ResetNotice host={host} status={status} />
+        </div>
+      ) : null}
+      {status && route && keptSignedOut(route, status) ? (
+        <div className="iii-cloud-body">
+          <Notice
+            variant="warn"
+            headline="You were signed out of iii cloud"
+            detail="What you typed is still here. Sign in again, then save it."
+          />
+          <ConnectView host={host} connection={status.connection} />
+        </div>
+      ) : null}
       {actionError ? (
         <div className="iii-cloud-body">
           <ErrorPanel error={actionError} />
@@ -155,7 +173,7 @@ export function CloudPage({
     // A project's places share its shell: the top bar, the sidebar, the environments' deployments.
     return (
       <PageShell ref={ref} className="iii-cloud-shell" data-narrow={narrow ? '' : undefined}>
-        <WithMiniChat host={host} status={status} go={go}>
+        <WithMiniChat host={host} status={status} go={go} narrow={narrow}>
           <ProjectShell
             host={host}
             status={status}
@@ -166,7 +184,7 @@ export function CloudPage({
             onClose={onRequestClose}
             notes={notes}
           >
-            <Guard what="This part of the page">
+            <Guard host={host} what="This part of the page" resetOn={JSON.stringify(route)}>
               {route.at === 'deploy' ? (
                 <DeployArea key={route.env} {...props} route={route} />
               ) : (
@@ -199,15 +217,15 @@ export function CloudPage({
         <PageHeader
           icon={<Cloud />}
           title="iii cloud"
-          // Home says who is signed in itself, with its own Sign out: not twice.
-          description={
-            status && !(route?.at === 'start' && isConnected(status.connection)) ? whoLine(status) : undefined
-          }
+          // Every place, Home included, says who is signed in here: Home's Account panel can be below the fold.
+          description={status ? whoLine(status) : undefined}
           onClose={onRequestClose}
         />
       )}
       {notes}
-      <Guard what="This part of the page">{body}</Guard>
+      <Guard host={host} what="This part of the page" resetOn={JSON.stringify(route)}>
+        {body}
+      </Guard>
     </PageShell>
   )
 }

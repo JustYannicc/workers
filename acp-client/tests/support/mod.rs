@@ -39,6 +39,20 @@ struct State {
     answers: HashMap<String, Value>,
     answer_fns: HashMap<String, AnswerFn>,
     calls: Vec<(String, Value)>,
+    /// `state::*` calls made to fail or wait, in order of matching.
+    faults: Vec<StateFault>,
+}
+
+/// A fault on `function` (`state::get`, …) in `scope`, for `key` or any.
+struct StateFault {
+    function: String,
+    scope: String,
+    key: Option<String>,
+    /// How many calls it still affects.
+    times: u32,
+    /// Waits this long first; then fails when `fail`.
+    delay: Duration,
+    fail: bool,
 }
 
 type AnswerFn = Arc<dyn Fn(&Value) -> Result<Value, String> + Send + Sync>;
@@ -66,9 +80,12 @@ impl Registration for FakeRegistration {
 
 impl FakeHost {
     pub fn new() -> Arc<FakeHost> {
-        Arc::new(FakeHost {
+        let host = Arc::new(FakeHost {
             state: Arc::default(),
-        })
+        });
+        // The renderer answers null when nothing came before the message.
+        host.answer("harness::handoff::render", Value::Null);
+        host
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -105,7 +122,9 @@ impl FakeHost {
     }
 
     /// What `Host::call` of `function_id` answers from now on, computed from
-    /// the payload; it wins over `answer`.
+    /// the payload; it wins over `answer`. `Err(HANG)` waits out the call's
+    /// timeout first, as a hung engine does; `Err(SLOW)` answers `{}` after
+    /// 50 ms, as a slow one does.
     pub fn answer_with(
         &self,
         function_id: &str,
@@ -177,6 +196,36 @@ impl FakeHost {
     pub fn set_state_value(&self, scope: &str, key: &str, value: Value) {
         self.state().store.insert((scope.into(), key.into()), value);
     }
+
+    /// The next `times` calls of `function` (`state::get`, `state::set`,
+    /// `state::list`) on `scope`, and `key` when given, fail.
+    pub fn fail_state(&self, function: &str, scope: &str, key: Option<&str>, times: u32) {
+        self.state().faults.push(StateFault {
+            function: function.into(),
+            scope: scope.into(),
+            key: key.map(str::to_string),
+            times,
+            delay: Duration::ZERO,
+            fail: true,
+        });
+    }
+
+    /// Every injected failure and delay ends.
+    pub fn clear_faults(&self) {
+        self.state().faults.clear();
+    }
+
+    /// The next `times` calls of `function` on `scope` wait `delay` first.
+    pub fn delay_state(&self, function: &str, scope: &str, delay: Duration, times: u32) {
+        self.state().faults.push(StateFault {
+            function: function.into(),
+            scope: scope.into(),
+            key: None,
+            times,
+            delay,
+            fail: false,
+        });
+    }
 }
 
 #[async_trait::async_trait]
@@ -201,14 +250,48 @@ impl Host for FakeHost {
         &self,
         function_id: &str,
         payload: Value,
-        _timeout_ms: u64,
+        timeout_ms: u64,
     ) -> Result<Value, String> {
-        let mut s = self.state();
-        s.calls.push((function_id.into(), payload.clone()));
-        if let Some(f) = s.answer_fns.get(function_id).cloned() {
-            drop(s);
-            return f(&payload);
+        let f = {
+            let mut s = self.state();
+            s.calls.push((function_id.into(), payload.clone()));
+            s.answer_fns.get(function_id).cloned()
+        };
+        if let Some(f) = f {
+            let answer = f(&payload);
+            if answer.as_ref().is_err_and(|e| e == HANG) {
+                tokio::time::sleep(Duration::from_millis(timeout_ms)).await;
+            }
+            if answer.as_ref().is_err_and(|e| e == SLOW) {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                return Ok(json!({}));
+            }
+            return answer;
         }
+        let fault = {
+            let mut s = self.state();
+            let scope = payload["scope"].as_str().unwrap_or_default();
+            let key = payload["key"].as_str().unwrap_or_default();
+            s.faults
+                .iter_mut()
+                .find(|f| {
+                    f.times > 0
+                        && f.function == function_id
+                        && f.scope == scope
+                        && f.key.as_deref().is_none_or(|k| k == key)
+                })
+                .map(|f| {
+                    f.times -= 1;
+                    (f.delay, f.fail)
+                })
+        };
+        if let Some((delay, fail)) = fault {
+            tokio::time::sleep(delay).await;
+            if fail {
+                return Err(format!("{function_id} failed (injected)"));
+            }
+        }
+        let mut s = self.state();
         let scope = payload["scope"].as_str().unwrap_or_default().to_string();
         let key = payload["key"].as_str().unwrap_or_default().to_string();
         let at = (scope.clone(), key);
@@ -267,6 +350,12 @@ pub fn raw_question(id: &str, session: Option<&str>) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "method": "elicitation/create", "params": params})
 }
 
+/// The `answer_with` error of a call that hangs until its timeout.
+pub const HANG: &str = "hang";
+
+/// The `answer_with` error of a call that answers `{}` 50 ms late.
+pub const SLOW: &str = "slow";
+
 /// Turn timings short enough for a test.
 pub fn fast_run() -> RunTimings {
     RunTimings {
@@ -279,7 +368,41 @@ pub fn fast_run() -> RunTimings {
         report_backoff: vec![Duration::from_millis(50)],
         idle: Some(Duration::from_secs(30)),
         turn_idle: Some(Duration::from_secs(10)),
+        quiet: Duration::from_millis(300),
+        shutdown: Duration::from_secs(8),
+        render_timeout: Duration::from_millis(300),
     }
+}
+
+/// Answers `session::ensure` as session-manager does: the first call for
+/// an id creates it with the payload's metadata, a later one returns what
+/// is stored.
+pub fn sessions_echo(host: &FakeHost) {
+    let stored: Mutex<HashMap<String, Value>> = Mutex::default();
+    host.answer_with("session::ensure", move |payload| {
+        let id = payload["session_id"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        let mut stored = stored.lock().unwrap();
+        let created = !stored.contains_key(&id);
+        let meta = stored
+            .entry(id.clone())
+            .or_insert_with(|| json!({"session_id": id, "metadata": payload["metadata"]}));
+        Ok(json!({"session_id": id, "meta": meta, "created": created}))
+    });
+}
+
+/// Answers `session::get-message` from the transcript the writes built so far.
+pub fn messages_echo(host: &Arc<FakeHost>) {
+    let host_ref = Arc::downgrade(host);
+    host.answer_with("session::get-message", move |payload| {
+        let host = host_ref.upgrade().ok_or("the host is gone")?;
+        let session = payload["session_id"].as_str().unwrap_or_default();
+        let mut entries = host.transcript(session).into_iter();
+        let entry = entries.find(|e| e["id"] == payload["entry_id"]);
+        Ok(entry.map_or(Value::Null, |e| json!({"entry": {"message": e["message"]}})))
+    });
 }
 
 /// The fake agent configured as `fake` on a fake host, its first probe ended.
@@ -416,16 +539,30 @@ impl Started {
     /// Calls `acp-fake::harness::turn` with the message "hi" in `folder`;
     /// each key of `extra` replaces the default one.
     pub async fn turn(&self, session: &str, turn: &str, extra: Value) -> Result<Value, String> {
+        self.turn_for("fake", session, turn, extra).await
+    }
+
+    /// Calls `acp-<agent>::harness::turn` with the message "hi" in `folder`;
+    /// each key of `extra` replaces the default one.
+    pub async fn turn_for(
+        &self,
+        agent: &str,
+        session: &str,
+        turn: &str,
+        extra: Value,
+    ) -> Result<Value, String> {
         let mut payload = json!({
             "session_id": session,
             "turn_id": turn,
-            "harness": "acp-fake",
+            "harness": format!("acp-{agent}"),
             "message": {"role": "user", "content": [{"type": "text", "text": "hi"}], "timestamp": 0},
             "user_entry_id": format!("e_{turn}_user"),
             "cwd": self.folder.path(),
         });
         merge(&mut payload, extra);
-        self.host.invoke("acp-fake::harness::turn", payload).await
+        self.host
+            .invoke(&format!("acp-{agent}::harness::turn"), payload)
+            .await
     }
 
     /// Waits for the `completed` report of `turn`.
@@ -441,6 +578,19 @@ impl Started {
         })
         .await;
         find().unwrap()
+    }
+
+    /// Applies the boot entry again with `key`, an agent with the same script
+    /// and launch as `fake`, and waits for its first probe.
+    pub async fn add_agent(&self, key: &str) {
+        let mut config = self.config.clone();
+        config["agents"][key] = config["agents"]["fake"].clone();
+        let raw = acp_client::config::RawConfig::from_value(&config);
+        self.manager.apply_config(raw).await;
+        eventually(&format!("the first probe of {key} ended"), || async {
+            self.manager.cache(key).await.is_some()
+        })
+        .await;
     }
 }
 

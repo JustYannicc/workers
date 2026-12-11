@@ -5,9 +5,10 @@
 
 mod support;
 
+use acp_client::handoff::{Omitted, range_hint};
 use acp_client::probe::initialize_params;
 use acp_client::runtime::SESSION_SCOPE;
-use acp_client::turn::III_CLI_NOTE;
+use acp_client::turn::{iii_cli_note, iii_cli_note_before_context};
 use serde_json::{Value, json};
 use support::{Started, boot, boot_with, eventually, fast_run, path_folder, raw_question};
 
@@ -137,6 +138,41 @@ async fn usage_is_reported_as_progress() {
         s.host.reports("s1")[0],
         json!({"session_id": "s1", "turn_id": "t1", "kind": "progress", "context": {"used": 10, "size": 1000}})
     );
+}
+
+fn commands(names: &[&str]) -> Value {
+    let list: Vec<Value> = names
+        .iter()
+        .map(|n| json!({"name": n, "description": n.to_uppercase()}))
+        .collect();
+    json!({"sessionUpdate": "available_commands_update", "availableCommands": list})
+}
+
+async fn command_names(s: &Started) -> Value {
+    let answer = s.host.invoke("acp-fake::harness::commands", json!({}));
+    let answer = answer.await.unwrap();
+    answer["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["name"].clone())
+        .collect()
+}
+
+#[tokio::test]
+async fn the_slash_commands_follow_the_agents_updates_in_a_turn_and_between_turns() {
+    let script = json!({"prompts": [
+        {"updates": [commands(&["review"]), msg("ok")], "later_delay_ms": 300, "later": [commands(&["review", "init"])]},
+    ]});
+    let s = boot(script, json!({}), fast_run()).await;
+    assert_eq!(command_names(&s).await, json!([]));
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    s.completed("s1", "t1").await;
+    assert_eq!(command_names(&s).await, json!(["review"]));
+    eventually("the update between turns is cached", || async {
+        command_names(&s).await == json!(["review", "init"])
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -532,7 +568,7 @@ fn hi() -> Value {
 }
 
 fn note() -> Value {
-    json!({"type": "text", "text": III_CLI_NOTE})
+    json!({"type": "text", "text": iii_cli_note(fast_run().turn_idle.unwrap())})
 }
 
 fn prompts(s: &Started) -> Vec<Value> {
@@ -563,29 +599,78 @@ async fn the_first_prompt_of_a_new_session_carries_the_iii_note() {
     s.turn("s1", "t1", json!({})).await.unwrap();
     assert_eq!(s.completed("s1", "t1").await["status"], "completed");
     assert_eq!(prompts(&s), [json!([note(), hi()])]);
-    assert!(III_CLI_NOTE.starts_with("[Note from iii, the workspace"));
+    // An `iii observe` stays under the turn's 10 s quiet limit.
+    let bound =
+        "This turn ends when you send nothing for 10000 ms, so keep `--timeout-ms` at most 5000";
+    assert!(prompts(&s)[0][0]["text"].as_str().unwrap().contains(bound));
+    let note = iii_cli_note(fast_run().turn_idle.unwrap());
+    assert!(note.starts_with("[Note from iii, the workspace"));
     let sandbox = "this workspace's engine.\nIt connects to the engine over the local network: if your shell runs in a sandbox, run `iii` with network access.\n- Call a function";
-    assert!(III_CLI_NOTE.contains(sandbox), "{III_CLI_NOTE}");
-    // The agent is told how to add, remove and restart a worker, and that
-    // the first two finish in the background.
+    assert!(note.contains(sandbox), "{note}");
+    // The agent is told how to add, remove and restart a worker, that the
+    // first two finish in the background, and how to wait for a call.
     for call in [
         "iii call compose::add worker=<name>",
         "iii call compose::remove worker=<name>",
         "iii call compose::restart container=<name>",
         "iii call compose::operation operation_id=<id>",
+        "iii observe <function::id> --once --timeout-ms <ms>",
+        "If your `iii` has no `observe` command, poll with a pause instead.",
+        "call `harness::spawn` with `task`, `model` and `parent_session_id` set to `$III_SESSION_ID`",
+        "`function_id` `session::on-status-changed` and `filters` `{\"input.session_id\": {\"$eq\": \"<that session>\"}, \"input.previous_status\": {\"$eq\": \"working\"}, \"input.status\": {\"$in\": [\"done\", \"error\"]}}`",
+        "when its `report` is `all`",
+        "arm the observe below now",
+        "and `expects_wake` is false; otherwise observe the same way again",
+        "iii call harness::status session_id=<that session> verbose=true",
+        "a failed turn's reason is in `result_error` and `failure`",
+        "use it and remove the observer as below",
+        "`iii call harness::unobserve session_id=$III_SESSION_ID id=<its observer_id>`",
     ] {
-        assert!(
-            III_CLI_NOTE.contains(call),
-            "{call} is missing from the note"
-        );
+        assert!(note.contains(call), "{call} is missing from the note");
     }
     // The probe's process and the turn's get the same address.
     assert_eq!(iii_url(&s, 0), ENGINE);
     assert_eq!(iii_url(&s, 1), ENGINE);
+    // Only the turn's process serves a session.
+    let envs = s.agent.envs();
+    assert_eq!(envs[0].get("III_SESSION_ID"), None);
+    assert_eq!(envs[0].get("III_HARNESS_ID"), None);
+    assert_eq!(envs[1]["III_SESSION_ID"], "s1");
+    assert_eq!(envs[1]["III_HARNESS_ID"], "acp-fake");
     let transcript = serde_json::to_string(&s.host.transcript("s1")).unwrap();
     assert!(!transcript.contains("Note from iii"), "{transcript}");
     let row = s.host.state_value(SESSION_SCOPE, "s1").unwrap_or_default();
     assert!(!row.to_string().contains("Note from iii"), "{row}");
+}
+
+#[test]
+fn the_note_before_the_context_says_what_follows() {
+    let idle = fast_run().turn_idle.unwrap();
+    let plain = iii_cli_note(idle);
+    let before = iii_cli_note_before_context(idle, None);
+    let rule =
+        "Use these only when the person's request is about iii or needs one of its functions.";
+    assert!(
+        plain.ends_with(&format!("{rule} The person's message follows.")),
+        "{plain}"
+    );
+    let tail =
+        format!("{rule} The earlier part of this conversation follows, then the person's message.");
+    assert!(before.ends_with(&tail), "{before}");
+    assert_eq!(
+        plain.rsplit_once('\n').unwrap().0,
+        before.rsplit_once('\n').unwrap().0
+    );
+    let omitted = Omitted {
+        count: 7,
+        from_entry_id: "e_a".into(),
+        to_entry_id: "e_b".into(),
+    };
+    let hinted = iii_cli_note_before_context(idle, Some(&omitted));
+    assert!(
+        hinted.ends_with(&format!("{}\n{tail}", range_hint(&omitted))),
+        "{hinted}"
+    );
 }
 
 #[tokio::test]

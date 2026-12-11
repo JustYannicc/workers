@@ -7,6 +7,7 @@ import { agent, apiPath, base, ENV, earlierReady, signedOut } from '../fixtures/
 import { cloudDeploy } from '../fixtures/manage'
 import { DEV, FILE } from '../fixtures/setup'
 import { hubOf } from '../hub'
+import { drafts } from '../model'
 import type { ChangeEvent, Status } from '../types'
 import { fakeHost } from './host'
 import {
@@ -76,7 +77,7 @@ describe('Manage', () => {
     expect(path()).toBe('Projects')
     // No project sidebar on Projects; its column beside the cards is the machine's.
     expect(side()).toBeNull()
-    await click(homeOpen('registry', 'production'))
+    await click(el.querySelector('button[aria-label^="Open registry · production"]'))
     expect(uses(h)).toEqual([])
     // A project's places have the top bar (canvas Ov1): the team and role, the project, the environment.
     expect(description()).toBe('')
@@ -93,11 +94,11 @@ describe('Manage', () => {
     // An Owner's New environment opens the dialog; the console stays one link away inside it.
     await click(btn('New environment'))
     const link = el.querySelector('[role=dialog] a')
-    expect(link?.textContent).toBe("Set it up in iii cloud's console instead (opens in a new tab)")
+    expect(link?.textContent).toBe("Set it up in iii cloud's website instead (opens in a new tab)")
     expect(link?.getAttribute('href')).toBe('https://cloud.iii.dev/iii/registry/production/new-environment')
   })
 
-  it('an environment page: the path names it, no tabs, Refresh reads the status again, Secrets and variables is a page', async () => {
+  it('an environment page: the path names it, no tabs, Refresh reads the status again, Secrets & variables is a page', async () => {
     const live40 = cloudDeploy(40, earlierReady.commit.sha, '', 'ready', 60, null, { current: true })
     const h = await mount(
       live,
@@ -125,7 +126,12 @@ describe('Manage', () => {
   })
 
   it('an environment that is not selected is selected first, once, with a skeleton until it is', async () => {
-    const h = await mount(live, ctx({ at: 'home' }))
+    // An environment with nothing deployed answers an empty list: only an answer says "Not deployed yet".
+    const h = await mount(
+      live,
+      ctx({ at: 'home' }),
+      cloudAnswers({ [apiPath('/deployments', 'e-dev')]: { deployments: [] } }),
+    )
     await click(envItem('dev'))
     expect(uses(h).map((c) => c.payload)).toEqual([
       { path: '/home/you/workspaces/registry', environment_id: 'e-dev', mode: 'worktree' },
@@ -144,6 +150,23 @@ describe('Manage', () => {
     const h = await mount(live)
     expect(current()).toContain('production')
     expect(uses(h)).toEqual([])
+  })
+
+  it('the connection drops while a dialog holds a draft: the pane stays and says so in place (N1)', async () => {
+    const draft = Symbol('draft')
+    ui.panes['iii-cloud:route:t'] = { at: 'env', env: ENV.id }
+    const out = { ...main, connection: signedOut }
+    // Without a draft the pane goes to where signing in starts.
+    await mount(out)
+    expect(text()).not.toContain('What you typed is still here')
+    drafts.add(draft)
+    try {
+      await mount(out)
+      expect(text()).toContain('You were signed out of iii cloud')
+      expect(text()).toContain('What you typed is still here')
+    } finally {
+      drafts.delete(draft)
+    }
   })
 
   it('a pane whose env another pane moved the selection away from opens the selected one, not a skeleton', async () => {
@@ -200,7 +223,7 @@ describe('Manage', () => {
     expect(text()).not.toContain('Your agent')
   })
 
-  it('the header description is who is signed in on setup; Home says it itself, a project the team menu', async () => {
+  it('the header description is who is signed in, on Home and on setup too; a project’s places say it in the team menu', async () => {
     const places: { at: string; env?: string; adding?: boolean }[] = [
       { at: 'start' },
       { at: 'home' },
@@ -214,7 +237,7 @@ describe('Manage', () => {
     for (const [i, at] of places.entries()) {
       await mount(live, ctx(at, i + 1))
       const inProject = at.at !== 'start' && at.at !== 'setup'
-      expect(description()).toBe(at.at === 'start' || inProject ? '' : 'you@example.com · team iii')
+      expect(description()).toBe(inProject ? '' : 'you@example.com · team iii')
       if (inProject) expect(el.querySelector('button[aria-label^="Team:"]')?.textContent).toBe('iteam iiiOwner')
     }
   })
@@ -222,7 +245,7 @@ describe('Manage', () => {
   it('signed out with a project in use: Start, with the way to sign in', async () => {
     const h = await mount({ ...live, connection: signedOut }, ctx({ at: 'home' }))
     expect(path()).toBe('Projects')
-    expect(description()).toBe('Not connected')
+    expect(description()).toBe('Not signed in')
     await click(btn('Sign in with your browser'))
     expect(h.calls.filter((c) => c.id === 'iii-cloud::connect')).toEqual([
       { id: 'iii-cloud::connect', payload: { method: 'browser' } },
@@ -300,7 +323,7 @@ describe('no deploy pill in the path bar (no board has one; Projects says which 
   ] as const)('%s: the bar has the place and "as of", no deploy button', async (id) => {
     await board(id)
     expect(pills()).toEqual([])
-    expect(el.querySelector('[role=toolbar]')?.textContent ?? '').not.toMatch(/deploying|needs you/i)
+    expect(el.querySelector('[role=toolbar]')?.textContent ?? '').not.toMatch(/deploying #|needs you/i)
   })
 
   it('the Manage sidebar: the env deploying has a live dot and "Deploying #6"', async () => {
@@ -335,8 +358,8 @@ describe("every project's deploys going on (running_deploys)", () => {
     const [, billing] = b.status.running_deploys ?? []
     const held = { ...billing, deploy: { ...billing.deploy, status: 'needs_action' as const } }
     await mount({ ...b.status, running_deploys: [held] }, b.context ? ctx(b.context) : {}, cloudAnswers(b.cloud ?? {}))
-    expect(homeCell('billing', 'dev', 'now')).toBe('Needs you')
-    expect(homeCell('billing', 'dev', 'last')).toBe('iii cloud holds #8 until you approve it.')
+    expect(homeCell('billing', 'dev', 'now')).toBe('Held #8')
+    expect(homeCell('billing', 'dev', 'last')).toMatch(/^iii cloud holds #8 until you approve it\. · since /)
   })
 
   it('the project in use: a held deployment of another environment says Needs you on its row, naming both', async () => {
@@ -353,8 +376,8 @@ describe("every project's deploys going on (running_deploys)", () => {
       deploy: { ...here.deploy, environment_id: other.id, status: 'needs_action' as const },
     }
     await mount({ ...withOther, running_deploys: [held, billing] }, ctx({ at: 'start' }), cloudAnswers(b.cloud ?? {}))
-    expect(homeCell('registry', other.name, 'now')).toBe('Needs you')
-    expect(homeCell('registry', other.name, 'last')).toBe(
+    expect(homeCell('registry', other.name, 'now')).toBe(`Held #${here.deploy.number}`)
+    expect(homeCell('registry', other.name, 'last')).toContain(
       `iii cloud holds #${here.deploy.number} until you approve it.`,
     )
   })
@@ -436,7 +459,7 @@ describe("every project's deploys going on (running_deploys)", () => {
       deploy: { ...here.deploy, id: 'd-h', number: 5, environment_id: other.id, status: 'needs_action' as const },
     }
     await mount({ ...withOther, running_deploys: [here, held] }, ctx({ at: 'start' }), cloudAnswers(b.cloud ?? {}))
-    expect(homeCell('registry', 'staging', 'last')).toBe('iii cloud holds #5 until you approve it.')
+    expect(homeCell('registry', 'staging', 'last')).toContain('iii cloud holds #5 until you approve it.')
     expect(homeCell('registry', 'production', 'now')).toBe('Deploying #6')
     expect(
       [...(homeGroup('registry')?.querySelectorAll('.iii-cloud-home-env') ?? [])].map((x) => x.textContent),
@@ -517,7 +540,11 @@ describe('the hand-over between places, end to end', () => {
         Number(
           /You (\d+)/.exec(el.querySelector('[role=region][aria-label="Problems"]')?.textContent ?? '')?.[1] ?? 0,
         ) +
-          (/values? iii cloud needs/.test(el.querySelector('.iii-cloud-cs-verdict > span')?.textContent ?? '') ? 1 : 0),
+          (/values? iii cloud doesn't have yet/.test(
+            el.querySelector('.iii-cloud-cs-verdict > span')?.textContent ?? '',
+          )
+            ? 1
+            : 0),
       )
     const ws = b.status.project!.workspace!
     const status = {

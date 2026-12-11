@@ -15,13 +15,15 @@
 //! llm-router's (`router::provider::list` and `router::models::list`); another
 //! harness answers `<namespace>::harness::models`. The Chat's model picker
 //! reads it instead of the router, and `harness::harnesses::on-models-changed`
-//! tells it when to read again.
+//! tells it when to read again. `harness::harnesses::commands { harness }`
+//! forwards the same way to `<namespace>::harness::commands`, for the Chat's
+//! `/` menu.
 //!
 //! `harness::send` runs a conversation in the request's `harness`, else in
-//! the session's stored one, else in `iii` ([`wanted_harness`]); a session
-//! keeps the harness it started in. A foreign harness is routed to the
-//! namespace that describes it, when that namespace also registers
-//! `<namespace>::harness::turn` ([`resolve_route`]).
+//! the session's stored one, else in `iii` ([`wanted_harness`]); only
+//! `harness::switch` moves a session to another harness. A foreign harness
+//! is routed to the namespace that describes it, when that namespace also
+//! registers `<namespace>::harness::turn` ([`resolve_route`]).
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -45,10 +47,10 @@ pub const LIST_ID: &str = "harness::harnesses::list";
 pub const LIST_DESC: &str = "Internal control-plane: the harnesses that can run a Chat conversation on this \
      engine (the agent loop, its tools and its sign-in), { default: \"iii\", harnesses: [{ id, name, \
      description, worker, state: \"ready\" | \"sign_in\" | \"install\" | \"soon\", detail?, capabilities: \
-     { model, effort, profiles, attachments, compact, stop } }] }. iii (this worker's own loop) comes \
-     first, then every harness an agent worker describes with `<namespace>::harness::describe`. Only \
-     `ready` harnesses can start a conversation; one with `model` lists its models in \
-     harness::harnesses::models.";
+     { model, effort, profiles, attachments, compact, stop, switch_from, switch_to } }] }. iii \
+     (this worker's own loop) comes first, then every harness an agent worker describes with \
+     `<namespace>::harness::describe`. Only `ready` harnesses can start a conversation; one with \
+     `model` lists its models in harness::harnesses::models.";
 
 pub const MODELS_ID: &str = "harness::harnesses::models";
 pub const MODELS_DESC: &str = "Internal control-plane: the models a Chat conversation in a harness can \
@@ -59,6 +61,13 @@ pub const MODELS_DESC: &str = "Internal control-plane: the models a Chat convers
      (router::provider::list, router::models::list), rows passed through; another harness answers \
      `<namespace>::harness::models`. harness::send takes a row's id as `model` and its provider as \
      `provider`. Read it again on harness::harnesses::on-models-changed.";
+
+pub const COMMANDS_ID: &str = "harness::harnesses::commands";
+pub const COMMANDS_DESC: &str = "Internal control-plane: the slash commands a Chat conversation in a \
+     harness can send, { harness, commands: [{ name, description, input_hint? }] }, names without the \
+     `/`. Takes { harness? } (default iii). iii lists none (its `/` menu is the Chat's own skills and \
+     /compact); another harness answers `<namespace>::harness::commands`, and one whose worker registers \
+     no such function lists none. A message that starts with `/<name>` sends the command to the harness.";
 
 pub const ON_MODELS_CHANGED_FN: &str = "harness::harnesses::on-models-changed";
 pub const ON_MODELS_CHANGED_DESC: &str = "A harness's model list changed: { harness, provider? }; read \
@@ -82,6 +91,10 @@ pub const DESCRIBE_SUFFIX: &str = "::harness::describe";
 /// models, in the namespace of its describe function.
 pub const MODELS_SUFFIX: &str = "::harness::models";
 
+/// What a harness registers to list its slash commands, in the namespace of
+/// its describe function.
+pub const COMMANDS_SUFFIX: &str = "::harness::commands";
+
 /// What a routable harness registers to start a turn, in the namespace of
 /// its describe function.
 pub const TURN_SUFFIX: &str = "::harness::turn";
@@ -91,6 +104,9 @@ pub const CANCEL_SUFFIX: &str = "::harness::cancel";
 
 /// What a routable harness registers to take a question card's answer.
 pub const ANSWER_SUFFIX: &str = "::harness::answer";
+
+/// What a routable harness registers to give up a conversation before `harness::switch` moves it to another harness.
+pub const RELEASE_SUFFIX: &str = "::harness::release";
 
 const ROUTER_PROVIDER_LIST: &str = "router::provider::list";
 const ROUTER_MODELS_LIST: &str = "router::models::list";
@@ -137,8 +153,9 @@ impl HarnessState {
     }
 }
 
-/// The composer controls a harness supports. A control it does not name is
-/// one it does not support, so a new control never shows on an older harness.
+/// What a harness supports: the composer controls, and whether a chat can
+/// leave or enter it. A capability it does not name is one it does not
+/// support, so a new one never shows on an older harness.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 pub struct HarnessCapabilities {
     /// The model picker: the harness lists its models in
@@ -161,6 +178,14 @@ pub struct HarnessCapabilities {
     /// Stopping a running turn.
     #[serde(default)]
     pub stop: bool,
+    /// A chat can move from this harness to another between turns
+    /// (`harness::switch`).
+    #[serde(default)]
+    pub switch_from: bool,
+    /// A chat that runs in another harness can move to this one between turns
+    /// (`harness::switch`).
+    #[serde(default)]
+    pub switch_to: bool,
 }
 
 /// One harness in the catalogue.
@@ -228,6 +253,8 @@ pub fn iii_entry() -> HarnessEntry {
             attachments: true,
             compact: true,
             stop: true,
+            switch_from: false,
+            switch_to: false,
         },
     }
 }
@@ -247,7 +274,7 @@ pub async fn list(
 /// the ones that failed or timed out, with the registry snapshot they were
 /// found in. The snapshot is read before the calls, so a registry change
 /// during them leaves the routes remembered from them stale.
-async fn describe_all(deps: &Deps) -> (Arc<FunctionsSnapshot>, Vec<(String, Value)>) {
+pub(crate) async fn describe_all(deps: &Deps) -> (Arc<FunctionsSnapshot>, Vec<(String, Value)>) {
     let snapshot = deps.functions().await;
     let describers = describe_functions(&snapshot);
     let calls = describers
@@ -344,7 +371,7 @@ pub fn catalogue<'a>(
     }
 }
 
-fn namespace_of(function_id: &str) -> &str {
+pub(crate) fn namespace_of(function_id: &str) -> &str {
     function_id
         .strip_suffix(DESCRIBE_SUFFIX)
         .unwrap_or(function_id)
@@ -467,6 +494,36 @@ pub struct HarnessModelsResponse {
     pub models: Vec<ModelRow>,
 }
 
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+pub struct HarnessCommandsRequest {
+    /// The harness whose slash commands to list, an id of
+    /// `harness::harnesses::list`. Omit for `iii`.
+    #[serde(default)]
+    pub harness: Option<String>,
+}
+
+/// A slash command of a harness's own agent.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SlashCommand {
+    /// What follows the `/`.
+    pub name: String,
+    /// What it does, on one line.
+    #[serde(default)]
+    pub description: String,
+    /// What to type after the name, when it takes input.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_hint: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct HarnessCommandsResponse {
+    /// The harness the list is for.
+    pub harness: String,
+    /// The commands, in the harness's order. Empty for `iii` and for a
+    /// harness that lists none.
+    pub commands: Vec<SlashCommand>,
+}
+
 /// What `harness::harnesses::on-models-changed` carries.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ModelsChangedEvent {
@@ -489,15 +546,19 @@ pub struct RouterChangeAck {
     pub ok: bool,
 }
 
+/// The requested harness id, trimmed; `iii` when omitted or blank.
+fn requested_harness(harness: Option<String>) -> String {
+    harness
+        .map(|h| h.trim().to_string())
+        .filter(|h| !h.is_empty())
+        .unwrap_or_else(|| III.to_string())
+}
+
 pub async fn models(
     deps: &Deps,
     request: HarnessModelsRequest,
 ) -> Result<HarnessModelsResponse, HarnessError> {
-    let harness = request
-        .harness
-        .map(|h| h.trim().to_string())
-        .filter(|h| !h.is_empty())
-        .unwrap_or_else(|| III.to_string());
+    let harness = requested_harness(request.harness);
     if harness == III {
         return router_models(deps).await;
     }
@@ -535,6 +596,56 @@ pub async fn models(
     ))
 }
 
+pub async fn commands(
+    deps: &Deps,
+    request: HarnessCommandsRequest,
+) -> Result<HarnessCommandsResponse, HarnessError> {
+    let harness = requested_harness(request.harness);
+    if harness == III {
+        return Ok(command_list(harness, None, III));
+    }
+    if !is_harness_id(&harness) {
+        return Err(HarnessError::InvalidRequest(format!(
+            "harness {harness:?} is not a harness id (a worker name)"
+        )));
+    }
+    let (snapshot, described) = describe_all(deps).await;
+    deps.routes.remember(&snapshot, targets(&described));
+    let Some((function_id, _)) = find_described(&harness, described) else {
+        return Err(HarnessError::rejected(
+            "unknown_harness",
+            format!("no harness {harness:?} on this engine; harness::harnesses::list names them"),
+            json!({ "harness": harness }),
+        ));
+    };
+    let Some(commands_fn) = commands_function(&snapshot, &function_id) else {
+        return Ok(command_list(harness, None, &function_id));
+    };
+    let answer = call_for_models(deps, &commands_fn).await?;
+    Ok(command_list(harness, answer.get("commands"), &commands_fn))
+}
+
+/// `<namespace>::harness::commands` of the describe function `describe_fn`,
+/// when the registry has it.
+fn commands_function(snapshot: &FunctionsSnapshot, describe_fn: &str) -> Option<String> {
+    let id = format!("{}{COMMANDS_SUFFIX}", namespace_of(describe_fn));
+    registered(snapshot, &id).then_some(id)
+}
+
+/// A command list from a harness's answer: the rows that carry a name, in
+/// order; a malformed row is left out and logged.
+pub fn command_list(
+    harness: String,
+    commands: Option<&Value>,
+    source: &str,
+) -> HarnessCommandsResponse {
+    let commands = rows(commands, source)
+        .into_iter()
+        .filter(|c: &SlashCommand| !c.name.trim().is_empty())
+        .collect();
+    HarnessCommandsResponse { harness, commands }
+}
+
 /// `iii`'s models: llm-router's providers and chat models, rows passed
 /// through.
 async fn router_models(deps: &Deps) -> Result<HarnessModelsResponse, HarnessError> {
@@ -569,7 +680,7 @@ async fn call_for_models(deps: &Deps, function_id: &str) -> Result<Value, Harnes
 
 /// The described harness `harness` names, with its describe function: the
 /// one the catalogue lists for the id.
-fn find_described(
+pub(crate) fn find_described(
     harness: &str,
     described: impl IntoIterator<Item = (String, Value)>,
 ) -> Option<(String, HarnessEntry)> {
@@ -621,7 +732,7 @@ fn rows<T: DeserializeOwned>(value: Option<&Value>, source: &str) -> Vec<T> {
         .filter_map(|item| match serde_json::from_value::<T>(item.clone()) {
             Ok(row) => Some(row),
             Err(error) => {
-                tracing::warn!(%source, %error, "malformed model list row left out");
+                tracing::warn!(%source, %error, "malformed list row left out");
                 None
             }
         })
@@ -702,8 +813,8 @@ pub fn session_harness(harness: Option<&str>, metadata: Option<&Map<String, Valu
         .to_string()
 }
 
-/// A send that names `iii` for a session another harness runs is refused: a
-/// conversation keeps the harness it started in.
+/// A send that names another harness than the session's stored one is
+/// refused; only `harness::switch` moves a session to another harness.
 pub fn check_session_harness(
     requested: Option<&str>,
     session_id: &str,
@@ -713,7 +824,12 @@ pub fn check_session_harness(
         Some(requested) if requested != stored => Err(HarnessError::rejected(
             "harness_mismatch",
             format!(
-                "session {session_id} runs in the {stored:?} harness, not {requested:?}; a conversation keeps the harness it started in"
+                "Session {session_id} runs in {stored:?}, not {requested:?}. {}",
+                if stored != III {
+                    "Its harness can be switched from the harness selector.".to_string()
+                } else {
+                    format!("Start a new chat in {requested} instead.")
+                }
             ),
             json!({ "session_id": session_id, "harness": stored, "requested": requested }),
         )),
@@ -836,9 +952,16 @@ impl Routes {
 /// Whether `namespace` registers its `<namespace>::harness::turn`. Owning
 /// workers register it internal, so the snapshot's internal ids count.
 pub fn turn_registered(snapshot: &FunctionsSnapshot, namespace: &str) -> bool {
-    let turn = format!("{namespace}{TURN_SUFFIX}");
-    snapshot.internal_ids.contains(&turn)
-        || snapshot.functions.iter().any(|f| f.function_id == turn)
+    registered(snapshot, &format!("{namespace}{TURN_SUFFIX}"))
+}
+
+/// Whether the registry has `function_id`, internal or not.
+pub(crate) fn registered(snapshot: &FunctionsSnapshot, function_id: &str) -> bool {
+    snapshot.internal_ids.contains(function_id)
+        || snapshot
+            .functions
+            .iter()
+            .any(|f| f.function_id == function_id)
 }
 
 /// Where a send runs ([`wanted_harness`]), with the existing session it
@@ -915,6 +1038,38 @@ pub async fn resolve_route(
 mod tests {
     use super::*;
 
+    /// chat-ux W1.2: llm-router's `pricing.tiers` (1.7.0) reaches the Chat
+    /// untouched: rows are passed through, not retyped.
+    #[test]
+    fn harnesses_models_keeps_pricing_tiers() {
+        let pricing = json!({
+            "input": 0.1, "output": 0.5, "cache_read": 0.01, "cache_write": 0.125,
+            "tiers": [{
+                "above_prompt_tokens": 100_000,
+                "input": 0.5, "output": 2.5, "cache_read": 0.05, "cache_write": 0.625
+            }]
+        });
+        let row = json!({
+            "id": "claude-haiku-5-5", "provider": "anthropic",
+            "display_name": "Claude Haiku 5.5", "context_window": 1_000_000,
+            "max_output_tokens": 128_000, "pricing": pricing,
+            "a_field_from_a_later_router": { "kept": true }
+        });
+        let list = model_list(
+            III.to_string(),
+            Some(&json!([{ "id": "anthropic", "display_name": "Anthropic" }])),
+            Some(&json!([row.clone()])),
+            "llm-router",
+        );
+        assert_eq!(list.models.len(), 1);
+        let wire = serde_json::to_value(&list).unwrap();
+        assert_eq!(wire["models"][0], row);
+        assert_eq!(
+            wire["models"][0]["pricing"]["tiers"][0]["above_prompt_tokens"],
+            100_000
+        );
+    }
+
     fn codex(state: &str) -> Value {
         json!({
             "id": "codex",
@@ -974,6 +1129,33 @@ mod tests {
             list.harnesses[4].capabilities,
             HarnessCapabilities::default()
         );
+    }
+
+    #[test]
+    fn switching_is_read_from_the_description_and_iii_offers_neither() {
+        let list = catalogue(vec![
+            (
+                "acp-agy::harness::describe",
+                json!({ "id": "acp-agy", "name": "Antigravity", "state": "ready",
+                        "capabilities": { "stop": true, "switch_from": true, "switch_to": true } }),
+            ),
+            // An older acp-client names neither flag.
+            ("codex::harness::describe", codex("ready")),
+        ]);
+        let iii = &list.harnesses[0];
+        assert!(!iii.capabilities.switch_from && !iii.capabilities.switch_to);
+        assert_eq!(list.harnesses[1].id, "acp-agy");
+        assert!(list.harnesses[1].capabilities.switch_from);
+        assert!(list.harnesses[1].capabilities.switch_to);
+        assert_eq!(list.harnesses[2].id, "codex");
+        assert!(!list.harnesses[2].capabilities.switch_from);
+        assert!(!list.harnesses[2].capabilities.switch_to);
+        // The ADE reads the keys from the wire, so both are always written.
+        let wire = serde_json::to_value(&list).unwrap();
+        assert_eq!(wire["harnesses"][0]["capabilities"]["switch_from"], false);
+        assert_eq!(wire["harnesses"][0]["capabilities"]["switch_to"], false);
+        assert_eq!(wire["harnesses"][1]["capabilities"]["switch_to"], true);
+        assert!(LIST_DESC.contains("stop, switch_from, switch_to }"));
     }
 
     #[test]
@@ -1069,6 +1251,69 @@ mod tests {
             "test",
         );
         assert!(list.providers.is_empty() && list.models.is_empty());
+    }
+
+    #[test]
+    fn a_command_list_keeps_the_named_rows_in_order() {
+        let commands = json!([
+            { "name": "review", "description": "Review the changes", "input_hint": "focus" },
+            { "name": "", "description": "Nameless" },
+            { "description": "No name" },
+            { "name": "init" },
+            "not a row"
+        ]);
+        let list = command_list("acp-codex".into(), Some(&commands), "test");
+        assert_eq!(
+            serde_json::to_value(&list).unwrap(),
+            json!({ "harness": "acp-codex", "commands": [
+                { "name": "review", "description": "Review the changes", "input_hint": "focus" },
+                { "name": "init", "description": "" },
+            ] })
+        );
+        let none = command_list("acp-codex".into(), Some(&json!({ "not": "rows" })), "test");
+        assert!(none.commands.is_empty());
+    }
+
+    // Prevents: a harness whose worker has no command list failing the
+    // Chat's `/` menu instead of listing nothing.
+    #[test]
+    fn commands_are_asked_only_of_a_namespace_that_registers_them() {
+        let without = snapshot(&[], &["acp-x::harness::describe"]);
+        assert_eq!(
+            commands_function(&without, "acp-x::harness::describe"),
+            None
+        );
+        let with = snapshot(
+            &[],
+            &["acp-x::harness::describe", "acp-x::harness::commands"],
+        );
+        assert_eq!(
+            commands_function(&with, "acp-x::harness::describe").as_deref(),
+            Some("acp-x::harness::commands")
+        );
+        let public = snapshot(&["acp-x::harness::commands"], &[]);
+        assert!(commands_function(&public, "acp-x::harness::describe").is_some());
+        assert_eq!(commands_function(&with, "acp-y::harness::describe"), None);
+    }
+
+    #[tokio::test]
+    async fn iii_lists_no_commands_without_asking_anyone() {
+        let deps = crate::functions::observe::tests::disconnected_deps();
+        for harness in [None, Some("iii".to_string()), Some("  ".to_string())] {
+            let list = commands(&deps, HarnessCommandsRequest { harness })
+                .await
+                .unwrap();
+            assert_eq!(list.harness, "iii");
+            assert!(list.commands.is_empty());
+        }
+        let bad = commands(
+            &deps,
+            HarnessCommandsRequest {
+                harness: Some("a::b".into()),
+            },
+        )
+        .await;
+        assert!(matches!(bad, Err(HarnessError::InvalidRequest(_))));
     }
 
     #[test]
@@ -1291,10 +1536,22 @@ mod tests {
     }
 
     #[test]
-    fn a_conversation_keeps_its_harness() {
+    fn a_mismatch_says_how_to_move_the_chat() {
         assert!(check_session_harness(None, "s1", "claude-code").is_ok());
         assert!(check_session_harness(Some("iii"), "s1", "iii").is_ok());
+        let message = |error: HarnessError| {
+            serde_json::from_str::<Value>(&error.to_string()).unwrap()["message"].clone()
+        };
         let error = check_session_harness(Some("iii"), "s1", "claude-code").unwrap_err();
         assert_eq!(error.rejected_code().as_deref(), Some("harness_mismatch"));
+        assert_eq!(
+            message(error),
+            "Session s1 runs in \"claude-code\", not \"iii\". Its harness can be switched from the harness selector."
+        );
+        // An iii chat cannot switch in phase 1.
+        assert_eq!(
+            message(check_session_harness(Some("acp-x"), "s1", "iii").unwrap_err()),
+            "Session s1 runs in \"iii\", not \"acp-x\". Start a new chat in acp-x instead."
+        );
     }
 }

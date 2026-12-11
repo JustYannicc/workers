@@ -1,8 +1,9 @@
 //! A spawned child's report: a harness-owned once wake on the parent, armed by
-//! an in-turn `harness::spawn` before the child is seeded. Its source is a
-//! private event the harness emits at the child's end, observed per report;
-//! the deliver hop's report gate ([`gate`]) rebuilds the report from the
-//! child's record. Agents can neither call nor observe it.
+//! an in-turn `harness::spawn`, or a direct one naming `parent_session_id`,
+//! before the child is seeded. Its source is a private event the harness emits
+//! at the child's end, observed per report; the deliver hop's report gate
+//! ([`gate`]) rebuilds the report from the child's record. Agents can neither
+//! call nor observe it.
 
 use crate::bindings::{Binding, BindingTarget, Lifecycle, OwnerScope, ReserveOutcome, SourceSpec};
 use crate::deps::Deps;
@@ -80,7 +81,7 @@ pub struct ChildEnded {
 
 /// The session a child's report is for. A direct spawn's display parent may
 /// re-task it in-turn; its turn keeps no parent link.
-fn report_parent(record: &TurnRecord) -> Option<&str> {
+pub(crate) fn report_parent(record: &TurnRecord) -> Option<&str> {
     record
         .parent
         .as_ref()
@@ -624,7 +625,7 @@ async fn close_if_parked(
     session_id: &str,
     record: &TurnRecord,
     dropped: &[Binding],
-    guard: tokio::sync::OwnedMutexGuard<()>,
+    guard: crate::locks::LockGuard,
 ) {
     // Only a report that parked the last turn leaves an exchange to end.
     let parked = dropped
@@ -721,11 +722,23 @@ pub(crate) async fn child_gone(deps: &Deps, child: &str) {
 /// What a spawn's result tells the parent about its report.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Report {
-    /// No report: a direct spawn.
+    /// No report: a direct spawn that names no parent able to take a wake.
     Off,
     On(Mode),
     /// The parent already holds `MAX_BINDINGS_PER_SESSION` bindings.
     Capacity,
+}
+
+impl Report {
+    /// The `report` a spawn's result names.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Report::Off => "off",
+            Report::On(Mode::All) => "all",
+            Report::On(Mode::Failures) => "failures",
+            Report::Capacity => "capacity",
+        }
+    }
 }
 
 pub(crate) enum Armed {
@@ -746,21 +759,25 @@ impl Armed {
 }
 
 /// Store the parent's report on `child` before the child is seeded, so no end can miss it.
+/// `parent` is the spawning turn; a direct spawn has none and reports everything.
 pub(crate) async fn arm(
     deps: &Deps,
     link: &ParentLink,
-    parent: &TurnRecord,
+    parent: Option<&TurnRecord>,
     child: &str,
     name: &str,
 ) -> Result<Armed, HarnessError> {
     let store = deps.bindings().await;
-    let report = match store.list_for_owner(&link.session_id).await {
-        Ok(owned) => spawn_mode(&owned, parent),
-        Err(error) => {
-            // A double report costs one short turn; a lost one strands the parent.
-            tracing::warn!(%error, "child report: own-wake read failed; reporting everything");
-            Mode::All
-        }
+    let report = match parent {
+        None => Mode::All,
+        Some(parent) => match store.list_for_owner(&link.session_id).await {
+            Ok(owned) => spawn_mode(&owned, parent),
+            Err(error) => {
+                // A double report costs one short turn; a lost one strands the parent.
+                tracing::warn!(%error, "child report: own-wake read failed; reporting everything");
+                Mode::All
+            }
+        },
     };
     let now = AgentMessage::now_ms();
     let binding = Binding {
@@ -832,6 +849,135 @@ pub(crate) async fn arm(
             _ => Err(e),
         },
     }
+}
+
+/// After `harness::retry` of a sub-agent's failed turn (chat-ux W3.6): arm a
+/// new once report on its parent, so the parent wakes again when the
+/// retried turn ends. Only for a child whose parent (its spawning turn's
+/// session, or the one a direct spawn named) still exists and holds no
+/// unfired report on it (an unfired one still reports the retried end). Best
+/// effort: `None` when nothing was armed. The caller holds the child's lock;
+/// the parent's is not taken.
+pub(crate) async fn rearm_for_retry(deps: &Deps, child: &TurnRecord) -> Option<Binding> {
+    let owner = report_parent(child)?;
+    crate::functions::delete_session_tree::ensure_live(deps, owner)
+        .await
+        .ok()?;
+    // A direct spawn's parent has no spawning turn: its report brings everything.
+    let parent = match &child.parent {
+        Some(link) => {
+            let timeout = deps.cfg().await.session_timeout_ms;
+            match crate::state::get_turn_unhydrated(&deps.iii, &link.session_id, timeout).await {
+                Ok(Some(parent)) => Some(parent),
+                Ok(None) => return None,
+                Err(error) => {
+                    tracing::warn!(parent = %link.session_id, %error, "retry: could not read the parent to re-arm its report");
+                    return None;
+                }
+            }
+        }
+        None => None,
+    };
+    match deps.bindings().await.list_for_owner(owner).await {
+        Ok(owned) if owned.iter().any(|b| is_report_on(b, &child.session_id)) => return None,
+        Ok(_) => {}
+        Err(error) => {
+            tracing::warn!(parent = %owner, %error, "retry: could not read the parent's reports");
+            return None;
+        }
+    }
+    let name = child_name(deps, &child.session_id).await;
+    let retry_link = ParentLink {
+        session_id: owner.to_string(),
+        turn_id: parent
+            .as_ref()
+            .map_or_else(|| child.session_id.clone(), |p| p.turn_id.clone()),
+        function_call_id: format!("retry_{}", child.turn_id),
+    };
+    match arm(deps, &retry_link, parent.as_ref(), &child.session_id, &name).await {
+        Ok(Armed::Created(b)) => Some(b),
+        Ok(Armed::Standing(_) | Armed::Capacity) => None,
+        Err(error) => {
+            tracing::warn!(parent = %owner, %error, "retry: could not re-arm the parent's report");
+            None
+        }
+    }
+}
+
+/// A sub-agent's name in its parent's report: its display name, else its
+/// title, else its id.
+async fn child_name(deps: &Deps, child: &str) -> String {
+    let summary = deps.session().await.summary(child).await.ok().flatten();
+    summary
+        .as_ref()
+        .and_then(|s| {
+            s.metadata
+                .as_ref()
+                .and_then(|m| m.get("subagent_display"))
+                .and_then(|d| d.get("name"))
+                .and_then(Value::as_str)
+                .filter(|name| !name.trim().is_empty())
+                .map(str::to_string)
+                .or_else(|| (!s.title.trim().is_empty()).then(|| s.title.clone()))
+        })
+        .unwrap_or_else(|| child.to_string())
+}
+
+/// The longest `reply_first_line` of a wake's `child_report`.
+const FIRST_LINE_MAX: usize = 200;
+
+/// The wake origin's `child_report` (chat-ux W3.6): which sub-agent ended
+/// and how, for the apps' row. Optional on the origin.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct OriginReport {
+    pub child_session_id: String,
+    pub name: String,
+    /// `done`, or `failed`: the turn failed or ran out of steps.
+    pub status: String,
+    /// From the child's turn start to its end.
+    pub duration_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_first_line: Option<String>,
+    /// The child's last stop reason, e.g. `max_turns`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_reason: Option<String>,
+}
+
+/// [`OriginReport`] of report `b` from the child's final record.
+pub fn origin_report(b: &Binding, record: &TurnRecord) -> OriginReport {
+    let ending = Ending::of(record);
+    let name = b
+        .source
+        .as_ref()
+        .and_then(|s| s.args.as_ref())
+        .and_then(|a| a["name"].as_str())
+        .unwrap_or("child")
+        .to_string();
+    let reply_first_line = ending
+        .reply
+        .as_deref()
+        .and_then(|reply| reply.lines().map(str::trim).find(|line| !line.is_empty()))
+        .map(|line| truncate_chars(line, FIRST_LINE_MAX));
+    OriginReport {
+        child_session_id: record.session_id.clone(),
+        name,
+        status: if ending.failure() { "failed" } else { "done" }.into(),
+        duration_ms: record.updated_at.saturating_sub(record.created_at).max(0),
+        error: ending.error.clone(),
+        reply_first_line,
+        stop_reason: ending.stop_reason.clone(),
+    }
+}
+
+/// [`origin_report`] for a report's wake, read from the child's record;
+/// `None` for any other binding or an unreadable record.
+pub(crate) async fn read_origin_report(deps: &Deps, b: &Binding) -> Option<Value> {
+    mode(b)?;
+    let child = child_of(b)?;
+    let record = read_turn(deps, child).await.ok()??;
+    serde_json::to_value(origin_report(b, &record)).ok()
 }
 
 /// What a report on `child` for `owner` observes: the report event of that child for that owner.
@@ -1247,6 +1393,60 @@ pub(crate) mod tests {
         assert!(
             text.ends_with("\n[+2 more of your wakes are armed.]"),
             "{text}"
+        );
+    }
+
+    /// chat-ux W3.6: the wake carries `origin.child_report`, with the
+    /// child's last stop reason.
+    #[test]
+    fn wake_origin_has_child_report() {
+        let b = report_binding("cr_t_p1_c_spawn", "s_p", "s_c", Mode::All);
+        let mut child = crate::types::turn::tests::record();
+        child.session_id = "s_c".into();
+        child.turn_id = "t_c".into();
+        child.created_at = 10_000;
+        child.updated_at = 52_500;
+        child.status = TurnStatus::Completed;
+        child.result = Some(json!(
+            "\n  Found 3 lint problems in send.ts.\nDetails follow."
+        ));
+        let done = origin_report(&b, &child);
+        assert_eq!(
+            serde_json::to_value(&done).unwrap(),
+            json!({ "child_session_id": "s_c", "name": "Reader", "status": "done",
+                    "duration_ms": 42_500, "reply_first_line": "Found 3 lint problems in send.ts." })
+        );
+
+        child.stop_reason = Some("max_turns".into());
+        let out_of_steps = origin_report(&b, &child);
+        assert_eq!(out_of_steps.status, "failed");
+        assert_eq!(out_of_steps.stop_reason.as_deref(), Some("max_turns"));
+
+        child.stop_reason = None;
+        child.status = TurnStatus::Failed;
+        child.result = None;
+        child.result_error =
+            Some("This Claude Code account reached its usage limit.\nretry later".into());
+        let failed = origin_report(&b, &child);
+        assert_eq!(failed.status, "failed");
+        assert_eq!(
+            failed.error.as_deref(),
+            Some("This Claude Code account reached its usage limit. retry later")
+        );
+        assert_eq!(failed.reply_first_line, None);
+
+        let origin = crate::functions::observer_deliver::wake_origin(
+            &b,
+            Some(serde_json::to_value(&out_of_steps).unwrap()),
+        );
+        assert_eq!(origin["notification"], true);
+        assert_eq!(origin["binding"], "cr_t_p1_c_spawn");
+        assert_eq!(origin["child_report"]["stop_reason"], "max_turns");
+        assert_eq!(origin["child_report"]["name"], "Reader");
+        let plain = crate::functions::observer_deliver::wake_origin(&b, None);
+        assert_eq!(
+            plain,
+            json!({ "notification": true, "binding": "cr_t_p1_c_spawn" })
         );
     }
 }
