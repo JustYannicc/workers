@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{FunctionSpec, register_api_fn, spec};
-use crate::api::{Api, Request, segment};
+use crate::api::{Api, Request, segment, this_node};
 
 pub const LIST_ID: &str = "tailscale::devices::list";
 pub const GET_ID: &str = "tailscale::devices::get";
@@ -355,6 +355,7 @@ fn routes_output(device: &str, body: &Value) -> RoutesOutput {
 
 /// POST `body` to the device's `rest`, then read the device back.
 async fn change(api: &Api, device: &str, rest: &str, body: Value) -> Result<Device, String> {
+    this_node::allow_device(api, device).await?;
     api.send(Request::post(device_path(device, rest)?, body))
         .await?;
     get(
@@ -377,6 +378,7 @@ pub async fn authorize(api: &Api, input: AuthorizeInput) -> Result<Device, Strin
 }
 
 pub async fn delete(api: &Api, input: DeviceInput) -> Result<DeleteOutput, String> {
+    this_node::allow_device(api, &input.device).await?;
     api.send(Request::new(
         reqwest::Method::DELETE,
         device_path(&input.device, "")?,
@@ -410,6 +412,7 @@ pub async fn tags_set(api: &Api, input: TagsInput) -> Result<Device, String> {
 }
 
 pub async fn routes_set(api: &Api, input: RoutesInput) -> Result<RoutesOutput, String> {
+    this_node::allow_device(api, &input.device).await?;
     let response = api
         .send(Request::post(
             device_path(&input.device, "/routes")?,

@@ -662,7 +662,7 @@ rules:
   - tailscale::users::list
   - tailscale::users::get
   - tailscale::tailnet::settings::get
-  - tailscale::api::get
+  # tailscale::api::get reads any admin API path, so it waits for approval.
   - tailscale::egress::status
   - tailscale::egress::verify
   # Read-only code surface (coder::*, now served by the shell worker).

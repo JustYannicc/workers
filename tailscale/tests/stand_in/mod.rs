@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
 use tailscale::api::{Api, EngineCall};
-use tailscale::config::{ApiConfig, WorkerConfig};
+use tailscale::config::{ApiConfig, SharedConfig, WorkerConfig};
 use wiremock::MockServer;
 
 #[derive(Default)]
@@ -128,10 +128,20 @@ pub struct World {
     pub server: MockServer,
     pub engine: Shared,
     pub api: Api,
+    /// The worker's settings, which a test may change while it runs.
+    pub config: SharedConfig,
 }
 
 /// A stand-in API and engine. `token_hook` is what `auth::get_token` answers.
 pub async fn world(token_hook: Option<Value>, configure: impl FnOnce(&mut ApiConfig)) -> World {
+    world_with(token_hook, |config| configure(&mut config.api)).await
+}
+
+/// [`world`], with the whole worker configuration in reach (`node_guard`, the CLI).
+pub async fn world_with(
+    token_hook: Option<Value>,
+    configure: impl FnOnce(&mut WorkerConfig),
+) -> World {
     allow_loopback();
     let server = MockServer::start().await;
     let engine: Shared = Arc::new(Mutex::new(Engine {
@@ -140,13 +150,15 @@ pub async fn world(token_hook: Option<Value>, configure: impl FnOnce(&mut ApiCon
     }));
     let mut config = WorkerConfig::default();
     config.api.base_url = server.uri();
-    configure(&mut config.api);
+    configure(&mut config);
     config.validate().expect("test configuration is valid");
-    let api = Api::new(config.into_shared(), self::engine(engine.clone()));
+    let config = config.into_shared();
+    let api = Api::new(config.clone(), self::engine(engine.clone()));
     World {
         server,
         engine,
         api,
+        config,
     }
 }
 

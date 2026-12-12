@@ -154,6 +154,10 @@ struct Kept {
     /// The etag of the version that replaced it; a different current etag means someone changed it since.
     replaced_by: Option<String>,
     kept_at: u64,
+    /// Which credential settings saved it. A version kept under other credentials (another
+    /// account or tailnet behind the same `tailnet` name) is never restored, even with force.
+    #[serde(default)]
+    credentials: String,
 }
 
 pub fn catalog() -> Vec<FunctionSpec> {
@@ -323,6 +327,12 @@ pub async fn rollback(api: &Api, input: RollbackInput) -> Result<SaveOutput, Str
     let kept = read_kept(api).await?.ok_or(
         "nothing_to_roll_back: no policy saved by this worker has been kept on this tailnet",
     )?;
+    if kept.credentials != credentials(api) {
+        return Err(
+            "conflict: the kept version was saved under other credential settings, maybe another account's tailnet; it is not restored, even with force=true"
+                .to_string(),
+        );
+    }
     if kept.id != input.rollback_id.trim() {
         return Err(format!(
             "conflict: `{}` is not the version kept for rollback; the last save's rollback_id is `{}`",
@@ -387,6 +397,7 @@ async fn save(
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0),
+        credentials: credentials(api),
     };
     write_kept(api, previous.as_ref(), &kept).await?;
 
@@ -443,6 +454,15 @@ fn rollback_id(policy: &str, etag: &str) -> String {
         .chain_update(etag.as_bytes())
         .finalize();
     digest.iter().take(8).map(|b| format!("{b:02x}")).collect()
+}
+
+/// A short digest of the credential settings (their references, never a secret's value).
+fn credentials(api: &Api) -> String {
+    crate::api::credentials::fingerprint(&api.settings())
+        .iter()
+        .take(8)
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 fn state_key(api: &Api) -> String {

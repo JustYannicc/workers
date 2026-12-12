@@ -43,6 +43,9 @@ pub enum NodeAction {
     AccountSwitch,
     /// `update`: install a new client, which restarts it.
     Update,
+    /// Admin-API changes to the device this worker runs on (`devices::*` writes and their
+    /// `api::call` paths), and suspending or deleting the user who owns it.
+    ThisDevice,
 }
 
 impl NodeAction {
@@ -58,6 +61,7 @@ impl NodeAction {
             Self::Down => "down",
             Self::AccountSwitch => "account-switch",
             Self::Update => "update",
+            Self::ThisDevice => "this-device",
         }
     }
 }
@@ -69,7 +73,8 @@ pub struct NodeGuard {
     /// such as the routes the host's own services depend on.
     pub protected_ports: Vec<u16>,
     /// Node-wide changes the worker refuses outright: `reset`, `funnel`, `exit-node`,
-    /// `shields`, `prefs`, `logout`, `login`, `down`, `account-switch`, `update`.
+    /// `shields`, `prefs`, `logout`, `login`, `down`, `account-switch`, `update`,
+    /// `this-device`.
     pub refuse: Vec<NodeAction>,
 }
 

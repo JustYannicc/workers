@@ -12,7 +12,7 @@ use serde_json::{Map, Value, json};
 
 use super::devices::strings;
 use super::{FunctionSpec, register_api_fn, spec};
-use crate::api::{Api, Request, segment};
+use crate::api::{Api, Request, segment, this_node};
 
 pub const DNS_GET_ID: &str = "tailscale::dns::config::get";
 pub const DNS_SET_ID: &str = "tailscale::dns::config::set";
@@ -471,6 +471,7 @@ pub async fn users_approve(api: &Api, input: UserInput) -> Result<User, String> 
 }
 
 pub async fn users_suspend(api: &Api, input: UserInput) -> Result<User, String> {
+    this_node::allow_user(api, &input.user).await?;
     user_action(api, &input.user, "/suspend", json!({})).await
 }
 
@@ -479,6 +480,7 @@ pub async fn users_restore(api: &Api, input: UserInput) -> Result<User, String> 
 }
 
 pub async fn users_delete(api: &Api, input: UserInput) -> Result<UserDeleteOutput, String> {
+    this_node::allow_user(api, &input.user).await?;
     api.send(Request::post(user_path(&input.user, "/delete")?, json!({})))
         .await?;
     Ok(UserDeleteOutput {

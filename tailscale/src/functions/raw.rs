@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{FunctionSpec, register_api_fn, spec};
-use crate::api::{Api, Body, HUJSON, Request, Response, check_path, secrets};
+use crate::api::{Api, Body, HUJSON, Request, Response, check_path, secrets, this_node};
 
 pub const GET_ID: &str = "tailscale::api::get";
 pub const CALL_ID: &str = "tailscale::api::call";
@@ -142,6 +142,19 @@ fn mints_credential(method: &Method, path: &str) -> bool {
         )
 }
 
+/// A write to a device, or suspending or deleting a user, passes the node guard first.
+async fn guard_this_node(api: &Api, method: &Method, path: &str) -> Result<(), String> {
+    if *method == Method::GET {
+        return Ok(());
+    }
+    let parts: Vec<&str> = path.trim_matches('/').split('/').collect();
+    match parts.as_slice() {
+        ["device", device, ..] => this_node::allow_device(api, device).await,
+        ["users", user, "suspend" | "delete"] => this_node::allow_user(api, user).await,
+        _ => Ok(()),
+    }
+}
+
 fn output(
     response: Response,
     stored: Option<String>,
@@ -176,6 +189,7 @@ pub async fn call(api: &Api, input: CallInput) -> Result<RawOutput, String> {
         HttpMethod::Patch => Method::PATCH,
         HttpMethod::Delete => Method::DELETE,
     };
+    guard_this_node(api, &method, &input.path).await?;
     let store_as = input.store_secret_as.filter(|name| !name.is_empty());
     if store_as.is_some() && !mints_credential(&method, &input.path) {
         return Err(format!(

@@ -253,7 +253,7 @@ fn is_missing_function(error: &str) -> bool {
     lower.contains("function_not_found") || lower.contains("function not found")
 }
 
-fn fingerprint(settings: &ApiConfig) -> [u8; 32] {
+pub(crate) fn fingerprint(settings: &ApiConfig) -> [u8; 32] {
     let mut hash = Sha256::new();
     for part in [
         &settings.base_url,

@@ -1,0 +1,123 @@
+//! The `this-device` part of the node guard: admin-API writes that would cut off the
+//! node this worker runs on.
+//!
+//! The admin API can expire, delete, rename, retag or re-route any device, and suspend or
+//! delete any user. Aimed at the node the worker runs on, or at the user that owns it, one
+//! such call takes the machine off the tailnet. With `this-device` in `node_guard.refuse`,
+//! those calls are refused before anything is sent. The node is read from the local
+//! client (`tailscale status --json`); when it cannot be read, or the API cannot say which
+//! node a device id names, the call is refused too.
+
+use serde_json::Value;
+
+use super::{Api, Request, segment};
+use crate::config::WorkerConfig;
+use crate::functions::{node::status_json, string_at};
+use crate::guard::NodeAction;
+
+/// Tagged nodes belong to no person; the local client names their user this.
+const TAGGED: &str = "tagged-devices";
+
+struct ThisNode {
+    /// The stable node id (`nXXXXCNTRL`), which the admin API calls `nodeId`.
+    node_id: String,
+    /// The owner's login name; empty for a tagged node.
+    login: String,
+}
+
+fn guarded(config: &WorkerConfig) -> bool {
+    config.node_guard.refuse.contains(&NodeAction::ThisDevice)
+}
+
+fn refused(what: &str) -> String {
+    format!(
+        "refused: {what}; this worker's node_guard setting refuses `this-device`, whoever calls"
+    )
+}
+
+async fn this_node(config: &WorkerConfig) -> Result<ThisNode, String> {
+    let status = status_json(config).await.map_err(|error| {
+        refused(&format!(
+            "the node this worker runs on could not be read ({error}), so no device or user change is sent"
+        ))
+    })?;
+    let node_id = string_at(&status, "/Self/ID").unwrap_or_default();
+    if node_id.is_empty() {
+        return Err(refused(
+            "the local client did not say which node this is, so no device or user change is sent",
+        ));
+    }
+    let user_id = status
+        .pointer("/Self/UserID")
+        .map(|id| match id {
+            Value::String(id) => id.clone(),
+            other => other.to_string(),
+        })
+        .unwrap_or_default();
+    let login = string_at(&status, &format!("/User/{user_id}/LoginName"))
+        .filter(|login| login != TAGGED)
+        .unwrap_or_default();
+    Ok(ThisNode { node_id, login })
+}
+
+/// Refuses a change to `device` when it is the node this worker runs on.
+pub async fn allow_device(api: &Api, device: &str) -> Result<(), String> {
+    let config = api.worker();
+    if !guarded(&config) {
+        return Ok(());
+    }
+    let me = this_node(&config).await?;
+    let device = segment("device", device)?;
+    let named = if device == me.node_id {
+        me.node_id.clone()
+    } else {
+        // The API also takes a device's numeric id; ask it which node that is.
+        let answer = api
+            .send(Request::get(format!("/device/{device}")))
+            .await
+            .map_err(|error| {
+                refused(&format!(
+                    "could not tell whether device `{device}` is the node this worker runs on ({error})"
+                ))
+            })?;
+        string_at(&answer.body, "/nodeId").unwrap_or_default()
+    };
+    if named == me.node_id {
+        return Err(refused(&format!(
+            "device `{device}` is the node this worker runs on"
+        )));
+    }
+    Ok(())
+}
+
+/// Refuses suspending or deleting `user` when it owns the node this worker runs on.
+pub async fn allow_user(api: &Api, user: &str) -> Result<(), String> {
+    let config = api.worker();
+    if !guarded(&config) {
+        return Ok(());
+    }
+    let me = this_node(&config).await?;
+    if me.login.is_empty() {
+        return Ok(());
+    }
+    let user = segment("user", user)?;
+    let login = if user.eq_ignore_ascii_case(&me.login) {
+        me.login.clone()
+    } else {
+        let answer = api
+            .send(Request::get(format!("/users/{user}")))
+            .await
+            .map_err(|error| {
+                refused(&format!(
+                    "could not tell whether user `{user}` owns the node this worker runs on ({error})"
+                ))
+            })?;
+        string_at(&answer.body, "/loginName").unwrap_or_default()
+    };
+    if login.eq_ignore_ascii_case(&me.login) {
+        return Err(refused(&format!(
+            "user `{user}` owns the node this worker runs on"
+        )));
+    }
+    Ok(())
+}

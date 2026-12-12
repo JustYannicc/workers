@@ -9,6 +9,7 @@
 pub mod credentials;
 pub mod hujson;
 pub mod secrets;
+pub mod this_node;
 
 use std::future::Future;
 use std::pin::Pin;
@@ -136,6 +137,11 @@ impl Api {
 
     pub fn settings(&self) -> ApiConfig {
         self.config.load().api.clone()
+    }
+
+    /// The worker's settings as they are now, for the node guard.
+    pub fn worker(&self) -> std::sync::Arc<crate::config::WorkerConfig> {
+        self.config.load_full()
     }
 
     pub fn engine(&self) -> &EngineCall {

@@ -395,3 +395,39 @@ async fn a_cleanup_cut_short_runs_again() {
     assert!(error.starts_with("nothing_to_roll_back:"), "{error}");
     assert_eq!(tailnet.lock().unwrap().saves, 0);
 }
+
+#[tokio::test]
+async fn a_version_kept_under_other_credentials_is_never_restored() {
+    let (w, tailnet) = tailnet(vec![]).await;
+    let read = policy::get(&w.api, GetInput {}).await.unwrap();
+    let saved = policy::set(
+        &w.api,
+        SetInput {
+            policy: CLOSED.into(),
+            etag: read.etag,
+        },
+    )
+    .await
+    .unwrap();
+    let before = w.config.load_full();
+    // The settings now name another credential, maybe another account's tailnet.
+    let mut other = (*before).clone();
+    other.api.api_key = "secret://OTHER_TAILNET_KEY".into();
+    w.config.store(Arc::new(other));
+    let rollback = || {
+        policy::rollback(
+            &w.api,
+            RollbackInput {
+                rollback_id: saved.rollback_id.clone(),
+                force: true,
+            },
+        )
+    };
+    let error = rollback().await.unwrap_err();
+    assert!(error.contains("other credential settings"), "{error}");
+    assert_eq!(tailnet.lock().unwrap().policy, CLOSED, "nothing was saved");
+
+    w.config.store(before);
+    rollback().await.unwrap();
+    assert_eq!(tailnet.lock().unwrap().policy, TODAY);
+}
