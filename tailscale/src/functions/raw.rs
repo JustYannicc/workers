@@ -130,7 +130,8 @@ fn check_target(path: &str) -> Result<(), String> {
 /// The access policy is saved only through `policy::set`, which validates it, runs the
 /// required tests, checks its version and keeps the one it replaces.
 fn check_write(method: &Method, path: &str) -> Result<(), String> {
-    let parts: Vec<&str> = path.trim_matches('/').split('/').collect();
+    let lower = path.to_ascii_lowercase();
+    let parts: Vec<&str> = lower.trim_matches('/').split('/').collect();
     if *method != Method::GET && matches!(parts.as_slice(), ["tailnet", _, "acl"]) {
         return Err(
             "invalid_request: the access policy is saved with tailscale::policy::set, which validates it and keeps the version it replaces (nothing was sent)"
@@ -160,13 +161,23 @@ async fn guard_this_node(api: &Api, method: &Method, path: &str) -> Result<(), S
     if *method == Method::GET {
         return Ok(());
     }
-    let parts: Vec<&str> = path.trim_matches('/').split('/').collect();
+    // Matched whatever their case, in case the API reads them so.
+    let lower = path.to_ascii_lowercase();
+    let parts: Vec<&str> = lower.trim_matches('/').split('/').collect();
+    let original: Vec<&str> = path.trim_matches('/').split('/').collect();
     match parts.as_slice() {
-        ["device", device, ..] => this_node::allow_device(api, device).await,
-        ["users", user, "suspend" | "delete"] => this_node::allow_user(api, user).await,
-        ["tailnet", _] | ["tailnet", _, "tailnet" | "settings" | "dns", ..] => {
-            this_node::allow_tailnet_write(api, path)
+        ["device", _, ..] => this_node::allow_device(api, original[1]).await,
+        ["tailnet", _, "services", _, "device", _, ..] => {
+            this_node::allow_device(api, original[5]).await
         }
+        ["users", _, "suspend" | "delete"] => this_node::allow_user(api, original[1]).await,
+        ["tailnet", _]
+        | [
+            "tailnet",
+            _,
+            "tailnet" | "settings" | "dns" | "services" | "device-attributes",
+            ..,
+        ] => this_node::allow_tailnet_write(api, path),
         _ => Ok(()),
     }
 }

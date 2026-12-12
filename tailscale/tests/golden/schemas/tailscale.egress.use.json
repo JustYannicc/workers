@@ -146,7 +146,7 @@
         ]
       },
       "proxy": {
-        "description": "The route's SOCKS5 proxy (`socks5h`: names resolve through the exit node too).",
+        "description": "The route's SOCKS5 proxy (`socks5h`: the route's node resolves names, through the exit node when it offers DNS).",
         "type": "string"
       },
       "reason": {

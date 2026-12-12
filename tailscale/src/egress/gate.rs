@@ -26,8 +26,23 @@ use tokio::time::Instant;
 /// `ipn.Running`.
 const RUNNING: i64 = 6;
 /// `NotifyInitialState | NotifyInitialPrefs`: the first message carries the state and prefs;
-/// `NotifyNoNetMap`: no network maps, which on a big tailnet could make the watch lag and be cut.
-const MASK: u32 = 2 | 4 | 1 << 13;
+/// `NotifyNoNetMap`: no network maps, which on a big tailnet could make the watch lag and be cut;
+/// `NotifyPeerChanges | NotifyPeerPatches`: peers replaced or removed, with routine updates
+/// (online, endpoints) kept apart as patches this watch ignores.
+const MASK: u32 = 2 | 4 | 1 << 13 | 1 << 12 | 1 << 15;
+
+/// Whether a peer, as the bus sends it, still carries the routes an exit node needs. Without
+/// them the daemon has no route for the traffic and its proxy dials directly.
+fn offers_exit(node: &Value) -> bool {
+    let allowed: Vec<&str> = node
+        .get("AllowedIPs")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    allowed.contains(&"0.0.0.0/0") && allowed.contains(&"::/0")
+}
 
 /// How long an up verdict holds the gate open unless a pass renews it: long enough for a pass
 /// over `routes` routes each slow to answer, short enough that a loop that stopped closes it.
@@ -201,6 +216,30 @@ async fn follow(socket: &std::path::Path, gate: &Gate) -> Result<(), String> {
             if gate.running.swap(running, Ordering::SeqCst) && !running {
                 gate.close();
             }
+        }
+        // The exit node in use stopped offering its routes (unapproved, turned off, expired).
+        let exit = exit_node.as_deref().unwrap_or_default();
+        if !exit.is_empty()
+            && notify
+                .get("PeersChanged")
+                .and_then(Value::as_array)
+                .is_some_and(|nodes| {
+                    nodes.iter().any(|node| {
+                        node.get("StableID").and_then(Value::as_str) == Some(exit)
+                            && !offers_exit(node)
+                    })
+                })
+        {
+            gate.close();
+        }
+        // A removal names a peer by a number this watch cannot tie to the exit node: any removal
+        // closes the gate, and the next pass opens it again if the exit node is still there.
+        if notify
+            .get("PeersRemoved")
+            .and_then(Value::as_array)
+            .is_some_and(|removed| !removed.is_empty())
+        {
+            gate.close();
         }
         if let Some(prefs) = notify.get("Prefs").filter(|p| p.is_object()) {
             let id = prefs

@@ -43,18 +43,20 @@ if "outbound-http-proxy-listen" in opts:
     h2, p2 = opts["outbound-http-proxy-listen"].rsplit(":", 1)
     threading.Thread(target=listen, args=(h2, p2), daemon=True).start()
 STATES = {"NoState": 0, "NeedsLogin": 2, "NeedsMachineAuth": 3, "Stopped": 4, "Starting": 5, "Running": 6}
-last = [(2, "")]
+last = [(2, "", True)]
 def read_state():
     try:
         with open(os.path.join(opts["statedir"], "status.json")) as f:
             st = json.load(f)
     except FileNotFoundError:
-        return (2, "")
+        return (2, "", True)
     except Exception:
         return last[0]
     peers = (st.get("Peer") or {}).values()
-    exit_id = next((p.get("HostName", "") for p in peers if p.get("ExitNode")), "")
-    last[0] = (STATES.get(st.get("BackendState", ""), 0), exit_id)
+    in_use = next((p for p in peers if p.get("ExitNode")), {})
+    exit_id = in_use.get("HostName", "")
+    offers = in_use.get("ExitNodeOption", True)
+    last[0] = (STATES.get(st.get("BackendState", ""), 0), exit_id, offers)
     return last[0]
 def bus(c):
     try:
@@ -67,17 +69,23 @@ def bus(c):
         c.sendall(b"HTTP/1.0 200 OK\r\nContent-Type: application/json\r\n\r\n")
         # Tells the test the worker follows the bus now.
         open(os.path.join(opts["statedir"], "bus.connected"), "w").close()
-        state, exit_id = read_state()
+        state, exit_id, offers = read_state()
         c.sendall((json.dumps({"State": state, "Prefs": {"ExitNodeID": exit_id}}) + "\n").encode())
         while True:
             time.sleep(0.01)
-            s2, e2 = read_state()
+            s2, e2, o2 = read_state()
             if s2 != state:
                 c.sendall((json.dumps({"State": s2}) + "\n").encode())
                 state = s2
             if e2 != exit_id:
                 c.sendall((json.dumps({"Prefs": {"ExitNodeID": e2}}) + "\n").encode())
                 exit_id = e2
+            if o2 != offers:
+                # The exit node's routes are approved or withdrawn: its node is replaced.
+                routes = ["100.64.0.1/32"] + (["0.0.0.0/0", "::/0"] if o2 else [])
+                node = {"StableID": exit_id, "AllowedIPs": routes}
+                c.sendall((json.dumps({"PeersChanged": [node]}) + "\n").encode())
+                offers = o2
     except OSError:
         pass
     finally:

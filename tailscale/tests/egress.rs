@@ -678,3 +678,24 @@ async fn a_changed_state_folder_restarts_the_route_there() {
     }
     assert!(args.exists(), "not restarted: {:?}", status(&rig));
 }
+
+#[tokio::test]
+async fn an_exit_node_that_stops_offering_its_routes_closes_the_gate_at_once() {
+    let rig = rig(OnDown::FailClosed, &["home"]).await;
+    bring_up(&rig, &[("home", true, true)]).await;
+    assert!(status(&rig).up);
+    let mut open = open_through_gate(rig.port).await;
+
+    // Still in use and online, but its exit routes are gone (unapproved, or turned off): the
+    // daemon would dial directly. No pass runs.
+    write_state(
+        &rig.dir,
+        json!({"BackendState": "Running", "Peer": {"nodekey:0": {
+            "HostName": "home", "DNSName": "home.example.ts.net.", "TailscaleIPs": ["100.64.0.1"],
+            "Online": true, "ExitNodeOption": false, "ExitNode": true}}}),
+    );
+    assert!(closed(&mut open).await, "cut on the bus's word");
+    assert!(!gate_forwards(rig.port).await);
+    rig.egress.tick().await;
+    assert!(!status(&rig).up, "and a pass keeps it down");
+}

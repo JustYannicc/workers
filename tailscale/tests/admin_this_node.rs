@@ -352,6 +352,12 @@ async fn tailnet_wide_https_and_magicdns_stay_on() {
             json!({"dns": []}),
         ),
         (HttpMethod::Delete, "/tailnet/-/tailnet", json!(null)),
+        (HttpMethod::Patch, "/tailnet/-/SETTINGS", json!({})),
+        (
+            HttpMethod::Delete,
+            "/tailnet/-/services/svc:web",
+            json!(null),
+        ),
         (HttpMethod::Delete, "/tailnet/-", json!(null)),
     ] {
         let body = (!body.is_null()).then_some(body);
