@@ -66,7 +66,7 @@ publicly; stopping a Serve route removes it. The worker never runs `serve reset`
   `policy::set` the etag from `policy::get`, and undo with `policy::rollback`.
 - No function returns a key (`keys::create` gives `secret://NAME`); `api::*` is
   for endpoints the typed functions miss. Egress proxies fail closed.
-- A `refused:` answer is the operator's `node_guard`: final, for every caller.
+- A `refused:` answer is the operator's `node_guard`, an allow-list: final, for every caller.
 
 ## Functions
 

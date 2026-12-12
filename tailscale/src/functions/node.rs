@@ -170,6 +170,12 @@ pub struct ConfigurationOutput {
     pub default_https_port: u16,
     /// Whether public Funnel shares are permitted by the operator.
     pub allow_funnel: bool,
+    /// The node guard in force (an allow-list of serve ports and node-wide actions); `null`
+    /// when nothing is guarded.
+    pub node_guard: Option<crate::guard::NodeGuard>,
+    /// Whether this machine requires a guard (`III_TAILSCALE_NODE_GUARD=required`): then the
+    /// guard above holds until the worker restarts.
+    pub node_guard_required: bool,
     /// Per-command timeout for the Tailscale CLI.
     pub command_timeout_ms: u64,
     /// Active Serve and Funnel routes on this node.
@@ -495,6 +501,8 @@ async fn configuration(
         console_url: config.console_url.clone(),
         default_https_port: config.default_https_port,
         allow_funnel: config.allow_funnel,
+        node_guard: config.node_guard.clone(),
+        node_guard_required: crate::guard::required(),
         command_timeout_ms: config.command_timeout_ms,
         routes: normalize_routes(&serve_config),
         serve_config,
@@ -655,6 +663,9 @@ async fn ip(config: &WorkerConfig, input: IpInput) -> Result<IpOutput, String> {
         .peer
         .map(|p| p.trim().to_string())
         .filter(|p| !p.is_empty());
+    if peer.as_deref().is_some_and(|p| p.starts_with('-')) {
+        return Err("invalid_request: peer must not start with `-`".to_string());
+    }
     let text = match &peer {
         Some(target) => run_text(config, &["ip", target]).await?,
         None => run_text(config, &["ip"]).await?,
@@ -909,10 +920,14 @@ mod tests {
     async fn down_logout_and_login_can_be_refused_whoever_calls() {
         let config = WorkerConfig {
             tailscale_binary: "/nonexistent/tailscale".into(),
-            node_guard: NodeGuard {
-                protected_ports: vec![],
-                refuse: vec![NodeAction::Down, NodeAction::Logout, NodeAction::Login],
-            },
+            node_guard: Some(NodeGuard {
+                ports: vec![],
+                allow: NodeAction::all_but(&[
+                    NodeAction::Down,
+                    NodeAction::Logout,
+                    NodeAction::Login,
+                ]),
+            }),
             ..WorkerConfig::default()
         };
         assert!(
@@ -1011,5 +1026,22 @@ mod tests {
             Some("1.99.0")
         );
         assert!(parse_upstream("1.98.8").is_none());
+    }
+
+    #[tokio::test]
+    async fn an_ip_argument_is_never_read_as_a_flag() {
+        let config = WorkerConfig {
+            tailscale_binary: "/nonexistent/tailscale".into(),
+            ..WorkerConfig::default()
+        };
+        let error = ip(
+            &config,
+            IpInput {
+                peer: Some("--help".into()),
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(error.contains("must not start with `-`"), "{error}");
     }
 }

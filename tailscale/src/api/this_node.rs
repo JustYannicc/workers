@@ -26,12 +26,12 @@ struct ThisNode {
 }
 
 fn guarded(config: &WorkerConfig) -> bool {
-    config.node_guard.refuse.contains(&NodeAction::ThisDevice)
+    crate::guard::refuses(config, NodeAction::ThisDevice)
 }
 
 fn refused(what: &str) -> String {
     format!(
-        "refused: {what}; this worker's node_guard setting refuses `this-device`, whoever calls"
+        "refused: {what}; this worker's node_guard setting does not allow `this-device`, whoever calls"
     )
 }
 

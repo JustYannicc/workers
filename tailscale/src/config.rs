@@ -29,9 +29,9 @@ pub struct WorkerConfig {
     pub api: ApiConfig,
     /// Egress routes: programs' traffic out through a chosen exit node (`tailscale::egress::*`).
     pub egress: crate::egress::config::EgressConfig,
-    /// What the worker refuses to change on this node, whoever calls: protected serve ports
-    /// and node-wide actions.
-    pub node_guard: crate::guard::NodeGuard,
+    /// What the worker may change on this node, whoever calls: an allow-list of serve ports
+    /// and node-wide actions. Unset, nothing is guarded.
+    pub node_guard: Option<crate::guard::NodeGuard>,
 }
 
 impl Default for WorkerConfig {
@@ -44,7 +44,7 @@ impl Default for WorkerConfig {
             command_timeout_ms: 20_000,
             api: ApiConfig::default(),
             egress: crate::egress::config::EgressConfig::default(),
-            node_guard: crate::guard::NodeGuard::default(),
+            node_guard: None,
         }
     }
 }

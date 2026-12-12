@@ -12,7 +12,7 @@ use tailscale::functions::raw::{self, CallInput, HttpMethod};
 use tailscale::functions::tailnet::{
     self, DnsConfig, DnsSetInput, SettingsSetInput, TailnetSettings, UserInput,
 };
-use tailscale::guard::NodeAction;
+use tailscale::guard::{NodeAction, NodeGuard};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, ResponseTemplate};
 
@@ -63,7 +63,10 @@ async fn guarded(name: &str, status: serde_json::Value) -> World {
     let cli = fake_cli(name, status);
     world_with(hook_token(), |config| {
         config.tailscale_binary = cli.display().to_string();
-        config.node_guard.refuse = vec![NodeAction::ThisDevice];
+        config.node_guard = Some(NodeGuard {
+            ports: vec![],
+            allow: NodeAction::all_but(&[NodeAction::ThisDevice]),
+        });
     })
     .await
 }
@@ -202,7 +205,10 @@ async fn the_owner_of_this_node_is_not_suspended_or_deleted() {
 async fn an_unreadable_node_refuses_rather_than_guesses() {
     let w = world_with(hook_token(), |config| {
         config.tailscale_binary = "/nonexistent/tailscale".into();
-        config.node_guard.refuse = vec![NodeAction::ThisDevice];
+        config.node_guard = Some(NodeGuard {
+            ports: vec![],
+            allow: NodeAction::all_but(&[NodeAction::ThisDevice]),
+        });
     })
     .await;
     let error = devices::delete(

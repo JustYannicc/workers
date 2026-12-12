@@ -244,11 +244,13 @@ async fn file_targets(config: &WorkerConfig, _: EmptyInput) -> Result<FileTarget
 }
 
 async fn file_send(config: &WorkerConfig, input: FileSendInput) -> Result<CommandOutput, String> {
+    crate::guard::allow(config, crate::guard::NodeAction::FileSend)?;
     if input.paths.is_empty() {
         return Err("paths must contain at least one file".to_string());
     }
     for path in &input.paths {
         validate_absolute(path, "each path")?;
+        crate::guard::allow_path(config, path)?;
         if !Path::new(path.trim()).is_file() {
             return Err(format!("{path} is not a file on this host"));
         }
@@ -273,7 +275,9 @@ async fn file_receive(
     config: &WorkerConfig,
     input: FileReceiveInput,
 ) -> Result<CommandOutput, String> {
+    crate::guard::allow(config, crate::guard::NodeAction::FileReceive)?;
     validate_absolute(&input.directory, "directory")?;
+    crate::guard::allow_path(config, &input.directory)?;
     if !Path::new(input.directory.trim()).is_dir() {
         return Err("directory must exist on this host".to_string());
     }
@@ -289,9 +293,12 @@ async fn file_receive(
 }
 
 async fn cert(config: &WorkerConfig, input: CertInput) -> Result<CertOutput, String> {
+    crate::guard::allow(config, crate::guard::NodeAction::Cert)?;
     let domain = validate_name(&input.domain, "domain")?;
     validate_absolute(&input.cert_file, "cert_file")?;
     validate_absolute(&input.key_file, "key_file")?;
+    crate::guard::allow_path(config, &input.cert_file)?;
+    crate::guard::allow_path(config, &input.key_file)?;
     let cert_file = input.cert_file.trim().to_string();
     let key_file = input.key_file.trim().to_string();
     let output = run_text(
@@ -339,8 +346,10 @@ async fn drive_share(
     config: &WorkerConfig,
     input: DriveShareInput,
 ) -> Result<DriveListOutput, String> {
+    crate::guard::allow(config, crate::guard::NodeAction::Drive)?;
     let name = validate_name(&input.name, "name")?;
     validate_absolute(&input.path, "path")?;
+    crate::guard::allow_path(config, &input.path)?;
     let path = input.path.trim().to_string();
     run_text(config, &["drive", "share", &name, &path]).await?;
     drive_list(config, EmptyInput::default()).await
@@ -350,6 +359,7 @@ async fn drive_unshare(
     config: &WorkerConfig,
     input: DriveUnshareInput,
 ) -> Result<DriveListOutput, String> {
+    crate::guard::allow(config, crate::guard::NodeAction::Drive)?;
     let name = validate_name(&input.name, "name")?;
     run_text(config, &["drive", "unshare", &name]).await?;
     drive_list(config, EmptyInput::default()).await
@@ -384,5 +394,91 @@ mod tests {
         assert!(validate_name("phone", "target").is_ok());
         assert!(validate_name("--targets", "target").is_err());
         assert!(validate_name("two words", "target").is_err());
+    }
+
+    use crate::guard::{NodeAction, NodeGuard};
+
+    fn guarded(allow: Vec<NodeAction>) -> WorkerConfig {
+        WorkerConfig {
+            // Never reached: every case below is refused before the CLI runs.
+            tailscale_binary: "/nonexistent/tailscale".into(),
+            node_guard: Some(NodeGuard {
+                ports: vec![],
+                allow,
+            }),
+            ..WorkerConfig::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn file_writes_are_refused_unless_the_guard_allows_them() {
+        let locked = guarded(vec![]);
+        let cert_in = || CertInput {
+            domain: "node.example.ts.net".into(),
+            cert_file: "/etc/ssl/node.crt".into(),
+            key_file: "/etc/ssl/node.key".into(),
+        };
+        assert!(
+            cert(&locked, cert_in())
+                .await
+                .unwrap_err()
+                .contains("`cert`")
+        );
+        let receive = || FileReceiveInput {
+            directory: "/tmp".into(),
+            conflict: Conflict::default(),
+            wait: false,
+        };
+        assert!(
+            file_receive(&locked, receive())
+                .await
+                .unwrap_err()
+                .contains("`file-receive`")
+        );
+        let send = || FileSendInput {
+            paths: vec!["/etc/hosts".into()],
+            target: "laptop".into(),
+            name: None,
+        };
+        assert!(
+            file_send(&locked, send())
+                .await
+                .unwrap_err()
+                .contains("`file-send`")
+        );
+        let share = || DriveShareInput {
+            name: "docs".into(),
+            path: "/home".into(),
+        };
+        assert!(
+            drive_share(&locked, share())
+                .await
+                .unwrap_err()
+                .contains("`drive`")
+        );
+        assert!(
+            drive_unshare(
+                &locked,
+                DriveUnshareInput {
+                    name: "docs".into()
+                }
+            )
+            .await
+            .unwrap_err()
+            .contains("`drive`")
+        );
+
+        // Allowed, they still keep to the guard's folder.
+        let open = guarded(vec![
+            NodeAction::Cert,
+            NodeAction::FileReceive,
+            NodeAction::FileSend,
+            NodeAction::Drive,
+        ]);
+        let outside = |e: String| e.starts_with("refused:") && e.contains("outside");
+        assert!(outside(cert(&open, cert_in()).await.unwrap_err()));
+        assert!(outside(file_receive(&open, receive()).await.unwrap_err()));
+        assert!(outside(file_send(&open, send()).await.unwrap_err()));
+        assert!(outside(drive_share(&open, share()).await.unwrap_err()));
     }
 }

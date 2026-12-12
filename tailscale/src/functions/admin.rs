@@ -216,6 +216,7 @@ async fn bugreport(
     config: &WorkerConfig,
     input: BugreportInput,
 ) -> Result<BugreportOutput, String> {
+    crate::guard::allow(config, crate::guard::NodeAction::Bugreport)?;
     let mut args = vec!["bugreport".to_string()];
     if input.diagnose {
         args.push("--diagnose".to_string());
@@ -273,5 +274,24 @@ mod tests {
         assert_eq!(accounts[0].id, "d5a5");
         assert!(accounts[0].nickname.is_none());
         assert!(accounts[0].selected);
+    }
+
+    #[tokio::test]
+    async fn a_bugreport_is_refused_unless_the_guard_allows_it() {
+        let config = WorkerConfig {
+            tailscale_binary: "/nonexistent/tailscale".into(),
+            node_guard: Some(crate::guard::NodeGuard::default()),
+            ..WorkerConfig::default()
+        };
+        let error = bugreport(
+            &config,
+            BugreportInput {
+                note: None,
+                diagnose: false,
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(error.contains("`bugreport`"), "{error}");
     }
 }

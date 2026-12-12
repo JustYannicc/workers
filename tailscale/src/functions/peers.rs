@@ -517,10 +517,10 @@ mod tests {
     fn refusing(actions: Vec<NodeAction>) -> WorkerConfig {
         WorkerConfig {
             tailscale_binary: "/nonexistent/tailscale".into(),
-            node_guard: NodeGuard {
-                protected_ports: vec![],
-                refuse: actions,
-            },
+            node_guard: Some(NodeGuard {
+                ports: vec![],
+                allow: NodeAction::all_but(&actions),
+            }),
             ..WorkerConfig::default()
         }
     }

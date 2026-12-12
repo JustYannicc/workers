@@ -823,10 +823,10 @@ mod tests {
         WorkerConfig {
             // Never reached: every case below is refused before the CLI runs.
             tailscale_binary: "/nonexistent/tailscale".into(),
-            node_guard: NodeGuard {
-                protected_ports: vec![443, 8443],
-                refuse: vec![NodeAction::Reset, NodeAction::Funnel],
-            },
+            node_guard: Some(NodeGuard {
+                ports: vec![10000],
+                allow: NodeAction::all_but(&[NodeAction::Reset, NodeAction::Funnel]),
+            }),
             ..WorkerConfig::default()
         }
     }
@@ -949,10 +949,10 @@ mod tests {
         .unwrap();
         let config = WorkerConfig {
             tailscale_binary: fake_cli(&dir),
-            node_guard: NodeGuard {
-                protected_ports: vec![443],
-                refuse: vec![],
-            },
+            node_guard: Some(NodeGuard {
+                ports: vec![10000, 11000, 12000],
+                allow: NodeAction::ALL.to_vec(),
+            }),
             ..WorkerConfig::default()
         };
         let error = serve_reset(&config, ResetInput { confirm: true })
