@@ -212,18 +212,18 @@ fn deny(reason: &str) -> HookOutput {
 /// waiting for a person. A fresh call has no record and costs one read.
 async fn retire_held(deps: &Deps, input: &HookInput, call: &HookCall, reason: &str) {
     let (session_id, function_call_id) = (input.session_id.as_str(), call.id.as_str());
-    // A call that is not the one the gate holds under this key (another
-    // worker naming its ids with another function or arguments) retires
-    // nothing: the held call, its record and its copy stay.
-    if deps.held.holds_other_than(session_id, &input.turn_id, call) {
+    // Only the harness retires a held call: another caller naming its ids
+    // would otherwise empty the inbox entry of a call the harness still
+    // keeps parked. A call that is not the one the gate holds under this key
+    // (another function or arguments) retires nothing either: the held
+    // call, its record and its copy stay.
+    let from_harness = crate::deciders::caller_name().as_deref() == Some(crate::held::HOLDER);
+    if !from_harness || deps.held.holds_other_than(session_id, &input.turn_id, call) {
         return;
     }
     // Without the gate's copy (a restart, an old hold, copies pushed out),
-    // only the harness, reporting the call the stored record describes, may
-    // retire it: another worker naming its ids would otherwise empty the
-    // inbox entry of a call the harness still keeps parked.
+    // the harness must report the call the stored record describes.
     if deps.held.get(session_id, function_call_id).is_none() {
-        let from_harness = crate::deciders::caller_name().as_deref() == Some(crate::held::HOLDER);
         let describes = matches!(
             pending::get(deps.iii.as_ref(), session_id, function_call_id).await,
             Ok(Some(record)) if record.turn_id == input.turn_id

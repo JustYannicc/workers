@@ -344,9 +344,16 @@ caller the configuration's `deciders` names, and answer anyone else
   hosts, any worker's page among them. It is never a default: an operator
   writes it on purpose, and the gate logs a warning at start and on every
   reload while one is set.
-- **Agents never decide.** `harness`, `mcp-server`, `mcp-apps` and `iii-engine` are
-  refused whatever the list says, and a list that names one is refused as a
-  whole.
+- **Agents' own connections never decide.** `harness`, `mcp-server`,
+  `mcp-apps` and `iii-engine` are refused whatever the list says, and a list
+  that names one is refused as a whole.
+- **An agent with a shell is a CLI.** An agent that can run `iii` from a
+  shell that reaches the engine (the `claude-code` worker, with its iii
+  context on, lets its agents run `iii *` without asking) calls as `iii-cli:call`, the real CLI, and so
+  decides under the default list. A `browser:` entry likewise admits a
+  console page an agent opens through a browser-automation worker. The gate
+  cannot tell these from a person: keep agents' shells and browsers off the
+  engine wherever the list names those connections.
 - **A call without a caller name is refused**; call again. A client that
   calls before the engine knows its connection's name can arrive without one.
 
@@ -396,24 +403,35 @@ forges nothing.
 
 A record of another kind under the key of a call the gate holds (a
 folder-access request) shows `held_by_gate: false` while the gate has its
-copy. `approval::filesystem-access-watch` turns a held call's record into a
-folder request only when the harness reports that call and a person has
-already allowed it (the record is marked approved), so a folder prompt never
-releases a call nobody approved. A floor-denied `approval::gate` call retires
-a held call's record only when it is that call: with the gate's copy, the
-same turn, function, namespace and arguments; without one (a restart, an old
-hold), the harness reporting the turn, function and namespace the record
-names.
+copy. `approval::filesystem-access-watch` takes a report only from the
+harness, and turns a held call's record into a folder request only when the
+harness reports that call and a person has already allowed it (the record is
+marked approved), so a folder prompt never releases a call nobody approved.
+A floor-denied `approval::gate` call retires a held call's record only when
+the harness reports that call: with the gate's copy, the same turn,
+function, namespace and arguments; without one (a restart, an old hold), the
+turn, function and namespace the record names. While the gate holds its copy,
+`approval::resolve` refuses an `allow` (`approval/invalid_payload`) of a
+record that no longer agrees with it; a `deny` still settles it.
 
-So the gate's boundary is agents and honest workers: an agent never decides
-and never reaches a decision function, another worker's ordinary calls never
-decide, and a worker's mistake or crash never releases a call or issues a
-receipt. A worker on the engine is trusted. Connections to the engine as a
-worker are not authenticated per worker, so a worker set on it can connect
-under a name it does not own, write state and change settings; the paths
-above that it could still use fail closed where noted. Authenticating each
-worker's connection is the engine's to do, and until it does, nothing in this
-worker can stand in for it.
+Any client that decides for a person needs its connection's name in
+`deciders`: the `telegram-bot` worker's buttons call `approval::resolve` and
+`approval::approve-always`, and get `approval/not_a_decider` under the
+default. Listing it makes whoever can make it call `resolve` a decider,
+through its webhook too when no secret is set.
+
+So the gate's boundary is agents and honest workers: an agent's own
+connection never decides (one that runs the CLI is the CLI, above), another
+worker's ordinary calls never decide, and a worker's mistake or crash never
+releases a call or issues a receipt. A worker on the engine is trusted.
+Connections to the engine as a worker are not authenticated per worker, so a
+worker set on it can connect under a name it does not own, write state and
+change settings. It can also release a held call with no person at all, by
+calling `harness::function::resolve` itself or by marking the inbox record
+approved in the state worker before the harness asks again: only a function
+that consumes a receipt refuses such a call, since no receipt was issued.
+Authenticating each worker's connection is the engine's to do, and until it
+does, nothing in this worker can stand in for it.
 
 ## Approval receipts
 
@@ -460,9 +478,10 @@ iii call approval::receipt::consume session_id=s_1 function_id=pay::send \
   `arguments`, finds the receipt, checks the namespace and removes it: of any
   number of racing consumes, one answers `true`. Each allow issues its own
   receipt, so two allowed calls with identical arguments in one session are
-  answered once each. The gate denies it to agents, as every `approval::*`
-  function; a caller that reaches it another way can spend a receipt (and so
-  refuse a call), never make one.
+  answered once each. A call from an agent's worker (`harness`,
+  `mcp-server`, `mcp-apps`) or an observer delivery answers `no_allow` and
+  takes nothing; any other caller can spend a receipt (and so refuse a
+  call), never make one.
 - **The digest.** Taken at hold of the whole arguments as the gate saw them,
   and kept only in the gate's memory: `sha256:<hex>` of their JSON with
   object keys sorted by UTF-8 bytes, no whitespace, an integral number within

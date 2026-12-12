@@ -60,12 +60,21 @@ async fn evaluate(deps: &Deps, input: &HookInput, hint: AccessRequest) -> HookOu
         return HookOutput::Continue;
     }
 
-    // Under the key of a call the gate holds, only the harness's own hook,
-    // reporting that same call, may turn its record into an access request:
-    // another worker could otherwise replace what a person reads for it.
+    // Only the harness's own hook reports a jail failure: another caller
+    // could otherwise put a folder of its choosing in front of a person, or
+    // replace what a person reads for a held call. Under the key of a call
+    // the gate holds, the report must also be that same call.
     let from_harness = crate::deciders::caller_name().as_deref() == Some(crate::held::HOLDER);
+    if !from_harness {
+        tracing::warn!(
+            session_id = %input.session_id,
+            function_call_id = %call.id,
+            "folder-access hold refused: not reported by the harness"
+        );
+        return HookOutput::Continue;
+    }
     if let Some(copy) = deps.held.get(&input.session_id, &call.id)
-        && (!from_harness || copy.turn_id != input.turn_id || copy.function_id != call.function_id)
+        && (copy.turn_id != input.turn_id || copy.function_id != call.function_id)
     {
         tracing::warn!(
             session_id = %input.session_id,
@@ -313,6 +322,11 @@ mod tests {
         BootOpts, TestStack, log_snapshot, settle, state_get, state_set, with_stack,
     };
 
+    /// The watch as the harness's post-call hook runs it.
+    async fn watch(deps: &Deps, input: HookInput) -> Result<HookOutput, ApprovalError> {
+        crate::testkit::as_harness(handle(deps, input)).await
+    }
+
     fn jail_message(requested_root: &str) -> String {
         format!(
             "outside jail filesystem_access_request={{\"v\":1,\"requested_root\":\"{requested_root}\",\"attempted_path\":\"{requested_root}/x\",\"error_code\":\"S215\"}}"
@@ -407,7 +421,7 @@ mod tests {
                 None,
             );
             assert_eq!(
-                handle(&stack.deps, input).await.unwrap(),
+                watch(&stack.deps, input).await.unwrap(),
                 HookOutput::Continue
             );
         })
@@ -428,7 +442,7 @@ mod tests {
                 None,
             );
             assert_eq!(
-                handle(&stack.deps, input).await.unwrap(),
+                watch(&stack.deps, input).await.unwrap(),
                 HookOutput::Continue
             );
         })
@@ -449,7 +463,7 @@ mod tests {
                 None,
             );
             assert_eq!(
-                handle(&stack.deps, input).await.unwrap(),
+                watch(&stack.deps, input).await.unwrap(),
                 HookOutput::Continue
             );
         })
@@ -470,7 +484,7 @@ mod tests {
                 Some(json!({ "fs_scope": { "root": "/ws" } })),
             );
             assert_eq!(
-                handle(&stack.deps, input).await.unwrap(),
+                watch(&stack.deps, input).await.unwrap(),
                 HookOutput::Continue
             );
             assert!(
@@ -488,7 +502,7 @@ mod tests {
             register_workspace_fakes(&stack, vec!["/a".to_string()]);
             let input = jail_input("s_1", "c_1", "/a/b");
             assert_eq!(
-                handle(&stack.deps, input).await.unwrap(),
+                watch(&stack.deps, input).await.unwrap(),
                 HookOutput::Continue
             );
             assert!(
@@ -507,7 +521,7 @@ mod tests {
             // function simply doesn't exist.
             let input = jail_input("s_1", "c_1", "/a/b");
             assert_eq!(
-                handle(&stack.deps, input).await.unwrap(),
+                watch(&stack.deps, input).await.unwrap(),
                 HookOutput::Continue
             );
         })
@@ -527,7 +541,7 @@ mod tests {
             .await;
             let input = jail_input("s_1", "c_1", "/a/b/c");
             assert_eq!(
-                handle(&stack.deps, input).await.unwrap(),
+                watch(&stack.deps, input).await.unwrap(),
                 HookOutput::Continue
             );
         })
@@ -543,7 +557,7 @@ mod tests {
             crate::configuration::apply_config(&stack.config, cfg).await;
 
             // 1st attempt for c_1: allowed, holds.
-            let out1 = handle(&stack.deps, jail_input("s_1", "c_1", "/a/b"))
+            let out1 = watch(&stack.deps, jail_input("s_1", "c_1", "/a/b"))
                 .await
                 .unwrap();
             assert_eq!(out1, HookOutput::Hold);
@@ -560,7 +574,7 @@ mod tests {
 
             // 2nd attempt (a different path failing on the same call_id):
             // the cap (limit=1) is already met -> Continue.
-            let out2 = handle(&stack.deps, jail_input("s_1", "c_1", "/c/d"))
+            let out2 = watch(&stack.deps, jail_input("s_1", "c_1", "/c/d"))
                 .await
                 .unwrap();
             assert_eq!(out2, HookOutput::Continue);
@@ -607,6 +621,36 @@ mod tests {
                     "approved {approved}, harness {from_harness}"
                 );
             }
+        })
+        .await;
+    }
+
+    /// Only the harness reports a jail failure: anyone else's report puts no
+    /// folder in front of a person, held call or not.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_report_not_from_the_harness_asks_for_no_folder() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            register_workspace_fakes(&stack, vec![]);
+            for caller in ["mcp-server", "some-worker"] {
+                let out = crate::testkit::as_caller(
+                    caller,
+                    handle(&stack.deps, jail_input("s_1", "c_1", "/a/b")),
+                )
+                .await
+                .unwrap();
+                assert_eq!(out, HookOutput::Continue, "{caller}");
+                assert!(
+                    state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1")
+                        .await
+                        .is_null(),
+                    "{caller}"
+                );
+            }
+            let out =
+                crate::testkit::as_harness(handle(&stack.deps, jail_input("s_1", "c_1", "/a/b")))
+                    .await
+                    .unwrap();
+            assert_eq!(out, HookOutput::Hold);
         })
         .await;
     }
@@ -784,7 +828,7 @@ mod tests {
     async fn happy_path_holds_a_filesystem_access_record() {
         with_stack(BootOpts::needs_approval(), |stack| async move {
             register_workspace_fakes(&stack, vec![]);
-            let out = handle(&stack.deps, jail_input("s_1", "c_1", "/a/b"))
+            let out = watch(&stack.deps, jail_input("s_1", "c_1", "/a/b"))
                 .await
                 .unwrap();
             assert_eq!(out, HookOutput::Hold);
@@ -809,13 +853,13 @@ mod tests {
     async fn duplicate_post_call_delivery_is_a_noop_on_the_existing_record() {
         with_stack(BootOpts::needs_approval(), |stack| async move {
             register_workspace_fakes(&stack, vec![]);
-            let out1 = handle(&stack.deps, jail_input("s_1", "c_1", "/a/b"))
+            let out1 = watch(&stack.deps, jail_input("s_1", "c_1", "/a/b"))
                 .await
                 .unwrap();
             assert_eq!(out1, HookOutput::Hold);
             let before = state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1").await;
 
-            let out2 = handle(&stack.deps, jail_input("s_1", "c_1", "/a/b"))
+            let out2 = watch(&stack.deps, jail_input("s_1", "c_1", "/a/b"))
                 .await
                 .unwrap();
             assert_eq!(out2, HookOutput::Hold);
@@ -838,7 +882,7 @@ mod tests {
             // A prior hold for c_1 on /a/b left an orphaned record behind
             // (simulating a resolve whose delete-after-resolve failed —
             // resolve.rs's "retry or purge will collect it" path).
-            let out1 = handle(&stack.deps, jail_input("s_1", "c_1", "/a/b"))
+            let out1 = watch(&stack.deps, jail_input("s_1", "c_1", "/a/b"))
                 .await
                 .unwrap();
             assert_eq!(out1, HookOutput::Hold);
@@ -848,7 +892,7 @@ mod tests {
             // The same call_id now fails again on a genuinely different
             // path. The stale /a/b record must not be reused as-is: the
             // new failure gets its own record, attempt count, and emission.
-            let out2 = handle(&stack.deps, jail_input("s_1", "c_1", "/c/d"))
+            let out2 = watch(&stack.deps, jail_input("s_1", "c_1", "/c/d"))
                 .await
                 .unwrap();
             assert_eq!(out2, HookOutput::Hold);
@@ -880,9 +924,9 @@ mod tests {
             let call = first.call.as_mut().unwrap();
             call.namespace = Some("laptop".into());
             call.implicit_namespace = Some("default".into());
-            assert_eq!(handle(&stack.deps, first).await.unwrap(), HookOutput::Hold);
+            assert_eq!(watch(&stack.deps, first).await.unwrap(), HookOutput::Hold);
 
-            let out = handle(&stack.deps, jail_input("s_1", "c_1", "/c/d"))
+            let out = watch(&stack.deps, jail_input("s_1", "c_1", "/c/d"))
                 .await
                 .unwrap();
             assert_eq!(out, HookOutput::Hold);
@@ -1017,13 +1061,13 @@ mod tests {
                 input
             };
 
-            let out = handle(&stack.deps, in_namespace("c_1", "zz-a")).await;
+            let out = watch(&stack.deps, in_namespace("c_1", "zz-a")).await;
             assert_eq!(out.unwrap(), HookOutput::Hold);
             let held = state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1").await;
             assert_eq!(held["kind"], json!("filesystem_access"));
             assert_eq!(held["namespace"], json!("zz-a"));
 
-            let out = handle(&stack.deps, in_namespace("c_2", "default")).await;
+            let out = watch(&stack.deps, in_namespace("c_2", "default")).await;
             assert_eq!(out.unwrap(), HookOutput::Continue);
             assert!(
                 state_get(&stack.iii, PENDING_SCOPE, "s_1/c_2")
@@ -1072,7 +1116,7 @@ mod tests {
             }))
             .unwrap();
             assert_eq!(
-                handle(&stack.deps, input).await.unwrap(),
+                watch(&stack.deps, input).await.unwrap(),
                 HookOutput::Continue
             );
         })
