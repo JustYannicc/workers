@@ -337,10 +337,14 @@ async fn bring_up(rig: &Rig, peers: &[(&str, bool, bool)]) {
 /// starts at that moment can inherit a just-closed listener for a while.
 async fn start(rig: &Rig) -> String {
     let started = rig.dir.join("tailscaled.args");
+    // Started, and the worker follows its bus (a watch that begins closes the gate once).
+    let watched = rig.dir.join("bus.connected");
     for _ in 0..100 {
         rig.egress.tick().await;
-        for _ in 0..10 {
-            if let Ok(args) = std::fs::read_to_string(&started) {
+        for _ in 0..25 {
+            if watched.exists()
+                && let Ok(args) = std::fs::read_to_string(&started)
+            {
                 return args;
             }
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;

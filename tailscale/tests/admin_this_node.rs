@@ -338,19 +338,24 @@ async fn tailnet_wide_https_and_magicdns_stay_on() {
             "/tailnet/-/dns/configuration",
             json!({"preferences": {"magicDNS": false}}),
         ),
-        // Keys in another case, as a case-blind decoder reads them, and a value that is not `true`.
+        // However the body says it, or leaves it out: tailnet-wide writes go through the typed
+        // functions, which check them.
         (
             HttpMethod::Patch,
             "/tailnet/-/settings",
             json!({"HttpsEnabled": false}),
         ),
+        (HttpMethod::Post, "/tailnet/-/dns/preferences", json!({})),
         (
             HttpMethod::Post,
-            "/tailnet/-/dns/configuration",
-            json!({"Preferences": {"MAGICDNS": null}}),
+            "/tailnet/-/dns/nameservers",
+            json!({"dns": []}),
         ),
+        (HttpMethod::Delete, "/tailnet/-/tailnet", json!(null)),
+        (HttpMethod::Delete, "/tailnet/-", json!(null)),
     ] {
-        let error = raw::call(&w.api, call_input(method, path, Some(body)))
+        let body = (!body.is_null()).then_some(body);
+        let error = raw::call(&w.api, call_input(method, path, body))
             .await
             .unwrap_err();
         assert!(error.starts_with("refused:"), "{path}: {error}");

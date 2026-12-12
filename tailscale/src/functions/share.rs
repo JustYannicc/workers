@@ -437,10 +437,12 @@ async fn stop_route(
     validate_port(input.mode, input.https_port)?;
     guard::allow_port(config, input.https_port)?;
     let port = input.https_port.to_string();
-    let listed = serve_status(config)
-        .await
-        .map(|value| normalize_routes(&value))
-        .unwrap_or_default();
+    let listed = match serve_status(config).await {
+        Ok(value) => normalize_routes(&value),
+        // Stopping Funnel needs the port's routes, or it could turn Funnel off for others.
+        Err(error) if input.mode == ShareMode::Funnel => return Err(error),
+        Err(_) => Vec::new(),
+    };
     if input.mode == ShareMode::Funnel {
         // Funnel is per port: keeping this path on the tailnet turns it off for the whole port.
         let public: Vec<String> = listed

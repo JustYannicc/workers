@@ -65,6 +65,8 @@ def bus(c):
                 return
             data += chunk
         c.sendall(b"HTTP/1.0 200 OK\r\nContent-Type: application/json\r\n\r\n")
+        # Tells the test the worker follows the bus now.
+        open(os.path.join(opts["statedir"], "bus.connected"), "w").close()
         state, exit_id = read_state()
         c.sendall((json.dumps({"State": state, "Prefs": {"ExitNodeID": exit_id}}) + "\n").encode())
         while True:

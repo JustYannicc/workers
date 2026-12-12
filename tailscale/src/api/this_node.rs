@@ -130,6 +130,18 @@ pub fn allow_tailnet_change(api: &Api, change: TailnetChange) -> Result<(), Stri
     )))
 }
 
+/// Refuses an `api::call` write to tailnet-wide settings, DNS or the tailnet itself: what such
+/// a body would turn off cannot be judged reliably from outside the API, so these go through
+/// `tailnet::settings::set` and `dns::config::set`, which check it, or not at all.
+pub fn allow_tailnet_write(api: &Api, path: &str) -> Result<(), String> {
+    if !guarded(&api.worker()) {
+        return Ok(());
+    }
+    Err(refused(&format!(
+        "`{path}` changes the whole tailnet, which can take this node's serve routes down; use tailscale::tailnet::settings::set or tailscale::dns::config::set, which check that"
+    )))
+}
+
 /// Refuses suspending or deleting `user` when it owns the node this worker runs on.
 pub async fn allow_user(api: &Api, user: &str) -> Result<(), String> {
     let config = api.worker();

@@ -189,6 +189,8 @@ async fn follow(socket: &std::path::Path, gate: &Gate) -> Result<(), String> {
             break;
         }
     }
+    // A pass that read the daemon before this watch began cannot open the gate on that.
+    gate.close();
     let mut exit_node: Option<String> = None;
     while let Some(line) = lines.next_line().await.map_err(|e| e.to_string())? {
         let Ok(notify) = serde_json::from_str::<Value>(&line) else {

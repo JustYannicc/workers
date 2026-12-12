@@ -24,8 +24,8 @@ signed into this tailnet, with Tailscale identity headers on every request.
 Funnel is public: reachable by anyone with the link, no identity headers,
 ports 443/8443/10000 only, and it needs `allow_funnel` in the worker
 configuration plus `confirm_public` on the request. Stopping a Funnel route
-removes public access and keeps the tailnet route; stopping a Serve route
-removes it entirely. The worker never runs `serve reset` or `funnel reset`;
+keeps it on the tailnet only, refused while its port serves other paths
+publicly; stopping a Serve route removes it. The worker never runs `serve reset` or `funnel reset`;
 `serve::reset` with `confirm=true` removes only the routes it published itself.
 
 ## When to Use

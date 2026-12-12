@@ -156,63 +156,19 @@ fn mints_credential(method: &Method, path: &str) -> bool {
 }
 
 /// A write to a device, or suspending or deleting a user, passes the node guard first.
-async fn guard_this_node(
-    api: &Api,
-    method: &Method,
-    path: &str,
-    body: Option<&Value>,
-) -> Result<(), String> {
+async fn guard_this_node(api: &Api, method: &Method, path: &str) -> Result<(), String> {
     if *method == Method::GET {
         return Ok(());
     }
-    // Anything but `true` at `pointer` in the body, keys matched whatever their case (as the
-    // API's decoder matches them); a body that is not JSON (HuJSON text) counts too, since it
-    // cannot be read here.
-    let off = |pointer: &str| match body {
-        Some(Value::String(_)) => true,
-        Some(body) => set_other_than_true(body, &pointer.split('/').skip(1).collect::<Vec<_>>()),
-        None => false,
-    };
     let parts: Vec<&str> = path.trim_matches('/').split('/').collect();
     match parts.as_slice() {
         ["device", device, ..] => this_node::allow_device(api, device).await,
         ["users", user, "suspend" | "delete"] => this_node::allow_user(api, user).await,
-        ["tailnet", _, "settings"] => this_node::allow_tailnet_change(
-            api,
-            this_node::TailnetChange {
-                https_off: off("/httpsEnabled"),
-                ..Default::default()
-            },
-        ),
-        ["tailnet", _, "dns", "preferences"] => this_node::allow_tailnet_change(
-            api,
-            this_node::TailnetChange {
-                magic_dns_off: off("/magicDNS"),
-                ..Default::default()
-            },
-        ),
-        ["tailnet", _, "dns", "configuration"] => this_node::allow_tailnet_change(
-            api,
-            this_node::TailnetChange {
-                magic_dns_off: off("/preferences/magicDNS"),
-                ..Default::default()
-            },
-        ),
+        ["tailnet", _] | ["tailnet", _, "tailnet" | "settings" | "dns", ..] => {
+            this_node::allow_tailnet_write(api, path)
+        }
         _ => Ok(()),
     }
-}
-
-/// Whether some value at `keys` (each matched whatever its case) is anything but `true`.
-fn set_other_than_true(value: &Value, keys: &[&str]) -> bool {
-    let Some((key, rest)) = keys.split_first() else {
-        return value != &Value::Bool(true);
-    };
-    value.as_object().is_some_and(|object| {
-        object
-            .iter()
-            .filter(|(name, _)| name.eq_ignore_ascii_case(key))
-            .any(|(_, inner)| set_other_than_true(inner, rest))
-    })
 }
 
 fn output(
@@ -250,7 +206,7 @@ pub async fn call(api: &Api, input: CallInput) -> Result<RawOutput, String> {
         HttpMethod::Delete => Method::DELETE,
     };
     check_write(&method, &input.path)?;
-    guard_this_node(api, &method, &input.path, input.body.as_ref()).await?;
+    guard_this_node(api, &method, &input.path).await?;
     let store_as = input.store_secret_as.filter(|name| !name.is_empty());
     if store_as.is_some() && !mints_credential(&method, &input.path) {
         return Err(format!(

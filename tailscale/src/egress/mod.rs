@@ -44,7 +44,8 @@ pub struct RouteState {
     pub up: bool,
     /// Why the route is not up.
     pub reason: Option<String>,
-    /// The route's SOCKS5 proxy (`socks5h`: names resolve through the exit node too).
+    /// The route's SOCKS5 proxy (`socks5h`: the route's node resolves names, through the exit
+    /// node when it offers DNS).
     pub proxy: String,
     /// The route's HTTP proxy, when it has one.
     pub http_proxy: Option<String>,
