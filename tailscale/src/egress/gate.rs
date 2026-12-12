@@ -5,10 +5,12 @@
 //! - A pass over the routes opens it only on what it read, and only for a lease: if passes stop
 //!   (the loop is stuck or gone), the gate closes by itself.
 //! - A watch on the daemon's IPN bus closes it as soon as the node leaves `Running` or its exit
-//!   node changes, instead of at the next pass. Once its routes are gone the daemon's proxy
-//!   dials directly; tailscaled reconfigures at about the moment it reports the change (a state
-//!   change is reported just before, an exit-node change just after), so what remains is the
-//!   time it takes the report to reach the worker, about a millisecond, not seconds.
+//!   node changes, instead of at the next pass. A node that leaves `Running` clears its routes,
+//!   and then the daemon's proxy dials directly; tailscaled reports that just before it
+//!   reconfigures, so what remains is the time the report takes to reach the worker, about a
+//!   millisecond. (While an exit node is set, tailscaled keeps routes that drop what it cannot
+//!   send; the watch also closes the gate when the exit node loses its routes or a peer is
+//!   removed, so a route that cannot work reports down at once.)
 //! - Each close by the watch is counted, and a pass opens the gate only if none happened since
 //!   it began reading the daemon, checked and opened in one step.
 

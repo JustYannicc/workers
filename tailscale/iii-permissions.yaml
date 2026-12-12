@@ -12,6 +12,8 @@ rules:
   - '!tailscale::on-config-change'
   - '!tailscale::ui-content'
   - '!tailscale::egress::on-changed'
+  # The accessors of the policy rollback scope: nobody but the worker writes there.
+  - '!tailscale::state::*'
   - tailscale::status
   - tailscale::configuration
   - tailscale::version

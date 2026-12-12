@@ -631,6 +631,7 @@ rules:
   - '!tailscale::on-config-change'
   - '!tailscale::ui-content'
   - '!tailscale::egress::on-changed'
+  - '!tailscale::state::*'
   - tailscale::status
   - tailscale::configuration
   - tailscale::version

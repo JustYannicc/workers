@@ -507,8 +507,12 @@ impl Egress {
             let peer = decide::find_peer(&status, &choice.node);
             // Point the node at the chosen exit node only when it can take it: setting an exit
             // node the node does not know fails. Until then the route stays down.
-            if peer.is_some_and(|p| p.exit_option) {
-                let flag = format!("--exit-node={}", choice.node);
+            if let Some(peer) = peer.filter(|p| p.exit_option) {
+                // By its Tailscale address: the CLI does not know a peer by its OS host name.
+                let flag = format!(
+                    "--exit-node={}",
+                    peer.addresses.first().unwrap_or(&choice.node)
+                );
                 match cli(
                     settings,
                     &socket,

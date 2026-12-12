@@ -218,7 +218,7 @@ async fn a_route_signs_in_takes_its_exit_node_and_only_then_carries_traffic() {
     write_status(&rig.dir, &[("home", true, false)]).await;
     rig.egress.tick().await;
     let set = std::fs::read_to_string(rig.dir.join("set.args")).unwrap();
-    assert!(set.contains("--exit-node=home"), "{set}");
+    assert!(set.contains("--exit-node=100.64.0.1"), "{set}");
     let state = status(&rig);
     assert!(!state.up);
     assert_eq!(
@@ -277,11 +277,11 @@ async fn a_route_signs_in_takes_its_exit_node_and_only_then_carries_traffic() {
 #[tokio::test]
 async fn fail_over_moves_to_the_next_exit_node() {
     let rig = rig(OnDown::FailOver, &["home", "hub"]).await;
-    rig.egress.tick().await;
+    start(&rig).await;
     write_status(&rig.dir, &[("home", false, true), ("hub", true, false)]).await;
     rig.egress.tick().await;
     let set = std::fs::read_to_string(rig.dir.join("set.args")).unwrap();
-    assert!(set.contains("--exit-node=hub"), "{set}");
+    assert!(set.contains("--exit-node=100.64.0.2"), "{set}");
     write_status(&rig.dir, &[("home", false, false), ("hub", true, true)]).await;
     rig.egress.tick().await;
     let state = status(&rig);
@@ -378,7 +378,10 @@ async fn with_probes_on_a_route_is_up_only_after_one_passes_and_a_dead_node_is_l
     rig.egress.tick().await;
     let set = std::fs::read_to_string(rig.dir.join("set.args")).unwrap();
     assert!(
-        set.lines().last().unwrap().contains("--exit-node=hub"),
+        set.lines()
+            .last()
+            .unwrap()
+            .contains("--exit-node=100.64.0.2"),
         "{set}"
     );
     assert_eq!(status(&rig).cause, Cause::SwitchedOver);
@@ -400,7 +403,10 @@ async fn a_change_made_outside_the_worker_is_reported_and_put_back() {
     assert_eq!(state.cause, Cause::Outside);
     let set = std::fs::read_to_string(rig.dir.join("set.args")).unwrap();
     assert!(
-        set.lines().last().unwrap().contains("--exit-node=home"),
+        set.lines()
+            .last()
+            .unwrap()
+            .contains("--exit-node=100.64.0.1"),
         "put back: {set}"
     );
 }
@@ -437,7 +443,10 @@ async fn an_exit_node_chosen_by_hand_holds_and_can_be_released() {
     assert_eq!(state.cause, Cause::ByHand);
     let set = std::fs::read_to_string(rig.dir.join("set.args")).unwrap();
     assert!(
-        set.lines().last().unwrap().contains("--exit-node=hub"),
+        set.lines()
+            .last()
+            .unwrap()
+            .contains("--exit-node=100.64.0.2"),
         "{set}"
     );
 }
@@ -636,7 +645,10 @@ async fn an_outside_switch_to_another_of_the_routes_nodes_is_put_back() {
     assert_eq!(state.cause, Cause::Outside);
     let set = std::fs::read_to_string(rig.dir.join("set.args")).unwrap();
     assert!(
-        set.lines().last().unwrap().contains("--exit-node=home"),
+        set.lines()
+            .last()
+            .unwrap()
+            .contains("--exit-node=100.64.0.1"),
         "put back: {set}"
     );
 }
@@ -698,4 +710,28 @@ async fn an_exit_node_that_stops_offering_its_routes_closes_the_gate_at_once() {
     assert!(!gate_forwards(rig.port).await);
     rig.egress.tick().await;
     assert!(!status(&rig).up, "and a pass keeps it down");
+}
+
+#[tokio::test]
+async fn an_exit_node_named_by_its_host_name_is_set_by_its_address() {
+    let rig = rig(OnDown::FailClosed, &["raspberrypi"]).await;
+    start(&rig).await;
+    // Renamed in the admin console: its MagicDNS name is not its OS host name, and the CLI
+    // knows it only by the MagicDNS name or an address.
+    write_state(
+        &rig.dir,
+        json!({"BackendState": "Running", "Peer": {"nodekey:0": {
+            "HostName": "raspberrypi", "DNSName": "home-router.example.ts.net.",
+            "TailscaleIPs": ["100.64.0.9", "fd7a:115c:a1e0::9"],
+            "Online": true, "ExitNodeOption": true, "ExitNode": false}}}),
+    );
+    rig.egress.tick().await;
+    let set = std::fs::read_to_string(rig.dir.join("set.args")).unwrap();
+    assert!(
+        set.lines()
+            .last()
+            .unwrap()
+            .contains("--exit-node=100.64.0.9"),
+        "{set}"
+    );
 }
