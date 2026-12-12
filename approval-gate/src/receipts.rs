@@ -167,15 +167,15 @@ pub fn for_allow(
     }
 }
 
-/// The receipts in flight, shared by every handler of this worker, and how
-/// many of each key were taken while their release still runs.
+/// The receipts in flight, shared by every handler of this worker, and the
+/// ones taken while their release still runs.
 #[derive(Clone, Default)]
 pub struct ReceiptStore(Arc<Mutex<Inner>>);
 
 #[derive(Default)]
 struct Inner {
     held: HashMap<String, Vec<Receipt>>,
-    taken: HashMap<String, usize>,
+    taken: HashMap<String, Vec<Receipt>>,
 }
 
 /// What a consume found.
@@ -183,7 +183,9 @@ struct Inner {
 pub enum Consumed {
     /// The receipt for exactly this call, now taken.
     Taken(Receipt),
-    /// A receipt for these arguments was taken already, in this release.
+    /// The receipt for these arguments, in this namespace, was taken by an
+    /// earlier consume while its release still runs. Once the release ends
+    /// the same consume finds `NoAllow`.
     Used,
     /// No receipt for these arguments, but one for this function in this
     /// session with other arguments.
@@ -244,10 +246,14 @@ impl ReceiptStore {
             if held.is_empty() {
                 inner.held.remove(&key);
             }
-            *inner.taken.entry(key).or_default() += 1;
+            inner.taken.entry(key).or_default().push(taken.clone());
             return Consumed::Taken(taken);
         }
-        if inner.taken.contains_key(&key) {
+        if inner
+            .taken
+            .get(&key)
+            .is_some_and(|taken| taken.iter().any(|r| r.covers_namespace(namespace)))
+        {
             return Consumed::Used;
         }
         let prefix = receipt_key(session_id, function_id, "");
@@ -303,10 +309,12 @@ impl Drop for Issued {
         }
         // Taken during the release: the mark that says so ends with it.
         if untaken.is_none()
-            && let Some(count) = inner.taken.get_mut(&key)
+            && let Some(taken) = inner.taken.get_mut(&key)
         {
-            *count -= 1;
-            if *count == 0 {
+            if let Some(at) = taken.iter().position(|r| r == &self.receipt) {
+                taken.remove(at);
+            }
+            if taken.is_empty() {
                 inner.taken.remove(&key);
             }
         }

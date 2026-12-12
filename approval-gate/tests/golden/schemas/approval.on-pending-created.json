@@ -71,10 +71,14 @@
         "description": "Set by `approval::resolve` on an allowed `function` record while the harness resumes the call, so a later `approval::gate` binding lets the same function id and namespace pass. Absent (false) otherwise, a record stored before the mark existed included.",
         "type": "boolean"
       },
-      "arguments_digest": {
-        "description": "`sha256:<hex>` of the canonical JSON of the call's full arguments, as the gate saw them (keys sorted, no whitespace, integral numbers as integers, the engine's top-level `_caller_worker_id` left out). The key of the receipt a person's allow writes. Absent from records written before receipts existed and from `filesystem_access` records.",
+      "arguments": {
+        "description": "`approval::get-pending` with `full_arguments: true`, to a caller in `deciders`, for a call the gate itself holds: the arguments whole, as the gate intercepted them, with values under credential-named keys hidden. Never stored, and never read from a stored record.",
+        "readOnly": true
+      },
+      "arguments_complete": {
+        "description": "Whether `arguments_excerpt` shows the call's arguments whole: `false` when a string was clipped, deep nesting collapsed or a credential value hidden. A person deciding on such a call can read the whole arguments with `approval::get-pending` and `full_arguments: true`. Absent from records written before it existed and from `filesystem_access` records.",
         "type": [
-          "string",
+          "boolean",
           "null"
         ]
       },
@@ -100,6 +104,13 @@
       },
       "function_id": {
         "type": "string"
+      },
+      "held_by": {
+        "description": "The worker that put the call in the inbox: the caller of the `approval::gate` invocation that held it, as the engine named it (`harness` for an agent's turn). In the inbox it comes from the gate's own copy when `held_by_gate` is true.",
+        "type": [
+          "string",
+          "null"
+        ]
       },
       "held_by_gate": {
         "description": "In the inbox (`approval::list-pending`, `approval::get-pending`) for a `function` record: whether the gate itself holds the call, in which case the excerpt and summary come from its own memory, not from the stored record. Never stored, and never read from a stored record.",
@@ -255,10 +266,14 @@
         "description": "Set by `approval::resolve` on an allowed `function` record while the harness resumes the call, so a later `approval::gate` binding lets the same function id and namespace pass. Absent (false) otherwise, a record stored before the mark existed included.",
         "type": "boolean"
       },
-      "arguments_digest": {
-        "description": "`sha256:<hex>` of the canonical JSON of the call's full arguments, as the gate saw them (keys sorted, no whitespace, integral numbers as integers, the engine's top-level `_caller_worker_id` left out). The key of the receipt a person's allow writes. Absent from records written before receipts existed and from `filesystem_access` records.",
+      "arguments": {
+        "description": "`approval::get-pending` with `full_arguments: true`, to a caller in `deciders`, for a call the gate itself holds: the arguments whole, as the gate intercepted them, with values under credential-named keys hidden. Never stored, and never read from a stored record.",
+        "readOnly": true
+      },
+      "arguments_complete": {
+        "description": "Whether `arguments_excerpt` shows the call's arguments whole: `false` when a string was clipped, deep nesting collapsed or a credential value hidden. A person deciding on such a call can read the whole arguments with `approval::get-pending` and `full_arguments: true`. Absent from records written before it existed and from `filesystem_access` records.",
         "type": [
-          "string",
+          "boolean",
           "null"
         ]
       },
@@ -284,6 +299,13 @@
       },
       "function_id": {
         "type": "string"
+      },
+      "held_by": {
+        "description": "The worker that put the call in the inbox: the caller of the `approval::gate` invocation that held it, as the engine named it (`harness` for an agent's turn). In the inbox it comes from the gate's own copy when `held_by_gate` is true.",
+        "type": [
+          "string",
+          "null"
+        ]
       },
       "held_by_gate": {
         "description": "In the inbox (`approval::list-pending`, `approval::get-pending`) for a `function` record: whether the gate itself holds the call, in which case the excerpt and summary come from its own memory, not from the stored record. Never stored, and never read from a stored record.",

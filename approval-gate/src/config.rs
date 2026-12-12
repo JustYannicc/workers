@@ -127,6 +127,18 @@ fn never_schema(_gen: &mut schemars::r#gen::SchemaGenerator) -> schemars::schema
     )
 }
 
+fn deciders_schema(_gen: &mut schemars::r#gen::SchemaGenerator) -> schemars::schema::Schema {
+    serde_json::from_value(json!({
+        "type": "array",
+        "items": { "type": "string", "minLength": 1, "pattern": "^\\S+$" },
+        "default": ["iii-cli:call"],
+        "description": "Who may decide: `approval::resolve`, `approval::approve-always`, `approval::set-mode`, `approval::add-always-allow`, `approval::remove-always-allow` and `approval::clear-settings` accept only a caller this list names, by the name the engine stamps on the call (`caller.worker_name`). `iii call` arrives as `iii-cli:call`. A page the console hosts arrives as `browser:` and eight hex characters that change with every connection, so the console decides only when this list holds the prefix entry `browser:`, which admits every page the console hosts, any worker's page among them; the gate logs a warning at start when a prefix entry is set. An entry ending in `:` is such a prefix. `harness`, `mcp-server` and `mcp-apps` run agents and never decide, whatever this list says, and naming one is refused. A call that arrives without a caller name is refused.
+
+Default: [\"iii-cli:call\"], so a decision is made with `iii call approval::resolve …` from a terminal that reaches the engine."
+    }))
+    .expect("deciders schema is valid")
+}
+
 fn always_ask_schema(_gen: &mut schemars::r#gen::SchemaGenerator) -> schemars::schema::Schema {
     floor_schema(
         "Functions a person must approve every time: held in every mode (manual, auto and full), even when a rule or the auto-mode trust list allows them. Only an `approved_always` grant for that exact function in the session lets a call through, whenever it was made (`approval::approve-always`, which a console calls when a person picks \"approve always\" on a prompt).\n\nA list with an invalid pattern is refused as a whole: the worker does not boot with it, and a hot reload keeps the last good configuration.",
@@ -241,6 +253,14 @@ pub struct WorkerConfig {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(schema_with = "always_ask_schema")]
     pub always_ask: Vec<String>,
+    /// Callers (`caller.worker_name`, as the engine stamps it) whose
+    /// decisions the gate accepts: `approval::resolve` and the functions that
+    /// change a session's trust. An entry ending in `:` admits every name
+    /// that starts with it. `harness`, `mcp-server` and `mcp-apps` never
+    /// decide. Default: `["iii-cli:call"]`.
+    #[serde(default = "crate::deciders::default_deciders")]
+    #[schemars(schema_with = "deciders_schema")]
+    pub deciders: Vec<String>,
 }
 
 impl WorkerConfig {
@@ -279,6 +299,7 @@ impl WorkerConfig {
     /// floor, so a list with one bad pattern is refused as a whole instead.
     fn validated(self) -> Result<Self, String> {
         self.never_patterns().map_err(|e| format!("never: {e}"))?;
+        crate::deciders::check(&self.deciders).map_err(|e| format!("deciders: {e}"))?;
         self.always_ask_patterns()
             .map_err(|e| format!("always_ask: {e}"))?;
         if let Some(policy) = &self.policy {
@@ -432,6 +453,7 @@ impl Default for WorkerConfig {
             policy: None,
             never: Vec::new(),
             always_ask: Vec::new(),
+            deciders: crate::deciders::default_deciders(),
         }
     }
 }

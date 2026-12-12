@@ -138,6 +138,7 @@ pub(crate) fn validate_namespace(
 /// shape (`code: message`).
 fn registration<Req, Resp, F, Fut>(
     deps: &Arc<Deps>,
+    id: &str,
     description: &str,
     handler: F,
 ) -> RegisterFunction
@@ -148,10 +149,18 @@ where
     Fut: Future<Output = Result<Resp, ApprovalError>> + Send + 'static,
 {
     let deps = deps.clone();
+    let decides = DECISION_IDS.contains(&id);
+    let id = id.to_string();
     RegisterFunction::new_async(move |req: Req| {
         let deps = deps.clone();
         let handler = handler.clone();
-        async move { handler(deps, req).await.map_err(Error::from) }
+        let id = id.clone();
+        async move {
+            if decides {
+                require_decider(&deps, &id).await?;
+            }
+            handler(deps, req).await.map_err(Error::from)
+        }
     })
     .description(description)
 }
@@ -169,17 +178,40 @@ fn register<Req, Resp, F, Fut>(
     F: Fn(Arc<Deps>, Req) -> Fut + Send + Sync + Clone + 'static,
     Fut: Future<Output = Result<Resp, ApprovalError>> + Send + 'static,
 {
-    iii.register_function(id, registration(deps, description, handler));
+    iii.register_function(id, registration(deps, id, description, handler));
+}
+
+/// The functions that decide for a person: only a caller the configuration's
+/// `deciders` names may call them (see [`crate::deciders`]).
+pub const DECISION_IDS: &[&str] = &[
+    RESOLVE_ID,
+    APPROVE_ALWAYS_ID,
+    SET_MODE_ID,
+    ADD_ALWAYS_ALLOW_ID,
+    REMOVE_ALWAYS_ALLOW_ID,
+    CLEAR_SETTINGS_ID,
+];
+
+/// Refuse a decision from a caller `deciders` does not name.
+pub async fn require_decider(deps: &Deps, function_id: &str) -> Result<(), ApprovalError> {
+    let caller = crate::deciders::caller_name();
+    let deciders = deps.config().await.deciders.clone();
+    crate::deciders::admits(&deciders, caller.as_deref()).map_err(|why| {
+        tracing::warn!(
+            function_id,
+            caller = caller.as_deref().unwrap_or("<none>"),
+            "approval-gate refused a decision: {why}"
+        );
+        ApprovalError::NotADecider(why)
+    })
 }
 
 pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     iii.register_function(
         GATE_ID,
-        registration(
-            deps,
-            GATE_DESC,
-            |d, r| async move { gate::handle(&d, r).await },
-        )
+        registration(deps, GATE_ID, GATE_DESC, |d, r| async move {
+            gate::handle(&d, r).await
+        })
         .metadata(gate_metadata()),
     );
     register(

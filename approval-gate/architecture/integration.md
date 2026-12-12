@@ -53,7 +53,8 @@ Event: the `PendingApprovalRecord` plus `status: "pending"` — ids
 caller's own, so a surface can show where the call runs), denormalized
 `session_title` / `session_description` / `session_metadata` (omitted when
 session-manager was unreachable at hold time), sub-agent `depth`, `kind`,
-`arguments_digest` (absent on `filesystem_access` holds and older records),
+`arguments_complete` (whether the excerpt shows the arguments whole), `held_by`
+(the worker that put the call in the inbox, `harness` for an agent's turn),
 `summary` (one line from the function's `approval_describe` describer, when it
 answered) and, for a `filesystem_access` hold, `access_request`. The optional
 `approved` field is `true` only while `approval::resolve` resumes an allowed
@@ -143,18 +144,25 @@ is there while the person decides.
 The digest is `sha256:<hex>` of the arguments' JSON with keys sorted by
 UTF-8 bytes, no whitespace, integral numbers within ±2^53 as integers and
 everything else as `serde_json` writes it, with a top-level
-`_caller_worker_id` left out. It is unsalted and taken before redaction, and
-it is on the record observers receive: a short secret among otherwise visible
-arguments can be guessed from it. `consume` answers `false` when a hook after
+`_caller_worker_id` left out. It is unsalted and taken before redaction, so
+it stays in the gate's memory: no record, inbox answer or event carries it. `consume` answers `false` when a hook after
 the gate changed the arguments, or the harness stamped them at release (it
 re-stamps `fs_scope` on `shell::*` / `coder::*` calls).
 
-A receipt vouches for what the pending record and the harness's turn record
-say, both in public state: keep `state::*` writes away from agents, or an
-agent that can write both can swap a held call's arguments and digest
-together. The gate denies `approval::receipt::consume` to agents; a caller
-that reaches it another way can spend a receipt (refusing the call), never
-make one. Receipts live in one gate process: run one gate per engine.
+A receipt vouches for the arguments the gate intercepted, from its own copy
+of the call. The harness runs the arguments in its turn record, in public
+state, so a worker that rewrites them there makes `consume` refuse, never
+pass. Who records the allow is limited to the callers the gate's `deciders`
+names (by default `iii call`, as `iii-cli:call`); a name is not a person, so
+keep agents away from those connections and from `state::*` writes. The gate
+denies `approval::receipt::consume` to agents; a caller that reaches it
+another way can spend a receipt (refusing the call), never make one. Receipts
+live in one gate process: run one gate per engine.
+
+A person who decides on a call whose `arguments_complete` is `false` can read
+the arguments whole with `approval::get-pending` and `full_arguments: true`
+(only a caller in `deciders` gets them; credential-named values stay
+hidden).
 
 To give the prompt a line of its own, register the function with engine
 metadata `approval_describe: "<describer id>"`, the describer under the

@@ -68,7 +68,7 @@
             "type": "null"
           }
         ],
-        "description": "Why not, when not `approved`: `no_allow` (no person's allow of this function in this session is in flight), `used` (the receipt for these arguments was taken already) or `arguments_changed` (a person allowed this function with other arguments)."
+        "description": "Why not, when not `approved`: `no_allow` (no person's allow of this function in this session is in flight), `used` (an earlier consume took the receipt for these arguments in this namespace while its release still runs; after the release ends the answer is `no_allow`) or `arguments_changed` (a person allowed this function in this session with other arguments)."
       }
     },
     "required": [
