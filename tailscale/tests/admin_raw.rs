@@ -253,3 +253,21 @@ async fn an_echoed_body_secret_is_cut_from_the_answer_and_errors() {
     .unwrap_err();
     assert!(!error.contains("xaat-real"), "{error}");
 }
+
+#[tokio::test]
+async fn the_access_policy_is_never_saved_through_call() {
+    let w = world(hook_token(), |_| {}).await;
+    for (method, body) in [
+        (HttpMethod::Post, Some(json!({"grants": []}))),
+        (HttpMethod::Delete, None),
+    ] {
+        let error = raw::call(&w.api, call_input(method, "/tailnet/-/acl/", body))
+            .await
+            .unwrap_err();
+        assert!(error.contains("tailscale::policy::set"), "{error}");
+    }
+    assert!(
+        w.server.received_requests().await.unwrap().is_empty(),
+        "nothing was sent"
+    );
+}

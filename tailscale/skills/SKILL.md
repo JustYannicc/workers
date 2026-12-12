@@ -25,8 +25,8 @@ Funnel is public: reachable by anyone with the link, no identity headers,
 ports 443/8443/10000 only, and it needs `allow_funnel` in the worker
 configuration plus `confirm_public` on the request. Stopping a Funnel route
 removes public access and keeps the tailnet route; stopping a Serve route
-removes it entirely. The worker never runs `serve reset` or `funnel reset`
-unless `serve::reset` is called with `confirm=true`.
+removes it entirely. The worker never runs `serve reset` or `funnel reset`;
+`serve::reset` with `confirm=true` removes only the routes it published itself.
 
 ## When to Use
 
@@ -93,7 +93,7 @@ Publishing:
 
 - `tailscale::share` / `tailscale::share::stop` — publish or stop the iii Console on a port and path.
 - `tailscale::serve::list` / `tailscale::serve::add` / `tailscale::serve::remove` — list every route; publish any local port, loopback URL, or directory; remove one route.
-- `tailscale::serve::reset` — remove every Serve and Funnel route on this node; needs `confirm=true`.
+- `tailscale::serve::reset` — remove the routes this worker published, no others; needs `confirm=true`.
 
 Files and certificates:
 

@@ -154,10 +154,10 @@ struct Kept {
     /// The etag of the version that replaced it; a different current etag means someone changed it since.
     replaced_by: Option<String>,
     kept_at: u64,
-    /// Which credential settings saved it. A version kept under other credentials (another
-    /// account or tailnet behind the same `tailnet` name) is never restored, even with force.
+    /// Which tailnet saved it ([`tailnet_identity`]). `tailnet: "-"` names whichever tailnet
+    /// the credentials reach; a version kept on another is never restored, even with force.
     #[serde(default)]
-    credentials: String,
+    tailnet: String,
 }
 
 pub fn catalog() -> Vec<FunctionSpec> {
@@ -327,9 +327,9 @@ pub async fn rollback(api: &Api, input: RollbackInput) -> Result<SaveOutput, Str
     let kept = read_kept(api).await?.ok_or(
         "nothing_to_roll_back: no policy saved by this worker has been kept on this tailnet",
     )?;
-    if kept.credentials != credentials(api) {
+    if kept.tailnet != tailnet_identity(api).await {
         return Err(
-            "conflict: the kept version was saved under other credential settings, maybe another account's tailnet; it is not restored, even with force=true"
+            "conflict: the kept version was saved on another tailnet or under other credentials (or the tailnet could not be read just now); it is not restored, even with force=true"
                 .to_string(),
         );
     }
@@ -397,7 +397,7 @@ async fn save(
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0),
-        credentials: credentials(api),
+        tailnet: tailnet_identity(api).await,
     };
     write_kept(api, previous.as_ref(), &kept).await?;
 
@@ -456,13 +456,32 @@ fn rollback_id(policy: &str, etag: &str) -> String {
     digest.iter().take(8).map(|b| format!("{b:02x}")).collect()
 }
 
-/// A short digest of the credential settings (their references, never a secret's value).
-fn credentials(api: &Api) -> String {
-    crate::api::credentials::fingerprint(&api.settings())
+/// Which tailnet the credentials reach: its MagicDNS domain, read from its own devices. When
+/// the credentials may not list devices (or there are none), a digest of the credential
+/// settings (their references, never a secret's value) stands in.
+async fn tailnet_identity(api: &Api) -> String {
+    if let Ok(answer) = api.send(Request::get(api.tailnet_path("/devices"))).await {
+        let domain = answer
+            .body
+            .get("devices")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            // A device shared in from another tailnet carries that tailnet's name.
+            .filter(|device| device.get("isExternal").and_then(Value::as_bool) != Some(true))
+            .filter_map(|device| device.get("name").and_then(Value::as_str))
+            .find_map(|name| name.trim_end_matches('.').split_once('.'))
+            .map(|(_, domain)| domain.to_ascii_lowercase());
+        if let Some(domain) = domain {
+            return format!("tailnet:{domain}");
+        }
+    }
+    let digest: String = crate::api::credentials::fingerprint(&api.settings())
         .iter()
         .take(8)
         .map(|b| format!("{b:02x}"))
-        .collect()
+        .collect();
+    format!("settings:{digest}")
 }
 
 fn state_key(api: &Api) -> String {

@@ -127,6 +127,19 @@ fn check_target(path: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The access policy is saved only through `policy::set`, which validates it, runs the
+/// required tests, checks its version and keeps the one it replaces.
+fn check_write(method: &Method, path: &str) -> Result<(), String> {
+    let parts: Vec<&str> = path.trim_matches('/').split('/').collect();
+    if *method != Method::GET && matches!(parts.as_slice(), ["tailnet", _, "acl"]) {
+        return Err(
+            "invalid_request: the access policy is saved with tailscale::policy::set, which validates it and keeps the version it replaces (nothing was sent)"
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
 /// POST endpoints whose answer is a brand-new credential.
 fn mints_credential(method: &Method, path: &str) -> bool {
     let parts: Vec<&str> = path.trim_matches('/').split('/').collect();
@@ -189,6 +202,7 @@ pub async fn call(api: &Api, input: CallInput) -> Result<RawOutput, String> {
         HttpMethod::Patch => Method::PATCH,
         HttpMethod::Delete => Method::DELETE,
     };
+    check_write(&method, &input.path)?;
     guard_this_node(api, &method, &input.path).await?;
     let store_as = input.store_secret_as.filter(|name| !name.is_empty());
     if store_as.is_some() && !mints_credential(&method, &input.path) {

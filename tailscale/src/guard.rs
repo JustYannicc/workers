@@ -147,7 +147,11 @@ pub mod published {
         std::fs::write(&path, text).map_err(|e| format!("could not keep the published routes: {e}"))
     }
 
+    /// One change of the record at a time, so two publishes at once both stay recorded.
+    static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     pub fn record(entry: Entry) -> Result<(), String> {
+        let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
         let mut entries: Vec<Entry> = all()
             .into_iter()
             .filter(|e| !(e.port == entry.port && e.path == entry.path))
@@ -157,6 +161,7 @@ pub mod published {
     }
 
     pub fn forget(port: u16, path: &str) -> Result<(), String> {
+        let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
         let entries: Vec<Entry> = all()
             .into_iter()
             .filter(|e| !(e.port == port && e.path == path))

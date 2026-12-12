@@ -509,15 +509,18 @@ async fn serve_reset(config: &WorkerConfig, input: ResetInput) -> Result<RoutesO
         );
     }
     guard::allow(config, NodeAction::Reset)?;
-    for entry in guard::published::all() {
-        if guard::allow_port(config, entry.port).is_err() {
-            continue;
-        }
+    let ours: Vec<_> = guard::published::all()
+        .into_iter()
+        .filter(|entry| guard::allow_port(config, entry.port).is_ok())
+        .collect();
+    let mut errors = std::collections::HashMap::new();
+    for entry in &ours {
         let port = entry.port.to_string();
-        // `funnel … off` removes the whole route; `serve … off` a tailnet-only one. A route
-        // already gone (removed outside the worker) is not an error: it is forgotten too.
+        // `serve … off` removes a route whatever its mode, and turns Funnel off once its port
+        // has no routes left; `funnel … off` would first check the node may still use Funnel,
+        // and wait or do nothing when it may not. A route already gone is not an error.
         let off = [
-            entry.mode.command(),
+            "serve",
             "--yes",
             "--https",
             &port,
@@ -528,14 +531,34 @@ async fn serve_reset(config: &WorkerConfig, input: ResetInput) -> Result<RoutesO
         match run(config, &off).await {
             Ok(()) => {}
             Err(error) if error.contains("does not exist") || error.contains("not found") => {}
-            Err(error) => return Err(error),
+            Err(error) => {
+                errors.insert((entry.port, entry.path.clone()), error);
+            }
         }
-        guard::published::forget(entry.port, &entry.path)?;
     }
-    let value = serve_status(config).await?;
-    Ok(RoutesOutput {
-        routes: normalize_routes(&value),
-    })
+    // What the node lists decides: a route still there stays recorded and is reported.
+    let routes = normalize_routes(&serve_status(config).await?);
+    let mut left = Vec::new();
+    for entry in &ours {
+        if routes
+            .iter()
+            .any(|route| route.port == entry.port && route.path == entry.path)
+        {
+            let why = errors
+                .remove(&(entry.port, entry.path.clone()))
+                .unwrap_or_else(|| "still listed after `off`".to_string());
+            left.push(format!("{}{} ({why})", entry.port, entry.path));
+        } else {
+            guard::published::forget(entry.port, &entry.path)?;
+        }
+    }
+    if !left.is_empty() {
+        return Err(format!(
+            "serve reset removed what it could; these routes this worker published are still there: {}",
+            left.join("; ")
+        ));
+    }
+    Ok(RoutesOutput { routes })
 }
 
 fn qr_svg(value: &str) -> Result<String, String> {
@@ -768,7 +791,7 @@ mod tests {
         std::fs::write(
             &path,
             format!(
-                "#!/bin/sh\necho \"$@\" >> {}/calls.log\ncase \"$*\" in *\"--https 11000\"*) echo 'error: handler does not exist' >&2; exit 1 ;; esac\ncase \"$1 $2\" in \"serve status\") echo '{{}}' ;; esac\n",
+                "#!/bin/sh\necho \"$@\" >> {}/calls.log\ncase \"$*\" in *\"--https 11000\"*) echo 'error: handler does not exist' >&2; exit 1 ;; *\"--https 12000\"*) echo 'error: timed out' >&2; exit 1 ;; esac\ncase \"$1 $2\" in \"serve status\") echo '{{\"Web\":{{\"node.ts.net:12000\":{{\"Handlers\":{{\"/\":{{\"Proxy\":\"http://127.0.0.1:1\"}}}}}}}}}}' ;; esac\n",
                 dir.display()
             ),
         )
@@ -805,6 +828,13 @@ mod tests {
             path: "/".into(),
         })
         .unwrap();
+        // Its `off` fails and the node still lists it.
+        crate::guard::published::record(crate::guard::published::Entry {
+            mode: ShareMode::Serve,
+            port: 12000,
+            path: "/".into(),
+        })
+        .unwrap();
         let config = WorkerConfig {
             tailscale_binary: fake_cli(&dir),
             node_guard: NodeGuard {
@@ -813,29 +843,45 @@ mod tests {
             },
             ..WorkerConfig::default()
         };
-        serve_reset(&config, ResetInput { confirm: true })
+        let error = serve_reset(&config, ResetInput { confirm: true })
             .await
-            .unwrap();
+            .unwrap_err();
+        assert!(
+            error.contains("12000/ (error: timed out)") && !error.contains("10000"),
+            "{error}"
+        );
         let calls = std::fs::read_to_string(dir.join("calls.log")).unwrap();
         assert!(
             !calls.contains("reset"),
             "never `serve reset` or `funnel reset`: {calls}"
         );
         assert!(
-            calls.contains("funnel --yes --https 10000 --set-path / off"),
-            "{calls}"
+            calls.contains("serve --yes --https 10000 --set-path / off"),
+            "a Funnel route is removed with `serve … off`: {calls}"
         );
         assert!(
-            !calls.contains("serve --yes --https 10000"),
-            "one off per route: {calls}"
+            !calls.contains("funnel --yes"),
+            "never `funnel … off`, which checks the node may use Funnel: {calls}"
+        );
+        assert!(
+            calls.contains("serve --yes --https 11000")
+                && calls.contains("serve --yes --https 12000"),
+            "a failing route does not stop the rest: {calls}"
         );
         assert!(
             !calls.contains("443 --set-path"),
             "a protected port is left alone: {calls}"
         );
-        let left = crate::guard::published::all();
-        assert_eq!(left.len(), 1, "the protected route stays recorded");
-        assert_eq!(left[0].port, 443);
+        let mut left: Vec<u16> = crate::guard::published::all()
+            .iter()
+            .map(|e| e.port)
+            .collect();
+        left.sort();
+        assert_eq!(
+            left,
+            vec![443, 12000],
+            "the protected route and the one still listed stay recorded"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

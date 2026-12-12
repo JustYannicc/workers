@@ -397,7 +397,7 @@ async fn a_cleanup_cut_short_runs_again() {
 }
 
 #[tokio::test]
-async fn a_version_kept_under_other_credentials_is_never_restored() {
+async fn without_a_device_list_a_version_kept_under_other_credentials_is_never_restored() {
     let (w, tailnet) = tailnet(vec![]).await;
     let read = policy::get(&w.api, GetInput {}).await.unwrap();
     let saved = policy::set(
@@ -424,10 +424,62 @@ async fn a_version_kept_under_other_credentials_is_never_restored() {
         )
     };
     let error = rollback().await.unwrap_err();
-    assert!(error.contains("other credential settings"), "{error}");
+    assert!(error.contains("another tailnet"), "{error}");
     assert_eq!(tailnet.lock().unwrap().policy, CLOSED, "nothing was saved");
 
     w.config.store(before);
+    rollback().await.unwrap();
+    assert_eq!(tailnet.lock().unwrap().policy, TODAY);
+}
+
+/// The devices of whichever tailnet the credentials reach now.
+struct Devices(Arc<Mutex<String>>);
+
+impl Respond for Devices {
+    fn respond(&self, _: &Request) -> ResponseTemplate {
+        let domain = self.0.lock().unwrap().clone();
+        ResponseTemplate::new(200).set_body_json(json!({"devices": [
+            {"name": "shared.other.ts.net", "isExternal": true},
+            {"name": format!("hub.{domain}"), "isExternal": false},
+        ]}))
+    }
+}
+
+#[tokio::test]
+async fn a_version_kept_on_another_tailnet_is_never_restored() {
+    let (w, tailnet) = tailnet(vec![]).await;
+    let reached = Arc::new(Mutex::new("tail-a.ts.net".to_string()));
+    Mock::given(method("GET"))
+        .and(path("/api/v2/tailnet/-/devices"))
+        .respond_with(Devices(reached.clone()))
+        .mount(&w.server)
+        .await;
+    let read = policy::get(&w.api, GetInput {}).await.unwrap();
+    let saved = policy::set(
+        &w.api,
+        SetInput {
+            policy: CLOSED.into(),
+            etag: read.etag,
+        },
+    )
+    .await
+    .unwrap();
+    // Same settings, but the auth worker now hands out another account's token.
+    *reached.lock().unwrap() = "tail-b.ts.net".into();
+    let rollback = || {
+        policy::rollback(
+            &w.api,
+            RollbackInput {
+                rollback_id: saved.rollback_id.clone(),
+                force: true,
+            },
+        )
+    };
+    let error = rollback().await.unwrap_err();
+    assert!(error.contains("another tailnet"), "{error}");
+    assert_eq!(tailnet.lock().unwrap().policy, CLOSED, "nothing was saved");
+
+    *reached.lock().unwrap() = "Tail-A.ts.net".into();
     rollback().await.unwrap();
     assert_eq!(tailnet.lock().unwrap().policy, TODAY);
 }

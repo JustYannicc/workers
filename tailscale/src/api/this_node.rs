@@ -80,7 +80,11 @@ pub async fn allow_device(api: &Api, device: &str) -> Result<(), String> {
                     "could not tell whether device `{device}` is the node this worker runs on ({error})"
                 ))
             })?;
-        string_at(&answer.body, "/nodeId").unwrap_or_default()
+        string_at(&answer.body, "/nodeId").ok_or_else(|| {
+            refused(&format!(
+                "the admin API did not say which node device `{device}` is"
+            ))
+        })?
     };
     if named == me.node_id {
         return Err(refused(&format!(
@@ -112,7 +116,8 @@ pub async fn allow_user(api: &Api, user: &str) -> Result<(), String> {
                     "could not tell whether user `{user}` owns the node this worker runs on ({error})"
                 ))
             })?;
-        string_at(&answer.body, "/loginName").unwrap_or_default()
+        string_at(&answer.body, "/loginName")
+            .ok_or_else(|| refused(&format!("the admin API did not say who user `{user}` is")))?
     };
     if login.eq_ignore_ascii_case(&me.login) {
         return Err(refused(&format!(
