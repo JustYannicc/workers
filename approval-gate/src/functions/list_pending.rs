@@ -86,7 +86,7 @@ pub async fn handle(
     let page: Vec<PendingApprovalRecord> = upper
         .into_iter()
         .take(limit)
-        .map(|record| deps.held.shown(record))
+        .map(|record| deps.held.shown(record, false))
         .collect();
     let next_cursor = if has_more {
         page.last().map(|last| encode_cursor(&sort_key(last)))

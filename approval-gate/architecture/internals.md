@@ -20,6 +20,8 @@ For maintainers changing this worker. The integration contract lives in
 | `settings.rs` | Effective-settings computation, lazy seeding, immutable mutation helpers, tolerant vs strict reads. |
 | `pending.rs` | Inbox record store: `get`/`put`/`list_all` and **`delete_with_gate`** — the single deletion helper. |
 | `receipts.rs` | Approval receipts: `canonical_json` / `arguments_digest` (the digest the receipt is keyed on), `for_allow`, and the in-memory `ReceiptStore` (`issue` returning an `Issued` guard that withdraws on drop, `consume`, `purge`). |
+| `held.rs` | `HeldCalls`: the gate's own copy of each held `function` call (arguments, digest, excerpt, summary, `held_by`), first hold wins, bounded by age and count; `agrees` and `shown` for receipts and the inbox. |
+| `deciders.rs` | Who may decide: `caller_name` (the engine-stamped `caller.worker_name`), `admits` against the configuration's `deciders` (an entry ending in `:` is a prefix; `harness`, `mcp-server`, `mcp-apps` never), `check` for the configuration and `warn_on_prefixes`. `functions::register` runs `require_decider` before the six decision handlers (`DECISION_IDS`). |
 | `describe.rs` | The optional hold-time `summary`: `engine::functions::info` for the held function's `approval_describe`, then that describer if it shares the function's `<prefix>::`, detached, within the hook's remaining budget and at most 500 ms; one line via `policy::model_text`. |
 | `config.rs` | The single `WorkerConfig` (Path B): serde + schemars schema, `from_yaml`/`from_json` (parse, then the checks serde cannot express)/`to_json`/`json_schema` and `permissions()` (compiles the inline `rules`). |
 | `configuration.rs` | `configuration` worker integration: `register_config` / `fetch_config`, the `ConfigCell` snapshot, `reloadable`, the typed, re-fetching `approval::on-config-change` handler and its observer of `configuration::on-updated`, and the fixed observers of the harness hook functions. |
@@ -150,8 +152,12 @@ Steps 4-6 live in `ladder::decide`, which `approval::evaluate` runs too
      function's `approval_describe` describer, if its engine metadata names
      one under the function's own `<prefix>::`; any failure leaves `summary`
      out.
-   - The record carries `arguments_digest` of the call's whole arguments
-     (`receipts::arguments_digest`), the key of a later receipt.
+   - The record carries `arguments_complete` (the excerpt equals the
+     arguments) and `held_by` (the caller of this `approval::gate`
+     invocation, `deciders::caller_name`). The digest of the whole arguments
+     (`receipts::arguments_digest`, the key of a later receipt) and the
+     arguments themselves go only into the gate's copy (`Deps::held`), never
+     into the record.
    - Record written **synchronously before returning hold** — write failure
      → deny (`gate_unavailable`), never hold blind. A non-null `old_value`
      on the write means a concurrent duplicate won the race: skip emission.
@@ -235,15 +241,23 @@ identical arguments in one session each answer one consume.
 
 At hold the gate also keeps its own copy of each `function` call in
 `Deps::held`, a `held::HeldCalls` keyed `<session_id>/<function_call_id>`: the
-digest of the intercepted arguments, their excerpt and the summary. It is
-forgotten once `resolve` settles the call (after the harness answers) and on
-the same purges as receipts. `list-pending` and `get-pending` pass each record
-through `HeldCalls::shown`, which takes the excerpt and summary from the copy
-and sets `held_by_gate` (a field never stored and never deserialized).
+intercepted arguments, their digest and excerpt, `arguments_complete`, the
+summary and `held_by`. `HeldCalls::keep` keeps the first copy of a call (a
+duplicate hold, or another `approval::gate` call for the same id, leaves it as
+it is), drops copies older than `HELD_MAX_AGE_MS` (a day) and, past
+`HELD_LIMIT` (10 000), the oldest. A copy is forgotten once `resolve` settles
+the call (after the harness answers) and on the same purges as receipts.
+`list-pending` and `get-pending` pass each record through `HeldCalls::shown`,
+which takes the excerpt, summary, `arguments_complete` and `held_by` from the
+copy and sets `held_by_gate`; with `full_arguments`, which
+`get-pending` allows only to a decider, it also sets `arguments` to the
+copy's arguments through `redact::redact_secrets`. `held_by_gate` and
+`arguments` are never stored and never deserialized. `resolve` reads the
+namespace an `allow` must echo from the copy when there is one.
 
 `approval::resolve` issues one (`receipts::for_allow`, from the copy, and only
-when `HeldCalls::agrees`: the stored record has the same turn, function,
-namespace and digest; none for a record the gate holds no copy of) after the floor check and
+when `HeldCalls::agrees`: the stored record has the same turn, function and
+namespace; none for a record the gate holds no copy of) after the floor check and
 before `harness::function::resolve`, only for decision `allow`, no floor
 refusal and `kind: "function"`. `ReceiptStore::issue` returns an `Issued`
 guard, dropped right after the harness call, success or not, and also if the
@@ -257,10 +271,10 @@ and issue nothing.
 lock, takes the oldest receipt under the key whose namespace matches
 (`Receipt::covers_namespace`: an absent namespace on either side is the
 implicit one); a receipt for another namespace stays. Otherwise it says what
-it found (`Consumed`): `Used` while a receipt taken under that key is still in
-its release (counted in the store, the count dropped with the `Issued`
-guard), `OtherArguments` when another receipt for that session and function
-is in flight, `NoAllow` else. The purges (`on-turn-completed`,
+it found (`Consumed`): `Used` while a receipt taken under that key for the
+asked namespace is still in its release (the taken receipts are kept in the
+store and each leaves with its `Issued` guard), `OtherArguments` when another
+receipt for that session and function is in flight, `NoAllow` else. The purges (`on-turn-completed`,
 `on-session-deleted`) call `ReceiptStore::purge`.
 
 `arguments_digest` drops a top-level `_caller_worker_id` before

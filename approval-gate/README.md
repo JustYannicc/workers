@@ -76,11 +76,14 @@ wins over a seed that loads, too; when the seed's `never`, `always_ask` or
 `policy` differ from it, the gate logs that they were not applied. Change a
 running gate's floor with `configuration::set`, not with its seed.
 
-Hold → decide → release, from any client:
+Hold → decide → release. With the default `deciders`, decisions come from
+`iii call` in a terminal that reaches the engine (see [Who decides](#who-decides)):
 
 ```bash
 # A held call shows up in the inbox…
 iii call approval::list-pending
+# …the whole arguments, when the excerpt says `arguments_complete: false`…
+iii call approval::get-pending session_id=s_1 function_call_id=c_1 full_arguments=true
 # …a human allows it (the harness runs the released call)…
 iii call approval::resolve session_id=s_1 function_call_id=c_1 decision=allow
 # …or denies it with a reason the model can adapt to.
@@ -315,6 +318,51 @@ written by an operator. A grant stored before namespaces existed
 covers only the namespace a call without `namespace` runs in. Modes are
 unchanged.
 
+## Who decides
+
+The engine stamps every call with the name of the connection that made it
+(`caller.worker_name`). On iii 0.27.1, `iii call` arrives as `iii-cli:call`.
+A page the console hosts, calling through the browser SDK, arrives as
+`browser:` and eight hex characters (`browser:93d38f18`), and the suffix is
+new with every connection, a reload included. An agent's call arrives as the
+worker that runs the agent: `harness`, `mcp-server` or `mcp-apps`. A call
+the harness's hook holds names `harness` as the worker that put it in the
+inbox.
+
+The functions that decide for a person (`approval::resolve`,
+`approval::approve-always`, `approval::set-mode`, `approval::add-always-allow`,
+`approval::remove-always-allow`, `approval::clear-settings`) accept only a
+caller the configuration's `deciders` names, and answer anyone else
+`approval/not_a_decider` without changing anything. So does
+`approval::get-pending` with `full_arguments: true`.
+
+- **The default is `["iii-cli:call"]`.** A decision is made with
+  `iii call approval::resolve …` from a terminal that reaches the engine, not
+  in the console, whose pages have no stable name to list.
+- **A prefix entry** ends in `:` and admits every name that starts with it.
+  `browser:` lets the console decide, and with it every page the console
+  hosts, any worker's page among them. It is never a default: an operator
+  writes it on purpose, and the gate logs a warning at start and on every
+  reload while one is set.
+- **Agents never decide.** `harness`, `mcp-server` and `mcp-apps` are
+  refused whatever the list says, and a list that names one is refused as a
+  whole.
+- **A call without a caller name is refused**; call again. A client that
+  calls before the engine knows its connection's name can arrive without one.
+
+A name says which connection made a call, not who made it. A worker can
+connect under any name that is free, and `iii-cli:call` is free whenever no
+`iii call` is running, so `deciders` keeps agents and other workers' ordinary
+calls out of the decision plane, not a worker set on impersonating the CLI.
+What binds a decision to a person today is whatever keeps others off the
+connections the list names: for the default, who can run `iii call` against
+the engine. A check of the person on the device that decides (a passkey, for
+example) is what would make it a person's decision, and the gate does not do
+that.
+
+`approval::gate` records which worker put each call in the inbox as
+`held_by`, and the inbox shows it from the gate's own copy of the call.
+
 ## Approval receipts
 
 No function can tell from its call whether a person allowed it: a call
@@ -352,8 +400,10 @@ iii call approval::receipt::consume session_id=s_1 function_id=pay::send \
   `namespace` is the one the function runs in, absent for the implicit one)
   and answers `{ approved, decided_at?, refused? }`, where `refused` says why
   not: `no_allow` (no person's allow of this function in this session is in
-  flight), `used` (the receipt for these arguments was taken already) or
-  `arguments_changed` (a person allowed this function with other arguments).
+  flight), `used` (an earlier consume took the receipt for these arguments in
+  this namespace while its release still runs; once the release ends the
+  answer is `no_allow`) or `arguments_changed` (a person allowed this
+  function in this session with other arguments).
   Under one lock it digests
   `arguments`, finds the receipt, checks the namespace and removes it: of any
   number of racing consumes, one answers `true`. Each allow issues its own
@@ -361,17 +411,17 @@ iii call approval::receipt::consume session_id=s_1 function_id=pay::send \
   answered once each. The gate denies it to agents, as every `approval::*`
   function; a caller that reaches it another way can spend a receipt (and so
   refuse a call), never make one.
-- **The digest.** The pending record's `arguments_digest`, taken at hold of
-  the whole arguments as the gate saw them: `sha256:<hex>` of their JSON with
+- **The digest.** Taken at hold of the whole arguments as the gate saw them,
+  and kept only in the gate's memory: `sha256:<hex>` of their JSON with
   object keys sorted by UTF-8 bytes, no whitespace, an integral number within
   ±2^53 written as an integer (`1.0` as `1`), every other number, string and
   literal as `serde_json` writes it, after leaving out a top-level
   `_caller_worker_id` (the engine adds it to every payload it delivers, so
   a function can pass what it received as is). `{"b":1,"a":[1.0,2]}` and
-  `{"a":[1,2],"b":1.0}` have one digest; a changed value does not. The digest
-  is of the arguments before redaction and is not salted: a short secret among
-  otherwise visible arguments can be guessed from it, and it travels with the
-  record to `list-pending` and notification observers.
+  `{"a":[1,2],"b":1.0}` have one digest; a changed value does not. It is of
+  the arguments before redaction and is not salted, so a short secret among
+  otherwise visible arguments could be guessed from it: it is never stored in
+  the state worker, shown in the inbox or sent to notification observers.
 
 A function that wants "a person approved exactly this" goes in `always_ask`,
 so every call to it is held in every mode, and refuses unless `consume`
@@ -384,21 +434,35 @@ them). A hook that holds the released call again releases it after the
 receipt is gone.
 
 **What a receipt rests on.** At hold the gate keeps its own copy of the call
-in memory: the digest of the arguments it intercepted, their excerpt and the
-summary. A receipt is issued only from that copy, and only while the pending
-record in the state worker still agrees with it (the same turn, function,
-namespace and digest), so a record rewritten after the hold issues none. The
-inbox (`list-pending`, `get-pending`) shows the excerpt and summary from the
-copy and marks each `function` record `held_by_gate: true` when the gate holds
-it (`false` otherwise; a stored value is never read), so what a person reads
-is what the receipt vouches for. A gate that restarted has no copy: a person's
-allow still releases the call, without a receipt. What remains: the harness
-runs the arguments in its turn record, in a public state scope, so anything
-that can write state can swap them, and `consume` then refuses
-(`arguments_changed`); it can make a spend fail, never make one go through.
-Keep `state::*` writes away from agents, as `always_ask` already needs (see
-[Permission model](#permission-model)). Receipts and copies live in one gate
-process, so run one gate per engine.
+in memory: the arguments it intercepted, whole, their digest, their excerpt,
+the summary, whether the excerpt is complete and which worker held it. The
+first hold of a call keeps its copy; another `approval::gate` call for the
+same id does not replace it. A receipt is issued only from that copy, for its
+digest, and only while the pending record in the state worker still names the
+same turn, function and namespace, so a record rewritten to another function
+issues none, and one rewritten to show other arguments changes nothing a
+receipt covers. Where an `allow` must echo the namespace, the gate reads the
+namespace from its copy too. The inbox (`list-pending`, `get-pending`) shows
+the excerpt, the summary, `arguments_complete` and `held_by` from the copy and
+marks each `function` record `held_by_gate: true` when the gate holds it
+(`false` otherwise; a stored value is never read), so what a person reads is
+what the receipt vouches for.
+
+The excerpt clips long strings, collapses deep nesting and hides values under
+credential-named keys, while the receipt covers the whole arguments.
+`arguments_complete: false` says the excerpt is not the whole of them;
+`approval::get-pending` with `full_arguments: true` then returns them whole as
+`arguments`, with only the credential-named values hidden, to a caller in
+`deciders`, for a call the gate holds.
+
+A gate that restarted has no copy: a person's allow still releases the call,
+without a receipt. Copies are dropped a day after the hold, and past 10 000
+held calls the oldest goes; such a call is like one held before a restart.
+What remains: the harness runs the arguments in its turn record, in a public
+state scope, so anything that can write state can swap them, and `consume`
+then refuses (`arguments_changed`). Keep `state::*` writes away from agents,
+as `always_ask` already needs (see [Permission model](#permission-model)).
+Receipts and copies live in one gate process, so run one gate per engine.
 
 **Summaries.** A function can register engine metadata
 `approval_describe: "<function id>"` naming a describer under its own prefix
@@ -427,7 +491,7 @@ are counted per function and reason) and unordered. Reconcile with one
 
 | Function | Args | Called when | Event (`input` and `output`) |
 |---|---|---|---|
-| `approval::on-pending-created` | none; filter on `input.session_id`, `input.session_metadata.<key>` | a call was held and its inbox record written (async, off the hook's hot path) | `PendingApprovalRecord & { status: "pending" }` — redacted args, `arguments_digest`, the describer's `summary` when there is one, session context: self-sufficient for notification copy |
+| `approval::on-pending-created` | none; filter on `input.session_id`, `input.session_metadata.<key>` | a call was held and its inbox record written (async, off the hook's hot path) | `PendingApprovalRecord & { status: "pending" }` — redacted args, `arguments_complete`, `held_by`, the describer's `summary` when there is one, session context: self-sufficient for notification copy |
 | `approval::on-pending-resolved` | none; filter on `input.session_id`, `input.session_metadata.<key>` | a pending call left the inbox (exactly once per record) | `PendingResolvedEvent { session_id, turn_id, function_call_id, function_id, outcome: "allow" \| "deny" \| "aborted", reason?, session_metadata?, resolved_at }` — `reason` is the operator's, on deny |
 
 A multi-tenant notification worker observes only its own sessions by
@@ -536,7 +600,8 @@ stored values are never overwritten except to add a missing `rules` field.
     "timeout_ms": 2000             // default 2000, at most 3999; a slower answer denies the call
   },
   "never": ["secrets::*"],         // denied in every mode; no grant lifts it (default [])
-  "always_ask": ["shell::*"]       // held in every mode unless "approve always" (default [])
+  "always_ask": ["shell::*"],      // held in every mode unless "approve always" (default [])
+  "deciders": ["iii-cli:call"]     // who may decide (default); see "Who decides"
 }
 ```
 

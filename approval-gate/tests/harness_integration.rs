@@ -143,6 +143,49 @@ async fn harness_pre_call_hold_then_resolve_allow() {
     .await;
 }
 
+/// A call the harness's hook holds names the harness as the worker that put
+/// it in the inbox, from the gate's own copy.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_the_harness_hook_holds_is_held_by_the_harness() {
+    with_harness_stack(BootOpts::needs_approval_with_harness(), |stack| async move {
+        let iii = &stack.iii;
+        call(iii, "session::ensure", json!({"session_id":"s_h"}))
+            .await
+            .expect("ensure session");
+        iii.register_function(
+            "shell::run",
+            RegisterFunction::new_async(|_req: serde_json::Value| async {
+                Ok::<_, iii_sdk::errors::Error>(json!({ "ok": true }))
+            }),
+        );
+        state_set(iii, "harness_turn", "s_h", turn_record("s_h", "running", json!({}))).await;
+        let pending = call(
+            iii,
+            "harness::function::call",
+            json!({
+                "session_id": "s_h",
+                "call": { "id": "c_h", "function_id": "shell::run", "arguments": { "cmd": "echo hi" } }
+            }),
+        )
+        .await
+        .expect("call");
+        assert_eq!(pending["pending"], json!(true));
+        let shown = call(
+            iii,
+            "approval::get-pending",
+            json!({ "session_id": "s_h", "function_call_id": "c_h", "full_arguments": true }),
+        )
+        .await
+        .expect("get-pending");
+        let pending = &shown["pending"];
+        assert_eq!(pending["held_by"], json!("harness"), "{shown}");
+        assert_eq!(pending["held_by_gate"], json!(true), "{shown}");
+        assert_eq!(pending["arguments_complete"], json!(true), "{shown}");
+        assert_eq!(pending["arguments"]["cmd"], json!("echo hi"), "{shown}");
+    })
+    .await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn resolve_deny_delivers_is_error_through_harness() {
     with_harness_stack(
@@ -280,7 +323,9 @@ async fn a_released_function_takes_its_receipt_once_through_the_harness() {
             let gate = call(iii, "approval::gate", input).await.expect("gate");
             assert_eq!(gate["decision"], json!("hold"));
             let held = state_get(iii, "approval_pending", "s_r/c_pay").await;
-            assert!(held["arguments_digest"].is_string(), "{held}");
+            // The digest stays in the gate's memory.
+            assert!(held.get("arguments_digest").is_none(), "{held}");
+            assert_eq!(held["arguments_complete"], json!(true), "{held}");
             assert!(answers.lock().unwrap().is_empty(), "nothing runs on hold");
 
             let res = call(

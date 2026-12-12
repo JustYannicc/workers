@@ -182,6 +182,21 @@ impl Engine {
     }
 }
 
+/// The name the test client connects under, in the test stack's `deciders`.
+pub const TEST_DECIDER: &str = "approval-gate-tests";
+
+/// Options for a connection under `name`, whatever the environment says.
+pub fn named(name: &str) -> InitOptions {
+    InitOptions {
+        metadata: Some(iii_sdk::runtime::WorkerMetadata {
+            name: name.to_string(),
+            ..Default::default()
+        }),
+        identity: iii_sdk::WorkerIdentityMode::Explicit,
+        ..Default::default()
+    }
+}
+
 pub async fn spawn_engine() -> Option<Engine> {
     let bin = engine_bin()?;
     let port = free_port();
@@ -466,6 +481,8 @@ impl BootOpts {
 
 pub struct TestStack {
     pub iii: Arc<IIIClient>,
+    /// The engine's address, for a second client under another name.
+    pub url: String,
     pub deps: Arc<Deps>,
     /// The live config snapshot the handlers read (same cell as
     /// `deps.config`); write to it to drive per-call tuning knobs and
@@ -553,7 +570,7 @@ pub fn log_snapshot(log: &CallLog) -> Vec<Value> {
 /// Register the production surface + fakes + event recorders on one
 /// worker connection against the engine.
 pub async fn boot(engine: &Engine, opts: BootOpts) -> TestStack {
-    let iii = Arc::new(register_worker(&engine.url, InitOptions::default()));
+    let iii = Arc::new(register_worker(&engine.url, named(TEST_DECIDER)));
     // Until `TestStack` owns the client, a failed step must still remove its marker.
     let mut guard = ClientGuard(Some(iii.clone()));
 
@@ -574,6 +591,8 @@ pub async fn boot(engine: &Engine, opts: BootOpts) -> TestStack {
         RulesOverride::Empty => cfg.rules = Vec::new(),
         RulesOverride::Custom(rules) => cfg.rules = rules.clone(),
     }
+    // The test client decides, as the CLI would.
+    cfg.deciders.push(TEST_DECIDER.to_string());
     let config: ConfigCell = Arc::new(RwLock::new(Arc::new(cfg)));
 
     events::register_functions(&iii);
@@ -772,6 +791,7 @@ pub async fn boot(engine: &Engine, opts: BootOpts) -> TestStack {
     // `harness_workers` (children reaped); from here `TestStack` owns both.
     guard.0 = None;
     TestStack {
+        url: engine.url.clone(),
         iii,
         deps,
         config,

@@ -137,10 +137,13 @@ mod tests {
     async fn a_hold_alone_leaves_no_receipt() {
         with_stack(BootOpts::needs_approval(), |stack| async move {
             hold(&stack, "c_1").await;
-            let held = state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1").await;
+            let stored = state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1").await;
+            // The digest stays in the gate's memory: a digest of short
+            // arguments can be guessed from it.
+            assert!(stored.get("arguments_digest").is_none(), "{stored}");
             assert_eq!(
-                held["arguments_digest"],
-                json!(arguments_digest(&held_args())),
+                stack.deps.held.get("s_1", "c_1").unwrap().arguments_digest,
+                arguments_digest(&held_args()),
                 "the digest is of the whole arguments, before redaction"
             );
             let res = handle(&stack.deps, consume_req(held_args())).await.unwrap();
@@ -367,13 +370,13 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_record_without_a_digest_releases_without_a_receipt() {
+    async fn a_record_rewritten_to_another_function_issues_no_receipt() {
         let opts = BootOpts::needs_approval().running_on_execute("test::released");
         with_stack(opts, |stack| async move {
             register_released_function(&stack.iii, vec![held_args()]);
             hold(&stack, "c_1").await;
             let mut held = state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1").await;
-            held.as_object_mut().unwrap().remove("arguments_digest");
+            held["function_id"] = json!("shell::other");
             state_set(&stack.iii, PENDING_SCOPE, "s_1/c_1", held).await;
 
             let res = resolve::handle(&stack.deps, resolve_req("c_1", ResolveDecision::Allow))
@@ -452,10 +455,10 @@ mod tests {
     }
 
     /// A pending record rewritten in the state worker after the hold (other
-    /// arguments, the digest to match) issues no receipt: the receipt comes
-    /// from the gate's own copy, and only while the record agrees with it.
+    /// arguments shown, a digest of them added) changes nothing a receipt
+    /// covers: the receipt comes from the gate's own copy.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_record_rewritten_in_state_issues_no_receipt() {
+    async fn a_record_rewritten_in_state_changes_nothing_a_receipt_covers() {
         let opts = BootOpts::needs_approval().running_on_execute("test::released");
         with_stack(opts, |stack| async move {
             let mut forged_args = held_args();
@@ -470,7 +473,9 @@ mod tests {
             resolve::handle(&stack.deps, resolve_req("c_1", ResolveDecision::Allow))
                 .await
                 .unwrap();
-            assert_eq!(released_answers(&stack), vec![json!([false, false])]);
+            // The receipt is the copy's: the intercepted arguments take it,
+            // the forged ones find none.
+            assert_eq!(released_answers(&stack), vec![json!([true, false])]);
         })
         .await;
     }

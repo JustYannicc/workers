@@ -306,6 +306,8 @@ async fn hold(
     );
 
     let pending_at = now_ms();
+    let excerpt = redact(&call.arguments);
+    let complete = excerpt == call.arguments;
     let record = PendingApprovalRecord {
         session_id: input.session_id.clone(),
         turn_id: input.turn_id.clone(),
@@ -313,7 +315,7 @@ async fn hold(
         function_id: call.function_id.clone(),
         namespace: call.namespace.clone(),
         implicit_namespace: call.implicit_namespace.clone(),
-        arguments_excerpt: redact(&call.arguments),
+        arguments_excerpt: excerpt,
         pending_at,
         session_title,
         session_description,
@@ -323,7 +325,10 @@ async fn hold(
         kind: PendingKind::Function,
         access_request: None,
         approved: false,
-        arguments_digest: Some(crate::receipts::arguments_digest(&call.arguments)),
+        arguments_complete: Some(complete),
+        // Which worker put the call in the inbox, as the engine named it.
+        held_by: crate::deciders::caller_name(),
+        arguments: None,
         summary,
         held_by_gate: None,
     };
@@ -340,11 +345,11 @@ async fn hold(
         // writer's record (and emission) stands. Either way the gate keeps
         // its own copy of the call it intercepted.
         Ok(Some(_prior)) => {
-            deps.held.keep(&record);
+            deps.held.keep(&record, &call.arguments);
             HookOutput::Hold
         }
         Ok(None) => {
-            deps.held.keep(&record);
+            deps.held.keep(&record, &call.arguments);
             let sink = deps.sink.clone();
             tokio::spawn(async move {
                 sink.pending_created(&record).await;
@@ -669,7 +674,9 @@ mod tests {
             kind,
             access_request: None,
             approved,
-            arguments_digest: None,
+            arguments_complete: None,
+            held_by: None,
+            arguments: None,
             summary: None,
             held_by_gate: None,
         }

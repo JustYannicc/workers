@@ -12,12 +12,16 @@ pub async fn handle(
 ) -> Result<Option<GetPendingResponse>, ApprovalError> {
     validate_id("session_id", &req.session_id)?;
     validate_id("function_call_id", &req.function_call_id)?;
+    // The whole arguments go only to a caller who may decide.
+    if req.full_arguments {
+        super::require_decider(deps, super::GET_PENDING_ID).await?;
+    }
     let record = pending::get(deps.iii.as_ref(), &req.session_id, &req.function_call_id)
         .await
         .map_err(|e| ApprovalError::StateUnavailable(format!("pending record read failed: {e}")))?;
     // What a person reads comes from the gate's own copy of the call.
     Ok(record.map(|pending| GetPendingResponse {
-        pending: deps.held.shown(pending),
+        pending: deps.held.shown(pending, req.full_arguments),
     }))
 }
 
@@ -37,6 +41,7 @@ mod tests {
                 GetPendingRequest {
                     session_id: "s_1".into(),
                     function_call_id: "c_1".into(),
+                    full_arguments: false,
                 },
             )
             .await
@@ -63,6 +68,7 @@ mod tests {
                 GetPendingRequest {
                     session_id: "s_1".into(),
                     function_call_id: "c_1".into(),
+                    full_arguments: false,
                 },
             )
             .await

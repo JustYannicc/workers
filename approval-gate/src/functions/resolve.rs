@@ -88,11 +88,21 @@ async fn resolve_record(
     let iii = deps.iii.as_ref();
 
     // An old surface shows no namespace, so it may not allow a call held in
-    // another one. `deny` is always safe.
+    // another one. `deny` is always safe. Where the call was held comes from
+    // the gate's own copy when it has one: the stored record can be rewritten
+    // to look held in the implicit namespace.
+    let held_in = match deps.held.get(&record.session_id, &record.function_call_id) {
+        Some(held) => PendingApprovalRecord {
+            namespace: held.namespace,
+            implicit_namespace: held.implicit_namespace,
+            ..record.clone()
+        },
+        None => record.clone(),
+    };
     if let (ResolveDecision::Allow, Some(ns), true) = (
         req.decision,
-        record.namespace.as_deref(),
-        allow_lacks_namespace_echo(&record, req.namespace.as_deref()),
+        held_in.namespace.as_deref(),
+        allow_lacks_namespace_echo(&held_in, req.namespace.as_deref()),
     ) {
         return Err(ApprovalError::InvalidPayload(format!(
             "{} is held for namespace {ns}: allow it from a surface that shows the namespace",
@@ -670,6 +680,62 @@ mod tests {
         with_stack,
     };
 
+    /// A decision is accepted only from a caller the configuration's
+    /// `deciders` names: another worker is refused, and so is an agent's
+    /// worker, whatever the list says. Nothing changes either way.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn only_a_named_decider_records_a_decision() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            seed_record(&stack.iii).await;
+            let allow =
+                json!({ "session_id": "s_1", "function_call_id": "c_1", "decision": "allow" });
+            let full = json!({ "session_id": "s_1", "mode": "full" });
+            for (name, why) in [
+                ("some-worker", "is not in the gate's `deciders`"),
+                ("harness", "agents never decide"),
+            ] {
+                // Listed or not: an agent's worker never decides.
+                if name == "harness" {
+                    let mut cfg = (*stack.config.read().await.clone()).clone();
+                    cfg.deciders.push("harness:".into());
+                    *stack.config.write().await = std::sync::Arc::new(cfg);
+                }
+                let other = iii_sdk::register_worker(&stack.url, crate::testkit::named(name));
+                // A first call, so the engine knows the connection's name.
+                crate::testkit::call(&other, "approval::list-pending", json!({}))
+                    .await
+                    .unwrap();
+                for (function_id, payload) in
+                    [("approval::resolve", &allow), ("approval::set-mode", &full)]
+                {
+                    let refused = crate::testkit::call(&other, function_id, payload.clone())
+                        .await
+                        .unwrap_err()
+                        .to_string();
+                    assert!(
+                        refused.contains("approval/not_a_decider"),
+                        "{name}: {refused}"
+                    );
+                    assert!(refused.contains(why), "{name}: {refused}");
+                }
+                other.shutdown();
+            }
+            assert!(log_snapshot(&stack.harness_calls).is_empty());
+            assert!(
+                state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1")
+                    .await
+                    .is_object()
+            );
+
+            // The test client is a decider, as the CLI is by default.
+            let decided = crate::testkit::call(&stack.iii, "approval::resolve", allow)
+                .await
+                .unwrap();
+            assert_eq!(decided["resolved"], json!(true), "{decided}");
+        })
+        .await;
+    }
+
     async fn seed_record(iii: &iii_sdk::IIIClient) {
         let record = PendingApprovalRecord {
             session_id: "s_1".into(),
@@ -685,7 +751,9 @@ mod tests {
             session_metadata: Some(serde_json::from_value(json!({ "owner": "u_1" })).unwrap()),
             depth: 0,
             assistant_excerpt: None,
-            arguments_digest: None,
+            arguments_complete: None,
+            held_by: None,
+            arguments: None,
             summary: None,
             held_by_gate: None,
             kind: PendingKind::Function,
@@ -716,7 +784,9 @@ mod tests {
             session_metadata: Some(serde_json::from_value(json!({ "owner": "u_1" })).unwrap()),
             depth: 0,
             assistant_excerpt: None,
-            arguments_digest: None,
+            arguments_complete: None,
+            held_by: None,
+            arguments: None,
             summary: None,
             held_by_gate: None,
             kind: PendingKind::FilesystemAccess,
@@ -1379,7 +1449,9 @@ mod tests {
             session_metadata: None,
             depth: 0,
             assistant_excerpt: None,
-            arguments_digest: None,
+            arguments_complete: None,
+            held_by: None,
+            arguments: None,
             summary: None,
             held_by_gate: None,
             kind: PendingKind::FilesystemAccess,

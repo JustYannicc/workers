@@ -222,14 +222,26 @@ pub struct PendingApprovalRecord {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub approved: bool,
 
-    /// `sha256:<hex>` of the canonical JSON of the call's full arguments, as
-    /// the gate saw them (keys sorted, no whitespace, integral numbers as
-    /// integers, the engine's top-level `_caller_worker_id` left out). The
-    /// key of the receipt a person's allow writes. Absent from
-    /// records written before receipts existed and from `filesystem_access`
-    /// records.
+    /// Whether `arguments_excerpt` shows the call's arguments whole: `false`
+    /// when a string was clipped, deep nesting collapsed or a credential
+    /// value hidden. A person deciding on such a call can read the whole
+    /// arguments with `approval::get-pending` and `full_arguments: true`.
+    /// Absent from records written before it existed and from
+    /// `filesystem_access` records.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub arguments_digest: Option<String>,
+    pub arguments_complete: Option<bool>,
+    /// The worker that put the call in the inbox: the caller of the
+    /// `approval::gate` invocation that held it, as the engine named it
+    /// (`harness` for an agent's turn). In the inbox it comes from the gate's
+    /// own copy when `held_by_gate` is true.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_by: Option<String>,
+    /// `approval::get-pending` with `full_arguments: true`, to a caller in
+    /// `deciders`, for a call the gate itself holds: the arguments whole, as
+    /// the gate intercepted them, with values under credential-named keys
+    /// hidden. Never stored, and never read from a stored record.
+    #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub arguments: Option<serde_json::Value>,
     /// One line from the held function's `approval_describe` function, saying
     /// what the call does. Absent when the function names none or it did not
     /// answer in time.
@@ -481,6 +493,11 @@ pub struct GetPendingRequest {
     pub session_id: String,
     /// The function call id of the held call.
     pub function_call_id: String,
+    /// Also return the arguments whole (`pending.arguments`), credential
+    /// values hidden, for a call the gate itself holds. Only for a caller in
+    /// the gate's `deciders`.
+    #[serde(default)]
+    pub full_arguments: bool,
 }
 
 /// `null` (handler returns `Option<GetPendingResponse>`) when resolved or
@@ -614,9 +631,11 @@ pub struct ConsumeReceiptResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub decided_at: Option<i64>,
     /// Why not, when not `approved`: `no_allow` (no person's allow of this
-    /// function in this session is in flight), `used` (the receipt for these
-    /// arguments was taken already) or `arguments_changed` (a person allowed
-    /// this function with other arguments).
+    /// function in this session is in flight), `used` (an earlier consume
+    /// took the receipt for these arguments in this namespace while its
+    /// release still runs; after the release ends the answer is `no_allow`)
+    /// or `arguments_changed` (a person allowed this function in this session
+    /// with other arguments).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub refused: Option<Refused>,
 }
@@ -747,7 +766,9 @@ mod tests {
             session_metadata: None,
             depth: 0,
             assistant_excerpt: None,
-            arguments_digest: None,
+            arguments_complete: None,
+            held_by: None,
+            arguments: None,
             summary: None,
             held_by_gate: None,
             kind: PendingKind::Function,
@@ -789,7 +810,9 @@ mod tests {
             session_metadata: None,
             depth: 0,
             assistant_excerpt: None,
-            arguments_digest: None,
+            arguments_complete: None,
+            held_by: None,
+            arguments: None,
             summary: None,
             held_by_gate: None,
             kind: PendingKind::FilesystemAccess,
