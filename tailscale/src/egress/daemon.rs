@@ -27,7 +27,7 @@ fn is_ours(pid: u32, dir: &Path) -> bool {
         return bytes.split(|b| *b == 0).any(|arg| arg == wanted.as_bytes());
     }
     // `ps` joins them with spaces, which a folder may contain too: match it between spaces.
-    Command::new("ps")
+    Command::new("/bin/ps")
         .args(["-p", &pid.to_string(), "-o", "command="])
         .output()
         .is_ok_and(|out| {
@@ -47,7 +47,7 @@ pub async fn stop_stale(dir: &Path) {
     };
     if is_ours(pid, dir) {
         tracing::warn!(pid, dir = %dir.display(), "stopping a route daemon left from before");
-        let _ = Command::new("kill").arg(pid.to_string()).status();
+        let _ = Command::new("/bin/kill").arg(pid.to_string()).status();
         for _ in 0..20 {
             if !is_ours(pid, dir) {
                 break;
@@ -55,7 +55,9 @@ pub async fn stop_stale(dir: &Path) {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         if is_ours(pid, dir) {
-            let _ = Command::new("kill").args(["-9", &pid.to_string()]).status();
+            let _ = Command::new("/bin/kill")
+                .args(["-9", &pid.to_string()])
+                .status();
         }
     }
     let _ = std::fs::remove_file(file);

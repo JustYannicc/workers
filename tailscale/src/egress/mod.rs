@@ -273,8 +273,10 @@ impl Egress {
             // node, so the new gate never forwards on the old daemon's word.
             for name in &restarted {
                 if let Some(state) = states.get_mut(name)
-                    && state.up
+                    && (state.up || state.daemon)
                 {
+                    // Its daemon went with its runtime.
+                    state.daemon = false;
                     state.up = false;
                     state.reason =
                         Some("the route's settings changed; it is starting again".to_string());

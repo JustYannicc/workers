@@ -186,6 +186,8 @@ fn valid_hostname(name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn two_routes_cannot_share_a_wireguard_port() {
         let route = |socks5_port| RouteConfig {
@@ -199,8 +201,6 @@ mod tests {
         config.routes.insert("b".into(), route(1057));
         assert!(config.validate().unwrap_err().contains("wireguard_port"));
     }
-
-    use super::*;
 
     fn route(port: u16) -> RouteConfig {
         RouteConfig {
