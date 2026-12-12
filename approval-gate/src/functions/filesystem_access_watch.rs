@@ -63,16 +63,16 @@ async fn evaluate(deps: &Deps, input: &HookInput, hint: AccessRequest) -> HookOu
     // Under the key of a call the gate holds, only the harness's own hook,
     // reporting that same call, may turn its record into an access request:
     // another worker could otherwise replace what a person reads for it.
-    if let Some(copy) = deps.held.get(&input.session_id, &call.id) {
-        let from_harness = crate::deciders::caller_name().as_deref() == Some(crate::held::HOLDER);
-        if !from_harness || copy.turn_id != input.turn_id || copy.function_id != call.function_id {
-            tracing::warn!(
-                session_id = %input.session_id,
-                function_call_id = %call.id,
-                "folder-access hold refused for a call the gate holds: not the harness reporting that call"
-            );
-            return HookOutput::Continue;
-        }
+    let from_harness = crate::deciders::caller_name().as_deref() == Some(crate::held::HOLDER);
+    if let Some(copy) = deps.held.get(&input.session_id, &call.id)
+        && (!from_harness || copy.turn_id != input.turn_id || copy.function_id != call.function_id)
+    {
+        tracing::warn!(
+            session_id = %input.session_id,
+            function_call_id = %call.id,
+            "folder-access hold refused for a call the gate holds: not the harness reporting that call"
+        );
+        return HookOutput::Continue;
     }
 
     let iii = deps.iii.as_ref();
@@ -148,6 +148,21 @@ async fn evaluate(deps: &Deps, input: &HookInput, hint: AccessRequest) -> HookOu
                     || existing.implicit_namespace == call.implicit_namespace) =>
         {
             return HookOutput::Hold;
+        }
+        // A held call's record becomes a folder request only after a person
+        // allowed it (`approved`, which `resolve` writes before the release)
+        // and only when the harness reports it: otherwise a folder prompt's
+        // allow would release a call nobody approved, with or without the
+        // gate's copy.
+        Ok(Some(existing))
+            if existing.kind == PendingKind::Function && !(existing.approved && from_harness) =>
+        {
+            tracing::warn!(
+                session_id = %input.session_id,
+                function_call_id = %call.id,
+                "folder-access hold refused over a held call nobody has allowed yet"
+            );
+            return HookOutput::Continue;
         }
         Ok(Some(existing))
             if existing.kind == PendingKind::Function
@@ -553,6 +568,49 @@ mod tests {
         .await;
     }
 
+    /// A held call nobody has allowed yet, or a report that is not the
+    /// harness's, never becomes a folder request: its allow would release a
+    /// call no person approved.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_held_call_becomes_a_folder_request_only_once_allowed_and_from_the_harness() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            register_workspace_fakes(&stack, vec![]);
+            for (approved, from_harness) in [(false, true), (true, false)] {
+                let held = json!({
+                    "session_id": "s_1",
+                    "turn_id": "t_1",
+                    "function_call_id": "c_1",
+                    "function_id": "shell::fs::read",
+                    "arguments_excerpt": { "path": "/a/b" },
+                    "pending_at": 100,
+                    "depth": 0,
+                    "kind": "function",
+                    "approved": approved,
+                });
+                state_set(&stack.iii, PENDING_SCOPE, "s_1/c_1", held.clone()).await;
+                let watched = handle(&stack.deps, jail_input("s_1", "c_1", "/a/b"));
+                let out = if from_harness {
+                    crate::testkit::as_harness(watched).await
+                } else {
+                    watched.await
+                }
+                .unwrap();
+                assert_eq!(
+                    out,
+                    HookOutput::Continue,
+                    "approved {approved}, harness {from_harness}"
+                );
+                let current = state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1").await;
+                assert_eq!(
+                    current["kind"],
+                    json!("function"),
+                    "approved {approved}, harness {from_harness}"
+                );
+            }
+        })
+        .await;
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn generic_approval_transitions_into_a_visible_filesystem_approval() {
         with_stack(BootOpts::needs_approval(), |stack| async move {
@@ -578,7 +636,7 @@ mod tests {
                 held_by_gate: None,
                 kind: PendingKind::Function,
                 access_request: None,
-                approved: false,
+                approved: true,
             };
             state_set(
                 &stack.iii,
@@ -588,9 +646,10 @@ mod tests {
             )
             .await;
 
-            let out = handle(&stack.deps, jail_input("s_1", "c_1", "/a/b"))
-                .await
-                .unwrap();
+            let out =
+                crate::testkit::as_harness(handle(&stack.deps, jail_input("s_1", "c_1", "/a/b")))
+                    .await
+                    .unwrap();
             assert_eq!(out, HookOutput::Hold);
 
             let current = state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1").await;
@@ -631,7 +690,7 @@ mod tests {
             held_by_gate: None,
             kind: PendingKind::Function,
             access_request: None,
-            approved: false,
+            approved: true,
         };
         state_set(
             &stack.iii,
@@ -649,7 +708,12 @@ mod tests {
             seed_laptop_generic(&stack).await;
 
             let input = jail_input("s_1", "c_1", "/a/b");
-            assert_eq!(handle(&stack.deps, input).await.unwrap(), HookOutput::Hold);
+            assert_eq!(
+                crate::testkit::as_harness(handle(&stack.deps, input))
+                    .await
+                    .unwrap(),
+                HookOutput::Hold
+            );
             let current = state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1").await;
             assert_eq!(current["kind"], json!("filesystem_access"));
             assert_eq!(current["namespace"], json!("laptop"));
@@ -682,7 +746,12 @@ mod tests {
             let call = input.call.as_mut().unwrap();
             call.namespace = Some("laptop".into());
             call.implicit_namespace = Some("default".into());
-            assert_eq!(handle(&stack.deps, input).await.unwrap(), HookOutput::Hold);
+            assert_eq!(
+                crate::testkit::as_harness(handle(&stack.deps, input))
+                    .await
+                    .unwrap(),
+                HookOutput::Hold
+            );
             let current = state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1").await;
             assert_eq!(current["kind"], json!("filesystem_access"));
             assert_eq!(current["namespace"], json!("laptop"));
@@ -864,7 +933,9 @@ mod tests {
             let mut held = state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1").await;
             held["namespace"] = json!("default");
             state_set(&stack.iii, PENDING_SCOPE, "s_1/c_1", held).await;
-            let out = handle(&stack.deps, carries_laptop("c_1", "/a/b")).await;
+            let out =
+                crate::testkit::as_harness(handle(&stack.deps, carries_laptop("c_1", "/a/b")))
+                    .await;
             assert_eq!(out.unwrap(), HookOutput::Hold);
 
             // Stale-record arm: a first failure held for (default, default).
@@ -872,8 +943,15 @@ mod tests {
             let call = first.call.as_mut().unwrap();
             call.namespace = Some("default".into());
             call.implicit_namespace = Some("default".into());
-            assert_eq!(handle(&stack.deps, first).await.unwrap(), HookOutput::Hold);
-            let out = handle(&stack.deps, carries_laptop("c_2", "/c/d")).await;
+            assert_eq!(
+                crate::testkit::as_harness(handle(&stack.deps, first))
+                    .await
+                    .unwrap(),
+                HookOutput::Hold
+            );
+            let out =
+                crate::testkit::as_harness(handle(&stack.deps, carries_laptop("c_2", "/c/d")))
+                    .await;
             assert_eq!(out.unwrap(), HookOutput::Hold);
 
             // Same-hint arm: the same root held for (default, default).
@@ -881,8 +959,15 @@ mod tests {
             let call = first.call.as_mut().unwrap();
             call.namespace = Some("default".into());
             call.implicit_namespace = Some("default".into());
-            assert_eq!(handle(&stack.deps, first).await.unwrap(), HookOutput::Hold);
-            let out = handle(&stack.deps, carries_laptop("c_3", "/a/b")).await;
+            assert_eq!(
+                crate::testkit::as_harness(handle(&stack.deps, first))
+                    .await
+                    .unwrap(),
+                HookOutput::Hold
+            );
+            let out =
+                crate::testkit::as_harness(handle(&stack.deps, carries_laptop("c_3", "/a/b")))
+                    .await;
             assert_eq!(out.unwrap(), HookOutput::Hold);
 
             // Same-hint arm, implicit half: held local for (laptop, laptop),
@@ -891,8 +976,15 @@ mod tests {
             let call = first.call.as_mut().unwrap();
             call.namespace = Some("laptop".into());
             call.implicit_namespace = Some("laptop".into());
-            assert_eq!(handle(&stack.deps, first).await.unwrap(), HookOutput::Hold);
-            let out = handle(&stack.deps, carries_laptop("c_4", "/a/b")).await;
+            assert_eq!(
+                crate::testkit::as_harness(handle(&stack.deps, first))
+                    .await
+                    .unwrap(),
+                HookOutput::Hold
+            );
+            let out =
+                crate::testkit::as_harness(handle(&stack.deps, carries_laptop("c_4", "/a/b")))
+                    .await;
             assert_eq!(out.unwrap(), HookOutput::Hold);
 
             for call_id in ["c_1", "c_2", "c_3", "c_4"] {
@@ -948,7 +1040,11 @@ mod tests {
             register_workspace_fakes(&stack, vec!["/work".to_string()]);
             // Held for laptop by an approval prompt; the post_call names no namespace.
             seed_laptop_generic(&stack).await;
-            let out = handle(&stack.deps, jail_input("s_1", "c_1", "/work/x")).await;
+            let out = crate::testkit::as_harness(handle(
+                &stack.deps,
+                jail_input("s_1", "c_1", "/work/x"),
+            ))
+            .await;
             assert_eq!(out.unwrap(), HookOutput::Hold);
             let held = state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1").await;
             assert_eq!(held["kind"], json!("filesystem_access"));
