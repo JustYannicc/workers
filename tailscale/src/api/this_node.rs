@@ -54,9 +54,20 @@ async fn this_node(config: &WorkerConfig) -> Result<ThisNode, String> {
             other => other.to_string(),
         })
         .unwrap_or_default();
-    let login = string_at(&status, &format!("/User/{user_id}/LoginName"))
-        .filter(|login| login != TAGGED)
-        .unwrap_or_default();
+    let tagged = status
+        .pointer("/Self/Tags")
+        .and_then(Value::as_array)
+        .is_some_and(|tags| !tags.is_empty());
+    let login = match string_at(&status, &format!("/User/{user_id}/LoginName")) {
+        Some(login) if login == TAGGED => String::new(),
+        Some(login) => login,
+        None if tagged => String::new(),
+        None => {
+            return Err(refused(
+                "the local client did not say who owns this node, so no device or user change is sent",
+            ));
+        }
+    };
     Ok(ThisNode { node_id, login })
 }
 

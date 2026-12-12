@@ -313,6 +313,9 @@ pub fn check_path(path: &str) -> Result<(), String> {
     if !path.starts_with('/') || path.starts_with("//") {
         return refuse("must start with a single `/` (relative to /api/v2)");
     }
+    if path.contains("//") {
+        return refuse("must not contain an empty segment");
+    }
     if path.contains(['?', '#', '\\', '%']) || path.chars().any(char::is_whitespace) {
         return refuse("must not contain a query, fragment, escape or whitespace");
     }

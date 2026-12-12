@@ -327,9 +327,9 @@ pub async fn rollback(api: &Api, input: RollbackInput) -> Result<SaveOutput, Str
     let kept = read_kept(api).await?.ok_or(
         "nothing_to_roll_back: no policy saved by this worker has been kept on this tailnet",
     )?;
-    if kept.tailnet != tailnet_identity(api).await {
+    if kept.tailnet != tailnet_identity(api).await? {
         return Err(
-            "conflict: the kept version was saved on another tailnet or under other credentials (or the tailnet could not be read just now); it is not restored, even with force=true"
+            "conflict: the kept version was saved on another tailnet; it is not restored, even with force=true"
                 .to_string(),
         );
     }
@@ -397,7 +397,7 @@ async fn save(
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0),
-        tailnet: tailnet_identity(api).await,
+        tailnet: tailnet_identity(api).await?,
     };
     write_kept(api, previous.as_ref(), &kept).await?;
 
@@ -456,32 +456,36 @@ fn rollback_id(policy: &str, etag: &str) -> String {
     digest.iter().take(8).map(|b| format!("{b:02x}")).collect()
 }
 
-/// Which tailnet the credentials reach: its MagicDNS domain, read from its own devices. When
-/// the credentials may not list devices (or there are none), a digest of the credential
-/// settings (their references, never a secret's value) stands in.
-async fn tailnet_identity(api: &Api) -> String {
-    if let Ok(answer) = api.send(Request::get(api.tailnet_path("/devices"))).await {
-        let domain = answer
-            .body
-            .get("devices")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            // A device shared in from another tailnet carries that tailnet's name.
-            .filter(|device| device.get("isExternal").and_then(Value::as_bool) != Some(true))
-            .filter_map(|device| device.get("name").and_then(Value::as_str))
-            .find_map(|name| name.trim_end_matches('.').split_once('.'))
-            .map(|(_, domain)| domain.to_ascii_lowercase());
-        if let Some(domain) = domain {
-            return format!("tailnet:{domain}");
-        }
+/// Which tailnet a kept version belongs to. A tailnet named in `api.tailnet` is that name: the
+/// API refuses its paths to credentials of another. For `-` (whichever tailnet the credentials
+/// reach), its MagicDNS domain, read from its own devices; when that cannot be read, nothing is
+/// saved or restored, rather than tie a version to something that does not tell tailnets apart.
+async fn tailnet_identity(api: &Api) -> Result<String, String> {
+    let named = api.settings().tailnet.trim().to_ascii_lowercase();
+    if named != "-" {
+        return Ok(format!("name:{named}"));
     }
-    let digest: String = crate::api::credentials::fingerprint(&api.settings())
-        .iter()
-        .take(8)
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    format!("settings:{digest}")
+    let unknown = |why: String| {
+        format!(
+            "rollback_unavailable: which tailnet the credentials reach could not be read ({why}); name it in api.tailnet, or let the credentials read devices. Nothing was changed"
+        )
+    };
+    let answer = api
+        .send(Request::get(api.tailnet_path("/devices")))
+        .await
+        .map_err(unknown)?;
+    answer
+        .body
+        .get("devices")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        // A device shared in from another tailnet carries that tailnet's name.
+        .filter(|device| device.get("isExternal").and_then(Value::as_bool) != Some(true))
+        .filter_map(|device| device.get("name").and_then(Value::as_str))
+        .find_map(|name| name.trim_end_matches('.').split_once('.'))
+        .map(|(_, domain)| format!("tailnet:{}", domain.to_ascii_lowercase()))
+        .ok_or_else(|| unknown("it has no device of its own to tell it by".to_string()))
 }
 
 fn state_key(api: &Api) -> String {

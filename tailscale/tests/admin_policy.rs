@@ -24,6 +24,8 @@ struct Tailnet {
     validated: Vec<String>,
     /// Save, then answer 503 (a timeout after the change landed).
     fail_after_save: bool,
+    /// The MagicDNS domain of the tailnet the credentials reach; empty lists no devices.
+    domain: String,
 }
 
 fn etag(version: u32) -> String {
@@ -76,6 +78,15 @@ impl Respond for PolicyApi {
                     ResponseTemplate::new(200).set_body_json(json!({}))
                 }
             }
+            ("GET", "/api/v2/tailnet/-/devices") if !tailnet.domain.is_empty() => {
+                ResponseTemplate::new(200).set_body_json(json!({"devices": [
+                    {"name": "shared.other.ts.net", "isExternal": true},
+                    {"name": format!("hub.{}", tailnet.domain), "isExternal": false},
+                ]}))
+            }
+            ("GET", "/api/v2/tailnet/-/devices") => ResponseTemplate::new(403).set_body_json(
+                json!({"message": "calling actor does not have enough permissions"}),
+            ),
             _ => ResponseTemplate::new(404),
         }
     }
@@ -86,8 +97,14 @@ async fn tailnet(required: Vec<Value>) -> (World, Arc<Mutex<Tailnet>>) {
     let state = Arc::new(Mutex::new(Tailnet {
         policy: TODAY.into(),
         version: 1,
+        domain: "tail-a.ts.net".into(),
         ..Tailnet::default()
     }));
+    Mock::given(method("GET"))
+        .and(path("/api/v2/tailnet/-/devices"))
+        .respond_with(PolicyApi(state.clone()))
+        .mount(&w.server)
+        .await;
     Mock::given(path("/api/v2/tailnet/-/acl"))
         .respond_with(PolicyApi(state.clone()))
         .mount(&w.server)
@@ -397,10 +414,12 @@ async fn a_cleanup_cut_short_runs_again() {
 }
 
 #[tokio::test]
-async fn without_a_device_list_a_version_kept_under_other_credentials_is_never_restored() {
+async fn without_a_way_to_tell_the_tailnet_nothing_is_saved() {
     let (w, tailnet) = tailnet(vec![]).await;
+    // Credentials that may not list devices, with `tailnet: "-"`.
+    tailnet.lock().unwrap().domain.clear();
     let read = policy::get(&w.api, GetInput {}).await.unwrap();
-    let saved = policy::set(
+    let error = policy::set(
         &w.api,
         SetInput {
             policy: CLOSED.into(),
@@ -408,52 +427,17 @@ async fn without_a_device_list_a_version_kept_under_other_credentials_is_never_r
         },
     )
     .await
-    .unwrap();
-    let before = w.config.load_full();
-    // The settings now name another credential, maybe another account's tailnet.
-    let mut other = (*before).clone();
-    other.api.api_key = "secret://OTHER_TAILNET_KEY".into();
-    w.config.store(Arc::new(other));
-    let rollback = || {
-        policy::rollback(
-            &w.api,
-            RollbackInput {
-                rollback_id: saved.rollback_id.clone(),
-                force: true,
-            },
-        )
-    };
-    let error = rollback().await.unwrap_err();
-    assert!(error.contains("another tailnet"), "{error}");
-    assert_eq!(tailnet.lock().unwrap().policy, CLOSED, "nothing was saved");
-
-    w.config.store(before);
-    rollback().await.unwrap();
-    assert_eq!(tailnet.lock().unwrap().policy, TODAY);
-}
-
-/// The devices of whichever tailnet the credentials reach now.
-struct Devices(Arc<Mutex<String>>);
-
-impl Respond for Devices {
-    fn respond(&self, _: &Request) -> ResponseTemplate {
-        let domain = self.0.lock().unwrap().clone();
-        ResponseTemplate::new(200).set_body_json(json!({"devices": [
-            {"name": "shared.other.ts.net", "isExternal": true},
-            {"name": format!("hub.{domain}"), "isExternal": false},
-        ]}))
-    }
+    .unwrap_err();
+    assert!(
+        error.starts_with("rollback_unavailable:") && error.contains("api.tailnet"),
+        "{error}"
+    );
+    assert_eq!(tailnet.lock().unwrap().saves, 0);
 }
 
 #[tokio::test]
 async fn a_version_kept_on_another_tailnet_is_never_restored() {
     let (w, tailnet) = tailnet(vec![]).await;
-    let reached = Arc::new(Mutex::new("tail-a.ts.net".to_string()));
-    Mock::given(method("GET"))
-        .and(path("/api/v2/tailnet/-/devices"))
-        .respond_with(Devices(reached.clone()))
-        .mount(&w.server)
-        .await;
     let read = policy::get(&w.api, GetInput {}).await.unwrap();
     let saved = policy::set(
         &w.api,
@@ -465,7 +449,7 @@ async fn a_version_kept_on_another_tailnet_is_never_restored() {
     .await
     .unwrap();
     // Same settings, but the auth worker now hands out another account's token.
-    *reached.lock().unwrap() = "tail-b.ts.net".into();
+    tailnet.lock().unwrap().domain = "tail-b.ts.net".into();
     let rollback = || {
         policy::rollback(
             &w.api,
@@ -479,7 +463,7 @@ async fn a_version_kept_on_another_tailnet_is_never_restored() {
     assert!(error.contains("another tailnet"), "{error}");
     assert_eq!(tailnet.lock().unwrap().policy, CLOSED, "nothing was saved");
 
-    *reached.lock().unwrap() = "Tail-A.ts.net".into();
+    tailnet.lock().unwrap().domain = "Tail-A.ts.net".into();
     rollback().await.unwrap();
     assert_eq!(tailnet.lock().unwrap().policy, TODAY);
 }

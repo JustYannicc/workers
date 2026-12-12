@@ -333,6 +333,27 @@ async fn publish(
     let dns_name = dns_name(&state)
         .ok_or_else(|| "Tailscale did not report a MagicDNS name for this device".to_string())?;
 
+    if mode == ShareMode::Funnel {
+        // Funnel is per port: it would make every route on the port public, not only this one.
+        let ours = guard::published::all()?;
+        let others: Vec<String> = normalize_routes(&serve_status(config).await?)
+            .into_iter()
+            .filter(|route| route.port == port)
+            .filter(|route| {
+                !ours
+                    .iter()
+                    .any(|e| e.port == route.port && e.path == route.path)
+            })
+            .map(|route| route.path)
+            .collect();
+        if !others.is_empty() {
+            return Err(format!(
+                "refused: port {port} also serves {} for something other than this worker, and Funnel would make those public too; publish on another Funnel port",
+                others.join(", ")
+            ));
+        }
+    }
+
     let port_arg = port.to_string();
     run(
         config,
@@ -450,7 +471,7 @@ async fn stop_route(
         .into_iter()
         .find(|route| route.port == input.https_port && route.path == path);
     // Keep the record of this worker's own routes true; a route it did not publish stays unrecorded.
-    if guard::published::all()
+    if guard::published::all()?
         .iter()
         .any(|e| e.port == input.https_port && e.path == path)
     {
@@ -509,7 +530,7 @@ async fn serve_reset(config: &WorkerConfig, input: ResetInput) -> Result<RoutesO
         );
     }
     guard::allow(config, NodeAction::Reset)?;
-    let ours: Vec<_> = guard::published::all()
+    let ours: Vec<_> = guard::published::all()?
         .into_iter()
         .filter(|entry| guard::allow_port(config, entry.port).is_ok())
         .collect();
@@ -540,6 +561,23 @@ async fn serve_reset(config: &WorkerConfig, input: ResetInput) -> Result<RoutesO
     let routes = normalize_routes(&serve_status(config).await?);
     let mut left = Vec::new();
     for entry in &ours {
+        // Funnel is per port: it stays on while the port has routes, those of other software too.
+        let public_port = format!(
+            "port {} is still public through Funnel for routes this worker did not publish",
+            entry.port
+        );
+        if entry.mode == ShareMode::Funnel
+            && !left.contains(&public_port)
+            && routes.iter().any(|route| {
+                route.port == entry.port
+                    && route.mode == ShareMode::Funnel
+                    && !ours
+                        .iter()
+                        .any(|e| e.port == route.port && e.path == route.path)
+            })
+        {
+            left.push(public_port);
+        }
         if routes
             .iter()
             .any(|route| route.port == entry.port && route.path == entry.path)
@@ -804,8 +842,13 @@ mod tests {
         path.display().to_string()
     }
 
+    /// The record of published routes lives where an environment variable says, which is the
+    /// whole process's: one test at a time uses it.
+    static LEDGER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     #[tokio::test]
     async fn reset_removes_only_the_routes_this_worker_published() {
+        let _ledger = LEDGER.lock().await;
         let dir = std::env::temp_dir().join(format!("ts-guard-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         // SAFETY: only this test reads the state directory, and it sets it before anything else.
@@ -873,6 +916,7 @@ mod tests {
             "a protected port is left alone: {calls}"
         );
         let mut left: Vec<u16> = crate::guard::published::all()
+            .unwrap()
             .iter()
             .map(|e| e.port)
             .collect();
@@ -1014,5 +1058,75 @@ mod tests {
     fn empty_serve_config_yields_no_routes() {
         assert!(normalize_routes(&serde_json::json!({})).is_empty());
         assert!(normalize_routes(&serde_json::json!({"Web": {"bad": {}}})).is_empty());
+    }
+
+    /// A CLI for a running node allowed to use Funnel, whose port 8443 already serves `/app`
+    /// for other software, publicly.
+    fn shared_port_cli(dir: &std::path::Path) -> String {
+        let path = dir.join("tailscale");
+        let status = r#"{"BackendState":"Running","Self":{"ID":"n1","DNSName":"node.ts.net.","Capabilities":["https://tailscale.com/cap/funnel"]}}"#;
+        let serve = r#"{"Web":{"node.ts.net:8443":{"Handlers":{"/app":{"Proxy":"http://127.0.0.1:9"}}}},"AllowFunnel":{"node.ts.net:8443":true}}"#;
+        std::fs::write(
+            &path,
+            format!(
+                "#!/bin/sh\necho \"$@\" >> {dir}/calls.log\ncase \"$1 $2\" in \"status --json\") echo '{status}' ;; \"serve status\") echo '{serve}' ;; esac\n",
+                dir = dir.display()
+            ),
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        path.display().to_string()
+    }
+
+    #[tokio::test]
+    async fn funnel_is_refused_on_a_port_that_serves_others_and_reset_says_what_stays_public() {
+        let _ledger = LEDGER.lock().await;
+        let dir = std::env::temp_dir().join(format!("ts-funnel-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // SAFETY: tests that read the record hold LEDGER while they set and use it.
+        unsafe { std::env::set_var("III_TAILSCALE_STATE_DIR", &dir) };
+        let config = WorkerConfig {
+            tailscale_binary: shared_port_cli(&dir),
+            allow_funnel: true,
+            ..WorkerConfig::default()
+        };
+        let error = publish(
+            &config,
+            ShareMode::Funnel,
+            Some(8443),
+            "/x",
+            "http://127.0.0.1:1",
+            true,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            error.starts_with("refused:") && error.contains("/app"),
+            "{error}"
+        );
+        let calls = std::fs::read_to_string(dir.join("calls.log")).unwrap();
+        assert!(!calls.contains("--bg"), "nothing was published: {calls}");
+
+        // Published before the other route came: reset removes it, and says the port stays public.
+        crate::guard::published::record(crate::guard::published::Entry {
+            mode: ShareMode::Funnel,
+            port: 8443,
+            path: "/x".into(),
+        })
+        .unwrap();
+        let error = serve_reset(&config, ResetInput { confirm: true })
+            .await
+            .unwrap_err();
+        assert!(
+            error.contains("port 8443 is still public through Funnel"),
+            "{error}"
+        );
+        assert!(crate::guard::published::all().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

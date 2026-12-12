@@ -239,3 +239,50 @@ async fn without_the_setting_nothing_is_checked() {
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn a_node_whose_owner_cannot_be_read_refuses_user_changes() {
+    // Not tagged, and no owner in what the local client says.
+    let w = guarded("no-owner", json!({"Self": {"ID": THIS_NODE, "UserID": 7}})).await;
+    let error = tailnet::users_suspend(
+        &w.api,
+        UserInput {
+            user: "u123".into(),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        error.starts_with("refused:") && error.contains("who owns"),
+        "{error}"
+    );
+    assert_eq!(sent_writes(&w).await, 0);
+}
+
+#[tokio::test]
+async fn a_tagged_node_has_no_owner_to_protect() {
+    let w = guarded(
+        "tagged",
+        json!({"Self": {"ID": THIS_NODE, "UserID": 9, "Tags": ["tag:hub"]}}),
+    )
+    .await;
+    Mock::given(method("POST"))
+        .and(path("/api/v2/users/u123/suspend"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&w.server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v2/users/u123"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": "u123"})))
+        .mount(&w.server)
+        .await;
+    tailnet::users_suspend(
+        &w.api,
+        UserInput {
+            user: "u123".into(),
+        },
+    )
+    .await
+    .unwrap();
+}

@@ -266,6 +266,14 @@ async fn the_access_policy_is_never_saved_through_call() {
             .unwrap_err();
         assert!(error.contains("tailscale::policy::set"), "{error}");
     }
+    // An empty segment is no way around it.
+    let error = raw::call(
+        &w.api,
+        call_input(HttpMethod::Post, "/tailnet/-//acl", Some(json!({}))),
+    )
+    .await
+    .unwrap_err();
+    assert!(error.contains("empty segment"), "{error}");
     assert!(
         w.server.received_requests().await.unwrap().is_empty(),
         "nothing was sent"

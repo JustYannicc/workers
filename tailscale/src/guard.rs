@@ -130,11 +130,23 @@ pub mod published {
         dir.join("published.json")
     }
 
-    pub fn all() -> Vec<Entry> {
-        std::fs::read_to_string(file())
-            .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default()
+    /// The routes recorded. No file is no routes; a file that cannot be read is an error, never
+    /// an empty record that the next write would save over the real one.
+    pub fn all() -> Result<Vec<Entry>, String> {
+        let path = file();
+        match std::fs::read_to_string(&path) {
+            Ok(text) => serde_json::from_str(&text).map_err(|e| {
+                format!(
+                    "the record of published routes ({}) is unreadable: {e}",
+                    path.display()
+                )
+            }),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(e) => Err(format!(
+                "the record of published routes ({}) is unreadable: {e}",
+                path.display()
+            )),
+        }
     }
 
     fn save(entries: &[Entry]) -> Result<(), String> {
@@ -144,7 +156,11 @@ pub mod published {
                 .map_err(|e| format!("could not keep the published routes: {e}"))?;
         }
         let text = serde_json::to_string_pretty(entries).expect("entries serialize");
-        std::fs::write(&path, text).map_err(|e| format!("could not keep the published routes: {e}"))
+        // Written beside it and renamed over it, so a crash never leaves half a record.
+        let next = path.with_extension("json.next");
+        std::fs::write(&next, text)
+            .and_then(|()| std::fs::rename(&next, &path))
+            .map_err(|e| format!("could not keep the published routes: {e}"))
     }
 
     /// One change of the record at a time, so two publishes at once both stay recorded.
@@ -152,7 +168,7 @@ pub mod published {
 
     pub fn record(entry: Entry) -> Result<(), String> {
         let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
-        let mut entries: Vec<Entry> = all()
+        let mut entries: Vec<Entry> = all()?
             .into_iter()
             .filter(|e| !(e.port == entry.port && e.path == entry.path))
             .collect();
@@ -162,7 +178,7 @@ pub mod published {
 
     pub fn forget(port: u16, path: &str) -> Result<(), String> {
         let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
-        let entries: Vec<Entry> = all()
+        let entries: Vec<Entry> = all()?
             .into_iter()
             .filter(|e| !(e.port == port && e.path == path))
             .collect();
