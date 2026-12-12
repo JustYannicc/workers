@@ -21,7 +21,7 @@ For maintainers changing this worker. The integration contract lives in
 | `pending.rs` | Inbox record store: `get`/`put`/`list_all` and **`delete_with_gate`** — the single deletion helper. |
 | `receipts.rs` | Approval receipts: `canonical_json` / `arguments_digest` (the digest the receipt is keyed on), `for_allow`, and the in-memory `ReceiptStore` (`issue` returning an `Issued` guard that withdraws on drop, `consume`, `purge`). |
 | `held.rs` | `HeldCalls`: the gate's own copy of each held `function` call (arguments, digest, excerpt, summary, `held_by`), first hold wins, bounded by age and count; `agrees` and `shown` for receipts and the inbox. |
-| `deciders.rs` | Who may decide: `caller_name` (the engine-stamped `caller.worker_name`), `admits` against the configuration's `deciders` (an entry ending in `:` is a prefix; `harness`, `mcp-server`, `mcp-apps` never), `check` for the configuration and `warn_on_prefixes`. `functions::register` runs `require_decider` before the six decision handlers (`DECISION_IDS`). |
+| `deciders.rs` | Who may decide: `caller_name` (the engine-stamped `caller.worker_name`), `admits` against the configuration's `deciders` (an entry ending in `:` is a prefix; `harness`, `mcp-server`, `mcp-apps`, `iii-engine` never), `check` for the configuration and `warn_on_prefixes`. `functions::register` runs `require_decider` before the six decision handlers (`DECISION_IDS`). |
 | `describe.rs` | The optional hold-time `summary`: `engine::functions::info` for the held function's `approval_describe`, then that describer if it shares the function's `<prefix>::`, detached, within the hook's remaining budget and at most 500 ms; one line via `policy::model_text`. |
 | `config.rs` | The single `WorkerConfig` (Path B): serde + schemars schema, `from_yaml`/`from_json` (parse, then the checks serde cannot express)/`to_json`/`json_schema` and `permissions()` (compiles the inline `rules`). |
 | `configuration.rs` | `configuration` worker integration: `register_config` / `fetch_config`, the `ConfigCell` snapshot, `reloadable`, the typed, re-fetching `approval::on-config-change` handler and its observer of `configuration::on-updated`, and the fixed observers of the harness hook functions. |
@@ -245,8 +245,19 @@ intercepted arguments, their digest and excerpt, `arguments_complete`, the
 summary and `held_by`. `gate::hold` keeps a copy only for a record it wrote whose `held_by` is `harness` (`held::HOLDER`). `HeldCalls::keep` keeps the first copy of a call (a
 duplicate hold, or another `approval::gate` call for the same id, leaves it as
 it is), drops copies older than `HELD_MAX_AGE_MS` (a day) and, past
-`HELD_LIMIT` (10 000), the oldest. A copy is forgotten once `resolve` settles
-the call (after the harness answers) and on the same purges as receipts.
+`HELD_LIMIT` (10 000), the oldest; a copy past its age is not read either
+(`HeldCalls::get`). A copy is forgotten once `resolve` settles the call (after
+the harness answers), when a redelivered step the floor now denies retires
+its hold (`gate::retire_held`), and on the same purges as receipts.
+
+`functions::register` registers `approval::gate`, `approval::get-pending` and
+`approval::receipt::consume` unobservable (`UNOBSERVABLE_IDS`), since their
+payloads carry whole arguments, and `main` sets `III_DISABLE_TRACE_PAYLOADS=1`
+before the runtime starts unless the operator set it. The two purges
+(`EVENT_IDS`) run only for an activation through one of the observers
+`functions::observe_purges` created (`Deps::purge_observers`), with an
+activation id: a direct call, or a delivery through an observer another
+worker set up, is refused.
 `list-pending` and `get-pending` pass each record through `HeldCalls::shown`,
 which takes the excerpt, summary, `arguments_complete` and `held_by` from the
 copy and sets `held_by_gate`; with `full_arguments`, which

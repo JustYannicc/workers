@@ -344,7 +344,7 @@ caller the configuration's `deciders` names, and answer anyone else
   hosts, any worker's page among them. It is never a default: an operator
   writes it on purpose, and the gate logs a warning at start and on every
   reload while one is set.
-- **Agents never decide.** `harness`, `mcp-server` and `mcp-apps` are
+- **Agents never decide.** `harness`, `mcp-server`, `mcp-apps` and `iii-engine` are
   refused whatever the list says, and a list that names one is refused as a
   whole.
 - **A call without a caller name is refused**; call again. A client that
@@ -368,16 +368,27 @@ that.
 `held_by` (`harness` through its hook). Only a call the harness's hook held
 gets the gate's own copy, and with it receipts and `held_by_gate: true`; a
 record another worker puts in the inbox by calling `approval::gate` shows
-`held_by_gate: false` and its caller's name, and cannot replace or crowd out
-the copy of a call the harness holds.
+`held_by_gate: false` and its caller's name, and cannot replace the copy of a
+call the harness holds. `held_by_gate: true` says the harness ran its hook
+for the call, not that an agent's turn made it: any worker may call
+`harness::function::call`, which runs the hook for the session and
+arguments it names. A worker that does so many times can fill the gate's
+10 000 copies and push out the oldest, so those calls lose their receipts
+and fail closed; it cannot forge one.
 
-Payloads that carry a held call's whole arguments stay with the gate:
+The gate keeps the whole arguments of a held call out of its own surface:
 `approval::gate`, `approval::get-pending` and `approval::receipt::consume`
 are registered so that nobody may observe them, and the gate turns off the
 SDK's trace payloads (`III_DISABLE_TRACE_PAYLOADS=1`, unless set otherwise).
-The two purges, `approval::on-turn-completed` and
-`approval::on-session-deleted`, take only the engine's delivery of the event
-they observe: a direct call is refused.
+That covers the gate's functions and traces, not the rest of the engine:
+the harness's own `harness::hook::on-pre-call` can be observed by any worker,
+`approval::filesystem-access-watch` receives a call's arguments and result
+and stays observable, and the policy function and a describer are sent the
+arguments by design. The two purges, `approval::on-turn-completed` and
+`approval::on-session-deleted`, run only for an event delivered through the
+gate's own observers of `harness::on-turn-completed` and `session::on-deleted`
+(sources private to their workers): a direct call, or one through an observer
+another worker set up, is refused.
 
 ## Approval receipts
 

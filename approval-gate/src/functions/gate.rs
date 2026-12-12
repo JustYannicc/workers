@@ -343,10 +343,8 @@ async fn hold(
             deny(&envelope.reason)
         }
         // Lost a write race with a concurrent duplicate hold: the first
-        // writer's record (and emission) stands. Either way the gate keeps
-        // its own copy of the call it intercepted.
-        // The first writer's record and its copy stand: a copy is kept only
-        // with the record this call wrote.
+        // writer's record, emission and copy stand. A copy is kept only with
+        // the record this call wrote.
         Ok(Some(_prior)) => HookOutput::Hold,
         Ok(None) => {
             // Only a call the harness's hook held gets the gate's own copy,

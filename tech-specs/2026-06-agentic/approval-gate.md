@@ -394,7 +394,7 @@ accept only a caller the configuration's `deciders` names, and refuse anyone els
 `full_arguments: true`. The default is `["iii-cli:call"]`: a decision is made with `iii call`
 from a terminal that reaches the engine. An entry ending in `:` is a prefix; `browser:` lets the
 console decide, and with it every page the console hosts, so it is never a default and the gate
-logs a warning while one is set. `harness`, `mcp-server` and `mcp-apps` never decide, and a list
+logs a warning while one is set. `harness`, `mcp-server`, `mcp-apps` and `iii-engine` never decide, and a list
 naming one is refused. A call that arrives without a caller name is refused.
 
 A name says which connection made a call, not who: a worker can connect under any free name, and
@@ -540,7 +540,7 @@ not configuration (see [The `approval::gate` hook](#the-approvalgate-hook)).
 | `policy` | `{ function_id, timeout_ms? } \| null` | Optional policy function asked about a call no rule matched (see [Yaml policy dependency](#yaml-policy-dependency)). `function_id` must not be an `approval::*` function; `timeout_ms` defaults to `2000` and must be at least 1 and below `4000`. Absent or `null`: a call no rule matched holds. |
 | `never` | `string[]` (function patterns) | The floor: denied in every mode, whatever the grants, rules or policy. Patterns use the `rules` grammar without `!` and without whitespace (globs, the `<namespace>/` qualifier). Default `[]`. |
 | `always_ask` | `string[]` (function patterns) | The floor: held in every mode; only an `approved_always` grant for the exact function lets a call through, and a call whose first matching inline rule is a `deny`, or that no inline rule matches and the `policy` denies or cannot answer for, is still denied. Same grammar as `never`. Default `[]`. |
-| `deciders` | `string[]` (caller names) | Who may decide: the callers, by the engine-stamped `caller.worker_name`, that the decision functions accept (see [Who decides](#who-decides)). An entry ending in `:` is a prefix. `harness`, `mcp-server` and `mcp-apps` are refused. Default `["iii-cli:call"]`. |
+| `deciders` | `string[]` (caller names) | Who may decide: the callers, by the engine-stamped `caller.worker_name`, that the decision functions accept (see [Who decides](#who-decides)). An entry ending in `:` is a prefix. `harness`, `mcp-server`, `mcp-apps` and `iii-engine` are refused. Default `["iii-cli:call"]`. |
 
 A `never` or `always_ask` list with an invalid pattern is refused as a whole (the schema refuses the
 common mistakes, the worker the rest): dropping it the way a bad `rules` list is dropped would lift
@@ -605,6 +605,13 @@ Internal (trigger handlers; not called directly):
 - `approval::on-session-deleted` — `session::deleted` handler (purge settings + pending records).
 - `approval::on-turn-completed` — `harness::turn-completed` handler (purge the turn's pending
   records).
+
+Both purges run only for an event the engine delivers through the gate's own observers of those
+sources (both private to their workers); a direct call, or a delivery through an observer another
+worker set up, is refused. `approval::gate`, `approval::get-pending` and
+`approval::receipt::consume` are registered unobservable, since their payloads carry a held call's
+whole arguments, and the gate turns off the SDK's trace payloads unless the operator set
+`III_DISABLE_TRACE_PAYLOADS`.
 - `approval::sweep` — cron handler (expire pending records past `expires_at`).
 
 ## Triggers

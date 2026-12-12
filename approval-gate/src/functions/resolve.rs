@@ -774,6 +774,45 @@ mod tests {
         .await;
     }
 
+    /// An observer another worker aims at a purge is not one of the gate's
+    /// own: what it delivers drops nothing.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn another_worker_s_observer_cannot_trigger_a_purge() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            seed_record(&stack.iii).await;
+            let other = iii_sdk::register_worker(&stack.url, crate::testkit::named("some-worker"));
+            other.register_function(
+                "x::fire",
+                iii_sdk::RegisterFunction::new_async(|_: serde_json::Value| async {
+                    Ok::<_, iii_sdk::errors::Error>(
+                        json!({ "session_id": "s_1", "turn_id": "t_9" }),
+                    )
+                }),
+            );
+            for target in [
+                "approval::on-session-deleted",
+                "approval::on-turn-completed",
+            ] {
+                other.observe(
+                    iii_sdk::Source::function("x::fire").capture([iii_sdk::Capture::Output]),
+                    target,
+                );
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            crate::testkit::call(&other, "x::fire", json!({}))
+                .await
+                .unwrap();
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            assert!(
+                state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1")
+                    .await
+                    .is_object()
+            );
+            other.shutdown();
+        })
+        .await;
+    }
+
     /// Nobody may observe a function whose payload carries a held call's
     /// whole arguments; the others stay observable.
     #[tokio::test(flavor = "multi_thread")]
