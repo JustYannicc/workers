@@ -112,6 +112,10 @@ pub mod published {
         pub mode: ShareMode,
         pub port: u16,
         pub path: String,
+        /// What the node listed as the route's target once it was published; empty when not
+        /// known. A different target there later means other software replaced the route.
+        #[serde(default)]
+        pub target: String,
     }
 
     /// `$III_TAILSCALE_STATE_DIR`, else `$III_COMPOSE_DIR/data/tailscale`, else `data/tailscale`.

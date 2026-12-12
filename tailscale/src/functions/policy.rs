@@ -324,7 +324,7 @@ pub async fn set(api: &Api, input: SetInput) -> Result<SaveOutput, String> {
 }
 
 pub async fn rollback(api: &Api, input: RollbackInput) -> Result<SaveOutput, String> {
-    let kept = read_kept(api).await?.ok_or(
+    let (kept, _) = read_kept(api).await?.ok_or(
         "nothing_to_roll_back: no policy saved by this worker has been kept on this tailnet",
     )?;
     if kept.tailnet != tailnet_identity(api).await? {
@@ -399,7 +399,8 @@ async fn save(
             .unwrap_or(0),
         tailnet: tailnet_identity(api).await?,
     };
-    write_kept(api, previous.as_ref(), &kept).await?;
+    write_kept(api, previous.as_ref().map(|(_, stored)| stored), &kept).await?;
+    let written = serde_json::to_value(&kept).expect("kept policy serializes");
 
     let mut request = Request::new(reqwest::Method::POST, api.tailnet_path("/acl"));
     request.body = hujson_body(&policy);
@@ -412,9 +413,9 @@ async fn save(
             // timeout or a 5xx the save may have landed, so the version it replaced stays
             // kept (rolling back to an unchanged policy changes nothing).
             if !may_have_landed(&error)
-                && let Some(previous) = &previous
+                && let Some((previous, _)) = &previous
             {
-                let _ = write_kept(api, Some(&kept), previous).await;
+                let _ = write_kept(api, Some(&written), previous).await;
             }
             return Err(error);
         }
@@ -430,7 +431,7 @@ async fn save(
             replaced_by: Some(etag.clone()),
             ..kept.clone()
         };
-        let _ = write_kept(api, Some(&kept), &recorded).await;
+        let _ = write_kept(api, Some(&written), &recorded).await;
     }
     Ok(SaveOutput {
         validation,
@@ -540,7 +541,9 @@ pub async fn claim(api: &Api) -> Result<(), String> {
     Ok(())
 }
 
-async fn read_kept(api: &Api) -> Result<Option<Kept>, String> {
+/// The kept version, and the record as stored: a compare-and-set compares against that, which a
+/// record of an older shape would not equal once read and written again.
+async fn read_kept(api: &Api) -> Result<Option<(Kept, Value)>, String> {
     claim(api).await?;
     let value = (api.engine())(
         format!("{WORKER_NAME}::state::get"),
@@ -551,19 +554,19 @@ async fn read_kept(api: &Api) -> Result<Option<Kept>, String> {
     if value.is_null() {
         return Ok(None);
     }
-    serde_json::from_value(value)
-        .map(Some)
+    serde_json::from_value(value.clone())
+        .map(|kept| Some((kept, value)))
         .map_err(|error| format!("rollback_unavailable: the kept policy is unreadable: {error}"))
 }
 
-async fn write_kept(api: &Api, expected: Option<&Kept>, kept: &Kept) -> Result<(), String> {
+async fn write_kept(api: &Api, expected: Option<&Value>, kept: &Kept) -> Result<(), String> {
     let mut payload = json!({
         "scope": SCOPE,
         "key": state_key(api),
         "value": serde_json::to_value(kept).expect("kept policy serializes"),
     });
     if let Some(expected) = expected {
-        payload["expected"] = serde_json::to_value(expected).expect("kept policy serializes");
+        payload["expected"] = expected.clone();
     }
     let answer = (api.engine())(format!("{WORKER_NAME}::state::compare-and-set"), payload)
         .await

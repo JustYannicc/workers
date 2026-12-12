@@ -189,8 +189,7 @@ async fn a_route_signs_in_takes_its_exit_node_and_only_then_carries_traffic() {
     let rig = rig(OnDown::FailClosed, &["home"]).await;
 
     // First pass: the daemon starts, its node is not signed in, the key goes in by file.
-    rig.egress.tick().await;
-    let args = read_when_written(rig.dir.join("tailscaled.args")).await;
+    let args = start(&rig).await;
     assert!(args.contains("--tun=userspace-networking"), "{args}");
     assert!(
         !args.contains(&format!("127.0.0.1:{}", rig.port)),
@@ -328,28 +327,26 @@ async fn tick_until(rig: &Rig, pause_ms: u64, done: impl Fn(&RouteState) -> bool
 
 /// Signs the route in and brings it up through `home`, in use and online.
 async fn bring_up(rig: &Rig, peers: &[(&str, bool, bool)]) {
-    // The first pass starts the daemon; a pass that could not (a port another test still
-    // held) is retried by the next one, as the worker does.
+    start(rig).await;
+    write_status(&rig.dir, peers).await;
+    rig.egress.tick().await;
+}
+
+/// Passes until the route's daemon has started, and returns its arguments. A pass that could
+/// not start it is retried by the next, as the worker does: on macOS a process another test
+/// starts at that moment can inherit a just-closed listener for a while.
+async fn start(rig: &Rig) -> String {
     let started = rig.dir.join("tailscaled.args");
-    for _ in 0..50 {
+    for _ in 0..100 {
         rig.egress.tick().await;
         for _ in 0..10 {
-            if started.exists() {
-                break;
+            if let Ok(args) = std::fs::read_to_string(&started) {
+                return args;
             }
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
-        if started.exists() {
-            break;
-        }
     }
-    assert!(
-        started.exists(),
-        "the daemon never started: {:?}",
-        rig.egress.state("home")
-    );
-    write_status(&rig.dir, peers).await;
-    rig.egress.tick().await;
+    panic!("the daemon never started: {:?}", rig.egress.state("home"));
 }
 
 #[tokio::test]
@@ -445,8 +442,7 @@ async fn an_exit_node_chosen_by_hand_holds_and_can_be_released() {
 async fn a_route_can_have_an_http_proxy_behind_the_same_gate() {
     let http_port = route_port();
     let rig = rig_with(OnDown::FailClosed, &["home"], |r| r.http_port = http_port).await;
-    rig.egress.tick().await;
-    let args = read_when_written(rig.dir.join("tailscaled.args")).await;
+    let args = start(&rig).await;
     assert!(
         args.contains("--outbound-http-proxy-listen=127.0.0.1:"),
         "{args}"
@@ -667,11 +663,14 @@ async fn a_changed_state_folder_restarts_the_route_there() {
     rig.egress.tick().await;
     assert!(!status(&rig).up, "down until the new daemon is up");
     let args = moved.join("home").join("tailscaled.args");
+    // As the worker does, later passes retry a start that found its port held: on macOS a
+    // process another test starts at that moment can inherit the old listener for a while.
     for _ in 0..100 {
         if args.exists() {
             break;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        rig.egress.tick().await;
     }
     assert!(args.exists(), "not restarted: {:?}", status(&rig));
 }

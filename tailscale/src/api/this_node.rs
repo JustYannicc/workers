@@ -105,6 +105,31 @@ pub async fn allow_device(api: &Api, device: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// What a tailnet-wide change turns off that this node's serve routes stand on.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct TailnetChange {
+    /// HTTPS certificates: without them no serve route answers over HTTPS.
+    pub https_off: bool,
+    /// MagicDNS: the names serve routes answer on.
+    pub magic_dns_off: bool,
+}
+
+/// Refuses turning off, for the whole tailnet, what the serve routes of the node this worker
+/// runs on stand on.
+pub fn allow_tailnet_change(api: &Api, change: TailnetChange) -> Result<(), String> {
+    if !guarded(&api.worker()) {
+        return Ok(());
+    }
+    let what = match (change.https_off, change.magic_dns_off) {
+        (true, _) => "HTTPS certificates",
+        (_, true) => "MagicDNS",
+        _ => return Ok(()),
+    };
+    Err(refused(&format!(
+        "turning {what} off for the tailnet takes down every serve route of the node this worker runs on"
+    )))
+}
+
 /// Refuses suspending or deleting `user` when it owns the node this worker runs on.
 pub async fn allow_user(api: &Api, user: &str) -> Result<(), String> {
     let config = api.worker();

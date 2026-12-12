@@ -420,6 +420,13 @@ pub async fn dns_get(api: &Api, _: EmptyInput) -> Result<DnsConfig, String> {
 }
 
 pub async fn dns_set(api: &Api, input: DnsSetInput) -> Result<DnsConfig, String> {
+    this_node::allow_tailnet_change(
+        api,
+        this_node::TailnetChange {
+            magic_dns_off: !input.config.magic_dns,
+            ..Default::default()
+        },
+    )?;
     let path = api.tailnet_path("/dns/configuration");
     api.send(Request::post(path, input.config.to_api())).await?;
     dns_get(api, EmptyInput {}).await
@@ -509,6 +516,13 @@ pub async fn settings_get(api: &Api, _: EmptyInput) -> Result<TailnetSettings, S
 }
 
 pub async fn settings_set(api: &Api, input: SettingsSetInput) -> Result<TailnetSettings, String> {
+    this_node::allow_tailnet_change(
+        api,
+        this_node::TailnetChange {
+            https_off: input.settings.https_enabled == Some(false),
+            ..Default::default()
+        },
+    )?;
     let body = rename(
         &serde_json::to_value(&input.settings).expect("settings serialize"),
         false,

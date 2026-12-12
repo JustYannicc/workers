@@ -4,11 +4,13 @@
 //! Three things keep it closed when it must be:
 //! - A pass over the routes opens it only on what it read, and only for a lease: if passes stop
 //!   (the loop is stuck or gone), the gate closes by itself.
-//! - A watch on the daemon's IPN bus closes it the moment the node leaves `Running` or its exit
-//!   node changes. tailscaled says so before it drops its routes, after which its proxy would
-//!   dial directly; waiting for the next pass would leave that open for seconds.
-//! - Each close by the watch is counted, so a pass that read the daemon before the change cannot
-//!   open the gate again on what it read.
+//! - A watch on the daemon's IPN bus closes it as soon as the node leaves `Running` or its exit
+//!   node changes, instead of at the next pass. Once its routes are gone the daemon's proxy
+//!   dials directly; tailscaled reconfigures at about the moment it reports the change (a state
+//!   change is reported just before, an exit-node change just after), so what remains is the
+//!   time it takes the report to reach the worker, about a millisecond, not seconds.
+//! - Each close by the watch is counted, and a pass opens the gate only if none happened since
+//!   it began reading the daemon, checked and opened in one step.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -54,21 +56,41 @@ impl Gate {
         self.closes.load(Ordering::SeqCst)
     }
 
-    /// Whether a pass that took `epoch` before reading the daemon may open the gate: the bus
-    /// watch says the node runs, and has closed nothing since.
-    pub fn may_open(&self, epoch: u64) -> bool {
-        self.running.load(Ordering::SeqCst) && self.epoch() == epoch
+    /// Whether the bus watch follows the daemon and says its node runs.
+    pub fn watching(&self) -> bool {
+        self.running.load(Ordering::SeqCst)
     }
 
-    /// Opens the gate for `lease`, or closes it.
-    pub fn set(&self, up: bool, lease: Duration) {
-        self.open.send_replace(up.then(|| Instant::now() + lease));
+    /// Opens the gate for `lease` for a pass that took `epoch` before reading the daemon, if
+    /// the bus watch says the node runs and has closed nothing since. The check and the opening
+    /// happen under the gate's lock, which [`Gate::close`] takes too.
+    pub fn open_if(&self, epoch: u64, lease: Duration) -> bool {
+        self.open.send_if_modified(|open| {
+            if self.running.load(Ordering::SeqCst) && self.epoch() == epoch {
+                *open = Some(Instant::now() + lease);
+                true
+            } else {
+                false
+            }
+        })
+    }
+
+    /// Closes the gate after a pass found the route down.
+    pub fn shut(&self) {
+        self.open.send_replace(None);
+    }
+
+    /// Whether the gate is open now.
+    pub fn is_open(&self) -> bool {
+        is_open(&self.open.borrow())
     }
 
     /// Closes the gate, and keeps any pass under way from opening it again.
     pub fn close(&self) {
-        self.closes.fetch_add(1, Ordering::SeqCst);
-        self.open.send_replace(None);
+        self.open.send_modify(|open| {
+            self.closes.fetch_add(1, Ordering::SeqCst);
+            *open = None;
+        });
     }
 }
 
@@ -109,12 +131,18 @@ pub async fn serve(listener: TcpListener, inner_port: u16, gate: Arc<Gate>) {
             continue;
         }
         tokio::spawn(async move {
-            if let Ok(mut inner) = TcpStream::connect(("127.0.0.1", inner_port)).await {
-                tokio::select! {
-                    _ = tokio::io::copy_bidirectional(&mut client, &mut inner) => {}
-                    // Both ends close here.
-                    _ = closed(open) => {}
-                }
+            let Ok(mut inner) = TcpStream::connect(("127.0.0.1", inner_port)).await else {
+                return;
+            };
+            // Closed while connecting: nothing is passed on.
+            if !is_open(&open.borrow()) {
+                return;
+            }
+            tokio::select! {
+                // A close wins over bytes waiting to be passed on.
+                biased;
+                _ = closed(open) => {}
+                _ = tokio::io::copy_bidirectional(&mut client, &mut inner) => {}
             }
         });
     }
@@ -192,7 +220,8 @@ mod tests {
     #[tokio::test]
     async fn an_unrenewed_lease_closes_the_gate() {
         let gate = Gate::new();
-        gate.set(true, Duration::from_millis(50));
+        gate.running.store(true, Ordering::SeqCst);
+        assert!(gate.open_if(gate.epoch(), Duration::from_millis(50)));
         let open = gate.open.subscribe();
         assert!(is_open(&open.borrow()));
         tokio::time::timeout(Duration::from_secs(2), closed(open))
@@ -203,11 +232,20 @@ mod tests {
     #[tokio::test]
     async fn a_close_by_the_bus_stops_a_pass_from_opening_the_gate() {
         let gate = Gate::new();
+        let lease = Duration::from_secs(60);
+        assert!(
+            !gate.open_if(gate.epoch(), lease),
+            "not while the bus is not followed"
+        );
         gate.running.store(true, Ordering::SeqCst);
         let epoch = gate.epoch();
-        assert!(gate.may_open(epoch));
         gate.close();
-        assert!(!gate.may_open(epoch), "what that pass read may be stale");
-        assert!(gate.may_open(gate.epoch()));
+        assert!(
+            !gate.open_if(epoch, lease),
+            "what that pass read may be stale"
+        );
+        assert!(!gate.is_open());
+        assert!(gate.open_if(gate.epoch(), lease));
+        assert!(gate.is_open());
     }
 }

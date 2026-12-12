@@ -9,7 +9,9 @@ use serde_json::json;
 use stand_in::{World, hook_token, world_with};
 use tailscale::functions::devices::{self, DeviceInput, RoutesInput};
 use tailscale::functions::raw::{self, CallInput, HttpMethod};
-use tailscale::functions::tailnet::{self, UserInput};
+use tailscale::functions::tailnet::{
+    self, DnsConfig, DnsSetInput, SettingsSetInput, TailnetSettings, UserInput,
+};
 use tailscale::guard::NodeAction;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, ResponseTemplate};
@@ -285,4 +287,62 @@ async fn a_tagged_node_has_no_owner_to_protect() {
     )
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn tailnet_wide_https_and_magicdns_stay_on() {
+    let w = guarded("tailnet-wide", owned_by("person@example.com")).await;
+    let error = tailnet::settings_set(
+        &w.api,
+        SettingsSetInput {
+            settings: TailnetSettings {
+                https_enabled: Some(false),
+                ..TailnetSettings::default()
+            },
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        error.starts_with("refused:") && error.contains("HTTPS"),
+        "{error}"
+    );
+    let error = tailnet::dns_set(
+        &w.api,
+        DnsSetInput {
+            config: DnsConfig {
+                nameservers: vec![],
+                split_dns: Default::default(),
+                search_paths: vec![],
+                magic_dns: false,
+                override_local_dns: false,
+            },
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(error.contains("MagicDNS"), "{error}");
+    for (method, path, body) in [
+        (
+            HttpMethod::Patch,
+            "/tailnet/-/settings",
+            json!({"httpsEnabled": false}),
+        ),
+        (
+            HttpMethod::Post,
+            "/tailnet/-/dns/preferences",
+            json!({"magicDNS": false}),
+        ),
+        (
+            HttpMethod::Post,
+            "/tailnet/-/dns/configuration",
+            json!({"preferences": {"magicDNS": false}}),
+        ),
+    ] {
+        let error = raw::call(&w.api, call_input(method, path, Some(body)))
+            .await
+            .unwrap_err();
+        assert!(error.starts_with("refused:"), "{path}: {error}");
+    }
+    assert_eq!(sent_writes(&w).await, 0, "nothing was sent");
 }

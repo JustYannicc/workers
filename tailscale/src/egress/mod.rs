@@ -196,7 +196,24 @@ impl Egress {
     }
 
     pub fn state(&self, route: &str) -> Option<RouteState> {
-        self.states.read().unwrap().get(route).cloned()
+        let mut state = self.states.read().unwrap().get(route).cloned()?;
+        // Up with its gate closed: the bus closed it since the last pass, or passes stopped
+        // renewing its lease. Either way nothing goes through it.
+        if state.up
+            && !self
+                .gates
+                .lock()
+                .unwrap()
+                .get(route)
+                .is_some_and(|gate| gate.is_open())
+        {
+            state.up = false;
+            state.reason = Some(
+                "the route's gate is closed: its node changed, or the worker has not read it lately"
+                    .to_string(),
+            );
+        }
+        Some(state)
     }
 
     pub fn settings(&self) -> WorkerConfig {
@@ -486,7 +503,7 @@ impl Egress {
             &runtime.probe.failed,
         );
         if status.backend_state == "Running" && current.as_deref() != Some(choice.node.as_str()) {
-            let peer = status.peers.iter().find(|p| p.is(&choice.node));
+            let peer = decide::find_peer(&status, &choice.node);
             // Point the node at the chosen exit node only when it can take it: setting an exit
             // node the node does not know fails. Until then the route stays down.
             if peer.is_some_and(|p| p.exit_option) {
@@ -529,12 +546,19 @@ impl Egress {
                 });
             }
         }
-        if up && !runtime.gate.may_open(epoch) {
+        if up
+            && !runtime
+                .gate
+                .open_if(epoch, gate::lease(settings.egress.check_seconds))
+        {
             up = false;
-            reason =
-                Some("the route's node changed while it was read; reading it again".to_string());
+            reason = Some(if runtime.gate.watching() {
+                "the route's node changed while it was read; reading it again".to_string()
+            } else {
+                "the worker does not follow the route daemon's IPN bus yet".to_string()
+            });
         }
-        let peer = status.peers.iter().find(|p| p.is(&choice.node));
+        let peer = decide::find_peer(&status, &choice.node);
         self.publish(
             name,
             &route,
@@ -758,8 +782,10 @@ impl Egress {
             online: false,
             in_use: false,
         });
-        if let Some(gate) = self.gates.lock().unwrap().get(name) {
-            gate.set(up, gate::lease(self.config.load().egress.check_seconds));
+        // A pass opens the gate itself, checked against the bus (`Gate::open_if`); here it only
+        // ever closes.
+        if !up && let Some(gate) = self.gates.lock().unwrap().get(name) {
+            gate.shut();
         }
         let mut states = self.states.write().unwrap();
         let previous = states.get(name);

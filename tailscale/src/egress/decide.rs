@@ -33,6 +33,19 @@ impl Peer {
     }
 }
 
+/// The one peer `name` names. A name more than one peer answers to (two machines with one host
+/// name, a node shared in from elsewhere) names none: the route must not go out through a
+/// machine nobody meant.
+pub fn find_peer<'a>(status: &'a Status, name: &str) -> Option<&'a Peer> {
+    let mut matches = status.peers.iter().filter(|p| p.is(name));
+    let first = matches.next()?;
+    matches.next().is_none().then_some(first)
+}
+
+fn ambiguous(status: &Status, name: &str) -> bool {
+    status.peers.iter().filter(|p| p.is(name)).count() > 1
+}
+
 /// The parts of `status --json` a route needs.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Status {
@@ -114,7 +127,7 @@ pub fn choose(
             }),
         };
     }
-    let find = |name: &str| status.peers.iter().find(|p| p.is(name));
+    let find = |name: &str| find_peer(status, name);
     for name in &route.exit_nodes {
         match find(name) {
             Some(peer) if peer.online && peer.exit_option => {
@@ -163,6 +176,9 @@ pub fn choose(
         }
     };
     let reason = match find(&node) {
+        None if ambiguous(status, &node) => Some(format!(
+            "exit node `{node}` names more than one peer; name it by its MagicDNS name or address"
+        )),
         None => Some(format!(
             "exit node `{node}` is not a peer of the route's node"
         )),
@@ -225,6 +241,30 @@ mod tests {
         let peer = &parsed.peers[0];
         assert!(peer.is("home") && peer.is("home.example.ts.net") && peer.is("100.64.0.5"));
         assert!(peer.in_use);
+    }
+
+    #[test]
+    fn a_name_two_peers_answer_to_names_none() {
+        let r = route(&["home"], OnDown::FailClosed);
+        let mut twice = status(&[("home", true, true)]);
+        // Another machine whose OS host name is also `home`, under another MagicDNS name.
+        twice.peers.push(Peer {
+            dns_name: "home-1.example.ts.net.".into(),
+            ..twice.peers[0].clone()
+        });
+        assert!(find_peer(&twice, "home").is_none());
+        assert!(find_peer(&twice, "home-1.example.ts.net").is_some());
+        let choice = choose(
+            &r,
+            &twice,
+            Some("home"),
+            &mut OnlineSince::new(),
+            Instant::now(),
+            None,
+            &Failed::new(),
+        );
+        assert!(!choice.up);
+        assert!(choice.reason.unwrap().contains("more than one peer"));
     }
 
     #[test]

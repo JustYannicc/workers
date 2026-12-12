@@ -333,29 +333,38 @@ async fn publish(
     let dns_name = dns_name(&state)
         .ok_or_else(|| "Tailscale did not report a MagicDNS name for this device".to_string())?;
 
-    if mode == ShareMode::Funnel {
-        // Funnel is per port: it would make every route on the port public, not only this one.
-        let ours = guard::published::all()?;
-        let others: Vec<String> = normalize_routes(&serve_status(config).await?)
-            .into_iter()
-            .filter(|route| route.port == port)
-            .filter(|route| {
-                !ours
-                    .iter()
-                    .any(|e| e.port == route.port && e.path == route.path)
-            })
-            .map(|route| route.path)
-            .collect();
-        if !others.is_empty() {
-            return Err(format!(
-                "refused: port {port} also serves {} for something other than this worker, and Funnel would make those public too; publish on another Funnel port",
-                others.join(", ")
-            ));
-        }
+    // Funnel is per port: publishing with it makes every route on the port public, and
+    // publishing without it makes every route on the port tailnet-only. A port keeps one mode.
+    let ours = guard::published::all()?;
+    let clash: Vec<String> = normalize_routes(&serve_status(config).await?)
+        .into_iter()
+        .filter(|route| route.port == port && route.path != path && route.mode != mode)
+        .map(|route| route.path)
+        .collect();
+    if !clash.is_empty() {
+        let (theirs, would) = match mode {
+            ShareMode::Funnel => ("tailnet-only", "public"),
+            ShareMode::Serve => ("public", "tailnet-only"),
+        };
+        return Err(format!(
+            "refused: Funnel is per port, and port {port} also serves {} {theirs}, which this would make {would}; publish on another port",
+            clash.join(", ")
+        ));
     }
 
+    // Recorded before the CLI runs, so a route that goes live is never one reset cannot find.
+    let previous = ours
+        .iter()
+        .find(|e| e.port == port && e.path == path)
+        .cloned();
+    guard::published::record(guard::published::Entry {
+        mode,
+        port,
+        path: path.clone(),
+        target: String::new(),
+    })?;
     let port_arg = port.to_string();
-    run(
+    let published = run(
         config,
         &[
             mode.command(),
@@ -368,13 +377,30 @@ async fn publish(
             target,
         ],
     )
-    .await?;
-
-    guard::published::record(guard::published::Entry {
-        mode,
-        port,
-        path: path.clone(),
-    })?;
+    .await;
+    if let Err(error) = published {
+        // Nothing changed unless it timed out, when it may have: then the record stays.
+        if !error.contains("timed out") {
+            let _ = match previous {
+                Some(entry) => guard::published::record(entry),
+                None => guard::published::forget(port, &path),
+            };
+        }
+        return Err(error);
+    }
+    // The target as the node lists it, so reset can tell a route other software put there since.
+    if let Some(listed) = serve_status(config).await.ok().and_then(|value| {
+        normalize_routes(&value)
+            .into_iter()
+            .find(|route| route.port == port && route.path == path)
+    }) {
+        guard::published::record(guard::published::Entry {
+            mode,
+            port,
+            path: path.clone(),
+            target: listed.target,
+        })?;
+    }
     let url = route_url(&dns_name, port, &path);
     Ok(ShareOutput {
         stage: ShareStage::Ready,
@@ -481,6 +507,7 @@ async fn stop_route(
                 mode: route.mode,
                 port: route.port,
                 path: path.clone(),
+                target: route.target.clone(),
             })?,
         }
     }
@@ -534,6 +561,22 @@ async fn serve_reset(config: &WorkerConfig, input: ResetInput) -> Result<RoutesO
         .into_iter()
         .filter(|entry| guard::allow_port(config, entry.port).is_ok())
         .collect();
+    // A route at a recorded place with another target is other software's now: it stays, and
+    // is no longer counted as this worker's.
+    let before = normalize_routes(&serve_status(config).await?);
+    let mut ours = ours;
+    for entry in ours.clone() {
+        let replaced = before.iter().any(|route| {
+            route.port == entry.port
+                && route.path == entry.path
+                && !entry.target.is_empty()
+                && route.target != entry.target
+        });
+        if replaced {
+            guard::published::forget(entry.port, &entry.path)?;
+            ours.retain(|e| e != &entry);
+        }
+    }
     let mut errors = std::collections::HashMap::new();
     for entry in &ours {
         let port = entry.port.to_string();
@@ -857,18 +900,21 @@ mod tests {
             mode: ShareMode::Funnel,
             port: 10000,
             path: "/".into(),
+            target: String::new(),
         })
         .unwrap();
         crate::guard::published::record(crate::guard::published::Entry {
             mode: ShareMode::Serve,
             port: 11000,
             path: "/".into(),
+            target: String::new(),
         })
         .unwrap();
         crate::guard::published::record(crate::guard::published::Entry {
             mode: ShareMode::Serve,
             port: 443,
             path: "/".into(),
+            target: String::new(),
         })
         .unwrap();
         // Its `off` fails and the node still lists it.
@@ -876,6 +922,7 @@ mod tests {
             mode: ShareMode::Serve,
             port: 12000,
             path: "/".into(),
+            target: String::new(),
         })
         .unwrap();
         let config = WorkerConfig {
@@ -1060,12 +1107,12 @@ mod tests {
         assert!(normalize_routes(&serde_json::json!({"Web": {"bad": {}}})).is_empty());
     }
 
-    /// A CLI for a running node allowed to use Funnel, whose port 8443 already serves `/app`
-    /// for other software, publicly.
+    /// A CLI for a running node allowed to use Funnel, where other software serves `/app` on
+    /// port 8443 to the tailnet and `/site` on port 10000 publicly.
     fn shared_port_cli(dir: &std::path::Path) -> String {
         let path = dir.join("tailscale");
         let status = r#"{"BackendState":"Running","Self":{"ID":"n1","DNSName":"node.ts.net.","Capabilities":["https://tailscale.com/cap/funnel"]}}"#;
-        let serve = r#"{"Web":{"node.ts.net:8443":{"Handlers":{"/app":{"Proxy":"http://127.0.0.1:9"}}}},"AllowFunnel":{"node.ts.net:8443":true}}"#;
+        let serve = r#"{"Web":{"node.ts.net:8443":{"Handlers":{"/app":{"Proxy":"http://127.0.0.1:9"}}},"node.ts.net:10000":{"Handlers":{"/site":{"Proxy":"http://127.0.0.1:8"}}}},"AllowFunnel":{"node.ts.net:10000":true}}"#;
         std::fs::write(
             &path,
             format!(
@@ -1106,25 +1153,57 @@ mod tests {
         .await
         .unwrap_err();
         assert!(
-            error.starts_with("refused:") && error.contains("/app"),
-            "{error}"
+            error.starts_with("refused:") && error.contains("/app tailnet-only"),
+            "Funnel would make /app public: {error}"
+        );
+        let error = publish(
+            &config,
+            ShareMode::Serve,
+            Some(10000),
+            "/x",
+            "http://127.0.0.1:1",
+            false,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            error.starts_with("refused:") && error.contains("/site public"),
+            "a tailnet-only route would turn Funnel off for /site: {error}"
         );
         let calls = std::fs::read_to_string(dir.join("calls.log")).unwrap();
         assert!(!calls.contains("--bg"), "nothing was published: {calls}");
+        assert!(
+            crate::guard::published::all().unwrap().is_empty(),
+            "nothing recorded"
+        );
 
         // Published before the other route came: reset removes it, and says the port stays public.
         crate::guard::published::record(crate::guard::published::Entry {
             mode: ShareMode::Funnel,
-            port: 8443,
+            port: 10000,
             path: "/x".into(),
+            target: String::new(),
+        })
+        .unwrap();
+        // Once this worker's, now other software's: the node lists another target there.
+        crate::guard::published::record(crate::guard::published::Entry {
+            mode: ShareMode::Serve,
+            port: 8443,
+            path: "/app".into(),
+            target: "http://127.0.0.1:7".into(),
         })
         .unwrap();
         let error = serve_reset(&config, ResetInput { confirm: true })
             .await
             .unwrap_err();
         assert!(
-            error.contains("port 8443 is still public through Funnel"),
+            error.contains("port 10000 is still public through Funnel"),
             "{error}"
+        );
+        let calls = std::fs::read_to_string(dir.join("calls.log")).unwrap();
+        assert!(
+            !calls.contains("--https 8443 --set-path /app off"),
+            "a route other software put there stays: {calls}"
         );
         assert!(crate::guard::published::all().unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&dir);

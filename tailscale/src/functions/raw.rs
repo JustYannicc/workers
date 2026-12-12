@@ -156,14 +156,47 @@ fn mints_credential(method: &Method, path: &str) -> bool {
 }
 
 /// A write to a device, or suspending or deleting a user, passes the node guard first.
-async fn guard_this_node(api: &Api, method: &Method, path: &str) -> Result<(), String> {
+async fn guard_this_node(
+    api: &Api,
+    method: &Method,
+    path: &str,
+    body: Option<&Value>,
+) -> Result<(), String> {
     if *method == Method::GET {
         return Ok(());
     }
+    // `false` at `pointer` in the body; a body that is not JSON (HuJSON text) counts as one,
+    // since it cannot be read here.
+    let off = |pointer: &str| match body {
+        Some(Value::String(_)) => true,
+        Some(body) => body.pointer(pointer).and_then(Value::as_bool) == Some(false),
+        None => false,
+    };
     let parts: Vec<&str> = path.trim_matches('/').split('/').collect();
     match parts.as_slice() {
         ["device", device, ..] => this_node::allow_device(api, device).await,
         ["users", user, "suspend" | "delete"] => this_node::allow_user(api, user).await,
+        ["tailnet", _, "settings"] => this_node::allow_tailnet_change(
+            api,
+            this_node::TailnetChange {
+                https_off: off("/httpsEnabled"),
+                ..Default::default()
+            },
+        ),
+        ["tailnet", _, "dns", "preferences"] => this_node::allow_tailnet_change(
+            api,
+            this_node::TailnetChange {
+                magic_dns_off: off("/magicDNS"),
+                ..Default::default()
+            },
+        ),
+        ["tailnet", _, "dns", "configuration"] => this_node::allow_tailnet_change(
+            api,
+            this_node::TailnetChange {
+                magic_dns_off: off("/preferences/magicDNS"),
+                ..Default::default()
+            },
+        ),
         _ => Ok(()),
     }
 }
@@ -203,7 +236,7 @@ pub async fn call(api: &Api, input: CallInput) -> Result<RawOutput, String> {
         HttpMethod::Delete => Method::DELETE,
     };
     check_write(&method, &input.path)?;
-    guard_this_node(api, &method, &input.path).await?;
+    guard_this_node(api, &method, &input.path, input.body.as_ref()).await?;
     let store_as = input.store_secret_as.filter(|name| !name.is_empty());
     if store_as.is_some() && !mints_credential(&method, &input.path) {
         return Err(format!(
