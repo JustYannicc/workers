@@ -39,6 +39,7 @@ pub async fn handle(
         filesystem_access_state::purge_matching(deps.iii.as_ref(), |r| r.turn_id == event.turn_id)
             .await;
     let purged_receipts = deps.receipts.purge(|r| r.turn_id == event.turn_id);
+    deps.held.purge(|_, held| held.turn_id == event.turn_id);
     if purged > 0 || purged_attempts > 0 || purged_receipts > 0 {
         tracing::info!(
             turn_id = %event.turn_id,

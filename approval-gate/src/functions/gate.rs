@@ -325,6 +325,7 @@ async fn hold(
         approved: false,
         arguments_digest: Some(crate::receipts::arguments_digest(&call.arguments)),
         summary,
+        held_by_gate: None,
     };
 
     match pending::put(iii, &record).await {
@@ -336,9 +337,14 @@ async fn hold(
             deny(&envelope.reason)
         }
         // Lost a write race with a concurrent duplicate hold: the first
-        // writer's record (and emission) stands.
-        Ok(Some(_prior)) => HookOutput::Hold,
+        // writer's record (and emission) stands. Either way the gate keeps
+        // its own copy of the call it intercepted.
+        Ok(Some(_prior)) => {
+            deps.held.keep(&record);
+            HookOutput::Hold
+        }
         Ok(None) => {
+            deps.held.keep(&record);
             let sink = deps.sink.clone();
             tokio::spawn(async move {
                 sink.pending_created(&record).await;
@@ -665,6 +671,7 @@ mod tests {
             approved,
             arguments_digest: None,
             summary: None,
+            held_by_gate: None,
         }
     }
 

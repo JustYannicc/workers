@@ -328,7 +328,8 @@ instead, from inside its handler:
 iii call approval::receipt::consume session_id=s_1 function_id=pay::send \
   arguments='{"to":"a","amount":10}'
 # → { "approved": true, "decided_at": 1765400000000 }   the first time
-# → { "approved": false }                                 every time after
+# → { "approved": false, "refused": "used" }             again while it runs
+# → { "approved": false, "refused": "no_allow" }         once it has returned
 ```
 
 - **Who issues one.** Only `approval::resolve`, for a held `function` call a
@@ -349,7 +350,11 @@ iii call approval::receipt::consume session_id=s_1 function_id=pay::send \
 - **`consume`.** Takes `{ session_id, function_id, arguments, namespace? }`
   (`session_id` is the harness's `__harness_session` metadata stamp;
   `namespace` is the one the function runs in, absent for the implicit one)
-  and answers `{ approved, decided_at? }`. Under one lock it digests
+  and answers `{ approved, decided_at?, refused? }`, where `refused` says why
+  not: `no_allow` (no person's allow of this function in this session is in
+  flight), `used` (the receipt for these arguments was taken already) or
+  `arguments_changed` (a person allowed this function with other arguments).
+  Under one lock it digests
   `arguments`, finds the receipt, checks the namespace and removes it: of any
   number of racing consumes, one answers `true`. Each allow issues its own
   receipt, so two allowed calls with identical arguments in one session are
@@ -378,13 +383,22 @@ harness stamped them at release (it re-stamps `fs_scope` on `shell::*` /
 them). A hook that holds the released call again releases it after the
 receipt is gone.
 
-What a receipt proves rests on what the gate reads. The digest comes from the
-pending record, and the harness runs the arguments in its turn record, both
-in public state scopes: anything that can write state can swap the
-arguments and the digest together, and the receipt then vouches for the swap.
+**What a receipt rests on.** At hold the gate keeps its own copy of the call
+in memory: the digest of the arguments it intercepted, their excerpt and the
+summary. A receipt is issued only from that copy, and only while the pending
+record in the state worker still agrees with it (the same turn, function,
+namespace and digest), so a record rewritten after the hold issues none. The
+inbox (`list-pending`, `get-pending`) shows the excerpt and summary from the
+copy and marks each `function` record `held_by_gate: true` when the gate holds
+it (`false` otherwise; a stored value is never read), so what a person reads
+is what the receipt vouches for. A gate that restarted has no copy: a person's
+allow still releases the call, without a receipt. What remains: the harness
+runs the arguments in its turn record, in a public state scope, so anything
+that can write state can swap them, and `consume` then refuses
+(`arguments_changed`); it can make a spend fail, never make one go through.
 Keep `state::*` writes away from agents, as `always_ask` already needs (see
-[Permission model](#permission-model)). Receipts live in one gate process, so
-run one gate per engine.
+[Permission model](#permission-model)). Receipts and copies live in one gate
+process, so run one gate per engine.
 
 **Summaries.** A function can register engine metadata
 `approval_describe: "<function id>"` naming a describer under its own prefix

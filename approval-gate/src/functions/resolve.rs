@@ -184,9 +184,16 @@ async fn resolve_record(
     // and withdrawn when that call ends, whether it worked or not: what the
     // function did not take by then it never will. Only an allow that
     // marked the record issues one.
+    // The receipt comes from the gate's own copy of the call it held, and
+    // only while the stored record still agrees with it: a record rewritten
+    // in the state worker, or one the gate does not hold (it restarted since),
+    // issues none.
     let issued = match (&req.decision, &floor, record.kind, &marked) {
         (ResolveDecision::Allow, None, PendingKind::Function, Some(_)) => {
-            receipts::for_allow(&record, now_ms()).map(|r| deps.receipts.issue(r))
+            deps.held.agrees(&record).map(|held| {
+                deps.receipts
+                    .issue(receipts::for_allow(&record, &held, now_ms()))
+            })
         }
         _ => None,
     };
@@ -197,7 +204,11 @@ async fn resolve_record(
     let released = harness::function_resolve(iii, payload).await;
     drop(issued);
     let reply = match released {
-        Ok(reply) => reply,
+        Ok(reply) => {
+            // Settled: the gate's copy goes with it.
+            deps.held.forget(&req.session_id, &req.function_call_id);
+            reply
+        }
         Err(e) => {
             if let Some(marked) = &marked {
                 unmark(iii, req, marked, stored).await;
@@ -676,6 +687,7 @@ mod tests {
             assistant_excerpt: None,
             arguments_digest: None,
             summary: None,
+            held_by_gate: None,
             kind: PendingKind::Function,
             access_request: None,
             approved: false,
@@ -706,6 +718,7 @@ mod tests {
             assistant_excerpt: None,
             arguments_digest: None,
             summary: None,
+            held_by_gate: None,
             kind: PendingKind::FilesystemAccess,
             access_request: Some(AccessRequest {
                 requested_root: "/private/tmp".into(),
@@ -1368,6 +1381,7 @@ mod tests {
             assistant_excerpt: None,
             arguments_digest: None,
             summary: None,
+            held_by_gate: None,
             kind: PendingKind::FilesystemAccess,
             access_request: Some(AccessRequest {
                 requested_root: requested_root.to_string(),

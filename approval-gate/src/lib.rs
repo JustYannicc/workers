@@ -30,6 +30,7 @@ pub mod filesystem_access;
 pub mod filesystem_access_state;
 pub mod functions;
 pub mod harness;
+pub mod held;
 pub mod ladder;
 pub mod manifest;
 pub mod observed;

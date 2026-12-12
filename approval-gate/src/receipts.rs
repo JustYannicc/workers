@@ -148,36 +148,74 @@ fn canonical_number(n: &serde_json::Number) -> String {
     }
 }
 
-/// The receipt a person's allow of `record` writes, or `None` when the record
-/// carries no digest (written before receipts existed).
-pub fn for_allow(record: &PendingApprovalRecord, decided_at: i64) -> Option<Receipt> {
-    Some(Receipt {
+/// The receipt a person's allow of `record` writes, from the gate's own copy
+/// of the call (`held`, which the caller has checked `record` agrees with).
+pub fn for_allow(
+    record: &PendingApprovalRecord,
+    held: &crate::held::Held,
+    decided_at: i64,
+) -> Receipt {
+    Receipt {
         function_call_id: record.function_call_id.clone(),
         decided_at,
-        namespace: record.namespace.clone(),
-        implicit_namespace: record.implicit_namespace.clone(),
+        namespace: held.namespace.clone(),
+        implicit_namespace: held.implicit_namespace.clone(),
         session_id: record.session_id.clone(),
-        turn_id: record.turn_id.clone(),
-        function_id: record.function_id.clone(),
-        arguments_digest: record.arguments_digest.clone()?,
-    })
+        turn_id: held.turn_id.clone(),
+        function_id: held.function_id.clone(),
+        arguments_digest: held.arguments_digest.clone(),
+    }
 }
 
-/// The receipts in flight, shared by every handler of this worker. A key
-/// holds one receipt per allow: two calls in one session with identical
-/// arguments, both allowed, each get one.
+/// The receipts in flight, shared by every handler of this worker, and how
+/// many of each key were taken while their release still runs.
 #[derive(Clone, Default)]
-pub struct ReceiptStore(Arc<Mutex<HashMap<String, Vec<Receipt>>>>);
+pub struct ReceiptStore(Arc<Mutex<Inner>>);
+
+#[derive(Default)]
+struct Inner {
+    held: HashMap<String, Vec<Receipt>>,
+    taken: HashMap<String, usize>,
+}
+
+/// What a consume found.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Consumed {
+    /// The receipt for exactly this call, now taken.
+    Taken(Receipt),
+    /// A receipt for these arguments was taken already, in this release.
+    Used,
+    /// No receipt for these arguments, but one for this function in this
+    /// session with other arguments.
+    OtherArguments,
+    /// No receipt for this function in this session.
+    NoAllow,
+}
+
+impl Consumed {
+    pub fn is_taken(&self) -> bool {
+        matches!(self, Self::Taken(_))
+    }
+
+    /// The receipt, when one was taken.
+    pub fn taken(self) -> Option<Receipt> {
+        match self {
+            Self::Taken(receipt) => Some(receipt),
+            _ => None,
+        }
+    }
+}
 
 impl ReceiptStore {
-    fn lock(&self) -> MutexGuard<'_, HashMap<String, Vec<Receipt>>> {
-        // A panic while holding the lock leaves only a map of receipts: go on.
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        // A panic while holding the lock leaves only maps of receipts: go on.
         self.0.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     /// Hold `receipt` until the returned guard is dropped.
     pub fn issue(&self, receipt: Receipt) -> Issued {
         self.lock()
+            .held
             .entry(receipt.key())
             .or_default()
             .push(receipt.clone());
@@ -187,32 +225,44 @@ impl ReceiptStore {
         }
     }
 
-    /// Take a receipt for this exact call, once. `Some` only when a receipt
-    /// for these arguments, in this namespace, was in flight; the oldest such
-    /// is taken, so each allow answers one consume.
+    /// Take a receipt for this exact call, once. The oldest receipt for
+    /// these arguments, in this namespace, is taken, so each allow answers
+    /// one consume; otherwise what was found instead.
     pub fn consume(
         &self,
         session_id: &str,
         function_id: &str,
         arguments: &Value,
         namespace: Option<&str>,
-    ) -> Option<Receipt> {
+    ) -> Consumed {
         let key = receipt_key(session_id, function_id, &arguments_digest(arguments));
-        let mut receipts = self.lock();
-        let held = receipts.get_mut(&key)?;
-        let at = held.iter().position(|r| r.covers_namespace(namespace))?;
-        let taken = held.remove(at);
-        if held.is_empty() {
-            receipts.remove(&key);
+        let mut inner = self.lock();
+        if let Some(held) = inner.held.get_mut(&key)
+            && let Some(at) = held.iter().position(|r| r.covers_namespace(namespace))
+        {
+            let taken = held.remove(at);
+            if held.is_empty() {
+                inner.held.remove(&key);
+            }
+            *inner.taken.entry(key).or_default() += 1;
+            return Consumed::Taken(taken);
         }
-        Some(taken)
+        if inner.taken.contains_key(&key) {
+            return Consumed::Used;
+        }
+        let prefix = receipt_key(session_id, function_id, "");
+        if inner.held.keys().any(|held| held.starts_with(&prefix)) {
+            Consumed::OtherArguments
+        } else {
+            Consumed::NoAllow
+        }
     }
 
     /// Remove every receipt `predicate` selects. Returns how many.
     pub fn purge(&self, predicate: impl Fn(&Receipt) -> bool) -> usize {
-        let mut receipts = self.lock();
+        let mut inner = self.lock();
         let mut purged = 0;
-        receipts.retain(|_, held| {
+        inner.held.retain(|_, held| {
             let before = held.len();
             held.retain(|r| !predicate(r));
             purged += before - held.len();
@@ -223,7 +273,7 @@ impl ReceiptStore {
 
     /// How many receipts are in flight.
     pub fn len(&self) -> usize {
-        self.lock().values().map(Vec::len).sum()
+        self.lock().held.values().map(Vec::len).sum()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -241,14 +291,23 @@ pub struct Issued {
 
 impl Drop for Issued {
     fn drop(&mut self) {
-        let mut receipts = self.store.lock();
+        let mut inner = self.store.lock();
         let key = self.receipt.key();
-        if let Some(held) = receipts.get_mut(&key) {
-            if let Some(at) = held.iter().position(|r| r == &self.receipt) {
-                held.remove(at);
-            }
-            if held.is_empty() {
-                receipts.remove(&key);
+        let untaken = inner.held.get_mut(&key).and_then(|held| {
+            held.iter()
+                .position(|r| r == &self.receipt)
+                .map(|at| held.remove(at))
+        });
+        if inner.held.get(&key).is_some_and(Vec::is_empty) {
+            inner.held.remove(&key);
+        }
+        // Taken during the release: the mark that says so ends with it.
+        if untaken.is_none()
+            && let Some(count) = inner.taken.get_mut(&key)
+        {
+            *count -= 1;
+            if *count == 0 {
+                inner.taken.remove(&key);
             }
         }
     }
@@ -377,17 +436,20 @@ mod tests {
         assert!(
             store
                 .consume("s_1", "pay::send", &json!({"x": 1}), None)
+                .taken()
                 .is_none()
         );
         assert_eq!(
             store
                 .consume("s_1", "pay::send", &json!({}), None)
+                .taken()
                 .map(|r| r.decided_at),
             Some(1)
         );
         assert!(
             store
                 .consume("s_1", "pay::send", &json!({}), None)
+                .taken()
                 .is_none()
         );
         drop(issued);
@@ -406,6 +468,7 @@ mod tests {
         assert_eq!(
             store
                 .consume("s_1", "pay::send", &json!({}), None)
+                .taken()
                 .map(|r| r.function_call_id),
             Some("c_2".to_string())
         );
@@ -421,16 +484,19 @@ mod tests {
         assert!(
             store
                 .consume("s_1", "pay::send", &json!({}), None)
+                .taken()
                 .is_some()
         );
         assert!(
             store
                 .consume("s_1", "pay::send", &json!({}), None)
+                .taken()
                 .is_some()
         );
         assert!(
             store
                 .consume("s_1", "pay::send", &json!({}), None)
+                .taken()
                 .is_none()
         );
     }
@@ -442,12 +508,14 @@ mod tests {
         assert!(
             store
                 .consume("s_1", "pay::send", &json!({}), None)
+                .taken()
                 .is_none()
         );
         assert_eq!(store.len(), 1);
         assert!(
             store
                 .consume("s_1", "pay::send", &json!({}), Some("laptop"))
+                .taken()
                 .is_some()
         );
     }

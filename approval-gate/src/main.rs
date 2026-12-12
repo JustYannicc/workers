@@ -202,6 +202,7 @@ async fn main() -> Result<()> {
         sink,
         config: cell.clone(),
         receipts: Default::default(),
+        held: Default::default(),
     });
 
     functions::register_all(&iii, &deps);

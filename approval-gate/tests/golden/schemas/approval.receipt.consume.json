@@ -35,6 +35,17 @@
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Refused": {
+        "description": "Why a consume found no receipt to take.",
+        "enum": [
+          "no_allow",
+          "used",
+          "arguments_changed"
+        ],
+        "type": "string"
+      }
+    },
     "properties": {
       "approved": {
         "description": "True only when a person allowed exactly this call and this consume is the first to take its receipt.",
@@ -47,6 +58,17 @@
           "integer",
           "null"
         ]
+      },
+      "refused": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Refused"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Why not, when not `approved`: `no_allow` (no person's allow of this function in this session is in flight), `used` (the receipt for these arguments was taken already) or `arguments_changed` (a person allowed this function with other arguments)."
       }
     },
     "required": [

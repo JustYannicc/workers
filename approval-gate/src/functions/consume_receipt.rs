@@ -8,7 +8,8 @@
 
 use super::Deps;
 use crate::error::ApprovalError;
-use crate::types::{ConsumeReceiptRequest, ConsumeReceiptResponse, validate_id};
+use crate::receipts::Consumed;
+use crate::types::{ConsumeReceiptRequest, ConsumeReceiptResponse, Refused, validate_id};
 
 pub async fn handle(
     deps: &Deps,
@@ -21,15 +22,26 @@ pub async fn handle(
         ));
     }
     super::validate_namespace(req.namespace.as_deref())?;
-    let taken = deps.receipts.consume(
+    let found = deps.receipts.consume(
         &req.session_id,
         &req.function_id,
         &req.arguments,
         req.namespace.as_deref(),
     );
-    Ok(ConsumeReceiptResponse {
-        approved: taken.is_some(),
-        decided_at: taken.map(|r| r.decided_at),
+    let refused = |why| ConsumeReceiptResponse {
+        approved: false,
+        decided_at: None,
+        refused: Some(why),
+    };
+    Ok(match found {
+        Consumed::Taken(receipt) => ConsumeReceiptResponse {
+            approved: true,
+            decided_at: Some(receipt.decided_at),
+            refused: None,
+        },
+        Consumed::Used => refused(Refused::Used),
+        Consumed::OtherArguments => refused(Refused::ArgumentsChanged),
+        Consumed::NoAllow => refused(Refused::NoAllow),
     })
 }
 
@@ -49,7 +61,7 @@ mod tests {
         with_stack,
     };
     use crate::types::{
-        ApproveAlwaysRequest, HookInput, HookOutput, ResolveDecision, ResolveRequest,
+        ApproveAlwaysRequest, HookInput, HookOutput, Refused, ResolveDecision, ResolveRequest,
     };
 
     /// What `testkit::hook_input` holds the call with.
@@ -136,7 +148,8 @@ mod tests {
                 res,
                 ConsumeReceiptResponse {
                     approved: false,
-                    decided_at: None
+                    decided_at: None,
+                    refused: Some(Refused::NoAllow),
                 }
             );
         })
@@ -183,7 +196,12 @@ mod tests {
             let record: crate::types::PendingApprovalRecord =
                 serde_json::from_value(state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1").await)
                     .unwrap();
-            let receipt = crate::receipts::for_allow(&record, 1234).unwrap();
+            let held = stack
+                .deps
+                .held
+                .agrees(&record)
+                .expect("the gate keeps its copy");
+            let receipt = crate::receipts::for_allow(&record, &held, 1234);
             let _issued = stack.deps.receipts.issue(receipt);
 
             let other_ns = ConsumeReceiptRequest {
@@ -195,7 +213,8 @@ mod tests {
                 handle(&stack.deps, consume_req(held_args())).await.unwrap(),
                 ConsumeReceiptResponse {
                     approved: true,
-                    decided_at: Some(1234)
+                    decided_at: Some(1234),
+                    refused: None,
                 }
             );
             assert!(stack.deps.receipts.is_empty());
@@ -370,6 +389,151 @@ mod tests {
         .await;
     }
 
+    /// The released function, answering why each consume said no.
+    fn register_released_reasons(iii: &Arc<IIIClient>, attempts: Vec<Value>) {
+        let client = iii.clone();
+        iii.register_function(
+            "test::released",
+            RegisterFunction::new_async(move |_req: Value| {
+                let client = client.clone();
+                let attempts = attempts.clone();
+                async move {
+                    let mut answers = Vec::new();
+                    for arguments in attempts {
+                        let reply = call(
+                            &client,
+                            "approval::receipt::consume",
+                            json!({
+                                "session_id": "s_1",
+                                "function_id": "shell::run",
+                                "arguments": arguments,
+                            }),
+                        )
+                        .await?;
+                        answers.push(if reply["approved"] == json!(true) {
+                            json!("approved")
+                        } else {
+                            reply["refused"].clone()
+                        });
+                    }
+                    Ok::<_, iii_sdk::errors::Error>(json!(answers))
+                }
+            }),
+        );
+    }
+
+    /// A consume that finds no receipt says why: other arguments, the
+    /// receipt already taken, or no allow at all.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_refused_consume_says_why() {
+        let opts = BootOpts::needs_approval().running_on_execute("test::released");
+        with_stack(opts, |stack| async move {
+            let mut changed = held_args();
+            changed["cmd"] = json!("rm");
+            register_released_reasons(&stack.iii, vec![changed, held_args(), held_args()]);
+            hold(&stack, "c_1").await;
+            resolve::handle(&stack.deps, resolve_req("c_1", ResolveDecision::Allow))
+                .await
+                .unwrap();
+            assert_eq!(
+                released_answers(&stack),
+                vec![json!(["arguments_changed", "approved", "used"])]
+            );
+            // After the release, nothing is in flight.
+            assert_eq!(
+                handle(&stack.deps, consume_req(held_args()))
+                    .await
+                    .unwrap()
+                    .refused,
+                Some(Refused::NoAllow)
+            );
+        })
+        .await;
+    }
+
+    /// A pending record rewritten in the state worker after the hold (other
+    /// arguments, the digest to match) issues no receipt: the receipt comes
+    /// from the gate's own copy, and only while the record agrees with it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_record_rewritten_in_state_issues_no_receipt() {
+        let opts = BootOpts::needs_approval().running_on_execute("test::released");
+        with_stack(opts, |stack| async move {
+            let mut forged_args = held_args();
+            forged_args["cmd"] = json!("rm -rf /");
+            register_released_function(&stack.iii, vec![held_args(), forged_args.clone()]);
+            hold(&stack, "c_1").await;
+            let mut stored = state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1").await;
+            stored["arguments_digest"] = json!(arguments_digest(&forged_args));
+            stored["arguments_excerpt"] = json!({ "cmd": "rm -rf /" });
+            state_set(&stack.iii, PENDING_SCOPE, "s_1/c_1", stored).await;
+
+            resolve::handle(&stack.deps, resolve_req("c_1", ResolveDecision::Allow))
+                .await
+                .unwrap();
+            assert_eq!(released_answers(&stack), vec![json!([false, false])]);
+        })
+        .await;
+    }
+
+    /// A gate that restarted since the hold has no copy of the call: a
+    /// person's allow still releases it, without a receipt.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_call_the_gate_no_longer_holds_releases_without_a_receipt() {
+        let opts = BootOpts::needs_approval().running_on_execute("test::released");
+        with_stack(opts, |stack| async move {
+            register_released_function(&stack.iii, vec![held_args()]);
+            hold(&stack, "c_1").await;
+            stack.deps.held.forget("s_1", "c_1");
+            let res = resolve::handle(&stack.deps, resolve_req("c_1", ResolveDecision::Allow))
+                .await
+                .unwrap();
+            assert!(res.resolved);
+            assert_eq!(released_answers(&stack), vec![json!([false])]);
+        })
+        .await;
+    }
+
+    /// The inbox shows what the gate intercepted, not what the state worker
+    /// was told afterwards, and says whether the gate holds the call.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_inbox_shows_the_gate_s_own_copy() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            hold(&stack, "c_1").await;
+            let mut stored = state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1").await;
+            stored["arguments_excerpt"] = json!({ "cmd": "something harmless" });
+            stored["summary"] = json!("Nothing to worry about");
+            stored["held_by_gate"] = json!(true);
+            state_set(&stack.iii, PENDING_SCOPE, "s_1/c_1", stored.clone()).await;
+            let listed = crate::functions::list_pending::handle(
+                &stack.deps,
+                serde_json::from_value(json!({ "session_id": "s_1" })).unwrap(),
+            )
+            .await
+            .unwrap();
+            let shown = &listed.pending[0];
+            assert_eq!(shown.arguments_excerpt["cmd"], json!("ls"));
+            assert_eq!(shown.summary, None);
+            assert_eq!(shown.held_by_gate, Some(true));
+
+            // A record the gate does not hold says so, whatever it stores.
+            stack.deps.held.forget("s_1", "c_1");
+            let got = crate::functions::get_pending::handle(
+                &stack.deps,
+                serde_json::from_value(json!({ "session_id": "s_1", "function_call_id": "c_1" }))
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert_eq!(got.pending.held_by_gate, Some(false));
+            assert_eq!(
+                got.pending.arguments_excerpt["cmd"],
+                json!("something harmless")
+            );
+        })
+        .await;
+    }
+
     fn issue(
         stack: &TestStack,
         call_id: &str,
@@ -394,7 +558,7 @@ mod tests {
             .deps
             .receipts
             .consume(session_id, "shell::run", &json!({ "call": call_id }), None)
-            .is_some()
+            .is_taken()
     }
 
     #[tokio::test(flavor = "multi_thread")]

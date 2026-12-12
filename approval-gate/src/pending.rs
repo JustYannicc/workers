@@ -187,6 +187,7 @@ mod tests {
             assistant_excerpt: None,
             arguments_digest: None,
             summary: None,
+            held_by_gate: None,
             kind: crate::types::PendingKind::Function,
             access_request: None,
             approved: false,

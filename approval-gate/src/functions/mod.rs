@@ -100,6 +100,8 @@ pub struct Deps {
     pub config: ConfigCell,
     /// Approval receipts in flight (see [`crate::receipts`]).
     pub receipts: crate::receipts::ReceiptStore,
+    /// The gate's own copy of each call it holds (see [`crate::held`]).
+    pub held: crate::held::HeldCalls,
 }
 
 impl Deps {

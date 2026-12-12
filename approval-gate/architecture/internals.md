@@ -233,8 +233,17 @@ process; a restart drops the ones in flight, which refuses their calls.
 A key holds one receipt per allow (a `Vec`), so two allowed calls with
 identical arguments in one session each answer one consume.
 
-`approval::resolve` issues one (`receipts::for_allow`, from the record's
-`arguments_digest`; none for a record without one) after the floor check and
+At hold the gate also keeps its own copy of each `function` call in
+`Deps::held`, a `held::HeldCalls` keyed `<session_id>/<function_call_id>`: the
+digest of the intercepted arguments, their excerpt and the summary. It is
+forgotten once `resolve` settles the call (after the harness answers) and on
+the same purges as receipts. `list-pending` and `get-pending` pass each record
+through `HeldCalls::shown`, which takes the excerpt and summary from the copy
+and sets `held_by_gate` (a field never stored and never deserialized).
+
+`approval::resolve` issues one (`receipts::for_allow`, from the copy, and only
+when `HeldCalls::agrees`: the stored record has the same turn, function,
+namespace and digest; none for a record the gate holds no copy of) after the floor check and
 before `harness::function::resolve`, only for decision `allow`, no floor
 refusal and `kind: "function"`. `ReceiptStore::issue` returns an `Issued`
 guard, dropped right after the harness call, success or not, and also if the
@@ -247,7 +256,11 @@ and issue nothing.
 `ReceiptStore::consume` digests the arguments it is given and, under the
 lock, takes the oldest receipt under the key whose namespace matches
 (`Receipt::covers_namespace`: an absent namespace on either side is the
-implicit one); a receipt for another namespace stays. The purges (`on-turn-completed`,
+implicit one); a receipt for another namespace stays. Otherwise it says what
+it found (`Consumed`): `Used` while a receipt taken under that key is still in
+its release (counted in the store, the count dropped with the `Issued`
+guard), `OtherArguments` when another receipt for that session and function
+is in flight, `NoAllow` else. The purges (`on-turn-completed`,
 `on-session-deleted`) call `ReceiptStore::purge`.
 
 `arguments_digest` drops a top-level `_caller_worker_id` before
