@@ -692,7 +692,7 @@ mod tests {
             let full = json!({ "session_id": "s_1", "mode": "full" });
             for (name, why) in [
                 ("some-worker", "is not in the gate's `deciders`"),
-                ("harness", "agents never decide"),
+                ("harness", "never decides"),
             ] {
                 // Listed or not: an agent's worker never decides.
                 if name == "harness" {
@@ -732,6 +732,75 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(decided["resolved"], json!(true), "{decided}");
+        })
+        .await;
+    }
+
+    /// A purge takes only the engine's delivery of the event it observes: a
+    /// worker that calls it with a made-up event drops nothing.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_direct_call_to_a_purge_is_refused() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            seed_record(&stack.iii).await;
+            for (function_id, output) in [
+                (
+                    "approval::on-turn-completed",
+                    json!({ "session_id": "s_1", "turn_id": "t_9" }),
+                ),
+                (
+                    "approval::on-session-deleted",
+                    json!({ "session_id": "s_1" }),
+                ),
+            ] {
+                let refused = crate::testkit::call(
+                    &stack.iii,
+                    function_id,
+                    crate::observed::envelope("harness::on-turn-completed", output),
+                )
+                .await
+                .unwrap_err()
+                .to_string();
+                assert!(
+                    refused.contains("takes only the engine's delivery"),
+                    "{refused}"
+                );
+            }
+            assert!(
+                state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1")
+                    .await
+                    .is_object()
+            );
+        })
+        .await;
+    }
+
+    /// Nobody may observe a function whose payload carries a held call's
+    /// whole arguments; the others stay observable.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn payload_functions_cannot_be_observed() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            for (function_id, observable) in [
+                ("approval::gate", false),
+                ("approval::get-pending", false),
+                ("approval::receipt::consume", false),
+                ("approval::list-pending", true),
+            ] {
+                let info = crate::testkit::call(
+                    &stack.iii,
+                    "engine::functions::info",
+                    json!({ "function_id": function_id }),
+                )
+                .await
+                .unwrap();
+                let said = info
+                    .pointer("/function/observable")
+                    .or_else(|| info.get("observable"));
+                assert_eq!(
+                    said.and_then(serde_json::Value::as_bool).unwrap_or(true),
+                    observable,
+                    "{function_id}: {info}"
+                );
+            }
         })
         .await;
     }

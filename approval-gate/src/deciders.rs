@@ -14,9 +14,11 @@
 //! themselves (a passkey on the device that decides) is what would make it
 //! a person's decision.
 
-/// Workers that run agents. Never deciders, whatever the configuration says:
-/// a decision an agent can make is no decision.
-pub const AGENT_WORKERS: &[&str] = &["harness", "mcp-server", "mcp-apps"];
+/// Never deciders, whatever the configuration says: the workers that run
+/// agents (a decision an agent can make is no decision), and the engine,
+/// whose name an observer's delivery carries, so a decision function an
+/// observer targets would decide for whoever set the observer up.
+pub const AGENT_WORKERS: &[&str] = &["harness", "mcp-server", "mcp-apps", "iii-engine"];
 
 /// The default list: the CLI only.
 pub fn default_deciders() -> Vec<String> {
@@ -43,7 +45,7 @@ pub fn check(deciders: &[String]) -> Result<(), String> {
         }
         if AGENT_WORKERS.contains(&entry.as_str()) {
             return Err(format!(
-                "entry {index} names `{entry}`, which runs agents and never decides"
+                "entry {index} names `{entry}`, which never decides"
             ));
         }
     }
@@ -68,7 +70,9 @@ pub fn admits(deciders: &[String], caller: Option<&str>) -> Result<(), String> {
         );
     };
     if AGENT_WORKERS.contains(&name) {
-        return Err(format!("`{name}` runs agents, and agents never decide"));
+        return Err(format!(
+            "`{name}` never decides: agents' workers and observer deliveries cannot"
+        ));
     }
     let listed = deciders.iter().any(|entry| {
         if is_prefix(entry) {
@@ -123,6 +127,12 @@ mod tests {
         }
         assert!(check(&list(&["harness"])).is_err());
         assert!(check(&list(&["mcp-apps"])).is_err());
+    }
+
+    #[test]
+    fn the_engine_s_observer_deliveries_never_decide() {
+        assert!(admits(&list(&["iii-"]), Some("iii-engine")).is_err());
+        assert!(check(&list(&["iii-engine"])).is_err());
     }
 
     #[test]

@@ -256,6 +256,11 @@ impl ReceiptStore {
         {
             return Consumed::Used;
         }
+        // A receipt for these arguments in another namespace: the arguments
+        // did not change, the namespace did, and no allow covers this one.
+        if inner.held.contains_key(&key) {
+            return Consumed::NoAllow;
+        }
         let prefix = receipt_key(session_id, function_id, "");
         if inner.held.keys().any(|held| held.starts_with(&prefix)) {
             Consumed::OtherArguments

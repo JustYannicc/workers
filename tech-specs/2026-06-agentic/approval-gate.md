@@ -257,8 +257,8 @@ Everything the record needs is on `HookInput` (`session_id`, `turn_id`, `depth`,
 respect the hook's `timeout_ms` budget.
 
 The record also carries `arguments_complete` (whether `arguments_excerpt` shows the arguments
-whole), `held_by` (the caller of the `approval::gate` invocation that held it, as the engine named
-it: `harness` for an agent's turn) and, when the held function's engine metadata
+whole), `held_by` (on this record: the caller of the `approval::gate` invocation that held it, as the engine named
+it: `harness` for an agent's turn; the harness's own checkpoint field `held_by` names the hook function instead) and, when the held function's engine metadata
 (`engine::functions::info`) names a describer as a string `approval_describe`, a one-line
 `summary`. The describer must share the held function's prefix (`pay::describe` for
 `pay::send`; another is ignored), since the gate calls it as itself. The prefix is a name, not
@@ -368,7 +368,7 @@ SDK's default 30 s): consume first thing.
 
 **What it rests on.** At hold the gate keeps its own copy of the call in memory: the arguments it
 intercepted, whole, their digest and excerpt, `arguments_complete`, the summary and `held_by`. The
-first hold of a call keeps its copy; another `approval::gate` call for the same id leaves it. A
+first hold of a call the harness's hook makes keeps its copy, and only those holds get one; another `approval::gate` call for the same id leaves it. A
 receipt is issued only from that copy, and only while the pending record still names the same
 turn, function and namespace. The inbox shows the excerpt, summary, `arguments_complete` and
 `held_by` from the copy and marks the record `held_by_gate`; `approval::get-pending` with
@@ -779,7 +779,8 @@ type PendingApprovalRecord = {
 
   // Whether arguments_excerpt shows the arguments whole. Absent from older records.
   arguments_complete?: boolean;
-  // The worker that put the call in the inbox (`harness` for an agent's turn).
+  // The worker that put the call in the inbox (`harness` for an agent's turn);
+  // not the harness checkpoint's `held_by`, which names the hook function.
   held_by?: string;
   // One line from the function's `approval_describe` describer. Best-effort.
   summary?: string;

@@ -352,16 +352,32 @@ caller the configuration's `deciders` names, and answer anyone else
 
 A name says which connection made a call, not who made it. A worker can
 connect under any name that is free, and `iii-cli:call` is free whenever no
-`iii call` is running, so `deciders` keeps agents and other workers' ordinary
-calls out of the decision plane, not a worker set on impersonating the CLI.
-What binds a decision to a person today is whatever keeps others off the
+`iii call` is running, so `deciders` keeps agents and other workers' calls
+away from the six decision functions, not a worker set on impersonating the
+CLI. It does not cover trust a worker can change another way, under its own
+name: `configuration::set` on this worker's entry (mode defaults, rules,
+`always_ask`, `deciders` itself) and `state::set` on the settings scope
+(mode, grants). Keep those away from workers you do not trust as you would
+a decider. What binds a decision to a person today is whatever keeps others off the
 connections the list names: for the default, who can run `iii call` against
 the engine. A check of the person on the device that decides (a passkey, for
 example) is what would make it a person's decision, and the gate does not do
 that.
 
 `approval::gate` records which worker put each call in the inbox as
-`held_by`, and the inbox shows it from the gate's own copy of the call.
+`held_by` (`harness` through its hook). Only a call the harness's hook held
+gets the gate's own copy, and with it receipts and `held_by_gate: true`; a
+record another worker puts in the inbox by calling `approval::gate` shows
+`held_by_gate: false` and its caller's name, and cannot replace or crowd out
+the copy of a call the harness holds.
+
+Payloads that carry a held call's whole arguments stay with the gate:
+`approval::gate`, `approval::get-pending` and `approval::receipt::consume`
+are registered so that nobody may observe them, and the gate turns off the
+SDK's trace payloads (`III_DISABLE_TRACE_PAYLOADS=1`, unless set otherwise).
+The two purges, `approval::on-turn-completed` and
+`approval::on-session-deleted`, take only the engine's delivery of the event
+they observe: a direct call is refused.
 
 ## Approval receipts
 
@@ -436,7 +452,7 @@ receipt is gone.
 **What a receipt rests on.** At hold the gate keeps its own copy of the call
 in memory: the arguments it intercepted, whole, their digest, their excerpt,
 the summary, whether the excerpt is complete and which worker held it. The
-first hold of a call keeps its copy; another `approval::gate` call for the
+first hold of a call the harness's hook makes keeps its copy (only those get one); another `approval::gate` call for the
 same id does not replace it. A receipt is issued only from that copy, for its
 digest, and only while the pending record in the state worker still names the
 same turn, function and namespace, so a record rewritten to another function

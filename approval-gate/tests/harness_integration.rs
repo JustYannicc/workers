@@ -320,8 +320,16 @@ async fn a_released_function_takes_its_receipt_once_through_the_harness() {
             state_set(iii, "harness_turn", "s_r", turn).await;
             let mut input = hook_input("s_r", "c_pay", "pay::send");
             input["call"]["arguments"] = arguments.clone();
-            let gate = call(iii, "approval::gate", input).await.expect("gate");
-            assert_eq!(gate["decision"], json!("hold"));
+            // As the harness's pre-call hook delivers it: only its holds get
+            // the gate's copy, and with it a receipt.
+            let input: approval_gate::types::HookInput = serde_json::from_value(input).unwrap();
+            let gate = approval_gate::testkit::as_harness(approval_gate::functions::gate::handle(
+                &stack.deps,
+                input,
+            ))
+            .await
+            .expect("gate");
+            assert_eq!(gate, approval_gate::types::HookOutput::Hold);
             let held = state_get(iii, "approval_pending", "s_r/c_pay").await;
             // The digest stays in the gate's memory.
             assert!(held.get("arguments_digest").is_none(), "{held}");

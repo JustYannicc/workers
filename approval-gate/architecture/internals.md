@@ -242,7 +242,7 @@ identical arguments in one session each answer one consume.
 At hold the gate also keeps its own copy of each `function` call in
 `Deps::held`, a `held::HeldCalls` keyed `<session_id>/<function_call_id>`: the
 intercepted arguments, their digest and excerpt, `arguments_complete`, the
-summary and `held_by`. `HeldCalls::keep` keeps the first copy of a call (a
+summary and `held_by`. `gate::hold` keeps a copy only for a record it wrote whose `held_by` is `harness` (`held::HOLDER`). `HeldCalls::keep` keeps the first copy of a call (a
 duplicate hold, or another `approval::gate` call for the same id, leaves it as
 it is), drops copies older than `HELD_MAX_AGE_MS` (a day) and, past
 `HELD_LIMIT` (10 000), the oldest. A copy is forgotten once `resolve` settles
