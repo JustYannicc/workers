@@ -89,3 +89,9 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "test-util"] }
 lto = "thin"
 codegen-units = 1
 strip = true
+
+# The 0.27.0 SDK plus `RegisterFunction::trace_payloads_when`, which the
+# per-connection `trace_payloads` setting needs, until an SDK release has it.
+[patch.crates-io]
+iii-sdk = { git = "https://github.com/JustYannicc/iii", rev = "3afeec4ed15bcc6d277059c4271bd0946b14b6bf" }
+iii-helpers = { git = "https://github.com/JustYannicc/iii", rev = "3afeec4ed15bcc6d277059c4271bd0946b14b6bf" }
