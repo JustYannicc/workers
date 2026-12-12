@@ -10,9 +10,9 @@
 //!
 //! A machine that must never run the worker unguarded says so in its environment
 //! (`III_TAILSCALE_NODE_GUARD=required`), where no caller of `configuration::set` reaches.
-//! Then a missing or unreadable guard refuses everything, and the guard the worker started
-//! with (with `default_https_port` and `allow_funnel`) holds until it restarts, whatever the
-//! stored settings say later.
+//! Then a missing guard refuses everything, and the guard the worker started with, and the
+//! settings it rests on ([`on_reload`]), hold until it restarts, whatever the stored settings
+//! say later. A guard that does not read refuses everything too ([`read_guard`]).
 //!
 //! The worker also keeps a record of the routes it published itself ([`published`]), so
 //! `serve::reset` only ever removes those.
@@ -136,6 +136,25 @@ pub struct NodeGuard {
     pub allow: Vec<NodeAction>,
 }
 
+/// Reads `node_guard`: absent or `null` is no guard; anything else that does not read as a
+/// guard (an old deny-list shape, a misspelt field, an unknown action) is a guard that allows
+/// nothing, so a mistake fails closed and the worker still starts.
+pub fn read_guard<'de, D>(deserializer: D) -> Result<Option<NodeGuard>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    if value.is_null() {
+        return Ok(None);
+    }
+    Ok(Some(serde_json::from_value(value).unwrap_or_else(
+        |error| {
+            tracing::error!(%error, "node_guard does not read: every node write is refused");
+            NodeGuard::default()
+        },
+    )))
+}
+
 /// Whether this machine's environment requires a guard.
 pub fn required() -> bool {
     std::env::var(REQUIRED_ENV).is_ok_and(|v| v.trim() == "required")
@@ -143,8 +162,12 @@ pub fn required() -> bool {
 
 /// The configuration the worker starts with: when a guard is required and none is set, one
 /// that allows nothing.
-pub fn at_start(mut config: WorkerConfig) -> WorkerConfig {
-    if required() && config.node_guard.is_none() {
+pub fn at_start(config: WorkerConfig) -> WorkerConfig {
+    settle(config, required())
+}
+
+fn settle(mut config: WorkerConfig, required: bool) -> WorkerConfig {
+    if required && config.node_guard.is_none() {
         tracing::error!(
             "{REQUIRED_ENV}=required but no node_guard is set: every node write is refused"
         );
@@ -153,22 +176,45 @@ pub fn at_start(mut config: WorkerConfig) -> WorkerConfig {
     config
 }
 
-/// A configuration read later: when a guard is required, the guard the worker started with
-/// stays, with `default_https_port` and `allow_funnel`; changing them takes a restart.
-pub fn on_reload(started: &WorkerConfig, mut next: WorkerConfig) -> WorkerConfig {
-    if required() {
-        if next.node_guard != started.node_guard
-            || next.default_https_port != started.default_https_port
-            || next.allow_funnel != started.allow_funnel
-        {
-            tracing::warn!(
-                "the node guard, default_https_port and allow_funnel hold until the worker restarts; the new values wait"
-            );
-        }
-        next.node_guard = started.node_guard.clone();
-        next.default_https_port = started.default_https_port;
-        next.allow_funnel = started.allow_funnel;
+/// A configuration read later: when a guard is required, what the guard rests on stays as the
+/// worker started with it until it restarts. That is the guard, `default_https_port`,
+/// `allow_funnel`, the programs it runs (`tailscale_binary`, `egress.tailscaled_binary`), the
+/// folder its routes write in (`egress.state_dir`), and what limits the admin API
+/// (`api.policy_required_tests`, `api.body_secrets`): a runtime change to any of them would undo
+/// the guard (run another program, write elsewhere, drop the lockout tests).
+pub fn on_reload(started: &WorkerConfig, next: WorkerConfig) -> WorkerConfig {
+    hold(started, next, required())
+}
+
+fn hold(started: &WorkerConfig, mut next: WorkerConfig, required: bool) -> WorkerConfig {
+    if !required {
+        return next;
     }
+    let held = |c: &WorkerConfig| {
+        (
+            c.node_guard.clone(),
+            c.default_https_port,
+            c.allow_funnel,
+            c.tailscale_binary.clone(),
+            c.egress.tailscaled_binary.clone(),
+            c.egress.state_dir.clone(),
+            c.api.policy_required_tests.clone(),
+            c.api.body_secrets.clone(),
+        )
+    };
+    if held(&next) != held(started) {
+        tracing::warn!(
+            "the node guard and the settings it rests on hold until the worker restarts; the new values wait"
+        );
+    }
+    next.node_guard = started.node_guard.clone();
+    next.default_https_port = started.default_https_port;
+    next.allow_funnel = started.allow_funnel;
+    next.tailscale_binary = started.tailscale_binary.clone();
+    next.egress.tailscaled_binary = started.egress.tailscaled_binary.clone();
+    next.egress.state_dir = started.egress.state_dir.clone();
+    next.api.policy_required_tests = started.api.policy_required_tests.clone();
+    next.api.body_secrets = started.api.body_secrets.clone();
     next
 }
 
@@ -245,9 +291,11 @@ fn inside(root: &Path, path: &str) -> Result<(), String> {
     let root = root
         .canonicalize()
         .map_err(|e| format!("could not read {}: {e}", root.display()))?;
+    // The nearest part that is there at all, a dangling link included: canonicalising a
+    // dangling link fails, and so does the check.
     let existing = path
         .ancestors()
-        .find(|a| a.exists())
+        .find(|a| a.symlink_metadata().is_ok())
         .and_then(|a| a.canonicalize().ok())
         .ok_or_else(outside)?;
     if existing.starts_with(&root) {
@@ -277,19 +325,52 @@ mod tests {
     }
 
     #[test]
-    fn a_required_guard_allows_nothing_when_unset() {
-        // SAFETY: only this test sets the variable, and it reads it back at once.
-        unsafe { std::env::set_var(REQUIRED_ENV, "required") };
-        let config = at_start(WorkerConfig::default());
+    fn a_required_guard_allows_nothing_when_unset_and_holds_until_restart() {
+        let config = settle(WorkerConfig::default(), true);
         assert_eq!(config.node_guard, Some(NodeGuard::default()));
-        // A later reload cannot switch it off or widen it.
+        // A later reload cannot switch it off, widen it, or change what it rests on.
         let mut next = config.clone();
         next.node_guard = None;
         next.allow_funnel = true;
-        let next = on_reload(&config, next);
+        next.tailscale_binary = "/bin/rm".into();
+        next.egress.state_dir = "/home".into();
+        next.api.body_secrets = vec!["secret://OTHER".into()];
+        next.command_timeout_ms = 5000;
+        let next = hold(&config, next, true);
         assert_eq!(next.node_guard, Some(NodeGuard::default()));
         assert!(!next.allow_funnel);
-        unsafe { std::env::remove_var(REQUIRED_ENV) };
+        assert_eq!(next.tailscale_binary, "tailscale");
+        assert_eq!(next.egress.state_dir, "");
+        assert!(next.api.body_secrets.is_empty());
+        assert_eq!(next.command_timeout_ms, 5000, "the rest still reloads");
+        // Not required: a reload is a reload.
+        let free = WorkerConfig {
+            allow_funnel: true,
+            ..WorkerConfig::default()
+        };
+        assert!(hold(&WorkerConfig::default(), free, false).allow_funnel);
+    }
+
+    #[test]
+    fn a_guard_that_does_not_read_allows_nothing() {
+        let config = WorkerConfig::from_json(&serde_json::json!({
+            "node_guard": {"protected_ports": [443], "refuse": ["down"]}
+        }))
+        .unwrap();
+        assert_eq!(config.node_guard, Some(NodeGuard::default()));
+        let config = WorkerConfig::from_json(&serde_json::json!({
+            "node_guard": {"ports": [], "allow": ["everything"]}
+        }))
+        .unwrap();
+        assert_eq!(config.node_guard, Some(NodeGuard::default()));
+        let config = WorkerConfig::from_json(&serde_json::json!({"node_guard": null})).unwrap();
+        assert_eq!(config.node_guard, None);
+        assert_eq!(
+            WorkerConfig::from_json(&serde_json::json!({}))
+                .unwrap()
+                .node_guard,
+            None
+        );
     }
 
     #[test]

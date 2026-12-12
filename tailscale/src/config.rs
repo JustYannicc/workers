@@ -30,7 +30,8 @@ pub struct WorkerConfig {
     /// Egress routes: programs' traffic out through a chosen exit node (`tailscale::egress::*`).
     pub egress: crate::egress::config::EgressConfig,
     /// What the worker may change on this node, whoever calls: an allow-list of serve ports
-    /// and node-wide actions. Unset, nothing is guarded.
+    /// and node-wide actions. Unset, nothing is guarded; set but unreadable, nothing is allowed.
+    #[serde(deserialize_with = "crate::guard::read_guard")]
     pub node_guard: Option<crate::guard::NodeGuard>,
 }
 

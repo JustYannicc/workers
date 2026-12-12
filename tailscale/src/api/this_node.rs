@@ -3,7 +3,7 @@
 //!
 //! The admin API can expire, delete, rename, retag or re-route any device, and suspend or
 //! delete any user. Aimed at the node the worker runs on, or at the user that owns it, one
-//! such call takes the machine off the tailnet. With `this-device` in `node_guard.refuse`,
+//! such call takes the machine off the tailnet. Unless `node_guard` allows `this-device`,
 //! those calls are refused before anything is sent. The node is read from the local
 //! client (`tailscale status --json`); when it cannot be read, or the API cannot say which
 //! node a device id names, the call is refused too.
