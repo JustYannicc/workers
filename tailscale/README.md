@@ -111,6 +111,7 @@ egress:
       switch_back_minutes: 10
       socks5_port: 1055               # the route's proxy: socks5h://127.0.0.1:1055
       http_port: 0                    # an HTTP proxy as well, behind the same gate; 0: none
+      wireguard_port: 0               # the daemon's UDP port for WireGuard, on every interface; 0: the system picks
       probe_seconds: 0                # fetch check_url through the route this often; 0: off
       probe_failures: 2               # failed probes in a row before the exit node counts as down
       auth_key: secret://HOME_EGRESS_AUTH_KEY   # used once, when the route's node first joins
@@ -126,7 +127,7 @@ An exit node can look online and pass no traffic. With `probe_seconds` on, the w
 
 `tailscale::egress::on-changed` is called with the route's state on every change, and `cause` says why: `started`, `exit-node-down`, `exit-node-back`, `switched-over`, `switched-back`, `probe-failed`, `by-hand`, or `outside` (the route's daemon was pointed at another exit node by something else; the worker puts its own choice back). `tailscale::egress::use` sends a route through one of its exit nodes by hand for `hold_minutes`, and `exit_node: null` hands it back.
 
-Each machine runs its own `tailscale` worker for its own routes, since a route's proxy listens on that machine's loopback. Several machines on one engine keep apart by engine namespace: share a machine's worker through [`mesh`](../mesh), or start it with `III_NAMESPACE` and `III_CONFIG_NAME` set, and call `tailscale::egress::*` in that namespace. Besides its proxies on loopback, each route's daemon listens on a UDP port the system picks, on every interface, for WireGuard (`--port=0`), as any Tailscale node does; a firewall that lists this machine's listening ports sees one per route.
+Each machine runs its own `tailscale` worker for its own routes, since a route's proxy listens on that machine's loopback. Several machines on one engine keep apart by engine namespace: share a machine's worker through [`mesh`](../mesh), or start it with `III_NAMESPACE` and `III_CONFIG_NAME` set, and call `tailscale::egress::*` in that namespace. Besides its proxies on loopback, each route's daemon listens on a UDP port for WireGuard, on every interface, as any Tailscale node does: `wireguard_port`, or one the system picks when that is 0. Set it, and a firewall or a check of the machine's listening ports can tell the daemon's port from anything else. `egress::status` says whether a route's daemon runs (`daemon`): a route whose node has never joined and has no key runs none.
 
 The route's node needs an [auth key](https://tailscale.com/kb/1085/auth-keys) (`keys::create` makes one and stores it as `secret://NAME`; give the route's node a tag of its own), and the tailnet policy must let that tag use exit nodes (a grant to `autogroup:internet`). The key goes to the CLI as a file readable by this user only, removed straight after, and is used once: the node keeps its identity in its state folder. A route whose node has never joined starts nothing, no daemon and no ports, until its key resolves; it looks for the key once a minute and logs only when the reason changes.
 

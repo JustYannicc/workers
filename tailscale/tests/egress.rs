@@ -481,6 +481,7 @@ async fn a_route_without_its_key_starts_nothing_and_asks_once_a_minute() {
     rig.egress.tick().await;
     let state = status(&rig);
     assert!(!state.up);
+    assert!(!state.daemon, "no daemon runs");
     assert!(
         state
             .reason
@@ -734,4 +735,13 @@ async fn an_exit_node_named_by_its_host_name_is_set_by_its_address() {
             .contains("--exit-node=100.64.0.9"),
         "{set}"
     );
+}
+
+#[tokio::test]
+async fn a_route_daemon_takes_the_wireguard_port_it_was_given_and_says_it_runs() {
+    let rig = rig_with(OnDown::FailClosed, &["home"], |r| r.wireguard_port = 41642).await;
+    let args = start(&rig).await;
+    assert!(args.contains("--port=41642"), "{args}");
+    rig.egress.tick().await;
+    assert!(status(&rig).daemon, "the route's daemon runs");
 }

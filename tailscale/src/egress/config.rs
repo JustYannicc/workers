@@ -59,6 +59,10 @@ pub struct RouteConfig {
     pub socks5_port: u16,
     /// Loopback port of the route's HTTP proxy (CONNECT and plain HTTP); 0: none.
     pub http_port: u16,
+    /// UDP port the route's `tailscaled` takes for WireGuard, on every interface, as any
+    /// Tailscale node does; 0: one the system picks. A fixed one lets a firewall, or a check of
+    /// the machine's listening ports, tell it from anything else.
+    pub wireguard_port: u16,
     /// Seconds between probes that fetch `check_url` through the route, to catch an exit node
     /// that looks online but passes no traffic; 0: off. With probes on, the route is up only
     /// after a probe through its exit node has passed.
@@ -81,6 +85,7 @@ impl Default for RouteConfig {
             switch_back_minutes: 10,
             socks5_port: 0,
             http_port: 0,
+            wireguard_port: 0,
             probe_seconds: 0,
             probe_failures: 2,
             auth_key: String::new(),
@@ -117,6 +122,7 @@ impl EgressConfig {
             }
         }
         let mut ports = std::collections::HashSet::new();
+        let mut wireguard = std::collections::HashSet::new();
         for (name, route) in &self.routes {
             let at = format!("egress.routes.{name}");
             if !valid_route_name(name) {
@@ -132,6 +138,9 @@ impl EgressConfig {
             }
             if !ports.insert(route.socks5_port) {
                 return Err(format!("{at}.socks5_port is used by another route"));
+            }
+            if route.wireguard_port != 0 && !wireguard.insert(route.wireguard_port) {
+                return Err(format!("{at}.wireguard_port is used by another route"));
             }
             if route.http_port != 0 && !ports.insert(route.http_port) {
                 return Err(format!("{at}.http_port is used by another port of a route"));
@@ -177,6 +186,20 @@ fn valid_hostname(name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn two_routes_cannot_share_a_wireguard_port() {
+        let route = |socks5_port| RouteConfig {
+            exit_nodes: vec!["home".into()],
+            socks5_port,
+            wireguard_port: 41642,
+            ..RouteConfig::default()
+        };
+        let mut config = EgressConfig::default();
+        config.routes.insert("a".into(), route(1055));
+        config.routes.insert("b".into(), route(1057));
+        assert!(config.validate().unwrap_err().contains("wireguard_port"));
+    }
+
     use super::*;
 
     fn route(port: u16) -> RouteConfig {

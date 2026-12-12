@@ -42,6 +42,9 @@ pub struct RouteState {
     pub route: String,
     /// Traffic through `proxy` leaves at the exit node now.
     pub up: bool,
+    /// The route's own `tailscaled` runs (it starts nothing while its node has never joined
+    /// and its auth key is missing).
+    pub daemon: bool,
     /// Why the route is not up.
     pub reason: Option<String>,
     /// The route's SOCKS5 proxy (`socks5h`: the route's node resolves names, through the exit
@@ -166,6 +169,8 @@ pub struct Egress {
     /// Each running route's gate: open while the route is up. Closing it, or dropping it with
     /// the route, also cuts every connection the gate forwards.
     gates: Mutex<HashMap<String, Arc<Gate>>>,
+    /// The routes whose `tailscaled` runs.
+    daemons: Mutex<std::collections::HashSet<String>>,
 }
 
 /// How often a route that cannot start yet looks for its auth key again.
@@ -193,6 +198,7 @@ impl Egress {
             http: Mutex::new(None),
             waiting: Mutex::new(HashMap::new()),
             gates: Mutex::new(HashMap::new()),
+            daemons: Mutex::new(std::collections::HashSet::new()),
         }
     }
 
@@ -255,6 +261,7 @@ impl Egress {
         for name in &restarted {
             // Its gate closes and its ports are free before a new runtime binds them.
             self.gates.lock().unwrap().remove(name);
+            self.daemons.lock().unwrap().remove(name);
             if let Some(runtime) = runtimes.remove(name) {
                 runtime.stop().await;
             }
@@ -409,7 +416,7 @@ impl Egress {
         // Taken before the daemon is read: a close by the bus watch after this point means
         // what is read below may be stale.
         let epoch = runtime.gate.epoch();
-        if let Err(reason) = self.ensure_daemon(&dir, runtime).await {
+        if let Err(reason) = self.ensure_daemon(name, &dir, runtime).await {
             return self.publish(name, &route, None, false, Some(reason), Hint::default());
         }
         let socket = dir.join("tailscaled.sock");
@@ -658,12 +665,18 @@ impl Egress {
     }
 
     /// Starts the route's daemon when it is not running, with a growing pause after failures.
-    async fn ensure_daemon(&self, dir: &Path, runtime: &mut Runtime) -> Result<(), String> {
+    async fn ensure_daemon(
+        &self,
+        name: &str,
+        dir: &Path,
+        runtime: &mut Runtime,
+    ) -> Result<(), String> {
         if let Some(child) = runtime.child.as_mut() {
             match child.try_wait() {
                 Ok(None) => return Ok(()),
                 Ok(Some(exit)) => {
                     runtime.child = None;
+                    self.daemons.lock().unwrap().remove(name);
                     runtime.failures += 1;
                     runtime.next_start = Instant::now() + backoff(runtime.failures);
                     return Err(format!(
@@ -692,7 +705,7 @@ impl Egress {
                 "--socket={}",
                 dir.join("tailscaled.sock").display()
             ))
-            .arg("--port=0")
+            .arg(format!("--port={}", runtime.config.wireguard_port))
             .arg(format!("--socks5-server=127.0.0.1:{}", runtime.inner_port))
             .args(
                 runtime
@@ -713,6 +726,7 @@ impl Egress {
             daemon::remember(dir, pid);
         }
         runtime.child = Some(child);
+        self.daemons.lock().unwrap().insert(name.to_string());
         // A new daemon has passed no probe yet.
         runtime.probe.passed_through = None;
         // Its socket appears after a moment; this tick reads whatever it answers.
@@ -829,6 +843,7 @@ impl Egress {
         let next = RouteState {
             route: name.to_string(),
             up,
+            daemon: self.daemons.lock().unwrap().contains(name),
             reason,
             proxy: proxy_url(route.socks5_port),
             http_proxy: (route.http_port != 0)

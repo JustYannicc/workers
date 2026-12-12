@@ -130,6 +130,10 @@
         ],
         "description": "What caused the last change."
       },
+      "daemon": {
+        "description": "The route's own `tailscaled` runs (it starts nothing while its node has never joined and its auth key is missing).",
+        "type": "boolean"
+      },
       "exit_node": {
         "allOf": [
           {
@@ -173,6 +177,7 @@
     },
     "required": [
       "cause",
+      "daemon",
       "exit_node",
       "proxy",
       "route",
