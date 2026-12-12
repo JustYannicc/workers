@@ -98,6 +98,38 @@ pub struct Deps {
     pub receipts: crate::receipts::ReceiptStore,
     /// The gate's own copy of each call it holds (see [`crate::held`]).
     pub held: crate::held::HeldCalls,
+    /// The ids of the observers through which the engine delivers the two
+    /// purges' events ([`observe_purges`]); a purge runs for no other.
+    pub purge_observers: PurgeObservers,
+}
+
+/// The ids of this worker's own observers of the purge events.
+pub type PurgeObservers = std::sync::Arc<std::sync::RwLock<Vec<String>>>;
+
+/// The event sources the purges observe: both are private to their worker,
+/// so only that worker's calls are delivered through these observers.
+const SESSION_ON_DELETED_FN: &str = "session::on-deleted";
+const HARNESS_ON_TURN_COMPLETED_FN: &str = "harness::on-turn-completed";
+
+/// Observe the two purge events and remember the observers' ids, so the
+/// purges accept only deliveries through them.
+pub fn observe_purges(iii: &IIIClient, deps: &Deps) {
+    use iii_sdk::{Capture, Source};
+    let handles = [
+        iii.observe(
+            Source::function(SESSION_ON_DELETED_FN).capture([Capture::Output]),
+            ON_SESSION_DELETED_ID,
+        ),
+        iii.observe(
+            Source::function(HARNESS_ON_TURN_COMPLETED_FN).capture([Capture::Output]),
+            ON_TURN_COMPLETED_ID,
+        ),
+    ];
+    let mut ids = deps
+        .purge_observers
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    ids.extend(handles.iter().map(|handle| handle.id().to_string()));
 }
 
 impl Deps {
@@ -158,7 +190,7 @@ where
                 require_decider(&deps, &id).await?;
             }
             if event {
-                require_activation(&id)?;
+                require_activation(&deps, &id)?;
             }
             handler(deps, req).await.map_err(Error::from)
         }
@@ -204,9 +236,21 @@ pub const UNOBSERVABLE_IDS: &[&str] = &[GATE_ID, GET_PENDING_ID, CONSUME_RECEIPT
 pub const EVENT_IDS: &[&str] = &[ON_TURN_COMPLETED_ID, ON_SESSION_DELETED_ID];
 
 /// Refuse a call to an event function that is not the engine delivering an
-/// observed event.
-fn require_activation(function_id: &str) -> Result<(), ApprovalError> {
-    let activated = iii_sdk::current_invocation().is_some_and(|ctx| ctx.activation.is_some());
+/// event through one of this worker's own observers of it. Any worker can
+/// set up an observer aimed at a purge, or call through one with a payload
+/// of its choosing: only the gate's own observers, of sources private to
+/// their workers, carry real events.
+fn require_activation(deps: &Deps, function_id: &str) -> Result<(), ApprovalError> {
+    let ours = deps
+        .purge_observers
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    let activated = iii_sdk::current_invocation()
+        .and_then(|ctx| ctx.activation)
+        .is_some_and(|activation| {
+            activation.activation_id.is_some() && ours.contains(&activation.observer_id)
+        });
     if activated {
         Ok(())
     } else {

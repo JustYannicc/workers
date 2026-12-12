@@ -34,7 +34,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use clap::Parser;
 use iii_sdk::runtime::WorkerMetadata;
-use iii_sdk::{Capture, InitOptions, Source, register_worker};
+use iii_sdk::{InitOptions, register_worker};
 use tokio::sync::RwLock;
 
 use approval_gate::configuration::{self, ConfigCell};
@@ -107,10 +107,6 @@ fn load_seed(path: &str) -> Seed {
         }
     }
 }
-
-/// The siblings' events this worker cleans up after.
-const SESSION_ON_DELETED_FN: &str = "session::on-deleted";
-const HARNESS_ON_TURN_COMPLETED_FN: &str = "harness::on-turn-completed";
 
 fn main() -> Result<()> {
     // The gate's payloads carry the whole arguments of every held call: keep
@@ -218,6 +214,7 @@ async fn run() -> Result<()> {
         config: cell.clone(),
         receipts: Default::default(),
         held: Default::default(),
+        purge_observers: Default::default(),
     });
 
     functions::register_all(&iii, &deps);
@@ -226,14 +223,7 @@ async fn run() -> Result<()> {
     // does not dispose it.
     configuration::observe_hook(&iii);
     configuration::observe_filesystem_access_watch_hook(&iii);
-    iii.observe(
-        Source::function(SESSION_ON_DELETED_FN).capture([Capture::Output]),
-        functions::ON_SESSION_DELETED_ID,
-    );
-    iii.observe(
-        Source::function(HARNESS_ON_TURN_COMPLETED_FN).capture([Capture::Output]),
-        functions::ON_TURN_COMPLETED_ID,
-    );
+    functions::observe_purges(&iii, &deps);
 
     // LAST: observe configuration changes so the handler closes over the
     // snapshot cell.

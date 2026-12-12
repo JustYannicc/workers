@@ -621,6 +621,7 @@ pub async fn boot(engine: &Engine, opts: BootOpts) -> TestStack {
         config: config.clone(),
         receipts: Default::default(),
         held: Default::default(),
+        purge_observers: Default::default(),
     });
     functions::register_all(&iii, &deps);
 

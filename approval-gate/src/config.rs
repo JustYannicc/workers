@@ -132,7 +132,7 @@ fn deciders_schema(_gen: &mut schemars::r#gen::SchemaGenerator) -> schemars::sch
         "type": "array",
         "items": { "type": "string", "minLength": 1, "pattern": "^\\S+$" },
         "default": ["iii-cli:call"],
-        "description": "Who may decide: `approval::resolve`, `approval::approve-always`, `approval::set-mode`, `approval::add-always-allow`, `approval::remove-always-allow` and `approval::clear-settings` accept only a caller this list names, by the name the engine stamps on the call (`caller.worker_name`). `iii call` arrives as `iii-cli:call`. A page the console hosts arrives as `browser:` and eight hex characters that change with every connection, so the console decides only when this list holds the prefix entry `browser:`, which admits every page the console hosts, any worker's page among them; the gate logs a warning at start when a prefix entry is set. An entry ending in `:` is such a prefix. `harness`, `mcp-server` and `mcp-apps` run agents and never decide, whatever this list says, and naming one is refused. A call that arrives without a caller name is refused.
+        "description": "Who may decide: `approval::resolve`, `approval::approve-always`, `approval::set-mode`, `approval::add-always-allow`, `approval::remove-always-allow` and `approval::clear-settings` accept only a caller this list names, by the name the engine stamps on the call (`caller.worker_name`). `iii call` arrives as `iii-cli:call`. A page the console hosts arrives as `browser:` and eight hex characters that change with every connection, so the console decides only when this list holds the prefix entry `browser:`, which admits every page the console hosts, any worker's page among them; the gate logs a warning at start when a prefix entry is set. An entry ending in `:` is such a prefix. `harness`, `mcp-server` and `mcp-apps` (which run agents) and `iii-engine` (the name an observer's delivery carries) never decide, whatever this list says, and naming one is refused. A call that arrives without a caller name is refused.
 
 Default: [\"iii-cli:call\"], so a decision is made with `iii call approval::resolve …` from a terminal that reaches the engine."
     }))
@@ -256,8 +256,8 @@ pub struct WorkerConfig {
     /// Callers (`caller.worker_name`, as the engine stamps it) whose
     /// decisions the gate accepts: `approval::resolve` and the functions that
     /// change a session's trust. An entry ending in `:` admits every name
-    /// that starts with it. `harness`, `mcp-server` and `mcp-apps` never
-    /// decide. Default: `["iii-cli:call"]`.
+    /// that starts with it. `harness`, `mcp-server`, `mcp-apps` and
+    /// `iii-engine` never decide. Default: `["iii-cli:call"]`.
     #[serde(default = "crate::deciders::default_deciders")]
     #[schemars(schema_with = "deciders_schema")]
     pub deciders: Vec<String>,

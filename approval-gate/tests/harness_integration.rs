@@ -143,6 +143,53 @@ async fn harness_pre_call_hold_then_resolve_allow() {
     .await;
 }
 
+/// The gate's own observer of `session::on-deleted` still delivers the
+/// purge: a real deletion drops the session's pending records.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_real_session_deletion_purges_through_the_gate_s_observer() {
+    with_harness_stack(
+        BootOpts::needs_approval_with_harness(),
+        |stack| async move {
+            let iii = &stack.iii;
+            call(iii, "session::ensure", json!({"session_id":"s_del"}))
+                .await
+                .expect("ensure session");
+            state_set(
+                iii,
+                "approval_pending",
+                "s_del/c_1",
+                json!({
+                    "session_id": "s_del",
+                    "turn_id": "t_1",
+                    "function_call_id": "c_1",
+                    "function_id": "shell::run",
+                    "kind": "function",
+                    "pending_at": 1,
+                }),
+            )
+            .await;
+            approval_gate::functions::observe_purges(iii, &stack.deps);
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            call(iii, "session::delete", json!({"session_id":"s_del"}))
+                .await
+                .expect("delete session");
+            let mut gone = false;
+            for _ in 0..50 {
+                if state_get(iii, "approval_pending", "s_del/c_1")
+                    .await
+                    .is_null()
+                {
+                    gone = true;
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+            assert!(gone, "the purge never ran");
+        },
+    )
+    .await;
+}
+
 /// A call the harness's hook holds names the harness as the worker that put
 /// it in the inbox, from the gate's own copy.
 #[tokio::test(flavor = "multi_thread")]
