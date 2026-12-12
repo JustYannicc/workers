@@ -28,6 +28,10 @@ use serde_json::Value;
 
 use crate::types::{PendingApprovalRecord, PendingKind, now_ms};
 
+/// The worker whose holds get a copy: the harness, whose pre-call hook
+/// delivers `approval::gate`. A hold any other caller makes gets none.
+pub const HOLDER: &str = "harness";
+
 /// How many held calls the gate keeps a copy of at most.
 pub const HELD_LIMIT: usize = 10_000;
 
@@ -120,8 +124,13 @@ impl HeldCalls {
         copies.insert(key, held);
     }
 
+    /// The copy, unless it is past its age.
     pub fn get(&self, session_id: &str, function_call_id: &str) -> Option<Held> {
-        self.lock().get(&key(session_id, function_call_id)).cloned()
+        let now = now_ms();
+        self.lock()
+            .get(&key(session_id, function_call_id))
+            .filter(|copy| now.saturating_sub(copy.pending_at) < HELD_MAX_AGE_MS)
+            .cloned()
     }
 
     /// The copy, when `record` (read from the state worker) still agrees with

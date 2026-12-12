@@ -112,8 +112,22 @@ fn load_seed(path: &str) -> Seed {
 const SESSION_ON_DELETED_FN: &str = "session::on-deleted";
 const HARNESS_ON_TURN_COMPLETED_FN: &str = "harness::on-turn-completed";
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
+    // The gate's payloads carry the whole arguments of every held call: keep
+    // them out of the SDK's traces. Set before the runtime starts, while this
+    // is the only thread, unless the operator chose otherwise.
+    if std::env::var_os("III_DISABLE_TRACE_PAYLOADS").is_none() {
+        // SAFETY: no other thread exists yet; nothing reads the environment
+        // concurrently.
+        unsafe { std::env::set_var("III_DISABLE_TRACE_PAYLOADS", "1") };
+    }
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?
+        .block_on(run())
+}
+
+async fn run() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()

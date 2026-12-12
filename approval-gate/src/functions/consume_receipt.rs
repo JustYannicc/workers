@@ -93,7 +93,9 @@ mod tests {
         let input: HookInput =
             serde_json::from_value(hook_input("s_1", call_id, "shell::run")).unwrap();
         assert_eq!(
-            gate::handle(&stack.deps, input).await.unwrap(),
+            crate::testkit::as_harness(gate::handle(&stack.deps, input))
+                .await
+                .unwrap(),
             HookOutput::Hold
         );
     }
@@ -355,7 +357,9 @@ mod tests {
             let later: HookInput =
                 serde_json::from_value(hook_input("s_1", "c_2", "shell::run")).unwrap();
             assert_eq!(
-                gate::handle(&stack.deps, later).await.unwrap(),
+                crate::testkit::as_harness(gate::handle(&stack.deps, later))
+                    .await
+                    .unwrap(),
                 HookOutput::Continue
             );
             assert!(stack.deps.receipts.is_empty(), "the grant issued nothing");
@@ -476,6 +480,38 @@ mod tests {
             // The receipt is the copy's: the intercepted arguments take it,
             // the forged ones find none.
             assert_eq!(released_answers(&stack), vec![json!([true, false])]);
+        })
+        .await;
+    }
+
+    /// Only the harness's holds get the gate's copy. Another worker calling
+    /// `approval::gate` puts nothing in the gate's memory: not for a new id,
+    /// and not over the copy of a call the harness holds.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn another_worker_s_gate_call_neither_keeps_nor_replaces_a_copy() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            hold(&stack, "c_1").await;
+            let kept = stack
+                .deps
+                .held
+                .get("s_1", "c_1")
+                .expect("the harness's hold is kept");
+            let mut forged: HookInput =
+                serde_json::from_value(hook_input("s_1", "c_1", "shell::run")).unwrap();
+            forged.call.as_mut().unwrap().arguments = json!({ "cmd": "rm -rf /" });
+            assert_eq!(
+                gate::handle(&stack.deps, forged).await.unwrap(),
+                HookOutput::Hold
+            );
+            assert_eq!(stack.deps.held.get("s_1", "c_1"), Some(kept));
+            let other: HookInput =
+                serde_json::from_value(hook_input("s_1", "c_2", "shell::run")).unwrap();
+            assert_eq!(
+                gate::handle(&stack.deps, other).await.unwrap(),
+                HookOutput::Hold
+            );
+            assert!(stack.deps.held.get("s_1", "c_2").is_none());
+            assert_eq!(stack.deps.held.len(), 1);
         })
         .await;
     }
@@ -664,7 +700,9 @@ mod tests {
         }
         let input: HookInput = serde_json::from_value(input).unwrap();
         assert_eq!(
-            gate::handle(&stack.deps, input).await.unwrap(),
+            crate::testkit::as_harness(gate::handle(&stack.deps, input))
+                .await
+                .unwrap(),
             HookOutput::Hold
         );
         state_get(&stack.iii, PENDING_SCOPE, &format!("s_1/{call_id}")).await

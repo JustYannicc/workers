@@ -182,6 +182,25 @@ impl Engine {
     }
 }
 
+/// Run `fut` as the harness's pre-call hook runs `approval::gate`: in an
+/// invocation whose caller is the harness.
+pub async fn as_harness<F: std::future::Future>(fut: F) -> F::Output {
+    let invocation = iii_sdk::InvocationCtx {
+        function_id: "approval::gate".into(),
+        invocation_id: "inv_hook".into(),
+        caller: Some(iii_sdk::protocol::Caller {
+            worker_name: Some(crate::held::HOLDER.into()),
+            ..Default::default()
+        }),
+        activation: None,
+        observe_depth: 1,
+        metadata: None,
+        traceparent: None,
+        baggage: None,
+    };
+    iii_sdk::scope(invocation, fut).await
+}
+
 /// The name the test client connects under, in the test stack's `deciders`.
 pub const TEST_DECIDER: &str = "approval-gate-tests";
 

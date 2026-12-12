@@ -211,6 +211,7 @@ fn deny(reason: &str) -> HookOutput {
 /// `approval::resolve` would: otherwise a call that can no longer run stays
 /// waiting for a person. A fresh call has no record and costs one read.
 async fn retire_held(deps: &Deps, session_id: &str, function_call_id: &str, reason: &str) {
+    deps.held.forget(session_id, function_call_id);
     if !matches!(
         pending::stored(deps.iii.as_ref(), session_id, function_call_id).await,
         Ok(Some(_))
@@ -344,12 +345,17 @@ async fn hold(
         // Lost a write race with a concurrent duplicate hold: the first
         // writer's record (and emission) stands. Either way the gate keeps
         // its own copy of the call it intercepted.
-        Ok(Some(_prior)) => {
-            deps.held.keep(&record, &call.arguments);
-            HookOutput::Hold
-        }
+        // The first writer's record and its copy stand: a copy is kept only
+        // with the record this call wrote.
+        Ok(Some(_prior)) => HookOutput::Hold,
         Ok(None) => {
-            deps.held.keep(&record, &call.arguments);
+            // Only a call the harness's hook held gets the gate's own copy,
+            // and with it receipts: another worker that calls this function
+            // can put a record in the inbox, never replace or crowd out what
+            // a person reads for the harness's calls.
+            if record.held_by.as_deref() == Some(crate::held::HOLDER) {
+                deps.held.keep(&record, &call.arguments);
+            }
             let sink = deps.sink.clone();
             tokio::spawn(async move {
                 sink.pending_created(&record).await;
