@@ -287,7 +287,9 @@ outcome, and the only approval-gate state row (the pending record) dies with the
 
 **Idempotency.** Duplicate resolves are safe end to end: `harness::function::resolve` is
 idempotent on the deterministic entry id (`e_<turn_id>_<function_call_id>`), and only the resolve
-that actually deletes the pending record emits `pending_resolved`. A resolve for an unknown
+that actually deletes the pending record emits `pending_resolved` (a floor-refused allow the
+harness had already settled clears it to `null` instead, and emits `aborted` only when that
+compare-and-set wins; see [State lifecycle](#state-lifecycle)). A resolve for an unknown
 `{ session_id, function_call_id }` returns `{ resolved: false }` and emits nothing. Crash ordering:
 the gate calls `harness::function::resolve` *first*, then deletes, then emits — a crash between the
 two leaks one record until the [sweep](#sweep-the-gc-backstop) collects it; it can never lose a

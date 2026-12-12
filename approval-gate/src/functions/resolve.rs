@@ -294,8 +294,9 @@ const SETTLE_GRACE: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// After a floor-refused allow the harness had already settled: remove a
 /// record still left from that hold, so a retry after a failed delete is not
-/// stuck, and emit its event once, with outcome `aborted` (the call ended
-/// some other way, which this decision cannot know; when it races the
+/// stuck, and emit its event once, with outcome `aborted`: this decision did
+/// not settle the call and cannot tell what did (another resolve, or this
+/// same refusal on an earlier try whose delete failed); when it races the
 /// resolve that settled the call and wins, the one event says `aborted`
 /// where that resolve would have said how). The removal is one
 /// compare-and-set from the value read to `null`, so a record written in
