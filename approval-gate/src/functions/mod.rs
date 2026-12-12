@@ -235,6 +235,9 @@ pub const UNOBSERVABLE_IDS: &[&str] = &[GATE_ID, GET_PENDING_ID, CONSUME_RECEIPT
 /// receipts and the gate's copies.
 pub const EVENT_IDS: &[&str] = &[ON_TURN_COMPLETED_ID, ON_SESSION_DELETED_ID];
 
+/// The caller name the engine stamps on an observer's delivery.
+const ENGINE_CALLER: &str = "iii-engine";
+
 /// Refuse a call to an event function that is not the engine delivering an
 /// event through one of this worker's own observers of it. Any worker can
 /// set up an observer aimed at a purge, or call through one with a payload
@@ -246,11 +249,20 @@ fn require_activation(deps: &Deps, function_id: &str) -> Result<(), ApprovalErro
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone();
-    let activated = iii_sdk::current_invocation()
-        .and_then(|ctx| ctx.activation)
-        .is_some_and(|activation| {
-            activation.activation_id.is_some() && ours.contains(&activation.observer_id)
-        });
+    // The engine's own delivery carries its name as the caller; a call
+    // through the observer that the source's host makes carries the host's.
+    let activated = iii_sdk::current_invocation().is_some_and(|ctx| {
+        let from_engine = ctx
+            .caller
+            .as_ref()
+            .and_then(|caller| caller.worker_name.as_deref())
+            == Some(ENGINE_CALLER);
+        from_engine
+            && ctx
+                .activation
+                .as_ref()
+                .is_some_and(|activation| ours.contains(&activation.observer_id))
+    });
     if activated {
         Ok(())
     } else {

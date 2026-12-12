@@ -60,6 +60,21 @@ async fn evaluate(deps: &Deps, input: &HookInput, hint: AccessRequest) -> HookOu
         return HookOutput::Continue;
     }
 
+    // Under the key of a call the gate holds, only the harness's own hook,
+    // reporting that same call, may turn its record into an access request:
+    // another worker could otherwise replace what a person reads for it.
+    if let Some(copy) = deps.held.get(&input.session_id, &call.id) {
+        let from_harness = crate::deciders::caller_name().as_deref() == Some(crate::held::HOLDER);
+        if !from_harness || copy.turn_id != input.turn_id || copy.function_id != call.function_id {
+            tracing::warn!(
+                session_id = %input.session_id,
+                function_call_id = %call.id,
+                "folder-access hold refused for a call the gate holds: not the harness reporting that call"
+            );
+            return HookOutput::Continue;
+        }
+    }
+
     let iii = deps.iii.as_ref();
 
     // Read the held record first: a post_call that omits the namespace keeps

@@ -789,20 +789,44 @@ mod tests {
                     )
                 }),
             );
+            // A witness on the same source proves the observers deliver.
+            let seen = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            {
+                let seen = seen.clone();
+                other.register_function(
+                    "x::witness",
+                    iii_sdk::RegisterFunction::new_async(move |_: serde_json::Value| {
+                        let seen = seen.clone();
+                        async move {
+                            seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                            Ok::<_, iii_sdk::errors::Error>(json!({}))
+                        }
+                    }),
+                );
+            }
             for target in [
                 "approval::on-session-deleted",
                 "approval::on-turn-completed",
+                "x::witness",
             ] {
                 other.observe(
                     iii_sdk::Source::function("x::fire").capture([iii_sdk::Capture::Output]),
                     target,
                 );
             }
+            let mut delivered = false;
+            for _ in 0..50 {
+                // Until its registration reaches the engine the call is not
+                // found: keep firing until the witness hears one.
+                let _ = crate::testkit::call(&other, "x::fire", json!({})).await;
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                if seen.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+                    delivered = true;
+                    break;
+                }
+            }
+            assert!(delivered, "the other worker's observers never delivered");
             tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-            crate::testkit::call(&other, "x::fire", json!({}))
-                .await
-                .unwrap();
-            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
             assert!(
                 state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1")
                     .await

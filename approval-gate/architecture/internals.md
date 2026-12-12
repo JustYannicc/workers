@@ -255,9 +255,13 @@ its hold (`gate::retire_held`), and on the same purges as receipts.
 payloads carry whole arguments, and `main` sets `III_DISABLE_TRACE_PAYLOADS=1`
 before the runtime starts unless the operator set it. The two purges
 (`EVENT_IDS`) run only for an activation through one of the observers
-`functions::observe_purges` created (`Deps::purge_observers`), with an
-activation id: a direct call, or a delivery through an observer another
-worker set up, is refused.
+`functions::observe_purges` created (`Deps::purge_observers`), delivered
+by the engine itself (caller `iii-engine`): a direct call, a delivery
+through an observer another worker set up, and a call through the gate's
+observer by the source's host are refused. That the sources are private to
+session-manager and the harness rests on who registers them first: a worker
+that registers one while its owner is away can deliver purges, which drop
+holds and receipts (failing closed) and forge nothing.
 `list-pending` and `get-pending` pass each record through `HeldCalls::shown`,
 which takes the excerpt, summary, `arguments_complete` and `held_by` from the
 copy and sets `held_by_gate`; with `full_arguments`, which

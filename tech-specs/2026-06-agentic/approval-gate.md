@@ -605,14 +605,14 @@ Internal (trigger handlers; not called directly):
 - `approval::on-session-deleted` — `session::deleted` handler (purge settings + pending records).
 - `approval::on-turn-completed` — `harness::turn-completed` handler (purge the turn's pending
   records).
+- `approval::sweep` — cron handler (expire pending records past `expires_at`).
 
 Both purges run only for an event the engine delivers through the gate's own observers of those
-sources (both private to their workers); a direct call, or a delivery through an observer another
-worker set up, is refused. `approval::gate`, `approval::get-pending` and
+sources, delivered by the engine itself; a direct call, a delivery through an observer another
+worker set up, and a call through the gate's observer by the source's host are refused. `approval::gate`, `approval::get-pending` and
 `approval::receipt::consume` are registered unobservable, since their payloads carry a held call's
 whole arguments, and the gate turns off the SDK's trace payloads unless the operator set
 `III_DISABLE_TRACE_PAYLOADS`.
-- `approval::sweep` — cron handler (expire pending records past `expires_at`).
 
 ## Triggers
 

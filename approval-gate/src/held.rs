@@ -145,6 +145,23 @@ impl HeldCalls {
             .then_some(held)
     }
 
+    /// Whether the gate holds a copy under this key of a different call: another
+    /// turn, function, namespace or arguments than `call` in `turn_id`.
+    pub fn holds_other_than(
+        &self,
+        session_id: &str,
+        turn_id: &str,
+        call: &crate::types::HookCall,
+    ) -> bool {
+        self.get(session_id, &call.id).is_some_and(|held| {
+            held.turn_id != turn_id
+                || held.function_id != call.function_id
+                || held.namespace != call.namespace
+                || held.implicit_namespace != call.implicit_namespace
+                || held.arguments_digest != crate::receipts::arguments_digest(&call.arguments)
+        })
+    }
+
     pub fn forget(&self, session_id: &str, function_call_id: &str) {
         self.lock().remove(&key(session_id, function_call_id));
     }
@@ -169,6 +186,14 @@ impl HeldCalls {
     /// arguments. A stored `held_by_gate` or `arguments` is never read.
     pub fn shown(&self, mut record: PendingApprovalRecord, whole: bool) -> PendingApprovalRecord {
         if record.kind != PendingKind::Function {
+            // A record of another kind under the key of a call the gate holds
+            // replaced what the gate wrote there: it is not the gate's.
+            if self
+                .get(&record.session_id, &record.function_call_id)
+                .is_some()
+            {
+                record.held_by_gate = Some(false);
+            }
             return record;
         }
         match self.agrees(&record) {
@@ -223,6 +248,18 @@ mod tests {
         held.keep(&record("new", now), &json!({}));
         assert!(held.get("s_1", "old").is_none());
         assert!(held.get("s_1", "new").is_some());
+    }
+
+    #[test]
+    fn a_record_of_another_kind_under_a_held_call_s_key_is_not_the_gate_s() {
+        let held = HeldCalls::default();
+        held.keep(&record("c_1", now_ms()), &json!({}));
+        let mut replaced = record("c_1", now_ms());
+        replaced.kind = PendingKind::FilesystemAccess;
+        assert_eq!(held.shown(replaced, false).held_by_gate, Some(false));
+        let mut elsewhere = record("c_2", now_ms());
+        elsewhere.kind = PendingKind::FilesystemAccess;
+        assert_eq!(held.shown(elsewhere, false).held_by_gate, None);
     }
 
     #[test]

@@ -385,10 +385,20 @@ the harness's own `harness::hook::on-pre-call` can be observed by any worker,
 `approval::filesystem-access-watch` receives a call's arguments and result
 and stays observable, and the policy function and a describer are sent the
 arguments by design. The two purges, `approval::on-turn-completed` and
-`approval::on-session-deleted`, run only for an event delivered through the
-gate's own observers of `harness::on-turn-completed` and `session::on-deleted`
-(sources private to their workers): a direct call, or one through an observer
-another worker set up, is refused.
+`approval::on-session-deleted`, run only for an event the engine delivers
+through the gate's own observers of `harness::on-turn-completed` and
+`session::on-deleted`: a direct call, one through an observer another worker
+set up, and one through the gate's observer by the source's host are refused.
+Those sources are private to the harness and session-manager only while they
+are the ones registered: a worker that registers one while its owner is away
+can make purges run, which drops holds and receipts (failing closed) and
+forges nothing.
+
+A record of another kind under the key of a call the gate holds (a
+folder-access request) shows `held_by_gate: false`, and
+`approval::filesystem-access-watch` turns such a call's record into one only
+when the harness reports that same call; an `approval::gate` call naming a
+held call's ids with another function or other arguments retires nothing.
 
 ## Approval receipts
 
