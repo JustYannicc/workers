@@ -48,6 +48,7 @@ pub async fn handle(
     .await;
     let purged = purge::purge_matching(deps, |r| r.session_id == event.session_id).await;
     let purged_receipts = deps.receipts.purge(|r| r.session_id == event.session_id);
+    deps.held.purge(|session, _| session == event.session_id);
     tracing::info!(
         session_id = %event.session_id,
         purged,

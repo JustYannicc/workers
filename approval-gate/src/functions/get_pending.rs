@@ -15,7 +15,10 @@ pub async fn handle(
     let record = pending::get(deps.iii.as_ref(), &req.session_id, &req.function_call_id)
         .await
         .map_err(|e| ApprovalError::StateUnavailable(format!("pending record read failed: {e}")))?;
-    Ok(record.map(|pending| GetPendingResponse { pending }))
+    // What a person reads comes from the gate's own copy of the call.
+    Ok(record.map(|pending| GetPendingResponse {
+        pending: deps.held.shown(pending),
+    }))
 }
 
 #[cfg(test)]

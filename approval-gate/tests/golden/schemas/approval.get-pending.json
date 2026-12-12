@@ -114,6 +114,14 @@
           "function_id": {
             "type": "string"
           },
+          "held_by_gate": {
+            "description": "In the inbox (`approval::list-pending`, `approval::get-pending`) for a `function` record: whether the gate itself holds the call, in which case the excerpt and summary come from its own memory, not from the stored record. Never stored, and never read from a stored record.",
+            "readOnly": true,
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "implicit_namespace": {
             "description": "Where a call to `function_id` without `namespace` runs.",
             "type": [

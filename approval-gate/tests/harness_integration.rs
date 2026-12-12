@@ -304,7 +304,7 @@ async fn a_released_function_takes_its_receipt_once_through_the_harness() {
             )
             .await
             .expect("consume");
-            assert_eq!(after, json!({ "approved": false }));
+            assert_eq!(after, json!({ "approved": false, "refused": "no_allow" }));
         },
     )
     .await;

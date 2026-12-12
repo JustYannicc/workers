@@ -235,6 +235,12 @@ pub struct PendingApprovalRecord {
     /// answer in time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
+    /// In the inbox (`approval::list-pending`, `approval::get-pending`) for
+    /// a `function` record: whether the gate itself holds the call, in which
+    /// case the excerpt and summary come from its own memory, not from the
+    /// stored record. Never stored, and never read from a stored record.
+    #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub held_by_gate: Option<bool>,
 }
 
 /// Event of `approval::on-pending-created` — the inbox record just written,
@@ -607,6 +613,21 @@ pub struct ConsumeReceiptResponse {
     /// When the person allowed it, ms epoch. Present when `approved`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub decided_at: Option<i64>,
+    /// Why not, when not `approved`: `no_allow` (no person's allow of this
+    /// function in this session is in flight), `used` (the receipt for these
+    /// arguments was taken already) or `arguments_changed` (a person allowed
+    /// this function with other arguments).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refused: Option<Refused>,
+}
+
+/// Why a consume found no receipt to take.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Refused {
+    NoAllow,
+    Used,
+    ArgumentsChanged,
 }
 
 /// ms epoch now.
@@ -728,6 +749,7 @@ mod tests {
             assistant_excerpt: None,
             arguments_digest: None,
             summary: None,
+            held_by_gate: None,
             kind: PendingKind::Function,
             access_request: None,
             approved: false,
@@ -769,6 +791,7 @@ mod tests {
             assistant_excerpt: None,
             arguments_digest: None,
             summary: None,
+            held_by_gate: None,
             kind: PendingKind::FilesystemAccess,
             access_request: Some(AccessRequest {
                 requested_root: "/a/b".into(),
