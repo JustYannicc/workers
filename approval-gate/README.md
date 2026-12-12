@@ -405,6 +405,16 @@ same turn, function, namespace and arguments; without one (a restart, an old
 hold), the harness reporting the turn, function and namespace the record
 names.
 
+So the gate's boundary is agents and honest workers: an agent never decides
+and never reaches a decision function, another worker's ordinary calls never
+decide, and a worker's mistake or crash never releases a call or issues a
+receipt. A worker on the engine is trusted. Connections to the engine as a
+worker are not authenticated per worker, so a worker set on it can connect
+under a name it does not own, write state and change settings; the paths
+above that it could still use fail closed where noted. Authenticating each
+worker's connection is the engine's to do, and until it does, nothing in this
+worker can stand in for it.
+
 ## Approval receipts
 
 No function can tell from its call whether a person allowed it: a call
