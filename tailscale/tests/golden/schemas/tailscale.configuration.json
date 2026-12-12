@@ -127,8 +127,7 @@
         ]
       },
       "NodeGuard": {
-        "additionalProperties": false,
-        "description": "What the worker may change on its node. Everything it does not name is refused.",
+        "description": "What the worker may change on its node. Everything it does not name is refused. Keys it does not know are ignored: in an allow-list a stray key can only fail to grant, so a guard merged over an older shape (`protected_ports`, `refuse`) still reads, and still allows only what `ports` and `allow` name.",
         "properties": {
           "allow": {
             "default": [],
@@ -247,6 +246,14 @@
       },
       "serve_config": {
         "description": "Raw `tailscale serve status --json` output."
+      },
+      "tailscale_binary": {
+        "description": "The Tailscale CLI the worker runs.",
+        "type": "string"
+      },
+      "tailscaled_binary": {
+        "description": "The `tailscaled` each egress route runs.",
+        "type": "string"
       }
     },
     "required": [
@@ -256,7 +263,9 @@
       "default_https_port",
       "node_guard_required",
       "routes",
-      "serve_config"
+      "serve_config",
+      "tailscale_binary",
+      "tailscaled_binary"
     ],
     "title": "ConfigurationOutput",
     "type": "object"

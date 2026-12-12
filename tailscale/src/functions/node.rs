@@ -176,6 +176,10 @@ pub struct ConfigurationOutput {
     /// Whether this machine requires a guard (`III_TAILSCALE_NODE_GUARD=required`): then the
     /// guard above holds until the worker restarts.
     pub node_guard_required: bool,
+    /// The Tailscale CLI the worker runs.
+    pub tailscale_binary: String,
+    /// The `tailscaled` each egress route runs.
+    pub tailscaled_binary: String,
     /// Per-command timeout for the Tailscale CLI.
     pub command_timeout_ms: u64,
     /// Active Serve and Funnel routes on this node.
@@ -503,6 +507,8 @@ async fn configuration(
         allow_funnel: config.allow_funnel,
         node_guard: config.node_guard.clone(),
         node_guard_required: crate::guard::required(),
+        tailscale_binary: config.tailscale_binary.clone(),
+        tailscaled_binary: config.egress.tailscaled_binary.clone(),
         command_timeout_ms: config.command_timeout_ms,
         routes: normalize_routes(&serve_config),
         serve_config,

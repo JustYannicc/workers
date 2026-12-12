@@ -124,8 +124,11 @@ impl NodeAction {
 }
 
 /// What the worker may change on its node. Everything it does not name is refused.
+/// Keys it does not know are ignored: in an allow-list a stray key can only fail to grant, so a
+/// guard merged over an older shape (`protected_ports`, `refuse`) still reads, and still allows
+/// only what `ports` and `allow` name.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct NodeGuard {
     /// HTTPS ports of `tailscale serve` the worker may publish on, change or remove. Every
     /// other port is refused, so a port the machine gains later is out of reach unasked.
@@ -358,6 +361,8 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(config.node_guard, Some(NodeGuard::default()));
+        let config = WorkerConfig::from_json(&serde_json::json!({"node_guard": ["down"]})).unwrap();
+        assert_eq!(config.node_guard, Some(NodeGuard::default()));
         let config = WorkerConfig::from_json(&serde_json::json!({
             "node_guard": {"ports": [], "allow": ["everything"]}
         }))
@@ -427,10 +432,11 @@ mod tests {
                 NodeAction::FileReceive
             ]
         );
-        // A guard written for the old deny-list shape must not read as an empty allow-list
-        // silently: it is refused, and a required guard then allows nothing.
-        assert!(
-            serde_json::from_value::<NodeGuard>(serde_json::json!({"refuse": ["down"]})).is_err()
-        );
+        // The old deny-list shape, alone or merged under the new one, grants nothing.
+        let old: NodeGuard = serde_json::from_value(serde_json::json!({
+            "protected_ports": [443], "refuse": ["down"], "ports": [], "allow": []
+        }))
+        .unwrap();
+        assert_eq!(old, NodeGuard::default());
     }
 }
