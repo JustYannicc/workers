@@ -395,10 +395,15 @@ can make purges run, which drops holds and receipts (failing closed) and
 forges nothing.
 
 A record of another kind under the key of a call the gate holds (a
-folder-access request) shows `held_by_gate: false`, and
-`approval::filesystem-access-watch` turns such a call's record into one only
-when the harness reports that same call; an `approval::gate` call naming a
-held call's ids with another function or other arguments retires nothing.
+folder-access request) shows `held_by_gate: false` while the gate has its
+copy. `approval::filesystem-access-watch` turns a held call's record into a
+folder request only when the harness reports that call and a person has
+already allowed it (the record is marked approved), so a folder prompt never
+releases a call nobody approved. A floor-denied `approval::gate` call retires
+a held call's record only when it is that call: with the gate's copy, the
+same turn, function, namespace and arguments; without one (a restart, an old
+hold), the harness reporting the turn, function and namespace the record
+names.
 
 ## Approval receipts
 

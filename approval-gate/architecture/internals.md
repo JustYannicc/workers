@@ -248,7 +248,14 @@ it is), drops copies older than `HELD_MAX_AGE_MS` (a day) and, past
 `HELD_LIMIT` (10 000), the oldest; a copy past its age is not read either
 (`HeldCalls::get`). A copy is forgotten once `resolve` settles the call (after
 the harness answers), when a redelivered step the floor now denies retires
-its hold (`gate::retire_held`), and on the same purges as receipts.
+its hold (`gate::retire_held`), and on the same purges as receipts. `retire_held`
+acts only for the held call itself: against the copy with
+`HeldCalls::holds_other_than` (turn, function, namespace, digest), or,
+without a copy, for the harness reporting the turn, function and namespace
+the stored record names. `filesystem_access_watch` turns a `function` record
+into a folder request only when the record is approved and the caller is the
+harness, and checks a copy's turn and function too; `HeldCalls::shown` marks
+a record of another kind under a held key `held_by_gate: false`.
 
 `functions::register` registers `approval::gate`, `approval::get-pending` and
 `approval::receipt::consume` unobservable (`UNOBSERVABLE_IDS`), since their

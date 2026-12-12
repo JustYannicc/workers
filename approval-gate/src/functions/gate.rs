@@ -218,6 +218,22 @@ async fn retire_held(deps: &Deps, input: &HookInput, call: &HookCall, reason: &s
     if deps.held.holds_other_than(session_id, &input.turn_id, call) {
         return;
     }
+    // Without the gate's copy (a restart, an old hold, copies pushed out),
+    // only the harness, reporting the call the stored record describes, may
+    // retire it: another worker naming its ids would otherwise empty the
+    // inbox entry of a call the harness still keeps parked.
+    if deps.held.get(session_id, function_call_id).is_none() {
+        let from_harness = crate::deciders::caller_name().as_deref() == Some(crate::held::HOLDER);
+        let describes = matches!(
+            pending::get(deps.iii.as_ref(), session_id, function_call_id).await,
+            Ok(Some(record)) if record.turn_id == input.turn_id
+                && record.function_id == call.function_id
+                && record.namespace == call.namespace
+        );
+        if !from_harness || !describes {
+            return;
+        }
+    }
     deps.held.forget(session_id, function_call_id);
     if !matches!(
         pending::stored(deps.iii.as_ref(), session_id, function_call_id).await,
@@ -1230,7 +1246,9 @@ mod tests {
             };
             *stack.config.write().await = std::sync::Arc::new(with_policy.clone());
             assert_eq!(
-                handle(&stack.deps, hook_input("mail::send")).await.unwrap(),
+                crate::testkit::as_harness(handle(&stack.deps, hook_input("mail::send")))
+                    .await
+                    .unwrap(),
                 HookOutput::Hold
             );
             *stack.config.write().await = std::sync::Arc::new(crate::config::WorkerConfig {
@@ -1238,7 +1256,9 @@ mod tests {
                 ..with_policy
             });
             let HookOutput::Deny { reason } =
-                handle(&stack.deps, hook_input("mail::send")).await.unwrap()
+                crate::testkit::as_harness(handle(&stack.deps, hook_input("mail::send")))
+                    .await
+                    .unwrap()
             else {
                 panic!("expected deny");
             };
@@ -1266,7 +1286,9 @@ mod tests {
     async fn without_a_policy_a_redelivered_step_put_in_never_retires_its_record() {
         with_stack(BootOpts::needs_approval(), |stack| async move {
             assert_eq!(
-                handle(&stack.deps, hook_input("mail::send")).await.unwrap(),
+                crate::testkit::as_harness(handle(&stack.deps, hook_input("mail::send")))
+                    .await
+                    .unwrap(),
                 HookOutput::Hold
             );
             assert!(
@@ -1279,7 +1301,9 @@ mod tests {
                 ..crate::config::WorkerConfig::default()
             });
             let HookOutput::Deny { reason } =
-                handle(&stack.deps, hook_input("mail::send")).await.unwrap()
+                crate::testkit::as_harness(handle(&stack.deps, hook_input("mail::send")))
+                    .await
+                    .unwrap()
             else {
                 panic!("expected deny");
             };
