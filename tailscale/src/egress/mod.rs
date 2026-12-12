@@ -26,6 +26,7 @@ use serde::Serialize;
 use serde_json::Value;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::process::{Child, Command};
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 use self::config::RouteConfig;
@@ -147,6 +148,9 @@ pub struct Egress {
     http: Mutex<Option<(u16, reqwest::Client)>>,
     /// Routes waiting for their auth key: when it was last looked for, and why it was not there.
     waiting: Mutex<HashMap<String, (Instant, String)>>,
+    /// Each running route's gate: open while the route is up. Closing it, or dropping it with
+    /// the route, also cuts every connection the gate forwards.
+    gates: Mutex<HashMap<String, watch::Sender<bool>>>,
 }
 
 /// How often a route that cannot start yet looks for its auth key again.
@@ -173,6 +177,7 @@ impl Egress {
             states: Arc::new(RwLock::new(BTreeMap::new())),
             http: Mutex::new(None),
             waiting: Mutex::new(HashMap::new()),
+            gates: Mutex::new(HashMap::new()),
         }
     }
 
@@ -209,6 +214,11 @@ impl Egress {
             }
             keep
         });
+        // A stopped route's gate goes with it, and the connections it forwarded close.
+        self.gates
+            .lock()
+            .unwrap()
+            .retain(|name, _| runtimes.contains_key(name));
         {
             let mut states = self.states.write().unwrap();
             states.retain(|name, _| settings.egress.routes.contains_key(name));
@@ -299,40 +309,29 @@ impl Egress {
     }
 
     async fn start_runtime(&self, name: &str, route: &RouteConfig) -> Result<Runtime, String> {
-        let listener = TcpListener::bind(("127.0.0.1", route.socks5_port))
-            .await
-            .map_err(|error| {
-                format!(
-                    "the route's port {} is not free: {error}",
-                    route.socks5_port
-                )
-            })?;
-        let inner_port =
-            free_port().map_err(|error| format!("no port for the route's daemon: {error}"))?;
-        let gate = tokio::spawn(gate(
-            listener,
-            name.to_string(),
-            inner_port,
-            self.states.clone(),
-        ));
-        let (inner_http_port, http_gate) = if route.http_port == 0 {
-            (None, None)
-        } else {
-            let listener = TcpListener::bind(("127.0.0.1", route.http_port))
+        let bind = |port: u16| async move {
+            TcpListener::bind(("127.0.0.1", port))
                 .await
-                .map_err(|error| {
-                    format!("the route's port {} is not free: {error}", route.http_port)
-                })?;
-            let inner =
-                free_port().map_err(|error| format!("no port for the route's daemon: {error}"))?;
-            let handle = tokio::spawn(self::gate(
-                listener,
-                name.to_string(),
-                inner,
-                self.states.clone(),
-            ));
-            (Some(inner), Some(handle))
+                .map_err(|error| format!("the route's port {port} is not free: {error}"))
         };
+        let listener = bind(route.socks5_port).await?;
+        let http_listener = match route.http_port {
+            0 => None,
+            port => Some(bind(port).await?),
+        };
+        let no_port = |error: std::io::Error| format!("no port for the route's daemon: {error}");
+        let inner_port = free_port().map_err(no_port)?;
+        let inner_http_port = match http_listener {
+            Some(_) => Some(free_port().map_err(no_port)?),
+            None => None,
+        };
+        // Closed until a pass finds the route up.
+        let (open, gate_open) = watch::channel(false);
+        self.gates.lock().unwrap().insert(name.to_string(), open);
+        let gate = tokio::spawn(gate(listener, inner_port, gate_open.clone()));
+        let http_gate = http_listener
+            .zip(inner_http_port)
+            .map(|(listener, inner)| tokio::spawn(self::gate(listener, inner, gate_open)));
         Ok(Runtime {
             config: route.clone(),
             child: None,
@@ -372,10 +371,44 @@ impl Egress {
                     peers: vec![],
                 }),
         };
-        if status.backend_state == "NeedsLogin"
-            && let Err(reason) = self.sign_in(settings, &dir, &socket, name, runtime).await
-        {
-            return self.publish(name, &route, None, false, Some(reason), Hint::default());
+        if status.backend_state != "Running" {
+            // Down at once, before anything else: a node that is not running, or one signing in
+            // again (which leaves it with no exit node until the next pass), dials directly.
+            let choice = choose(
+                &route,
+                &status,
+                runtime.last_set.as_deref(),
+                &mut runtime.online_since,
+                Instant::now(),
+                None,
+                &runtime.probe.failed,
+            );
+            let held = Some(ExitNodeState {
+                name: choice.node.clone(),
+                online: false,
+                in_use: false,
+            });
+            self.publish(
+                name,
+                &route,
+                held.clone(),
+                false,
+                choice.reason,
+                Hint::default(),
+            );
+            if status.backend_state == "NeedsLogin" {
+                match self.sign_in(settings, &dir, &socket, name, runtime).await {
+                    Ok(()) => {
+                        // `up --reset` cleared the exit node; the next pass sets and probes it again.
+                        runtime.last_set = None;
+                        runtime.probe.passed_through = None;
+                    }
+                    Err(reason) => {
+                        self.publish(name, &route, held, false, Some(reason), Hint::default())
+                    }
+                }
+            }
+            return;
         }
         let current = status
             .peers
@@ -397,10 +430,17 @@ impl Egress {
             _ => false,
         };
         let by_hand = runtime.by_hand.as_ref().map(|(node, _)| node.clone());
+        // After an outside change, steer from the worker's own last choice, so it is put back
+        // even when the outside choice is one of the route's own exit nodes.
+        let steer_from = if outside {
+            runtime.last_set.clone()
+        } else {
+            current.clone()
+        };
         let choice = choose(
             &route,
             &status,
-            current.as_deref(),
+            steer_from.as_deref(),
             &mut runtime.online_since,
             now,
             by_hand.as_deref(),
@@ -573,7 +613,7 @@ impl Egress {
             .map_err(|error| format!("the route's log: {error}"))?;
         // A daemon left running by a worker that was killed holds the socket and the old proxy
         // port; stop it first, or the new one cannot start.
-        daemon::stop_stale(dir);
+        daemon::stop_stale(dir).await;
         let child = Command::new(&settings.egress.tailscaled_binary)
             .arg("--tun=userspace-networking")
             .arg(format!("--statedir={}", dir.display()))
@@ -680,6 +720,9 @@ impl Egress {
             online: false,
             in_use: false,
         });
+        if let Some(gate) = self.gates.lock().unwrap().get(name) {
+            gate.send_replace(up);
+        }
         let mut states = self.states.write().unwrap();
         let previous = states.get(name);
         let since = match previous {
@@ -751,25 +794,31 @@ impl Egress {
     }
 }
 
-/// Forwards each connection to the daemon's own proxy while the route is up; refuses it otherwise.
-async fn gate(
-    listener: TcpListener,
-    route: String,
-    inner_port: u16,
-    states: Arc<RwLock<BTreeMap<String, RouteState>>>,
-) {
+/// Forwards each connection to the daemon's own proxy while the route is up; refuses it
+/// otherwise. A connection already forwarded is cut the moment the route goes down.
+async fn gate(listener: TcpListener, inner_port: u16, open: watch::Receiver<bool>) {
     loop {
-        let Ok((mut client, _)) = listener.accept().await else {
-            continue;
+        let mut client = match listener.accept().await {
+            Ok((client, _)) => client,
+            Err(error) => {
+                // Out of file descriptors and the like: wait instead of spinning.
+                tracing::warn!(%error, "an egress gate could not accept a connection");
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                continue;
+            }
         };
-        let up = states.read().unwrap().get(&route).is_some_and(|s| s.up);
-        if !up {
+        if !*open.borrow() {
             drop(client);
             continue;
         }
+        let mut open = open.clone();
         tokio::spawn(async move {
             if let Ok(mut inner) = TcpStream::connect(("127.0.0.1", inner_port)).await {
-                let _ = tokio::io::copy_bidirectional(&mut client, &mut inner).await;
+                tokio::select! {
+                    _ = tokio::io::copy_bidirectional(&mut client, &mut inner) => {}
+                    // Down, or the route stopped (its gate dropped): both ends close here.
+                    _ = open.wait_for(|open| !*open) => {}
+                }
             }
         });
     }

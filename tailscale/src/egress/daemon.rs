@@ -18,26 +18,35 @@ pub fn remember(dir: &Path, pid: u32) {
     let _ = std::fs::write(pidfile(dir), pid.to_string());
 }
 
-/// The command line of `pid`: from `/proc` where there is one, else from `ps`.
-fn command_line(pid: u32) -> Option<String> {
+/// The arguments of `pid`: from `/proc` where there is one, else from `ps` (split on spaces).
+fn arguments(pid: u32) -> Vec<String> {
     if let Ok(bytes) = std::fs::read(format!("/proc/{pid}/cmdline")) {
-        return Some(String::from_utf8_lossy(&bytes).replace('\0', " "));
+        return bytes
+            .split(|b| *b == 0)
+            .map(|arg| String::from_utf8_lossy(arg).into_owned())
+            .collect();
     }
-    let out = Command::new("ps")
+    Command::new("ps")
         .args(["-p", &pid.to_string(), "-o", "command="])
         .output()
-        .ok()?;
-    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    (!text.is_empty()).then_some(text)
+        .map(|out| {
+            String::from_utf8_lossy(&out.stdout)
+                .split_whitespace()
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
-/// Whether `pid` is the daemon of the route in `dir`: a reused pid is someone else's process.
+/// Whether `pid` is the daemon of the route in `dir`: a reused pid is someone else's process,
+/// and another route's folder (`/x/ab` beside `/x/a`) is another route's daemon.
 fn is_ours(pid: u32, dir: &Path) -> bool {
-    command_line(pid).is_some_and(|line| line.contains(&format!("--statedir={}", dir.display())))
+    let wanted = format!("--statedir={}", dir.display());
+    arguments(pid).contains(&wanted)
 }
 
 /// Stops the daemon named in `dir`'s pidfile, if it still runs for `dir`.
-pub fn stop_stale(dir: &Path) {
+pub async fn stop_stale(dir: &Path) {
     let file = pidfile(dir);
     let Some(pid) = std::fs::read_to_string(&file)
         .ok()
@@ -52,7 +61,7 @@ pub fn stop_stale(dir: &Path) {
             if !is_ours(pid, dir) {
                 break;
             }
-            std::thread::sleep(Duration::from_millis(50));
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
         if is_ours(pid, dir) {
             let _ = Command::new("kill").args(["-9", &pid.to_string()]).status();
