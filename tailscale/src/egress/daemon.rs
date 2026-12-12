@@ -18,31 +18,22 @@ pub fn remember(dir: &Path, pid: u32) {
     let _ = std::fs::write(pidfile(dir), pid.to_string());
 }
 
-/// The arguments of `pid`: from `/proc` where there is one, else from `ps` (split on spaces).
-fn arguments(pid: u32) -> Vec<String> {
-    if let Ok(bytes) = std::fs::read(format!("/proc/{pid}/cmdline")) {
-        return bytes
-            .split(|b| *b == 0)
-            .map(|arg| String::from_utf8_lossy(arg).into_owned())
-            .collect();
-    }
-    Command::new("ps")
-        .args(["-p", &pid.to_string(), "-o", "command="])
-        .output()
-        .map(|out| {
-            String::from_utf8_lossy(&out.stdout)
-                .split_whitespace()
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
 /// Whether `pid` is the daemon of the route in `dir`: a reused pid is someone else's process,
 /// and another route's folder (`/x/ab` beside `/x/a`) is another route's daemon.
 fn is_ours(pid: u32, dir: &Path) -> bool {
     let wanted = format!("--statedir={}", dir.display());
-    arguments(pid).contains(&wanted)
+    // `/proc` keeps each argument whole.
+    if let Ok(bytes) = std::fs::read(format!("/proc/{pid}/cmdline")) {
+        return bytes.split(|b| *b == 0).any(|arg| arg == wanted.as_bytes());
+    }
+    // `ps` joins them with spaces, which a folder may contain too: match it between spaces.
+    Command::new("ps")
+        .args(["-p", &pid.to_string(), "-o", "command="])
+        .output()
+        .is_ok_and(|out| {
+            format!(" {} ", String::from_utf8_lossy(&out.stdout).trim_end())
+                .contains(&format!(" {wanted} "))
+        })
 }
 
 /// Stops the daemon named in `dir`'s pidfile, if it still runs for `dir`.

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-# Stand-in for a userspace `tailscaled`: records its arguments and serves a SOCKS5 proxy on
-# --socks5-server that connects straight to the target (the test plays the exit node).
-import os, socket, struct, sys, threading
+# Stand-in for a userspace `tailscaled`: records its arguments, serves a SOCKS5 proxy on
+# --socks5-server that connects straight to the target (the test plays the exit node), and
+# answers the LocalAPI's watch-ipn-bus on --socket from status.json beside it.
+import json, os, socket, struct, sys, threading, time
 args = sys.argv[1:]
 opts = dict(a[2:].split("=", 1) for a in args if a.startswith("--") and "=" in a)
 with open(os.path.join(opts["statedir"], "tailscaled.args"), "w") as f:
@@ -41,4 +42,55 @@ def listen(h, p):
 if "outbound-http-proxy-listen" in opts:
     h2, p2 = opts["outbound-http-proxy-listen"].rsplit(":", 1)
     threading.Thread(target=listen, args=(h2, p2), daemon=True).start()
+STATES = {"NoState": 0, "NeedsLogin": 2, "NeedsMachineAuth": 3, "Stopped": 4, "Starting": 5, "Running": 6}
+last = [(2, "")]
+def read_state():
+    try:
+        with open(os.path.join(opts["statedir"], "status.json")) as f:
+            st = json.load(f)
+    except FileNotFoundError:
+        return (2, "")
+    except Exception:
+        return last[0]
+    peers = (st.get("Peer") or {}).values()
+    exit_id = next((p.get("HostName", "") for p in peers if p.get("ExitNode")), "")
+    last[0] = (STATES.get(st.get("BackendState", ""), 0), exit_id)
+    return last[0]
+def bus(c):
+    try:
+        data = b""
+        while b"\r\n\r\n" not in data:
+            chunk = c.recv(4096)
+            if not chunk:
+                return
+            data += chunk
+        c.sendall(b"HTTP/1.0 200 OK\r\nContent-Type: application/json\r\n\r\n")
+        state, exit_id = read_state()
+        c.sendall((json.dumps({"State": state, "Prefs": {"ExitNodeID": exit_id}}) + "\n").encode())
+        while True:
+            time.sleep(0.01)
+            s2, e2 = read_state()
+            if s2 != state:
+                c.sendall((json.dumps({"State": s2}) + "\n").encode())
+                state = s2
+            if e2 != exit_id:
+                c.sendall((json.dumps({"Prefs": {"ExitNodeID": e2}}) + "\n").encode())
+                exit_id = e2
+    except OSError:
+        pass
+    finally:
+        c.close()
+def listen_unix(path):
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+    server = socket.socket(socket.AF_UNIX)
+    server.bind(path)
+    server.listen(16)
+    while True:
+        conn, _ = server.accept()
+        threading.Thread(target=bus, args=(conn,), daemon=True).start()
+if "socket" in opts:
+    threading.Thread(target=listen_unix, args=(opts["socket"],), daemon=True).start()
 listen(host, port)

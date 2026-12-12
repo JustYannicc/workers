@@ -14,6 +14,7 @@ pub mod config;
 mod daemon;
 pub mod decide;
 pub mod functions;
+mod gate;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -24,13 +25,13 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::Value;
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpListener;
 use tokio::process::{Child, Command};
-use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 use self::config::RouteConfig;
 use self::decide::{OnlineSince, Status, choose, parse_status};
+use self::gate::Gate;
 use crate::api::EngineCall;
 use crate::config::{SharedConfig, WorkerConfig};
 
@@ -114,8 +115,12 @@ struct Runtime {
     inner_port: u16,
     /// The daemon's own HTTP proxy port, behind the HTTP gate.
     inner_http_port: Option<u16>,
-    gate: Option<JoinHandle<()>>,
-    http_gate: Option<JoinHandle<()>>,
+    /// The route's state folder and daemon binary when it started; a change restarts it.
+    dir: PathBuf,
+    binary: String,
+    gate: Arc<Gate>,
+    /// The gate's listeners and the watch on the daemon's bus.
+    tasks: Vec<JoinHandle<()>>,
     /// An exit node chosen with `tailscale::egress::use`, and until when.
     by_hand: Option<(String, Instant)>,
     /// The exit node this worker last set on the daemon.
@@ -127,15 +132,24 @@ struct Runtime {
     online_since: OnlineSince,
 }
 
+impl Runtime {
+    /// Closes the gate (cutting what it forwards) and stops its listeners, waiting until their
+    /// ports are free again. `kill_on_drop` stops the daemon with the child handle.
+    async fn stop(mut self) {
+        self.gate.close();
+        for task in std::mem::take(&mut self.tasks) {
+            task.abort();
+            let _ = task.await;
+        }
+    }
+}
+
 impl Drop for Runtime {
     fn drop(&mut self) {
-        for gate in [self.gate.take(), self.http_gate.take()]
-            .into_iter()
-            .flatten()
-        {
-            gate.abort();
+        self.gate.close();
+        for task in &self.tasks {
+            task.abort();
         }
-        // `kill_on_drop` stops the daemon with the child handle.
     }
 }
 
@@ -150,7 +164,7 @@ pub struct Egress {
     waiting: Mutex<HashMap<String, (Instant, String)>>,
     /// Each running route's gate: open while the route is up. Closing it, or dropping it with
     /// the route, also cuts every connection the gate forwards.
-    gates: Mutex<HashMap<String, watch::Sender<bool>>>,
+    gates: Mutex<HashMap<String, Arc<Gate>>>,
 }
 
 /// How often a route that cannot start yet looks for its auth key again.
@@ -194,7 +208,12 @@ impl Egress {
         let egress = self.clone();
         tokio::spawn(async move {
             loop {
-                egress.tick().await;
+                // A pass that panics ends that pass, not the loop; gates it did not renew close
+                // when their lease runs out.
+                let pass = egress.clone();
+                if let Err(error) = tokio::spawn(async move { pass.tick().await }).await {
+                    tracing::error!(%error, "an egress pass failed");
+                }
                 let seconds = egress.config.load().egress.check_seconds.max(1);
                 tokio::time::sleep(Duration::from_secs(seconds)).await;
             }
@@ -206,19 +225,22 @@ impl Egress {
     pub async fn tick(&self) {
         let settings = self.settings();
         let mut runtimes = self.runtimes.lock().await;
-        let mut restarted = Vec::new();
-        runtimes.retain(|name, runtime| {
-            let keep = settings.egress.routes.get(name) == Some(&runtime.config);
-            if !keep {
-                restarted.push(name.clone());
+        let restarted: Vec<String> = runtimes
+            .iter()
+            .filter(|(name, runtime)| {
+                settings.egress.routes.get(*name) != Some(&runtime.config)
+                    || runtime.dir != settings.egress.state_root().join(name)
+                    || runtime.binary != settings.egress.tailscaled_binary
+            })
+            .map(|(name, _)| name.clone())
+            .collect();
+        for name in &restarted {
+            // Its gate closes and its ports are free before a new runtime binds them.
+            self.gates.lock().unwrap().remove(name);
+            if let Some(runtime) = runtimes.remove(name) {
+                runtime.stop().await;
             }
-            keep
-        });
-        // A stopped route's gate goes with it, and the connections it forwarded close.
-        self.gates
-            .lock()
-            .unwrap()
-            .retain(|name, _| runtimes.contains_key(name));
+        }
         {
             let mut states = self.states.write().unwrap();
             states.retain(|name, _| settings.egress.routes.contains_key(name));
@@ -250,7 +272,7 @@ impl Egress {
                     self.publish(name, route, None, false, Some(reason), Hint::default());
                     continue;
                 }
-                match self.start_runtime(name, route).await {
+                match self.start_runtime(&settings, name, route).await {
                     Ok(runtime) => {
                         runtimes.insert(name.clone(), runtime);
                     }
@@ -308,7 +330,12 @@ impl Egress {
         }
     }
 
-    async fn start_runtime(&self, name: &str, route: &RouteConfig) -> Result<Runtime, String> {
+    async fn start_runtime(
+        &self,
+        settings: &WorkerConfig,
+        name: &str,
+        route: &RouteConfig,
+    ) -> Result<Runtime, String> {
         let bind = |port: u16| async move {
             TcpListener::bind(("127.0.0.1", port))
                 .await
@@ -325,20 +352,29 @@ impl Egress {
             Some(_) => Some(free_port().map_err(no_port)?),
             None => None,
         };
-        // Closed until a pass finds the route up.
-        let (open, gate_open) = watch::channel(false);
-        self.gates.lock().unwrap().insert(name.to_string(), open);
-        let gate = tokio::spawn(gate(listener, inner_port, gate_open.clone()));
-        let http_gate = http_listener
-            .zip(inner_http_port)
-            .map(|(listener, inner)| tokio::spawn(self::gate(listener, inner, gate_open)));
+        // Closed until a pass finds the route up and its bus says the node runs.
+        let dir = settings.egress.state_root().join(name);
+        let gate = Gate::new();
+        self.gates
+            .lock()
+            .unwrap()
+            .insert(name.to_string(), gate.clone());
+        let mut tasks = vec![
+            tokio::spawn(gate::serve(listener, inner_port, gate.clone())),
+            tokio::spawn(gate::watch_bus(dir.join("tailscaled.sock"), gate.clone())),
+        ];
+        if let (Some(listener), Some(inner)) = (http_listener, inner_http_port) {
+            tasks.push(tokio::spawn(gate::serve(listener, inner, gate.clone())));
+        }
         Ok(Runtime {
             config: route.clone(),
             child: None,
             inner_port,
             inner_http_port,
-            gate: Some(gate),
-            http_gate,
+            dir,
+            binary: settings.egress.tailscaled_binary.clone(),
+            gate,
+            tasks,
             by_hand: None,
             last_set: None,
             probe: Probe::default(),
@@ -351,8 +387,11 @@ impl Egress {
 
     async fn step(&self, settings: &WorkerConfig, name: &str, runtime: &mut Runtime) {
         let route = runtime.config.clone();
-        let dir = settings.egress.state_root().join(name);
-        if let Err(reason) = self.ensure_daemon(settings, &dir, runtime).await {
+        let dir = runtime.dir.clone();
+        // Taken before the daemon is read: a close by the bus watch after this point means
+        // what is read below may be stale.
+        let epoch = runtime.gate.epoch();
+        if let Err(reason) = self.ensure_daemon(&dir, runtime).await {
             return self.publish(name, &route, None, false, Some(reason), Hint::default());
         }
         let socket = dir.join("tailscaled.sock");
@@ -466,8 +505,10 @@ impl Egress {
                 }
             }
         }
-        if current.as_deref() == Some(choice.node.as_str()) && runtime.last_set.is_none() {
-            // Taken over from a daemon that kept its exit node across a restart of this worker.
+        if current.as_deref() == Some(choice.node.as_str()) {
+            // The node uses what the worker chose (taken over from a daemon that kept its exit
+            // node across a restart of this worker, or a fail-over to where an outside change
+            // already went): that is the worker's choice now.
             runtime.last_set = current.clone();
         }
         let (mut up, mut reason) = (choice.up, choice.reason);
@@ -487,6 +528,11 @@ impl Egress {
                     format!("waiting for a probe through `{}` to pass", choice.node)
                 });
             }
+        }
+        if up && !runtime.gate.may_open(epoch) {
+            up = false;
+            reason =
+                Some("the route's node changed while it was read; reading it again".to_string());
         }
         let peer = status.peers.iter().find(|p| p.is(&choice.node));
         self.publish(
@@ -582,12 +628,7 @@ impl Egress {
     }
 
     /// Starts the route's daemon when it is not running, with a growing pause after failures.
-    async fn ensure_daemon(
-        &self,
-        settings: &WorkerConfig,
-        dir: &Path,
-        runtime: &mut Runtime,
-    ) -> Result<(), String> {
+    async fn ensure_daemon(&self, dir: &Path, runtime: &mut Runtime) -> Result<(), String> {
         if let Some(child) = runtime.child.as_mut() {
             match child.try_wait() {
                 Ok(None) => return Ok(()),
@@ -614,7 +655,7 @@ impl Egress {
         // A daemon left running by a worker that was killed holds the socket and the old proxy
         // port; stop it first, or the new one cannot start.
         daemon::stop_stale(dir).await;
-        let child = Command::new(&settings.egress.tailscaled_binary)
+        let child = Command::new(&runtime.binary)
             .arg("--tun=userspace-networking")
             .arg(format!("--statedir={}", dir.display()))
             .arg(format!(
@@ -636,10 +677,7 @@ impl Egress {
             .map_err(|error| {
                 runtime.failures += 1;
                 runtime.next_start = Instant::now() + backoff(runtime.failures);
-                format!(
-                    "could not start `{}`: {error}",
-                    settings.egress.tailscaled_binary
-                )
+                format!("could not start `{}`: {error}", runtime.binary)
             })?;
         if let Some(pid) = child.id() {
             daemon::remember(dir, pid);
@@ -721,7 +759,7 @@ impl Egress {
             in_use: false,
         });
         if let Some(gate) = self.gates.lock().unwrap().get(name) {
-            gate.send_replace(up);
+            gate.set(up, gate::lease(self.config.load().egress.check_seconds));
         }
         let mut states = self.states.write().unwrap();
         let previous = states.get(name);
@@ -791,36 +829,6 @@ impl Egress {
             .map_err(|e| format!("api_error: {e}"))?;
         *cached = Some((port, client.clone()));
         Ok(client)
-    }
-}
-
-/// Forwards each connection to the daemon's own proxy while the route is up; refuses it
-/// otherwise. A connection already forwarded is cut the moment the route goes down.
-async fn gate(listener: TcpListener, inner_port: u16, open: watch::Receiver<bool>) {
-    loop {
-        let mut client = match listener.accept().await {
-            Ok((client, _)) => client,
-            Err(error) => {
-                // Out of file descriptors and the like: wait instead of spinning.
-                tracing::warn!(%error, "an egress gate could not accept a connection");
-                tokio::time::sleep(Duration::from_millis(200)).await;
-                continue;
-            }
-        };
-        if !*open.borrow() {
-            drop(client);
-            continue;
-        }
-        let mut open = open.clone();
-        tokio::spawn(async move {
-            if let Ok(mut inner) = TcpStream::connect(("127.0.0.1", inner_port)).await {
-                tokio::select! {
-                    _ = tokio::io::copy_bidirectional(&mut client, &mut inner) => {}
-                    // Down, or the route stopped (its gate dropped): both ends close here.
-                    _ = open.wait_for(|open| !*open) => {}
-                }
-            }
-        });
     }
 }
 

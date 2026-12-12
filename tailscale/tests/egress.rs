@@ -32,6 +32,19 @@ async fn read_when_written(file: PathBuf) -> String {
     panic!("{} was never written", file.display());
 }
 
+/// A free port below the ephemeral range, which the worker's daemons draw their own ports
+/// from: a route's port released during a restart must not be handed to another test.
+fn route_port() -> u16 {
+    static NEXT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
+    let base = 20_000 + (std::process::id() % 500) as u16 * 20;
+    loop {
+        let port = base + NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 10_000;
+        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
+}
+
 fn free_port() -> u16 {
     std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap()
@@ -77,7 +90,7 @@ async fn rig_with(
     static RIGS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let rig_number = RIGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let root = std::env::temp_dir().join(format!("ts-egress-{}-{rig_number}", std::process::id()));
-    let port = free_port();
+    let port = route_port();
     let mut config = WorkerConfig {
         tailscale_binary: fakes().join("tailscale").display().to_string(),
         ..WorkerConfig::default()
@@ -120,7 +133,8 @@ async fn rig_with(
     }
 }
 
-fn write_status(dir: &Path, peers: &[(&str, bool, bool)]) {
+/// Writes what the route's daemon reports, then gives its bus a moment to tell the worker.
+async fn write_status(dir: &Path, peers: &[(&str, bool, bool)]) {
     let mut map = serde_json::Map::new();
     for (i, (name, online, in_use)) in peers.iter().enumerate() {
         map.insert(
@@ -130,11 +144,15 @@ fn write_status(dir: &Path, peers: &[(&str, bool, bool)]) {
                    "Online": online, "ExitNodeOption": true, "ExitNode": in_use}),
         );
     }
-    std::fs::write(
-        dir.join("status.json"),
-        json!({"BackendState": "Running", "Peer": map}).to_string(),
-    )
-    .unwrap();
+    write_state(dir, json!({"BackendState": "Running", "Peer": map}));
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+}
+
+/// Replaces `status.json` in one step, so no reader sees half of it.
+fn write_state(dir: &Path, state: serde_json::Value) {
+    let next = dir.join("status.json.next");
+    std::fs::write(&next, state.to_string()).unwrap();
+    std::fs::rename(next, dir.join("status.json")).unwrap();
 }
 
 /// Whether the route's port carried a SOCKS5 greeting through to the daemon's proxy.
@@ -198,7 +216,7 @@ async fn a_route_signs_in_takes_its_exit_node_and_only_then_carries_traffic() {
     );
 
     // Signed in, the exit node is a peer but not in use yet: the route asks for it, still down.
-    write_status(&rig.dir, &[("home", true, false)]);
+    write_status(&rig.dir, &[("home", true, false)]).await;
     rig.egress.tick().await;
     let set = std::fs::read_to_string(rig.dir.join("set.args")).unwrap();
     assert!(set.contains("--exit-node=home"), "{set}");
@@ -214,7 +232,7 @@ async fn a_route_signs_in_takes_its_exit_node_and_only_then_carries_traffic() {
     );
 
     // In use and online: up, and the gate forwards.
-    write_status(&rig.dir, &[("home", true, true)]);
+    write_status(&rig.dir, &[("home", true, true)]).await;
     rig.egress.tick().await;
     let state = status(&rig);
     assert!(state.up, "{state:?}");
@@ -233,7 +251,7 @@ async fn a_route_signs_in_takes_its_exit_node_and_only_then_carries_traffic() {
     assert_eq!(verified.address_seen.as_deref(), Some("198.51.100.7"));
 
     // The exit node goes offline: down, and the gate refuses. Nothing is sent directly.
-    write_status(&rig.dir, &[("home", false, true)]);
+    write_status(&rig.dir, &[("home", false, true)]).await;
     rig.egress.tick().await;
     let state = status(&rig);
     assert!(!state.up);
@@ -261,11 +279,11 @@ async fn a_route_signs_in_takes_its_exit_node_and_only_then_carries_traffic() {
 async fn fail_over_moves_to_the_next_exit_node() {
     let rig = rig(OnDown::FailOver, &["home", "hub"]).await;
     rig.egress.tick().await;
-    write_status(&rig.dir, &[("home", false, true), ("hub", true, false)]);
+    write_status(&rig.dir, &[("home", false, true), ("hub", true, false)]).await;
     rig.egress.tick().await;
     let set = std::fs::read_to_string(rig.dir.join("set.args")).unwrap();
     assert!(set.contains("--exit-node=hub"), "{set}");
-    write_status(&rig.dir, &[("home", false, false), ("hub", true, true)]);
+    write_status(&rig.dir, &[("home", false, false), ("hub", true, true)]).await;
     rig.egress.tick().await;
     let state = status(&rig);
     assert!(state.up);
@@ -330,7 +348,7 @@ async fn bring_up(rig: &Rig, peers: &[(&str, bool, bool)]) {
         "the daemon never started: {:?}",
         rig.egress.state("home")
     );
-    write_status(&rig.dir, peers);
+    write_status(&rig.dir, peers).await;
     rig.egress.tick().await;
 }
 
@@ -369,12 +387,12 @@ async fn with_probes_on_a_route_is_up_only_after_one_passes_and_a_dead_node_is_l
 async fn a_change_made_outside_the_worker_is_reported_and_put_back() {
     let rig = rig(OnDown::FailClosed, &["home"]).await;
     bring_up(&rig, &[("home", true, false)]).await;
-    write_status(&rig.dir, &[("home", true, true), ("hub", true, false)]);
+    write_status(&rig.dir, &[("home", true, true), ("hub", true, false)]).await;
     rig.egress.tick().await;
     assert!(status(&rig).up);
 
     // Someone points the route's daemon at hub.
-    write_status(&rig.dir, &[("home", true, false), ("hub", true, true)]);
+    write_status(&rig.dir, &[("home", true, false), ("hub", true, true)]).await;
     rig.egress.tick().await;
     let state = status(&rig);
     assert!(!state.up);
@@ -425,7 +443,7 @@ async fn an_exit_node_chosen_by_hand_holds_and_can_be_released() {
 
 #[tokio::test]
 async fn a_route_can_have_an_http_proxy_behind_the_same_gate() {
-    let http_port = free_port();
+    let http_port = route_port();
     let rig = rig_with(OnDown::FailClosed, &["home"], |r| r.http_port = http_port).await;
     rig.egress.tick().await;
     let args = read_when_written(rig.dir.join("tailscaled.args")).await;
@@ -434,7 +452,7 @@ async fn a_route_can_have_an_http_proxy_behind_the_same_gate() {
         "{args}"
     );
     assert!(!gate_forwards(http_port).await, "refused while down");
-    write_status(&rig.dir, &[("home", true, true)]);
+    write_status(&rig.dir, &[("home", true, true)]).await;
     rig.egress.tick().await;
     let state = status(&rig);
     assert_eq!(
@@ -572,7 +590,7 @@ async fn a_connection_already_open_is_cut_when_the_route_goes_down() {
     let mut open = open_through_gate(rig.port).await;
 
     // The exit node goes offline: the connection made while it was up must not go on.
-    write_status(&rig.dir, &[("home", false, true)]);
+    write_status(&rig.dir, &[("home", false, true)]).await;
     rig.egress.tick().await;
     assert!(!status(&rig).up);
     assert!(closed(&mut open).await, "the open connection was cut");
@@ -587,11 +605,13 @@ async fn a_node_that_must_sign_in_again_is_down_before_it_does() {
     let mut open = open_through_gate(rig.port).await;
 
     // Its key expired, or its device was removed: the node needs to sign in again.
-    std::fs::write(
-        rig.dir.join("status.json"),
-        json!({"BackendState": "NeedsLogin"}).to_string(),
-    )
-    .unwrap();
+    write_state(&rig.dir, json!({"BackendState": "NeedsLogin"}));
+    // The bus closes the gate at once, before any pass reads the daemon.
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert!(
+        closed(&mut open).await,
+        "the open connection was cut by the bus"
+    );
     rig.egress.tick().await;
     let state = status(&rig);
     assert!(!state.up);
@@ -604,12 +624,12 @@ async fn a_node_that_must_sign_in_again_is_down_before_it_does() {
 async fn an_outside_switch_to_another_of_the_routes_nodes_is_put_back() {
     let rig = rig(OnDown::FailOver, &["home", "hub"]).await;
     bring_up(&rig, &[("home", true, false), ("hub", true, false)]).await;
-    write_status(&rig.dir, &[("home", true, true), ("hub", true, false)]);
+    write_status(&rig.dir, &[("home", true, true), ("hub", true, false)]).await;
     rig.egress.tick().await;
     assert!(status(&rig).up, "{:?}", status(&rig));
 
     // Someone points the route's daemon at hub, which is in the route's own list.
-    write_status(&rig.dir, &[("home", true, false), ("hub", true, true)]);
+    write_status(&rig.dir, &[("home", true, false), ("hub", true, true)]).await;
     rig.egress.tick().await;
     let state = status(&rig);
     assert!(!state.up, "not up on a choice the worker did not make");
@@ -619,4 +639,39 @@ async fn an_outside_switch_to_another_of_the_routes_nodes_is_put_back() {
         set.lines().last().unwrap().contains("--exit-node=home"),
         "put back: {set}"
     );
+}
+
+#[tokio::test]
+async fn an_exit_node_change_cuts_connections_before_the_next_pass() {
+    let rig = rig(OnDown::FailClosed, &["home"]).await;
+    bring_up(&rig, &[("home", true, true)]).await;
+    assert!(status(&rig).up);
+    let mut open = open_through_gate(rig.port).await;
+
+    // Something points the route's daemon elsewhere; no pass runs.
+    write_status(&rig.dir, &[("home", true, false), ("hub", true, true)]).await;
+    assert!(closed(&mut open).await, "cut on the daemon's word alone");
+    assert!(!gate_forwards(rig.port).await);
+}
+
+#[tokio::test]
+async fn a_changed_state_folder_restarts_the_route_there() {
+    let rig = rig(OnDown::FailClosed, &["home"]).await;
+    bring_up(&rig, &[("home", true, true)]).await;
+    assert!(status(&rig).up);
+
+    let moved = rig.root.join("moved");
+    let mut next = (*rig.config.load_full()).clone();
+    next.egress.state_dir = moved.display().to_string();
+    rig.config.store(Arc::new(next));
+    rig.egress.tick().await;
+    assert!(!status(&rig).up, "down until the new daemon is up");
+    let args = moved.join("home").join("tailscaled.args");
+    for _ in 0..100 {
+        if args.exists() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(args.exists(), "not restarted: {:?}", status(&rig));
 }
