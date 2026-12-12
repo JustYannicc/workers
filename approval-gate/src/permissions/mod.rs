@@ -143,7 +143,10 @@ impl Permissions {
             !rule.constraints.is_empty()
                 && rule_applies_in_mode(rule, mode)
                 && (match (rule.namespace.as_deref(), namespace) {
-                    (None, _) | (Some(_), None) => true,
+                    (None, _) => true,
+                    // As `check_in`: a qualified deny covers a call that names
+                    // no namespace, a qualified allow does not.
+                    (Some(_), None) => rule.action == Action::Deny,
                     (Some(rule_ns), Some(ns)) => rule_ns == ns,
                 } && match_function_id(rule, function_id)
                     || rule.action == Action::Deny
