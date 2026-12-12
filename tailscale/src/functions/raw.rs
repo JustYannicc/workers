@@ -165,11 +165,12 @@ async fn guard_this_node(
     if *method == Method::GET {
         return Ok(());
     }
-    // `false` at `pointer` in the body; a body that is not JSON (HuJSON text) counts as one,
-    // since it cannot be read here.
+    // Anything but `true` at `pointer` in the body, keys matched whatever their case (as the
+    // API's decoder matches them); a body that is not JSON (HuJSON text) counts too, since it
+    // cannot be read here.
     let off = |pointer: &str| match body {
         Some(Value::String(_)) => true,
-        Some(body) => body.pointer(pointer).and_then(Value::as_bool) == Some(false),
+        Some(body) => set_other_than_true(body, &pointer.split('/').skip(1).collect::<Vec<_>>()),
         None => false,
     };
     let parts: Vec<&str> = path.trim_matches('/').split('/').collect();
@@ -199,6 +200,19 @@ async fn guard_this_node(
         ),
         _ => Ok(()),
     }
+}
+
+/// Whether some value at `keys` (each matched whatever its case) is anything but `true`.
+fn set_other_than_true(value: &Value, keys: &[&str]) -> bool {
+    let Some((key, rest)) = keys.split_first() else {
+        return value != &Value::Bool(true);
+    };
+    value.as_object().is_some_and(|object| {
+        object
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case(key))
+            .any(|(_, inner)| set_other_than_true(inner, rest))
+    })
 }
 
 fn output(

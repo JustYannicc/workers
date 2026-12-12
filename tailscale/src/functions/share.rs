@@ -437,10 +437,30 @@ async fn stop_route(
     validate_port(input.mode, input.https_port)?;
     guard::allow_port(config, input.https_port)?;
     let port = input.https_port.to_string();
-    let existing = serve_status(config)
+    let listed = serve_status(config)
         .await
         .map(|value| normalize_routes(&value))
-        .unwrap_or_default()
+        .unwrap_or_default();
+    if input.mode == ShareMode::Funnel {
+        // Funnel is per port: keeping this path on the tailnet turns it off for the whole port.
+        let public: Vec<String> = listed
+            .iter()
+            .filter(|route| {
+                route.port == input.https_port
+                    && route.path != path
+                    && route.mode == ShareMode::Funnel
+            })
+            .map(|route| route.path.clone())
+            .collect();
+        if !public.is_empty() {
+            return Err(format!(
+                "refused: Funnel is per port, and port {} also serves {} public, which keeping this path on the tailnet would make tailnet-only; remove the route with mode=serve instead",
+                input.https_port,
+                public.join(", ")
+            ));
+        }
+    }
+    let existing = listed
         .into_iter()
         .find(|route| route.port == input.https_port && route.path == path);
     let off = |command: &'static str| {
@@ -1172,6 +1192,24 @@ mod tests {
         );
         let calls = std::fs::read_to_string(dir.join("calls.log")).unwrap();
         assert!(!calls.contains("--bg"), "nothing was published: {calls}");
+        // Nor is a path kept on the tailnet while the port stays public for /site.
+        let error = stop_route(
+            &config,
+            StopInput {
+                mode: ShareMode::Funnel,
+                https_port: 10000,
+                path: "/x".into(),
+            },
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            error.starts_with("refused:") && error.contains("/site public"),
+            "{error}"
+        );
+        let calls = std::fs::read_to_string(dir.join("calls.log")).unwrap();
+        assert!(!calls.contains(" off"), "nothing was turned off: {calls}");
         assert!(
             crate::guard::published::all().unwrap().is_empty(),
             "nothing recorded"

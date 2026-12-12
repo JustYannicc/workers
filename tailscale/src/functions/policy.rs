@@ -327,6 +327,12 @@ pub async fn rollback(api: &Api, input: RollbackInput) -> Result<SaveOutput, Str
     let (kept, _) = read_kept(api).await?.ok_or(
         "nothing_to_roll_back: no policy saved by this worker has been kept on this tailnet",
     )?;
+    if kept.tailnet.is_empty() {
+        return Err(
+            "conflict: the kept version predates the record of which tailnet saved it; it is not restored, even with force=true"
+                .to_string(),
+        );
+    }
     if kept.tailnet != tailnet_identity(api).await? {
         return Err(
             "conflict: the kept version was saved on another tailnet; it is not restored, even with force=true"

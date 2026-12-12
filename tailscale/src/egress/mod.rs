@@ -547,9 +547,10 @@ impl Egress {
             }
         }
         if up
-            && !runtime
-                .gate
-                .open_if(epoch, gate::lease(settings.egress.check_seconds))
+            && !runtime.gate.open_if(
+                epoch,
+                gate::lease(settings.egress.check_seconds, settings.egress.routes.len()),
+            )
         {
             up = false;
             reason = Some(if runtime.gate.watching() {

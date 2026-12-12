@@ -338,6 +338,17 @@ async fn tailnet_wide_https_and_magicdns_stay_on() {
             "/tailnet/-/dns/configuration",
             json!({"preferences": {"magicDNS": false}}),
         ),
+        // Keys in another case, as a case-blind decoder reads them, and a value that is not `true`.
+        (
+            HttpMethod::Patch,
+            "/tailnet/-/settings",
+            json!({"HttpsEnabled": false}),
+        ),
+        (
+            HttpMethod::Post,
+            "/tailnet/-/dns/configuration",
+            json!({"Preferences": {"MAGICDNS": null}}),
+        ),
     ] {
         let error = raw::call(&w.api, call_input(method, path, Some(body)))
             .await

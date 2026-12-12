@@ -25,12 +25,14 @@ use tokio::time::Instant;
 
 /// `ipn.Running`.
 const RUNNING: i64 = 6;
-/// `NotifyInitialState | NotifyInitialPrefs`: the first message carries the state and prefs.
-const MASK: u32 = 2 | 4;
+/// `NotifyInitialState | NotifyInitialPrefs`: the first message carries the state and prefs;
+/// `NotifyNoNetMap`: no network maps, which on a big tailnet could make the watch lag and be cut.
+const MASK: u32 = 2 | 4 | 1 << 13;
 
-/// How long an up verdict holds the gate open unless a pass renews it.
-pub fn lease(check_seconds: u64) -> Duration {
-    Duration::from_secs(60 + 4 * check_seconds)
+/// How long an up verdict holds the gate open unless a pass renews it: long enough for a pass
+/// over `routes` routes each slow to answer, short enough that a loop that stopped closes it.
+pub fn lease(check_seconds: u64, routes: usize) -> Duration {
+    Duration::from_secs(60 + 4 * check_seconds + 60 * routes as u64)
 }
 
 pub struct Gate {
