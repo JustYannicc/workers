@@ -2,8 +2,9 @@
 //! person allowed exactly this call asks here, once. It answers
 //! `approved: true` only when `approval::resolve` left a receipt for these
 //! arguments (by digest) in this session and namespace and this consume is
-//! the first to take it. The gate denies it to agents, as every
-//! `approval::*` function; a caller that reaches it another way can spend a
+//! the first to take it. A call from an agent's worker (or an observer
+//! delivery) answers `no_allow` and takes nothing, so an agent cannot spend
+//! the receipt of a call a person allowed; any other caller can spend a
 //! receipt, never make one.
 
 use super::Deps;
@@ -22,6 +23,23 @@ pub async fn handle(
         ));
     }
     super::validate_namespace(req.namespace.as_deref())?;
+    let caller = crate::deciders::caller_name();
+    if caller
+        .as_deref()
+        .is_some_and(|name| crate::deciders::AGENT_WORKERS.contains(&name))
+    {
+        tracing::warn!(
+            session_id = %req.session_id,
+            function_id = %req.function_id,
+            caller = caller.as_deref().unwrap_or_default(),
+            "receipt consume refused: an agent's worker takes no receipt"
+        );
+        return Ok(ConsumeReceiptResponse {
+            approved: false,
+            decided_at: None,
+            refused: Some(Refused::NoAllow),
+        });
+    }
     let found = deps.receipts.consume(
         &req.session_id,
         &req.function_id,
@@ -373,29 +391,6 @@ mod tests {
         .await;
     }
 
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_record_rewritten_to_another_function_issues_no_receipt() {
-        let opts = BootOpts::needs_approval().running_on_execute("test::released");
-        with_stack(opts, |stack| async move {
-            register_released_function(&stack.iii, vec![held_args()]);
-            hold(&stack, "c_1").await;
-            let mut held = state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1").await;
-            held["function_id"] = json!("shell::other");
-            state_set(&stack.iii, PENDING_SCOPE, "s_1/c_1", held).await;
-
-            let res = resolve::handle(&stack.deps, resolve_req("c_1", ResolveDecision::Allow))
-                .await
-                .unwrap();
-            assert!(res.resolved);
-            assert_eq!(
-                log_snapshot(&stack.harness_calls)[0]["action"],
-                json!("execute")
-            );
-            assert_eq!(released_answers(&stack), vec![json!([false])]);
-        })
-        .await;
-    }
-
     /// The released function, answering why each consume said no.
     fn register_released_reasons(iii: &Arc<IIIClient>, attempts: Vec<Value>) {
         let client = iii.clone();
@@ -544,6 +539,99 @@ mod tests {
                     .await
                     .is_object()
             );
+        })
+        .await;
+    }
+
+    /// With the gate's copy too, only the harness retires a held call: a
+    /// floor-denied report of the very same call from anyone else leaves it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn only_the_harness_retires_a_held_call() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            hold(&stack, "c_1").await;
+            let current = (*stack.config.read().await.clone()).clone();
+            *stack.config.write().await = std::sync::Arc::new(crate::config::WorkerConfig {
+                never: vec!["shell::*".into()],
+                ..current
+            });
+            let same = || -> HookInput {
+                serde_json::from_value(hook_input("s_1", "c_1", "shell::run")).unwrap()
+            };
+            let denied = crate::testkit::as_caller("mcp-server", gate::handle(&stack.deps, same()))
+                .await
+                .unwrap();
+            assert!(matches!(denied, HookOutput::Deny { .. }), "{denied:?}");
+            assert!(stack.deps.held.get("s_1", "c_1").is_some());
+            assert!(
+                state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1")
+                    .await
+                    .is_object()
+            );
+
+            let denied = crate::testkit::as_harness(gate::handle(&stack.deps, same()))
+                .await
+                .unwrap();
+            assert!(matches!(denied, HookOutput::Deny { .. }), "{denied:?}");
+            assert!(stack.deps.held.get("s_1", "c_1").is_none());
+            assert!(
+                state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1")
+                    .await
+                    .is_null()
+            );
+        })
+        .await;
+    }
+
+    /// An agent's worker cannot spend the receipt of a call a person
+    /// allowed; the function's own worker still can.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_agent_s_worker_takes_no_receipt() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            let _receipt = issue(&stack, "c_1", "s_1", "t_1");
+            let req = || consume_req(json!({ "call": "c_1" }));
+            for agent in ["harness", "mcp-server", "mcp-apps", "iii-engine"] {
+                let res = crate::testkit::as_caller(agent, handle(&stack.deps, req()))
+                    .await
+                    .unwrap();
+                assert_eq!(res.refused, Some(Refused::NoAllow), "{agent}");
+            }
+            let res = crate::testkit::as_caller("pay", handle(&stack.deps, req()))
+                .await
+                .unwrap();
+            assert!(res.approved, "the receipt was still there for its function");
+        })
+        .await;
+    }
+
+    /// While the gate holds its copy, an allow of a record rewritten to name
+    /// another function is refused and releases nothing; a deny still works.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_allow_of_a_rewritten_record_releases_nothing() {
+        let opts = BootOpts::needs_approval().running_on_execute("test::released");
+        with_stack(opts, |stack| async move {
+            register_released_function(&stack.iii, vec![held_args()]);
+            hold(&stack, "c_1").await;
+            let mut stored = state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1").await;
+            stored["function_id"] = json!("notes::add");
+            state_set(&stack.iii, PENDING_SCOPE, "s_1/c_1", stored).await;
+
+            let refused =
+                resolve::handle(&stack.deps, resolve_req("c_1", ResolveDecision::Allow)).await;
+            assert!(
+                matches!(refused, Err(ApprovalError::InvalidPayload(_))),
+                "{refused:?}"
+            );
+            assert!(released_answers(&stack).is_empty(), "nothing ran");
+            assert!(
+                state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1")
+                    .await
+                    .is_object()
+            );
+
+            let denied = resolve::handle(&stack.deps, resolve_req("c_1", ResolveDecision::Deny))
+                .await
+                .unwrap();
+            assert!(denied.resolved);
         })
         .await;
     }

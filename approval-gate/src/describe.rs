@@ -46,7 +46,7 @@ pub async fn summary(
             info["namespace"] = json!(ns);
         }
         let row = call(&iii, "engine::functions::info", info, None, timeout_ms).await?;
-        let Some(describer) = describer_of(&row).filter(|d| same_prefix(&function_id, d)) else {
+        let Some(describer) = describer_of(&row).filter(|d| may_describe(&function_id, d)) else {
             return Ok(Value::Null);
         };
         call(
@@ -73,6 +73,13 @@ pub async fn summary(
         .get("summary")
         .and_then(Value::as_str)
         .and_then(crate::policy::model_text)
+}
+
+/// Whether `describer` may describe `function_id`: another function under
+/// the same `<prefix>::`. Naming the held function itself would run the call
+/// before anyone decided.
+fn may_describe(function_id: &str, describer: &str) -> bool {
+    describer != function_id && same_prefix(function_id, describer)
 }
 
 /// Whether `describer` sits under the same `<prefix>::` as `function_id`.
@@ -129,6 +136,13 @@ mod tests {
         assert!(!same_prefix("pay::send", "payments::describe"));
         assert!(!same_prefix("send", "send::x"));
         assert!(!same_prefix("::send", "::x"));
+    }
+
+    #[test]
+    fn a_function_never_describes_itself() {
+        assert!(may_describe("pay::send", "pay::describe"));
+        assert!(!may_describe("pay::send", "pay::send"));
+        assert!(!may_describe("pay::send", "mail::describe"));
     }
 
     #[test]
