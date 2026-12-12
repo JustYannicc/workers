@@ -11,6 +11,7 @@
 //! gate, so nothing a caller sends leaves directly.
 
 pub mod config;
+mod daemon;
 pub mod decide;
 pub mod functions;
 
@@ -200,11 +201,31 @@ impl Egress {
     pub async fn tick(&self) {
         let settings = self.settings();
         let mut runtimes = self.runtimes.lock().await;
-        runtimes.retain(|name, runtime| settings.egress.routes.get(name) == Some(&runtime.config));
-        self.states
-            .write()
-            .unwrap()
-            .retain(|name, _| settings.egress.routes.contains_key(name));
+        let mut restarted = Vec::new();
+        runtimes.retain(|name, runtime| {
+            let keep = settings.egress.routes.get(name) == Some(&runtime.config);
+            if !keep {
+                restarted.push(name.clone());
+            }
+            keep
+        });
+        {
+            let mut states = self.states.write().unwrap();
+            states.retain(|name, _| settings.egress.routes.contains_key(name));
+            // A route whose settings changed starts over: down until its new daemon has its exit
+            // node, so the new gate never forwards on the old daemon's word.
+            for name in &restarted {
+                if let Some(state) = states.get_mut(name)
+                    && state.up
+                {
+                    state.up = false;
+                    state.reason =
+                        Some("the route's settings changed; it is starting again".to_string());
+                    state.since = now_unix();
+                    (self.emit)(state.clone());
+                }
+            }
+        }
         for (name, route) in &settings.egress.routes {
             if !runtimes.contains_key(name) {
                 // A route whose node has never joined starts nothing (no daemon, no ports) until
@@ -550,6 +571,9 @@ impl Egress {
             .append(true)
             .open(dir.join("tailscaled.log"))
             .map_err(|error| format!("the route's log: {error}"))?;
+        // A daemon left running by a worker that was killed holds the socket and the old proxy
+        // port; stop it first, or the new one cannot start.
+        daemon::stop_stale(dir);
         let child = Command::new(&settings.egress.tailscaled_binary)
             .arg("--tun=userspace-networking")
             .arg(format!("--statedir={}", dir.display()))
@@ -577,6 +601,9 @@ impl Egress {
                     settings.egress.tailscaled_binary
                 )
             })?;
+        if let Some(pid) = child.id() {
+            daemon::remember(dir, pid);
+        }
         runtime.child = Some(child);
         // A new daemon has passed no probe yet.
         runtime.probe.passed_through = None;
@@ -619,6 +646,9 @@ impl Egress {
             socket,
             &[
                 "up",
+                // Every setting `up` does not name goes back to its default, as `up` requires
+                // once the worker has set the exit node; the next pass sets it again.
+                "--reset",
                 &format!("--auth-key=file:{}", key_file.display()),
                 &format!("--hostname={hostname}"),
                 "--accept-dns=true",

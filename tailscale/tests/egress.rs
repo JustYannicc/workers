@@ -48,6 +48,7 @@ impl Drop for Rig {
 
 struct Rig {
     egress: Arc<Egress>,
+    config: tailscale::config::SharedConfig,
     events: Arc<Mutex<Vec<RouteState>>>,
     dir: PathBuf,
     root: PathBuf,
@@ -99,13 +100,15 @@ async fn rig_with(
     );
     let events = Arc::new(Mutex::new(Vec::new()));
     let sink = events.clone();
+    let shared = config.into_shared();
     let egress = Arc::new(Egress::new(
-        config.into_shared(),
+        shared.clone(),
         stand_in::engine(engine.clone()),
         Arc::new(move |state| sink.lock().unwrap().push(state)),
     ));
     Rig {
         egress,
+        config: shared,
         events,
         dir: root.join("home"),
         root,
@@ -456,4 +459,66 @@ async fn a_route_without_its_key_starts_nothing_and_asks_once_a_minute() {
         .filter(|(f, _)| f == "secrets::resolve")
         .count();
     assert_eq!(asked, 1, "the key is looked for once, not on every pass");
+}
+
+#[tokio::test]
+async fn a_route_whose_settings_change_goes_down_before_it_comes_back() {
+    let rig = rig(OnDown::FailClosed, &["home"]).await;
+    bring_up(&rig, &[("home", true, true)]).await;
+    assert!(status(&rig).up);
+
+    let mut changed = (**rig.config.load()).clone();
+    changed
+        .egress
+        .routes
+        .get_mut("home")
+        .unwrap()
+        .expect_addresses = vec!["198.51.100.7".into()];
+    rig.config.store(Arc::new(changed));
+    rig.egress.tick().await;
+
+    let events = rig.events.lock().unwrap().clone();
+    let last_up = events.iter().rposition(|e| e.up).unwrap();
+    let down = events
+        .iter()
+        .skip(last_up.saturating_sub(1))
+        .find(|e| !e.up);
+    let restarted = events.iter().any(|e| {
+        !e.up && e.reason.as_deref() == Some("the route's settings changed; it is starting again")
+    });
+    assert!(
+        restarted,
+        "the restart is published as down first: {down:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_daemon_left_by_a_killed_worker_is_stopped_before_the_next_start() {
+    let rig = rig(OnDown::FailClosed, &["home"]).await;
+    std::fs::create_dir_all(&rig.dir).unwrap();
+    let mut stale = std::process::Command::new(fakes().join("tailscaled"))
+        .arg(format!("--statedir={}", rig.dir.display()))
+        .arg(format!("--socks5-server=127.0.0.1:{}", free_port()))
+        .spawn()
+        .unwrap();
+    std::fs::write(rig.dir.join("tailscaled.pid"), stale.id().to_string()).unwrap();
+    read_when_written(rig.dir.join("tailscaled.args")).await;
+    std::fs::remove_file(rig.dir.join("tailscaled.args")).unwrap();
+
+    rig.egress.tick().await;
+    let mut stopped = false;
+    for _ in 0..40 {
+        if stale.try_wait().unwrap().is_some() {
+            stopped = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(stopped, "the stale daemon was stopped");
+    let pid = std::fs::read_to_string(rig.dir.join("tailscaled.pid")).unwrap();
+    assert_ne!(
+        pid.trim(),
+        stale.id().to_string(),
+        "the new daemon's pid is recorded"
+    );
 }

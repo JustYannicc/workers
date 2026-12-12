@@ -67,7 +67,7 @@ pub struct RouteConfig {
     pub probe_failures: u32,
     /// Auth key for the route's node, as `secret://NAME`; used once, when the node first joins.
     pub auth_key: String,
-    /// Host name of the route's node on the tailnet. Empty: `<this host>-egress-<route>`.
+    /// Host name of the route's node on the tailnet. Empty: `iii-egress-<route>`.
     pub hostname: String,
     /// Addresses `egress::verify` must see; empty accepts any address the check page reports.
     pub expect_addresses: Vec<String>,
