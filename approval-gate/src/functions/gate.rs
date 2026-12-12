@@ -100,7 +100,7 @@ pub async fn handle(deps: &Deps, input: HookInput) -> Result<HookOutput, Approva
     if cfg.policy.is_some() {
         if let Some(denial) = ladder::floor_denial(&cfg, &view) {
             let reason = denial_reason(&call, denial);
-            retire_held(deps, &input.session_id, &call.id, &reason).await;
+            retire_held(deps, &input, &call, &reason).await;
             return Ok(deny(&reason));
         }
         // Anything stored under the key, a record that does not parse
@@ -150,7 +150,7 @@ pub async fn handle(deps: &Deps, input: HookInput) -> Result<HookOutput, Approva
             );
             let reason = denial_reason(&call, denial);
             if floor {
-                retire_held(deps, &input.session_id, &call.id, &reason).await;
+                retire_held(deps, &input, &call, &reason).await;
             }
             Ok(deny(&reason))
         }
@@ -210,7 +210,14 @@ fn deny(reason: &str) -> HookOutput {
 /// denies its call, and tell those watching that it was denied, as
 /// `approval::resolve` would: otherwise a call that can no longer run stays
 /// waiting for a person. A fresh call has no record and costs one read.
-async fn retire_held(deps: &Deps, session_id: &str, function_call_id: &str, reason: &str) {
+async fn retire_held(deps: &Deps, input: &HookInput, call: &HookCall, reason: &str) {
+    let (session_id, function_call_id) = (input.session_id.as_str(), call.id.as_str());
+    // A call that is not the one the gate holds under this key (another
+    // worker naming its ids with another function or arguments) retires
+    // nothing: the held call, its record and its copy stay.
+    if deps.held.holds_other_than(session_id, &input.turn_id, call) {
+        return;
+    }
     deps.held.forget(session_id, function_call_id);
     if !matches!(
         pending::stored(deps.iii.as_ref(), session_id, function_call_id).await,

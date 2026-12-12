@@ -516,6 +516,38 @@ mod tests {
         .await;
     }
 
+    /// A call naming a held call's ids with another function, which the
+    /// floor denies, retires nothing: the held call's record and copy stay.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_floor_denied_call_under_a_held_call_s_ids_retires_nothing() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            let current = (*stack.config.read().await.clone()).clone();
+            *stack.config.write().await = std::sync::Arc::new(crate::config::WorkerConfig {
+                always_ask: vec!["shell::*".into()],
+                ..current
+            });
+            hold(&stack, "c_1").await;
+            let kept = stack
+                .deps
+                .held
+                .get("s_1", "c_1")
+                .expect("the harness's hold is kept");
+            let forged: HookInput =
+                serde_json::from_value(hook_input("s_1", "c_1", "configuration::set")).unwrap();
+            assert!(matches!(
+                gate::handle(&stack.deps, forged).await.unwrap(),
+                HookOutput::Deny { .. }
+            ));
+            assert_eq!(stack.deps.held.get("s_1", "c_1"), Some(kept));
+            assert!(
+                state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1")
+                    .await
+                    .is_object()
+            );
+        })
+        .await;
+    }
+
     /// A gate that restarted since the hold has no copy of the call: a
     /// person's allow still releases it, without a receipt.
     #[tokio::test(flavor = "multi_thread")]
