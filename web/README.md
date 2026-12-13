@@ -112,6 +112,7 @@ default:
 | `timeout_ms` | `default_timeout_ms` | clamped DOWN to `max_timeout_ms` |
 | `max_bytes` | `max_response_bytes` (`default_response_bytes` in `format` mode) | over-cap body is truncated, not errored; with `offset`, the size of the window instead |
 | `follow_redirects` | `true` | each hop re-checked against the SSRF blocklist |
+| `fresh` | — | page-reading mode with a `page_reader`, `true` on a first window (no `offset`, or 0): ask it to read the link again rather than answer from what it kept. Ignored without one, on a later window, and when not `true` |
 | `offset` | — | page-reading mode only: where in the page's text to start, in bytes. The answer holds up to `max_bytes` from there, and at least one whole character (the page itself is read up to the ceiling) and `next_offset` while the text goes on; pass it as `offset` to read on. HTML that is converted (`markdown`, `text`, the content options) is downloaded and converted up to `web.max_transform_bytes`, an image is cut at `max_bytes` as without `offset`, a base64 body is not windowed, and `links` and `media` come with the window at `offset` 0 only. An answer from a page reader is marked `page_reader: true` and counts in the reader's text; past offset 0, a reader that fails or runs late is an error (`transport_error`, `timeout`) rather than the plain fetch's window of another text: if the earlier windows were marked `page_reader: true`, read again from offset 0 (with `cache-control: no-cache` to read from 0 with the plain fetch alone); if they were not, add `cache-control: no-cache` and call again with the same offset. When the mark comes or goes partway through, read again from 0, and if it changes again, page from 0 with the plain fetch by adding a header that is never sent to a reader (`cache-control: no-cache`) |
 
 ### Response
@@ -132,6 +133,8 @@ default:
   "redirect_chain": ["https://…/a"],  // omitted when no redirects
   "next_offset": 262144,      // with `offset` only: where the text goes on; null at its end (a page reader's answer omits it there, and where web cut its body; a viewable image has none)
   "page_reader": true,        // only when a page reader answered: offsets count in its text
+  "reader": { "kind": "pdf", "complete": true, "warnings": [] },  // a page reader's account of its read, when it gives one: kind, site, author, published, duration_seconds, complete, paywalled, warnings
+  "reader_error": { "error": "refused", "message": "…" },  // instead of the reader's answer: why it failed, beside web's own fetch
   "final_url": "https://…/b",        // a page reader's, with its redirect_chain: the URL its text came from
   "content_type": "text/html",  // page-reading mode only
   "transformed": "markdown",    // only when the body was converted: web's HTML transform, or a page reader's
@@ -230,7 +233,7 @@ reader is told 300 ms less, so at least a second): about 4.3 s or more.
 the same way with or without a reader. It then calls
 `<page_reader>::web::fetch` with `url`, `format`, `method: "GET"`, the
 caller's content-negotiation `headers` if any, the resolved `max_bytes`, the
-caller's `offset` if any, and nothing else the caller sent, and as
+caller's `offset` if any and `fresh: true` on a first window when the caller asked for it, and nothing else the caller sent, and as
 `timeout_ms` the reader's share of the
 caller's time:
 all of it but a reserve of a quarter (at least three seconds, at most five),
@@ -269,17 +272,34 @@ The reader answers with one of:
   media type, short fields to 256 characters, `redirect_chain` to 20
   entries, and `body` to `max_bytes`, never less than its first whole
   character; `response_format` is `text`, and `web` adds `page_reader: true`.
+  A `reader` object says what the reader read, and is passed on under
+  `reader` with only these fields, each of its type: `kind`, `site`,
+  `author`, `published` (strings, cut to 256 characters),
+  `duration_seconds` (a number, not negative), `complete`, `paywalled`
+  (booleans) and `warnings` (strings, at most 20 of at most 1024
+  characters). A field of another type, or any other, is dropped, and the
+  object is left out when nothing of it is left; it never makes the reply
+  unusable.
 - `{ ok: false, error: "timeout", message }` while it is still working on a
   long read, with a message that says to call again. That is the only
-  failure passed on, and it binds the reader: the read goes on, and the
-  next call for that `url` joins it rather than starting over.
+  failure passed on as the answer, and it binds the reader: the read goes
+  on, and the next call for that `url` joins it rather than starting over.
+- `{ ok: false, error, message }` when it could not read the link (a sign-in
+  page, a refusal, no text): its own code and message. `web` answers with
+  its usual fetch and sets them beside it, as below.
 - `{ "pass": true }`: the link is one it does not read better than a plain
   fetch. A reader should pass on images (the stock fetch returns them
   viewable) and on HTML a plain fetch reads well.
 
 With no `offset` or at `offset` 0, any other failure, a call that fails or
 runs out of the reader's time, and a reply that is neither of the above end
-in the usual fetch, within what
+in the usual fetch, with `reader_error: { error, message }` beside it: the
+reader's own code and message (cut to 64 and 256 characters), `timeout`
+when it did not answer in time, or `failed` when the call failed or the
+reply was not usable (an empty code included). It is set on the timeout
+answer too, when too little time is left for the fetch. A caller tells by it a reader that refused the
+link from a page that is only short. A pass, a reader not running and a
+request with too little time for one set nothing. The usual fetch runs within what
 is left of the caller's `timeout_ms` less that second, every redirect
 included; when less than half a second of it is left, the answer is
 `timeout`, naming the caller's `timeout_ms`. A request with too little time

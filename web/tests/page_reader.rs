@@ -765,3 +765,300 @@ async fn a_reader_body_whose_first_character_leaves_no_room_for_the_note_is_that
     assert_eq!(out["body"], "😀", "{out}");
     assert_eq!(out["bytes_truncated"], true, "{out}");
 }
+
+#[tokio::test]
+async fn what_the_reader_says_of_its_read_comes_under_reader_and_nothing_else() {
+    let server = site().await;
+    let reader = Reader::answering(|| {
+        Ok(json!({
+            "ok": true, "status": 200, "body": "# Read", "transformed": "markdown",
+            "reader": {
+                "kind": "video", "site": "example.org", "author": "A", "published": "2026-01-02",
+                "duration_seconds": 754.5, "complete": false, "paywalled": true,
+                "warnings": ["Made by a speech model.", 7],
+                "secret": "dropped", "site_name": 3
+            },
+            "extra": "dropped too"
+        }))
+    });
+    let out = fetch(
+        json!({ "url": format!("{}/page", server.uri()), "format": "markdown" }),
+        &with_reader(),
+        &reader,
+    )
+    .await;
+    assert_eq!(
+        out["reader"],
+        json!({
+            "kind": "video", "site": "example.org", "author": "A", "published": "2026-01-02",
+            "duration_seconds": 754.5, "complete": false, "paywalled": true,
+            "warnings": ["Made by a speech model."]
+        })
+    );
+    assert!(out.get("extra").is_none(), "{out}");
+    assert!(out.get("reader_error").is_none(), "{out}");
+}
+
+#[tokio::test]
+async fn a_reader_object_of_the_wrong_shape_is_left_out_not_the_answer() {
+    let server = site().await;
+    let reader = Reader::answering(|| {
+        Ok(json!({
+            "ok": true, "status": 200, "body": "# Read",
+            "reader": { "kind": 1, "complete": "yes", "duration_seconds": -3 }
+        }))
+    });
+    let out = fetch(
+        json!({ "url": format!("{}/page", server.uri()), "format": "markdown" }),
+        &with_reader(),
+        &reader,
+    )
+    .await;
+    assert_eq!(out["body"], "# Read", "{out}");
+    assert!(out.get("reader").is_none(), "{out}");
+}
+
+#[tokio::test]
+async fn a_reader_failure_comes_beside_the_stock_answer() {
+    let server = site().await;
+    let reader = Reader::answering(|| {
+        Ok(
+            json!({ "ok": false, "error": "refused", "message": "example.org shows a sign-in page" }),
+        )
+    });
+    let out = fetch(
+        json!({ "url": format!("{}/page", server.uri()), "format": "markdown" }),
+        &with_reader(),
+        &reader,
+    )
+    .await;
+    assert!(out["body"].as_str().unwrap().contains("Stock"), "{out}");
+    assert_eq!(
+        out["reader_error"],
+        json!({ "error": "refused", "message": "example.org shows a sign-in page" })
+    );
+    assert!(out.get("page_reader").is_none(), "{out}");
+}
+
+#[tokio::test]
+async fn a_late_failing_or_shapeless_reader_is_said_beside_the_stock_answer() {
+    let server = site().await;
+    let cases: Vec<(Reply, &str)> = vec![
+        (Box::new(|| Err(iii_sdk::Error::Timeout)), "timeout"),
+        (
+            Box::new(|| Err(iii_sdk::Error::Handler("boom".into()))),
+            "failed",
+        ),
+        (
+            Box::new(|| Ok(json!({ "text": "not an envelope" }))),
+            "failed",
+        ),
+        (
+            Box::new(|| Ok(json!({ "ok": true, "status": 900, "body": "x" }))),
+            "failed",
+        ),
+    ];
+    for (reply, code) in cases {
+        let reader = Reader {
+            reply,
+            calls: Mutex::new(Vec::new()),
+            delay: std::time::Duration::ZERO,
+            baggage: std::sync::Arc::default(),
+        };
+        let out = fetch(
+            json!({ "url": format!("{}/page", server.uri()), "format": "markdown" }),
+            &with_reader(),
+            &reader,
+        )
+        .await;
+        assert!(out["body"].as_str().unwrap().contains("Stock"), "{out}");
+        assert_eq!(out["reader_error"]["error"], code, "{out}");
+    }
+}
+
+#[tokio::test]
+async fn a_pass_a_reader_not_running_or_no_time_for_one_leaves_no_reader_error() {
+    let server = site().await;
+    let url = format!("{}/page", server.uri());
+    let cases: Vec<(Reply, u64)> = vec![
+        (Box::new(|| Ok(json!({ "pass": true }))), 30_000),
+        (
+            Box::new(|| {
+                Err(iii_sdk::Error::Remote {
+                    code: "function_not_found".into(),
+                    message: "Function example-reader::web::fetch not found".into(),
+                    stacktrace: None,
+                })
+            }),
+            30_000,
+        ),
+        (Box::new(|| panic!("no time for a reader")), 2_000),
+    ];
+    for (reply, timeout_ms) in cases {
+        let reader = Reader {
+            reply,
+            calls: Mutex::new(Vec::new()),
+            delay: std::time::Duration::ZERO,
+            baggage: std::sync::Arc::default(),
+        };
+        let out = fetch(
+            json!({ "url": url, "format": "markdown", "timeout_ms": timeout_ms }),
+            &with_reader(),
+            &reader,
+        )
+        .await;
+        assert!(out["body"].as_str().unwrap().contains("Stock"), "{out}");
+        assert!(out.get("reader_error").is_none(), "{out}");
+    }
+}
+
+#[tokio::test]
+async fn fresh_reaches_the_reader_only_when_asked() {
+    let server = site().await;
+    let url = format!("{}/page", server.uri());
+    let reader = Reader::answering(|| Ok(json!({ "pass": true })));
+    fetch(
+        json!({ "url": url, "format": "markdown", "fresh": true }),
+        &with_reader(),
+        &reader,
+    )
+    .await;
+    fetch(
+        json!({ "url": url, "format": "markdown" }),
+        &with_reader(),
+        &reader,
+    )
+    .await;
+    let calls = reader.calls();
+    assert_eq!(calls[0].1["fresh"], true);
+    assert!(calls[1].1.get("fresh").is_none(), "{}", calls[1].1);
+}
+
+#[tokio::test]
+async fn without_a_reader_fresh_changes_nothing_and_nothing_is_added() {
+    let server = site().await;
+    let url = format!("{}/page", server.uri());
+    let reader = Reader::answering(|| panic!("no page reader is configured"));
+    let mut plain = fetch(
+        json!({ "url": url, "format": "markdown" }),
+        &WebConfig::default(),
+        &reader,
+    )
+    .await;
+    let mut asked = fetch(
+        json!({ "url": url, "format": "markdown", "fresh": true }),
+        &WebConfig::default(),
+        &reader,
+    )
+    .await;
+    // The site's own Date header differs between two requests; nothing else may.
+    for out in [&mut plain, &mut asked] {
+        if let Some(h) = out["headers"].as_object_mut() {
+            h.remove("date");
+        }
+    }
+    assert_eq!(plain, asked);
+    for key in ["reader", "reader_error", "page_reader"] {
+        assert!(plain.get(key).is_none(), "{key}: {plain}");
+    }
+}
+
+#[tokio::test]
+async fn without_a_reader_fresh_of_any_type_is_ignored_as_stock_ignores_it() {
+    let server = site().await;
+    let url = format!("{}/page", server.uri());
+    let reader = Reader::answering(|| panic!("no page reader is configured"));
+    for fresh in [json!("yes"), json!(1), json!(null), json!({ "a": 1 })] {
+        let out = fetch(
+            json!({ "url": url, "format": "markdown", "fresh": fresh }),
+            &WebConfig::default(),
+            &reader,
+        )
+        .await;
+        assert_eq!(out["ok"], true, "{fresh}: {out}");
+        assert!(out["body"].as_str().unwrap().contains("Stock"), "{out}");
+    }
+}
+
+#[tokio::test]
+async fn fresh_reaches_the_reader_on_a_first_window_only() {
+    let server = site().await;
+    let url = format!("{}/page", server.uri());
+    let reader = Reader::answering(|| Ok(json!({ "pass": true })));
+    for (offset, sent) in [(json!(0), true), (json!(10), false)] {
+        fetch(
+            json!({ "url": url, "format": "markdown", "fresh": true, "offset": offset }),
+            &with_reader(),
+            &reader,
+        )
+        .await;
+        let last = reader.calls().pop().unwrap().1;
+        assert_eq!(last.get("fresh").is_some(), sent, "{offset}: {last}");
+    }
+}
+
+#[tokio::test]
+async fn a_readers_failure_is_cut_to_size_and_an_empty_code_is_web_s_own() {
+    let server = site().await;
+    let url = format!("{}/page", server.uri());
+    let long = "x".repeat(1_000);
+    let cases: Vec<(Value, Value)> = vec![
+        (
+            json!({ "ok": false, "error": long.clone(), "message": long.clone() }),
+            json!({ "error": "x".repeat(64), "message": "x".repeat(256) }),
+        ),
+        (
+            json!({ "ok": false, "error": "refused" }),
+            json!({ "error": "refused", "message": "" }),
+        ),
+        (
+            json!({ "ok": false, "error": "" }),
+            json!({ "error": "failed", "message": "the page reader's answer was not usable" }),
+        ),
+    ];
+    for (reply, expected) in cases {
+        let reader = Reader::answering(move || Ok(reply.clone()));
+        let out = fetch(
+            json!({ "url": url, "format": "markdown" }),
+            &with_reader(),
+            &reader,
+        )
+        .await;
+        assert_eq!(out["reader_error"], expected, "{out}");
+    }
+}
+
+#[tokio::test]
+async fn a_late_refusal_with_no_time_left_keeps_its_reason_beside_the_timeout() {
+    // As above: a reply that arrives after the reader's share, here a refusal.
+    let reader = Reader::answering(|| {
+        Ok(json!({ "ok": false, "error": "refused", "message": "a sign-in page" }))
+    })
+    .after(std::time::Duration::from_millis(4600));
+    let out = fetch(
+        json!({ "url": "http://127.0.0.1:9/page", "format": "markdown", "timeout_ms": 5000 }),
+        &with_reader(),
+        &reader,
+    )
+    .await;
+    assert_eq!(out["error"], "timeout", "{out}");
+    assert_eq!(out["reader_error"]["error"], "refused", "{out}");
+}
+
+#[tokio::test]
+async fn a_whole_number_of_seconds_stays_as_the_reader_wrote_it() {
+    let server = site().await;
+    let reader = Reader::answering(|| {
+        Ok(
+            json!({ "ok": true, "status": 200, "body": "# Read", "reader": { "duration_seconds": 754 } }),
+        )
+    });
+    let out = fetch(
+        json!({ "url": format!("{}/page", server.uri()), "format": "markdown" }),
+        &with_reader(),
+        &reader,
+    )
+    .await;
+    assert_eq!(out["reader"]["duration_seconds"], json!(754));
+    assert!(out["reader"]["duration_seconds"].is_u64(), "{out}");
+}

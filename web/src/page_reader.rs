@@ -7,14 +7,16 @@
 //! checks the link against its own address guard, then asks
 //! `<page_reader>::web::fetch` with the request's `url`, `format`, `method`
 //! and content-negotiation `headers`, the resolved `max_bytes`, the caller's
-//! `offset` if any, and the reader's share of `timeout_ms`. The reader
-//! answers with a `web::fetch` success envelope, a `timeout` that says it is
-//! still working, or `{ "pass": true }` for a link it does not read better
-//! than a plain fetch. A success is marked `page_reader: true`, since its
+//! `offset` if any, `fresh: true` on a first window when asked, and the reader's share of `timeout_ms`. The
+//! reader answers with a `web::fetch` success envelope (with, under `reader`,
+//! what it says of its read), a `timeout` that says it is still working, a
+//! failure with its own code, or `{ "pass": true }` for a link it does not read
+//! better than a plain fetch. A success is marked `page_reader: true`, since its
 //! offsets count in the reader's text, and its `next_offset` is passed on
 //! only past the caller's `offset` and when `web` did not cut its body. A
 //! pass, any other failure, a failed or late call and a reply that is not an
-//! envelope fall through to the stock fetch with the time that is left, but
+//! envelope fall through to the stock fetch with the time that is left (all
+//! but a pass with `reader_error` beside its answer), but
 //! past `offset` 0 all but a pass are an error, since the plain fetch's
 //! offsets count another text; a reader that is not running, to the stock
 //! fetch as without one. The call to the reader carries the baggage entry [`BAGGAGE_KEY`], which travels
@@ -161,11 +163,19 @@ impl Origin {
 pub enum Outcome {
     /// The envelope to return to the caller.
     Answer(Value),
-    /// Fetch as usual; with the reader asked, within the time that is left.
-    Stock { timeout_ms: Option<u64> },
+    /// Fetch as usual; with the reader asked, within the time that is left,
+    /// and, when it failed rather than passed, why: `{ error, message }`, set
+    /// on the answer as `reader_error`, a key the stock fetch never sets.
+    Stock {
+        timeout_ms: Option<u64>,
+        reader_error: Option<Value>,
+    },
 }
 
-const STOCK: Outcome = Outcome::Stock { timeout_ms: None };
+const STOCK: Outcome = Outcome::Stock {
+    timeout_ms: None,
+    reader_error: None,
+};
 
 /// Whether a request is one a page reader is asked about.
 pub fn applies(p: &FetchPayload) -> bool {
@@ -263,12 +273,19 @@ pub async fn read(
     if let Some(offset) = p.offset {
         payload["offset"] = json!(offset);
     }
+    // Only a first window reads again: a later one keeps to the text the
+    // first came from.
+    if p.fresh == Some(Value::Bool(true)) && p.offset.is_none_or(|at| at == 0) {
+        payload["fresh"] = json!(true);
+    }
 
     let id = function_id(worker);
     let mut passed = false;
     let mut late = false;
     // Added to the caller's baggage, which the reader's work keeps carrying.
-    let answered = match run_with_baggage(
+    // The envelope to return, if any, and why the reader did not answer
+    // when it failed rather than passed.
+    let (answered, failed) = match run_with_baggage(
         &[(BAGGAGE_KEY, worker)],
         caller.call(&id, payload, reader_ms),
     )
@@ -277,7 +294,15 @@ pub async fn read(
         Ok(reply) => {
             reached(&id);
             passed = reply.get("pass").and_then(Value::as_bool) == Some(true);
-            accept(reply, max_bytes)
+            let said = said_why(&reply);
+            let answer = accept(reply, max_bytes);
+            // A reply that is neither an answer nor a pass is a failure.
+            let why = (answer.is_none() && !passed).then(|| {
+                said.unwrap_or_else(|| {
+                    reader_error("failed", "the page reader's answer was not usable")
+                })
+            });
+            (answer, why)
         }
         Err(iii_sdk::Error::Remote { code, message, .. })
             if code.eq_ignore_ascii_case(FUNCTION_NOT_FOUND) && names_function(&message, &id) =>
@@ -289,7 +314,13 @@ pub async fn read(
         Err(iii_sdk::Error::Timeout) => {
             tracing::warn!(reader = %id, reader_ms, "page reader did not answer in time; fetching as usual");
             late = true;
-            None
+            (
+                None,
+                Some(reader_error(
+                    "timeout",
+                    "the page reader did not answer in time",
+                )),
+            )
         }
         Err(e) => {
             // A reader that answered with an error is running; web's own
@@ -298,7 +329,10 @@ pub async fn read(
                 reached(&id);
             }
             tracing::warn!(reader = %id, error = %e, "page reader failed; fetching as usual");
-            None
+            (
+                None,
+                Some(reader_error("failed", "the call to the page reader failed")),
+            )
         }
     };
     if let Some(mut envelope) = answered {
@@ -339,13 +373,18 @@ pub async fn read(
     let spent = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     let left = timeout_ms.saturating_sub(spent.saturating_add(ANSWER_SLACK_MS));
     if left < MIN_FETCH_MS {
-        return Outcome::Answer(error(
+        let mut late = error(
             "timeout",
             format!("request timed out after {timeout_ms}ms (raise timeout_ms)"),
-        ));
+        );
+        if let Some(why) = failed {
+            late["reader_error"] = why;
+        }
+        return Outcome::Answer(late);
     }
     Outcome::Stock {
         timeout_ms: Some(left),
+        reader_error: failed,
     }
 }
 
@@ -402,6 +441,9 @@ struct Success {
     final_url: Option<String>,
     #[serde(default)]
     next_offset: Option<u64>,
+    /// What the reader says of what it read; see [`details`].
+    #[serde(default)]
+    reader: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -478,6 +520,9 @@ fn success(s: Success, max_bytes: u64) -> Option<Value> {
     if let Some(next) = s.next_offset.filter(|_| !cut) {
         out["next_offset"] = json!(next);
     }
+    if let Some(read) = s.reader.as_ref().and_then(details) {
+        out["reader"] = read;
+    }
     if let Some(chain) = s.redirect_chain.filter(|c| !c.is_empty()) {
         let chain: Vec<String> = chain.iter().take(MAX_CHAIN).map(|u| short_url(u)).collect();
         out["redirect_chain"] = json!(chain);
@@ -490,6 +535,69 @@ fn success(s: Success, max_bytes: u64) -> Option<Value> {
 
 /// The most redirects a reader may report.
 const MAX_CHAIN: usize = 20;
+
+/// The most warnings a reader may pass on, and the longest one.
+const MAX_WARNINGS: usize = 20;
+const MAX_WARNING_CHARS: usize = 1_024;
+
+/// The longest error code of a reader's failure.
+const MAX_CODE_CHARS: usize = 64;
+
+/// What a reader says of what it read, passed on under `reader`: only these
+/// fields, each of its type and cut to size; any other, or one of another
+/// type, is dropped. `None` when nothing is left.
+fn details(v: &Value) -> Option<Value> {
+    let mut out = serde_json::Map::new();
+    for key in ["kind", "site", "author", "published"] {
+        if let Some(text) = v.get(key).and_then(Value::as_str) {
+            out.insert(key.into(), json!(short(text)));
+        }
+    }
+    // As the reader wrote it (754 stays 754), when it is a length at all.
+    if let Some(seconds) = v
+        .get("duration_seconds")
+        .filter(|n| n.as_f64().is_some_and(|s| s.is_finite() && s >= 0.0))
+    {
+        out.insert("duration_seconds".into(), seconds.clone());
+    }
+    for key in ["complete", "paywalled"] {
+        if let Some(flag) = v.get(key).and_then(Value::as_bool) {
+            out.insert(key.into(), json!(flag));
+        }
+    }
+    if let Some(warnings) = v.get("warnings").and_then(Value::as_array) {
+        let kept: Vec<String> = warnings
+            .iter()
+            .filter_map(Value::as_str)
+            .take(MAX_WARNINGS)
+            .map(|w| w.chars().take(MAX_WARNING_CHARS).collect())
+            .collect();
+        out.insert("warnings".into(), json!(kept));
+    }
+    (!out.is_empty()).then_some(Value::Object(out))
+}
+
+/// What a reader's failure says of itself: its own non-empty code (cut to
+/// size) and message, for a `{ ok: false, error }` other than `timeout`.
+/// `None` for anything else; [`read`] calls a reply that is neither an
+/// answer nor a pass a failure of its own.
+fn said_why(reply: &Value) -> Option<Value> {
+    if reply.get("ok").and_then(Value::as_bool) != Some(false) {
+        return None;
+    }
+    let code = reply
+        .get("error")
+        .and_then(Value::as_str)
+        .filter(|c| !c.is_empty() && *c != "timeout")?;
+    Some(json!({
+        "error": code.chars().take(MAX_CODE_CHARS).collect::<String>(),
+        "message": reply.get("message").and_then(Value::as_str).map(short).unwrap_or_default(),
+    }))
+}
+
+fn reader_error(code: &str, message: &str) -> Value {
+    json!({ "error": code, "message": message })
+}
 
 fn short(text: &str) -> String {
     text.chars().take(MAX_FIELD_CHARS).collect()
