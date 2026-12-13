@@ -169,7 +169,12 @@ async fn run() -> Result<()> {
             keys = pinned.decider_keys.len(),
             never = pinned.never.len(),
             always_ask = pinned.always_ask.len(),
-            "pinned the decider keys and the floor's base"
+            policy = pinned
+                .policy
+                .as_ref()
+                .map(|p| p.function_id.as_str())
+                .unwrap_or("none"),
+            "pinned the decider keys, the floor's base and the policy"
         );
     }
 
@@ -223,7 +228,7 @@ async fn run() -> Result<()> {
             || seed.policy != cfg.policy)
     {
         tracing::warn!(
-            "the stored configuration entry is authoritative: the seed's never, always_ask or policy differ from it and were not applied; change them with configuration::set"
+            "the stored configuration entry is authoritative: the seed's never, always_ask or policy differ from it and were not applied; change them with configuration::set, or, under --pinned, with a new file and a restart (a stored entry only adds to the pinned floor)"
         );
     }
     let cfg = pinned.apply(cfg);

@@ -172,7 +172,7 @@ async fn evaluate(deps: &Deps, input: &HookInput, hint: AccessRequest) -> HookOu
                         &input.session_id,
                         &call.id,
                         &input.turn_id,
-                        &existing.function_id,
+                        &call.function_id,
                     )) =>
         {
             tracing::warn!(
