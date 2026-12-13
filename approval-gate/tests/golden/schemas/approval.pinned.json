@@ -94,7 +94,7 @@
         "description": "The policy function every call no rule matched goes to, or none."
       },
       "stored_entry_refused": {
-        "description": "Why the stored configuration entry was not applied, when the last one read did not parse or validate.",
+        "description": "Why the stored configuration entry was not applied, by the kind of failure only: when the last one read did not parse or validate, or could not be read because of what is stored.",
         "type": [
           "string",
           "null"

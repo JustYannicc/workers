@@ -1,6 +1,8 @@
 //! Cross-worker integration: real `harness` + in-process approval-gate on a
-//! live engine. Self-skips when the engine, the state worker or the harness
-//! binary (`CARGO_BIN_EXE_harness`) is unavailable.
+//! live engine. Without the engine or the state worker the tests do not run
+//! (and fail under `CI` or `III_REQUIRE_ENGINE`); the harness, queue and
+//! session-manager binaries come from `III_HARNESS_BIN` and the like, else
+//! the sibling crates' `target/debug`.
 
 use std::collections::BTreeMap;
 

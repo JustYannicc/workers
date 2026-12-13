@@ -72,8 +72,9 @@ pub struct PinState {
 pub struct PinnedReport {
     #[serde(flatten)]
     pub pinned: Pinned,
-    /// Why the stored configuration entry was not applied, when the last one
-    /// read did not parse or validate.
+    /// Why the stored configuration entry was not applied, by the kind of
+    /// failure only: when the last one read did not parse or validate, or
+    /// could not be read because of what is stored.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stored_entry_refused: Option<String>,
 }
@@ -463,10 +464,13 @@ mod tests {
         .await;
     }
 
-    /// A stored entry the gate refuses (it does not validate) cannot keep
-    /// the gate down: written through the engine, it is refused by the
-    /// running gate and said so, and a start from that entry under the pin
-    /// runs on the pinned file; without a pin it still stops the start.
+    /// A stored entry the gate cannot use cannot keep it down: written
+    /// through the engine, it is refused by the running gate and said so (by
+    /// kind, not value), and a start from it under the pin runs on the pinned
+    /// file over the seed; without a pin it still stops the start. That is a
+    /// value that fails the gate's check, one with an unset `${VAR}` (the
+    /// configuration worker refuses to read it), and one written under a
+    /// schema of the writer's own that the gate's start puts back.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_hostile_stored_entry_does_not_stop_a_pinned_start() {
         use crate::testkit::{BootOpts, call, wait_for, with_stack};
@@ -476,11 +480,63 @@ mod tests {
             BootOpts::needs_approval().with_pinned(pinned()),
             |stack| async move {
                 let id = crate::configuration::config_id();
+                let seed = WorkerConfig {
+                    grant_reask_limit: 7,
+                    ..WorkerConfig::default()
+                };
+                let started_on_the_pin = |what: String| {
+                    let iii = stack.iii.clone();
+                    let seed = seed.clone();
+                    async move {
+                        let restarted = PinState::new(pinned());
+                        let cfg = crate::configuration::start_config(&iii, &restarted, Some(&seed))
+                            .await
+                            .unwrap_or_else(|e| panic!("a pinned start stopped on {what}: {e}"));
+                        assert_eq!(cfg.decider_keys, pinned().decider_keys, "{what}");
+                        assert!(cfg.never.contains(&"secrets::*".to_string()), "{what}");
+                        assert_eq!(cfg.grant_reask_limit, 7, "{what}: it runs on the seed");
+                        let note = restarted.report().stored_entry_refused.unwrap_or_default();
+                        assert!(
+                            note.starts_with("at start: not applied ("),
+                            "{what}: {note}"
+                        );
+                        assert!(
+                            !note.contains("junk") && !note.contains("rules::check"),
+                            "{what}: {note}"
+                        );
+                        assert!(
+                            crate::configuration::start_config(
+                                &iii,
+                                &PinState::default(),
+                                Some(&seed)
+                            )
+                            .await
+                            .is_err(),
+                            "{what}: without a pin it stops the start"
+                        );
+                    }
+                };
+                let noted = |what: String| {
+                    let deps = stack.deps.clone();
+                    async move {
+                        assert!(
+                            wait_for(5_000, || deps
+                                .pinned
+                                .report()
+                                .stored_entry_refused
+                                .is_some_and(|n| n.starts_with("on reload: not applied (")))
+                            .await,
+                            "the running gate did not note {what}"
+                        );
+                        deps.pinned.stored_entry(None);
+                    }
+                };
                 for hostile in [
                     // The registered schema already refuses a `never` the gate
                     // would (`!x`); these pass it and fail the gate's own check.
                     json!({ "policy": { "function_id": " rules::check ", "timeout_ms": 2000 } }),
                     json!({ "decider_keys": [{ "id": "x", "public_key": "junk" }] }),
+                    json!({ "deciders": ["${III_GATE_TEST_UNSET_VARIABLE}"] }),
                 ] {
                     call(
                         &stack.iii,
@@ -489,43 +545,35 @@ mod tests {
                     )
                     .await
                     .unwrap();
-                    // The running gate keeps what it had and says the entry was refused.
-                    let deps = stack.deps.clone();
-                    assert!(
-                        wait_for(5_000, || deps
-                            .pinned
-                            .report()
-                            .stored_entry_refused
-                            .is_some())
-                        .await,
-                        "the running gate did not note {hostile}"
-                    );
-                    // Started again from that entry, under the pin.
-                    let restarted = PinState::new(pinned());
-                    let cfg = crate::configuration::start_config(&stack.iii, &restarted)
-                        .await
-                        .unwrap_or_else(|e| panic!("a pinned start stopped on {hostile}: {e}"));
-                    assert_eq!(cfg.decider_keys, pinned().decider_keys);
-                    assert!(cfg.never.contains(&"secrets::*".to_string()));
-                    assert!(
-                        restarted
-                            .report()
-                            .stored_entry_refused
-                            .is_some_and(|w| w.starts_with("at start")),
-                        "{hostile}"
-                    );
-                    // Without a pin, as before, it stops the start.
-                    assert!(
-                        crate::configuration::start_config(&stack.iii, &PinState::default())
-                            .await
-                            .is_err(),
-                        "{hostile}"
-                    );
+                    noted(hostile.to_string()).await;
+                    started_on_the_pin(hostile.to_string()).await;
                 }
-                let report = call(&stack.iii, "approval::pinned", json!({}))
-                    .await
-                    .unwrap();
-                assert!(report["stored_entry_refused"].is_string(), "{report}");
+                // Re-registered under a schema of the writer's own, a value the
+                // gate's schema refuses; the gate's start registers its own again.
+                call(
+                    &stack.iii,
+                    "configuration::register",
+                    json!({ "id": id, "name": "x", "description": "x", "schema": {} }),
+                )
+                .await
+                .unwrap();
+                call(
+                    &stack.iii,
+                    "configuration::set",
+                    json!({ "id": id, "value": { "default_mode": "bogus" } }),
+                )
+                .await
+                .unwrap();
+                noted("a value under another schema".into()).await;
+                // As the gate's start does (register_config): its own schema again.
+                call(
+                    &stack.iii,
+                    "configuration::register",
+                    json!({ "id": id, "name": "Approval Gate", "description": "x", "schema": WorkerConfig::json_schema() }),
+                )
+                .await
+                .unwrap();
+                started_on_the_pin("a value under another schema".into()).await;
             },
         )
         .await;
