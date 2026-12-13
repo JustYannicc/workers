@@ -478,8 +478,9 @@ that expands past what a reply may carry, one too deep for the reply to be
 read, an entry moved away). Anything that can `configuration::set` or
 re-register the entry could write one. Any such failure is logged and the
 gate runs on the pinned file over its seed (`--config`, else the built-in
-defaults) until a reload brings an entry it can use; a running gate keeps
-what it had. A configuration worker that is down at start is the same case:
+defaults), and keeps trying to register and read the entry (after 30 s,
+doubling to 5 min), applying it through the pin the first time it can be
+used; a running gate keeps what it had. A configuration worker that is down at start is the same case:
 the gate starts on the pin. Either way `approval::pinned` says so in
 `stored_entry_refused`, and the logs too, by the kind of failure only, since
 the value can hold expanded environment values. Without `--pinned` any such

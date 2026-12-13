@@ -610,6 +610,12 @@ mod tests {
         use crate::configuration::refusal_kind;
         assert_eq!(
             refusal_kind(
+                "configuration::ensure failed after 3 attempts: remote error (ADAPTER_ERROR): /var/x"
+            ),
+            "ADAPTER_ERROR"
+        );
+        assert_eq!(
+            refusal_kind(
                 "configuration::get failed after 3 attempts: remote error (EXPAND_FAILED): references unset env SECRET_X"
             ),
             "EXPAND_FAILED"
@@ -630,5 +636,65 @@ mod tests {
             refusal_kind("policy.function_id must not start or end with whitespace, got \" x \""),
             "policy.function_id"
         );
+    }
+
+    /// A gate that started on its pin keeps trying: while the entry still
+    /// cannot be used it stays on the pin and says so, and once the entry is
+    /// repaired it is applied through the pin without a restart.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_gate_on_its_pin_takes_the_entry_back_once_it_can() {
+        use crate::testkit::{BootOpts, call, wait_for, with_stack};
+        use serde_json::json;
+        use std::sync::Arc;
+
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            let id = crate::configuration::config_id();
+            call(
+                &stack.iii,
+                "configuration::set",
+                json!({ "id": id, "value": { "deciders": ["${III_GATE_TEST_UNSET_VARIABLE}"] } }),
+            )
+            .await
+            .unwrap();
+            let pin = Arc::new(PinState::new(pinned()));
+            pin.stored_entry(Some("at start: not applied (EXPAND_FAILED)".into()));
+            let cell: crate::configuration::ConfigCell = Arc::new(tokio::sync::RwLock::new(
+                Arc::new(pin.apply(WorkerConfig::default())),
+            ));
+            crate::configuration::recover_after(
+                (*stack.iii).clone(),
+                cell.clone(),
+                pin.clone(),
+                None,
+                std::time::Duration::from_millis(50),
+            );
+            // Still unusable: still on the pin, still said.
+            let watched = pin.clone();
+            assert!(
+                wait_for(3_000, || watched.report().stored_entry_refused.is_some_and(
+                    |n| n.starts_with("on reload: not applied (EXPAND_FAILED)")
+                ))
+                .await
+            );
+            // Repaired: applied through the pin.
+            call(
+                &stack.iii,
+                "configuration::set",
+                json!({ "id": id, "value": { "grant_reask_limit": 9 } }),
+            )
+            .await
+            .unwrap();
+            let applied = cell.clone();
+            assert!(
+                wait_for(10_000, || applied
+                    .try_read()
+                    .is_ok_and(|c| c.grant_reask_limit == 9))
+                .await,
+                "the repaired entry was not applied"
+            );
+            assert!(pin.report().stored_entry_refused.is_none());
+            assert_eq!(cell.read().await.decider_keys, pinned().decider_keys);
+        })
+        .await;
     }
 }

@@ -194,12 +194,17 @@ async fn run() -> Result<()> {
         Seed::None => None,
         Seed::Loaded(seed) => Some(seed),
         Seed::Failed { path, error } => {
-            let stored = configuration::config_is_stored(&iii)
-                .await
-                .map_err(anyhow::Error::msg)
-                .with_context(|| {
-                    format!("the seed config {path} could not be loaded ({error}), and whether a configuration entry is stored could not be read")
-                })?;
+            // Under --pinned a stored entry that cannot even be read raw
+            // counts as stored: the pin then decides, not the read.
+            let stored = match configuration::config_is_stored(&iii).await {
+                Ok(stored) => stored,
+                Err(_) if pinned.pinned.pinned => true,
+                Err(e) => {
+                    return Err(anyhow::Error::msg(e)).with_context(|| {
+                        format!("the seed config {path} could not be loaded ({error}), and whether a configuration entry is stored could not be read")
+                    });
+                }
+            };
             if !stored {
                 anyhow::bail!(
                     "the seed config {path} could not be loaded ({error}), and no approval-gate configuration entry is stored yet: booting would seed the built-in defaults. Fix the file, or start without --config."
@@ -270,6 +275,15 @@ async fn run() -> Result<()> {
 
     // LAST: observe configuration changes so the handler closes over the
     // snapshot cell.
+    // Started on the pin: keep trying to bring the stored entry back.
+    if pinned.report().stored_entry_refused.is_some() {
+        configuration::recover_in_background(
+            (*iii).clone(),
+            cell.clone(),
+            pinned.clone(),
+            seed.clone(),
+        );
+    }
     configuration::observe_config_changes(&iii, cell, pinned);
 
     tracing::info!("approval-gate ready: 17 approval::* functions + 2 event functions");
