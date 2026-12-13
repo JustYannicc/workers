@@ -93,6 +93,7 @@ fn parse_key(key: &DeciderKey) -> Result<PublicKey, String> {
 /// allowed algorithm, and has a distinct, non-empty id.
 pub fn check_keys(keys: &[DeciderKey]) -> Result<(), String> {
     let mut ids = std::collections::HashSet::new();
+    let mut seen = Vec::new();
     for key in keys {
         if key.id.trim().is_empty() {
             return Err("every key needs an id".into());
@@ -100,7 +101,14 @@ pub fn check_keys(keys: &[DeciderKey]) -> Result<(), String> {
         if !ids.insert(key.id.as_str()) {
             return Err(format!("key id {:?} is given twice", key.id));
         }
-        parse_key(key)?;
+        let parsed = parse_key(key)?;
+        if seen.contains(parsed.key_data()) {
+            return Err(format!(
+                "key {:?} is a key already listed under another id",
+                key.id
+            ));
+        }
+        seen.push(parsed.key_data().clone());
     }
     Ok(())
 }
@@ -529,6 +537,16 @@ mod tests {
             check_keys(&[p384])
                 .unwrap_err()
                 .contains("Ed25519 or ECDSA P-256")
+        );
+        let again = DeciderKey {
+            id: "b".into(),
+            user_verification: false,
+            ..key("a", SEED)
+        };
+        assert!(
+            check_keys(&[key("a", SEED), again])
+                .unwrap_err()
+                .contains("already listed")
         );
         let blank = DeciderKey {
             id: " ".into(),
