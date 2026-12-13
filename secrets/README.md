@@ -485,6 +485,8 @@ A backend takes its own credentials at startup.
 | `<worker>::secrets::get` | `{name, reference}` | `{value}`; refuses a `reference` whose item is not `name`'s |
 | `<worker>::secrets::delete` | `{name, reference}` | `{deleted}`, a boolean; `false` for an item already gone |
 
+Before every call, `secrets` asks the engine which worker serves the function (`engine::functions::info`), and sends nothing unless it is the worker `backend` names: a function of that id another worker registered gets no value and no reference (`SECRET_BACKEND_UNAVAILABLE`). The lookup counts against the call's `timeout_ms`. Worker names are what a connection registers, so this keeps values from a worker that took the function id, not from one that also took the worker's name.
+
 A failure is the reply `{"error": {"code", "message"}}`. `BACKEND_AUTH_FAILED`
 passes through as itself; any other code becomes `BACKEND_ERROR`. Its
 `inner_code` is the backend's code only for `SECRET_NOT_FOUND` (the record
