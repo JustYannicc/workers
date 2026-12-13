@@ -191,13 +191,25 @@ pub async fn start_config(
 /// configuration worker that was down, or an entry someone repaired, then
 /// comes back without a restart. Until then the gate runs on the pin, and
 /// each attempt is logged and noted by kind. Waits 30 s, doubling to 5 min.
+///
+/// When the seed did not load (`seed_failed`), it registers nothing until it
+/// sees an entry stored, since registering then could seed the built-in
+/// defaults, which a start refuses to do.
 pub fn recover_in_background(
     iii: IIIClient,
     cell: ConfigCell,
     pinned: Arc<PinState>,
     seed: Option<WorkerConfig>,
+    seed_failed: bool,
 ) {
-    recover_after(iii, cell, pinned, seed, Duration::from_secs(30));
+    recover_after(
+        iii,
+        cell,
+        pinned,
+        seed,
+        seed_failed,
+        Duration::from_secs(30),
+    );
 }
 
 /// [`recover_in_background`], its first wait `first_wait`.
@@ -206,6 +218,7 @@ pub(crate) fn recover_after(
     cell: ConfigCell,
     pinned: Arc<PinState>,
     seed: Option<WorkerConfig>,
+    seed_failed: bool,
     first_wait: Duration,
 ) {
     tokio::spawn(async move {
@@ -213,13 +226,22 @@ pub(crate) fn recover_after(
         loop {
             tokio::time::sleep(wait).await;
             wait = (wait * 2).min(Duration::from_secs(300));
+            if seed_failed && !matches!(config_is_stored(&iii).await, Ok(true)) {
+                pinned.stored_entry(Some(
+                    "still not applied (the seed did not load and no entry can be read)".into(),
+                ));
+                continue;
+            }
             if let Err(e) = ensure_entry(&iii, seed.as_ref()).await {
                 let kind = refusal_kind(&e);
                 tracing::warn!(kind = %kind, "approval-gate's configuration entry still cannot be registered; running on the pin");
                 pinned.stored_entry(Some(format!("still not registered ({kind})")));
                 continue;
             }
-            apply_reload(&cell, fetch_stored_config(&iii).await, &pinned).await;
+            {
+                let _one_at_a_time = RELOAD.lock().await;
+                apply_reload(&cell, fetch_stored_config(&iii).await, &pinned).await;
+            }
             if pinned.report().stored_entry_refused.is_none() {
                 tracing::info!("approval-gate's configuration entry is applied again");
                 return;
@@ -246,7 +268,7 @@ pub fn start_on_the_pin(
 
 /// An error as the start reports it: its kind, not the stored value it may
 /// quote (expanded environment values included).
-fn kind_only(error: &str) -> String {
+pub fn kind_only(error: &str) -> String {
     format!(
         "the configuration entry cannot be used ({}); configuration::get shows it",
         refusal_kind(error)
@@ -264,7 +286,7 @@ fn refused_by_what_is_stored(code: &str) -> bool {
 
 /// What kind of refusal an error is, without the value it may quote: the
 /// configuration worker's code, else the field the gate's check names.
-pub(crate) fn refusal_kind(error: &str) -> String {
+pub fn refusal_kind(error: &str) -> String {
     if let Some(code) = remote_code(error) {
         return code
             .chars()
@@ -516,8 +538,13 @@ fn config_update_filters(config_id: &str) -> Value {
 /// config without updating persisted state. Re-fetch the stored value via
 /// `configuration::get` instead.
 async fn on_config_change(iii: &IIIClient, cell: &ConfigCell, pinned: &PinState) {
+    let _one_at_a_time = RELOAD.lock().await;
     apply_reload(cell, fetch_stored_config(iii).await, pinned).await;
 }
+
+/// One fetch-and-apply at a time (the regular reload and a start on the
+/// pin's recovery), so an older read never lands after a newer one.
+static RELOAD: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Swap in what a reload fetched, when [`reloaded`] says it applies.
 /// The stored entry goes through `pinned` first: it cannot change the keys

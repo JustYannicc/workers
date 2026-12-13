@@ -666,6 +666,7 @@ mod tests {
                 cell.clone(),
                 pin.clone(),
                 None,
+                false,
                 std::time::Duration::from_millis(50),
             );
             // Still unusable: still on the pin, still said.
@@ -694,6 +695,85 @@ mod tests {
             );
             assert!(pin.report().stored_entry_refused.is_none());
             assert_eq!(cell.read().await.decider_keys, pinned().decider_keys);
+        })
+        .await;
+    }
+
+    /// With a seed that did not load, the recovery registers nothing while
+    /// no entry is stored: registering onto an absent entry would seed the
+    /// built-in defaults, which a start refuses to do. Once an entry is
+    /// stored again, it is applied.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn with_a_failed_seed_the_recovery_seeds_no_defaults() {
+        use crate::testkit::{BootOpts, call, wait_for, with_stack};
+        use serde_json::json;
+        use std::sync::Arc;
+
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            let id = crate::configuration::config_id();
+            let moved = "approval-gate-moved-away";
+            // The entry moved away: nothing stored under the gate's id.
+            call(
+                &stack.iii,
+                "configuration::migrate",
+                json!({ "from_id": id, "to_id": moved }),
+            )
+            .await
+            .unwrap();
+            let pin = Arc::new(PinState::new(pinned()));
+            pin.stored_entry(Some("at start: not registered (timeout)".into()));
+            let cell: crate::configuration::ConfigCell = Arc::new(tokio::sync::RwLock::new(
+                Arc::new(pin.apply(WorkerConfig::default())),
+            ));
+            crate::configuration::recover_after(
+                (*stack.iii).clone(),
+                cell.clone(),
+                pin.clone(),
+                None,
+                true,
+                std::time::Duration::from_millis(50),
+            );
+            let watched = pin.clone();
+            assert!(
+                wait_for(3_000, || watched
+                    .report()
+                    .stored_entry_refused
+                    .is_some_and(|n| n.contains("the seed did not load")))
+                .await
+            );
+            let raw = call(
+                &stack.iii,
+                "configuration::get",
+                json!({ "id": id, "raw": true }),
+            )
+            .await;
+            assert!(
+                raw.as_ref().map_or(true, |r| r["value"].is_null()),
+                "the recovery seeded {raw:?}"
+            );
+            // Moved back, with a value of its own: applied.
+            call(
+                &stack.iii,
+                "configuration::migrate",
+                json!({ "from_id": moved, "to_id": id }),
+            )
+            .await
+            .unwrap();
+            call(
+                &stack.iii,
+                "configuration::set",
+                json!({ "id": id, "value": { "grant_reask_limit": 9 } }),
+            )
+            .await
+            .unwrap();
+            let applied = cell.clone();
+            assert!(
+                wait_for(10_000, || applied
+                    .try_read()
+                    .is_ok_and(|c| c.grant_reask_limit == 9))
+                .await,
+                "the stored entry was not applied"
+            );
         })
         .await;
     }
