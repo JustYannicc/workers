@@ -96,7 +96,9 @@ pub fn arguments_digest(arguments: &Value) -> String {
 /// The canonical form the digest is taken of: object keys sorted (by their
 /// UTF-8 bytes), no whitespace, an integral number within ±2^53 written as an
 /// integer (`1.0` as `1`, `-0.0` as `0`), every other number, string and
-/// literal as `serde_json` writes it.
+/// literal as `serde_json` writes it (a float in its shortest form that reads
+/// back: a plain decimal from 1e-5 up to below 1e16, else an exponent, with
+/// `+` on a positive one: `1e+21`, `1e-6`).
 pub fn canonical_json(value: &Value) -> String {
     let mut out = String::new();
     write_canonical(value, &mut out);
@@ -342,6 +344,27 @@ mod tests {
         assert_eq!(
             super::arguments_digest(&fixture),
             "sha256:5a38ef6c468509d96fad55f88fb359545f8865a68b164ce440b4fe6534855212"
+        );
+    }
+
+    /// The float forms a client must write, as `serde_json` (ryu) writes a
+    /// float that is not an integer within 2^53: the shortest form that
+    /// reads back, a plain decimal from 1e-5 up to below 1e16, and exponent
+    /// form outside it with a `+` on a positive exponent (`1e+21`, not
+    /// `1e21`); an integral float within 2^53 as an integer.
+    #[test]
+    fn the_float_forms_a_client_recomputes() {
+        let fixture: serde_json::Value = serde_json::from_str(
+            r#"{"f": [1.5e-7, 1e21, 0.1, 1e16, -2.5e-5, 1e-5, 1e-6, 1.2345678901234567e19, 5e-324, 123456789012.25, 2.0, -0.0]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            super::canonical_json(&fixture),
+            r#"{"f":[1.5e-7,1e+21,0.1,1e+16,-0.000025,0.00001,1e-6,1.2345678901234567e+19,5e-324,123456789012.25,2,0]}"#
+        );
+        assert_eq!(
+            super::arguments_digest(&fixture),
+            "sha256:1f0c5a4bba6f29259fb8cb8f81986ed851d2abbc83e7fe8e8937a0465791ea5c"
         );
     }
 
