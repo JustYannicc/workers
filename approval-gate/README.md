@@ -437,9 +437,21 @@ does, nothing in this worker can stand in for it.
 A name in `deciders` says which connection made a call, and any process that
 reaches the engine may choose that name. With `decider_keys` set, a decision
 also needs a signature by one of those keys over exactly that decision, made
-on the device that holds the key:
+on the device that holds the key.
+
+The keys are read only from a file the gate pins at start, `--pinned <file>`
+(it may be the `--config` seed): anything that can `configuration::set` the
+gate's entry could otherwise remove them. From that file the gate also pins
+the base of its floor: `never` and `always_ask` are the file's lists plus
+whatever the stored entry adds, so a stored entry can tighten the floor and
+never loosen it, and a `decider_keys` it names is ignored. Changing the keys
+or loosening the floor takes a new file and a restart. A pinned file that
+does not load stops the gate. `approval::pinned` reports what it pinned (the
+public keys and the two lists), for a deployment to check against its file.
+Without `--pinned` there are no keys and the floor is the stored entry's.
 
 ```yaml
+# the pinned file (for example the seed); other keys in it are left to the stored entry
 decider_keys:
   - id: laptop
     public_key: "ecdsa-sha2-nistp256 AAAA… laptop"   # a Secure Enclave key
@@ -491,28 +503,39 @@ take no decision, and the gate issues no receipt, for a process that does not
 hold a key. `approval::challenge` is open only to a caller `deciders` names,
 and only while `decider_keys` is set.
 
-What the keys do not cover:
+What the keys do not cover, and whether the gate could:
 
-- a worker that can call `harness::function::resolve`, write the state
-  worker's pending or settings scopes, or `configuration::set` this entry
-  (`decider_keys` included) acts around the gate, not through it. Keep those
-  away from untrusted workers by the engine's own means; the keys make the
-  gate's decisions the decider's, not the engine's other doors. A
-  configuration write that removes the keys is logged as an error.
-- who is seen deciding: the decision functions can be observed, so an
+- **`harness::function::resolve`.** Its `execute` releases a held call and
+  resumes the hook chain after the holder, so the gate is not asked again:
+  any worker that can call it runs a held call with no decision. The gate
+  cannot close this; the harness (releasing only for the worker that held
+  the call) or the engine (who may call it) can.
+- **The settings state.** "Approve always" grants, which lift an
+  `always_ask` hold for one function, and session modes live in the state
+  worker, and the gate trusts what it reads there, so a worker that writes
+  that scope can grant itself past `always_ask` (never past `never`, and a
+  spend or send still needs a receipt). The gate could close it only by
+  authenticating each record with a key that outlives its process; the
+  engine can, by who may write the scope.
+- **The approval mark.** A record stored with `approved: true` no longer
+  lets anything through by itself: the gate lets a redelivered call pass
+  only when this gate process marked that very call approved (closed in the
+  gate).
+- **The stored entry.** It cannot change the keys or remove from the pinned
+  floor (closed in the gate); it still sets `deciders`, rules, the mode for
+  new sessions and the policy, which decide what lies outside the floor.
+- **Who is seen deciding.** The decision functions can be observed, so an
   observer can send a signed decision it saw again, under another name,
   before the decider's own arrives. The decision is the same one the key
   signed; the log then names the other caller, and the decider is told the
   challenge was already used.
-- the approval mark: a record stored with `approved: true` lets the
-  harness's redelivery of that call through `approval::gate` with no
-  decision, so a process that writes the pending scope can release a call
-  without any key. This is the pending-scope door above, named because it
-  passes through one of the gate's own functions.
-- reading: `approval::list-pending` and `approval::get-pending` (with
+- **Reading.** `approval::list-pending` and `approval::get-pending` (with
   `full_arguments: true`, the whole arguments of every held call) need only
-  a name `deciders` admits, which any process can take. The challenge shows
-  no arguments digest, but what waits can still be read in full.
+  a name `deciders` admits, which any process can take.
+
+Keep `harness::function::*` and writes to the state worker away from
+untrusted workers by the engine's own means (agents are denied both by
+agent-guard's default); the keys make the gate's decisions the decider's.
 
 - **Keys:** Ed25519 and ECDSA P-256, plain (a key kept in a Secure Enclave,
   whose device asks for Touch ID) or FIDO2 (`sk-ssh-ed25519@openssh.com`,
@@ -520,13 +543,14 @@ What the keys do not cover:
   touched the token, and, unless `user_verification: false`, that the token
   verified them (create the key with `ssh-keygen -O verify-required`). A plain
   key carries no such flags; its device decides how it asks.
-- **Who may change the keys:** whoever writes this entry. Keep `configuration::set`
-  on it away from anything you would not let decide, as for `deciders` above.
+- **Who may change the keys:** whoever writes the pinned file and restarts
+  the gate; nothing that reaches the engine.
 - **With no keys** a decider's name is enough, and a `signature` or `nonce`
   sent anyway is ignored. Two things changed for everyone: an allow of a
   record that is no function call is refused while the gate holds a copy of
-  a call under that key, and a decision with a malformed request is refused
-  as `approval/invalid_payload` after the decider check.
+  a call under that key, a decision with a malformed request is refused as
+  `approval/invalid_payload` after the decider check, and a stored
+  `approved: true` the gate process did not set lets nothing through.
 
 ## Approval receipts
 
@@ -768,7 +792,7 @@ stored values are never overwritten except to add a missing `rules` field.
   "never": ["secrets::*"],         // denied in every mode; no grant lifts it (default [])
   "always_ask": ["shell::*"],      // held in every mode unless "approve always" (default [])
   "deciders": ["iii-cli:call"],    // who may decide (default); see "Who decides"
-  "decider_keys": []               // keys a decision must be signed with (default none); see "Signed decisions"
+  "decider_keys": []               // read only from the --pinned file; a stored value is ignored. See "Signed decisions"
 }
 ```
 

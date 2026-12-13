@@ -82,7 +82,24 @@ impl Held {
 /// The held calls, keyed `<session_id>/<function_call_id>`, shared by every
 /// handler of this worker.
 #[derive(Debug, Clone, Default)]
-pub struct HeldCalls(Arc<Mutex<HashMap<String, Held>>>);
+pub struct HeldCalls(Arc<Mutex<HashMap<String, Held>>>, Marks);
+
+/// The calls this gate process marked approved, by key: the turn, function
+/// and namespace it marked, and when. The stored record's `approved` flag
+/// can be written by anyone who writes the state worker; only a mark this
+/// process set lets a redelivered call through (see `approval::gate`). Kept
+/// apart from the copies, so an allow of a call the gate holds no copy of
+/// (it restarted since) still releases it.
+#[derive(Debug, Clone, Default)]
+struct Marks(Arc<Mutex<HashMap<String, Mark>>>);
+
+#[derive(Debug, Clone, PartialEq)]
+struct Mark {
+    turn_id: String,
+    function_id: String,
+    namespace: Option<String>,
+    at: i64,
+}
 
 fn key(session_id: &str, function_call_id: &str) -> String {
     format!("{session_id}/{function_call_id}")
@@ -164,6 +181,56 @@ impl HeldCalls {
 
     pub fn forget(&self, session_id: &str, function_call_id: &str) {
         self.lock().remove(&key(session_id, function_call_id));
+        self.unmark(session_id, function_call_id);
+    }
+
+    fn marks(&self) -> MutexGuard<'_, HashMap<String, Mark>> {
+        self.1.0.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Note that this process marked `record` approved (a person's allow),
+    /// bounded as the copies are.
+    pub fn mark(&self, record: &PendingApprovalRecord) {
+        let mut marks = self.marks();
+        let now = now_ms();
+        marks.retain(|_, mark| now.saturating_sub(mark.at) < HELD_MAX_AGE_MS);
+        while marks.len() >= HELD_LIMIT {
+            let Some(oldest) = marks
+                .iter()
+                .min_by_key(|(_, mark)| mark.at)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            marks.remove(&oldest);
+        }
+        marks.insert(
+            key(&record.session_id, &record.function_call_id),
+            Mark {
+                turn_id: record.turn_id.clone(),
+                function_id: record.function_id.clone(),
+                namespace: record.namespace.clone(),
+                at: now,
+            },
+        );
+    }
+
+    pub fn unmark(&self, session_id: &str, function_call_id: &str) {
+        self.marks().remove(&key(session_id, function_call_id));
+    }
+
+    /// Whether this process marked this very call approved: the same key,
+    /// turn, function and namespace.
+    pub fn marked(&self, session_id: &str, turn_id: &str, call: &crate::types::HookCall) -> bool {
+        let now = now_ms();
+        self.marks()
+            .get(&key(session_id, &call.id))
+            .is_some_and(|mark| {
+                now.saturating_sub(mark.at) < HELD_MAX_AGE_MS
+                    && mark.turn_id == turn_id
+                    && mark.function_id == call.function_id
+                    && mark.namespace == call.namespace
+            })
     }
 
     /// Forget every copy that `predicate` selects, given the copy's session.
