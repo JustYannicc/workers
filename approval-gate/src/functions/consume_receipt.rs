@@ -636,6 +636,40 @@ mod tests {
         .await;
     }
 
+    /// While the gate holds its copy of a function call, a record under that
+    /// key rewritten into a folder request for the whole disk grants nothing
+    /// on an allow.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_allow_of_a_record_rewritten_into_a_folder_request_grants_nothing() {
+        let opts = BootOpts::needs_approval().running_on_execute("test::released");
+        with_stack(opts, |stack| async move {
+            register_released_function(&stack.iii, vec![held_args()]);
+            hold(&stack, "c_1").await;
+            let mut stored = state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1").await;
+            stored["kind"] = json!("filesystem_access");
+            stored["access_request"] = json!({
+                "requested_root": "/",
+                "attempted_path": "/etc/passwd",
+                "error_code": "S215",
+            });
+            state_set(&stack.iii, PENDING_SCOPE, "s_1/c_1", stored).await;
+
+            let mut req = resolve_req("c_1", ResolveDecision::Allow);
+            req.access_duration = Some(serde_json::from_value(json!("always")).unwrap());
+            let refused = resolve::handle(&stack.deps, req).await;
+            assert!(
+                matches!(refused, Err(ApprovalError::InvalidPayload(_))),
+                "{refused:?}"
+            );
+            assert!(released_answers(&stack).is_empty(), "nothing ran");
+            assert!(
+                log_snapshot(&stack.harness_calls).is_empty(),
+                "nothing granted"
+            );
+        })
+        .await;
+    }
+
     /// A gate that restarted since the hold has no copy of the call: a
     /// person's allow still releases it, without a receipt.
     #[tokio::test(flavor = "multi_thread")]

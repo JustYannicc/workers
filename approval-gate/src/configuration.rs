@@ -356,6 +356,15 @@ async fn apply_reload(cell: &ConfigCell, fetched: Result<Option<WorkerConfig>, S
         return;
     };
     crate::deciders::warn_on_prefixes(&cfg.deciders);
+    let had_keys = cell.read().await.decider_keys.len();
+    if had_keys > 0 && cfg.decider_keys.is_empty() {
+        // A write that leaves the field out removes it too: say so loudly,
+        // since from now on a decider's name is enough again.
+        tracing::error!(
+            had_keys,
+            "approval-gate's decider_keys were removed: decisions no longer need a signature"
+        );
+    }
     apply_config(cell, cfg).await;
     tracing::info!("approval-gate configuration reloaded");
 }

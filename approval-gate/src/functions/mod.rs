@@ -335,26 +335,61 @@ fn with_signature(mut schema: Value) -> Value {
     schema
 }
 
-/// The gate's own copy of the held call an `approval::resolve` names, if it
-/// holds one, which its signature is bound to. Other decisions name what
-/// they change in their request, which the signature binds by digest.
-pub fn held_binding(
+/// What an `approval::resolve` is bound to, if it names a call the gate
+/// holds or a record the inbox stores: the gate's own copy (its turn,
+/// function, namespaces, arguments digest and when it was held) and the
+/// stored record (its kind, folder request, turn, function and namespaces),
+/// so a signature is spent only on the call the person read, and refused
+/// when either changed since its challenge. Other decisions name what they
+/// change in their request, which the signature binds by digest.
+pub async fn held_binding(
     deps: &Deps,
     function_id: &str,
     request: &Value,
-) -> Option<crate::signed::HeldBinding> {
+) -> Result<Option<crate::signed::HeldBinding>, ApprovalError> {
     if function_id != RESOLVE_ID {
-        return None;
+        return Ok(None);
     }
-    let session_id = request.get("session_id")?.as_str()?;
-    let function_call_id = request.get("function_call_id")?.as_str()?;
-    deps.held
-        .get(session_id, function_call_id)
-        .map(|held| crate::signed::HeldBinding {
-            function_id: held.function_id.clone(),
-            namespace: held.namespace.clone(),
-            arguments_digest: held.arguments_digest.clone(),
-        })
+    let (Some(session_id), Some(function_call_id)) = (
+        request.get("session_id").and_then(Value::as_str),
+        request.get("function_call_id").and_then(Value::as_str),
+    ) else {
+        return Ok(None);
+    };
+    let copy = deps.held.get(session_id, function_call_id);
+    let record = crate::pending::read(deps.iii.as_ref(), session_id, function_call_id)
+        .await
+        .map_err(|e| ApprovalError::StateUnavailable(format!("pending record read failed: {e}")))?
+        .map(|(record, _)| record);
+    let (function_id, namespace) = match (&copy, &record) {
+        (Some(held), _) => (held.function_id.clone(), held.namespace.clone()),
+        (None, Some(record)) => (record.function_id.clone(), record.namespace.clone()),
+        (None, None) => return Ok(None),
+    };
+    let bound = serde_json::json!({
+        "copy": copy.map(|held| serde_json::json!({
+            "turn_id": held.turn_id,
+            "function_id": held.function_id,
+            "namespace": held.namespace,
+            "implicit_namespace": held.implicit_namespace,
+            "arguments_digest": held.arguments_digest,
+            "pending_at": held.pending_at,
+        })),
+        "record": record.map(|record| serde_json::json!({
+            "kind": record.kind,
+            "access_request": record.access_request,
+            "turn_id": record.turn_id,
+            "function_id": record.function_id,
+            "namespace": record.namespace,
+            "implicit_namespace": record.implicit_namespace,
+            "pending_at": record.pending_at,
+        })),
+    });
+    Ok(Some(crate::signed::HeldBinding {
+        function_id,
+        namespace,
+        bound,
+    }))
 }
 
 /// Once `decider_keys` is set, refuse a decision that does not carry a
@@ -384,7 +419,7 @@ pub async fn require_signature(
             "{function_id} needs a signature by a decider key: ask approval::challenge for this request, sign its message, and send signature and nonce with it"
         )));
     };
-    let held = held_binding(deps, function_id, request);
+    let held = held_binding(deps, function_id, request).await?;
     match deps.challenges.verify(
         function_id,
         request,

@@ -105,12 +105,19 @@ pub fn check_keys(keys: &[DeciderKey]) -> Result<(), String> {
     Ok(())
 }
 
-/// What a decision on a held call is bound to: the gate's own copy of it.
+/// What an `approval::resolve` is bound to: the call it names, as the gate's
+/// own copy has it, and the stored record it would act on.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct HeldBinding {
+    /// Shown in the message, so the device that signs can show it.
     pub function_id: String,
     pub namespace: Option<String>,
-    pub arguments_digest: String,
+    /// Everything else the resolve acts on (the copy's turn, namespaces,
+    /// arguments digest and when it was held; the record's kind, folder
+    /// request and the same fields as it stores them). Bound through the
+    /// nonce's MAC and never shown: a digest of short arguments could be
+    /// guessed from it.
+    pub bound: Value,
 }
 
 /// A challenge as the decider receives it.
@@ -149,7 +156,7 @@ pub fn message(
         "v": 1,
         "decision": function_id,
         "request": request_digest,
-        "held": held,
+        "held": held.map(|h| json!({ "function_id": h.function_id, "namespace": h.namespace })),
         "nonce": nonce,
         "expires_at": expires_at,
     })
@@ -204,11 +211,14 @@ fn bound(
 
 const NOT_FOR_THIS: &str = "the challenge is not for this decision (its function, request or held call differs, or another gate process issued it): ask approval::challenge again";
 
-/// Issues challenges and remembers the ones a signed decision spent.
+/// Issues challenges and remembers the ones a signed decision spent: each by
+/// its random part, kept until it has expired both by the wall clock (which
+/// the nonce's expiry is) and by the process's own clock, so a clock set back
+/// cannot bring a spent one back.
 #[derive(Debug, Default)]
 pub struct Challenges {
     secret: OnceLock<[u8; 32]>,
-    spent: Mutex<HashMap<String, u64>>,
+    spent: Mutex<HashMap<String, (std::time::Instant, u64)>>,
 }
 
 impl Challenges {
@@ -280,7 +290,9 @@ impl Challenges {
         };
         let expires_at: u64 = expires
             .parse()
-            .map_err(|_| "no such challenge: ask approval::challenge again".to_string())?;
+            .ok()
+            .filter(|at: &u64| at.to_string() == expires)
+            .ok_or("no such challenge: ask approval::challenge again")?;
         let Some(secret) = self.secret.get() else {
             return Err("no such challenge: ask approval::challenge again".into());
         };
@@ -314,8 +326,12 @@ impl Challenges {
         }
         let signer = signer.ok_or("the signature is by no decider key")?;
         let mut spent = self.spent.lock().expect("spent challenges lock");
-        spent.retain(|_, until| *until > now);
-        if spent.insert(nonce.to_string(), expires_at).is_some() {
+        let ttl = std::time::Duration::from_millis(CHALLENGE_TTL_MS);
+        spent.retain(|_, (at, until)| at.elapsed() < ttl || *until > now);
+        if spent
+            .insert(random.to_string(), (std::time::Instant::now(), expires_at))
+            .is_some()
+        {
             return Err("the challenge was already used: ask approval::challenge again".into());
         }
         Ok(signer)
@@ -435,8 +451,55 @@ mod tests {
         HeldBinding {
             function_id: "pay::send".into(),
             namespace: None,
-            arguments_digest: "sha256:abc".into(),
+            bound: json!({ "copy": { "arguments_digest": "sha256:abc", "turn_id": "t_1" } }),
         }
+    }
+
+    #[test]
+    fn the_message_shows_the_call_but_not_what_could_be_guessed() {
+        let issued = Challenges::default()
+            .issue("approval::resolve", &request(), Some(held()), 1_000)
+            .unwrap();
+        assert!(issued.message.contains("pay::send"), "{}", issued.message);
+        assert!(!issued.message.contains("sha256:abc"), "{}", issued.message);
+        assert!(!issued.nonce.contains("sha256:abc"), "{}", issued.nonce);
+    }
+
+    #[test]
+    fn a_nonce_is_spent_by_its_random_part() {
+        let challenges = Challenges::default();
+        let issued = challenges
+            .issue("approval::resolve", &request(), None, 1_000)
+            .unwrap();
+        let signature = sign(SEED, &issued.message);
+        let keys = [key("k", SEED)];
+        let verify = |nonce: &str| {
+            challenges.verify(
+                "approval::resolve",
+                &request(),
+                None,
+                nonce,
+                &signature,
+                &keys,
+                2_000,
+            )
+        };
+        // Another spelling of the same expiry is no nonce of the gate's.
+        let mut parts: Vec<String> = issued.nonce.split('.').map(str::to_string).collect();
+        parts[1] = format!("0{}", parts[1]);
+        assert!(
+            verify(&parts.join("."))
+                .unwrap_err()
+                .contains("no such challenge")
+        );
+        parts[1] = format!("+{}", issued.expires_at);
+        assert!(
+            verify(&parts.join("."))
+                .unwrap_err()
+                .contains("no such challenge")
+        );
+        assert_eq!(verify(&issued.nonce).unwrap(), "k");
+        assert!(verify(&issued.nonce).unwrap_err().contains("already used"));
     }
 
     #[test]
@@ -569,7 +632,7 @@ mod tests {
                 .contains("not for this decision")
         );
         let other_call = HeldBinding {
-            arguments_digest: "sha256:other".into(),
+            bound: json!({ "copy": { "arguments_digest": "sha256:other", "turn_id": "t_1" } }),
             ..held()
         };
         assert!(
@@ -712,7 +775,9 @@ mod tests {
         assert_eq!(challenges.spent.lock().unwrap().len(), 0);
         assert_eq!(verify(&sign(SEED, &first.message)).unwrap(), "k");
         assert_eq!(challenges.spent.lock().unwrap().len(), 1);
-        // A spent challenge is forgotten once it would have expired.
+        // A spent challenge is kept while the process's own clock says it may
+        // still be live, even when the wall clock has moved past its expiry:
+        // a clock set back again cannot bring it back.
         let later = challenges
             .issue(
                 "approval::resolve",
@@ -732,7 +797,12 @@ mod tests {
                 2_000 + CHALLENGE_TTL_MS,
             )
             .unwrap();
-        assert_eq!(challenges.spent.lock().unwrap().len(), 1);
+        assert_eq!(challenges.spent.lock().unwrap().len(), 2);
+        assert!(
+            verify(&sign(SEED, &first.message))
+                .unwrap_err()
+                .contains("already used")
+        );
     }
 
     #[test]

@@ -367,9 +367,8 @@ name: `configuration::set` on this worker's entry (mode defaults, rules,
 (mode, grants). Keep those away from workers you do not trust as you would
 a decider. What binds a decision to a person today is whatever keeps others off the
 connections the list names: for the default, who can run `iii call` against
-the engine. A check of the person on the device that decides (a passkey, for
-example) is what would make it a person's decision, and the gate does not do
-that.
+the engine. To bind a decision to a device instead, set `decider_keys`
+([Signed decisions](#signed-decisions)).
 
 `approval::gate` records which worker put each call in the inbox as
 `held_by` (`harness` through its hook). Only a call the harness's hook held
@@ -471,9 +470,21 @@ not yet answered. A signature counts only as the kind of signature its
 configured key makes, whatever the signature says it is. Every decision function
 (`approval::resolve`, `approve-always`, `set-mode`, `add-always-allow`,
 `remove-always-allow`, `clear-settings`) refuses a call without a valid
-signature with `approval/not_a_decider`, so no decision and no receipt comes
-from a process that does not hold a key. `approval::challenge` itself is open
-only to a caller `deciders` names.
+signature with `approval/not_a_decider`, so the gate's own decision functions
+take no decision, and the gate issues no receipt, for a process that does not
+hold a key. `approval::challenge` is open only to a caller `deciders` names,
+and only while `decider_keys` is set; its message shows the decision, the
+request's digest and the held call's function and namespace, and binds the
+rest (the gate's copy of the call and the stored record, folder requests
+included) without showing it.
+
+What the keys do not cover is the same as above: a worker that can call
+`harness::function::resolve`, write the state worker's pending or settings
+scopes, or `configuration::set` this entry (`decider_keys` included) acts
+around the gate, not through it. Keep those away from untrusted workers by
+the engine's own means; the keys make the gate's decisions the decider's, not
+the engine's other doors. A configuration write that removes the keys is
+logged as an error.
 
 - **Keys:** Ed25519 and ECDSA P-256, plain (a key kept in a Secure Enclave,
   whose device asks for Touch ID) or FIDO2 (`sk-ssh-ed25519@openssh.com`,

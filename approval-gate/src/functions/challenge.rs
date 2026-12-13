@@ -40,7 +40,12 @@ pub async fn handle(deps: &Deps, req: ChallengeRequest) -> Result<Issued, Approv
             "request must be the decision's request object".to_string(),
         ));
     }
-    let held = held_binding(deps, &req.function_id, &req.request);
+    if deps.config().await.decider_keys.is_empty() {
+        return Err(ApprovalError::InvalidPayload(
+            "no decider_keys are set, so decisions need no signature and the gate issues no challenge".to_string(),
+        ));
+    }
+    let held = held_binding(deps, &req.function_id, &req.request).await?;
     deps.challenges
         .issue(
             &req.function_id,
@@ -233,6 +238,46 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(decided["resolved"], json!(true), "{decided}");
+            // And it hands out nothing: no challenge to read anything from.
+            let refused = crate::testkit::call(
+                &stack.iii,
+                "approval::challenge",
+                json!({ "function_id": "approval::resolve", "request": allow() }),
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+            assert!(refused.contains("no decider_keys"), "{refused}");
+        })
+        .await;
+    }
+
+    /// A signature is bound to the stored record as well: one rewritten in
+    /// the state worker since the challenge (here into a folder request for
+    /// the whole disk) refuses it, and nothing is released.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_signature_is_bound_to_the_stored_record() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            hold(&stack).await;
+            with_keys(&stack).await;
+            let issued = challenge(&stack, "approval::resolve", allow()).await;
+            let (mut record, _) = crate::pending::read(stack.iii.as_ref(), "s_1", "c_1")
+                .await
+                .unwrap()
+                .unwrap();
+            record.turn_id = "another-turn".into();
+            crate::pending::put(stack.iii.as_ref(), &record)
+                .await
+                .unwrap();
+            let mut signed = allow();
+            signed["signature"] = json!(sign(issued["message"].as_str().unwrap()));
+            signed["nonce"] = issued["nonce"].clone();
+            let refused = crate::testkit::call(&stack.iii, "approval::resolve", signed)
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(refused.contains("not for this decision"), "{refused}");
+            assert!(log_snapshot(&stack.harness_calls).is_empty());
         })
         .await;
     }
