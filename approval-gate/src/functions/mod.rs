@@ -195,10 +195,18 @@ where
             let id = id.clone();
             async move {
                 require_decider(&deps, &id).await?;
-                require_signature(&deps, &id, &raw).await?;
+                // A resolve is bound to the record it acts on, so its
+                // signature is checked where it reads that record
+                // (`resolve::handle_signed`), not here.
+                if id != RESOLVE_ID {
+                    require_signature(&deps, &id, Some(&raw), None).await?;
+                }
                 let req: Req = serde_json::from_value(crate::signed::unsigned(&raw))
                     .map_err(|e| ApprovalError::InvalidPayload(e.to_string()))?;
-                handler(deps, req).await.map_err(Error::from)
+                crate::functions::resolve::SIGNED
+                    .scope(Some(raw), handler(deps, req))
+                    .await
+                    .map_err(Error::from)
             }
         })
         .description(description)
@@ -335,37 +343,29 @@ fn with_signature(mut schema: Value) -> Value {
     schema
 }
 
-/// What an `approval::resolve` is bound to, if it names a call the gate
-/// holds or a record the inbox stores: the gate's own copy (its turn,
-/// function, namespaces, arguments digest and when it was held) and the
-/// stored record (its kind, folder request, turn, function and namespaces),
-/// so a signature is spent only on the call the person read, and refused
-/// when either changed since its challenge. Other decisions name what they
-/// change in their request, which the signature binds by digest.
-pub async fn held_binding(
-    deps: &Deps,
-    function_id: &str,
-    request: &Value,
-) -> Result<Option<crate::signed::HeldBinding>, ApprovalError> {
-    if function_id != RESOLVE_ID {
-        return Ok(None);
-    }
-    let (Some(session_id), Some(function_call_id)) = (
-        request.get("session_id").and_then(Value::as_str),
-        request.get("function_call_id").and_then(Value::as_str),
-    ) else {
-        return Ok(None);
-    };
-    let copy = deps.held.get(session_id, function_call_id);
-    let record = crate::pending::read(deps.iii.as_ref(), session_id, function_call_id)
-        .await
-        .map_err(|e| ApprovalError::StateUnavailable(format!("pending record read failed: {e}")))?
-        .map(|(record, _)| record);
-    let (function_id, namespace) = match (&copy, &record) {
+/// What an `approval::resolve` is bound to: the gate's own copy of the call
+/// (its turn, function, namespaces, arguments digest and when it was held)
+/// and the stored record the resolve acts on (its kind, folder request,
+/// turn, function and namespaces). The message shows the function, the
+/// namespace, the kind and a folder request's folder; the rest is bound
+/// without being shown. `None` when there is neither.
+pub fn binding_of(
+    copy: Option<crate::held::Held>,
+    record: Option<&crate::types::PendingApprovalRecord>,
+) -> Option<crate::signed::HeldBinding> {
+    let (function_id, namespace) = match (&copy, record) {
         (Some(held), _) => (held.function_id.clone(), held.namespace.clone()),
         (None, Some(record)) => (record.function_id.clone(), record.namespace.clone()),
-        (None, None) => return Ok(None),
+        (None, None) => return None,
     };
+    let shown = serde_json::json!({
+        "function_id": function_id,
+        "namespace": namespace,
+        "kind": record.map(|r| r.kind),
+        "folder": record
+            .and_then(|r| r.access_request.as_ref())
+            .map(|a| a.requested_root.clone()),
+    });
     let bound = serde_json::json!({
         "copy": copy.map(|held| serde_json::json!({
             "turn_id": held.turn_id,
@@ -385,26 +385,58 @@ pub async fn held_binding(
             "pending_at": record.pending_at,
         })),
     });
-    Ok(Some(crate::signed::HeldBinding {
-        function_id,
-        namespace,
-        bound,
-    }))
+    Some(crate::signed::HeldBinding { shown, bound })
+}
+
+/// The binding of the `approval::resolve` `request` names, read now, for a
+/// challenge. Other decisions name what they change in their request, which
+/// the signature binds whole.
+pub async fn held_binding(
+    deps: &Deps,
+    function_id: &str,
+    request: &Value,
+) -> Result<Option<crate::signed::HeldBinding>, ApprovalError> {
+    if function_id != RESOLVE_ID {
+        return Ok(None);
+    }
+    let (Some(session_id), Some(function_call_id)) = (
+        request.get("session_id").and_then(Value::as_str),
+        request.get("function_call_id").and_then(Value::as_str),
+    ) else {
+        return Ok(None);
+    };
+    let record = crate::pending::read(deps.iii.as_ref(), session_id, function_call_id)
+        .await
+        .map_err(|e| ApprovalError::StateUnavailable(format!("pending record read failed: {e}")))?
+        .map(|(record, _)| record);
+    Ok(binding_of(
+        deps.held.get(session_id, function_call_id),
+        record.as_ref(),
+    ))
 }
 
 /// Once `decider_keys` is set, refuse a decision that does not carry a
 /// signature by one of them over the challenge issued for exactly this
-/// request (and, for a held call, the gate's copy of it). With no keys a
-/// decider's name is enough, as before.
+/// request and `held` binding. `signed` is the decision's raw request, with
+/// its `signature` and `nonce`; `None` (a call from inside the gate, which
+/// carries none) is refused while keys are set. With no keys a decider's
+/// name is enough, as before.
 pub async fn require_signature(
     deps: &Deps,
     function_id: &str,
-    request: &Value,
+    signed: Option<&Value>,
+    held: Option<&crate::signed::HeldBinding>,
 ) -> Result<(), ApprovalError> {
     let keys = deps.config().await.decider_keys.clone();
     if keys.is_empty() {
         return Ok(());
     }
+    let needs = || {
+        ApprovalError::NotADecider(format!(
+            "{function_id} needs a signature by a decider key: ask approval::challenge for this request, sign its message, and send signature and nonce with it"
+        ))
+    };
+    let request = signed.ok_or_else(needs)?;
     let field = |name: &str| {
         request
             .get(name)
@@ -415,19 +447,16 @@ pub async fn require_signature(
         field(crate::signed::SIGNATURE_FIELD),
         field(crate::signed::NONCE_FIELD),
     ) else {
-        return Err(ApprovalError::NotADecider(format!(
-            "{function_id} needs a signature by a decider key: ask approval::challenge for this request, sign its message, and send signature and nonce with it"
-        )));
+        return Err(needs());
     };
-    let held = held_binding(deps, function_id, request).await?;
     match deps.challenges.verify(
         function_id,
         request,
-        held.as_ref(),
+        held,
         &nonce,
         &signature,
         &keys,
-        u64::try_from(crate::types::now_ms()).unwrap_or_default(),
+        deps.challenges.now(),
     ) {
         Ok(key) => {
             tracing::info!(function_id, key, "approval-gate took a signed decision");

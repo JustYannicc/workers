@@ -47,12 +47,7 @@ pub async fn handle(deps: &Deps, req: ChallengeRequest) -> Result<Issued, Approv
     }
     let held = held_binding(deps, &req.function_id, &req.request).await?;
     deps.challenges
-        .issue(
-            &req.function_id,
-            &req.request,
-            held,
-            u64::try_from(crate::types::now_ms()).unwrap_or_default(),
-        )
+        .issue(&req.function_id, &req.request, held, deps.challenges.now())
         .map_err(ApprovalError::StateUnavailable)
 }
 
@@ -157,11 +152,28 @@ mod tests {
                 json!("execute")
             );
 
+            // Again: the call is settled, so nothing is there to act on, and
+            // nothing runs twice.
             let again = crate::testkit::call(&stack.iii, "approval::resolve", signed)
+                .await
+                .unwrap();
+            assert_eq!(again["resolved"], json!(false), "{again}");
+            assert_eq!(log_snapshot(&stack.harness_calls).len(), 1);
+
+            // A signed settings decision, sent twice: the second is refused.
+            let mode = json!({ "session_id": "s_2", "mode": "full" });
+            let issued = challenge(&stack, "approval::set-mode", mode.clone()).await;
+            let mut signed = mode;
+            signed["signature"] = json!(sign(issued["message"].as_str().unwrap()));
+            signed["nonce"] = issued["nonce"].clone();
+            crate::testkit::call(&stack.iii, "approval::set-mode", signed.clone())
+                .await
+                .unwrap();
+            let replay = crate::testkit::call(&stack.iii, "approval::set-mode", signed)
                 .await
                 .unwrap_err()
                 .to_string();
-            assert!(again.contains("ask approval::challenge again"), "{again}");
+            assert!(replay.contains("already used"), "{replay}");
         })
         .await;
     }

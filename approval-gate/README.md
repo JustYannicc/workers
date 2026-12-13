@@ -457,34 +457,44 @@ decider_keys:
 3. Send the decision with `"signature": "<the SSHSIG text>"` and
    `"nonce": "<the challenge's nonce>"` added.
 
-The message binds the decision function, the request (by digest) and, for
-`approval::resolve` on a call the gate holds, the gate's own copy of that
-call: its function, namespace and arguments digest. So a signature cannot be
-spent on another call, another request, or twice: a challenge lasts two
-minutes and is spent by the first decision whose signature holds. The gate
-keeps nothing for a challenge it issues (the nonce carries its expiry and a
-MAC, under a secret drawn when the gate starts, over what it binds), and
-records only a decision that verified, so a caller without a key can neither
-fill its memory nor spend another's challenge; a restart voids the challenges
-not yet answered. A signature counts only as the kind of signature its
-configured key makes, whatever the signature says it is. Every decision function
+The message is canonical JSON showing the decision function, the request
+itself (what you will send, without `signature` and `nonce`) and, for
+`approval::resolve`, the call's function, namespace and kind and a folder
+request's folder, so a decider's client can show what is signed. Through the
+nonce it also binds what it does not show: for `approval::resolve`, the
+gate's own copy of the call (its turn, namespaces, arguments digest and when
+it was held) and the stored record. A resolve checks the signature against
+the record it read and acts on, and a receipt comes only from the copy the
+signature was checked against, so a record or copy changed since the
+challenge refuses it. So a signature cannot be spent on another call,
+another request, or twice: a challenge lasts two minutes and is spent by the
+first decision whose signature holds. The gate keeps nothing for a
+challenge it issues (the nonce carries its expiry, on the gate's own clock,
+and a MAC, under a secret drawn when the gate starts, over what it binds),
+and records only a decision that verified, so a caller without a key can
+neither fill its memory nor spend another's challenge, and no change of the
+wall clock brings a spent one back; a restart voids the challenges not yet
+answered. A signature counts only as the kind of signature its configured
+key makes, whatever the signature says it is. Every decision function
 (`approval::resolve`, `approve-always`, `set-mode`, `add-always-allow`,
 `remove-always-allow`, `clear-settings`) refuses a call without a valid
 signature with `approval/not_a_decider`, so the gate's own decision functions
 take no decision, and the gate issues no receipt, for a process that does not
 hold a key. `approval::challenge` is open only to a caller `deciders` names,
-and only while `decider_keys` is set; its message shows the decision, the
-request's digest and the held call's function and namespace, and binds the
-rest (the gate's copy of the call and the stored record, folder requests
-included) without showing it.
+and only while `decider_keys` is set.
 
-What the keys do not cover is the same as above: a worker that can call
-`harness::function::resolve`, write the state worker's pending or settings
-scopes, or `configuration::set` this entry (`decider_keys` included) acts
-around the gate, not through it. Keep those away from untrusted workers by
-the engine's own means; the keys make the gate's decisions the decider's, not
-the engine's other doors. A configuration write that removes the keys is
-logged as an error.
+What the keys do not cover:
+
+- a worker that can call `harness::function::resolve`, write the state
+  worker's pending or settings scopes, or `configuration::set` this entry
+  (`decider_keys` included) acts around the gate, not through it. Keep those
+  away from untrusted workers by the engine's own means; the keys make the
+  gate's decisions the decider's, not the engine's other doors. A
+  configuration write that removes the keys is logged as an error.
+- reading: `approval::list-pending` and `approval::get-pending` (with
+  `full_arguments: true`, the whole arguments of every held call) need only
+  a name `deciders` admits, which any process can take. The challenge shows
+  no arguments digest, but what waits can still be read in full.
 
 - **Keys:** Ed25519 and ECDSA P-256, plain (a key kept in a Secure Enclave,
   whose device asks for Touch ID) or FIDO2 (`sk-ssh-ed25519@openssh.com`,
@@ -496,8 +506,6 @@ logged as an error.
   on it away from anything you would not let decide, as for `deciders` above.
 - **With no keys** nothing changes: a decider's name is enough, and a
   `signature` or `nonce` sent anyway is ignored.
-- **Reading the whole arguments** (`approval::get-pending` with
-  `full_arguments: true`) is not a decision and needs no signature.
 
 ## Approval receipts
 
