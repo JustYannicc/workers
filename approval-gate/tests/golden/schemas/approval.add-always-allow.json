@@ -1,5 +1,5 @@
 {
-  "description": "Add a function to the session's auto-mode trust list (idempotent). Only a caller the gate's `deciders` names (by default `iii call`).",
+  "description": "Add a function to the session's auto-mode trust list (idempotent). Only a caller the gate's `deciders` names (by default `iii call`), and once `decider_keys` is set, with a signature over its `approval::challenge`.",
   "function_id": "approval::add-always-allow",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -15,7 +15,15 @@
           "null"
         ]
       },
+      "nonce": {
+        "description": "The nonce of the challenge the signature answers. Required once `decider_keys` is set.",
+        "type": "string"
+      },
       "session_id": {
+        "type": "string"
+      },
+      "signature": {
+        "description": "An OpenSSH signature (SSHSIG, namespace `approval`) by one of the configured `decider_keys` over the message `approval::challenge` returned for this request. Required once `decider_keys` is set.",
         "type": "string"
       }
     },

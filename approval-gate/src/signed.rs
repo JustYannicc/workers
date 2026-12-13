@@ -7,18 +7,27 @@
 //! decision: the decider asks for a challenge (`approval::challenge`), signs
 //! its message on the device that holds the key (`ssh-keygen -Y sign`, with a
 //! key kept in a Secure Enclave or on a FIDO2 token), and sends the signature
-//! and the challenge's nonce with the decision. A challenge is taken once and
-//! lasts [`CHALLENGE_TTL_MS`]; its message binds the decision function, the
-//! request (by digest), and, for a decision on a held call, the gate's own
-//! copy of that call (its function, namespace and arguments digest), so a
-//! signature cannot be spent on another call, another request, or twice.
+//! and the challenge's nonce with the decision. A challenge lasts
+//! [`CHALLENGE_TTL_MS`] and is spent by the first decision it signs; its
+//! message binds the decision function, the request (by digest), and, for a
+//! decision on a held call, the gate's own copy of that call (its function,
+//! namespace and arguments digest), so a signature cannot be spent on another
+//! call, another request, or twice.
+//!
+//! The gate keeps nothing for a challenge it issues: the nonce carries its
+//! expiry and a MAC, under a secret the process draws once, over what it
+//! binds. Only a decision whose signature holds is recorded (until its
+//! challenge would have expired), so a caller without a key can neither fill
+//! the gate's memory nor spend someone else's challenge.
 //!
 //! With `decider_keys` empty, nothing here applies: decisions need only a
 //! decider's name, as before.
 
 use std::collections::HashMap;
 use std::io::Read;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
+
+use sha2::{Digest, Sha256};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -29,8 +38,6 @@ use ssh_key::{Algorithm, PublicKey, SshSig};
 pub const NAMESPACE: &str = "approval";
 /// How long a challenge may be answered.
 pub const CHALLENGE_TTL_MS: u64 = 120_000;
-/// Challenges kept at once: an older one is dropped first.
-pub const CHALLENGE_LIMIT: usize = 1_000;
 
 /// The request fields a signed decision carries beside its own.
 pub const SIGNATURE_FIELD: &str = "signature";
@@ -106,15 +113,6 @@ pub struct HeldBinding {
     pub arguments_digest: String,
 }
 
-#[derive(Debug, Clone)]
-struct Challenge {
-    function_id: String,
-    request_digest: String,
-    held: Option<HeldBinding>,
-    expires_at: u64,
-    issued: u64,
-}
-
 /// A challenge as the decider receives it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct Issued {
@@ -158,22 +156,70 @@ pub fn message(
     .to_string()
 }
 
-fn fresh_nonce() -> Result<String, String> {
-    let mut bytes = [0u8; 16];
+fn random<const N: usize>() -> Result<[u8; N], String> {
+    let mut bytes = [0u8; N];
     std::fs::File::open("/dev/urandom")
         .and_then(|mut f| f.read_exact(&mut bytes))
         .map_err(|e| format!("no randomness for a challenge: {e}"))?;
-    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+    Ok(bytes)
 }
 
-/// The challenges issued and not yet taken.
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// HMAC-SHA256 (RFC 2104).
+fn hmac(key: &[u8; 32], data: &[u8]) -> [u8; 32] {
+    let mut inner = Sha256::new();
+    let mut outer = Sha256::new();
+    let mut ipad = [0x36u8; 64];
+    let mut opad = [0x5cu8; 64];
+    for (i, k) in key.iter().enumerate() {
+        ipad[i] ^= k;
+        opad[i] ^= k;
+    }
+    inner.update(ipad);
+    inner.update(data);
+    outer.update(opad);
+    outer.update(inner.finalize());
+    outer.finalize().into()
+}
+
+fn same(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+/// What a nonce's MAC covers: everything the challenge binds.
+fn bound(
+    function_id: &str,
+    request_digest: &str,
+    held: Option<&HeldBinding>,
+    random: &str,
+    expires_at: u64,
+) -> Vec<u8> {
+    json!([1, function_id, request_digest, held, random, expires_at])
+        .to_string()
+        .into_bytes()
+}
+
+const NOT_FOR_THIS: &str = "the challenge is not for this decision (its function, request or held call differs, or another gate process issued it): ask approval::challenge again";
+
+/// Issues challenges and remembers the ones a signed decision spent.
 #[derive(Debug, Default)]
 pub struct Challenges {
-    inner: Mutex<HashMap<String, Challenge>>,
-    counter: std::sync::atomic::AtomicU64,
+    secret: OnceLock<[u8; 32]>,
+    spent: Mutex<HashMap<String, u64>>,
 }
 
 impl Challenges {
+    fn secret(&self) -> Result<&[u8; 32], String> {
+        if let Some(secret) = self.secret.get() {
+            return Ok(secret);
+        }
+        let drawn = random::<32>()?;
+        Ok(self.secret.get_or_init(|| drawn))
+    }
+
     /// Issue a challenge for `function_id` with `request` (its unsigned form
     /// is digested), bound to `held` when the decision is on a held call.
     pub fn issue(
@@ -183,38 +229,26 @@ impl Challenges {
         held: Option<HeldBinding>,
         now: u64,
     ) -> Result<Issued, String> {
-        let nonce = fresh_nonce()?;
+        let random = hex(&random::<16>()?);
         let expires_at = now + CHALLENGE_TTL_MS;
         let request_digest = crate::receipts::arguments_digest(&unsigned(request));
+        let tag = hmac(
+            self.secret()?,
+            &bound(
+                function_id,
+                &request_digest,
+                held.as_ref(),
+                &random,
+                expires_at,
+            ),
+        );
+        let nonce = format!("{random}.{expires_at}.{}", hex(&tag));
         let text = message(
             function_id,
             &request_digest,
             held.as_ref(),
             &nonce,
             expires_at,
-        );
-        let issued = self
-            .counter
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let mut inner = self.inner.lock().expect("challenges lock");
-        inner.retain(|_, c| c.expires_at > now);
-        if inner.len() >= CHALLENGE_LIMIT
-            && let Some(oldest) = inner
-                .iter()
-                .min_by_key(|(_, c)| c.issued)
-                .map(|(k, _)| k.clone())
-        {
-            inner.remove(&oldest);
-        }
-        inner.insert(
-            nonce.clone(),
-            Challenge {
-                function_id: function_id.to_string(),
-                request_digest,
-                held,
-                expires_at,
-                issued,
-            },
         );
         Ok(Issued {
             nonce,
@@ -224,9 +258,10 @@ impl Challenges {
         })
     }
 
-    /// Take the challenge `nonce` names (it is gone whether or not the rest
-    /// holds) and check that `signature` is one of `keys` over the message it
-    /// issued for this same decision, request and held call.
+    /// Check that `nonce` is a challenge this process issued for this same
+    /// decision, request and held call, unexpired and unspent, and that
+    /// `signature` is one of `keys` over its message; then spend it. Nothing
+    /// is recorded unless all of that holds.
     #[allow(clippy::too_many_arguments)]
     pub fn verify(
         &self,
@@ -238,52 +273,59 @@ impl Challenges {
         keys: &[DeciderKey],
         now: u64,
     ) -> Result<String, String> {
-        let challenge = self
-            .inner
-            .lock()
-            .expect("challenges lock")
-            .remove(nonce)
-            .ok_or("no such challenge: ask approval::challenge again")?;
-        if challenge.expires_at <= now {
+        let mut parts = nonce.splitn(3, '.');
+        let (Some(random), Some(expires), Some(tag)) = (parts.next(), parts.next(), parts.next())
+        else {
+            return Err("no such challenge: ask approval::challenge again".into());
+        };
+        let expires_at: u64 = expires
+            .parse()
+            .map_err(|_| "no such challenge: ask approval::challenge again".to_string())?;
+        let Some(secret) = self.secret.get() else {
+            return Err("no such challenge: ask approval::challenge again".into());
+        };
+        let request_digest = crate::receipts::arguments_digest(&unsigned(request));
+        let want = hmac(
+            secret,
+            &bound(function_id, &request_digest, held, random, expires_at),
+        );
+        if !same(hex(&want).as_bytes(), tag.as_bytes()) {
+            return Err(NOT_FOR_THIS.into());
+        }
+        if expires_at <= now {
             return Err("the challenge expired: ask approval::challenge again".into());
         }
-        if challenge.function_id != function_id {
-            return Err(format!(
-                "the challenge was for {}, not {function_id}",
-                challenge.function_id
-            ));
-        }
-        let request_digest = crate::receipts::arguments_digest(&unsigned(request));
-        if challenge.request_digest != request_digest {
-            return Err("the request is not the one the challenge was for".into());
-        }
-        if challenge.held.as_ref() != held {
-            return Err("the held call is not the one the challenge was for".into());
-        }
-        let text = message(
-            function_id,
-            &challenge.request_digest,
-            challenge.held.as_ref(),
-            nonce,
-            challenge.expires_at,
-        );
+        let text = message(function_id, &request_digest, held, nonce, expires_at);
         let sig = SshSig::from_pem(signature.trim())
             .map_err(|e| format!("the signature is not an SSHSIG: {e}"))?;
+        let mut signer = None;
         for key in keys {
             let Ok(public) = parse_key(key) else { continue };
+            // The label inside an SSHSIG is the sender's to write; the
+            // configured key says what kind of signature this must be.
+            if sig.algorithm() != public.algorithm() {
+                continue;
+            }
             if public.verify(NAMESPACE, text.as_bytes(), &sig).is_ok() {
-                sk_flags_hold(&sig, key)?;
-                return Ok(key.id.clone());
+                sk_flags_hold(&sig, &public, key)?;
+                signer = Some(key.id.clone());
+                break;
             }
         }
-        Err("the signature is by no decider key".into())
+        let signer = signer.ok_or("the signature is by no decider key")?;
+        let mut spent = self.spent.lock().expect("spent challenges lock");
+        spent.retain(|_, until| *until > now);
+        if spent.insert(nonce.to_string(), expires_at).is_some() {
+            return Err("the challenge was already used: ask approval::challenge again".into());
+        }
+        Ok(signer)
     }
 }
 
 /// For a FIDO2 signature: the person was present, and verified when the key
 /// asks for it. A plain key carries no flags; its device decides.
-fn sk_flags_hold(sig: &SshSig, key: &DeciderKey) -> Result<(), String> {
-    let algorithm = sig.algorithm();
+fn sk_flags_hold(sig: &SshSig, public: &PublicKey, key: &DeciderKey) -> Result<(), String> {
+    let algorithm = public.algorithm();
     if algorithm != Algorithm::SkEd25519 && algorithm != Algorithm::SkEcdsaSha2NistP256 {
         return Ok(());
     }
@@ -314,7 +356,6 @@ fn sk_flags_hold(sig: &SshSig, key: &DeciderKey) -> Result<(), String> {
 mod tests {
     use super::*;
     use ed25519_dalek::Signer;
-    use sha2::{Digest, Sha256};
     use ssh_key::private::Ed25519Keypair;
     use ssh_key::public::{Ed25519PublicKey, KeyData, SkEd25519};
     use ssh_key::{HashAlg, LineEnding, PrivateKey, Signature};
@@ -346,6 +387,16 @@ mod tests {
     /// A FIDO2 (`sk-ssh-ed25519`) signature with these flags, made as a token
     /// makes it: over sha256(application) || flags || counter || sha256(signed data).
     fn sign_sk(seed: [u8; 32], message: &str, flags: u8) -> (DeciderKey, String) {
+        sign_sk_as(seed, message, flags, Algorithm::SkEd25519)
+    }
+
+    /// The same, with the signature's algorithm label set to `label`.
+    fn sign_sk_as(
+        seed: [u8; 32],
+        message: &str,
+        flags: u8,
+        label: Algorithm,
+    ) -> (DeciderKey, String) {
         let signing = ed25519_dalek::SigningKey::from_bytes(&seed);
         let public = SkEd25519::new(Ed25519PublicKey(signing.verifying_key().to_bytes()), "ssh:");
         let signed = SshSig::signed_data(NAMESPACE, HashAlg::Sha512, message.as_bytes()).unwrap();
@@ -360,7 +411,7 @@ mod tests {
             KeyData::SkEd25519(public.clone()),
             NAMESPACE,
             HashAlg::Sha512,
-            Signature::new(Algorithm::SkEd25519, blob).unwrap(),
+            Signature::new(label, blob).unwrap(),
         )
         .unwrap();
         let line = PublicKey::from(KeyData::SkEd25519(public))
@@ -450,7 +501,7 @@ mod tests {
                 .unwrap(),
             "laptop"
         );
-        // Taken: the same signature again is refused.
+        // Spent: the same signature again is refused.
         assert!(
             challenges
                 .verify(
@@ -463,7 +514,7 @@ mod tests {
                     2_000
                 )
                 .unwrap_err()
-                .contains("no such challenge")
+                .contains("already used")
         );
     }
 
@@ -509,13 +560,13 @@ mod tests {
         );
         assert!(
             attempt("approval::set-mode", request(), Some(held()), 2_000, SEED)
-                .contains("was for approval::resolve")
+                .contains("not for this decision")
         );
         let mut deny = request();
         deny["decision"] = json!("deny");
         assert!(
             attempt("approval::resolve", deny, Some(held()), 2_000, SEED)
-                .contains("not the one the challenge was for")
+                .contains("not for this decision")
         );
         let other_call = HeldBinding {
             arguments_digest: "sha256:other".into(),
@@ -529,7 +580,7 @@ mod tests {
                 2_000,
                 SEED
             )
-            .contains("held call is not")
+            .contains("not for this decision")
         );
         assert!(
             attempt(
@@ -599,30 +650,133 @@ mod tests {
     }
 
     #[test]
-    fn challenges_are_bounded() {
+    fn a_signature_labelled_as_another_kind_is_refused() {
+        // A token signature made without the person verified, relabelled
+        // so that it would not be read as a FIDO2 signature.
         let challenges = Challenges::default();
-        let first = challenges
+        let issued = challenges
             .issue("approval::resolve", &request(), None, 1_000)
             .unwrap();
-        for _ in 0..CHALLENGE_LIMIT {
-            challenges
-                .issue("approval::resolve", &request(), None, 1_000)
-                .unwrap();
-        }
-        let signature = sign(SEED, &first.message);
+        let (key, signature) = sign_sk_as(
+            SEED,
+            &issued.message,
+            FLAG_USER_PRESENT,
+            Algorithm::Rsa {
+                hash: Some(HashAlg::Sha256),
+            },
+        );
         assert!(
             challenges
                 .verify(
                     "approval::resolve",
                     &request(),
                     None,
-                    &first.nonce,
+                    &issued.nonce,
                     &signature,
-                    &[key("k", SEED)],
+                    &[key],
                     2_000
                 )
                 .unwrap_err()
-                .contains("no such challenge")
+                .contains("no decider key")
+        );
+    }
+
+    #[test]
+    fn only_a_signed_decision_spends_a_challenge() {
+        let challenges = Challenges::default();
+        let keys = [key("k", SEED)];
+        let first = challenges
+            .issue("approval::resolve", &request(), None, 1_000)
+            .unwrap();
+        // However many are asked for, the gate keeps none of them.
+        for _ in 0..2_000 {
+            challenges
+                .issue("approval::resolve", &request(), None, 1_000)
+                .unwrap();
+        }
+        // A caller who saw the nonce but holds no key spends nothing.
+        let forged = sign(OTHER_SEED, &first.message);
+        let verify = |signature: &str| {
+            challenges.verify(
+                "approval::resolve",
+                &request(),
+                None,
+                &first.nonce,
+                signature,
+                &keys,
+                2_000,
+            )
+        };
+        assert!(verify(&forged).unwrap_err().contains("no decider key"));
+        assert!(verify("x").unwrap_err().contains("not an SSHSIG"));
+        assert_eq!(challenges.spent.lock().unwrap().len(), 0);
+        assert_eq!(verify(&sign(SEED, &first.message)).unwrap(), "k");
+        assert_eq!(challenges.spent.lock().unwrap().len(), 1);
+        // A spent challenge is forgotten once it would have expired.
+        let later = challenges
+            .issue(
+                "approval::resolve",
+                &request(),
+                None,
+                1_000 + CHALLENGE_TTL_MS,
+            )
+            .unwrap();
+        challenges
+            .verify(
+                "approval::resolve",
+                &request(),
+                None,
+                &later.nonce,
+                &sign(SEED, &later.message),
+                &keys,
+                2_000 + CHALLENGE_TTL_MS,
+            )
+            .unwrap();
+        assert_eq!(challenges.spent.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_nonce_from_another_gate_or_made_up_is_no_challenge() {
+        let ours = Challenges::default();
+        let theirs = Challenges::default();
+        ours.issue("approval::resolve", &request(), None, 1_000)
+            .unwrap();
+        let issued = theirs
+            .issue("approval::resolve", &request(), None, 1_000)
+            .unwrap();
+        let signature = sign(SEED, &issued.message);
+        let keys = [key("k", SEED)];
+        let verify = |nonce: &str| {
+            ours.verify(
+                "approval::resolve",
+                &request(),
+                None,
+                nonce,
+                &signature,
+                &keys,
+                2_000,
+            )
+            .unwrap_err()
+        };
+        assert!(verify(&issued.nonce).contains("not for this decision"));
+        assert!(verify("made-up").contains("no such challenge"));
+        // A later expiry written into the nonce breaks its MAC.
+        let mut parts: Vec<&str> = issued.nonce.split('.').collect();
+        let stretched = (issued.expires_at + 600_000).to_string();
+        parts[1] = &stretched;
+        assert!(
+            theirs
+                .verify(
+                    "approval::resolve",
+                    &request(),
+                    None,
+                    &parts.join("."),
+                    &signature,
+                    &keys,
+                    2_000
+                )
+                .unwrap_err()
+                .contains("not for this decision")
         );
     }
 

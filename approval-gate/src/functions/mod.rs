@@ -249,7 +249,12 @@ pub const DECISION_IDS: &[&str] = &[
 
 /// Functions whose payloads carry a held call's whole arguments (or a
 /// decider's view of them): nobody may observe them.
-pub const UNOBSERVABLE_IDS: &[&str] = &[GATE_ID, GET_PENDING_ID, CONSUME_RECEIPT_ID];
+pub const UNOBSERVABLE_IDS: &[&str] = &[
+    GATE_ID,
+    GET_PENDING_ID,
+    CONSUME_RECEIPT_ID,
+    challenge::CHALLENGE_ID,
+];
 
 /// The purges the engine delivers as observer activations. A direct call
 /// would let any worker forge an event and drop live pending calls, their
@@ -300,12 +305,17 @@ fn require_activation(deps: &Deps, function_id: &str) -> Result<(), ApprovalErro
 /// A decision's request format: the request's own, plus the signature and
 /// the challenge's nonce a signed decision carries (see [`crate::signed`]).
 fn signed_request_format<Req: JsonSchema>() -> Value {
-    let mut schema = serde_json::to_value(
-        schemars::r#gen::SchemaSettings::draft07()
-            .into_generator()
-            .into_root_schema_for::<Req>(),
+    with_signature(
+        serde_json::to_value(
+            schemars::r#gen::SchemaSettings::draft07()
+                .into_generator()
+                .into_root_schema_for::<Req>(),
+        )
+        .unwrap_or_default(),
     )
-    .unwrap_or_default();
+}
+
+fn with_signature(mut schema: Value) -> Value {
     if let Some(properties) = schema.get_mut("properties").and_then(Value::as_object_mut) {
         properties.insert(
             crate::signed::SIGNATURE_FIELD.into(),
@@ -325,8 +335,9 @@ fn signed_request_format<Req: JsonSchema>() -> Value {
     schema
 }
 
-/// The gate's own copy of the held call a decision names, if it holds one:
-/// what `approval::resolve` (and `approve-always` on that call) is bound to.
+/// The gate's own copy of the held call an `approval::resolve` names, if it
+/// holds one, which its signature is bound to. Other decisions name what
+/// they change in their request, which the signature binds by digest.
 pub fn held_binding(
     deps: &Deps,
     function_id: &str,
@@ -566,6 +577,10 @@ pub fn catalog() -> Vec<FunctionSpec> {
     vec![
         spec::<HookInput, HookOutput>(GATE_ID, GATE_DESC),
         spec::<HookInput, HookOutput>(FILESYSTEM_ACCESS_WATCH_ID, FILESYSTEM_ACCESS_WATCH_DESC),
+        spec::<challenge::ChallengeRequest, crate::signed::Issued>(
+            challenge::CHALLENGE_ID,
+            challenge::CHALLENGE_DESC,
+        ),
         spec::<ResolveRequest, ResolveResponse>(RESOLVE_ID, RESOLVE_DESC),
         spec::<EvaluateRequest, EvaluateResponse>(EVALUATE_ID, EVALUATE_DESC),
         spec::<ListPendingRequest, ListPendingResponse>(LIST_PENDING_ID, LIST_PENDING_DESC),
@@ -595,6 +610,18 @@ pub fn catalog() -> Vec<FunctionSpec> {
             ON_TURN_COMPLETED_DESC,
         ),
     ]
+    .into_iter()
+    .map(|mut spec| {
+        // A decision registers its request format with the two fields a
+        // signed decision adds (see `registration`).
+        if DECISION_IDS.contains(&spec.function_id) {
+            let signed =
+                with_signature(serde_json::to_value(&spec.request_schema).unwrap_or_default());
+            spec.request_schema = serde_json::from_value(signed).expect("a signed request format");
+        }
+        spec
+    })
+    .collect()
 }
 
 // ---------------------------------------------------------------------------

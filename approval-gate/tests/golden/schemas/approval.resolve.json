@@ -1,5 +1,5 @@
 {
-  "description": "Apply a human decision to a held call: release it for execution (allow) or deliver a denial (deny). Only a caller the gate's `deciders` names (by default `iii call`).",
+  "description": "Apply a human decision to a held call: release it for execution (allow) or deliver a denial (deny). Only a caller the gate's `deciders` names (by default `iii call`), and once `decider_keys` is set, with a signature over its `approval::challenge`.",
   "function_id": "approval::resolve",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -65,6 +65,10 @@
           "null"
         ]
       },
+      "nonce": {
+        "description": "The nonce of the challenge the signature answers. Required once `decider_keys` is set.",
+        "type": "string"
+      },
       "reason": {
         "default": null,
         "description": "Surfaced to the model on deny.",
@@ -74,6 +78,10 @@
         ]
       },
       "session_id": {
+        "type": "string"
+      },
+      "signature": {
+        "description": "An OpenSSH signature (SSHSIG, namespace `approval`) by one of the configured `decider_keys` over the message `approval::challenge` returned for this request. Required once `decider_keys` is set.",
         "type": "string"
       }
     },
