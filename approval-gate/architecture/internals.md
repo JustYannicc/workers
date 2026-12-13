@@ -269,8 +269,9 @@ a record of another kind under a held key `held_by_gate: false`.
 `functions::register` registers `approval::gate`, `approval::get-pending`,
 `approval::receipt::consume` and `approval::challenge` unobservable
 (`UNOBSERVABLE_IDS`), the first three since their payloads carry whole
-arguments, the challenge since what it binds is the decider's alone, and `main` sets `III_DISABLE_TRACE_PAYLOADS=1`
-before the runtime starts unless the operator set it. The two purges
+arguments, the challenge since what it binds is the decider's alone, and
+`main` sets `III_DISABLE_TRACE_PAYLOADS=1` before the runtime starts unless
+the operator set it. The two purges
 (`EVENT_IDS`) run only for an activation through one of the observers
 `functions::observe_purges` created (`Deps::purge_observers`), delivered
 by the engine itself (caller `iii-engine`): a direct call, a delivery

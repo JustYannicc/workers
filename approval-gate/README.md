@@ -398,9 +398,9 @@ and fail closed; it cannot forge one.
 
 The gate keeps the whole arguments of a held call out of its own surface:
 `approval::gate`, `approval::get-pending`, `approval::receipt::consume` and
-`approval::challenge` are registered so that nobody may observe them, and the gate turns off the
-SDK's trace payloads (`III_DISABLE_TRACE_PAYLOADS=1`, unless set otherwise).
-That covers the gate's functions and traces, not the rest of the engine:
+`approval::challenge` are registered so that nobody may observe them, and
+the gate turns off the SDK's trace payloads (`III_DISABLE_TRACE_PAYLOADS=1`,
+unless set otherwise). That covers the gate's functions and traces, not the rest of the engine:
 the harness's own `harness::hook::on-pre-call` can be observed by any worker,
 `approval::filesystem-access-watch` receives a call's arguments and result
 and stays observable, and the policy function and a describer are sent the
@@ -464,8 +464,9 @@ decider_keys:
 
 1. Ask for a challenge with the decision you will send:
    `iii call approval::challenge --json '{"function_id":"approval::resolve","request":{"session_id":"s","function_call_id":"c","decision":"allow"}}'`.
-   The answer holds a `nonce`, an `expires_at` two minutes on, and the exact
-   `message` to sign.
+   The answer holds a `nonce`, an `expires_at` (a wall-clock estimate two
+   minutes on; the nonce's own expiry runs on the gate's uptime), and the
+   exact `message` to sign.
 2. Sign the message in namespace `approval`:
    `printf %s "$message" | ssh-keygen -Y sign -n approval -f ~/.ssh/your_key > sig`.
 3. Send the decision with `"signature": "<the SSHSIG text>"` and
