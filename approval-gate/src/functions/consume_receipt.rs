@@ -670,6 +670,42 @@ mod tests {
         .await;
     }
 
+    /// A release that fails after a follow-up hold replaced the record
+    /// leaves no copy behind: the copy was the call's that ran, and kept, it
+    /// would refuse an allow of the follow-up.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_failed_release_that_left_a_follow_up_forgets_the_copy() {
+        let follow_up = json!({
+            "session_id": "s_1",
+            "turn_id": "t_1",
+            "function_call_id": "c_1",
+            "function_id": "shell::run",
+            "arguments_excerpt": {},
+            "pending_at": 999,
+            "kind": "filesystem_access",
+            "access_request": {
+                "requested_root": "/tmp/project",
+                "attempted_path": "/tmp/project/a",
+                "error_code": "S215",
+            },
+        });
+        let opts = BootOpts::needs_approval()
+            .replacing_pending_on_resolve(follow_up)
+            .failing_function_resolve();
+        with_stack(opts, |stack| async move {
+            hold(&stack, "c_1").await;
+            assert!(stack.deps.held.get("s_1", "c_1").is_some());
+            let failed =
+                resolve::handle(&stack.deps, resolve_req("c_1", ResolveDecision::Allow)).await;
+            assert!(
+                matches!(failed, Err(ApprovalError::HarnessUnavailable(_))),
+                "{failed:?}"
+            );
+            assert!(stack.deps.held.get("s_1", "c_1").is_none());
+        })
+        .await;
+    }
+
     /// A gate that restarted since the hold has no copy of the call: a
     /// person's allow still releases it, without a receipt.
     #[tokio::test(flavor = "multi_thread")]

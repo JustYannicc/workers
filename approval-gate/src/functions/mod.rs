@@ -430,16 +430,17 @@ pub async fn held_binding(
 /// request and `held` binding. `signed` is the decision's raw request, with
 /// its `signature` and `nonce`; `None` (a call from inside the gate, which
 /// carries none) is refused while keys are set. With no keys a decider's
-/// name is enough, as before.
+/// name is enough, as before. Answers whether keys were set, from the one
+/// configuration snapshot it checked against.
 pub async fn require_signature(
     deps: &Deps,
     function_id: &str,
     signed: Option<&Value>,
     held: Option<&crate::signed::HeldBinding>,
-) -> Result<(), ApprovalError> {
+) -> Result<bool, ApprovalError> {
     let keys = deps.config().await.decider_keys.clone();
     if keys.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
     let needs = || {
         ApprovalError::NotADecider(format!(
@@ -470,7 +471,7 @@ pub async fn require_signature(
     ) {
         Ok(key) => {
             tracing::info!(function_id, key, "approval-gate took a signed decision");
-            Ok(())
+            Ok(true)
         }
         Err(why) => {
             tracing::warn!(function_id, "approval-gate refused a decision: {why}");

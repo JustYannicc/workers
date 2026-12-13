@@ -90,23 +90,26 @@ pub async fn handle(deps: &Deps, req: ResolveRequest) -> Result<ResolveResponse,
     let copy = deps.held.get(&req.session_id, &req.function_call_id);
     let binding = super::binding_of(copy.clone(), Some(&record), Some(&stored));
     let signed = SIGNED.try_with(Clone::clone).ok().flatten();
-    super::require_signature(deps, super::RESOLVE_ID, signed.as_ref(), binding.as_ref()).await?;
-    let verified = if deps.config().await.decider_keys.is_empty() {
-        None
-    } else {
-        // Without its own copy (it restarted since the hold), the gate can
-        // show only what the stored record says would run, and anyone who
-        // writes the state worker writes that: a signed allow of such a call
-        // is refused, and a deny still settles it.
+    let keyed =
+        super::require_signature(deps, super::RESOLVE_ID, signed.as_ref(), binding.as_ref())
+            .await?;
+    let verified = if keyed {
+        // Without its own copy (it restarted since the hold, or the copy was
+        // pushed out by newer ones or aged out), the gate can show only what
+        // the stored record says would run, and anyone who writes the state
+        // worker writes that: a signed allow of such a call is refused, and a
+        // deny still settles it.
         if req.decision == ResolveDecision::Allow
             && record.kind == PendingKind::Function
             && copy.is_none()
         {
             return Err(ApprovalError::InvalidPayload(
-                "the gate no longer holds its own copy of this call (it restarted since), so it cannot show what would run; deny it, and the agent can ask again".to_string(),
+                "the gate no longer holds its own copy of this call (it restarted, or the copy was pushed out or aged out), so it cannot show what would run; deny it, and the agent can ask again".to_string(),
             ));
         }
         Some(copy)
+    } else {
+        None
     };
     resolve_record(deps, &req, record, stored, verified).await
 }
@@ -308,6 +311,16 @@ async fn resolve_record(
         Err(e) => {
             if let Some(marked) = &marked {
                 unmark(iii, req, marked, stored).await;
+            }
+            // A follow-up hold (a folder request) may already have replaced
+            // the record before the harness answered: the copy belongs to the
+            // call that ran, and kept, it would refuse an allow of the
+            // follow-up.
+            if let Ok(Some(current)) =
+                pending::get(iii, &req.session_id, &req.function_call_id).await
+                && !same_hold(&current, &record)
+            {
+                deps.held.forget(&req.session_id, &req.function_call_id);
             }
             return Err(ApprovalError::HarnessUnavailable(format!(
                 "harness::function::resolve failed: {e}"
