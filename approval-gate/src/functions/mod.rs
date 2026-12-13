@@ -4,6 +4,7 @@
 //! exercise the exact production code path.
 
 pub mod approve_always;
+pub mod challenge;
 pub mod clear_settings;
 pub mod consume_receipt;
 pub mod evaluate;
@@ -29,6 +30,7 @@ use iii_sdk::{IIIClient, RegisterFunction};
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde_json::Value;
 
 use crate::config::WorkerConfig;
 use crate::configuration::ConfigCell;
@@ -47,7 +49,7 @@ pub const FILESYSTEM_ACCESS_WATCH_ID: &str = "approval::filesystem-access-watch"
 pub const FILESYSTEM_ACCESS_WATCH_DESC: &str = "post_call hook (observer of harness::hook::on-post-call): watch shell::*/coder::* dispatch failures for a jail-scope filesystem_access_request and hold a filesystem_access pending approval for it. Called by the harness only.";
 
 pub const RESOLVE_ID: &str = "approval::resolve";
-pub const RESOLVE_DESC: &str = "Apply a human decision to a held call: release it for execution (allow) or deliver a denial (deny). Only a caller the gate's `deciders` names (by default `iii call`).";
+pub const RESOLVE_DESC: &str = "Apply a human decision to a held call: release it for execution (allow) or deliver a denial (deny). Only a caller the gate's `deciders` names (by default `iii call`), and once `decider_keys` is set, with a signature over its `approval::challenge`.";
 
 pub const LIST_PENDING_ID: &str = "approval::list-pending";
 pub const LIST_PENDING_DESC: &str = "The pending inbox across sessions, with tenancy filters; the catch-up path for notification workers after a restart.";
@@ -56,16 +58,16 @@ pub const GET_PENDING_ID: &str = "approval::get-pending";
 pub const GET_PENDING_DESC: &str = "Read one pending record; null when resolved or unknown.";
 
 pub const SET_MODE_ID: &str = "approval::set-mode";
-pub const SET_MODE_DESC: &str = "Set the session's permission mode (manual / auto / full). Only a caller the gate's `deciders` names (by default `iii call`).";
+pub const SET_MODE_DESC: &str = "Set the session's permission mode (manual / auto / full). Only a caller the gate's `deciders` names (by default `iii call`), and once `decider_keys` is set, with a signature over its `approval::challenge`.";
 
 pub const ADD_ALWAYS_ALLOW_ID: &str = "approval::add-always-allow";
-pub const ADD_ALWAYS_ALLOW_DESC: &str = "Add a function to the session's auto-mode trust list (idempotent). Only a caller the gate's `deciders` names (by default `iii call`).";
+pub const ADD_ALWAYS_ALLOW_DESC: &str = "Add a function to the session's auto-mode trust list (idempotent). Only a caller the gate's `deciders` names (by default `iii call`), and once `decider_keys` is set, with a signature over its `approval::challenge`.";
 
 pub const REMOVE_ALWAYS_ALLOW_ID: &str = "approval::remove-always-allow";
-pub const REMOVE_ALWAYS_ALLOW_DESC: &str = "Remove a function from the session's auto-mode trust list (no-op when absent). Only a caller the gate's `deciders` names (by default `iii call`).";
+pub const REMOVE_ALWAYS_ALLOW_DESC: &str = "Remove a function from the session's auto-mode trust list (no-op when absent). Only a caller the gate's `deciders` names (by default `iii call`), and once `decider_keys` is set, with a signature over its `approval::challenge`.";
 
 pub const APPROVE_ALWAYS_ID: &str = "approval::approve-always";
-pub const APPROVE_ALWAYS_DESC: &str = "Record a per-session 'approve always' grant (honoured in every mode). Only a caller the gate's `deciders` names (by default `iii call`).";
+pub const APPROVE_ALWAYS_DESC: &str = "Record a per-session 'approve always' grant (honoured in every mode). Only a caller the gate's `deciders` names (by default `iii call`), and once `decider_keys` is set, with a signature over its `approval::challenge`.";
 
 pub const EVALUATE_ID: &str = "approval::evaluate";
 pub const EVALUATE_DESC: &str = "Report what approval::gate WOULD decide for a function id (allow / deny / needs_approval) without deciding it: no pending record, no writes. Called by the harness before an agent observes a function with an ordinary function as the target, since an observer's target runs outside any turn and cannot ask a human.";
@@ -77,7 +79,7 @@ pub const GET_SETTINGS_ID: &str = "approval::get-settings";
 pub const GET_SETTINGS_DESC: &str = "Read the session's effective settings (stored record or configuration defaults); never writes.";
 
 pub const CLEAR_SETTINGS_ID: &str = "approval::clear-settings";
-pub const CLEAR_SETTINGS_DESC: &str = "Drop the session's stored settings record (revert to configuration defaults). Only a caller the gate's `deciders` names (by default `iii call`).";
+pub const CLEAR_SETTINGS_DESC: &str = "Drop the session's stored settings record (revert to configuration defaults). Only a caller the gate's `deciders` names (by default `iii call`), and once `decider_keys` is set, with a signature over its `approval::challenge`.";
 
 pub const ON_SESSION_DELETED_ID: &str = "approval::on-session-deleted";
 pub const ON_SESSION_DELETED_DESC: &str =
@@ -101,6 +103,9 @@ pub struct Deps {
     /// The ids of the observers through which the engine delivers the two
     /// purges' events ([`observe_purges`]); a purge runs for no other.
     pub purge_observers: PurgeObservers,
+    /// The challenges issued to deciders and not yet answered (see
+    /// [`crate::signed`]).
+    pub challenges: std::sync::Arc<crate::signed::Challenges>,
 }
 
 /// The ids of this worker's own observers of the purge events.
@@ -181,14 +186,30 @@ where
     let event = EVENT_IDS.contains(&id);
     let observable = !UNOBSERVABLE_IDS.contains(&id);
     let id = id.to_string();
+    if decides {
+        // A decision is read raw, so its signature can be checked against
+        // the very request it signs before the request is decoded.
+        return RegisterFunction::new_async(move |raw: Value| {
+            let deps = deps.clone();
+            let handler = handler.clone();
+            let id = id.clone();
+            async move {
+                require_decider(&deps, &id).await?;
+                require_signature(&deps, &id, &raw).await?;
+                let req: Req = serde_json::from_value(crate::signed::unsigned(&raw))
+                    .map_err(|e| ApprovalError::InvalidPayload(e.to_string()))?;
+                handler(deps, req).await.map_err(Error::from)
+            }
+        })
+        .description(description)
+        .observable(observable)
+        .request_format(signed_request_format::<Req>());
+    }
     RegisterFunction::new_async(move |req: Req| {
         let deps = deps.clone();
         let handler = handler.clone();
         let id = id.clone();
         async move {
-            if decides {
-                require_decider(&deps, &id).await?;
-            }
             if event {
                 require_activation(&deps, &id)?;
             }
@@ -276,6 +297,103 @@ fn require_activation(deps: &Deps, function_id: &str) -> Result<(), ApprovalErro
     }
 }
 
+/// A decision's request format: the request's own, plus the signature and
+/// the challenge's nonce a signed decision carries (see [`crate::signed`]).
+fn signed_request_format<Req: JsonSchema>() -> Value {
+    let mut schema = serde_json::to_value(
+        schemars::r#gen::SchemaSettings::draft07()
+            .into_generator()
+            .into_root_schema_for::<Req>(),
+    )
+    .unwrap_or_default();
+    if let Some(properties) = schema.get_mut("properties").and_then(Value::as_object_mut) {
+        properties.insert(
+            crate::signed::SIGNATURE_FIELD.into(),
+            serde_json::json!({
+                "type": "string",
+                "description": "An OpenSSH signature (SSHSIG, namespace `approval`) by one of the configured `decider_keys` over the message `approval::challenge` returned for this request. Required once `decider_keys` is set."
+            }),
+        );
+        properties.insert(
+            crate::signed::NONCE_FIELD.into(),
+            serde_json::json!({
+                "type": "string",
+                "description": "The nonce of the challenge the signature answers. Required once `decider_keys` is set."
+            }),
+        );
+    }
+    schema
+}
+
+/// The gate's own copy of the held call a decision names, if it holds one:
+/// what `approval::resolve` (and `approve-always` on that call) is bound to.
+pub fn held_binding(
+    deps: &Deps,
+    function_id: &str,
+    request: &Value,
+) -> Option<crate::signed::HeldBinding> {
+    if function_id != RESOLVE_ID {
+        return None;
+    }
+    let session_id = request.get("session_id")?.as_str()?;
+    let function_call_id = request.get("function_call_id")?.as_str()?;
+    deps.held
+        .get(session_id, function_call_id)
+        .map(|held| crate::signed::HeldBinding {
+            function_id: held.function_id.clone(),
+            namespace: held.namespace.clone(),
+            arguments_digest: held.arguments_digest.clone(),
+        })
+}
+
+/// Once `decider_keys` is set, refuse a decision that does not carry a
+/// signature by one of them over the challenge issued for exactly this
+/// request (and, for a held call, the gate's copy of it). With no keys a
+/// decider's name is enough, as before.
+pub async fn require_signature(
+    deps: &Deps,
+    function_id: &str,
+    request: &Value,
+) -> Result<(), ApprovalError> {
+    let keys = deps.config().await.decider_keys.clone();
+    if keys.is_empty() {
+        return Ok(());
+    }
+    let field = |name: &str| {
+        request
+            .get(name)
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    };
+    let (Some(signature), Some(nonce)) = (
+        field(crate::signed::SIGNATURE_FIELD),
+        field(crate::signed::NONCE_FIELD),
+    ) else {
+        return Err(ApprovalError::NotADecider(format!(
+            "{function_id} needs a signature by a decider key: ask approval::challenge for this request, sign its message, and send signature and nonce with it"
+        )));
+    };
+    let held = held_binding(deps, function_id, request);
+    match deps.challenges.verify(
+        function_id,
+        request,
+        held.as_ref(),
+        &nonce,
+        &signature,
+        &keys,
+        u64::try_from(crate::types::now_ms()).unwrap_or_default(),
+    ) {
+        Ok(key) => {
+            tracing::info!(function_id, key, "approval-gate took a signed decision");
+            Ok(())
+        }
+        Err(why) => {
+            tracing::warn!(function_id, "approval-gate refused a decision: {why}");
+            Err(ApprovalError::NotADecider(why))
+        }
+    }
+}
+
 /// Refuse a decision from a caller `deciders` does not name.
 pub async fn require_decider(deps: &Deps, function_id: &str) -> Result<(), ApprovalError> {
     let caller = crate::deciders::caller_name();
@@ -304,6 +422,13 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         FILESYSTEM_ACCESS_WATCH_ID,
         FILESYSTEM_ACCESS_WATCH_DESC,
         |d, r| async move { filesystem_access_watch::handle(&d, r).await },
+    );
+    register(
+        iii,
+        deps,
+        challenge::CHALLENGE_ID,
+        challenge::CHALLENGE_DESC,
+        |d, r| async move { challenge::handle(&d, r).await },
     );
     register(iii, deps, RESOLVE_ID, RESOLVE_DESC, |d, r| async move {
         resolve::handle(&d, r).await

@@ -1,0 +1,239 @@
+//! `approval::challenge` — the message a decider signs for one decision,
+//! once `decider_keys` is set (see [`crate::signed`]).
+//!
+//! The decider names the decision function and the request it will send;
+//! the gate answers a nonce, an expiry and the exact text to sign, bound to
+//! that request and, for `approval::resolve` on a call the gate holds, to the
+//! gate's own copy of the call. Only a caller `deciders` names may ask.
+
+use schemars::JsonSchema;
+use serde::Deserialize;
+use serde_json::Value;
+
+use super::{DECISION_IDS, Deps, held_binding, require_decider};
+use crate::error::ApprovalError;
+use crate::signed::Issued;
+
+pub const CHALLENGE_ID: &str = "approval::challenge";
+pub const CHALLENGE_DESC: &str = "Ask for the message to sign for one decision, once the gate's decider_keys are set: name the decision function and the request you will send; sign the answer's message with a decider key (ssh-keygen -Y sign -n approval) and send signature and nonce with the request. Single use, two minutes. Only a caller the gate's `deciders` names.";
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ChallengeRequest {
+    /// The decision function the signature is for (`approval::resolve`, …).
+    pub function_id: String,
+    /// The request that decision will be sent with, without signature and
+    /// nonce.
+    pub request: Value,
+}
+
+pub async fn handle(deps: &Deps, req: ChallengeRequest) -> Result<Issued, ApprovalError> {
+    require_decider(deps, CHALLENGE_ID).await?;
+    if !DECISION_IDS.contains(&req.function_id.as_str()) {
+        return Err(ApprovalError::InvalidPayload(format!(
+            "{} decides nothing; a challenge is for one of {}",
+            req.function_id,
+            DECISION_IDS.join(", ")
+        )));
+    }
+    if !req.request.is_object() {
+        return Err(ApprovalError::InvalidPayload(
+            "request must be the decision's request object".to_string(),
+        ));
+    }
+    let held = held_binding(deps, &req.function_id, &req.request);
+    deps.challenges
+        .issue(
+            &req.function_id,
+            &req.request,
+            held,
+            u64::try_from(crate::types::now_ms()).unwrap_or_default(),
+        )
+        .map_err(ApprovalError::StateUnavailable)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+    use ssh_key::private::Ed25519Keypair;
+    use ssh_key::{HashAlg, LineEnding, PrivateKey};
+
+    use crate::functions::gate;
+    use crate::signed::{DeciderKey, NAMESPACE};
+    use crate::testkit::{BootOpts, TestStack, hook_input, log_snapshot, with_stack};
+    use crate::types::{HookInput, HookOutput};
+
+    const SEED: [u8; 32] = [7; 32];
+
+    fn private() -> PrivateKey {
+        PrivateKey::from(Ed25519Keypair::from_seed(&SEED))
+    }
+
+    fn sign(message: &str) -> String {
+        private()
+            .sign(NAMESPACE, HashAlg::Sha512, message.as_bytes())
+            .unwrap()
+            .to_pem(LineEnding::LF)
+            .unwrap()
+    }
+
+    async fn with_keys(stack: &TestStack) {
+        let mut cfg = (*stack.config.read().await.clone()).clone();
+        cfg.decider_keys = vec![DeciderKey {
+            id: "laptop".into(),
+            public_key: private().public_key().to_openssh().unwrap(),
+            user_verification: true,
+        }];
+        *stack.config.write().await = std::sync::Arc::new(cfg);
+    }
+
+    async fn hold(stack: &TestStack) {
+        let input: HookInput =
+            serde_json::from_value(hook_input("s_1", "c_1", "shell::run")).unwrap();
+        assert_eq!(
+            crate::testkit::as_harness(gate::handle(&stack.deps, input))
+                .await
+                .unwrap(),
+            HookOutput::Hold
+        );
+    }
+
+    fn allow() -> serde_json::Value {
+        json!({ "session_id": "s_1", "function_call_id": "c_1", "decision": "allow" })
+    }
+
+    async fn challenge(
+        stack: &TestStack,
+        function_id: &str,
+        request: serde_json::Value,
+    ) -> serde_json::Value {
+        crate::testkit::call(
+            &stack.iii,
+            "approval::challenge",
+            json!({ "function_id": function_id, "request": request }),
+        )
+        .await
+        .unwrap()
+    }
+
+    /// Once decider_keys is set, a decision without a signature is refused,
+    /// one signed over its own challenge is taken, and the same signature
+    /// is not taken twice.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn once_keys_are_set_a_decision_needs_its_own_signature() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            hold(&stack).await;
+            with_keys(&stack).await;
+            for (function_id, payload) in [
+                ("approval::resolve", allow()),
+                (
+                    "approval::set-mode",
+                    json!({ "session_id": "s_1", "mode": "full" }),
+                ),
+            ] {
+                let refused = crate::testkit::call(&stack.iii, function_id, payload)
+                    .await
+                    .unwrap_err()
+                    .to_string();
+                assert!(refused.contains("approval/not_a_decider"), "{refused}");
+                assert!(refused.contains("needs a signature"), "{refused}");
+            }
+            assert!(log_snapshot(&stack.harness_calls).is_empty());
+
+            let issued = challenge(&stack, "approval::resolve", allow()).await;
+            let mut signed = allow();
+            signed["signature"] = json!(sign(issued["message"].as_str().unwrap()));
+            signed["nonce"] = issued["nonce"].clone();
+            let decided = crate::testkit::call(&stack.iii, "approval::resolve", signed.clone())
+                .await
+                .unwrap();
+            assert_eq!(decided["resolved"], json!(true), "{decided}");
+            assert_eq!(
+                log_snapshot(&stack.harness_calls)[0]["action"],
+                json!("execute")
+            );
+
+            let again = crate::testkit::call(&stack.iii, "approval::resolve", signed)
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(again.contains("no such challenge"), "{again}");
+        })
+        .await;
+    }
+
+    /// The signature is bound to the gate's own copy of the held call: a
+    /// copy that changed (here, forgotten) since the challenge refuses it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_signature_is_bound_to_the_gate_s_copy_of_the_call() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            hold(&stack).await;
+            with_keys(&stack).await;
+            let issued = challenge(&stack, "approval::resolve", allow()).await;
+            assert!(
+                issued["message"].as_str().unwrap().contains("shell::run"),
+                "{issued}"
+            );
+            stack.deps.held.forget("s_1", "c_1");
+            let mut signed = allow();
+            signed["signature"] = json!(sign(issued["message"].as_str().unwrap()));
+            signed["nonce"] = issued["nonce"].clone();
+            let refused = crate::testkit::call(&stack.iii, "approval::resolve", signed)
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(refused.contains("held call is not the one"), "{refused}");
+            assert!(log_snapshot(&stack.harness_calls).is_empty());
+        })
+        .await;
+    }
+
+    /// Only a decider may ask for a challenge, and only for a decision.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_challenge_is_for_a_decider_and_a_decision() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            with_keys(&stack).await;
+            let refused = crate::testkit::call(
+                &stack.iii,
+                "approval::challenge",
+                json!({ "function_id": "approval::list-pending", "request": {} }),
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+            assert!(refused.contains("decides nothing"), "{refused}");
+
+            let other = iii_sdk::register_worker(&stack.url, crate::testkit::named("some-worker"));
+            crate::testkit::call(&other, "approval::list-pending", json!({}))
+                .await
+                .unwrap();
+            let refused = crate::testkit::call(
+                &other,
+                "approval::challenge",
+                json!({ "function_id": "approval::resolve", "request": allow() }),
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+            assert!(refused.contains("approval/not_a_decider"), "{refused}");
+            other.shutdown();
+        })
+        .await;
+    }
+
+    /// With no keys a decider's name is enough, as before: a signature and
+    /// nonce sent anyway are ignored.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn without_keys_a_decider_needs_no_signature() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            hold(&stack).await;
+            let mut stray = allow();
+            stray["signature"] = json!("not checked");
+            stray["nonce"] = json!("none");
+            let decided = crate::testkit::call(&stack.iii, "approval::resolve", stray)
+                .await
+                .unwrap();
+            assert_eq!(decided["resolved"], json!(true), "{decided}");
+        })
+        .await;
+    }
+}

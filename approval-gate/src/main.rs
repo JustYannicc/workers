@@ -215,6 +215,7 @@ async fn run() -> Result<()> {
         receipts: Default::default(),
         held: Default::default(),
         purge_observers: Default::default(),
+        challenges: Default::default(),
     });
 
     functions::register_all(&iii, &deps);
