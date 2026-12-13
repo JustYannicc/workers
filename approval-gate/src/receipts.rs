@@ -328,6 +328,23 @@ impl Drop for Issued {
 
 #[cfg(test)]
 mod tests {
+    /// The digest a decider's client recomputes from the arguments it showed
+    /// (iii-private's server/lib/approve.py computes the same constant for
+    /// this fixture): keys sorted by bytes, an integral float as an integer,
+    /// -0.0 as 0, non-ASCII as is, a control character escaped, and the
+    /// engine's caller id left out.
+    #[test]
+    fn the_digest_a_client_recomputes() {
+        let fixture: serde_json::Value = serde_json::from_str(
+            r#"{"b": [1, 2.0, "x\u001b\u00e9"], "a": {"\u00e9": true, "z": null, "Z": -0.0}, "n": 1.5, "_caller_worker_id": "w"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            super::arguments_digest(&fixture),
+            "sha256:5a38ef6c468509d96fad55f88fb359545f8865a68b164ce440b4fe6534855212"
+        );
+    }
+
     use serde_json::json;
 
     use super::*;
