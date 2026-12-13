@@ -261,6 +261,12 @@ pub struct WorkerConfig {
     #[serde(default = "crate::deciders::default_deciders")]
     #[schemars(schema_with = "deciders_schema")]
     pub deciders: Vec<String>,
+    /// Public keys whose signature every decision needs once one is set
+    /// (see [`crate::signed`]): a decider asks `approval::challenge`, signs
+    /// its message with one of these keys and sends the signature with the
+    /// decision. Empty: a decider's name is enough, as before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub decider_keys: Vec<crate::signed::DeciderKey>,
 }
 
 impl WorkerConfig {
@@ -300,6 +306,7 @@ impl WorkerConfig {
     fn validated(self) -> Result<Self, String> {
         self.never_patterns().map_err(|e| format!("never: {e}"))?;
         crate::deciders::check(&self.deciders).map_err(|e| format!("deciders: {e}"))?;
+        crate::signed::check_keys(&self.decider_keys).map_err(|e| format!("decider_keys: {e}"))?;
         self.always_ask_patterns()
             .map_err(|e| format!("always_ask: {e}"))?;
         if let Some(policy) = &self.policy {
@@ -454,6 +461,7 @@ impl Default for WorkerConfig {
             never: Vec::new(),
             always_ask: Vec::new(),
             deciders: crate::deciders::default_deciders(),
+            decider_keys: Vec::new(),
         }
     }
 }

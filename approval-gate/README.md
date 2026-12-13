@@ -433,6 +433,55 @@ that consumes a receipt refuses such a call, since no receipt was issued.
 Authenticating each worker's connection is the engine's to do, and until it
 does, nothing in this worker can stand in for it.
 
+### Signed decisions
+
+A name in `deciders` says which connection made a call, and any process that
+reaches the engine may choose that name. With `decider_keys` set, a decision
+also needs a signature by one of those keys over exactly that decision, made
+on the device that holds the key:
+
+```yaml
+decider_keys:
+  - id: laptop
+    public_key: "ecdsa-sha2-nistp256 AAAA… laptop"   # a Secure Enclave key
+  - id: token
+    public_key: "sk-ecdsa-sha2-nistp256@openssh.com AAAA… token"   # a FIDO2 key
+    user_verification: true    # default: the token must verify the person too
+```
+
+1. Ask for a challenge with the decision you will send:
+   `iii call approval::challenge --json '{"function_id":"approval::resolve","request":{"session_id":"s","function_call_id":"c","decision":"allow"}}'`.
+   The answer holds a `nonce`, an `expires_at` two minutes on, and the exact
+   `message` to sign.
+2. Sign the message in namespace `approval`:
+   `printf %s "$message" | ssh-keygen -Y sign -n approval -f ~/.ssh/your_key > sig`.
+3. Send the decision with `"signature": "<the SSHSIG text>"` and
+   `"nonce": "<the challenge's nonce>"` added.
+
+The message binds the decision function, the request (by digest) and, for
+`approval::resolve` on a call the gate holds, the gate's own copy of that
+call: its function, namespace and arguments digest. So a signature cannot be
+spent on another call, another request, or twice: a challenge is taken once,
+whether or not the rest holds, and lasts two minutes. Every decision function
+(`approval::resolve`, `approve-always`, `set-mode`, `add-always-allow`,
+`remove-always-allow`, `clear-settings`) refuses a call without a valid
+signature with `approval/not_a_decider`, so no decision and no receipt comes
+from a process that does not hold a key. `approval::challenge` itself is open
+only to a caller `deciders` names.
+
+- **Keys:** Ed25519 and ECDSA P-256, plain (a key kept in a Secure Enclave,
+  whose device asks for Touch ID) or FIDO2 (`sk-ssh-ed25519@openssh.com`,
+  `sk-ecdsa-sha2-nistp256@openssh.com`). A FIDO2 signature must say the person
+  touched the token, and, unless `user_verification: false`, that the token
+  verified them (create the key with `ssh-keygen -O verify-required`). A plain
+  key carries no such flags; its device decides how it asks.
+- **Who may change the keys:** whoever writes this entry. Keep `configuration::set`
+  on it away from anything you would not let decide, as for `deciders` above.
+- **With no keys** nothing changes: a decider's name is enough, and a
+  `signature` or `nonce` sent anyway is ignored.
+- **Reading the whole arguments** (`approval::get-pending` with
+  `full_arguments: true`) is not a decision and needs no signature.
+
 ## Approval receipts
 
 No function can tell from its call whether a person allowed it: a call
