@@ -232,15 +232,18 @@ async fn run() -> Result<()> {
     // env-expanded config. `configuration` is a required boot dependency.
     // Under --pinned an entry that cannot be registered (a reply too deep to
     // read, a worker that is down) does not stop the gate: it runs on the pin.
+    configuration::register_identity(&iii);
     let registered = match &seed_unreadable {
-        Some(e) => Err(e.clone()),
-        None => configuration::register_config(&iii, seed.as_ref()).await,
+        Some(e) => Err(("not read", e.clone())),
+        None => configuration::ensure_entry(&iii, seed.as_ref())
+            .await
+            .map_err(|e| ("not registered", e)),
     };
     let cfg = match registered {
-        Err(e) if pinned.pinned.pinned => {
-            configuration::start_on_the_pin(&pinned, seed.as_ref(), &e)
+        Err((what, e)) if pinned.pinned.pinned => {
+            configuration::start_on_the_pin(&pinned, seed.as_ref(), what, &e)
         }
-        Err(e) => {
+        Err((_, e)) => {
             return Err(anyhow::Error::msg(configuration::kind_only(&e)))
                 .context("registering approval-gate configuration schema");
         }

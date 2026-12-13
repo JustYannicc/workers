@@ -99,6 +99,14 @@ struct ConfigurationIdentityResponse {
 /// the instance's identity in its namespace so UI policy edits cannot target
 /// another project's configuration.
 pub async fn register_config(iii: &IIIClient, seed: Option<&WorkerConfig>) -> Result<(), String> {
+    register_identity(iii);
+    ensure_entry(iii, seed).await
+}
+
+/// Register `approval-gate::configuration-id`, which the console uses to find
+/// this instance's entry. It stores nothing, so it is registered on every
+/// start, a start on the pin included.
+pub fn register_identity(iii: &IIIClient) {
     iii.register_function(
         "approval-gate::configuration-id",
         RegisterFunction::new(|_request: ConfigurationIdentityRequest| {
@@ -111,7 +119,6 @@ pub async fn register_config(iii: &IIIClient, seed: Option<&WorkerConfig>) -> Re
         )
         .metadata(json!({ "internal": true })),
     );
-    ensure_entry(iii, seed).await
 }
 
 /// Register the entry's schema and, when nothing is stored, the seed (else
@@ -226,11 +233,23 @@ pub(crate) fn recover_after(
         loop {
             tokio::time::sleep(wait).await;
             wait = (wait * 2).min(Duration::from_secs(300));
-            if seed_failed && !matches!(config_is_stored(&iii).await, Ok(true)) {
-                pinned.stored_entry(Some(
-                    "still not applied (the seed did not load and no entry can be read)".into(),
-                ));
-                continue;
+            if seed_failed {
+                let note = match config_is_stored(&iii).await {
+                    Ok(true) => None,
+                    Ok(false) => Some("the seed did not load and no entry is stored".to_string()),
+                    Err(e) => Some(format!(
+                        "the seed did not load and the entry cannot be read ({})",
+                        refusal_kind(&e)
+                    )),
+                };
+                if let Some(note) = note {
+                    tracing::warn!(note = %note, "approval-gate's configuration entry still not applied; running on the pin");
+                    pinned.stored_entry(Some(format!("still not applied ({note})")));
+                    continue;
+                }
+                // An entry can still be moved away between this read and the
+                // ensure below; no client-side read closes that race, and the
+                // pin bounds what it costs.
             }
             if let Err(e) = ensure_entry(&iii, seed.as_ref()).await {
                 let kind = refusal_kind(&e);
@@ -255,14 +274,16 @@ pub(crate) fn recover_after(
 pub fn start_on_the_pin(
     pinned: &PinState,
     fallback: Option<&WorkerConfig>,
+    what: &str,
     error: &str,
 ) -> WorkerConfig {
     let kind = refusal_kind(error);
     tracing::error!(
         kind = %kind,
-        "approval-gate's configuration entry could not be registered; running on the pinned file over the seed"
+        what,
+        "approval-gate's configuration entry could not be used; running on the pinned file over the seed"
     );
-    pinned.stored_entry(Some(format!("at start: not registered ({kind})")));
+    pinned.stored_entry(Some(format!("at start: {what} ({kind})")));
     pinned.apply(fallback.cloned().unwrap_or_default())
 }
 
