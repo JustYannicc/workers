@@ -482,7 +482,11 @@ not be read at all. Without `--pinned` any such
 failure stops the start, as before. A running gate whose reload cannot read
 the entry (a timeout, a worker restarting) keeps what it had and tries again
 the same way, after 30 s, doubling, until the entry is applied, which clears
-the note; one such retry runs at a time. A reload that finds a value it
+the note; one such retry runs at a time. Once an entry has been applied (at
+start, by a reload or by a retry), a gone entry is waited for: nothing is
+registered, the floor it ran on stays, and the note reads `still not applied
+(the entry it ran on is gone and no entry is stored)` until an entry is stored
+again. A reload that finds a value it
 refuses keeps what it had until the entry next changes. A seed that does not
 load, with an entry that cannot be read or with nothing stored, starts the
 gate on its pin over the built-in defaults,
