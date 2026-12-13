@@ -595,6 +595,7 @@ mod tests {
         let cfg = crate::configuration::start_on_the_pin(
             &state,
             Some(&seed),
+            "not registered",
             "configuration::ensure failed after 3 attempts: invocation timed out",
         );
         assert_eq!(cfg.grant_reask_limit, 7);
