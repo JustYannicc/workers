@@ -10,9 +10,9 @@
 //! A name is not a person. It says which connection made the call, and a
 //! worker can connect under any name that is free. What binds a decision to
 //! a person is whatever keeps others off the connections a list names: today
-//! that is who can run `iii call` against the engine. A check of the person
-//! themselves (a passkey on the device that decides) is what would make it
-//! a person's decision.
+//! that is who can run `iii call` against the engine, unless `decider_keys`
+//! is set: then each decision also needs a signature made on the decider's
+//! own device (see [`crate::signed`]).
 
 /// Never deciders, whatever the configuration says: the workers that run
 /// agents (a decision an agent can make is no decision), and the engine,

@@ -161,6 +161,27 @@ async fn resolve_record(
         ));
     }
 
+    // The gate holds a copy only of a function call: a record under that
+    // key that claims to be something else (a folder request, say) was
+    // rewritten in the state worker, and an allow would grant what the
+    // person never read.
+    if req.decision == ResolveDecision::Allow
+        && record.kind != PendingKind::Function
+        && deps
+            .held
+            .get(&req.session_id, &req.function_call_id)
+            .is_some()
+    {
+        tracing::warn!(
+            session_id = %req.session_id,
+            function_call_id = %req.function_call_id,
+            "allow refused: the inbox record is no function call, but the gate held one there"
+        );
+        return Err(ApprovalError::InvalidPayload(
+            "the pending record does not match the call the gate held; deny it instead".to_string(),
+        ));
+    }
+
     // `never` is lifted by nothing, a person's allow included: a call whose
     // function was put in the floor while it waited is refused at release,
     // as a redelivered step would be. With both floor lists empty this is
