@@ -110,6 +110,9 @@ pub struct Deps {
     pub challenges: std::sync::Arc<crate::signed::Challenges>,
     /// What the gate pinned at start (see [`crate::pinned`]).
     pub pinned: std::sync::Arc<crate::pinned::PinState>,
+    /// The floor of the snapshot last read, compiled once (see
+    /// [`crate::floor`]).
+    pub floor: crate::floor::FloorCache,
 }
 
 /// The ids of this worker's own observers of the purge events.
@@ -148,6 +151,12 @@ impl Deps {
     /// snapshots already taken.
     pub async fn config(&self) -> Arc<WorkerConfig> {
         self.config.read().await.clone()
+    }
+
+    /// The compiled floor of `cfg`, a snapshot [`Self::config`] returned:
+    /// compiled the first time that snapshot is seen.
+    pub fn floor(&self, cfg: &Arc<WorkerConfig>) -> Arc<crate::floor::CompiledFloor> {
+        self.floor.get(cfg)
     }
 }
 

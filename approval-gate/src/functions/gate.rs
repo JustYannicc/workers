@@ -79,6 +79,7 @@ pub async fn handle(deps: &Deps, input: HookInput) -> Result<HookOutput, Approva
     //    outage degrades to the configuration defaults: safe, because the
     //    default never widens beyond what the deployment configured.
     let cfg = deps.config().await;
+    let floor = deps.floor(&cfg);
 
     // With a policy configured, a redelivered step for a call already held
     // holds again before the ladder can ask the policy a second time. Without
@@ -98,7 +99,7 @@ pub async fn handle(deps: &Deps, input: HookInput) -> Result<HookOutput, Approva
     };
     let mut asker = Asker::Gate;
     if cfg.policy.is_some() {
-        if let Some(denial) = ladder::floor_denial(&cfg, &view) {
+        if let Some(denial) = ladder::floor_denial(&cfg, &floor, &view) {
             let reason = denial_reason(&call, denial);
             retire_held(deps, &input, &call, &reason).await;
             return Ok(deny(&reason));
@@ -142,7 +143,7 @@ pub async fn handle(deps: &Deps, input: HookInput) -> Result<HookOutput, Approva
     // 3-6. The `never` / `always_ask` floor, mode / allow-list
     //      short-circuits, the inline rules, then the policy function for a
     //      call no rule matched (see `ladder`).
-    match ladder::decide(&cfg, &effective, &view, deps.iii.as_ref(), asker).await {
+    match ladder::decide(&cfg, &floor, &effective, &view, deps.iii.as_ref(), asker).await {
         Outcome::Allow => Ok(HookOutput::Continue),
         Outcome::Deny(denial) => {
             let floor = matches!(

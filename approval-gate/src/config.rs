@@ -106,6 +106,7 @@ fn floor_schema(description: &str) -> schemars::schema::Schema {
     serde_json::from_value(json!({
         "type": "array",
         "description": description,
+        "maxItems": crate::floor::MAX_FLOOR_ENTRIES,
         "items": {
             "type": "string",
             "minLength": 1,
@@ -123,7 +124,7 @@ fn floor_schema(description: &str) -> schemars::schema::Schema {
 
 fn never_schema(_gen: &mut schemars::r#gen::SchemaGenerator) -> schemars::schema::Schema {
     floor_schema(
-        "Functions an agent may never call on this deployment: denied in every mode (manual, auto and full), and no grant lifts it. Checked right after the human-only defense, before mode, grants, `rules` and `policy`. Wins over `always_ask`. While this list or `always_ask` is non-empty, configuration writes (`configuration::set`, `ensure`, `register`, `migrate`) are denied to agents in every mode too, so no agent rewrites this entry through them; keep anything else that can change the stored entry (its files, a shell) away from agents.\n\nA list with an invalid pattern is refused as a whole: the worker does not boot with it, and a hot reload keeps the last good configuration.",
+        "Functions an agent may never call on this deployment: denied in every mode (manual, auto and full), and no grant lifts it. Checked right after the human-only defense, before mode, grants, `rules` and `policy`. Wins over `always_ask`. While this list or `always_ask` is non-empty, configuration writes (`configuration::set`, `ensure`, `register`, `migrate`) are denied to agents in every mode too, so no agent rewrites this entry through them; keep anything else that can change the stored entry (its files, a shell) away from agents.\n\nA list with an invalid pattern, or with more than 4096 entries, is refused as a whole: the worker does not boot with it, and a hot reload keeps the last good configuration.",
     )
 }
 
@@ -141,7 +142,7 @@ Default: [\"iii-cli:call\"], so a decision is made with `iii call approval::reso
 
 fn always_ask_schema(_gen: &mut schemars::r#gen::SchemaGenerator) -> schemars::schema::Schema {
     floor_schema(
-        "Functions a person must approve every time: held in every mode (manual, auto and full), even when a rule or the auto-mode trust list allows them. Only an `approved_always` grant for that exact function in the session lets a call through, whenever it was made (`approval::approve-always`, which a console calls when a person picks \"approve always\" on a prompt).\n\nA list with an invalid pattern is refused as a whole: the worker does not boot with it, and a hot reload keeps the last good configuration.",
+        "Functions a person must approve every time: held in every mode (manual, auto and full), even when a rule or the auto-mode trust list allows them. Only an `approved_always` grant for that exact function in the session lets a call through, whenever it was made (`approval::approve-always`, which a console calls when a person picks \"approve always\" on a prompt).\n\nA list with an invalid pattern, or with more than 4096 entries, is refused as a whole: the worker does not boot with it, and a hot reload keeps the last good configuration.",
     )
 }
 
@@ -312,6 +313,17 @@ impl WorkerConfig {
     }
 
     fn validated(self) -> Result<Self, String> {
+        // Bounded before anything compiles: the floor is compiled for every
+        // new snapshot, inside the pre-call hook's budget.
+        for (name, list) in [("never", &self.never), ("always_ask", &self.always_ask)] {
+            if list.len() > crate::floor::MAX_FLOOR_ENTRIES {
+                return Err(format!(
+                    "{name}: {} entries, more than the {} a floor list may hold",
+                    list.len(),
+                    crate::floor::MAX_FLOOR_ENTRIES
+                ));
+            }
+        }
         self.never_patterns().map_err(|e| format!("never: {e}"))?;
         crate::deciders::check(&self.deciders).map_err(|e| format!("deciders: {e}"))?;
         crate::signed::check_keys(&self.decider_keys).map_err(|e| format!("decider_keys: {e}"))?;
@@ -816,6 +828,33 @@ mod tests {
                 "{field}"
             );
             assert_eq!(list["default"], json!([]), "{field}");
+            assert_eq!(
+                list["maxItems"],
+                json!(crate::floor::MAX_FLOOR_ENTRIES),
+                "{field}"
+            );
+        }
+    }
+
+    /// A floor list past the cap is refused as a whole, as a list with a bad
+    /// pattern is; at the cap it loads.
+    #[test]
+    fn a_floor_list_past_the_cap_is_refused() {
+        // Exact ids: a glob compiles to a regular expression, which the cap
+        // bounds too but which makes a debug test slow.
+        let ids = |n: usize| (0..n).map(|i| format!("ns{i}::x")).collect::<Vec<_>>();
+        for field in ["never", "always_ask"] {
+            let at =
+                WorkerConfig::from_json(&json!({ field: ids(crate::floor::MAX_FLOOR_ENTRIES) }));
+            assert!(at.is_ok(), "{field}: {at:?}");
+            let past = WorkerConfig::from_json(
+                &json!({ field: ids(crate::floor::MAX_FLOOR_ENTRIES + 1) }),
+            )
+            .unwrap_err();
+            assert!(
+                past.starts_with(&format!("{field}: 4097 entries")),
+                "{past}"
+            );
         }
     }
 

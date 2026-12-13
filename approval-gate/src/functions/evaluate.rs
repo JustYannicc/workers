@@ -50,6 +50,7 @@ pub async fn handle(deps: &Deps, req: EvaluateRequest) -> Result<EvaluateRespons
     }
 
     let cfg = deps.config().await;
+    let floor = deps.floor(&cfg);
     // Tolerant read like the gate's: a state outage degrades to configuration
     // defaults rather than failing the probe open.
     let stored = settings::read_tolerant(deps.iii.as_ref(), &req.session_id).await;
@@ -66,7 +67,15 @@ pub async fn handle(deps: &Deps, req: EvaluateRequest) -> Result<EvaluateRespons
         implicit_namespace: req.implicit_namespace.as_deref(),
         arguments: &arguments,
     };
-    let outcome = ladder::decide(&cfg, &effective, &view, deps.iii.as_ref(), Asker::Probe).await;
+    let outcome = ladder::decide(
+        &cfg,
+        &floor,
+        &effective,
+        &view,
+        deps.iii.as_ref(),
+        Asker::Probe,
+    )
+    .await;
     Ok(response(&req.function_id, outcome))
 }
 
