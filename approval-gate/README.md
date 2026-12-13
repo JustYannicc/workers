@@ -590,7 +590,11 @@ keys make the gate's decisions the decider's.
   function, namespace, kind and folder, and `arguments_digest`, the digest
   (`sha256:` of the canonical JSON) of the arguments as `approval::get-pending`
   shows them whole, credential values hidden, so a client can recompute it
-  from what it displayed. A resolve's answer has `floor_refusal` when the
+  from what it displayed. Numbers are written as `serde_json` writes them:
+  an integral value within 2^53 as an integer (`2.0` as `2`, `-0.0` as `0`),
+  any other float in the shortest form that reads back, a plain decimal from
+  1e-5 up to below 1e16 (`0.00001`, `123456789012.25`) and an exponent
+  outside it, with `+` on a positive one (`1e+21`, `1e-6`). A resolve's answer has `floor_refusal` when the
   floor turned an allow into a refusal.
 - **With no keys** a decider's name is enough, and a `signature` or `nonce`
   sent anyway is ignored. Two things changed for everyone: an allow of a
