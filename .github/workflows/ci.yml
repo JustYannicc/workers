@@ -370,8 +370,8 @@ jobs:
 
       # iii-cloud: its real-engine tests (delivery, traces: a secret value is
       # not recorded) need III_ENGINE_BIN. Under CI=true they fail without it.
-      - name: Install pinned iii engine (iii-cloud)
-        if: matrix.worker == 'iii-cloud'
+      - name: Install pinned iii engine (iii-cloud, approval-gate)
+        if: matrix.worker == 'iii-cloud' || matrix.worker == 'approval-gate'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -383,6 +383,18 @@ jobs:
           [[ -x "$engine_bin" ]] || { echo "::error::iii engine is not executable"; exit 3; }
           echo "III_ENGINE_BIN=$engine_bin" >> "$GITHUB_ENV"
           iii --version
+
+      # approval-gate: its engine tests also need the state worker, and its
+      # harness tests the queue, session-manager and harness workers, built
+      # from this checkout. Under CI=true they fail without them.
+      - name: Build the workers approval-gate's engine tests run
+        if: matrix.worker == 'approval-gate'
+        run: |
+          set -euo pipefail
+          for w in state queue session-manager harness; do
+            cargo build --locked --manifest-path "$GITHUB_WORKSPACE/$w/Cargo.toml"
+          done
+          echo "III_STATE_BIN=$GITHUB_WORKSPACE/state/target/debug/state" >> "$GITHUB_ENV"
 
       - name: Run tests
         if: matrix.worker != 'browser' && matrix.worker != 'sandbox-libkrun'

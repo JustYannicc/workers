@@ -58,6 +58,55 @@ pub struct Pinned {
     pub policy: Option<PolicyConfig>,
 }
 
+/// What the gate pinned, and whether the stored entry it last read was
+/// refused (it did not parse or validate): the gate then runs on the pinned
+/// file over the built-in defaults, and says so through `approval::pinned`.
+#[derive(Debug, Default)]
+pub struct PinState {
+    pub pinned: Pinned,
+    refused: std::sync::Mutex<Option<String>>,
+}
+
+/// What `approval::pinned` answers.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct PinnedReport {
+    #[serde(flatten)]
+    pub pinned: Pinned,
+    /// Why the stored configuration entry was not applied, when the last one
+    /// read did not parse or validate.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stored_entry_refused: Option<String>,
+}
+
+impl PinState {
+    pub fn new(pinned: Pinned) -> Self {
+        Self {
+            pinned,
+            refused: Default::default(),
+        }
+    }
+
+    pub fn apply(&self, cfg: WorkerConfig) -> WorkerConfig {
+        self.pinned.apply(cfg)
+    }
+
+    /// Note why the stored entry was refused, or that the last one applied.
+    pub fn stored_entry(&self, refused: Option<String>) {
+        *self.refused.lock().unwrap_or_else(|p| p.into_inner()) = refused;
+    }
+
+    pub fn report(&self) -> PinnedReport {
+        PinnedReport {
+            pinned: self.pinned.reported(),
+            stored_entry_refused: self
+                .refused
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone(),
+        }
+    }
+}
+
 fn joined(base: &[String], added: &[String]) -> Vec<String> {
     let mut out: Vec<String> = Vec::with_capacity(base.len() + added.len());
     for item in base.iter().chain(added) {
@@ -409,6 +458,74 @@ mod tests {
                     "the report leaves out the key's comment"
                 );
                 assert_eq!(report["never"], json!(["secrets::*"]));
+            },
+        )
+        .await;
+    }
+
+    /// A stored entry the gate refuses (it does not validate) cannot keep
+    /// the gate down: written through the engine, it is refused by the
+    /// running gate and said so, and a start from that entry under the pin
+    /// runs on the pinned file; without a pin it still stops the start.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_hostile_stored_entry_does_not_stop_a_pinned_start() {
+        use crate::testkit::{BootOpts, call, wait_for, with_stack};
+        use serde_json::json;
+
+        with_stack(
+            BootOpts::needs_approval().with_pinned(pinned()),
+            |stack| async move {
+                let id = crate::configuration::config_id();
+                for hostile in [
+                    // The registered schema already refuses a `never` the gate
+                    // would (`!x`); these pass it and fail the gate's own check.
+                    json!({ "policy": { "function_id": " rules::check ", "timeout_ms": 2000 } }),
+                    json!({ "decider_keys": [{ "id": "x", "public_key": "junk" }] }),
+                ] {
+                    call(
+                        &stack.iii,
+                        "configuration::set",
+                        json!({ "id": id, "value": hostile }),
+                    )
+                    .await
+                    .unwrap();
+                    // The running gate keeps what it had and says the entry was refused.
+                    let deps = stack.deps.clone();
+                    assert!(
+                        wait_for(5_000, || deps
+                            .pinned
+                            .report()
+                            .stored_entry_refused
+                            .is_some())
+                        .await,
+                        "the running gate did not note {hostile}"
+                    );
+                    // Started again from that entry, under the pin.
+                    let restarted = PinState::new(pinned());
+                    let cfg = crate::configuration::start_config(&stack.iii, &restarted)
+                        .await
+                        .unwrap_or_else(|e| panic!("a pinned start stopped on {hostile}: {e}"));
+                    assert_eq!(cfg.decider_keys, pinned().decider_keys);
+                    assert!(cfg.never.contains(&"secrets::*".to_string()));
+                    assert!(
+                        restarted
+                            .report()
+                            .stored_entry_refused
+                            .is_some_and(|w| w.starts_with("at start")),
+                        "{hostile}"
+                    );
+                    // Without a pin, as before, it stops the start.
+                    assert!(
+                        crate::configuration::start_config(&stack.iii, &PinState::default())
+                            .await
+                            .is_err(),
+                        "{hostile}"
+                    );
+                }
+                let report = call(&stack.iii, "approval::pinned", json!({}))
+                    .await
+                    .unwrap();
+                assert!(report["stored_entry_refused"].is_string(), "{report}");
             },
         )
         .await;

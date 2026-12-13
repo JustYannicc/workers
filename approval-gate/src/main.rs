@@ -156,20 +156,21 @@ async fn run() -> Result<()> {
     };
     // What no stored entry can change. Without what it pins, the gate would
     // run without its keys or floor, so a file that does not load stops it.
-    let pinned = Arc::new(match cli.pinned.as_deref() {
+    let pinned = Arc::new(approval_gate::pinned::PinState::new(match cli.pinned.as_deref() {
         Some(path) => approval_gate::pinned::Pinned::from_file(path)
             .map_err(anyhow::Error::msg)
             .with_context(|| {
                 format!("the pinned file {path} could not be loaded; the gate does not start without what it pins")
             })?,
         None => approval_gate::pinned::Pinned::default(),
-    });
-    if pinned.pinned {
+    }));
+    if pinned.pinned.pinned {
         tracing::info!(
-            keys = pinned.decider_keys.len(),
-            never = pinned.never.len(),
-            always_ask = pinned.always_ask.len(),
+            keys = pinned.pinned.decider_keys.len(),
+            never = pinned.pinned.never.len(),
+            always_ask = pinned.pinned.always_ask.len(),
             policy = pinned
+                .pinned
                 .policy
                 .as_ref()
                 .map(|p| p.function_id.as_str())
@@ -215,7 +216,7 @@ async fn run() -> Result<()> {
         .await
         .map_err(anyhow::Error::msg)
         .context("registering approval-gate configuration schema")?;
-    let cfg = configuration::fetch_config(&iii)
+    let cfg = configuration::start_config(&iii, &pinned)
         .await
         .map_err(anyhow::Error::msg)
         .context("loading approval-gate configuration")?;
@@ -231,7 +232,6 @@ async fn run() -> Result<()> {
             "the stored configuration entry is authoritative: the seed's never, always_ask or policy differ from it and were not applied; change them with configuration::set, or, under --pinned, with a new file and a restart (a stored entry only adds to the pinned floor)"
         );
     }
-    let cfg = pinned.apply(cfg);
 
     // Event functions first: the handlers call them through the emitter.
     events::register_functions(&iii);

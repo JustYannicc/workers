@@ -81,6 +81,19 @@ pub fn state_bin() -> Option<std::path::PathBuf> {
 }
 
 /// Why the engine-backed stack cannot run here, or `None` when it can.
+/// An engine test that cannot get an engine: under `CI` or with
+/// `III_REQUIRE_ENGINE` set it fails, so a run without one is never read as
+/// a pass; otherwise it says plainly that it did not run.
+fn engine_missing() {
+    let why = stack_unavailable().unwrap_or("the engine did not start");
+    if std::env::var_os("CI").is_some() || std::env::var_os("III_REQUIRE_ENGINE").is_some() {
+        panic!(
+            "engine test cannot run: {why} (CI or III_REQUIRE_ENGINE is set, so a skip is a failure)"
+        );
+    }
+    eprintln!("SKIPPED, NOT RUN: an engine test without an engine: {why}");
+}
+
 pub fn stack_unavailable() -> Option<&'static str> {
     if engine_bin().is_none() {
         return Some("no iii engine (set III_ENGINE_BIN or put `iii` on PATH)");
@@ -342,7 +355,7 @@ pub async fn require_engine() -> Option<Engine> {
     let _guard = boot_lock().await;
     let engine = spawn_engine().await;
     if engine.is_none() {
-        eprintln!("skipping: {}", stack_unavailable().unwrap_or_default());
+        engine_missing();
     }
     engine
 }
@@ -619,7 +632,10 @@ pub async fn boot(engine: &Engine, opts: BootOpts) -> TestStack {
     configuration::register_config(&iii, None)
         .await
         .expect("register approval-gate configuration schema");
-    let mut cfg = configuration::fetch_config(&iii)
+    let pinned = Arc::new(crate::pinned::PinState::new(
+        opts.pinned.clone().unwrap_or_default(),
+    ));
+    let mut cfg = configuration::start_config(&iii, &pinned)
         .await
         .expect("fetch approval-gate configuration");
     // Drive the gate's inline permission rules from the boot options. The
@@ -632,8 +648,7 @@ pub async fn boot(engine: &Engine, opts: BootOpts) -> TestStack {
     }
     // The test client decides, as the CLI would.
     cfg.deciders.push(TEST_DECIDER.to_string());
-    let pinned = Arc::new(opts.pinned.clone().unwrap_or_default());
-    let config: ConfigCell = Arc::new(RwLock::new(Arc::new(pinned.apply(cfg))));
+    let config: ConfigCell = Arc::new(RwLock::new(Arc::new(cfg)));
 
     events::register_functions(&iii);
     let deps = Arc::new(Deps {
@@ -942,7 +957,7 @@ where
 {
     let _guard = boot_lock().await;
     let Some(engine) = spawn_engine().await else {
-        eprintln!("skipping: {}", stack_unavailable().unwrap_or_default());
+        engine_missing();
         return;
     };
     let stack = boot(&engine, opts).await;

@@ -109,7 +109,7 @@ pub struct Deps {
     /// [`crate::signed`]).
     pub challenges: std::sync::Arc<crate::signed::Challenges>,
     /// What the gate pinned at start (see [`crate::pinned`]).
-    pub pinned: std::sync::Arc<crate::pinned::Pinned>,
+    pub pinned: std::sync::Arc<crate::pinned::PinState>,
 }
 
 /// The ids of this worker's own observers of the purge events.
@@ -367,9 +367,17 @@ pub fn binding_of(
         (None, Some(record)) => (record.function_id.clone(), record.namespace.clone()),
         (None, None) => return None,
     };
+    // A digest of the arguments as `approval::get-pending` shows them whole
+    // (credential values hidden), so a decider's client can check that what
+    // it showed is what is signed for, without the digest of the hidden
+    // values a short secret could be guessed from.
+    let shown_arguments = copy.as_ref().map(|held| {
+        crate::receipts::arguments_digest(&crate::redact::redact_secrets(&held.arguments))
+    });
     let shown = serde_json::json!({
         "function_id": function_id,
         "namespace": namespace,
+        "arguments_digest": shown_arguments,
         "kind": record.map(|r| r.kind),
         "folder": record
             .and_then(|r| r.access_request.as_ref())
@@ -587,7 +595,7 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         deps,
         PINNED_ID,
         PINNED_DESC,
-        |d, _r: PinnedRequest| async move { Ok::<_, ApprovalError>(d.pinned.reported()) },
+        |d, _r: PinnedRequest| async move { Ok::<_, ApprovalError>(d.pinned.report()) },
     );
     register(
         iii,
@@ -690,7 +698,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
             CONSUME_RECEIPT_DESC,
         ),
         spec::<GetSettingsRequest, GetSettingsResponse>(GET_SETTINGS_ID, GET_SETTINGS_DESC),
-        spec::<PinnedRequest, crate::pinned::Pinned>(PINNED_ID, PINNED_DESC),
+        spec::<PinnedRequest, crate::pinned::PinnedReport>(PINNED_ID, PINNED_DESC),
         spec::<ClearSettingsRequest, ClearSettingsResponse>(CLEAR_SETTINGS_ID, CLEAR_SETTINGS_DESC),
         spec::<crate::observed::Delivered<SessionDeletedEvent>, EventAck>(
             ON_SESSION_DELETED_ID,

@@ -96,6 +96,13 @@
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "properties": {
+      "floor_refusal": {
+        "description": "Set when an allow was delivered as a refusal instead, because the floor (`never`) now covers the call: the refusal's reason.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "resolved": {
         "description": "false: unknown/already-resolved pending call.",
         "type": "boolean"

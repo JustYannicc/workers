@@ -383,7 +383,8 @@ Verified against the engine source (`~/workspaces/personal/motia/iii`):
   modules (`decision`, `redact`, `denial`, `settings`, `permissions`, `types`, …) run with
   no engine. The `approval::*` handlers run against a real spawned engine via
   `testkit::engine` (`III_ENGINE_BIN` or `iii` on PATH, plus the standalone
-  `state` worker at `III_STATE_BIN`; self-skips otherwise), so
+  `state` worker at `III_STATE_BIN`; without them it says `SKIPPED, NOT
+RUN`, and fails under `CI` or `III_REQUIRE_ENGINE=1`), so
   `delete_with_gate`'s null-tombstone invariant is exercised against the
   genuine kv contract. The gate suite reproduces the seven
   prior-art permission-matrix cases plus the fail-closed rows.
