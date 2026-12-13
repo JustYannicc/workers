@@ -457,12 +457,17 @@ does not load stops the gate, and so does one that pins nothing (no keys and
 no floor; a policy alone does not count), one with a top-level key no configuration has (a typo such as
 `decider_key`), and one with a `${VAR}` in what it pins: unlike a seed, a
 pinned file is read as written, not env-expanded. Under `--pinned`, a stored
-entry that does not validate (anything that can `configuration::set` the
-entry could write one) does not stop the gate at its next start: it is
-logged as an error and the gate runs on the pinned file over the built-in
-defaults; a running gate keeps what it had. Either way `approval::pinned`
-says so (`stored_entry_refused`). Without `--pinned` such an entry stops the
-start, as before. `approval::pinned` reports what it pinned (the
+entry the gate cannot use does not stop it at its next start: one that does
+not parse or validate, and one the configuration worker refuses to read
+because of what is stored (an unset `${VAR}` in it, `EXPAND_FAILED`; a value
+written under another schema, `SCHEMA_INVALID`). Anything that can
+`configuration::set` or re-register the entry could write one. It is logged
+as an error and the gate runs on the pinned file over its seed (`--config`,
+else the built-in defaults); a running gate keeps what it had. Either way
+`approval::pinned` says so in `stored_entry_refused`, by the kind of failure
+only, since the value can hold expanded environment values. Without
+`--pinned` such an entry stops the start, as before; so does a read that
+fails for any other reason. `approval::pinned` reports what it pinned (the
 public keys without their comment, the two lists and the policy), for a deployment to check against its file.
 Without `--pinned` there are no keys and the floor is the stored entry's.
 

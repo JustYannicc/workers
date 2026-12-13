@@ -481,7 +481,8 @@ pub struct ResolveResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub turn_resumed: Option<bool>,
     /// Set when an allow was delivered as a refusal instead, because the
-    /// floor (`never`) now covers the call: the refusal's reason.
+    /// floor now refuses the call (it is in `never`, the floor's guard
+    /// refuses it, or the floor no longer compiles): the refusal's reason.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub floor_refusal: Option<String>,
 }

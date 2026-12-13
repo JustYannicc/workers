@@ -131,43 +131,77 @@ pub async fn register_config(iii: &IIIClient, seed: Option<&WorkerConfig>) -> Re
     ensure_configuration(iii, payload).await
 }
 
-/// Read the live `approval-gate` configuration (env-expanded by the
-/// configuration worker — `from_json` does NOT re-expand).
-/// Boot only: a null value means nothing is stored yet, so the built-in
-/// default applies.
-pub async fn fetch_config(iii: &IIIClient) -> Result<WorkerConfig, String> {
-    Ok(fetch_stored_config(iii).await?.unwrap_or_else(|| {
-        tracing::info!("no configuration value found; using built-in default configuration");
-        WorkerConfig::default()
-    }))
-}
-
 /// The configuration the gate starts with: the stored entry (the built-in
-/// default when it holds `null`) through `pinned`. Under `--pinned`, a stored
-/// entry that does not parse or validate does not stop the gate: anything
-/// that can `configuration::set` the entry could write one and so keep the
-/// gate, its floor, its receipts and its keys down at its next start. It is
-/// logged as an error, noted for `approval::pinned`, and the gate runs on the
-/// pinned file over the built-in defaults. Without `--pinned` it stops the
-/// gate, as before. A read that fails stops it either way.
-pub async fn start_config(iii: &IIIClient, pinned: &PinState) -> Result<WorkerConfig, String> {
-    let cfg = match stored_config(&get_config_value(iii).await?) {
+/// default when it holds `null`) through `pinned`.
+///
+/// Under `--pinned`, a stored entry the gate cannot use does not stop it:
+/// anything that can `configuration::set` (or re-register) the entry could
+/// otherwise keep the gate, its floor, its receipts and its keys down at its
+/// next start. That is a value that does not parse or validate, and a read
+/// the configuration worker refuses because of what is stored
+/// (`EXPAND_FAILED`, an unset `${VAR}`; `SCHEMA_INVALID`, a value written
+/// under another schema). It is logged and noted for `approval::pinned` by
+/// its kind only (the value can hold expanded environment values), and the
+/// gate runs on `fallback` (its seed, else the built-in defaults) through
+/// the pin. Without `--pinned` it stops the gate, as before; so does a read
+/// that fails for any other reason, pinned or not.
+pub async fn start_config(
+    iii: &IIIClient,
+    pinned: &PinState,
+    fallback: Option<&WorkerConfig>,
+) -> Result<WorkerConfig, String> {
+    let refuse = |kind: String| {
+        tracing::error!(
+            kind = %kind,
+            "the stored configuration entry cannot be used; running on the pinned file over the seed (configuration::get shows the entry)"
+        );
+        pinned.stored_entry(Some(format!("at start: not applied ({kind})")));
+        fallback.cloned().unwrap_or_default()
+    };
+    let value = match get_config_value(iii).await {
+        Ok(value) => value,
+        Err(e) if pinned.pinned.pinned && refused_by_what_is_stored(&e) => {
+            return Ok(pinned.apply(refuse(refusal_kind(&e))));
+        }
+        Err(e) => return Err(e),
+    };
+    let cfg = match stored_config(&value) {
         Ok(Some(cfg)) => cfg,
         Ok(None) => {
             tracing::info!("no configuration value found; using built-in default configuration");
             WorkerConfig::default()
         }
-        Err(e) if pinned.pinned.pinned => {
-            tracing::error!(
-                error = %e,
-                "the stored configuration entry does not validate; running on the pinned file over the built-in defaults"
-            );
-            pinned.stored_entry(Some(format!("at start: {e}")));
-            WorkerConfig::default()
-        }
+        Err(e) if pinned.pinned.pinned => refuse(refusal_kind(&e)),
         Err(e) => return Err(e),
     };
     Ok(pinned.apply(cfg))
+}
+
+/// Whether the configuration worker refused a read because of what is
+/// stored, not because it could not be reached.
+fn refused_by_what_is_stored(error: &str) -> bool {
+    matches!(remote_code(error), Some("EXPAND_FAILED" | "SCHEMA_INVALID"))
+}
+
+/// What kind of refusal an error is, without the value it may quote: the
+/// configuration worker's code, else the field the gate's check names.
+pub(crate) fn refusal_kind(error: &str) -> String {
+    if let Some(code) = remote_code(error) {
+        return code.to_string();
+    }
+    let field: String = error
+        .split([':', ' '])
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.'))
+        .take(40)
+        .collect();
+    if field.is_empty() {
+        "invalid".into()
+    } else {
+        field
+    }
 }
 
 /// The stored value, validated; `None` when the entry holds `null`.
@@ -394,7 +428,10 @@ async fn apply_reload(
     pinned: &PinState,
 ) {
     match &fetched {
-        Err(e) => pinned.stored_entry(Some(format!("on reload: {e}"))),
+        Err(e) => pinned.stored_entry(Some(format!(
+            "on reload: not applied ({})",
+            refusal_kind(e)
+        ))),
         Ok(Some(_)) => pinned.stored_entry(None),
         Ok(None) => {}
     }
@@ -457,6 +494,18 @@ async fn call_configuration_with_retry(
 /// a compound code such as `RESOURCE_NOT_FOUND`/`STATEMENT_NOT_FOUND` or the
 /// engine's lowercase missing-FUNCTION code `function_not_found` still
 /// propagates as a failure instead of being read as "nothing stored yet".
+const RETRY_WRAPPER: &str = "configuration::get failed after 3 attempts: ";
+const _: () = assert!(CONFIG_RETRIES == 3);
+
+/// The code of a remote error, read as [`is_not_found`] reads it: the SDK's
+/// `remote error ({code}): …`, under at most this worker's one retry wrapper.
+fn remote_code(error: &str) -> Option<&str> {
+    let raw = error.trim();
+    let raw = raw.strip_prefix(RETRY_WRAPPER).unwrap_or(raw);
+    let rest = raw.strip_prefix("remote error (")?;
+    rest.find(')').map(|end| &rest[..end])
+}
+
 fn is_not_found(error: &str) -> bool {
     // Anchor on the SDK's own rendering instead of scanning the whole string:
     // a remote failure prints as `remote error ({code}): {message}`, and this
@@ -466,8 +515,6 @@ fn is_not_found(error: &str) -> bool {
     // count) and then require the NOT_FOUND envelope at the very start, so a
     // NOT_FOUND code buried in an unrelated message, a nested envelope, or a
     // different wrapper stays a real failure and propagates.
-    const RETRY_WRAPPER: &str = "configuration::get failed after 3 attempts: ";
-    const _: () = assert!(CONFIG_RETRIES == 3);
     let raw = error.trim();
     let raw = raw.strip_prefix(RETRY_WRAPPER).unwrap_or(raw);
     raw == "NOT_FOUND"

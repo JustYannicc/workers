@@ -216,7 +216,7 @@ async fn run() -> Result<()> {
         .await
         .map_err(anyhow::Error::msg)
         .context("registering approval-gate configuration schema")?;
-    let cfg = configuration::start_config(&iii, &pinned)
+    let cfg = configuration::start_config(&iii, &pinned, seed.as_ref())
         .await
         .map_err(anyhow::Error::msg)
         .context("loading approval-gate configuration")?;
@@ -224,6 +224,7 @@ async fn run() -> Result<()> {
     // A stored entry wins over a seed; on a restart a seed that asks for a
     // different floor or policy is not applied, and an operator should know.
     if let Some(seed) = &seed
+        && pinned.report().stored_entry_refused.is_none()
         && (seed.never != cfg.never
             || seed.always_ask != cfg.always_ask
             || seed.policy != cfg.policy)
