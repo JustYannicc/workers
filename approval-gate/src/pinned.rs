@@ -172,6 +172,17 @@ impl Pinned {
         }
         let mut file: PinnedFile =
             serde_yaml_ng::from_value(doc).map_err(|e| format!("yaml parse: {e}"))?;
+        // Before the lists are joined (which compares every pair): a pinned
+        // list past the cap is refused as a stored one is.
+        for (name, list) in [("never", &file.never), ("always_ask", &file.always_ask)] {
+            if list.len() > crate::floor::MAX_FLOOR_ENTRIES {
+                return Err(format!(
+                    "{name}: {} entries, more than the {} a floor list may hold",
+                    list.len(),
+                    crate::floor::MAX_FLOOR_ENTRIES
+                ));
+            }
+        }
         file.never = joined(&file.never, &[]);
         file.always_ask = joined(&file.always_ask, &[]);
         let pinned_text = file

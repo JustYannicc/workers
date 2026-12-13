@@ -198,9 +198,11 @@ pub async fn start_config(
 /// once the entry is applied. One runs at a time: a start while one runs
 /// does nothing.
 ///
-/// When the seed did not load (`seed_failed`), it registers nothing until it
-/// sees an entry stored, since registering then could seed the built-in
-/// defaults, which a start refuses to do.
+/// When the seed did not load (`seed_failed`), or once a stored entry has
+/// been applied (at start, or by a recovery), it registers nothing until it
+/// sees an entry stored: registering onto an entry that is gone would seed
+/// the seed or the built-in defaults over the running floor. The last
+/// snapshot then stays until an entry is stored again.
 #[derive(Clone)]
 pub struct Recovery {
     iii: IIIClient,
@@ -208,6 +210,9 @@ pub struct Recovery {
     pinned: Arc<PinState>,
     seed: Option<WorkerConfig>,
     seed_failed: bool,
+    /// Whether a stored entry has been applied: from then on a gone entry is
+    /// waited for, never seeded.
+    stored_once: Arc<AtomicBool>,
     first_wait: Duration,
     running: Arc<AtomicBool>,
 }
@@ -220,12 +225,17 @@ impl Recovery {
         seed: Option<WorkerConfig>,
         seed_failed: bool,
     ) -> Self {
+        // Built after the start: no refusal noted means it applied the stored entry.
+        let stored_once = Arc::new(AtomicBool::new(
+            pinned.report().stored_entry_refused.is_none(),
+        ));
         Self {
             iii,
             cell,
             pinned,
             seed,
             seed_failed,
+            stored_once,
             first_wait: Duration::from_secs(30),
             running: Arc::default(),
         }
@@ -277,12 +287,18 @@ impl Recovery {
 
     /// One try: whether the entry is now applied.
     async fn attempt(&self) -> bool {
-        if self.seed_failed {
+        let applied_before = self.stored_once.load(Ordering::Acquire);
+        if self.seed_failed || applied_before {
+            let why = if self.seed_failed {
+                "the seed did not load"
+            } else {
+                "the entry it ran on is gone"
+            };
             let note = match config_is_stored(&self.iii).await {
                 Ok(true) => None,
-                Ok(false) => Some("the seed did not load and no entry is stored".to_string()),
+                Ok(false) => Some(format!("{why} and no entry is stored")),
                 Err(e) => Some(format!(
-                    "the seed did not load and the entry cannot be read ({})",
+                    "{why} and the entry cannot be read ({})",
                     refusal_kind(&e)
                 )),
             };
@@ -312,7 +328,11 @@ impl Recovery {
             )
             .await;
         }
-        self.pinned.report().stored_entry_refused.is_none()
+        let applied = self.pinned.report().stored_entry_refused.is_none();
+        if applied {
+            self.stored_once.store(true, Ordering::Release);
+        }
+        applied
     }
 }
 
@@ -955,6 +975,80 @@ mod tests {
             EntryError::Refused("never: pattern 0 is empty".into()).note("at start"),
             "at start: value refused (never)"
         );
+    }
+
+    /// An entry moved away after the gate applied one is waited for, never
+    /// seeded: the running floor stays until an entry is stored again, and
+    /// that one is then applied.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_reload_that_finds_the_entry_gone_keeps_the_floor_and_seeds_nothing() {
+        use crate::testkit::{BootOpts, call, wait_for, with_stack};
+
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            let id = config_id();
+            let moved = "approval-gate-moved-away";
+            let pin = Arc::new(PinState::default());
+            let running = WorkerConfig {
+                never: vec!["secrets::*".into()],
+                ..WorkerConfig::default()
+            };
+            let cell: ConfigCell = Arc::new(RwLock::new(Arc::new(running)));
+            let recovery =
+                Recovery::new((*stack.iii).clone(), cell.clone(), pin.clone(), None, false)
+                    .first_wait(Duration::from_millis(50));
+            call(
+                &stack.iii,
+                "configuration::migrate",
+                json!({ "from_id": id, "to_id": moved }),
+            )
+            .await
+            .unwrap();
+            reload_from(&recovery, fetch_stored_config(&stack.iii)).await;
+            let watched = pin.clone();
+            assert!(
+                wait_for(3_000, || watched
+                    .report()
+                    .stored_entry_refused
+                    .is_some_and(|n| n.contains("the entry it ran on is gone")))
+                .await,
+                "{:?}",
+                pin.report().stored_entry_refused
+            );
+            assert_eq!(cell.read().await.never, vec!["secrets::*".to_string()]);
+            let raw = call(
+                &stack.iii,
+                "configuration::get",
+                json!({ "id": id, "raw": true }),
+            )
+            .await;
+            assert!(
+                raw.as_ref().map_or(true, |r| r["value"].is_null()),
+                "the recovery seeded {raw:?}"
+            );
+            call(
+                &stack.iii,
+                "configuration::migrate",
+                json!({ "from_id": moved, "to_id": id }),
+            )
+            .await
+            .unwrap();
+            call(
+                &stack.iii,
+                "configuration::set",
+                json!({ "id": id, "value": { "grant_reask_limit": 9 } }),
+            )
+            .await
+            .unwrap();
+            let applied = cell.clone();
+            assert!(
+                wait_for(10_000, || applied
+                    .try_read()
+                    .is_ok_and(|c| c.grant_reask_limit == 9))
+                .await,
+                "the entry stored again was not applied"
+            );
+        })
+        .await;
     }
 
     /// A reload whose read fails once does not leave its note standing: it
