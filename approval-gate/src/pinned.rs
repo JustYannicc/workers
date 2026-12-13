@@ -58,9 +58,10 @@ pub struct Pinned {
     pub policy: Option<PolicyConfig>,
 }
 
-/// What the gate pinned, and whether the stored entry it last read was
-/// refused (it did not parse or validate): the gate then runs on the pinned
-/// file over the built-in defaults, and says so through `approval::pinned`.
+/// What the gate pinned, and whether the stored entry it last read was not
+/// applied (it did not parse or validate, or could not be registered or
+/// read): at start the gate then runs on the pinned file over its seed, and
+/// says so through `approval::pinned`.
 #[derive(Debug, Default)]
 pub struct PinState {
     pub pinned: Pinned,
@@ -537,6 +538,8 @@ mod tests {
                     json!({ "policy": { "function_id": " rules::check ", "timeout_ms": 2000 } }),
                     json!({ "decider_keys": [{ "id": "x", "public_key": "junk" }] }),
                     json!({ "deciders": ["${III_GATE_TEST_UNSET_VARIABLE}"] }),
+                // Small when stored, past what a reply may carry once expanded.
+                json!({ "deciders": vec!["${PATH}"; 115_000] }),
                 ] {
                     call(
                         &stack.iii,
@@ -577,5 +580,55 @@ mod tests {
             },
         )
         .await;
+    }
+
+    /// When the entry cannot even be registered (its reply too deep to read,
+    /// the worker unreachable), the gate starts on the pin over its seed and
+    /// notes only the kind.
+    #[test]
+    fn an_entry_that_cannot_be_registered_starts_on_the_pin() {
+        let state = PinState::new(pinned());
+        let seed = WorkerConfig {
+            grant_reask_limit: 7,
+            ..WorkerConfig::default()
+        };
+        let cfg = crate::configuration::start_on_the_pin(
+            &state,
+            Some(&seed),
+            "configuration::ensure failed after 3 attempts: invocation timed out",
+        );
+        assert_eq!(cfg.grant_reask_limit, 7);
+        assert_eq!(cfg.decider_keys, pinned().decider_keys);
+        assert_eq!(
+            state.report().stored_entry_refused.as_deref(),
+            Some("at start: not registered (timeout)")
+        );
+    }
+
+    #[test]
+    fn a_refusal_is_named_by_its_kind_never_its_value() {
+        use crate::configuration::refusal_kind;
+        assert_eq!(
+            refusal_kind(
+                "configuration::get failed after 3 attempts: remote error (EXPAND_FAILED): references unset env SECRET_X"
+            ),
+            "EXPAND_FAILED"
+        );
+        assert_eq!(
+            refusal_kind("remote error (payload_too_large): 70000000 bytes"),
+            "payload_too_large"
+        );
+        assert_eq!(
+            refusal_kind("configuration `approval-gate` not found"),
+            "not_found"
+        );
+        assert_eq!(
+            refusal_kind("decider_keys: key \"/home/me/secret\" is not an OpenSSH public key"),
+            "decider_keys"
+        );
+        assert_eq!(
+            refusal_kind("policy.function_id must not start or end with whitespace, got \" x \""),
+            "policy.function_id"
+        );
     }
 }

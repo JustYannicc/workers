@@ -212,19 +212,28 @@ async fn run() -> Result<()> {
 
     // Register the schema (+ optional seed) and fetch the authoritative,
     // env-expanded config. `configuration` is a required boot dependency.
-    configuration::register_config(&iii, seed.as_ref())
-        .await
-        .map_err(anyhow::Error::msg)
-        .context("registering approval-gate configuration schema")?;
-    let cfg = configuration::start_config(&iii, &pinned, seed.as_ref())
-        .await
-        .map_err(anyhow::Error::msg)
-        .context("loading approval-gate configuration")?;
+    // Under --pinned an entry that cannot be registered (a reply too deep to
+    // read, a worker that is down) does not stop the gate: it runs on the pin.
+    let cfg = match configuration::register_config(&iii, seed.as_ref()).await {
+        Err(e) if pinned.pinned.pinned => {
+            configuration::start_on_the_pin(&pinned, seed.as_ref(), &e)
+        }
+        Err(e) => {
+            return Err(anyhow::Error::msg(e))
+                .context("registering approval-gate configuration schema");
+        }
+        Ok(()) => configuration::start_config(&iii, &pinned, seed.as_ref())
+            .await
+            .map_err(anyhow::Error::msg)
+            .context("loading approval-gate configuration")?,
+    };
     approval_gate::deciders::warn_on_prefixes(&cfg.deciders);
     // A stored entry wins over a seed; on a restart a seed that asks for a
     // different floor or policy is not applied, and an operator should know.
+    // Not under --pinned, where the seed's floor and policy are pinned and the
+    // comparison would only see the pin.
     if let Some(seed) = &seed
-        && pinned.report().stored_entry_refused.is_none()
+        && !pinned.pinned.pinned
         && (seed.never != cfg.never
             || seed.always_ask != cfg.always_ask
             || seed.policy != cfg.policy)
