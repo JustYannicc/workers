@@ -1062,3 +1062,87 @@ async fn a_whole_number_of_seconds_stays_as_the_reader_wrote_it() {
     assert_eq!(out["reader"]["duration_seconds"], json!(754));
     assert!(out["reader"]["duration_seconds"].is_u64(), "{out}");
 }
+
+#[tokio::test]
+async fn the_readers_account_takes_what_the_body_leaves_and_its_warnings_give_way() {
+    let server = site().await;
+    let url = format!("{}/page", server.uri());
+    let warnings: Vec<String> = (0..10).map(|i| format!("{i}{}", "w".repeat(99))).collect();
+    let body = "b".repeat(1_500);
+    let reader = Reader::answering(move || {
+        Ok(json!({
+            "ok": true, "status": 200, "body": body.clone(), "next_offset": 1_500,
+            "reader": { "kind": "page", "complete": true, "warnings": warnings.clone() }
+        }))
+    });
+    let out = fetch(
+        json!({ "url": url, "format": "markdown", "offset": 0, "max_bytes": 2_000 }),
+        &with_reader(),
+        &reader,
+    )
+    .await;
+    // 500 bytes left beside the body: the account without its warnings fits.
+    assert_eq!(
+        out["reader"],
+        json!({ "kind": "page", "complete": true, "warnings": [] })
+    );
+    let used = out["body"].as_str().unwrap().len() + out["reader"].to_string().len();
+    assert!(used <= 2_000, "{used}");
+    assert_eq!(out["next_offset"], 1_500, "{out}");
+}
+
+#[tokio::test]
+async fn a_reader_that_fills_max_bytes_keeps_its_next_offset_and_loses_only_the_account() {
+    let server = site().await;
+    let url = format!("{}/page", server.uri());
+    let reader = Reader::answering(|| {
+        Ok(json!({
+            "ok": true, "status": 200, "body": "b".repeat(1_000), "next_offset": 1_000,
+            "reader": { "kind": "pdf", "site": "example.org" }
+        }))
+    });
+    let out = fetch(
+        json!({ "url": url, "format": "markdown", "offset": 0, "max_bytes": 1_000 }),
+        &with_reader(),
+        &reader,
+    )
+    .await;
+    assert_eq!(out["body"].as_str().unwrap().len(), 1_000, "{out}");
+    assert_eq!(out["next_offset"], 1_000, "{out}");
+    assert!(out.get("reader").is_none(), "{out}");
+}
+
+#[tokio::test]
+async fn an_account_that_does_not_fit_beside_the_body_is_left_out() {
+    let server = site().await;
+    let reader = Reader::answering(|| {
+        Ok(json!({
+            "ok": true, "status": 200, "body": "# Read",
+            "reader": { "kind": "video", "site": "a-rather-long-site-name.example.org", "complete": true,
+                        "warnings": ["a warning that is long enough to be dropped first"] }
+        }))
+    });
+    let out = fetch(
+        json!({ "url": format!("{}/page", server.uri()), "format": "markdown", "max_bytes": 40 }),
+        &with_reader(),
+        &reader,
+    )
+    .await;
+    assert!(out.get("reader").is_none(), "{out}");
+    assert_eq!(out["body"], "# Read", "{out}");
+}
+
+#[test]
+fn the_request_schema_says_fresh_takes_any_value() {
+    let schema = web::schemas::request_schema();
+    let fresh = &schema["properties"]["fresh"];
+    assert!(fresh.is_object(), "{schema}");
+    assert!(fresh.get("type").is_none(), "{fresh}");
+    assert!(
+        fresh["description"]
+            .as_str()
+            .unwrap()
+            .contains("Only `true`"),
+        "{fresh}"
+    );
+}

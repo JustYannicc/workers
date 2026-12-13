@@ -116,11 +116,11 @@ pub struct FetchPayload {
     /// `next_offset`: pass it back as `offset` to read on.
     #[serde(default)]
     pub offset: Option<u64>,
-    /// Page-reading mode with a `page_reader`, `true` on the first window: ask
-    /// it to read the link again rather than answer from what it kept. Ignored
-    /// without one, and any other value is ignored as stock ignores the key.
+    /// Any value. Only `true`, on a first window (no `offset`, or 0) with a
+    /// `page_reader`, does anything: it asks the reader to read the link again
+    /// rather than answer from what it kept. Any other value, or the key left
+    /// out, is ignored, as a `web` without page readers ignores the key.
     #[serde(default)]
-    #[schemars(with = "Option<bool>")]
     pub fresh: Option<serde_json::Value>,
 }
 
@@ -238,7 +238,8 @@ pub struct FetchResponse {
     pub page_reader: Option<bool>,
     /// From a page reader's answer: what it says of what it read, any of
     /// `kind`, `site`, `author`, `published`, `duration_seconds`, `complete`,
-    /// `paywalled` and `warnings`.
+    /// `paywalled` and `warnings`. It takes what the body leaves of
+    /// `max_bytes`: its warnings are emptied, or it is left out, to fit.
     pub reader: Option<serde_json::Value>,
     /// Set when a page reader was asked and failed, so `web` answered with its
     /// own fetch: the reader's `{ error, message }` (its code, or `timeout` or
