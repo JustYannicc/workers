@@ -59,6 +59,14 @@ use crate::types::{
     now_ms, validate_id,
 };
 
+tokio::task_local! {
+    /// The raw request of the decision being handled, with its `signature`
+    /// and `nonce`, set by the decision's registration. A resolve started
+    /// anywhere else carries none, and is refused while `decider_keys` is
+    /// set.
+    pub static SIGNED: Option<Value>;
+}
+
 pub async fn handle(deps: &Deps, req: ResolveRequest) -> Result<ResolveResponse, ApprovalError> {
     validate_id("session_id", &req.session_id)?;
     validate_id("function_call_id", &req.function_call_id)?;
@@ -75,15 +83,31 @@ pub async fn handle(deps: &Deps, req: ResolveRequest) -> Result<ResolveResponse,
             turn_resumed: None,
         });
     };
-    resolve_record(deps, &req, record, stored).await
+    // The signature is checked against the record this resolve read and acts
+    // on, and the gate's copy as it is now: a record rewritten before this
+    // read, or a copy replaced since the challenge, refuses it. The copy it
+    // was checked against is the only one a receipt may come from.
+    let copy = deps.held.get(&req.session_id, &req.function_call_id);
+    let binding = super::binding_of(copy.clone(), Some(&record));
+    let signed = SIGNED.try_with(Clone::clone).ok().flatten();
+    super::require_signature(deps, super::RESOLVE_ID, signed.as_ref(), binding.as_ref()).await?;
+    let verified = if deps.config().await.decider_keys.is_empty() {
+        None
+    } else {
+        Some(copy)
+    };
+    resolve_record(deps, &req, record, stored, verified).await
 }
 
-/// Apply `req` to `record`, read from the key as `stored`.
+/// Apply `req` to `record`, read from the key as `stored`. `verified` is the
+/// gate's copy a signed decision was checked against, when keys are set: a
+/// receipt comes only from that copy.
 async fn resolve_record(
     deps: &Deps,
     req: &ResolveRequest,
     record: PendingApprovalRecord,
     stored: Value,
+    verified: Option<Option<crate::held::Held>>,
 ) -> Result<ResolveResponse, ApprovalError> {
     let iii = deps.iii.as_ref();
 
@@ -243,12 +267,18 @@ async fn resolve_record(
     // in the state worker, or one the gate does not hold (it restarted since),
     // issues none.
     let issued = match (&req.decision, &floor, record.kind, &marked) {
-        (ResolveDecision::Allow, None, PendingKind::Function, Some(_)) => {
-            deps.held.agrees(&record).map(|held| {
+        (ResolveDecision::Allow, None, PendingKind::Function, Some(_)) => deps
+            .held
+            .agrees(&record)
+            .filter(|held| {
+                verified
+                    .as_ref()
+                    .is_none_or(|copy| copy.as_ref() == Some(held))
+            })
+            .map(|held| {
                 deps.receipts
                     .issue(receipts::for_allow(&record, &held, now_ms()))
-            })
-        }
+            }),
         _ => None,
     };
 
@@ -1252,7 +1282,7 @@ mod tests {
             assert!(wait_for(3_000, || !log_snapshot(&stack.resolved).is_empty()).await);
 
             let allow = req(ResolveDecision::Allow, None);
-            let res = resolve_record(&stack.deps, &allow, record, stored)
+            let res = resolve_record(&stack.deps, &allow, record, stored, None)
                 .await
                 .unwrap();
 
@@ -1280,7 +1310,7 @@ mod tests {
             state_set(&stack.iii, PENDING_SCOPE, "s_1/c_1", replacement.clone()).await;
 
             let allow = req(ResolveDecision::Allow, None);
-            let res = resolve_record(&stack.deps, &allow, record, stored)
+            let res = resolve_record(&stack.deps, &allow, record, stored, None)
                 .await
                 .unwrap();
 
@@ -1338,7 +1368,7 @@ mod tests {
             state_set(&stack.iii, PENDING_SCOPE, "s_1/c_1", with_mark(&stored)).await;
 
             let deny = req(ResolveDecision::Deny, Some("no"));
-            let res = resolve_record(&stack.deps, &deny, record, stored)
+            let res = resolve_record(&stack.deps, &deny, record, stored, None)
                 .await
                 .unwrap();
 
@@ -1392,7 +1422,7 @@ mod tests {
             state_set(&stack.iii, PENDING_SCOPE, "s_1/c_1", marked.clone()).await;
 
             let allow = req(ResolveDecision::Allow, None);
-            let res = resolve_record(&stack.deps, &allow, record, stored)
+            let res = resolve_record(&stack.deps, &allow, record, stored, None)
                 .await
                 .unwrap();
 

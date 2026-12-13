@@ -24,6 +24,7 @@
     "description": "A challenge as the decider receives it.",
     "properties": {
       "expires_at": {
+        "description": "When it expires, in wall-clock ms, for showing; the gate checks its own clock.",
         "format": "uint64",
         "minimum": 0.0,
         "type": "integer"

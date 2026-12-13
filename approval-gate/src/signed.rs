@@ -8,17 +8,19 @@
 //! its message on the device that holds the key (`ssh-keygen -Y sign`, with a
 //! key kept in a Secure Enclave or on a FIDO2 token), and sends the signature
 //! and the challenge's nonce with the decision. A challenge lasts
-//! [`CHALLENGE_TTL_MS`] and is spent by the first decision it signs; its
-//! message binds the decision function, the request (by digest), and, for a
-//! decision on a held call, the gate's own copy of that call (its function,
-//! namespace and arguments digest), so a signature cannot be spent on another
-//! call, another request, or twice.
+//! [`CHALLENGE_TTL_MS`] and is spent by the first decision it signs. Its
+//! message shows the decision function, the request itself and, for
+//! `approval::resolve`, what the call or folder request is; through the
+//! nonce it binds the request and, for `approval::resolve`, the gate's own
+//! copy of the call and the stored record the resolve acts on. So a
+//! signature cannot be spent on another call, another request, or twice.
 //!
 //! The gate keeps nothing for a challenge it issues: the nonce carries its
-//! expiry and a MAC, under a secret the process draws once, over what it
-//! binds. Only a decision whose signature holds is recorded (until its
-//! challenge would have expired), so a caller without a key can neither fill
-//! the gate's memory nor spend someone else's challenge.
+//! expiry, on the process's own clock, and a MAC, under a secret the process
+//! draws once, over what it binds. Only a decision whose signature holds is
+//! recorded (until its challenge has expired), so a caller without a key can
+//! neither fill the gate's memory nor spend someone else's challenge, and no
+//! change of the wall clock brings one back.
 //!
 //! With `decider_keys` empty, nothing here applies: decisions need only a
 //! decider's name, as before.
@@ -117,14 +119,14 @@ pub fn check_keys(keys: &[DeciderKey]) -> Result<(), String> {
 /// own copy has it, and the stored record it would act on.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct HeldBinding {
-    /// Shown in the message, so the device that signs can show it.
-    pub function_id: String,
-    pub namespace: Option<String>,
+    /// Shown in the message, so the device that signs can show it: the
+    /// function and namespace, the record's kind and, for a folder request,
+    /// the folder.
+    pub shown: Value,
     /// Everything else the resolve acts on (the copy's turn, namespaces,
-    /// arguments digest and when it was held; the record's kind, folder
-    /// request and the same fields as it stores them). Bound through the
-    /// nonce's MAC and never shown: a digest of short arguments could be
-    /// guessed from it.
+    /// arguments digest and when it was held; the record's fields as it
+    /// stores them). Bound through the nonce's MAC and never shown: a digest
+    /// of short arguments could be guessed from it.
     pub bound: Value,
 }
 
@@ -132,6 +134,8 @@ pub struct HeldBinding {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct Issued {
     pub nonce: String,
+    /// When it expires, in wall-clock ms, for showing; the gate checks its
+    /// own clock.
     pub expires_at: u64,
     /// The SSHSIG namespace to sign in.
     pub namespace: String,
@@ -149,26 +153,23 @@ pub fn unsigned(request: &Value) -> Value {
     out
 }
 
-/// The text a decider signs: one line of JSON, keys in one order, so the
-/// device signs what the gate checks byte for byte.
+/// The text a decider signs: canonical JSON (keys sorted), so the device
+/// signs what the gate checks byte for byte whatever order the decider sends
+/// the request's fields in. Built by the gate on both sides, when it issues
+/// the challenge and when it checks the signature.
 pub fn message(
     function_id: &str,
-    request_digest: &str,
+    request: &Value,
     held: Option<&HeldBinding>,
     nonce: &str,
-    expires_at: u64,
 ) -> String {
-    // Built by the gate on both sides (when it issues the challenge and when
-    // it checks the signature), and the device signs the text it was sent.
-    json!({
-        "v": 1,
+    crate::receipts::canonical_json(&json!({
+        "v": 2,
         "decision": function_id,
-        "request": request_digest,
-        "held": held.map(|h| json!({ "function_id": h.function_id, "namespace": h.namespace })),
+        "request": unsigned(request),
+        "held": held.map(|h| &h.shown),
         "nonce": nonce,
-        "expires_at": expires_at,
-    })
-    .to_string()
+    }))
 }
 
 fn random<const N: usize>() -> Result<[u8; N], String> {
@@ -212,21 +213,23 @@ fn bound(
     random: &str,
     expires_at: u64,
 ) -> Vec<u8> {
-    json!([1, function_id, request_digest, held, random, expires_at])
+    json!([2, function_id, request_digest, held, random, expires_at])
         .to_string()
         .into_bytes()
 }
 
-const NOT_FOR_THIS: &str = "the challenge is not for this decision (its function, request or held call differs, or another gate process issued it): ask approval::challenge again";
+const NO_SUCH: &str = "no such challenge: ask approval::challenge again";
+const NOT_FOR_THIS: &str = "the challenge is not for this decision (its function, request, held call or stored record differs, or another gate process issued it): ask approval::challenge again";
 
-/// Issues challenges and remembers the ones a signed decision spent: each by
-/// its random part, kept until it has expired both by the wall clock (which
-/// the nonce's expiry is) and by the process's own clock, so a clock set back
-/// cannot bring a spent one back.
+/// Issues challenges and remembers the ones a signed decision spent, each by
+/// its random part until it has expired. Times are milliseconds on the
+/// process's own clock ([`Challenges::now`]): a nonce is good only in the
+/// process that drew its secret, so the wall clock never enters.
 #[derive(Debug, Default)]
 pub struct Challenges {
     secret: OnceLock<[u8; 32]>,
-    spent: Mutex<HashMap<String, (std::time::Instant, u64)>>,
+    started: OnceLock<std::time::Instant>,
+    spent: Mutex<HashMap<String, u64>>,
 }
 
 impl Challenges {
@@ -238,8 +241,15 @@ impl Challenges {
         Ok(self.secret.get_or_init(|| drawn))
     }
 
+    /// Now, in ms on the process's own clock.
+    pub fn now(&self) -> u64 {
+        let started = self.started.get_or_init(std::time::Instant::now);
+        u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+
     /// Issue a challenge for `function_id` with `request` (its unsigned form
-    /// is digested), bound to `held` when the decision is on a held call.
+    /// is bound), bound to `held` for an `approval::resolve`. `now` is
+    /// [`Challenges::now`].
     pub fn issue(
         &self,
         function_id: &str,
@@ -261,16 +271,11 @@ impl Challenges {
             ),
         );
         let nonce = format!("{random}.{expires_at}.{}", hex(&tag));
-        let text = message(
-            function_id,
-            &request_digest,
-            held.as_ref(),
-            &nonce,
-            expires_at,
-        );
+        let text = message(function_id, request, held.as_ref(), &nonce);
+        let wall = u64::try_from(crate::types::now_ms()).unwrap_or_default();
         Ok(Issued {
             nonce,
-            expires_at,
+            expires_at: wall + CHALLENGE_TTL_MS,
             namespace: NAMESPACE.to_string(),
             message: text,
         })
@@ -279,7 +284,7 @@ impl Challenges {
     /// Check that `nonce` is a challenge this process issued for this same
     /// decision, request and held call, unexpired and unspent, and that
     /// `signature` is one of `keys` over its message; then spend it. Nothing
-    /// is recorded unless all of that holds.
+    /// is recorded unless all of that holds. `now` is [`Challenges::now`].
     #[allow(clippy::too_many_arguments)]
     pub fn verify(
         &self,
@@ -294,15 +299,15 @@ impl Challenges {
         let mut parts = nonce.splitn(3, '.');
         let (Some(random), Some(expires), Some(tag)) = (parts.next(), parts.next(), parts.next())
         else {
-            return Err("no such challenge: ask approval::challenge again".into());
+            return Err(NO_SUCH.into());
         };
         let expires_at: u64 = expires
             .parse()
             .ok()
             .filter(|at: &u64| at.to_string() == expires)
-            .ok_or("no such challenge: ask approval::challenge again")?;
+            .ok_or(NO_SUCH)?;
         let Some(secret) = self.secret.get() else {
-            return Err("no such challenge: ask approval::challenge again".into());
+            return Err(NO_SUCH.into());
         };
         let request_digest = crate::receipts::arguments_digest(&unsigned(request));
         let want = hmac(
@@ -315,7 +320,7 @@ impl Challenges {
         if expires_at <= now {
             return Err("the challenge expired: ask approval::challenge again".into());
         }
-        let text = message(function_id, &request_digest, held, nonce, expires_at);
+        let text = message(function_id, request, held, nonce);
         let sig = SshSig::from_pem(signature.trim())
             .map_err(|e| format!("the signature is not an SSHSIG: {e}"))?;
         let mut signer = None;
@@ -334,12 +339,8 @@ impl Challenges {
         }
         let signer = signer.ok_or("the signature is by no decider key")?;
         let mut spent = self.spent.lock().expect("spent challenges lock");
-        let ttl = std::time::Duration::from_millis(CHALLENGE_TTL_MS);
-        spent.retain(|_, (at, until)| at.elapsed() < ttl || *until > now);
-        if spent
-            .insert(random.to_string(), (std::time::Instant::now(), expires_at))
-            .is_some()
-        {
+        spent.retain(|_, until| *until > now);
+        if spent.insert(random.to_string(), expires_at).is_some() {
             return Err("the challenge was already used: ask approval::challenge again".into());
         }
         Ok(signer)
@@ -457,8 +458,7 @@ mod tests {
 
     fn held() -> HeldBinding {
         HeldBinding {
-            function_id: "pay::send".into(),
-            namespace: None,
+            shown: json!({ "function_id": "pay::send", "namespace": null, "kind": "function" }),
             bound: json!({ "copy": { "arguments_digest": "sha256:abc", "turn_id": "t_1" } }),
         }
     }
@@ -471,6 +471,25 @@ mod tests {
         assert!(issued.message.contains("pay::send"), "{}", issued.message);
         assert!(!issued.message.contains("sha256:abc"), "{}", issued.message);
         assert!(!issued.nonce.contains("sha256:abc"), "{}", issued.nonce);
+        // The request itself is in it, whatever order its fields came in.
+        assert!(
+            issued.message.contains(r#""decision":"allow""#),
+            "{}",
+            issued.message
+        );
+        let reordered: Value = serde_json::from_str(
+            r#"{"decision":"allow","function_call_id":"c_1","session_id":"s_1"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            message(
+                "approval::resolve",
+                &reordered,
+                Some(&held()),
+                &issued.nonce
+            ),
+            issued.message
+        );
     }
 
     #[test]
@@ -500,7 +519,7 @@ mod tests {
                 .unwrap_err()
                 .contains("no such challenge")
         );
-        parts[1] = format!("+{}", issued.expires_at);
+        parts[1] = format!("+{}", &parts[1][1..]);
         assert!(
             verify(&parts.join("."))
                 .unwrap_err()
@@ -650,8 +669,8 @@ mod tests {
                 .contains("not for this decision")
         );
         let other_call = HeldBinding {
+            shown: held().shown,
             bound: json!({ "copy": { "arguments_digest": "sha256:other", "turn_id": "t_1" } }),
-            ..held()
         };
         assert!(
             attempt(
@@ -793,9 +812,8 @@ mod tests {
         assert_eq!(challenges.spent.lock().unwrap().len(), 0);
         assert_eq!(verify(&sign(SEED, &first.message)).unwrap(), "k");
         assert_eq!(challenges.spent.lock().unwrap().len(), 1);
-        // A spent challenge is kept while the process's own clock says it may
-        // still be live, even when the wall clock has moved past its expiry:
-        // a clock set back again cannot bring it back.
+        // A spent challenge is forgotten once it has expired, when nothing
+        // can answer it any more.
         let later = challenges
             .issue(
                 "approval::resolve",
@@ -815,12 +833,17 @@ mod tests {
                 2_000 + CHALLENGE_TTL_MS,
             )
             .unwrap();
-        assert_eq!(challenges.spent.lock().unwrap().len(), 2);
-        assert!(
-            verify(&sign(SEED, &first.message))
-                .unwrap_err()
-                .contains("already used")
+        assert_eq!(challenges.spent.lock().unwrap().len(), 1);
+        let late = challenges.verify(
+            "approval::resolve",
+            &request(),
+            None,
+            &first.nonce,
+            &sign(SEED, &first.message),
+            &keys,
+            2_000 + CHALLENGE_TTL_MS,
         );
+        assert!(late.unwrap_err().contains("expired"));
     }
 
     #[test]
