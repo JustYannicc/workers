@@ -470,7 +470,13 @@ loosening the floor or changing the policy takes a new file and a restart. A pin
 does not load stops the gate, and so does one that pins nothing (no keys and
 no floor; a policy alone does not count), one with a top-level key no configuration has (a typo such as
 `decider_key`), and one with a `${VAR}` in what it pins: unlike a seed, a
-pinned file is read as written, not env-expanded. `approval::pinned` reports what it pinned (the
+pinned file is read as written, not env-expanded. Under `--pinned`, a stored
+entry that does not validate (anything that can `configuration::set` the
+entry could write one) does not stop the gate at its next start: it is
+logged as an error and the gate runs on the pinned file over the built-in
+defaults; a running gate keeps what it had. Either way `approval::pinned`
+says so (`stored_entry_refused`). Without `--pinned` such an entry stops the
+start, as before. `approval::pinned` reports what it pinned (the
 public keys without their comment, the two lists and the policy), for a deployment to check against its file.
 Without `--pinned` there are no keys and the floor is the stored entry's.
 
@@ -574,7 +580,21 @@ keys make the gate's decisions the decider's.
   verified them (create the key with `ssh-keygen -O verify-required`). A plain
   key carries no such flags; its device decides how it asks.
 - **Who may change the keys:** whoever writes the pinned file and restarts
-  the gate; nothing that reaches the engine.
+  the gate. The keys protect against agents, console pages and callers on
+  the bus; they do not protect against code running on the server as the
+  gate's own user, which can overwrite the pinned file or the binary and
+  kill the gate.
+- **Ids:** a new hold's session and call ids must be ASCII letters, digits,
+  `_`, `.`, `:` and `-` (the gate denies a call with any other), so no id a
+  record is stored under reads as a command or an escape wherever it is
+  printed. A record written straight into the state worker can still carry
+  any id: a client prints ids quoted and refuses to answer the odd ones.
+- **What a client can check:** the message's `held` names the call's
+  function, namespace, kind and folder, and `arguments_digest`, the digest
+  (`sha256:` of the canonical JSON) of the arguments as `approval::get-pending`
+  shows them whole, credential values hidden, so a client can recompute it
+  from what it displayed. A resolve's answer has `floor_refusal` when the
+  floor turned an allow into a refusal.
 - **With no keys** a decider's name is enough, and a `signature` or `nonce`
   sent anyway is ignored. Two things changed for everyone: an allow of a
   record that is no function call is refused while the gate holds a copy of
@@ -879,6 +899,12 @@ register the production surface in-process, and fake sibling RPCs where noted
 (`session::get`). With `CARGO_BIN_EXE_harness` pointing at a built harness
 binary, `tests/harness_integration.rs` additionally boots the real harness
 worker for cross-worker hold / sweep / resolve checks.
+
+Without an engine or a state worker, an engine-backed test does not run: it
+says `SKIPPED, NOT RUN` on stderr and passes, so a plain `cargo test` can look
+green without them. Under `CI` or with `III_REQUIRE_ENGINE=1` it fails
+instead; CI installs the engine and builds the state, queue,
+session-manager and harness workers for this crate.
 
 ```bash
 III_ENGINE_BIN=$(command -v iii) III_STATE_BIN=../state/target/debug/state cargo test

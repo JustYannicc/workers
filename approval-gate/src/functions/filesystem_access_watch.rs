@@ -26,7 +26,7 @@ use crate::pending;
 use crate::redact::redact;
 use crate::types::{
     AccessRequest, HookCall, HookInput, HookOutput, PendingApprovalRecord, PendingKind, now_ms,
-    validate_id,
+    validate_new_id,
 };
 
 pub async fn handle(deps: &Deps, input: HookInput) -> Result<HookOutput, ApprovalError> {
@@ -54,8 +54,8 @@ async fn evaluate(deps: &Deps, input: &HookInput, hint: AccessRequest) -> HookOu
     let Some(mut call) = input.call.clone() else {
         return HookOutput::Continue;
     };
-    if validate_id("session_id", &input.session_id).is_err()
-        || validate_id("function_call_id", &call.id).is_err()
+    if validate_new_id("session_id", &input.session_id).is_err()
+        || validate_new_id("function_call_id", &call.id).is_err()
     {
         return HookOutput::Continue;
     }

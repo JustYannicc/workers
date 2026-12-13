@@ -55,7 +55,7 @@
         "type": "object"
       }
     },
-    "description": "What the gate pinned at start, and what `approval::pinned` reports.",
+    "description": "What `approval::pinned` answers.",
     "properties": {
       "always_ask": {
         "description": "The base of `always_ask`, which no stored entry removes from.",
@@ -92,6 +92,13 @@
           }
         ],
         "description": "The policy function every call no rule matched goes to, or none."
+      },
+      "stored_entry_refused": {
+        "description": "Why the stored configuration entry was not applied, when the last one read did not parse or validate.",
+        "type": [
+          "string",
+          "null"
+        ]
       }
     },
     "required": [
@@ -100,7 +107,7 @@
       "never",
       "pinned"
     ],
-    "title": "Pinned",
+    "title": "PinnedReport",
     "type": "object"
   }
 }

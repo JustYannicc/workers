@@ -36,7 +36,7 @@ use crate::session;
 use crate::settings;
 use crate::types::{
     HookCall, HookInput, HookOutput, JsonMap, PendingApprovalRecord, PendingKind,
-    PendingResolvedEvent, ResolvedOutcome, now_ms, validate_id,
+    PendingResolvedEvent, ResolvedOutcome, now_ms, validate_new_id,
 };
 
 /// The harness gives the whole hook this long before it denies the call: the
@@ -66,11 +66,11 @@ pub async fn handle(deps: &Deps, input: HookInput) -> Result<HookOutput, Approva
 
     // A call whose ids can't key a pending record can never be held —
     // and a malformed id is a boundary violation anyway. Fail closed.
-    if validate_id("session_id", &input.session_id).is_err()
-        || validate_id("function_call_id", &call.id).is_err()
+    if validate_new_id("session_id", &input.session_id).is_err()
+        || validate_new_id("function_call_id", &call.id).is_err()
     {
         return Ok(deny(&format!(
-            "approval-gate cannot evaluate {}: session_id / function_call_id must be non-empty and must not contain \"/\"",
+            "approval-gate cannot evaluate {}: session_id / function_call_id must be non-empty ASCII letters, digits, _ . : or -",
             call.function_id
         )));
     }

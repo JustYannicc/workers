@@ -81,6 +81,7 @@ pub async fn handle(deps: &Deps, req: ResolveRequest) -> Result<ResolveResponse,
         return Ok(ResolveResponse {
             resolved: false,
             turn_resumed: None,
+            floor_refusal: None,
         });
     };
     // The signature is checked against the record this resolve read and acts
@@ -174,6 +175,7 @@ async fn resolve_record(
         return Ok(ResolveResponse {
             resolved: false,
             turn_resumed: None,
+            floor_refusal: None,
         });
     }
 
@@ -264,6 +266,7 @@ async fn resolve_record(
             return Ok(ResolveResponse {
                 resolved: false,
                 turn_resumed: None,
+                floor_refusal: None,
             });
         }
         // The stored flag is what the console reads; this process's own mark
@@ -353,6 +356,7 @@ async fn resolve_record(
         return Ok(ResolveResponse {
             resolved: false,
             turn_resumed,
+            floor_refusal: None,
         });
     }
 
@@ -375,6 +379,7 @@ async fn resolve_record(
             return Ok(ResolveResponse {
                 resolved: true,
                 turn_resumed,
+                floor_refusal: floor.as_ref().map(|e| e.reason.clone()),
             });
         }
     };
@@ -429,6 +434,7 @@ async fn resolve_record(
     Ok(ResolveResponse {
         resolved: true,
         turn_resumed,
+        floor_refusal: floor.as_ref().map(|e| e.reason.clone()),
     })
 }
 
@@ -1100,6 +1106,13 @@ mod tests {
                 .await
                 .unwrap();
             assert!(res.resolved);
+            // The answer says the allow was delivered as the floor's refusal.
+            assert!(
+                res.floor_refusal
+                    .as_deref()
+                    .is_some_and(|r| r.contains("in `never`")),
+                "{res:?}"
+            );
 
             let harness = log_snapshot(&stack.harness_calls);
             assert_eq!(harness.len(), 1);

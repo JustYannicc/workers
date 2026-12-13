@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 use tokio::sync::RwLock;
 
 use crate::config::WorkerConfig;
-use crate::pinned::Pinned;
+use crate::pinned::PinState;
 
 /// Hot-swappable config snapshot shared with every handler. The
 /// `Arc<RwLock<Arc<WorkerConfig>>>` shape lets a handler take a
@@ -140,6 +140,34 @@ pub async fn fetch_config(iii: &IIIClient) -> Result<WorkerConfig, String> {
         tracing::info!("no configuration value found; using built-in default configuration");
         WorkerConfig::default()
     }))
+}
+
+/// The configuration the gate starts with: the stored entry (the built-in
+/// default when it holds `null`) through `pinned`. Under `--pinned`, a stored
+/// entry that does not parse or validate does not stop the gate: anything
+/// that can `configuration::set` the entry could write one and so keep the
+/// gate, its floor, its receipts and its keys down at its next start. It is
+/// logged as an error, noted for `approval::pinned`, and the gate runs on the
+/// pinned file over the built-in defaults. Without `--pinned` it stops the
+/// gate, as before. A read that fails stops it either way.
+pub async fn start_config(iii: &IIIClient, pinned: &PinState) -> Result<WorkerConfig, String> {
+    let cfg = match stored_config(&get_config_value(iii).await?) {
+        Ok(Some(cfg)) => cfg,
+        Ok(None) => {
+            tracing::info!("no configuration value found; using built-in default configuration");
+            WorkerConfig::default()
+        }
+        Err(e) if pinned.pinned.pinned => {
+            tracing::error!(
+                error = %e,
+                "the stored configuration entry does not validate; running on the pinned file over the built-in defaults"
+            );
+            pinned.stored_entry(Some(format!("at start: {e}")));
+            WorkerConfig::default()
+        }
+        Err(e) => return Err(e),
+    };
+    Ok(pinned.apply(cfg))
 }
 
 /// The stored value, validated; `None` when the entry holds `null`.
@@ -311,7 +339,7 @@ pub struct OnConfigChangeResponse {
 pub fn observe_config_changes(
     iii: &IIIClient,
     cell: ConfigCell,
-    pinned: Arc<Pinned>,
+    pinned: Arc<PinState>,
 ) -> ObserverHandle {
     let cell_for_fn = cell.clone();
     let engine = iii.clone();
@@ -353,7 +381,7 @@ fn config_update_filters(config_id: &str) -> Value {
 /// trusting `payload.new_value` would let any caller inject arbitrary
 /// config without updating persisted state. Re-fetch the stored value via
 /// `configuration::get` instead.
-async fn on_config_change(iii: &IIIClient, cell: &ConfigCell, pinned: &Pinned) {
+async fn on_config_change(iii: &IIIClient, cell: &ConfigCell, pinned: &PinState) {
     apply_reload(cell, fetch_stored_config(iii).await, pinned).await;
 }
 
@@ -363,8 +391,13 @@ async fn on_config_change(iii: &IIIClient, cell: &ConfigCell, pinned: &Pinned) {
 async fn apply_reload(
     cell: &ConfigCell,
     fetched: Result<Option<WorkerConfig>, String>,
-    pinned: &Pinned,
+    pinned: &PinState,
 ) {
+    match &fetched {
+        Err(e) => pinned.stored_entry(Some(format!("on reload: {e}"))),
+        Ok(Some(_)) => pinned.stored_entry(None),
+        Ok(None) => {}
+    }
     let Some(cfg) = reloaded(fetched) else {
         return;
     };
@@ -546,13 +579,13 @@ mod tests {
             json!({ "never": ["!bad"] }),
             json!({ "unknown_field": 1 }),
         ] {
-            apply_reload(&cell, stored_config(&stored), &Pinned::default()).await;
+            apply_reload(&cell, stored_config(&stored), &PinState::default()).await;
             assert_eq!(**cell.read().await, floor, "{stored}");
         }
         apply_reload(
             &cell,
             stored_config(&json!({ "never": ["shell::*"] })),
-            &Pinned::default(),
+            &PinState::default(),
         )
         .await;
         assert_eq!(cell.read().await.never, vec!["shell::*".to_string()]);

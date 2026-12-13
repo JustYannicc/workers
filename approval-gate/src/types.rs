@@ -46,6 +46,24 @@ pub fn validate_id(label: &str, value: &str) -> Result<(), ApprovalError> {
     Ok(())
 }
 
+/// An id a new hold may carry: what [`validate_id`] takes, and only ASCII
+/// letters, digits, `_`, `.`, `:` and `-`, so that no id a record is stored
+/// under can be read as more than one word, a command or a terminal escape
+/// wherever it is printed. Ids the harness mints (`s_<uuid>`, `fc_<uuid>`)
+/// and models' call ids fit.
+pub fn validate_new_id(label: &str, value: &str) -> Result<(), ApprovalError> {
+    validate_id(label, value)?;
+    if let Some(c) = value
+        .chars()
+        .find(|c| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | ':' | '-')))
+    {
+        return Err(ApprovalError::InvalidPayload(format!(
+            "{label} must hold only ASCII letters, digits, _ . : and -, not {c:?}"
+        )));
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // Permission model
 // ---------------------------------------------------------------------------
@@ -462,6 +480,10 @@ pub struct ResolveResponse {
     /// Passthrough from harness::function::resolve.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub turn_resumed: Option<bool>,
+    /// Set when an allow was delivered as a refusal instead, because the
+    /// floor (`never`) now covers the call: the refusal's reason.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub floor_refusal: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
@@ -874,6 +896,17 @@ mod tests {
     #[test]
     fn validate_id_rejects_slash_and_empty() {
         assert!(validate_id("session_id", "s_1").is_ok());
+        assert!(validate_new_id("session_id", "s_0c9f-1a.b:2").is_ok());
+        for bad in [
+            "s1; touch x #",
+            "s$(id)",
+            "s`id`",
+            "s 1",
+            "s\u{1b}[2J",
+            "s\u{202e}",
+        ] {
+            assert!(validate_new_id("session_id", bad).is_err(), "{bad:?}");
+        }
         assert!(validate_id("session_id", "").is_err());
         assert!(validate_id("session_id", "a/b").is_err());
         let err = validate_id("function_call_id", "x/y").unwrap_err();
