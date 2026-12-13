@@ -54,8 +54,8 @@ pub fn config_id() -> &'static str {
 const CONFIG_FN_ID: &str = "approval::on-config-change";
 const CONFIG_FN_DESC: &str = "Internal: hot-reload approval-gate from the authoritative \
      configuration when it changes — swaps the per-call snapshot (default_mode, rules, \
-     grant_reask_limit, policy, never, always_ask, deciders); decider_keys and the floor \
-     the gate pinned at start stay as pinned (a stored entry only adds to never and always_ask).";
+     grant_reask_limit, policy, never, always_ask, deciders); under --pinned, decider_keys, the \
+     policy and the floor's base stay as pinned (a stored entry only adds to never and always_ask).";
 /// The configuration worker's change event, observed by
 /// [`observe_config_changes`].
 const CONFIG_ON_UPDATED_FN: &str = "configuration::on-updated";

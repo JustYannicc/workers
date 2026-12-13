@@ -74,7 +74,10 @@ with nothing stored, boot fails instead: registering would seed the
 built-in defaults, not what the file was for. On a restart the stored entry
 wins over a seed that loads, too; when the seed's `never`, `always_ask` or
 `policy` differ from it, the gate logs that they were not applied. Change a
-running gate's floor with `configuration::set`, not with its seed.
+running gate's floor with `configuration::set`, not with its seed; under
+`--pinned` (see "Signed decisions") a stored entry only adds to the pinned
+floor, and the keys and the policy change only with a new file and a
+restart.
 
 Hold → decide → release. With the default `deciders`, decisions come from
 `iii call` in a terminal that reaches the engine (see [Who decides](#who-decides)):
@@ -118,6 +121,8 @@ implementation):
    `allow` → allow · `deny` → deny · `needs_approval` → **hold**; a
    reply without a valid `decision` → **hold**; a failed or timed-out call →
    **deny** (`gate_unavailable`). With no `policy` configured → **hold**.
+   Under `--pinned` the policy is the pinned file's, whatever the stored
+   entry says.
 
 Step 8 restores the spec's policy step
 ([§ Yaml policy dependency](https://github.com/iii-hq/workers/blob/main/tech-specs/2026-06-agentic/approval-gate.md#yaml-policy-dependency)).
@@ -446,17 +451,18 @@ the base of its floor: `never` and `always_ask` are the file's lists plus
 whatever the stored entry adds, so a stored entry can tighten the floor and
 never loosen it, and a `decider_keys` it names is ignored. The `policy`
 is pinned the same way, the file's or none, since a policy function is sent
-every call's arguments. Changing the keys
-or loosening the floor takes a new file and a restart. A pinned file that
+every call's arguments. Changing the keys,
+loosening the floor or changing the policy takes a new file and a restart. A pinned file that
 does not load stops the gate, and so does one that pins nothing (no keys and
-no floor), one with a top-level key no configuration has (a typo such as
+no floor; a policy alone does not count), one with a top-level key no configuration has (a typo such as
 `decider_key`), and one with a `${VAR}` in what it pins: unlike a seed, a
 pinned file is read as written, not env-expanded. `approval::pinned` reports what it pinned (the
-public keys and the two lists), for a deployment to check against its file.
+public keys without their comment, the two lists and the policy), for a deployment to check against its file.
 Without `--pinned` there are no keys and the floor is the stored entry's.
 
 ```yaml
-# the pinned file (for example the seed); other keys in it are left to the stored entry
+# the pinned file (for example the seed): its keys, never, always_ask and policy are pinned,
+# its other keys are left to the stored entry
 decider_keys:
   - id: laptop
     public_key: "ecdsa-sha2-nistp256 AAAA… laptop"   # a Secure Enclave key

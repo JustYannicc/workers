@@ -27,8 +27,9 @@ use serde::{Deserialize, Serialize};
 use crate::config::{PolicyConfig, WorkerConfig};
 use crate::signed::DeciderKey;
 
-/// The lists a pinned file sets; every other key in it (a seed holds the
-/// whole configuration) is left to the stored entry.
+/// What a pinned file sets: the keys, the floor's base and the policy; every
+/// other key in it (a seed holds the whole configuration) is left to the
+/// stored entry.
 #[derive(Debug, Default, Deserialize)]
 struct PinnedFile {
     #[serde(default)]
@@ -119,11 +120,16 @@ impl Pinned {
             serde_yaml_ng::from_value(doc).map_err(|e| format!("yaml parse: {e}"))?;
         file.never = joined(&file.never, &[]);
         file.always_ask = joined(&file.always_ask, &[]);
-        let pinned_text = file.never.iter().chain(&file.always_ask).chain(
-            file.decider_keys
-                .iter()
-                .flat_map(|k| [&k.id, &k.public_key]),
-        );
+        let pinned_text = file
+            .never
+            .iter()
+            .chain(&file.always_ask)
+            .chain(
+                file.decider_keys
+                    .iter()
+                    .flat_map(|k| [&k.id, &k.public_key]),
+            )
+            .chain(file.policy.iter().map(|p| &p.function_id));
         if let Some(raw) = pinned_text.into_iter().find(|t| t.contains("${")) {
             return Err(format!(
                 "the pinned file holds {raw:?}: a pinned file is read as written, not env-expanded as a seed is"
@@ -221,6 +227,10 @@ mod tests {
             ("decider_key:\n  - id: x\n", "no configuration has"),
             ("nevr:\n  - \"secrets::*\"\n", "no configuration has"),
             ("never:\n  - \"${SECRETS}::*\"\n", "not env-expanded"),
+            (
+                "never:\n  - \"a::*\"\npolicy:\n  function_id: \"${POLICY_FN}\"\n",
+                "not env-expanded",
+            ),
         ] {
             let err = Pinned::from_yaml(yaml).unwrap_err();
             assert!(err.contains(why), "{yaml:?}: {err}");
