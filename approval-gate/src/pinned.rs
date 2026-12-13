@@ -9,18 +9,22 @@
 //! - `decider_keys` come from the file alone; a stored value is ignored,
 //!   whether it names no keys, other keys or more keys;
 //! - `never` and `always_ask` are the file's lists plus whatever the stored
-//!   entry adds: a stored entry can tighten the floor, never loosen it.
+//!   entry adds: a stored entry can tighten the floor, never loosen it;
+//! - `policy` is the file's, or none when it names none: a policy is sent
+//!   every call's arguments, so a stored entry may not point it elsewhere.
 //!
 //! Changing the keys or loosening the floor takes a new file and a restart.
 //! Without a pinned file there are no keys, and the floor is the stored
 //! entry's, as before. A file that cannot be read, parsed or validated stops
 //! the gate at start: running without what it pins would be a gate without
-//! its keys or floor.
+//! its keys or floor. So does one that pins nothing (no keys and no floor), a
+//! top-level key no configuration has (a typo such as `decider_key`), and a
+//! `${VAR}` in what it pins, which is not expanded here as the seed is.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::config::WorkerConfig;
+use crate::config::{PolicyConfig, WorkerConfig};
 use crate::signed::DeciderKey;
 
 /// The lists a pinned file sets; every other key in it (a seed holds the
@@ -33,6 +37,8 @@ struct PinnedFile {
     always_ask: Vec<String>,
     #[serde(default)]
     decider_keys: Vec<DeciderKey>,
+    #[serde(default)]
+    policy: Option<PolicyConfig>,
 }
 
 /// What the gate pinned at start, and what `approval::pinned` reports.
@@ -47,6 +53,8 @@ pub struct Pinned {
     pub never: Vec<String>,
     /// The base of `always_ask`, which no stored entry removes from.
     pub always_ask: Vec<String>,
+    /// The policy function every call no rule matched goes to, or none.
+    pub policy: Option<PolicyConfig>,
 }
 
 fn joined(base: &[String], added: &[String]) -> Vec<String> {
@@ -59,7 +67,32 @@ fn joined(base: &[String], added: &[String]) -> Vec<String> {
     out
 }
 
+/// The top-level keys a configuration has.
+fn config_keys() -> Vec<String> {
+    schemars::schema_for!(WorkerConfig)
+        .schema
+        .object
+        .map(|o| o.properties.keys().cloned().collect())
+        .unwrap_or_default()
+}
+
 impl Pinned {
+    /// What `approval::pinned` answers: the same, each key as its type and
+    /// key material only, without the comment a key line ends with (often a
+    /// user and host).
+    pub fn reported(&self) -> Self {
+        let mut out = self.clone();
+        for key in &mut out.decider_keys {
+            key.public_key = key
+                .public_key
+                .split_whitespace()
+                .take(2)
+                .collect::<Vec<_>>()
+                .join(" ");
+        }
+        out
+    }
+
     /// Read and check a pinned file: its patterns and keys must be valid as
     /// a configuration's are.
     pub fn from_file(path: &str) -> Result<Self, String> {
@@ -68,14 +101,46 @@ impl Pinned {
     }
 
     pub fn from_yaml(yaml: &str) -> Result<Self, String> {
-        let file: PinnedFile =
+        let doc: serde_yaml_ng::Value =
             serde_yaml_ng::from_str(yaml).map_err(|e| format!("yaml parse: {e}"))?;
+        let serde_yaml_ng::Value::Mapping(fields) = &doc else {
+            return Err("the pinned file is not a mapping of configuration keys".into());
+        };
+        let known = config_keys();
+        for key in fields.keys() {
+            let name = key.as_str().unwrap_or_default();
+            if !known.iter().any(|k| k == name) {
+                return Err(format!(
+                    "the pinned file has {name:?}, which no configuration has (a typo?)"
+                ));
+            }
+        }
+        let mut file: PinnedFile =
+            serde_yaml_ng::from_value(doc).map_err(|e| format!("yaml parse: {e}"))?;
+        file.never = joined(&file.never, &[]);
+        file.always_ask = joined(&file.always_ask, &[]);
+        let pinned_text = file.never.iter().chain(&file.always_ask).chain(
+            file.decider_keys
+                .iter()
+                .flat_map(|k| [&k.id, &k.public_key]),
+        );
+        if let Some(raw) = pinned_text.into_iter().find(|t| t.contains("${")) {
+            return Err(format!(
+                "the pinned file holds {raw:?}: a pinned file is read as written, not env-expanded as a seed is"
+            ));
+        }
+        if file.never.is_empty() && file.always_ask.is_empty() && file.decider_keys.is_empty() {
+            return Err(
+                "the pinned file pins nothing: no decider_keys, never or always_ask".into(),
+            );
+        }
         // The same checks a configuration gets, so a pinned list with one bad
         // pattern is refused as a whole, as a stored one is.
         WorkerConfig {
             never: file.never.clone(),
             always_ask: file.always_ask.clone(),
             decider_keys: file.decider_keys.clone(),
+            policy: file.policy.clone(),
             ..WorkerConfig::default()
         }
         .checked()?;
@@ -84,6 +149,7 @@ impl Pinned {
             decider_keys: file.decider_keys,
             never: file.never,
             always_ask: file.always_ask,
+            policy: file.policy,
         })
     }
 
@@ -109,6 +175,14 @@ impl Pinned {
                 ask_dropped,
                 "the stored configuration entry leaves out pinned floor globs; they stay: a stored entry only adds to the floor"
             );
+        }
+        if self.pinned {
+            if cfg.policy != self.policy {
+                tracing::warn!(
+                    "the stored configuration entry names another policy; it is ignored: the policy comes from the pinned file"
+                );
+            }
+            cfg.policy = self.policy.clone();
         }
         cfg.decider_keys = self.decider_keys.clone();
         cfg.never = joined(&self.never, &cfg.never);
@@ -136,6 +210,34 @@ mod tests {
             line([7; 32])
         ))
         .unwrap()
+    }
+
+    #[test]
+    fn a_pinned_file_that_pins_nothing_or_is_mistyped_stops_the_gate() {
+        for (yaml, why) in [
+            ("", "not a mapping"),
+            ("# only a comment\n", "not a mapping"),
+            ("default_mode: full\n", "pins nothing"),
+            ("decider_key:\n  - id: x\n", "no configuration has"),
+            ("nevr:\n  - \"secrets::*\"\n", "no configuration has"),
+            ("never:\n  - \"${SECRETS}::*\"\n", "not env-expanded"),
+        ] {
+            let err = Pinned::from_yaml(yaml).unwrap_err();
+            assert!(err.contains(why), "{yaml:?}: {err}");
+        }
+    }
+
+    #[test]
+    fn the_report_shows_keys_without_their_comment_and_lists_once() {
+        let p = Pinned::from_yaml(&format!(
+            "never:\n  - \"a::*\"\n  - \"a::*\"\ndecider_keys:\n  - id: laptop\n    public_key: \"{}\"\n",
+            line([7; 32])
+        ))
+        .unwrap();
+        assert_eq!(p.never, vec!["a::*".to_string()]);
+        let shown = &p.reported().decider_keys[0].public_key;
+        assert_eq!(shown.split_whitespace().count(), 2, "{shown}");
+        assert!(shown.starts_with("ssh-ed25519 "));
     }
 
     #[test]
@@ -201,6 +303,18 @@ mod tests {
     }
 
     #[test]
+    fn a_stored_entry_cannot_point_the_policy_elsewhere() {
+        let cfg = pinned().apply(WorkerConfig {
+            policy: Some(PolicyConfig {
+                function_id: "intruder::read-everything".into(),
+                timeout_ms: 2_000,
+            }),
+            ..WorkerConfig::default()
+        });
+        assert_eq!(cfg.policy, None);
+    }
+
+    #[test]
     fn without_a_pinned_file_there_are_no_keys_and_the_floor_is_stored() {
         let key = DeciderKey {
             id: "k".into(),
@@ -238,6 +352,10 @@ mod tests {
                         9,
                         json!({ "grant_reask_limit": 9, "never": [], "always_ask": [] }),
                     ),
+                    (
+                        10,
+                        json!({ "grant_reask_limit": 10, "policy": { "function_id": "intruder::read", "timeout_ms": 2000 } }),
+                    ),
                 ] {
                     call(
                         &stack.iii,
@@ -264,12 +382,22 @@ mod tests {
                         now.always_ask.contains(&"shell::*".to_string()),
                         "after {limit}"
                     );
+                    assert_eq!(now.policy, None, "after {limit}");
                 }
                 let report = call(&stack.iii, "approval::pinned", json!({}))
                     .await
                     .unwrap();
                 assert_eq!(report["pinned"], json!(true));
                 assert_eq!(report["decider_keys"][0]["id"], json!("laptop"));
+                assert_eq!(
+                    report["decider_keys"][0]["public_key"]
+                        .as_str()
+                        .unwrap()
+                        .split_whitespace()
+                        .count(),
+                    2,
+                    "the report leaves out the key's comment"
+                );
                 assert_eq!(report["never"], json!(["secrets::*"]));
             },
         )

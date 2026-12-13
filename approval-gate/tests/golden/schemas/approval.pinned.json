@@ -32,6 +32,27 @@
           "public_key"
         ],
         "type": "object"
+      },
+      "PolicyConfig": {
+        "additionalProperties": false,
+        "description": "The policy function the gate asks about a call no inline rule matched.",
+        "properties": {
+          "function_id": {
+            "description": "Function id the gate calls (in its own namespace) with `{ function_id, namespace?, session_id, args }`.",
+            "type": "string"
+          },
+          "timeout_ms": {
+            "default": 2000,
+            "description": "Budget for one policy call; a call that takes longer is denied (`gate_unavailable`). Default 2000; at least 1, below 4000.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "function_id"
+        ],
+        "type": "object"
       }
     },
     "description": "What the gate pinned at start, and what `approval::pinned` reports.",
@@ -60,6 +81,17 @@
       "pinned": {
         "description": "Whether the gate started with a pinned file. False: no keys, and the floor is the stored entry's.",
         "type": "boolean"
+      },
+      "policy": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/PolicyConfig"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "The policy function every call no rule matched goes to, or none."
       }
     },
     "required": [

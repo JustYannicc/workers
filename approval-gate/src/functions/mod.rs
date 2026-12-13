@@ -587,7 +587,7 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         deps,
         PINNED_ID,
         PINNED_DESC,
-        |d, _r: PinnedRequest| async move { Ok::<_, ApprovalError>((*d.pinned).clone()) },
+        |d, _r: PinnedRequest| async move { Ok::<_, ApprovalError>(d.pinned.reported()) },
     );
     register(
         iii,

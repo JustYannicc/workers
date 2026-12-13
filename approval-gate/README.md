@@ -444,9 +444,14 @@ The keys are read only from a file the gate pins at start, `--pinned <file>`
 gate's entry could otherwise remove them. From that file the gate also pins
 the base of its floor: `never` and `always_ask` are the file's lists plus
 whatever the stored entry adds, so a stored entry can tighten the floor and
-never loosen it, and a `decider_keys` it names is ignored. Changing the keys
+never loosen it, and a `decider_keys` it names is ignored. The `policy`
+is pinned the same way, the file's or none, since a policy function is sent
+every call's arguments. Changing the keys
 or loosening the floor takes a new file and a restart. A pinned file that
-does not load stops the gate. `approval::pinned` reports what it pinned (the
+does not load stops the gate, and so does one that pins nothing (no keys and
+no floor), one with a top-level key no configuration has (a typo such as
+`decider_key`), and one with a `${VAR}` in what it pins: unlike a seed, a
+pinned file is read as written, not env-expanded. `approval::pinned` reports what it pinned (the
 public keys and the two lists), for a deployment to check against its file.
 Without `--pinned` there are no keys and the floor is the stored entry's.
 
@@ -507,9 +512,11 @@ What the keys do not cover, and whether the gate could:
 
 - **`harness::function::resolve`.** Its `execute` releases a held call and
   resumes the hook chain after the holder, so the gate is not asked again:
-  any worker that can call it runs a held call with no decision. The gate
-  cannot close this; the harness (releasing only for the worker that held
-  the call) or the engine (who may call it) can.
+  any worker that can call it runs a held call with no decision, and may add
+  folders for it (`fs_scope.grants`); its `deliver` hands the agent a result
+  of its own making for a held call. The gate cannot close this; the harness
+  (releasing only for the worker that held the call) or the engine (who may
+  call it) can.
 - **The settings state.** "Approve always" grants, which lift an
   `always_ask` hold for one function, and session modes live in the state
   worker, and the gate trusts what it reads there, so a worker that writes
@@ -521,9 +528,10 @@ What the keys do not cover, and whether the gate could:
   lets anything through by itself: the gate lets a redelivered call pass
   only when this gate process marked that very call approved (closed in the
   gate).
-- **The stored entry.** It cannot change the keys or remove from the pinned
-  floor (closed in the gate); it still sets `deciders`, rules, the mode for
-  new sessions and the policy, which decide what lies outside the floor.
+- **The stored entry.** It cannot change the keys, remove from the pinned
+  floor or set the policy, which is sent every call's arguments (closed in
+  the gate); it still sets `deciders`, rules and the mode for new sessions,
+  which decide what lies outside the floor.
 - **Who is seen deciding.** The decision functions can be observed, so an
   observer can send a signed decision it saw again, under another name,
   before the decider's own arrives. The decision is the same one the key
@@ -533,9 +541,11 @@ What the keys do not cover, and whether the gate could:
   `full_arguments: true`, the whole arguments of every held call) need only
   a name `deciders` admits, which any process can take.
 
-Keep `harness::function::*` and writes to the state worker away from
-untrusted workers by the engine's own means (agents are denied both by
-agent-guard's default); the keys make the gate's decisions the decider's.
+Keep `harness::function::*`, writes to the state worker and
+`configuration::set` away from untrusted workers by the engine's own means.
+For agents, put them in the pinned `never` (`harness::function::*`,
+`state::*`, `configuration::*`), which no mode or stored entry lifts; the
+keys make the gate's decisions the decider's.
 
 - **Keys:** Ed25519 and ECDSA P-256, plain (a key kept in a Secure Enclave,
   whose device asks for Touch ID) or FIDO2 (`sk-ssh-ed25519@openssh.com`,

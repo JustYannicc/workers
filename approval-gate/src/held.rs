@@ -219,6 +219,25 @@ impl HeldCalls {
         self.marks().remove(&key(session_id, function_call_id));
     }
 
+    /// Whether this process marked approved the call under this key in
+    /// `turn_id` for `function_id`, whatever namespace a later hook reports.
+    pub fn marked_call(
+        &self,
+        session_id: &str,
+        function_call_id: &str,
+        turn_id: &str,
+        function_id: &str,
+    ) -> bool {
+        let now = now_ms();
+        self.marks()
+            .get(&key(session_id, function_call_id))
+            .is_some_and(|mark| {
+                now.saturating_sub(mark.at) < HELD_MAX_AGE_MS
+                    && mark.turn_id == turn_id
+                    && mark.function_id == function_id
+            })
+    }
+
     /// Whether this process marked this very call approved: the same key,
     /// turn, function and namespace.
     pub fn marked(&self, session_id: &str, turn_id: &str, call: &crate::types::HookCall) -> bool {
