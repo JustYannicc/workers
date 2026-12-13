@@ -331,7 +331,7 @@ impl Drop for Issued {
 #[cfg(test)]
 mod tests {
     /// The digest a decider's client recomputes from the arguments it showed
-    /// (iii-private's server/lib/approve.py computes the same constant for
+    /// (a decider's client computes the same constant for
     /// this fixture): keys sorted by bytes, an integral float as an integer,
     /// -0.0 as 0, non-ASCII as is, a control character escaped, and the
     /// engine's caller id left out.
