@@ -485,7 +485,16 @@ fn success(s: Success, max_bytes: u64) -> Option<Value> {
     if !(100..600).contains(&s.status) {
         return None;
     }
+    // The body first, held to `max_bytes` as without an account, so a reader
+    // that fills it keeps its `next_offset`; what the reader says of its read
+    // takes what the body leaves.
     let (body, cut) = cap(&s.body, max_bytes);
+    let left = max_bytes.saturating_sub(u64::try_from(body.len()).unwrap_or(u64::MAX));
+    let read = s
+        .reader
+        .as_ref()
+        .and_then(details)
+        .and_then(|r| fit_details(r, left));
     let status_text = s.status_text.map(|t| short(&t)).unwrap_or_else(|| {
         reqwest::StatusCode::from_u16(s.status)
             .ok()
@@ -520,7 +529,7 @@ fn success(s: Success, max_bytes: u64) -> Option<Value> {
     if let Some(next) = s.next_offset.filter(|_| !cut) {
         out["next_offset"] = json!(next);
     }
-    if let Some(read) = s.reader.as_ref().and_then(details) {
+    if let Some(read) = read {
         out["reader"] = read;
     }
     if let Some(chain) = s.redirect_chain.filter(|c| !c.is_empty()) {
@@ -575,6 +584,24 @@ fn details(v: &Value) -> Option<Value> {
         out.insert("warnings".into(), json!(kept));
     }
     (!out.is_empty()).then_some(Value::Object(out))
+}
+
+/// A reader's account as it fits the `room` the body left of `max_bytes`:
+/// whole, else without its warnings (the body's heading may still have
+/// them), else left out.
+fn fit_details(mut read: Value, room: u64) -> Option<Value> {
+    if json_bytes(&read) <= room {
+        return Some(read);
+    }
+    if let Some(warnings) = read.get_mut("warnings") {
+        *warnings = json!([]);
+    }
+    (json_bytes(&read) <= room).then_some(read)
+}
+
+/// The bytes a value takes as JSON.
+fn json_bytes(v: &Value) -> u64 {
+    u64::try_from(v.to_string().len()).unwrap_or(u64::MAX)
 }
 
 /// What a reader's failure says of itself: its own non-empty code (cut to

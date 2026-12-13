@@ -112,7 +112,7 @@ default:
 | `timeout_ms` | `default_timeout_ms` | clamped DOWN to `max_timeout_ms` |
 | `max_bytes` | `max_response_bytes` (`default_response_bytes` in `format` mode) | over-cap body is truncated, not errored; with `offset`, the size of the window instead |
 | `follow_redirects` | `true` | each hop re-checked against the SSRF blocklist |
-| `fresh` | — | page-reading mode with a `page_reader`, `true` on a first window (no `offset`, or 0): ask it to read the link again rather than answer from what it kept. Ignored without one, on a later window, and when not `true` |
+| `fresh` | — | any value; only `true`, in page-reading mode with a `page_reader` and on a first window (no `offset`, or 0), asks it to read the link again rather than answer from what it kept. Any other value, a later window, or no page reader: ignored |
 | `offset` | — | page-reading mode only: where in the page's text to start, in bytes. The answer holds up to `max_bytes` from there, and at least one whole character (the page itself is read up to the ceiling) and `next_offset` while the text goes on; pass it as `offset` to read on. HTML that is converted (`markdown`, `text`, the content options) is downloaded and converted up to `web.max_transform_bytes`, an image is cut at `max_bytes` as without `offset`, a base64 body is not windowed, and `links` and `media` come with the window at `offset` 0 only. An answer from a page reader is marked `page_reader: true` and counts in the reader's text; past offset 0, a reader that fails or runs late is an error (`transport_error`, `timeout`) rather than the plain fetch's window of another text: if the earlier windows were marked `page_reader: true`, read again from offset 0 (with `cache-control: no-cache` to read from 0 with the plain fetch alone); if they were not, add `cache-control: no-cache` and call again with the same offset. When the mark comes or goes partway through, read again from 0, and if it changes again, page from 0 with the plain fetch by adding a header that is never sent to a reader (`cache-control: no-cache`) |
 
 ### Response
@@ -279,7 +279,13 @@ The reader answers with one of:
   (booleans) and `warnings` (strings, at most 20 of at most 1024
   characters). A field of another type, or any other, is dropped, and the
   object is left out when nothing of it is left; it never makes the reply
-  unusable.
+  unusable. It counts against `max_bytes` after the body: `body` is held to
+  `max_bytes` as without it, and `reader` takes what the body leaves, whole,
+  else with `warnings` emptied, else left out. So body and `reader` together
+  fit `max_bytes` (a body of a single character longer than that aside), a
+  reader that fills `max_bytes` with its body keeps its `next_offset` and
+  loses only the account, and one that wants its account kept holds its body
+  to `max_bytes` less the account's JSON.
 - `{ ok: false, error: "timeout", message }` while it is still working on a
   long read, with a message that says to call again. That is the only
   failure passed on as the answer, and it binds the reader: the read goes
