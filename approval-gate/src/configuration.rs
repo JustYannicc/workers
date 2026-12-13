@@ -111,6 +111,13 @@ pub async fn register_config(iii: &IIIClient, seed: Option<&WorkerConfig>) -> Re
         )
         .metadata(json!({ "internal": true })),
     );
+    ensure_entry(iii, seed).await
+}
+
+/// Register the entry's schema and, when nothing is stored, the seed (else
+/// the built-in default), atomically. Safe to call again: the start does,
+/// and so does a gate that started on its pin, until the entry can be read.
+pub async fn ensure_entry(iii: &IIIClient, seed: Option<&WorkerConfig>) -> Result<(), String> {
     let mut payload = json!({
         "id": config_id(),
         "name": "Approval Gate",
@@ -165,7 +172,7 @@ pub async fn start_config(
         Err(e) if pinned.pinned.pinned => {
             return Ok(pinned.apply(refuse(refusal_kind(&e))));
         }
-        Err(e) => return Err(e),
+        Err(e) => return Err(kind_only(&e)),
     };
     let cfg = match stored_config(&value) {
         Ok(Some(cfg)) => cfg,
@@ -174,9 +181,51 @@ pub async fn start_config(
             WorkerConfig::default()
         }
         Err(e) if pinned.pinned.pinned => refuse(refusal_kind(&e)),
-        Err(e) => return Err(e),
+        Err(e) => return Err(kind_only(&e)),
     };
     Ok(pinned.apply(cfg))
+}
+
+/// After a start on the pin, keep trying to register and read the entry, and
+/// apply it through the pin (a reload) the first time it can be used: a
+/// configuration worker that was down, or an entry someone repaired, then
+/// comes back without a restart. Until then the gate runs on the pin, and
+/// each attempt is logged and noted by kind. Waits 30 s, doubling to 5 min.
+pub fn recover_in_background(
+    iii: IIIClient,
+    cell: ConfigCell,
+    pinned: Arc<PinState>,
+    seed: Option<WorkerConfig>,
+) {
+    recover_after(iii, cell, pinned, seed, Duration::from_secs(30));
+}
+
+/// [`recover_in_background`], its first wait `first_wait`.
+pub(crate) fn recover_after(
+    iii: IIIClient,
+    cell: ConfigCell,
+    pinned: Arc<PinState>,
+    seed: Option<WorkerConfig>,
+    first_wait: Duration,
+) {
+    tokio::spawn(async move {
+        let mut wait = first_wait;
+        loop {
+            tokio::time::sleep(wait).await;
+            wait = (wait * 2).min(Duration::from_secs(300));
+            if let Err(e) = ensure_entry(&iii, seed.as_ref()).await {
+                let kind = refusal_kind(&e);
+                tracing::warn!(kind = %kind, "approval-gate's configuration entry still cannot be registered; running on the pin");
+                pinned.stored_entry(Some(format!("still not registered ({kind})")));
+                continue;
+            }
+            apply_reload(&cell, fetch_stored_config(&iii).await, &pinned).await;
+            if pinned.report().stored_entry_refused.is_none() {
+                tracing::info!("approval-gate's configuration entry is applied again");
+                return;
+            }
+        }
+    });
 }
 
 /// The run on the pin when the entry could not even be registered (its
@@ -193,6 +242,15 @@ pub fn start_on_the_pin(
     );
     pinned.stored_entry(Some(format!("at start: not registered ({kind})")));
     pinned.apply(fallback.cloned().unwrap_or_default())
+}
+
+/// An error as the start reports it: its kind, not the stored value it may
+/// quote (expanded environment values included).
+fn kind_only(error: &str) -> String {
+    format!(
+        "the configuration entry cannot be used ({}); configuration::get shows it",
+        refusal_kind(error)
+    )
 }
 
 /// A read the configuration worker refuses because of what is stored: it
@@ -545,7 +603,11 @@ const _: () = assert!(CONFIG_RETRIES == 3);
 /// `remote error ({code}): …`, under at most this worker's one retry wrapper.
 fn remote_code(error: &str) -> Option<&str> {
     let raw = error.trim();
-    let raw = raw.strip_prefix(RETRY_WRAPPER).unwrap_or(raw);
+    // This worker's retry wrapper, for whichever configuration function.
+    let raw = raw
+        .find(" failed after 3 attempts: ")
+        .filter(|at| raw[..*at].starts_with("configuration::"))
+        .map_or(raw, |at| &raw[at + " failed after 3 attempts: ".len()..]);
     let rest = raw.strip_prefix("remote error (")?;
     rest.find(')').map(|end| &rest[..end])
 }
