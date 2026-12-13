@@ -470,7 +470,10 @@ used; a running gate keeps what it had. A configuration worker that is down at s
 the gate starts on the pin. Either way `approval::pinned` says so in
 `stored_entry_refused`, and the logs too, by the kind of failure only, since
 the value can hold expanded environment values. Without `--pinned` any such
-failure stops the start, as before. `approval::pinned` reports what it pinned (the
+failure stops the start, as before. A seed that does not load with an entry
+that cannot be read starts the gate on its pin over the built-in defaults,
+registering nothing (that could seed the defaults) until an entry is seen
+stored. `approval::pinned` reports what it pinned (the
 public keys without their comment, the two lists and the policy), for a deployment to check against its file.
 Without `--pinned` there are no keys and the floor is the stored entry's.
 
