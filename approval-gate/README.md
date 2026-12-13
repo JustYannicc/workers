@@ -224,7 +224,9 @@ patterns use the `rules` grammar without `!` and without whitespace (globs, the 
 qualifier, the same compile errors), and a qualified pattern also covers a
 call that names no namespace. Each list holds at most 4096 entries: the
 gate compiles the floor once for each configuration it loads, on the first
-call after a load, inside the hook's 5 s. A list with an invalid pattern, or
+call after a load. Under `--pinned` a list is the pinned one joined with what
+the stored entry adds, so at most 8192 entries each; both full, a release
+build compiles them in about 1.2 s, inside the hook's 5 s. A list with an invalid pattern, or
 with more entries, is refused as a
 whole: dropping it the way a bad `rules` list is dropped would lift the
 floor, so the worker does not boot with it as its stored value, a `--config`

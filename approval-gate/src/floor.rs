@@ -22,7 +22,10 @@ use crate::permissions::PatternList;
 /// The most entries `never` or `always_ask` may hold. A configuration with
 /// more fails validation: a stored entry with more is refused (a reload
 /// keeps the last good snapshot, a start under `--pinned` runs on the pin).
-/// The deployment's own seed holds a few hundred in each.
+/// The deployment's own seed holds a few hundred in each. Under `--pinned` a
+/// list is the pinned one joined with the stored additions, so at most twice
+/// this; a release build compiles both lists full (16384 globs) in about
+/// 1.2 s, once per snapshot.
 pub const MAX_FLOOR_ENTRIES: usize = 4096;
 
 /// A snapshot's `never` and `always_ask`, compiled; a list that does not
