@@ -13,6 +13,7 @@
 //! surface, never a guessed one).
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use iii_sdk::errors::Error;
@@ -156,7 +157,8 @@ pub async fn ensure_entry(iii: &IIIClient, seed: Option<&WorkerConfig>) -> Resul
 /// schema, one that expands past what a reply may carry, one too deep for
 /// the reply to be read, an entry moved away). So any failure to read or use
 /// the entry is logged and noted for `approval::pinned` by its kind only (the
-/// value can hold expanded environment values), and the gate runs on
+/// value can hold expanded environment values; the note says whether the
+/// value was refused or the entry could not be read), and the gate runs on
 /// `fallback` (its seed, else the built-in defaults) through the pin, until
 /// a reload brings an entry it can use. A configuration worker that is down
 /// is the same case: the gate then starts on the pin. Without `--pinned` any
@@ -166,107 +168,152 @@ pub async fn start_config(
     pinned: &PinState,
     fallback: Option<&WorkerConfig>,
 ) -> Result<WorkerConfig, String> {
-    let refuse = |kind: String| {
-        tracing::error!(
-            kind = %kind,
-            "the stored configuration entry cannot be used; running on the pinned file over the seed (configuration::get shows the entry)"
-        );
-        pinned.stored_entry(Some(format!("at start: not applied ({kind})")));
-        fallback.cloned().unwrap_or_default()
-    };
-    let value = match get_config_value(iii).await {
-        Ok(value) => value,
-        Err(e) if pinned.pinned.pinned => {
-            return Ok(pinned.apply(refuse(refusal_kind(&e))));
-        }
-        Err(e) => return Err(kind_only(&e)),
-    };
-    let cfg = match stored_config(&value) {
+    let cfg = match fetch_stored_config(iii).await {
         Ok(Some(cfg)) => cfg,
         Ok(None) => {
             tracing::info!("no configuration value found; using built-in default configuration");
             WorkerConfig::default()
         }
-        Err(e) if pinned.pinned.pinned => refuse(refusal_kind(&e)),
-        Err(e) => return Err(kind_only(&e)),
+        Err(e) if pinned.pinned.pinned => {
+            tracing::error!(
+                kind = %e.kind(),
+                refused = e.is_refused(),
+                "the stored configuration entry cannot be used; running on the pinned file over the seed (configuration::get shows the entry)"
+            );
+            pinned.stored_entry(Some(e.note("at start")));
+            fallback.cloned().unwrap_or_default()
+        }
+        Err(e) => return Err(kind_only(e.message())),
     };
     Ok(pinned.apply(cfg))
 }
 
-/// After a start on the pin, keep trying to register and read the entry, and
-/// apply it through the pin (a reload) the first time it can be used: a
-/// configuration worker that was down, or an entry someone repaired, then
-/// comes back without a restart. Until then the gate runs on the pin, and
-/// each attempt is logged and noted by kind. Waits 30 s, doubling to 5 min.
+/// Keeps trying to register and read the entry, and applies it through the
+/// pin (a reload) the first time it can be used: a configuration worker that
+/// was down, or an entry someone repaired, then comes back without a
+/// restart. Started after a start on the pin, and after a reload that could
+/// not read the entry (a passing read failure would otherwise leave the last
+/// snapshot and its note until the entry next changes). Until then each
+/// attempt is logged and noted by kind. Waits 30 s, doubling to 5 min; stops
+/// once the entry is applied. One runs at a time: a start while one runs
+/// does nothing.
 ///
 /// When the seed did not load (`seed_failed`), it registers nothing until it
 /// sees an entry stored, since registering then could seed the built-in
 /// defaults, which a start refuses to do.
-pub fn recover_in_background(
-    iii: IIIClient,
-    cell: ConfigCell,
-    pinned: Arc<PinState>,
-    seed: Option<WorkerConfig>,
-    seed_failed: bool,
-) {
-    recover_after(
-        iii,
-        cell,
-        pinned,
-        seed,
-        seed_failed,
-        Duration::from_secs(30),
-    );
-}
-
-/// [`recover_in_background`], its first wait `first_wait`.
-pub(crate) fn recover_after(
+#[derive(Clone)]
+pub struct Recovery {
     iii: IIIClient,
     cell: ConfigCell,
     pinned: Arc<PinState>,
     seed: Option<WorkerConfig>,
     seed_failed: bool,
     first_wait: Duration,
-) {
-    tokio::spawn(async move {
-        let mut wait = first_wait;
+    running: Arc<AtomicBool>,
+}
+
+impl Recovery {
+    pub fn new(
+        iii: IIIClient,
+        cell: ConfigCell,
+        pinned: Arc<PinState>,
+        seed: Option<WorkerConfig>,
+        seed_failed: bool,
+    ) -> Self {
+        Self {
+            iii,
+            cell,
+            pinned,
+            seed,
+            seed_failed,
+            first_wait: Duration::from_secs(30),
+            running: Arc::default(),
+        }
+    }
+
+    /// The same, its first wait `first_wait`.
+    #[cfg(test)]
+    pub(crate) fn first_wait(mut self, first_wait: Duration) -> Self {
+        self.first_wait = first_wait;
+        self
+    }
+
+    /// Start trying, unless a recovery already runs. Whether this started one.
+    pub fn start(&self) -> bool {
+        if self
+            .running
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return false;
+        }
+        tokio::spawn(self.clone().run());
+        true
+    }
+
+    async fn run(self) {
+        let mut wait = self.first_wait;
         loop {
             tokio::time::sleep(wait).await;
             wait = (wait * 2).min(Duration::from_secs(300));
-            if seed_failed {
-                let note = match config_is_stored(&iii).await {
-                    Ok(true) => None,
-                    Ok(false) => Some("the seed did not load and no entry is stored".to_string()),
-                    Err(e) => Some(format!(
-                        "the seed did not load and the entry cannot be read ({})",
-                        refusal_kind(&e)
-                    )),
-                };
-                if let Some(note) = note {
-                    tracing::warn!(note = %note, "approval-gate's configuration entry still not applied; running on the pin");
-                    pinned.stored_entry(Some(format!("still not applied ({note})")));
-                    continue;
-                }
-                // An entry can still be moved away between this read and the
-                // ensure below; no client-side read closes that race, and the
-                // pin bounds what it costs.
-            }
-            if let Err(e) = ensure_entry(&iii, seed.as_ref()).await {
-                let kind = refusal_kind(&e);
-                tracing::warn!(kind = %kind, "approval-gate's configuration entry still cannot be registered; running on the pin");
-                pinned.stored_entry(Some(format!("still not registered ({kind})")));
+            if !self.attempt().await {
                 continue;
             }
+            self.running.store(false, Ordering::Release);
+            // A reload that failed while this one was finishing found it
+            // running and started none: take it up.
+            if self.pinned.report().stored_entry_refused.is_some()
+                && self
+                    .running
+                    .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
             {
-                let _one_at_a_time = RELOAD.lock().await;
-                apply_reload(&cell, fetch_stored_config(&iii).await, &pinned).await;
+                continue;
             }
-            if pinned.report().stored_entry_refused.is_none() {
-                tracing::info!("approval-gate's configuration entry is applied again");
-                return;
-            }
+            tracing::info!("approval-gate's configuration entry is applied again");
+            return;
         }
-    });
+    }
+
+    /// One try: whether the entry is now applied.
+    async fn attempt(&self) -> bool {
+        if self.seed_failed {
+            let note = match config_is_stored(&self.iii).await {
+                Ok(true) => None,
+                Ok(false) => Some("the seed did not load and no entry is stored".to_string()),
+                Err(e) => Some(format!(
+                    "the seed did not load and the entry cannot be read ({})",
+                    refusal_kind(&e)
+                )),
+            };
+            if let Some(note) = note {
+                tracing::warn!(note = %note, "approval-gate's configuration entry still not applied; running on the pin");
+                self.pinned
+                    .stored_entry(Some(format!("still not applied ({note})")));
+                return false;
+            }
+            // An entry can still be moved away between this read and the
+            // ensure below; no client-side read closes that race, and the
+            // pin bounds what it costs.
+        }
+        if let Err(e) = ensure_entry(&self.iii, self.seed.as_ref()).await {
+            let kind = refusal_kind(&e);
+            tracing::warn!(kind = %kind, "approval-gate's configuration entry still cannot be registered; running on the pin");
+            self.pinned
+                .stored_entry(Some(format!("still not registered ({kind})")));
+            return false;
+        }
+        {
+            let _one_at_a_time = RELOAD.lock().await;
+            apply_reload(
+                &self.cell,
+                fetch_stored_config(&self.iii).await,
+                &self.pinned,
+            )
+            .await;
+        }
+        self.pinned.report().stored_entry_refused.is_none()
+    }
 }
 
 /// The run on the pin when the entry could not even be registered (its
@@ -336,9 +383,57 @@ pub fn refusal_kind(error: &str) -> String {
     }
 }
 
+/// Why the stored entry was not applied.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum EntryError {
+    /// The value is there and was refused: it does not parse or validate, or
+    /// the configuration worker refuses to read it because of what is stored
+    /// (it fails the same way until the entry changes).
+    Refused(String),
+    /// The entry could not be read: a worker down or slow, an entry moved
+    /// away. Trying again can work with nothing changed.
+    Unread(String),
+}
+
+impl EntryError {
+    /// A failed `configuration::get`, by whether what is stored caused it.
+    fn of_read(error: String) -> Self {
+        match remote_code(&error) {
+            Some(code) if refused_by_what_is_stored(code) => Self::Refused(error),
+            _ => Self::Unread(error),
+        }
+    }
+
+    pub(crate) fn message(&self) -> &str {
+        match self {
+            Self::Refused(e) | Self::Unread(e) => e,
+        }
+    }
+
+    pub(crate) fn kind(&self) -> String {
+        refusal_kind(self.message())
+    }
+
+    pub(crate) fn is_refused(&self) -> bool {
+        matches!(self, Self::Refused(_))
+    }
+
+    /// What `approval::pinned` says, by kind only: `<when>: value refused
+    /// (<kind>)` or `<when>: not read (<kind>)`.
+    pub(crate) fn note(&self, when: &str) -> String {
+        let what = if self.is_refused() {
+            "value refused"
+        } else {
+            "not read"
+        };
+        format!("{when}: {what} ({})", self.kind())
+    }
+}
+
 /// The stored value, validated; `None` when the entry holds `null`.
-async fn fetch_stored_config(iii: &IIIClient) -> Result<Option<WorkerConfig>, String> {
-    stored_config(&get_config_value(iii).await?)
+async fn fetch_stored_config(iii: &IIIClient) -> Result<Option<WorkerConfig>, EntryError> {
+    let value = get_config_value(iii).await.map_err(EntryError::of_read)?;
+    stored_config(&value).map_err(EntryError::Refused)
 }
 
 /// A stored value read as a configuration: `None` for `null`.
@@ -354,7 +449,7 @@ fn stored_config(value: &Value) -> Result<Option<WorkerConfig>, String> {
 /// validate and a `null` all keep the previous snapshot: after startup a
 /// `null` is an entry that is unavailable, not a request for the built-in
 /// default, which would drop `never`, `always_ask` and `policy`.
-fn reloaded(fetched: Result<Option<WorkerConfig>, String>) -> Option<WorkerConfig> {
+fn reloaded(fetched: Result<Option<WorkerConfig>, EntryError>) -> Option<WorkerConfig> {
     match fetched {
         Ok(Some(cfg)) => Some(cfg),
         Ok(None) => {
@@ -365,7 +460,8 @@ fn reloaded(fetched: Result<Option<WorkerConfig>, String>) -> Option<WorkerConfi
         }
         Err(e) => {
             tracing::error!(
-                kind = %refusal_kind(&e),
+                kind = %e.kind(),
+                refused = e.is_refused(),
                 "config-change: failed to fetch authoritative configuration; keeping previous config"
             );
             None
@@ -513,21 +609,19 @@ pub struct OnConfigChangeResponse {
 /// events, delivered as output. The handler re-fetches via
 /// `configuration::get` and ignores the event, so a direct call can never
 /// inject config.
-pub fn observe_config_changes(
-    iii: &IIIClient,
-    cell: ConfigCell,
-    pinned: Arc<PinState>,
-) -> ObserverHandle {
-    let cell_for_fn = cell.clone();
+///
+/// A reload that cannot read the entry starts `recovery` (one at a time), so
+/// a passing read failure does not leave the last snapshot and its note
+/// until the entry next changes.
+pub fn observe_config_changes(iii: &IIIClient, recovery: Recovery) -> ObserverHandle {
     let engine = iii.clone();
     iii.register_function(
         CONFIG_FN_ID,
         RegisterFunction::new_async(move |_event: OnConfigChangeEvent| {
-            let cell = cell_for_fn.clone();
             let engine = engine.clone();
-            let pinned = pinned.clone();
+            let recovery = recovery.clone();
             async move {
-                on_config_change(&engine, &cell, &pinned).await;
+                on_config_change(&engine, &recovery).await;
                 Ok::<OnConfigChangeResponse, Error>(OnConfigChangeResponse { ok: true })
             }
         })
@@ -558,9 +652,25 @@ fn config_update_filters(config_id: &str) -> Value {
 /// trusting `payload.new_value` would let any caller inject arbitrary
 /// config without updating persisted state. Re-fetch the stored value via
 /// `configuration::get` instead.
-async fn on_config_change(iii: &IIIClient, cell: &ConfigCell, pinned: &PinState) {
-    let _one_at_a_time = RELOAD.lock().await;
-    apply_reload(cell, fetch_stored_config(iii).await, pinned).await;
+async fn on_config_change(iii: &IIIClient, recovery: &Recovery) {
+    reload_from(recovery, fetch_stored_config(iii)).await;
+}
+
+/// A reload from what `fetch` gives, fetched and applied under [`RELOAD`];
+/// an entry that could not be read starts `recovery` once the lock is let go.
+async fn reload_from(
+    recovery: &Recovery,
+    fetch: impl std::future::Future<Output = Result<Option<WorkerConfig>, EntryError>>,
+) {
+    let unread = {
+        let _one_at_a_time = RELOAD.lock().await;
+        apply_reload(&recovery.cell, fetch.await, &recovery.pinned).await
+    };
+    if unread && recovery.start() {
+        tracing::warn!(
+            "approval-gate's configuration entry could not be read on reload; trying again"
+        );
+    }
 }
 
 /// One fetch-and-apply at a time (the regular reload and a start on the
@@ -569,26 +679,26 @@ static RELOAD: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Swap in what a reload fetched, when [`reloaded`] says it applies.
 /// The stored entry goes through `pinned` first: it cannot change the keys
-/// or remove from the floor (see [`crate::pinned`]).
+/// or remove from the floor (see [`crate::pinned`]). Whether the entry could
+/// not be read (as against a value refused), which wants another try.
 async fn apply_reload(
     cell: &ConfigCell,
-    fetched: Result<Option<WorkerConfig>, String>,
+    fetched: Result<Option<WorkerConfig>, EntryError>,
     pinned: &PinState,
-) {
+) -> bool {
+    let unread = matches!(fetched, Err(EntryError::Unread(_)));
     match &fetched {
-        Err(e) => pinned.stored_entry(Some(format!(
-            "on reload: not applied ({})",
-            refusal_kind(e)
-        ))),
+        Err(e) => pinned.stored_entry(Some(e.note("on reload"))),
         Ok(Some(_)) => pinned.stored_entry(None),
         Ok(None) => {}
     }
     let Some(cfg) = reloaded(fetched) else {
-        return;
+        return unread;
     };
     crate::deciders::warn_on_prefixes(&cfg.deciders);
     apply_config(cell, pinned.apply(cfg)).await;
     tracing::info!("approval-gate configuration reloaded");
+    false
 }
 
 async fn call_configuration_with_retry(
@@ -780,12 +890,17 @@ mod tests {
             json!({ "never": ["!bad"] }),
             json!({ "unknown_field": 1 }),
         ] {
-            apply_reload(&cell, stored_config(&stored), &PinState::default()).await;
+            apply_reload(
+                &cell,
+                stored_config(&stored).map_err(EntryError::Refused),
+                &PinState::default(),
+            )
+            .await;
             assert_eq!(**cell.read().await, floor, "{stored}");
         }
         apply_reload(
             &cell,
-            stored_config(&json!({ "never": ["shell::*"] })),
+            stored_config(&json!({ "never": ["shell::*"] })).map_err(EntryError::Refused),
             &PinState::default(),
         )
         .await;
@@ -802,7 +917,10 @@ mod tests {
         // A null after startup keeps the previous snapshot, floor included,
         // as a failed read does: no built-in default with empty lists.
         assert_eq!(reloaded(Ok(None)), None);
-        assert_eq!(reloaded(Err("configuration::get failed".into())), None);
+        assert_eq!(
+            reloaded(Err(EntryError::Unread("configuration::get failed".into()))),
+            None
+        );
     }
 
     #[tokio::test]
@@ -816,5 +934,81 @@ mod tests {
         };
         apply_config(&cell, tuned).await;
         assert_eq!(cell.read().await.default_mode, PermissionMode::Full);
+    }
+
+    /// A note says what it is: a value refused, or an entry not read.
+    #[test]
+    fn a_note_says_whether_the_value_was_refused_or_not_read() {
+        let refused = EntryError::of_read(
+            "configuration::get failed after 3 attempts: remote error (EXPAND_FAILED): unset X"
+                .into(),
+        );
+        assert_eq!(
+            refused.note("on reload"),
+            "on reload: value refused (EXPAND_FAILED)"
+        );
+        let unread = EntryError::of_read(
+            "configuration::get failed after 3 attempts: invocation timed out".into(),
+        );
+        assert_eq!(unread.note("on reload"), "on reload: not read (timeout)");
+        assert_eq!(
+            EntryError::Refused("never: pattern 0 is empty".into()).note("at start"),
+            "at start: value refused (never)"
+        );
+    }
+
+    /// A reload whose read fails once does not leave its note standing: it
+    /// starts the recovery, which reads the entry again, applies it and
+    /// clears the note. A second failed read while that runs starts no
+    /// second recovery.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_reload_that_cannot_read_the_entry_tries_again() {
+        use crate::testkit::{BootOpts, call, wait_for, with_stack};
+
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            call(
+                &stack.iii,
+                "configuration::set",
+                json!({ "id": config_id(), "value": { "grant_reask_limit": 9 } }),
+            )
+            .await
+            .unwrap();
+            let pin = Arc::new(PinState::default());
+            let cell: ConfigCell = Arc::new(RwLock::new(Arc::new(WorkerConfig::default())));
+            let recovery =
+                Recovery::new((*stack.iii).clone(), cell.clone(), pin.clone(), None, false)
+                    .first_wait(Duration::from_millis(300));
+            let timed_out = || async {
+                Err(EntryError::of_read(
+                    "configuration::get failed after 3 attempts: invocation timed out".into(),
+                ))
+            };
+            reload_from(&recovery, timed_out()).await;
+            assert_eq!(
+                pin.report().stored_entry_refused.as_deref(),
+                Some("on reload: not read (timeout)")
+            );
+            assert!(
+                recovery.running.load(Ordering::Acquire),
+                "no recovery started"
+            );
+            reload_from(&recovery, timed_out()).await;
+            assert!(!recovery.start(), "a second recovery started");
+            let applied = cell.clone();
+            assert!(
+                wait_for(10_000, || applied
+                    .try_read()
+                    .is_ok_and(|c| c.grant_reask_limit == 9))
+                .await,
+                "the entry was not read again"
+            );
+            assert!(pin.report().stored_entry_refused.is_none());
+            let done = recovery.clone();
+            assert!(
+                wait_for(5_000, || !done.running.load(Ordering::Acquire)).await,
+                "the recovery did not stop once applied"
+            );
+        })
+        .await;
     }
 }

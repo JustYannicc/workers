@@ -74,8 +74,11 @@ pub struct PinnedReport {
     #[serde(flatten)]
     pub pinned: Pinned,
     /// Why the stored configuration entry was not applied, by the kind of
-    /// failure only: when the last one read did not parse or validate, or
-    /// could not be read because of what is stored.
+    /// failure only: `value refused` when the last one read did not parse or
+    /// validate, or could not be read because of what is stored; `not read`
+    /// when it could not be read at all (a worker down, an entry moved away),
+    /// which the gate keeps retrying; and the start's and the retries' own
+    /// notes. Absent once an entry is applied.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stored_entry_refused: Option<String>,
 }
@@ -498,7 +501,7 @@ mod tests {
                         assert_eq!(cfg.grant_reask_limit, 7, "{what}: it runs on the seed");
                         let note = restarted.report().stored_entry_refused.unwrap_or_default();
                         assert!(
-                            note.starts_with("at start: not applied ("),
+                            note.starts_with("at start: value refused ("),
                             "{what}: {note}"
                         );
                         assert!(
@@ -525,7 +528,7 @@ mod tests {
                                 .pinned
                                 .report()
                                 .stored_entry_refused
-                                .is_some_and(|n| n.starts_with("on reload: not applied (")))
+                                .is_some_and(|n| n.starts_with("on reload: value refused (")))
                             .await,
                             "the running gate did not note {what}"
                         );
@@ -658,23 +661,24 @@ mod tests {
             .await
             .unwrap();
             let pin = Arc::new(PinState::new(pinned()));
-            pin.stored_entry(Some("at start: not applied (EXPAND_FAILED)".into()));
+            pin.stored_entry(Some("at start: value refused (EXPAND_FAILED)".into()));
             let cell: crate::configuration::ConfigCell = Arc::new(tokio::sync::RwLock::new(
                 Arc::new(pin.apply(WorkerConfig::default())),
             ));
-            crate::configuration::recover_after(
+            crate::configuration::Recovery::new(
                 (*stack.iii).clone(),
                 cell.clone(),
                 pin.clone(),
                 None,
                 false,
-                std::time::Duration::from_millis(50),
-            );
+            )
+            .first_wait(std::time::Duration::from_millis(50))
+            .start();
             // Still unusable: still on the pin, still said.
             let watched = pin.clone();
             assert!(
                 wait_for(3_000, || watched.report().stored_entry_refused.is_some_and(
-                    |n| n.starts_with("on reload: not applied (EXPAND_FAILED)")
+                    |n| n.starts_with("on reload: value refused (EXPAND_FAILED)")
                 ))
                 .await
             );
@@ -726,14 +730,15 @@ mod tests {
             let cell: crate::configuration::ConfigCell = Arc::new(tokio::sync::RwLock::new(
                 Arc::new(pin.apply(WorkerConfig::default())),
             ));
-            crate::configuration::recover_after(
+            crate::configuration::Recovery::new(
                 (*stack.iii).clone(),
                 cell.clone(),
                 pin.clone(),
                 None,
                 true,
-                std::time::Duration::from_millis(50),
-            );
+            )
+            .first_wait(std::time::Duration::from_millis(50))
+            .start();
             let watched = pin.clone();
             assert!(
                 wait_for(3_000, || watched

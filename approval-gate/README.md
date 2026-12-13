@@ -71,7 +71,8 @@ its very first registration. A seed that fails to load (it cannot be read,
 parsed or validated) is skipped with a warning when an entry is already
 stored, as on a restart, and boot goes on with that entry. On a first boot,
 with nothing stored, boot fails instead: registering would seed the
-built-in defaults, not what the file was for. On a restart the stored entry
+built-in defaults, not what the file was for (under `--pinned` the gate
+starts on its pin instead, registering nothing; see "Signed decisions"). On a restart the stored entry
 wins over a seed that loads, too; when the seed's `never`, `always_ask` or
 `policy` differ from it, the gate logs that they were not applied. Change a
 running gate's floor with `configuration::set`, not with its seed; under
@@ -472,11 +473,21 @@ doubling to 5 min), applying it through the pin the first time it can be
 used; a running gate keeps what it had. A configuration worker that is down at start is the same case:
 the gate starts on the pin. Either way `approval::pinned` says so in
 `stored_entry_refused`, and the logs too, by the kind of failure only, since
-the value can hold expanded environment values. Without `--pinned` any such
-failure stops the start, as before. A seed that does not load with an entry
-that cannot be read starts the gate on its pin over the built-in defaults,
+the value can hold expanded environment values: `value refused (<kind>)` when
+the value does not parse or validate or the configuration worker will not
+read it because of what is stored, `not read (<kind>)` when the entry could
+not be read at all. Without `--pinned` any such
+failure stops the start, as before. A running gate whose reload cannot read
+the entry (a timeout, a worker restarting) keeps what it had and tries again
+the same way, after 30 s, doubling, until the entry is applied, which clears
+the note; one such retry runs at a time. A reload that finds a value it
+refuses keeps what it had until the entry next changes. A seed that does not
+load, with an entry that cannot be read or with nothing stored, starts the
+gate on its pin over the built-in defaults,
 registering nothing (that could seed the defaults) until an entry is seen
-stored. `approval::pinned` reports what it pinned (the
+stored; `stored_entry_refused` says which (`at start: not read (<kind>)`,
+`at start: the seed did not load and nothing is stored (<kind>)`). Without
+`--pinned` either stops the start. `approval::pinned` reports what it pinned (the
 public keys without their comment, the two lists and the policy), for a deployment to check against its file.
 Without `--pinned` there are no keys and the floor is the stored entry's.
 
