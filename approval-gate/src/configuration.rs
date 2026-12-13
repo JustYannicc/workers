@@ -199,7 +199,7 @@ pub async fn start_config(
 /// does nothing.
 ///
 /// When the seed did not load (`seed_failed`), or once a stored entry has
-/// been applied (at start, or by a recovery), it registers nothing until it
+/// been applied (at start, by a reload or by a recovery), it registers nothing until it
 /// sees an entry stored: registering onto an entry that is gone would seed
 /// the seed or the built-in defaults over the running floor. The last
 /// snapshot then stays until an entry is stored again.
@@ -309,9 +309,11 @@ impl Recovery {
                 return false;
             }
         }
-        // An entry that was applied and is stored again needs no ensure (its
-        // schema was registered when it was applied): fetch and apply, so no
-        // seed is ever installed over it. With a failed seed an entry can
+        // An entry that was applied and is stored again needs no ensure: fetch
+        // and apply, so no seed is installed over it here. (A configuration
+        // worker that restarted keeps the value but not its schema; the gate
+        // still validates what it reads, and its next start registers the
+        // schema again.) With a failed seed an entry can
         // still be moved away between the read above and the ensure; no
         // client-side read closes that race, and the pin bounds what it costs.
         if !applied_before && let Err(e) = ensure_entry(&self.iii, self.seed.as_ref()).await {
@@ -321,15 +323,15 @@ impl Recovery {
                 .stored_entry(Some(format!("still not registered ({kind})")));
             return false;
         }
-        {
-            let _one_at_a_time = RELOAD.lock().await;
-            apply_reload(
-                &self.cell,
-                fetch_stored_config(&self.iii).await,
-                &self.pinned,
-            )
-            .await;
-        }
+        // Whether it applied is read under the same lock, so a reload that
+        // notes a gone entry right after cannot hide that this one applied.
+        let _one_at_a_time = RELOAD.lock().await;
+        apply_reload(
+            &self.cell,
+            fetch_stored_config(&self.iii).await,
+            &self.pinned,
+        )
+        .await;
         let applied = self.pinned.report().stored_entry_refused.is_none();
         if applied {
             self.stored_once.store(true, Ordering::Release);

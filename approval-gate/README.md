@@ -500,7 +500,8 @@ the note; one such retry runs at a time. Once an entry has been applied (at
 start, by a reload or by a retry), a gone entry is waited for: nothing is
 registered, the floor it ran on stays, and the note reads `still not applied
 (the entry it ran on is gone and no entry is stored)` until an entry is stored
-again. A reload that finds a value it
+again (after a configuration worker restart that lost it, that takes a
+`configuration::register` of the entry or a restart of the gate first). A reload that finds a value it
 refuses keeps what it had until the entry next changes. A seed that does not
 load, with an entry that cannot be read or with nothing stored, starts the
 gate on its pin over the built-in defaults,
