@@ -470,18 +470,20 @@ loosening the floor or changing the policy takes a new file and a restart. A pin
 does not load stops the gate, and so does one that pins nothing (no keys and
 no floor; a policy alone does not count), one with a top-level key no configuration has (a typo such as
 `decider_key`), and one with a `${VAR}` in what it pins: unlike a seed, a
-pinned file is read as written, not env-expanded. Under `--pinned`, a stored
-entry the gate cannot use does not stop it at its next start: one that does
-not parse or validate, and one the configuration worker refuses to read
-because of what is stored (an unset `${VAR}` in it, `EXPAND_FAILED`; a value
-written under another schema, `SCHEMA_INVALID`). Anything that can
-`configuration::set` or re-register the entry could write one. It is logged
-as an error and the gate runs on the pinned file over its seed (`--config`,
-else the built-in defaults); a running gate keeps what it had. Either way
-`approval::pinned` says so in `stored_entry_refused`, by the kind of failure
-only, since the value can hold expanded environment values. Without
-`--pinned` such an entry stops the start, as before; so does a read that
-fails for any other reason. `approval::pinned` reports what it pinned (the
+pinned file is read as written, not env-expanded. Under `--pinned`,
+nothing about the stored entry stops the gate at its next start: not a value
+that does not parse or validate, nor one that makes registering or reading
+the entry fail (an unset `${VAR}`, a value written under another schema, one
+that expands past what a reply may carry, one too deep for the reply to be
+read, an entry moved away). Anything that can `configuration::set` or
+re-register the entry could write one. Any such failure is logged and the
+gate runs on the pinned file over its seed (`--config`, else the built-in
+defaults) until a reload brings an entry it can use; a running gate keeps
+what it had. A configuration worker that is down at start is the same case:
+the gate starts on the pin. Either way `approval::pinned` says so in
+`stored_entry_refused`, and the logs too, by the kind of failure only, since
+the value can hold expanded environment values. Without `--pinned` any such
+failure stops the start, as before. `approval::pinned` reports what it pinned (the
 public keys without their comment, the two lists and the policy), for a deployment to check against its file.
 Without `--pinned` there are no keys and the floor is the stored entry's.
 

@@ -134,17 +134,19 @@ pub async fn register_config(iii: &IIIClient, seed: Option<&WorkerConfig>) -> Re
 /// The configuration the gate starts with: the stored entry (the built-in
 /// default when it holds `null`) through `pinned`.
 ///
-/// Under `--pinned`, a stored entry the gate cannot use does not stop it:
-/// anything that can `configuration::set` (or re-register) the entry could
-/// otherwise keep the gate, its floor, its receipts and its keys down at its
-/// next start. That is a value that does not parse or validate, and a read
-/// the configuration worker refuses because of what is stored
-/// (`EXPAND_FAILED`, an unset `${VAR}`; `SCHEMA_INVALID`, a value written
-/// under another schema). It is logged and noted for `approval::pinned` by
-/// its kind only (the value can hold expanded environment values), and the
-/// gate runs on `fallback` (its seed, else the built-in defaults) through
-/// the pin. Without `--pinned` it stops the gate, as before; so does a read
-/// that fails for any other reason, pinned or not.
+/// Under `--pinned`, nothing about the stored entry stops the gate: anything
+/// that can `configuration::set` (or re-register) the entry could otherwise
+/// keep the gate, its floor, its receipts and its keys down at its next
+/// start, through a value that does not parse or validate, or one that makes
+/// the read itself fail (an unset `${VAR}`, a value written under another
+/// schema, one that expands past what a reply may carry, one too deep for
+/// the reply to be read, an entry moved away). So any failure to read or use
+/// the entry is logged and noted for `approval::pinned` by its kind only (the
+/// value can hold expanded environment values), and the gate runs on
+/// `fallback` (its seed, else the built-in defaults) through the pin, until
+/// a reload brings an entry it can use. A configuration worker that is down
+/// is the same case: the gate then starts on the pin. Without `--pinned` any
+/// such failure stops the gate, as before.
 pub async fn start_config(
     iii: &IIIClient,
     pinned: &PinState,
@@ -160,7 +162,7 @@ pub async fn start_config(
     };
     let value = match get_config_value(iii).await {
         Ok(value) => value,
-        Err(e) if pinned.pinned.pinned && refused_by_what_is_stored(&e) => {
+        Err(e) if pinned.pinned.pinned => {
             return Ok(pinned.apply(refuse(refusal_kind(&e))));
         }
         Err(e) => return Err(e),
@@ -177,17 +179,46 @@ pub async fn start_config(
     Ok(pinned.apply(cfg))
 }
 
-/// Whether the configuration worker refused a read because of what is
-/// stored, not because it could not be reached.
-fn refused_by_what_is_stored(error: &str) -> bool {
-    matches!(remote_code(error), Some("EXPAND_FAILED" | "SCHEMA_INVALID"))
+/// The run on the pin when the entry could not even be registered (its
+/// reply unreadable, the worker unreachable): noted by kind, as above.
+pub fn start_on_the_pin(
+    pinned: &PinState,
+    fallback: Option<&WorkerConfig>,
+    error: &str,
+) -> WorkerConfig {
+    let kind = refusal_kind(error);
+    tracing::error!(
+        kind = %kind,
+        "approval-gate's configuration entry could not be registered; running on the pinned file over the seed"
+    );
+    pinned.stored_entry(Some(format!("at start: not registered ({kind})")));
+    pinned.apply(fallback.cloned().unwrap_or_default())
+}
+
+/// A read the configuration worker refuses because of what is stored: it
+/// fails the same way every time, so it is not retried.
+fn refused_by_what_is_stored(code: &str) -> bool {
+    matches!(
+        code,
+        "EXPAND_FAILED" | "SCHEMA_INVALID" | "payload_too_large"
+    )
 }
 
 /// What kind of refusal an error is, without the value it may quote: the
 /// configuration worker's code, else the field the gate's check names.
 pub(crate) fn refusal_kind(error: &str) -> String {
     if let Some(code) = remote_code(error) {
-        return code.to_string();
+        return code
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.'))
+            .take(40)
+            .collect();
+    }
+    if error.contains("timed out") {
+        return "timeout".into();
+    }
+    if error.contains("not found") {
+        return "not_found".into();
     }
     let field: String = error
         .split([':', ' '])
@@ -233,7 +264,7 @@ fn reloaded(fetched: Result<Option<WorkerConfig>, String>) -> Option<WorkerConfi
         }
         Err(e) => {
             tracing::error!(
-                error = %e,
+                kind = %refusal_kind(&e),
                 "config-change: failed to fetch authoritative configuration; keeping previous config"
             );
             None
@@ -264,9 +295,20 @@ async fn get_config_value(iii: &IIIClient) -> Result<Value, String> {
 /// Whether a value is stored for this instance's entry (not a missing
 /// entry, nor a null one). A failure to read propagates.
 pub async fn config_is_stored(iii: &IIIClient) -> Result<bool, String> {
-    Ok(try_get_config_value(iii)
-        .await?
-        .is_some_and(|value| !value.is_null()))
+    // Raw: whether something is stored needs neither expansion nor a
+    // schema, so a value that would fail either still counts as stored.
+    let stored = match call_configuration_with_retry(
+        iii,
+        "configuration::get",
+        json!({ "id": config_id(), "raw": true }),
+    )
+    .await
+    {
+        Ok(resp) => resp.get("value").cloned(),
+        Err(e) if is_not_found(&e) => None,
+        Err(e) => return Err(e),
+    };
+    Ok(stored.is_some_and(|value| !value.is_null()))
 }
 
 /// Returns `Ok(None)` only for a missing entry. A missing service
@@ -465,15 +507,17 @@ async fn call_configuration_with_retry(
             Ok(v) => return Ok(v),
             Err(e) => {
                 last_err = e.to_string();
-                if matches!(&e, iii_sdk::errors::Error::Remote { code, .. } if code == "function_not_found" || code == "NOT_FOUND")
+                if matches!(&e, iii_sdk::errors::Error::Remote { code, .. } if code == "function_not_found" || code == "NOT_FOUND" || refused_by_what_is_stored(code))
                 {
                     return Err(last_err);
                 }
                 if attempt < CONFIG_RETRIES {
+                    // The kind only: a refusal can quote the stored value,
+                    // expanded environment values included.
                     tracing::warn!(
                         function_id,
                         attempt,
-                        error = %last_err,
+                        kind = %refusal_kind(&last_err),
                         "configuration RPC failed; retrying"
                     );
                     tokio::time::sleep(Duration::from_millis(
