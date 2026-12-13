@@ -669,9 +669,8 @@ pub async fn boot(engine: &Engine, opts: BootOpts) -> TestStack {
                             .unwrap_or_else(|e| json!({ "error": e.to_string() }));
                         log_push(&executed, reply);
                     }
-                    if fails {
-                        return Err(iii_sdk::errors::Error::Handler("release failed".into()));
-                    }
+                    // A follow-up hold is written as the released call runs,
+                    // before the harness answers, whether it then fails or not.
                     let has_replacement = replacement.is_some();
                     if let Some(replacement) = replacement {
                         let session_id = req["session_id"].as_str().unwrap_or("s_1");
@@ -683,6 +682,9 @@ pub async fn boot(engine: &Engine, opts: BootOpts) -> TestStack {
                             replacement,
                         )
                         .await;
+                    }
+                    if fails {
+                        return Err(iii_sdk::errors::Error::Handler("release failed".into()));
                     }
                     Ok::<_, iii_sdk::errors::Error>(json!({
                         "resolved": !settled,

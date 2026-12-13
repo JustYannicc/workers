@@ -383,8 +383,8 @@ arguments it names. A worker that does so many times can fill the gate's
 and fail closed; it cannot forge one.
 
 The gate keeps the whole arguments of a held call out of its own surface:
-`approval::gate`, `approval::get-pending` and `approval::receipt::consume`
-are registered so that nobody may observe them, and the gate turns off the
+`approval::gate`, `approval::get-pending`, `approval::receipt::consume` and
+`approval::challenge` are registered so that nobody may observe them, and the gate turns off the
 SDK's trace payloads (`III_DISABLE_TRACE_PAYLOADS=1`, unless set otherwise).
 That covers the gate's functions and traces, not the rest of the engine:
 the harness's own `harness::hook::on-pre-call` can be observed by any worker,
@@ -464,14 +464,18 @@ request's folder, so a decider's client can show what is signed. Through the
 nonce it also binds what it does not show: for `approval::resolve`, the
 gate's own copy of the call (its turn, namespaces, arguments digest and when
 it was held) and the whole stored record. While keys are set, a signed allow
-of a call the gate holds no copy of (it restarted since the hold) is
-refused, since only the stored record, which a state write can change, would
-say what runs; a deny still settles it. A resolve checks the signature against
+of a call the gate holds no copy of is refused, since only the stored record,
+which a state write can change, would say what runs; a deny still settles
+it. The gate has no copy after a restart, for a call held longer than a day,
+and once 10 000 newer holds pushed it out (any process taking the harness's
+name can hold calls, so it can do that on purpose and leave signed allows
+refused until the agent asks again). A resolve checks the signature against
 the record it read and acts on, and a receipt comes only from the copy the
 signature was checked against, so a record or copy changed since the
 challenge refuses it. So a signature cannot be spent on another call,
 another request, or twice: a challenge lasts two minutes and is spent by the
-first decision whose signature holds. The gate keeps nothing for a
+first decision whose signature holds (two minutes of the gate's own clock,
+which does not run while the machine sleeps). The gate keeps nothing for a
 challenge it issues (the nonce carries its expiry, on the gate's own clock,
 and a MAC, under a secret drawn when the gate starts, over what it binds),
 and records only a decision that verified, so a caller without a key can
@@ -499,6 +503,11 @@ What the keys do not cover:
   before the decider's own arrives. The decision is the same one the key
   signed; the log then names the other caller, and the decider is told the
   challenge was already used.
+- the approval mark: a record stored with `approved: true` lets the
+  harness's redelivery of that call through `approval::gate` with no
+  decision, so a process that writes the pending scope can release a call
+  without any key. This is the pending-scope door above, named because it
+  passes through one of the gate's own functions.
 - reading: `approval::list-pending` and `approval::get-pending` (with
   `full_arguments: true`, the whole arguments of every held call) need only
   a name `deciders` admits, which any process can take. The challenge shows
@@ -512,8 +521,11 @@ What the keys do not cover:
   key carries no such flags; its device decides how it asks.
 - **Who may change the keys:** whoever writes this entry. Keep `configuration::set`
   on it away from anything you would not let decide, as for `deciders` above.
-- **With no keys** nothing changes: a decider's name is enough, and a
-  `signature` or `nonce` sent anyway is ignored.
+- **With no keys** a decider's name is enough, and a `signature` or `nonce`
+  sent anyway is ignored. Two things changed for everyone: an allow of a
+  record that is no function call is refused while the gate holds a copy of
+  a call under that key, and a decision with a malformed request is refused
+  as `approval/invalid_payload` after the decider check.
 
 ## Approval receipts
 
