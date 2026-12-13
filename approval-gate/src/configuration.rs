@@ -308,11 +308,13 @@ impl Recovery {
                     .stored_entry(Some(format!("still not applied ({note})")));
                 return false;
             }
-            // An entry can still be moved away between this read and the
-            // ensure below; no client-side read closes that race, and the
-            // pin bounds what it costs.
         }
-        if let Err(e) = ensure_entry(&self.iii, self.seed.as_ref()).await {
+        // An entry that was applied and is stored again needs no ensure (its
+        // schema was registered when it was applied): fetch and apply, so no
+        // seed is ever installed over it. With a failed seed an entry can
+        // still be moved away between the read above and the ensure; no
+        // client-side read closes that race, and the pin bounds what it costs.
+        if !applied_before && let Err(e) = ensure_entry(&self.iii, self.seed.as_ref()).await {
             let kind = refusal_kind(&e);
             tracing::warn!(kind = %kind, "approval-gate's configuration entry still cannot be registered; running on the pin");
             self.pinned
@@ -684,7 +686,13 @@ async fn reload_from(
 ) {
     let unread = {
         let _one_at_a_time = RELOAD.lock().await;
-        apply_reload(&recovery.cell, fetch.await, &recovery.pinned).await
+        let unread = apply_reload(&recovery.cell, fetch.await, &recovery.pinned).await;
+        // A stored entry applied by a plain reload counts as applied too: a
+        // recovery after it waits for a gone entry, never seeds over it.
+        if recovery.pinned.report().stored_entry_refused.is_none() {
+            recovery.stored_once.store(true, Ordering::Release);
+        }
+        unread
     };
     if unread && recovery.start() {
         tracing::warn!(
@@ -975,6 +983,65 @@ mod tests {
             EntryError::Refused("never: pattern 0 is empty".into()).note("at start"),
             "at start: value refused (never)"
         );
+    }
+
+    /// A gate that started on its pin and then took a repaired entry by a
+    /// plain reload treats that entry as applied: moved away before the
+    /// running recovery wakes, it is waited for, never seeded over.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_entry_a_reload_applied_is_waited_for_once_gone() {
+        use crate::testkit::{BootOpts, call, wait_for, with_stack};
+
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            let id = config_id();
+            let moved = "approval-gate-moved-away-after-reload";
+            let pin = Arc::new(PinState::default());
+            pin.stored_entry(Some("at start: not read (timeout)".into()));
+            let cell: ConfigCell = Arc::new(RwLock::new(Arc::new(WorkerConfig::default())));
+            let recovery =
+                Recovery::new((*stack.iii).clone(), cell.clone(), pin.clone(), None, false)
+                    .first_wait(Duration::from_millis(1_500));
+            assert!(recovery.start());
+            call(
+                &stack.iii,
+                "configuration::set",
+                json!({ "id": id, "value": { "never": ["secrets::*"] } }),
+            )
+            .await
+            .unwrap();
+            reload_from(&recovery, fetch_stored_config(&stack.iii)).await;
+            assert_eq!(cell.read().await.never, vec!["secrets::*".to_string()]);
+            call(
+                &stack.iii,
+                "configuration::migrate",
+                json!({ "from_id": id, "to_id": moved }),
+            )
+            .await
+            .unwrap();
+            reload_from(&recovery, fetch_stored_config(&stack.iii)).await;
+            let watched = pin.clone();
+            assert!(
+                wait_for(6_000, || watched
+                    .report()
+                    .stored_entry_refused
+                    .is_some_and(|n| n.contains("the entry it ran on is gone")))
+                .await,
+                "{:?}",
+                pin.report().stored_entry_refused
+            );
+            assert_eq!(cell.read().await.never, vec!["secrets::*".to_string()]);
+            let raw = call(
+                &stack.iii,
+                "configuration::get",
+                json!({ "id": id, "raw": true }),
+            )
+            .await;
+            assert!(
+                raw.as_ref().map_or(true, |r| r["value"].is_null()),
+                "the recovery seeded {raw:?}"
+            );
+        })
+        .await;
     }
 
     /// An entry moved away after the gate applied one is waited for, never
