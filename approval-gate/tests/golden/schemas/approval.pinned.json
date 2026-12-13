@@ -94,7 +94,7 @@
         "description": "The policy function every call no rule matched goes to, or none."
       },
       "stored_entry_refused": {
-        "description": "Why the stored configuration entry was not applied, by the kind of failure only: when the last one read did not parse or validate, or could not be read because of what is stored.",
+        "description": "Why the stored configuration entry was not applied, by the kind of failure only: `value refused` when the last one read did not parse or validate, or could not be read because of what is stored; `not read` when it could not be read at all (a worker down, an entry moved away), which the gate keeps retrying; and the start's and the retries' own notes. Absent once an entry is applied.",
         "type": [
           "string",
           "null"

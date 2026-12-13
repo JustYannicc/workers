@@ -797,7 +797,10 @@ pub async fn boot(engine: &Engine, opts: BootOpts) -> TestStack {
 
     // The typed, re-fetching config-change handler + its observer of
     // `configuration::on-updated` (mirrors the production boot order: last).
-    configuration::observe_config_changes(&iii, config.clone(), pinned.clone());
+    configuration::observe_config_changes(
+        &iii,
+        configuration::Recovery::new((*iii).clone(), config.clone(), pinned.clone(), None, false),
+    );
 
     let mut harness_workers = TestWorkers::default();
     if opts.real_harness {

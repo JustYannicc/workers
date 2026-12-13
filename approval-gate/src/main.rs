@@ -6,18 +6,18 @@
 //!      `configuration` worker. A seed that cannot be read, parsed or
 //!      validated is decided once connected (step 3).
 //!   2. Connect to the local iii engine over WebSocket.
-//!   3. A `--config` seed that did not load: with an entry already stored
-//!      (a restart) it is skipped with a warning; with none stored (a first
-//!      boot), or none readable, boot aborts, since registering would seed
-//!      the built-in defaults, not the operator's floor or policy. Under
-//!      `--pinned`, an entry that cannot be read starts the gate on its pin
-//!      over the built-in defaults instead, registering nothing.
+//!   3. Decide the configuration (`boot::start`). A `--config` seed that did
+//!      not load: with an entry already stored (a restart) it is skipped with
+//!      a warning; with none stored (a first boot), or none readable, boot
+//!      aborts, since registering would seed the built-in defaults, not the
+//!      operator's floor or policy. Under `--pinned` either starts the gate
+//!      on its pin over the built-in defaults instead, registering nothing.
 //!      Register the config schema (+ seed) with the `configuration` worker
 //!      and fetch the authoritative, env-expanded value. Without `--pinned`
 //!      `configuration` is a required boot dependency: a failed
 //!      register/fetch aborts startup. Under `--pinned` any such failure
 //!      starts the gate on its pin, which keeps trying for the entry
-//!      (`configuration::start_config`, `recover_in_background`).
+//!      (`configuration::Recovery`).
 //!   4. Register the two event functions (`approval::on-pending-created`,
 //!      `approval::on-pending-resolved`) — first, because the function
 //!      handlers call them through the emitter.
@@ -40,10 +40,11 @@ use iii_sdk::runtime::WorkerMetadata;
 use iii_sdk::{InitOptions, register_worker};
 use tokio::sync::RwLock;
 
+use approval_gate::boot::{self, Seed};
 use approval_gate::configuration::{self, ConfigCell};
 use approval_gate::events::{self, Emitter};
 use approval_gate::functions::{self, Deps};
-use approval_gate::{config, manifest};
+use approval_gate::manifest;
 
 #[derive(Parser, Debug)]
 #[command(
@@ -83,43 +84,6 @@ fn worker_metadata() -> WorkerMetadata {
     }
 }
 
-/// What `--config` gave the first registration.
-enum Seed {
-    /// No `--config`.
-    None,
-    Loaded(config::WorkerConfig),
-    /// A seed that could not be read, parsed or validated: whether boot goes
-    /// on depends on what is stored.
-    Failed {
-        path: String,
-        error: String,
-    },
-}
-
-/// Load the `--config` seed. A seed that fails to read, parse or validate
-/// is `Seed::Failed`, decided once connected.
-fn load_seed(path: &str) -> Seed {
-    match config::WorkerConfig::from_file(path) {
-        Ok(seed) => {
-            tracing::info!(path = %path, "loaded seed config for initial registration");
-            Seed::Loaded(seed)
-        }
-        Err(error) => {
-            // The kind only: the error is on the expanded seed and can quote
-            // an expanded environment value.
-            tracing::warn!(
-                path = %path,
-                kind = %configuration::refusal_kind(&error),
-                "failed to load seed config; booting only if a configuration entry is already stored"
-            );
-            Seed::Failed {
-                path: path.to_string(),
-                error,
-            }
-        }
-    }
-}
-
 fn main() -> Result<()> {
     // The gate's payloads carry the whole arguments of every held call: keep
     // them out of the SDK's traces. Set before the runtime starts, while this
@@ -156,7 +120,7 @@ async fn run() -> Result<()> {
     // env-expanded (`${VAR}`). A seed that fails to load is decided once
     // connected.
     let seed = match cli.config.as_deref() {
-        Some(path) => load_seed(path),
+        Some(path) => Seed::load(path),
         None => Seed::None,
     };
     // What no stored entry can change. Without what it pins, the gate would
@@ -192,66 +156,18 @@ async fn run() -> Result<()> {
         },
     ));
 
-    // An explicit seed that did not load must not let the first boot seed
-    // the built-in defaults: that is a gate without the floor or policy the
-    // file was for. A stored entry is authoritative on a restart anyway.
-    let mut seed_failed = false;
-    let mut seed_unreadable: Option<String> = None;
-    let seed = match seed {
-        Seed::None => None,
-        Seed::Loaded(seed) => Some(seed),
-        Seed::Failed { path, error } => {
-            let error = configuration::refusal_kind(&error);
-            let stored = match configuration::config_is_stored(&iii).await {
-                Ok(stored) => stored,
-                // Under --pinned an entry that cannot even be read raw does
-                // not stop the gate, nor is anything registered (that could
-                // seed the built-in defaults): it starts on the pin.
-                Err(e) if pinned.pinned.pinned => {
-                    seed_unreadable = Some(e);
-                    true
-                }
-                Err(e) => {
-                    return Err(anyhow::Error::msg(configuration::kind_only(&e))).with_context(|| {
-                        format!("the seed config {path} could not be loaded ({error}), and whether a configuration entry is stored could not be read")
-                    });
-                }
-            };
-            if !stored {
-                anyhow::bail!(
-                    "the seed config {path} could not be loaded ({error}), and no approval-gate configuration entry is stored yet: booting would seed the built-in defaults. Fix the file, or start without --config."
-                );
-            }
-            seed_failed = true;
-            tracing::warn!(path = %path, "seed config skipped; the stored configuration entry stays");
-            None
-        }
-    };
-
-    // Register the schema (+ optional seed) and fetch the authoritative,
-    // env-expanded config. `configuration` is a required boot dependency.
-    // Under --pinned an entry that cannot be registered (a reply too deep to
-    // read, a worker that is down) does not stop the gate: it runs on the pin.
-    configuration::register_identity(&iii);
-    let registered = match &seed_unreadable {
-        Some(e) => Err(("not read", e.clone())),
-        None => configuration::ensure_entry(&iii, seed.as_ref())
-            .await
-            .map_err(|e| ("not registered", e)),
-    };
-    let cfg = match registered {
-        Err((what, e)) if pinned.pinned.pinned => {
-            configuration::start_on_the_pin(&pinned, seed.as_ref(), what, &e)
-        }
-        Err((_, e)) => {
-            return Err(anyhow::Error::msg(configuration::kind_only(&e)))
-                .context("registering approval-gate configuration schema");
-        }
-        Ok(()) => configuration::start_config(&iii, &pinned, seed.as_ref())
-            .await
-            .map_err(anyhow::Error::msg)
-            .context("loading approval-gate configuration")?,
-    };
+    // The seed, what is stored and the pin decide what the gate starts on
+    // (`boot::start`): a seed that did not load never lets a start seed the
+    // built-in defaults, and under --pinned nothing about the stored entry
+    // or the configuration worker stops the start.
+    let boot::Started {
+        cfg,
+        seed,
+        seed_failed,
+    } = boot::start(&iii, &pinned, seed)
+        .await
+        .map_err(anyhow::Error::msg)
+        .context("loading approval-gate configuration")?;
     approval_gate::deciders::warn_on_prefixes(&cfg.deciders);
     // A stored entry wins over a seed; on a restart a seed that asks for a
     // different floor or policy is not applied, and an operator should know.
@@ -294,20 +210,22 @@ async fn run() -> Result<()> {
     configuration::observe_filesystem_access_watch_hook(&iii);
     functions::observe_purges(&iii, &deps);
 
-    // Started on the pin: keep trying to bring the stored entry back.
+    // Started on the pin: keep trying to bring the stored entry back. A
+    // reload that cannot read the entry starts the same recovery.
+    let recovery = configuration::Recovery::new(
+        (*iii).clone(),
+        cell.clone(),
+        pinned.clone(),
+        seed.clone(),
+        seed_failed,
+    );
     if pinned.report().stored_entry_refused.is_some() {
-        configuration::recover_in_background(
-            (*iii).clone(),
-            cell.clone(),
-            pinned.clone(),
-            seed.clone(),
-            seed_failed,
-        );
+        recovery.start();
     }
 
     // LAST: observe configuration changes so the handler closes over the
     // snapshot cell.
-    configuration::observe_config_changes(&iii, cell, pinned);
+    configuration::observe_config_changes(&iii, recovery);
 
     tracing::info!("approval-gate ready: 17 approval::* functions + 2 event functions");
 
