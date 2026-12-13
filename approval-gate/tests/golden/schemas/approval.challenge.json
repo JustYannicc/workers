@@ -1,0 +1,52 @@
+{
+  "description": "Ask for the message to sign for one decision, once the gate's decider_keys are set: name the decision function and the request you will send; sign the answer's message with a decider key (ssh-keygen -Y sign -n approval) and send signature and nonce with the request. Single use, two minutes. Only a caller the gate's `deciders` names.",
+  "function_id": "approval::challenge",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "function_id": {
+        "description": "The decision function the signature is for (`approval::resolve`, …).",
+        "type": "string"
+      },
+      "request": {
+        "description": "The request that decision will be sent with, without signature and nonce."
+      }
+    },
+    "required": [
+      "function_id",
+      "request"
+    ],
+    "title": "ChallengeRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "A challenge as the decider receives it.",
+    "properties": {
+      "expires_at": {
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "message": {
+        "description": "The exact text to sign.",
+        "type": "string"
+      },
+      "namespace": {
+        "description": "The SSHSIG namespace to sign in.",
+        "type": "string"
+      },
+      "nonce": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "expires_at",
+      "message",
+      "namespace",
+      "nonce"
+    ],
+    "title": "Issued",
+    "type": "object"
+  }
+}

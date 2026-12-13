@@ -475,8 +475,14 @@ decider_keys:
 The message binds the decision function, the request (by digest) and, for
 `approval::resolve` on a call the gate holds, the gate's own copy of that
 call: its function, namespace and arguments digest. So a signature cannot be
-spent on another call, another request, or twice: a challenge is taken once,
-whether or not the rest holds, and lasts two minutes. Every decision function
+spent on another call, another request, or twice: a challenge lasts two
+minutes and is spent by the first decision whose signature holds. The gate
+keeps nothing for a challenge it issues (the nonce carries its expiry and a
+MAC, under a secret drawn when the gate starts, over what it binds), and
+records only a decision that verified, so a caller without a key can neither
+fill its memory nor spend another's challenge; a restart voids the challenges
+not yet answered. A signature counts only as the kind of signature its
+configured key makes, whatever the signature says it is. Every decision function
 (`approval::resolve`, `approve-always`, `set-mode`, `add-always-allow`,
 `remove-always-allow`, `clear-settings`) refuses a call without a valid
 signature with `approval/not_a_decider`, so no decision and no receipt comes

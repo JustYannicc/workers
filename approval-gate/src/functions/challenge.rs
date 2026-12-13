@@ -156,7 +156,7 @@ mod tests {
                 .await
                 .unwrap_err()
                 .to_string();
-            assert!(again.contains("no such challenge"), "{again}");
+            assert!(again.contains("ask approval::challenge again"), "{again}");
         })
         .await;
     }
@@ -181,7 +181,7 @@ mod tests {
                 .await
                 .unwrap_err()
                 .to_string();
-            assert!(refused.contains("held call is not the one"), "{refused}");
+            assert!(refused.contains("not for this decision"), "{refused}");
             assert!(log_snapshot(&stack.harness_calls).is_empty());
         })
         .await;
