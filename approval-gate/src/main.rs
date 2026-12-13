@@ -283,6 +283,7 @@ async fn run() -> Result<()> {
         purge_observers: Default::default(),
         challenges: Default::default(),
         pinned: pinned.clone(),
+        floor: Default::default(),
     });
 
     functions::register_all(&iii, &deps);

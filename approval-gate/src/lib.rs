@@ -29,6 +29,7 @@ pub mod error;
 pub mod events;
 pub mod filesystem_access;
 pub mod filesystem_access_state;
+pub mod floor;
 pub mod functions;
 pub mod harness;
 pub mod held;

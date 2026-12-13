@@ -41,6 +41,7 @@ use serde_json::Value;
 
 use crate::config::WorkerConfig;
 use crate::decision;
+use crate::floor::CompiledFloor;
 use crate::permissions::Decision;
 use crate::policy::{self, PolicyClient, PolicyVerdict, Subject};
 use crate::types::{ApprovalSettings, MatchedConstraint};
@@ -124,8 +125,10 @@ pub enum HoldCause {
     ForeignSpawn,
 }
 
+/// `compiled` is `cfg`'s floor, from the handlers' [`crate::floor::FloorCache`].
 pub async fn decide(
     cfg: &WorkerConfig,
+    compiled: &CompiledFloor,
     settings: &ApprovalSettings,
     call: &CallView<'_>,
     policy_client: &dyn PolicyClient,
@@ -134,7 +137,7 @@ pub async fn decide(
     if decision::is_human_only(call.function_id) {
         return Outcome::Deny(Denial::HumanOnly);
     }
-    if let Some(floor) = floor(cfg, settings, call, policy_client, asker).await {
+    if let Some(floor) = floor(cfg, compiled, settings, call, policy_client, asker).await {
         return floor;
     }
     if decision::pre_policy_allow(
@@ -241,11 +244,20 @@ pub const CONFIGURATION_WRITES: [&str; 4] = [
 /// nor its pending record: a `never` match, the configuration-write guard,
 /// or lists that do not compile. `approval::gate` runs this before it holds
 /// a redelivered step again, so a call added to `never` after it was held is
-/// denied, not held. `None` with both lists empty.
-pub fn floor_denial(cfg: &WorkerConfig, call: &CallView<'_>) -> Option<Denial> {
-    let never = match (cfg.never_patterns(), cfg.always_ask_patterns()) {
+/// denied, not held. `None` with both lists empty. `compiled` is `cfg`'s
+/// floor, compiled once per snapshot ([`crate::floor`]).
+pub fn floor_denial(
+    cfg: &WorkerConfig,
+    compiled: &CompiledFloor,
+    call: &CallView<'_>,
+) -> Option<Denial> {
+    let never = match (&compiled.never, &compiled.always_ask) {
         (Ok(never), Ok(_)) => never,
-        (Err(error), _) | (_, Err(error)) => return Some(Denial::FloorInvalid { error }),
+        (Err(error), _) | (_, Err(error)) => {
+            return Some(Denial::FloorInvalid {
+                error: error.clone(),
+            });
+        }
     };
     let (ns, implicit, id) = (call.namespace, call.implicit_namespace, call.function_id);
     if let Some(pattern) = never.matching(ns, implicit, id) {
@@ -305,20 +317,25 @@ async fn foreign_spawn(
 /// Steps 2-3: what the deployment's floor decides, if anything.
 async fn floor(
     cfg: &WorkerConfig,
+    compiled: &CompiledFloor,
     settings: &ApprovalSettings,
     call: &CallView<'_>,
     policy_client: &dyn PolicyClient,
     asker: Asker,
 ) -> Option<Outcome> {
-    if let Some(denial) = floor_denial(cfg, call) {
+    if let Some(denial) = floor_denial(cfg, compiled, call) {
         return Some(Outcome::Deny(denial));
     }
     if decision::is_foreign_spawn(call.function_id, call.arguments) {
         return Some(foreign_spawn(cfg, settings, call, policy_client, asker).await);
     }
-    let always_ask = match cfg.always_ask_patterns() {
+    let always_ask = match &compiled.always_ask {
         Ok(always_ask) => always_ask,
-        Err(error) => return Some(Outcome::Deny(Denial::FloorInvalid { error })),
+        Err(error) => {
+            return Some(Outcome::Deny(Denial::FloorInvalid {
+                error: error.clone(),
+            }));
+        }
     };
     let (ns, implicit, id) = (call.namespace, call.implicit_namespace, call.function_id);
     let pattern = always_ask.matching(ns, implicit, id)?;
@@ -395,6 +412,25 @@ pub(crate) mod tests {
     use crate::config::PolicyConfig;
     use crate::policy::{ContractCall, PolicyCall};
     use crate::types::{AlwaysAllowEntry, GrantedBy, PermissionMode};
+
+    /// [`super::decide`] with `cfg`'s floor compiled here.
+    async fn decide(
+        cfg: &WorkerConfig,
+        settings: &ApprovalSettings,
+        call: &CallView<'_>,
+        policy_client: &dyn PolicyClient,
+        asker: Asker,
+    ) -> Outcome {
+        super::decide(
+            cfg,
+            &CompiledFloor::compile(cfg),
+            settings,
+            call,
+            policy_client,
+            asker,
+        )
+        .await
+    }
 
     /// A policy that answers from a script and records what it was asked.
     pub(crate) struct FakePolicy {

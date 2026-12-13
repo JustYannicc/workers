@@ -579,6 +579,7 @@ fn execute_payload(req: &ResolveRequest, turn_id: &str, grants: Option<&[String]
 /// The floor's refusal of `record`'s call, if the floor now covers it.
 async fn floor_refusal(deps: &Deps, record: &PendingApprovalRecord) -> Option<DenialEnvelope> {
     let cfg = deps.config().await;
+    let floor = deps.floor(&cfg);
     let args = &record.arguments_excerpt;
     let view = CallView {
         session_id: &record.session_id,
@@ -588,7 +589,7 @@ async fn floor_refusal(deps: &Deps, record: &PendingApprovalRecord) -> Option<De
         arguments: args,
     };
     let function_id = &record.function_id;
-    Some(match ladder::floor_denial(&cfg, &view)? {
+    Some(match ladder::floor_denial(&cfg, &floor, &view)? {
         Denial::Never { pattern } => never_deny_envelope(function_id, &pattern, args),
         Denial::FloorGuard => floor_guard_envelope(function_id, args),
         Denial::FloorInvalid { error } => gate_unavailable_envelope(
