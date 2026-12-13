@@ -37,6 +37,7 @@ pub mod manifest;
 pub mod observed;
 pub mod pending;
 pub mod permissions;
+pub mod pinned;
 pub mod policy;
 pub mod receipts;
 pub mod redact;

@@ -266,6 +266,9 @@ async fn resolve_record(
                 turn_resumed: None,
             });
         }
+        // The stored flag is what the console reads; this process's own mark
+        // is what lets the resumed call through `approval::gate`.
+        deps.held.mark(&record);
         Some(marked)
     } else {
         None
@@ -311,6 +314,7 @@ async fn resolve_record(
         Err(e) => {
             if let Some(marked) = &marked {
                 unmark(iii, req, marked, stored).await;
+                deps.held.unmark(&req.session_id, &req.function_call_id);
             }
             // A follow-up hold (a folder request) may already have replaced
             // the record before the harness answered: the copy belongs to the

@@ -109,8 +109,9 @@ pub async fn handle(deps: &Deps, input: HookInput) -> Result<HookOutput, Approva
         // without asking the policy again.
         match pending::stored(deps.iii.as_ref(), &input.session_id, &call.id).await {
             Ok(Some(value))
-                if pending::parse_record(&value)
-                    .is_some_and(|record| approves(&record, &call, &input.turn_id)) =>
+                if pending::parse_record(&value).is_some_and(|record| {
+                    approves(deps, &input.session_id, &record, &call, &input.turn_id)
+                }) =>
             {
                 // Matched as upstream matches it (function, namespace, turn),
                 // not on arguments: hooks between bindings may rewrite them,
@@ -284,7 +285,9 @@ async fn hold(
     // `handle` re-holds the same call, unless a person already approved it
     // and its resume reaches this gate again.
     match pending::get(iii, &input.session_id, &call.id).await {
-        Ok(Some(existing)) if approves(&existing, call, &input.turn_id) => {
+        Ok(Some(existing))
+            if approves(deps, &input.session_id, &existing, call, &input.turn_id) =>
+        {
             return HookOutput::Continue;
         }
         Ok(Some(_existing)) => {
@@ -387,9 +390,18 @@ async fn hold(
 }
 
 /// Whether `record` is a `function` record a person approved for this very
-/// call: the same function id and namespace, in the same turn.
-fn approves(record: &PendingApprovalRecord, call: &HookCall, turn_id: &str) -> bool {
+/// call: the same function id and namespace, in the same turn, and marked so
+/// by this gate process. The stored flag alone is anyone's who writes the
+/// state worker.
+fn approves(
+    deps: &Deps,
+    session_id: &str,
+    record: &PendingApprovalRecord,
+    call: &HookCall,
+    turn_id: &str,
+) -> bool {
     record.approved
+        && deps.held.marked(session_id, turn_id, call)
         && record.turn_id == turn_id
         && record.kind == PendingKind::Function
         && record.function_id == call.function_id
@@ -897,9 +909,25 @@ mod tests {
     async fn gate_continues_for_an_approved_call() {
         with_stack(BootOpts::needs_approval(), |stack| async move {
             seed_held(&stack.iii, &approved_call()).await;
+            // Marked approved by this gate, as a person's allow does.
+            stack.deps.held.mark(&approved_call());
             assert_eq!(
                 handle(&stack.deps, hook_input("shell::run")).await.unwrap(),
                 HookOutput::Continue
+            );
+        })
+        .await;
+    }
+
+    /// A stored `approved: true` this gate process did not set (a write to
+    /// the state worker) lets nothing through: the call is held again.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_stored_approval_mark_the_gate_did_not_set_holds() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            seed_held(&stack.iii, &approved_call()).await;
+            assert_eq!(
+                handle(&stack.deps, hook_input("shell::run")).await.unwrap(),
+                HookOutput::Hold
             );
         })
         .await;
@@ -1306,6 +1334,7 @@ mod tests {
             };
             *stack.config.write().await = std::sync::Arc::new(with_policy("test-policy::approved"));
             seed_held(&stack.iii, &approved_call()).await;
+            stack.deps.held.mark(&approved_call());
             assert_eq!(
                 handle(&stack.deps, hook_input("shell::run")).await.unwrap(),
                 HookOutput::Continue
@@ -1320,6 +1349,7 @@ mod tests {
             // An inline deny still denies it.
             let delete = held_record("mail::delete", None, PendingKind::Function, true);
             seed_held(&stack.iii, &delete).await;
+            stack.deps.held.mark(&delete);
             assert!(matches!(
                 handle(&stack.deps, hook_input("mail::delete"))
                     .await

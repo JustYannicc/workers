@@ -1,0 +1,74 @@
+{
+  "description": "Read what the gate pinned at start (--pinned): the decider keys every decision must be signed with (public keys) and the base of never and always_ask, which no configuration::set removes from; never writes.",
+  "function_id": "approval::pinned",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "`approval::pinned` takes nothing.",
+    "title": "PinnedRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "DeciderKey": {
+        "description": "A public key whose signature a decision needs.",
+        "properties": {
+          "id": {
+            "description": "A name for the key, shown in logs (`laptop`, `token`).",
+            "type": "string"
+          },
+          "public_key": {
+            "description": "The OpenSSH public key line (`ecdsa-sha2-nistp256 AAAA… comment`). Ed25519, ECDSA P-256 (a Secure Enclave key), and their FIDO2 forms (`sk-ssh-ed25519@openssh.com`, `sk-ecdsa-sha2-nistp256@openssh.com`).",
+            "type": "string"
+          },
+          "user_verification": {
+            "default": true,
+            "description": "For a FIDO2 key: the signature must say the person was verified (PIN or biometric, `ssh-keygen -O verify-required`), not only present. User presence is always required. Default true.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "public_key"
+        ],
+        "type": "object"
+      }
+    },
+    "description": "What the gate pinned at start, and what `approval::pinned` reports.",
+    "properties": {
+      "always_ask": {
+        "description": "The base of `always_ask`, which no stored entry removes from.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "decider_keys": {
+        "description": "The keys every decision must be signed with (public keys only).",
+        "items": {
+          "$ref": "#/definitions/DeciderKey"
+        },
+        "type": "array"
+      },
+      "never": {
+        "description": "The base of `never`, which no stored entry removes from.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "pinned": {
+        "description": "Whether the gate started with a pinned file. False: no keys, and the floor is the stored entry's.",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "always_ask",
+      "decider_keys",
+      "never",
+      "pinned"
+    ],
+    "title": "Pinned",
+    "type": "object"
+  }
+}

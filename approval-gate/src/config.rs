@@ -264,7 +264,9 @@ pub struct WorkerConfig {
     /// Public keys whose signature every decision needs once one is set
     /// (see [`crate::signed`]): a decider asks `approval::challenge`, signs
     /// its message with one of these keys and sends the signature with the
-    /// decision. Empty: a decider's name is enough, as before.
+    /// decision. Read only from the file the gate pins at start
+    /// (`--pinned`, see [`crate::pinned`]): a value in the stored entry is
+    /// ignored. Empty: a decider's name is enough, as before.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub decider_keys: Vec<crate::signed::DeciderKey>,
 }
@@ -303,6 +305,12 @@ impl WorkerConfig {
     /// The floor lists fail closed by refusal: running a bad `never` list the
     /// way a bad `rules` list runs (its deny lines only) would lift the
     /// floor, so a list with one bad pattern is refused as a whole instead.
+    /// The same checks, for a value that did not come through parsing (the
+    /// lists a pinned file sets).
+    pub(crate) fn checked(self) -> Result<Self, String> {
+        self.validated()
+    }
+
     fn validated(self) -> Result<Self, String> {
         self.never_patterns().map_err(|e| format!("never: {e}"))?;
         crate::deciders::check(&self.deciders).map_err(|e| format!("deciders: {e}"))?;

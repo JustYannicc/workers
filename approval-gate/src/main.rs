@@ -54,6 +54,13 @@ struct Cli {
     #[arg(long)]
     config: Option<String>,
 
+    /// A file whose `decider_keys`, `never` and `always_ask` the gate pins
+    /// at start (it may be the seed): the keys come from it alone and no
+    /// stored entry removes from its floor. One that does not load stops
+    /// the gate. See the README's "Signed decisions".
+    #[arg(long)]
+    pinned: Option<String>,
+
     #[arg(long, env = "III_URL", default_value = "ws://127.0.0.1:49134")]
     url: String,
 
@@ -147,6 +154,24 @@ async fn run() -> Result<()> {
         Some(path) => load_seed(path),
         None => Seed::None,
     };
+    // What no stored entry can change. Without what it pins, the gate would
+    // run without its keys or floor, so a file that does not load stops it.
+    let pinned = Arc::new(match cli.pinned.as_deref() {
+        Some(path) => approval_gate::pinned::Pinned::from_file(path)
+            .map_err(anyhow::Error::msg)
+            .with_context(|| {
+                format!("the pinned file {path} could not be loaded; the gate does not start without what it pins")
+            })?,
+        None => approval_gate::pinned::Pinned::default(),
+    });
+    if pinned.pinned {
+        tracing::info!(
+            keys = pinned.decider_keys.len(),
+            never = pinned.never.len(),
+            always_ask = pinned.always_ask.len(),
+            "pinned the decider keys and the floor's base"
+        );
+    }
 
     let iii = Arc::new(register_worker(
         &cli.url,
@@ -201,6 +226,7 @@ async fn run() -> Result<()> {
             "the stored configuration entry is authoritative: the seed's never, always_ask or policy differ from it and were not applied; change them with configuration::set"
         );
     }
+    let cfg = pinned.apply(cfg);
 
     // Event functions first: the handlers call them through the emitter.
     events::register_functions(&iii);
@@ -216,6 +242,7 @@ async fn run() -> Result<()> {
         held: Default::default(),
         purge_observers: Default::default(),
         challenges: Default::default(),
+        pinned: pinned.clone(),
     });
 
     functions::register_all(&iii, &deps);
@@ -228,9 +255,9 @@ async fn run() -> Result<()> {
 
     // LAST: observe configuration changes so the handler closes over the
     // snapshot cell.
-    configuration::observe_config_changes(&iii, cell);
+    configuration::observe_config_changes(&iii, cell, pinned);
 
-    tracing::info!("approval-gate ready: 15 approval::* functions + 2 event functions");
+    tracing::info!("approval-gate ready: 17 approval::* functions + 2 event functions");
 
     tokio::signal::ctrl_c().await?;
     tracing::info!("approval-gate shutting down");

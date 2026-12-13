@@ -385,6 +385,8 @@ pub struct BootOpts {
     /// the harness runs the released call during its own call. Its replies
     /// land in `TestStack::executed`.
     pub on_execute: Option<String>,
+    /// What the gate pins at start, as `--pinned` would.
+    pub pinned: Option<crate::pinned::Pinned>,
 }
 
 impl Default for BootOpts {
@@ -401,6 +403,7 @@ impl BootOpts {
             real_harness: false,
             function_resolve_replacement: None,
             function_resolve_fails: false,
+            pinned: None,
             function_resolve_settled: false,
             on_execute: None,
         }
@@ -413,6 +416,7 @@ impl BootOpts {
             real_harness: true,
             function_resolve_replacement: None,
             function_resolve_fails: false,
+            pinned: None,
             function_resolve_settled: false,
             on_execute: None,
         }
@@ -425,6 +429,7 @@ impl BootOpts {
             real_harness: false,
             function_resolve_replacement: None,
             function_resolve_fails: false,
+            pinned: None,
             function_resolve_settled: false,
             on_execute: None,
         }
@@ -437,6 +442,7 @@ impl BootOpts {
             real_harness: false,
             function_resolve_replacement: None,
             function_resolve_fails: false,
+            pinned: None,
             function_resolve_settled: false,
             on_execute: None,
         }
@@ -449,6 +455,7 @@ impl BootOpts {
             real_harness: false,
             function_resolve_replacement: None,
             function_resolve_fails: false,
+            pinned: None,
             function_resolve_settled: false,
             on_execute: None,
         }
@@ -461,6 +468,7 @@ impl BootOpts {
             real_harness: false,
             function_resolve_replacement: None,
             function_resolve_fails: false,
+            pinned: None,
             function_resolve_settled: false,
             on_execute: None,
         }
@@ -473,6 +481,7 @@ impl BootOpts {
             real_harness: false,
             function_resolve_replacement: None,
             function_resolve_fails: false,
+            pinned: None,
             function_resolve_settled: false,
             on_execute: None,
         }
@@ -480,6 +489,12 @@ impl BootOpts {
 
     pub fn replacing_pending_on_resolve(mut self, replacement: Value) -> Self {
         self.function_resolve_replacement = Some(replacement);
+        self
+    }
+
+    /// The gate starts with `pinned`, as from a `--pinned` file.
+    pub fn with_pinned(mut self, pinned: crate::pinned::Pinned) -> Self {
+        self.pinned = Some(pinned);
         self
     }
 
@@ -617,7 +632,8 @@ pub async fn boot(engine: &Engine, opts: BootOpts) -> TestStack {
     }
     // The test client decides, as the CLI would.
     cfg.deciders.push(TEST_DECIDER.to_string());
-    let config: ConfigCell = Arc::new(RwLock::new(Arc::new(cfg)));
+    let pinned = Arc::new(opts.pinned.clone().unwrap_or_default());
+    let config: ConfigCell = Arc::new(RwLock::new(Arc::new(pinned.apply(cfg))));
 
     events::register_functions(&iii);
     let deps = Arc::new(Deps {
@@ -628,6 +644,7 @@ pub async fn boot(engine: &Engine, opts: BootOpts) -> TestStack {
         held: Default::default(),
         purge_observers: Default::default(),
         challenges: Default::default(),
+        pinned: pinned.clone(),
     });
     functions::register_all(&iii, &deps);
 
@@ -762,7 +779,7 @@ pub async fn boot(engine: &Engine, opts: BootOpts) -> TestStack {
 
     // The typed, re-fetching config-change handler + its observer of
     // `configuration::on-updated` (mirrors the production boot order: last).
-    configuration::observe_config_changes(&iii, config.clone());
+    configuration::observe_config_changes(&iii, config.clone(), pinned.clone());
 
     let mut harness_workers = TestWorkers::default();
     if opts.real_harness {

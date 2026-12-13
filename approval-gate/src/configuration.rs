@@ -23,6 +23,7 @@ use serde_json::{Value, json};
 use tokio::sync::RwLock;
 
 use crate::config::WorkerConfig;
+use crate::pinned::Pinned;
 
 /// Hot-swappable config snapshot shared with every handler. The
 /// `Arc<RwLock<Arc<WorkerConfig>>>` shape lets a handler take a
@@ -53,7 +54,8 @@ pub fn config_id() -> &'static str {
 const CONFIG_FN_ID: &str = "approval::on-config-change";
 const CONFIG_FN_DESC: &str = "Internal: hot-reload approval-gate from the authoritative \
      configuration when it changes — swaps the per-call snapshot (default_mode, rules, \
-     grant_reask_limit, policy, never, always_ask, deciders, decider_keys).";
+     grant_reask_limit, policy, never, always_ask, deciders); decider_keys and the floor \
+     the gate pinned at start stay as pinned (a stored entry only adds to never and always_ask).";
 /// The configuration worker's change event, observed by
 /// [`observe_config_changes`].
 const CONFIG_ON_UPDATED_FN: &str = "configuration::on-updated";
@@ -306,7 +308,11 @@ pub struct OnConfigChangeResponse {
 /// events, delivered as output. The handler re-fetches via
 /// `configuration::get` and ignores the event, so a direct call can never
 /// inject config.
-pub fn observe_config_changes(iii: &IIIClient, cell: ConfigCell) -> ObserverHandle {
+pub fn observe_config_changes(
+    iii: &IIIClient,
+    cell: ConfigCell,
+    pinned: Arc<Pinned>,
+) -> ObserverHandle {
     let cell_for_fn = cell.clone();
     let engine = iii.clone();
     iii.register_function(
@@ -314,8 +320,9 @@ pub fn observe_config_changes(iii: &IIIClient, cell: ConfigCell) -> ObserverHand
         RegisterFunction::new_async(move |_event: OnConfigChangeEvent| {
             let cell = cell_for_fn.clone();
             let engine = engine.clone();
+            let pinned = pinned.clone();
             async move {
-                on_config_change(&engine, &cell).await;
+                on_config_change(&engine, &cell, &pinned).await;
                 Ok::<OnConfigChangeResponse, Error>(OnConfigChangeResponse { ok: true })
             }
         })
@@ -346,26 +353,23 @@ fn config_update_filters(config_id: &str) -> Value {
 /// trusting `payload.new_value` would let any caller inject arbitrary
 /// config without updating persisted state. Re-fetch the stored value via
 /// `configuration::get` instead.
-async fn on_config_change(iii: &IIIClient, cell: &ConfigCell) {
-    apply_reload(cell, fetch_stored_config(iii).await).await;
+async fn on_config_change(iii: &IIIClient, cell: &ConfigCell, pinned: &Pinned) {
+    apply_reload(cell, fetch_stored_config(iii).await, pinned).await;
 }
 
 /// Swap in what a reload fetched, when [`reloaded`] says it applies.
-async fn apply_reload(cell: &ConfigCell, fetched: Result<Option<WorkerConfig>, String>) {
+/// The stored entry goes through `pinned` first: it cannot change the keys
+/// or remove from the floor (see [`crate::pinned`]).
+async fn apply_reload(
+    cell: &ConfigCell,
+    fetched: Result<Option<WorkerConfig>, String>,
+    pinned: &Pinned,
+) {
     let Some(cfg) = reloaded(fetched) else {
         return;
     };
     crate::deciders::warn_on_prefixes(&cfg.deciders);
-    let had_keys = cell.read().await.decider_keys.len();
-    if had_keys > 0 && cfg.decider_keys.is_empty() {
-        // A write that leaves the field out removes it too: say so loudly,
-        // since from now on a decider's name is enough again.
-        tracing::error!(
-            had_keys,
-            "approval-gate's decider_keys were removed: decisions no longer need a signature"
-        );
-    }
-    apply_config(cell, cfg).await;
+    apply_config(cell, pinned.apply(cfg)).await;
     tracing::info!("approval-gate configuration reloaded");
 }
 
@@ -542,10 +546,15 @@ mod tests {
             json!({ "never": ["!bad"] }),
             json!({ "unknown_field": 1 }),
         ] {
-            apply_reload(&cell, stored_config(&stored)).await;
+            apply_reload(&cell, stored_config(&stored), &Pinned::default()).await;
             assert_eq!(**cell.read().await, floor, "{stored}");
         }
-        apply_reload(&cell, stored_config(&json!({ "never": ["shell::*"] }))).await;
+        apply_reload(
+            &cell,
+            stored_config(&json!({ "never": ["shell::*"] })),
+            &Pinned::default(),
+        )
+        .await;
         assert_eq!(cell.read().await.never, vec!["shell::*".to_string()]);
     }
 
