@@ -143,12 +143,15 @@ pub struct Issued {
     pub message: String,
 }
 
-/// The request without the two fields a signed decision adds.
+/// The request without the two fields a signed decision adds, and without
+/// the caller id the engine adds to every payload it delivers (which the
+/// request a decider signs never holds).
 pub fn unsigned(request: &Value) -> Value {
     let mut out = request.clone();
     if let Some(fields) = out.as_object_mut() {
         fields.remove(SIGNATURE_FIELD);
         fields.remove(NONCE_FIELD);
+        fields.remove(crate::receipts::ENGINE_CALLER_KEY);
     }
     out
 }
@@ -896,6 +899,7 @@ mod tests {
         let mut signed = request();
         signed["signature"] = json!("x");
         signed["nonce"] = json!("y");
+        signed[crate::receipts::ENGINE_CALLER_KEY] = json!("1047-the-engine-s");
         assert_eq!(unsigned(&signed), request());
     }
 }

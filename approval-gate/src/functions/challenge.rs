@@ -3,8 +3,9 @@
 //!
 //! The decider names the decision function and the request it will send;
 //! the gate answers a nonce, an expiry and the exact text to sign, bound to
-//! that request and, for `approval::resolve` on a call the gate holds, to the
-//! gate's own copy of the call. Only a caller `deciders` names may ask.
+//! that request and, for `approval::resolve`, to the gate's own copy of the
+//! call and the pending record as stored. Only a caller `deciders` names may
+//! ask, and only while `decider_keys` is set.
 
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -290,6 +291,92 @@ mod tests {
                 .to_string();
             assert!(refused.contains("not for this decision"), "{refused}");
             assert!(log_snapshot(&stack.harness_calls).is_empty());
+        })
+        .await;
+    }
+
+    /// Through the engine, from a decider's own connection: the engine adds
+    /// its caller id to what it delivers, which the signed request never
+    /// held, and the decision is still taken.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_decider_on_its_own_connection_decides_signed() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            hold(&stack).await;
+            with_keys(&stack).await;
+            let mut cfg = (*stack.config.read().await.clone()).clone();
+            cfg.deciders.push("laptop-decider".into());
+            *stack.config.write().await = std::sync::Arc::new(cfg);
+            let decider =
+                iii_sdk::register_worker(&stack.url, crate::testkit::named("laptop-decider"));
+            crate::testkit::call(&decider, "approval::list-pending", json!({}))
+                .await
+                .unwrap();
+
+            for (function_id, request) in [
+                (
+                    "approval::set-mode",
+                    json!({ "session_id": "s_2", "mode": "full" }),
+                ),
+                ("approval::resolve", allow()),
+            ] {
+                let issued = crate::testkit::call(
+                    &decider,
+                    "approval::challenge",
+                    json!({ "function_id": function_id, "request": request }),
+                )
+                .await
+                .unwrap();
+                let mut signed = request;
+                signed["signature"] = json!(sign(issued["message"].as_str().unwrap()));
+                signed["nonce"] = issued["nonce"].clone();
+                let out = crate::testkit::call(&decider, function_id, signed).await;
+                assert!(out.is_ok(), "{function_id}: {out:?}");
+            }
+            assert_eq!(
+                log_snapshot(&stack.harness_calls)[0]["action"],
+                json!("execute")
+            );
+            decider.shutdown();
+        })
+        .await;
+    }
+
+    /// While keys are set, a gate that holds no copy of the call (it
+    /// restarted since the hold) takes no signed allow of it, since only the
+    /// stored record would say what runs; a signed deny still settles it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_signed_allow_needs_the_gate_s_own_copy() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            hold(&stack).await;
+            with_keys(&stack).await;
+            stack.deps.held.forget("s_1", "c_1");
+            let signed_as = |decision: &str, issued: &serde_json::Value| {
+                let mut signed = allow();
+                signed["decision"] = json!(decision);
+                signed["signature"] = json!(sign(issued["message"].as_str().unwrap()));
+                signed["nonce"] = issued["nonce"].clone();
+                signed
+            };
+            let issued = challenge(&stack, "approval::resolve", allow()).await;
+            let refused =
+                crate::testkit::call(&stack.iii, "approval::resolve", signed_as("allow", &issued))
+                    .await
+                    .unwrap_err()
+                    .to_string();
+            assert!(
+                refused.contains("no longer holds its own copy"),
+                "{refused}"
+            );
+            assert!(log_snapshot(&stack.harness_calls).is_empty());
+
+            let mut deny = allow();
+            deny["decision"] = json!("deny");
+            let issued = challenge(&stack, "approval::resolve", deny).await;
+            let denied =
+                crate::testkit::call(&stack.iii, "approval::resolve", signed_as("deny", &issued))
+                    .await
+                    .unwrap();
+            assert_eq!(denied["resolved"], json!(true), "{denied}");
         })
         .await;
     }

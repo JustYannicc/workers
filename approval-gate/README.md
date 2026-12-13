@@ -463,7 +463,10 @@ itself (what you will send, without `signature` and `nonce`) and, for
 request's folder, so a decider's client can show what is signed. Through the
 nonce it also binds what it does not show: for `approval::resolve`, the
 gate's own copy of the call (its turn, namespaces, arguments digest and when
-it was held) and the stored record. A resolve checks the signature against
+it was held) and the whole stored record. While keys are set, a signed allow
+of a call the gate holds no copy of (it restarted since the hold) is
+refused, since only the stored record, which a state write can change, would
+say what runs; a deny still settles it. A resolve checks the signature against
 the record it read and acts on, and a receipt comes only from the copy the
 signature was checked against, so a record or copy changed since the
 challenge refuses it. So a signature cannot be spent on another call,
@@ -491,6 +494,11 @@ What the keys do not cover:
   away from untrusted workers by the engine's own means; the keys make the
   gate's decisions the decider's, not the engine's other doors. A
   configuration write that removes the keys is logged as an error.
+- who is seen deciding: the decision functions can be observed, so an
+  observer can send a signed decision it saw again, under another name,
+  before the decider's own arrives. The decision is the same one the key
+  signed; the log then names the other caller, and the decider is told the
+  challenge was already used.
 - reading: `approval::list-pending` and `approval::get-pending` (with
   `full_arguments: true`, the whole arguments of every held call) need only
   a name `deciders` admits, which any process can take. The challenge shows
@@ -746,7 +754,8 @@ stored values are never overwritten except to add a missing `rules` field.
   },
   "never": ["secrets::*"],         // denied in every mode; no grant lifts it (default [])
   "always_ask": ["shell::*"],      // held in every mode unless "approve always" (default [])
-  "deciders": ["iii-cli:call"]     // who may decide (default); see "Who decides"
+  "deciders": ["iii-cli:call"],    // who may decide (default); see "Who decides"
+  "decider_keys": []               // keys a decision must be signed with (default none); see "Signed decisions"
 }
 ```
 

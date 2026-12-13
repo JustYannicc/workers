@@ -88,12 +88,24 @@ pub async fn handle(deps: &Deps, req: ResolveRequest) -> Result<ResolveResponse,
     // read, or a copy replaced since the challenge, refuses it. The copy it
     // was checked against is the only one a receipt may come from.
     let copy = deps.held.get(&req.session_id, &req.function_call_id);
-    let binding = super::binding_of(copy.clone(), Some(&record));
+    let binding = super::binding_of(copy.clone(), Some(&record), Some(&stored));
     let signed = SIGNED.try_with(Clone::clone).ok().flatten();
     super::require_signature(deps, super::RESOLVE_ID, signed.as_ref(), binding.as_ref()).await?;
     let verified = if deps.config().await.decider_keys.is_empty() {
         None
     } else {
+        // Without its own copy (it restarted since the hold), the gate can
+        // show only what the stored record says would run, and anyone who
+        // writes the state worker writes that: a signed allow of such a call
+        // is refused, and a deny still settles it.
+        if req.decision == ResolveDecision::Allow
+            && record.kind == PendingKind::Function
+            && copy.is_none()
+        {
+            return Err(ApprovalError::InvalidPayload(
+                "the gate no longer holds its own copy of this call (it restarted since), so it cannot show what would run; deny it, and the agent can ask again".to_string(),
+            ));
+        }
         Some(copy)
     };
     resolve_record(deps, &req, record, stored, verified).await

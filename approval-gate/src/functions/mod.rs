@@ -197,7 +197,7 @@ where
                 require_decider(&deps, &id).await?;
                 // A resolve is bound to the record it acts on, so its
                 // signature is checked where it reads that record
-                // (`resolve::handle_signed`), not here.
+                // (`resolve::handle`, through `resolve::SIGNED`), not here.
                 if id != RESOLVE_ID {
                     require_signature(&deps, &id, Some(&raw), None).await?;
                 }
@@ -352,6 +352,7 @@ fn with_signature(mut schema: Value) -> Value {
 pub fn binding_of(
     copy: Option<crate::held::Held>,
     record: Option<&crate::types::PendingApprovalRecord>,
+    stored: Option<&Value>,
 ) -> Option<crate::signed::HeldBinding> {
     let (function_id, namespace) = match (&copy, record) {
         (Some(held), _) => (held.function_id.clone(), held.namespace.clone()),
@@ -384,6 +385,15 @@ pub fn binding_of(
             "implicit_namespace": record.implicit_namespace,
             "pending_at": record.pending_at,
         })),
+        // The whole record as stored (its excerpt, depth and session fields
+        // included), less the approval mark a resolve sets.
+        "stored": stored.map(|stored| {
+            let mut unmarked = stored.clone();
+            if let Some(fields) = unmarked.as_object_mut() {
+                fields.remove("approved");
+            }
+            crate::receipts::arguments_digest(&unmarked)
+        }),
     });
     Some(crate::signed::HeldBinding { shown, bound })
 }
@@ -407,11 +417,11 @@ pub async fn held_binding(
     };
     let record = crate::pending::read(deps.iii.as_ref(), session_id, function_call_id)
         .await
-        .map_err(|e| ApprovalError::StateUnavailable(format!("pending record read failed: {e}")))?
-        .map(|(record, _)| record);
+        .map_err(|e| ApprovalError::StateUnavailable(format!("pending record read failed: {e}")))?;
     Ok(binding_of(
         deps.held.get(session_id, function_call_id),
-        record.as_ref(),
+        record.as_ref().map(|(record, _)| record),
+        record.as_ref().map(|(_, stored)| stored),
     ))
 }
 
