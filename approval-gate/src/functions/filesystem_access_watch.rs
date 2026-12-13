@@ -159,12 +159,21 @@ async fn evaluate(deps: &Deps, input: &HookInput, hint: AccessRequest) -> HookOu
             return HookOutput::Hold;
         }
         // A held call's record becomes a folder request only after a person
-        // allowed it (`approved`, which `resolve` writes before the release)
-        // and only when the harness reports it: otherwise a folder prompt's
-        // allow would release a call nobody approved, with or without the
-        // gate's copy.
+        // allowed it (`approved`, which `resolve` writes before the release,
+        // and the mark this gate process set with it, since anyone who writes
+        // the state worker can write the flag) and only when the harness
+        // reports it: otherwise a folder prompt's allow would release a call
+        // nobody approved, with or without the gate's copy.
         Ok(Some(existing))
-            if existing.kind == PendingKind::Function && !(existing.approved && from_harness) =>
+            if existing.kind == PendingKind::Function
+                && !(existing.approved
+                    && from_harness
+                    && deps.held.marked_call(
+                        &input.session_id,
+                        &call.id,
+                        &input.turn_id,
+                        &existing.function_id,
+                    )) =>
         {
             tracing::warn!(
                 session_id = %input.session_id,
@@ -589,7 +598,8 @@ mod tests {
     async fn a_held_call_becomes_a_folder_request_only_once_allowed_and_from_the_harness() {
         with_stack(BootOpts::needs_approval(), |stack| async move {
             register_workspace_fakes(&stack, vec![]);
-            for (approved, from_harness) in [(false, true), (true, false)] {
+            // (true, true) is a stored flag this gate process did not set.
+            for (approved, from_harness) in [(false, true), (true, false), (true, true)] {
                 let held = json!({
                     "session_id": "s_1",
                     "turn_id": "t_1",
@@ -686,9 +696,10 @@ mod tests {
                 &stack.iii,
                 PENDING_SCOPE,
                 "s_1/c_1",
-                serde_json::to_value(generic).unwrap(),
+                serde_json::to_value(&generic).unwrap(),
             )
             .await;
+            stack.deps.held.mark(&generic);
 
             let out =
                 crate::testkit::as_harness(handle(&stack.deps, jail_input("s_1", "c_1", "/a/b")))
@@ -740,9 +751,10 @@ mod tests {
             &stack.iii,
             PENDING_SCOPE,
             "s_1/c_1",
-            serde_json::to_value(generic).unwrap(),
+            serde_json::to_value(&generic).unwrap(),
         )
         .await;
+        stack.deps.held.mark(&generic);
     }
 
     #[tokio::test(flavor = "multi_thread")]
