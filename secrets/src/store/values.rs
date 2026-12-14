@@ -257,9 +257,11 @@ impl<'a> Values<'a> {
 }
 
 /// Where a write's new value went: sealed into the record under the vault
-/// lock, or to an item a worker already keeps.
+/// lock, sealed there because the worker that keeps the secret could not take
+/// it (that worker named), or to an item a worker already keeps.
 pub(super) enum Placed {
     Sealed,
+    FellBack(String),
     Kept(RemoteValue),
 }
 
@@ -274,15 +276,21 @@ impl Placed {
         value: &SecretString,
     ) -> Result<(), SecretsError> {
         match self {
-            Self::Sealed => {
+            Self::Sealed | Self::FellBack(_) => {
                 let sealed = state
                     .key(env_key, true)?
                     .seal(&record.name, value.expose().as_bytes())?;
                 record.set_sealed(&sealed);
-                // Sealed here now, whoever kept it before.
+                // Sealed here now, whoever kept it before. A secret that fell
+                // back stays marked through later rotations here, until it
+                // goes to a worker again.
                 record.backend = None;
+                if let Self::FellBack(worker) = self {
+                    record.fell_back_from = Some(worker.clone());
+                }
             }
             Self::Kept(remote) => {
+                record.fell_back_from = None;
                 record.backend = Some(remote.clone());
                 record.nonce.clear();
                 record.ciphertext.clear();

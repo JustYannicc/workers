@@ -89,6 +89,11 @@ pub struct SecretRecord {
     /// Set when another worker keeps the value (`backend: worker`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backend: Option<RemoteValue>,
+    /// The worker that kept the value until a rotation it could not take was
+    /// sealed here instead; cleared when the value goes to a worker again.
+    /// So `secrets::move-to-backend` can name what fell back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fell_back_from: Option<String>,
 }
 
 /// Where another worker keeps a secret's value.

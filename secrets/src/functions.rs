@@ -395,6 +395,7 @@ async fn move_to_backend(
     Ok(MoveResponse {
         backend,
         in_file: in_file.to_move,
+        fell_back: in_file.fell_back,
         kept_local: in_file.kept_local,
         moved,
         skipped,

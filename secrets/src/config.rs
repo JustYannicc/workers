@@ -63,13 +63,38 @@ impl Default for SecretsConfig {
     }
 }
 
+/// `keep_in_vault` as configured, or `["*"]` (every value stays in
+/// vault.json) with a warning when it is not a list of name patterns.
+fn read_keep_in_vault(value: Option<Value>) -> Vec<String> {
+    let Some(value) = value.filter(|value| !value.is_null()) else {
+        return Vec::new();
+    };
+    serde_json::from_value::<Vec<String>>(value)
+        .ok()
+        .and_then(|patterns| crate::names::normalize_consumers(patterns).ok())
+        .unwrap_or_else(|| {
+            tracing::warn!(
+                "keep_in_vault is not a list of secret name patterns; every value is kept in vault.json until it is fixed"
+            );
+            vec!["*".to_owned()]
+        })
+}
+
 impl SecretsConfig {
     /// Parse a stored value. Blank strings fall back to the defaults; a value
     /// of the wrong shape is an error (the vault location must never change
     /// silently).
     pub fn from_json(value: &Value) -> Result<Self, String> {
-        let mut config: Self = serde_json::from_value(value.clone())
+        // keep_in_vault is read on its own: one that cannot be read keeps
+        // every value in vault.json (and says so) rather than stopping the
+        // worker or sending to the backend what was meant to stay here.
+        let mut value = value.clone();
+        let keep_in_vault = value
+            .as_object_mut()
+            .and_then(|fields| fields.remove("keep_in_vault"));
+        let mut config: Self = serde_json::from_value(value)
             .map_err(|_| "secrets configuration does not match its schema".to_owned())?;
+        config.keep_in_vault = read_keep_in_vault(keep_in_vault);
         if config.data_dir.trim().is_empty() {
             config.data_dir = Self::default().data_dir;
         }
@@ -84,8 +109,6 @@ impl SecretsConfig {
         if let Some(backend) = &config.backend {
             backend.target()?;
         }
-        config.keep_in_vault = crate::names::normalize_consumers(config.keep_in_vault)
-            .map_err(|_| "keep_in_vault must be secret name patterns".to_owned())?;
         config.managers = crate::names::normalize_consumers(config.managers)
             .map_err(|_| "managers must be worker names".to_owned())?;
         Ok(config)
@@ -184,7 +207,18 @@ mod tests {
         )
         .unwrap();
         assert_eq!(config.keep_in_vault, ["ONEPASSWORD_*_KEY", "LOCAL_ONLY"]);
-        assert!(SecretsConfig::from_json(&json!({"keep_in_vault": "A"})).is_err());
+        // One that cannot be read keeps everything local; the worker starts.
+        for broken in [
+            json!("A"),
+            json!([1]),
+            json!(["has space"]),
+            json!({"a": 1}),
+        ] {
+            let config = SecretsConfig::from_json(&json!({"keep_in_vault": broken})).unwrap();
+            assert_eq!(config.keep_in_vault, ["*"], "{broken}");
+        }
+        let config = SecretsConfig::from_json(&json!({"keep_in_vault": null})).unwrap();
+        assert!(config.keep_in_vault.is_empty());
         assert!(SecretsConfig::schema()["properties"]["keep_in_vault"].is_object());
     }
 
