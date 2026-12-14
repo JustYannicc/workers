@@ -41,7 +41,21 @@ impl ReceiptKey {
     /// Read the key from `path`. The error names the path and the kind of
     /// failure, never the file's content.
     pub fn from_file(path: &str) -> Result<Self, String> {
-        let pem = std::fs::read_to_string(path).map_err(|e| format!("read {path}: {e}"))?;
+        let pem = zeroize::Zeroizing::new(
+            std::fs::read_to_string(path).map_err(|e| format!("read {path}: {e}"))?,
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if let Ok(meta) = std::fs::metadata(path)
+                && meta.permissions().mode() & 0o077 != 0
+            {
+                tracing::warn!(
+                    path,
+                    "the receipt key file can be read by others than its owner; make it 0600"
+                );
+            }
+        }
         Self::from_pem(&pem).map_err(|e| format!("{path}: {e}"))
     }
 

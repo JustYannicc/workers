@@ -1156,6 +1156,12 @@ mod tests {
                 let iii = iii.clone();
                 let slot = slot.clone();
                 Box::pin(async move {
+                    // The try must hold the lock here, or a reload could run
+                    // inside the window this test opens and pass by luck.
+                    assert!(
+                        RELOAD.try_lock().is_err(),
+                        "the try reads stored_once without holding RELOAD"
+                    );
                     let mut task = tokio::spawn(async move {
                         reload_from(&reloader, fetch_stored_config(&iii)).await;
                         call(

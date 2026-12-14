@@ -44,6 +44,7 @@ ssh-key = { version = "0.7", default-features = false, features = ["alloc", "ecd
 # a consume's answer (the version ssh-key uses). Also signs FIDO2-shaped
 # decisions in the tests of signed.rs.
 ed25519-dalek = { version = "3", default-features = false, features = ["pem", "zeroize"] }
+zeroize = "1"
 
 [features]
 # Test-only seam: exposes `testkit` (engine bootstrap for the engine-backed

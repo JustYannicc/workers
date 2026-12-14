@@ -447,8 +447,12 @@ A surface can bind its `allow` to the call it showed, with or without
 refused (`approval/invalid_payload`, saying the call changed) unless the
 stored record's `pending_at` is that one and the digest of the gate's own
 copy of the arguments, credential values hidden, is that one; a call the gate
-holds no copy of never matches. A `deny` ignores it. Under keys the signature
-covers `expected` too, as part of the request.
+holds no copy of never matches. A folder request has no arguments and no copy:
+it is matched on `pending_at` alone, and `arguments_digest` may be left out
+(for a function call it is required). A `deny` ignores it. Under keys the
+signature covers `expected` too, as part of the request. Whatever `expected`
+checked against is what the receipt comes from: a copy that changed after the
+check issues none.
 
 Any client that decides for a person needs its connection's name in
 `deciders`: the `telegram-bot` worker's buttons call `approval::resolve` and
@@ -808,6 +812,13 @@ or from a gate without a key. A function that checks signatures refuses
 unless the signature verifies against the public half it was given, over
 exactly that payload with its own nonce, session, function, namespace and
 arguments.
+
+Only those fields are signed: `decided_at` and `refused` are the answerer's
+word. `namespace` is the one the request named: a consume that names none
+takes the receipt of a call held in the implicit namespace, whichever that was
+for the call, and is signed `null`, so a signature binds the namespace only
+for a function that names it. The key file is read once at start; the gate
+warns when others than its owner may read it.
 
 A client checks its canonical form and verifier against this fixture. Key:
 the Ed25519 seed `000102…1e1f` (the bytes 0 to 31), PKCS#8 body

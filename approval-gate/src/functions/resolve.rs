@@ -110,13 +110,16 @@ pub async fn handle(deps: &Deps, req: ResolveRequest) -> Result<ResolveResponse,
             "the call changed since it was shown ({why}); read it again and decide on what it is now"
         )));
     }
-    let verified = if keyed {
+    // A surface that named what it showed, or a signed decision, gets a
+    // receipt only from the copy it was checked against.
+    let verified = if keyed || req.expected.is_some() {
         // Without its own copy (it restarted since the hold, or the copy was
         // pushed out by newer ones or aged out), the gate can show only what
         // the stored record says would run, and anyone who writes the state
         // worker writes that: a signed allow of such a call is refused, and a
         // deny still settles it.
-        if req.decision == ResolveDecision::Allow
+        if keyed
+            && req.decision == ResolveDecision::Allow
             && record.kind == PendingKind::Function
             && copy.is_none()
         {
@@ -132,9 +135,10 @@ pub async fn handle(deps: &Deps, req: ResolveRequest) -> Result<ResolveResponse,
 }
 
 /// Why the call is not the one `expected` says the surface showed: the
-/// stored record's `pending_at` differs, or the digest of the redacted
-/// arguments of the gate's own copy does (no copy never matches). `None`
-/// when it is the same call.
+/// stored record's `pending_at` differs, or, for a function call, the digest
+/// of the redacted arguments of the gate's own copy does (no copy, or no
+/// digest given, never matches). A folder request has no arguments and is
+/// matched on `pending_at` alone. `None` when it is the same call.
 fn changed_since_shown(
     expected: &crate::types::ResolveExpected,
     record: &PendingApprovalRecord,
@@ -143,9 +147,15 @@ fn changed_since_shown(
     if record.pending_at != expected.pending_at {
         return Some("pending_at differs");
     }
+    if record.kind != PendingKind::Function {
+        return None;
+    }
+    let Some(digest) = expected.arguments_digest.as_deref() else {
+        return Some("no arguments_digest for a function call");
+    };
     let shown = copy
         .map(|held| receipts::arguments_digest(&crate::redact::redact_secrets(&held.arguments)));
-    if shown.as_deref() != Some(expected.arguments_digest.as_str()) {
+    if shown.as_deref() != Some(digest) {
         return Some(if copy.is_none() {
             "the gate holds no copy of its arguments"
         } else {
@@ -1285,7 +1295,7 @@ mod tests {
         ResolveRequest {
             expected: Some(crate::types::ResolveExpected {
                 pending_at,
-                arguments_digest,
+                arguments_digest: Some(arguments_digest),
             }),
             ..req(ResolveDecision::Allow, None)
         }
@@ -1360,6 +1370,32 @@ mod tests {
                 ..allow_expecting(record.pending_at + 1, shown)
             };
             assert!(handle(&stack.deps, deny).await.unwrap().resolved);
+        })
+        .await;
+    }
+
+    /// A function call's allow that names no digest is refused: only
+    /// `pending_at` would bind it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_allow_expecting_a_function_call_without_a_digest_is_refused() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            let record = hold_through_the_gate(&stack).await;
+            let refused = handle(
+                &stack.deps,
+                ResolveRequest {
+                    expected: Some(crate::types::ResolveExpected {
+                        pending_at: record.pending_at,
+                        arguments_digest: None,
+                    }),
+                    ..req(ResolveDecision::Allow, None)
+                },
+            )
+            .await;
+            assert!(
+                matches!(&refused, Err(ApprovalError::InvalidPayload(m)) if m.contains("no arguments_digest")),
+                "{refused:?}"
+            );
+            assert!(log_snapshot(&stack.harness_calls).is_empty());
         })
         .await;
     }
@@ -1930,6 +1966,37 @@ mod tests {
             assert_eq!(harness.len(), 1, "only function::resolve, no grant call");
             assert_eq!(harness[0]["action"], json!("execute"));
             assert_eq!(harness[0]["fs_scope"]["grants"], json!(["/a/b"]));
+        })
+        .await;
+    }
+
+    /// A folder request has no arguments and the gate keeps no copy of it:
+    /// `expected` binds it by `pending_at` alone, so a surface that always
+    /// says what it showed can still allow one, and another hold is refused.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_folder_request_is_matched_on_pending_at_alone() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            seed_filesystem_access_record(&stack.iii, "/a/b").await;
+            register_filesystem_grant_fake(&stack, false);
+            let expecting = |pending_at, arguments_digest| ResolveRequest {
+                expected: Some(crate::types::ResolveExpected {
+                    pending_at,
+                    arguments_digest,
+                }),
+                ..grant_req(Some(AccessDuration::Once))
+            };
+            let refused = handle(&stack.deps, expecting(101, None)).await;
+            assert!(
+                matches!(&refused, Err(ApprovalError::InvalidPayload(m)) if m.contains("pending_at")),
+                "{refused:?}"
+            );
+            assert!(log_snapshot(&stack.harness_calls).is_empty());
+            let res = handle(&stack.deps, expecting(100, None)).await.unwrap();
+            assert!(res.resolved);
+            assert_eq!(
+                log_snapshot(&stack.harness_calls)[0]["fs_scope"]["grants"],
+                json!(["/a/b"])
+            );
         })
         .await;
     }
