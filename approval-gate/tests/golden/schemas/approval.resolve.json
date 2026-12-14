@@ -41,8 +41,11 @@
         "description": "What a surface showed of the call it decides on.",
         "properties": {
           "arguments_digest": {
-            "description": "`sha256:<hex>` of the canonical JSON of the arguments as `approval::get-pending` shows them whole (credential values hidden): the same value as the challenge's shown `arguments_digest`.",
-            "type": "string"
+            "description": "`sha256:<hex>` of the canonical JSON of the arguments as `approval::get-pending` shows them whole (credential values hidden): the same value as the challenge's shown `arguments_digest`. Required for a function call; a folder request has no arguments, so it is matched on `pending_at` alone and this is not read.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "pending_at": {
             "description": "The record's `pending_at`, as the inbox showed it.",
@@ -51,7 +54,6 @@
           }
         },
         "required": [
-          "arguments_digest",
           "pending_at"
         ],
         "type": "object"

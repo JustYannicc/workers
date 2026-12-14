@@ -485,8 +485,11 @@ pub struct ResolveExpected {
     pub pending_at: i64,
     /// `sha256:<hex>` of the canonical JSON of the arguments as
     /// `approval::get-pending` shows them whole (credential values hidden):
-    /// the same value as the challenge's shown `arguments_digest`.
-    pub arguments_digest: String,
+    /// the same value as the challenge's shown `arguments_digest`. Required
+    /// for a function call; a folder request has no arguments, so it is
+    /// matched on `pending_at` alone and this is not read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arguments_digest: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
