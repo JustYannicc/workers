@@ -25,7 +25,7 @@ use crate::envwatch::EnvWatch;
 use crate::error::{SecretsError, codes};
 use crate::events::{self, ChangedEvent};
 use crate::names::{parse_reference, validate_name};
-use crate::store::{Store, validate_detect_names};
+use crate::store::{MoveOutcome, Store, validate_detect_names};
 use crate::vault::SecretRecord;
 
 /// Everything a handler needs.
@@ -376,19 +376,26 @@ async fn move_to_backend(
     .await?;
     let backend = ctx.store.backend_worker().await;
     let (moved, skipped) = match request.name.as_deref() {
-        Some(name) if !request.dry_run => {
-            if ctx.store.move_to_backend(name).await? {
+        Some(name) if !request.dry_run => match ctx.store.move_to_backend(name).await? {
+            MoveOutcome::Moved => {
                 tracing::info!(name, "moved a secret's value to the backend");
                 (Some(name.to_owned()), None)
-            } else {
+            }
+            MoveOutcome::AlreadyInBackend => {
                 (None, Some("the backend already keeps it".to_owned()))
             }
-        }
+            MoveOutcome::KeptInVault => (
+                None,
+                Some("keep_in_vault keeps it in vault.json".to_owned()),
+            ),
+        },
         _ => (None, None),
     };
+    let in_file = ctx.store.in_file().await?;
     Ok(MoveResponse {
         backend,
-        in_file: ctx.store.in_file().await?,
+        in_file: in_file.to_move,
+        kept_local: in_file.kept_local,
         moved,
         skipped,
     })

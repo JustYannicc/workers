@@ -192,12 +192,16 @@ pub struct MoveResponse {
     /// The worker new secrets go to, when `backend` names one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub backend: Option<String>,
-    /// Vault secrets still kept in vault.json, by name.
+    /// Vault secrets still kept in vault.json that can be moved, by name.
     pub in_file: Vec<String>,
+    /// Vault secrets `keep_in_vault` keeps in vault.json, by name; never
+    /// moved.
+    pub kept_local: Vec<String>,
     /// The secret this call moved, when it moved one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub moved: Option<String>,
-    /// Why nothing was moved for `name` (already kept by the backend).
+    /// Why nothing was moved for `name` (already kept by the backend, or
+    /// kept in vault.json by `keep_in_vault`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skipped: Option<String>,
 }
