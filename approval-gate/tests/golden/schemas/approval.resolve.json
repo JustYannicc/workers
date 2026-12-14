@@ -30,6 +30,25 @@
           }
         ]
       },
+      "PendingKind": {
+        "description": "What a pending record represents.",
+        "oneOf": [
+          {
+            "description": "A function call held by `approval::gate` (the normal case).",
+            "enum": [
+              "function"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "A function call held by `approval::filesystem-access-watch` after a jail-scope rejection carrying a `filesystem_access_request` — the console should ask \"allow access to `requested_root`?\" instead of a generic approve/deny prompt.",
+            "enum": [
+              "filesystem_access"
+            ],
+            "type": "string"
+          }
+        ]
+      },
       "ResolveDecision": {
         "enum": [
           "allow",
@@ -46,6 +65,17 @@
               "string",
               "null"
             ]
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/PendingKind"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The record's `kind`, as the inbox showed it. When given, an allow of a record of another kind is refused."
           },
           "pending_at": {
             "description": "The record's `pending_at`, as the inbox showed it.",

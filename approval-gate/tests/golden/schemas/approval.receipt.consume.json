@@ -34,6 +34,11 @@
       "session_id": {
         "description": "The session the call runs in (the harness's `__harness_session` metadata stamp).",
         "type": "string"
+      },
+      "signed_only": {
+        "default": false,
+        "description": "True when the caller takes only a signed answer. A gate that cannot sign this consume (no receipt key, or no `nonce` sent) then answers `refused: \"unsigned\"` and keeps the receipt, so a person's allow is not spent on an answer the caller would refuse.",
+        "type": "boolean"
       }
     },
     "required": [
@@ -49,12 +54,23 @@
     "definitions": {
       "Refused": {
         "description": "Why a consume found no receipt to take.",
-        "enum": [
-          "no_allow",
-          "used",
-          "arguments_changed"
-        ],
-        "type": "string"
+        "oneOf": [
+          {
+            "enum": [
+              "no_allow",
+              "used",
+              "arguments_changed"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "`signed_only` was asked and this gate cannot sign the answer; the receipt is kept.",
+            "enum": [
+              "unsigned"
+            ],
+            "type": "string"
+          }
+        ]
       }
     },
     "properties": {

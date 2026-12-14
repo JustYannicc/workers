@@ -490,6 +490,10 @@ pub struct ResolveExpected {
     /// matched on `pending_at` alone and this is not read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub arguments_digest: Option<String>,
+    /// The record's `kind`, as the inbox showed it. When given, an allow of
+    /// a record of another kind is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<PendingKind>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
@@ -669,6 +673,12 @@ pub struct ConsumeReceiptRequest {
     #[serde(default)]
     #[schemars(length(min = 16, max = 128), regex(pattern = r"^[A-Za-z0-9_-]+$"))]
     pub nonce: Option<String>,
+    /// True when the caller takes only a signed answer. A gate that cannot
+    /// sign this consume (no receipt key, or no `nonce` sent) then answers
+    /// `refused: "unsigned"` and keeps the receipt, so a person's allow is
+    /// not spent on an answer the caller would refuse.
+    #[serde(default)]
+    pub signed_only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
@@ -706,6 +716,9 @@ pub enum Refused {
     NoAllow,
     Used,
     ArgumentsChanged,
+    /// `signed_only` was asked and this gate cannot sign the answer; the
+    /// receipt is kept.
+    Unsigned,
 }
 
 /// ms epoch now.

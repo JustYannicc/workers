@@ -147,6 +147,14 @@ fn changed_since_shown(
     if record.pending_at != expected.pending_at {
         return Some("pending_at differs");
     }
+    if expected.kind.is_some_and(|kind| kind != record.kind) {
+        return Some("kind differs");
+    }
+    // The gate keeps a copy of a function call it held only: a record of
+    // another kind under the same ids is not the call it held.
+    if copy.is_some() && record.kind != PendingKind::Function {
+        return Some("the gate's copy is of a function call");
+    }
     if record.kind != PendingKind::Function {
         return None;
     }
@@ -1297,6 +1305,7 @@ mod tests {
             expected: Some(crate::types::ResolveExpected {
                 pending_at,
                 arguments_digest: Some(arguments_digest),
+                kind: None,
             }),
             ..req(ResolveDecision::Allow, None)
         }
@@ -1387,6 +1396,7 @@ mod tests {
                     expected: Some(crate::types::ResolveExpected {
                         pending_at: record.pending_at,
                         arguments_digest: None,
+                        kind: None,
                     }),
                     ..req(ResolveDecision::Allow, None)
                 },
@@ -1397,6 +1407,45 @@ mod tests {
                 "{refused:?}"
             );
             assert!(log_snapshot(&stack.harness_calls).is_empty());
+        })
+        .await;
+    }
+
+    /// A record swapped for another kind under the same ids and `pending_at`
+    /// (a state writer turning a held function call into a folder request)
+    /// is refused: by the kind the surface showed, and by the gate's own
+    /// copy, which is of a function call.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_allow_of_a_record_swapped_for_another_kind_is_refused() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            let record = hold_through_the_gate(&stack).await;
+            let mut swapped = serde_json::to_value(&record).unwrap();
+            swapped["kind"] = json!("filesystem_access");
+            swapped["access_request"] = json!({
+                "requested_root": "/home",
+                "attempted_path": "/home/x",
+                "error_code": "S215"
+            });
+            state_set(&stack.iii, PENDING_SCOPE, "s_1/c_1", swapped).await;
+            for kind in [Some(PendingKind::Function), None] {
+                let refused = handle(
+                    &stack.deps,
+                    ResolveRequest {
+                        expected: Some(crate::types::ResolveExpected {
+                            pending_at: record.pending_at,
+                            arguments_digest: None,
+                            kind,
+                        }),
+                        ..req(ResolveDecision::Allow, None)
+                    },
+                )
+                .await;
+                assert!(
+                    matches!(&refused, Err(ApprovalError::InvalidPayload(m)) if m.contains("kind differs") || m.contains("copy is of a function call")),
+                    "{kind:?}: {refused:?}"
+                );
+            }
+            assert!(log_snapshot(&stack.harness_calls).is_empty(), "nothing released");
         })
         .await;
     }
@@ -1983,6 +2032,7 @@ mod tests {
                 expected: Some(crate::types::ResolveExpected {
                     pending_at,
                     arguments_digest,
+                    kind: Some(PendingKind::FilesystemAccess),
                 }),
                 ..grant_req(Some(AccessDuration::Once))
             };
