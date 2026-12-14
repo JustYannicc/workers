@@ -222,12 +222,14 @@ no inline rule matches it, when the `policy` denies it or cannot answer: a
 grant does not lift those. Their
 patterns use the `rules` grammar without `!` and without whitespace (globs, the `<namespace>/`
 qualifier, the same compile errors), and a qualified pattern also covers a
-call that names no namespace. Each list holds at most 4096 entries: the
+call that names no namespace. Each list holds at most 4096 entries of at
+most 512 characters each: the
 gate compiles the floor once for each configuration it loads, on the first
 call after a load. Under `--pinned` a list is the pinned one joined with what
 the stored entry adds, so at most 8192 entries each; both full, a release
-build compiles them in about 1.2 s, inside the hook's 5 s. A list with an invalid pattern, or
-with more entries, is refused as a
+build compiles them in about 1.2 s, inside the hook's 5 s, on tokio's
+blocking pool rather than the threads that serve calls. A list with an invalid pattern,
+with more entries or with a longer entry, is refused as a
 whole: dropping it the way a bad `rules` list is dropped would lift the
 floor, so the worker does not boot with it as its stored value, a `--config`
 seed with one is a seed that fails to load (above), and a hot reload keeps
@@ -235,7 +237,7 @@ the last good configuration. A reload that finds the entry `null` keeps it
 too: the built-in default, with empty lists, applies only on a first boot
 before anything is stored. The configuration schema
 refuses the common mistakes too (`!shell::*`, `*/x`, `peer::…`, a list past
-4096 entries), so the form rejects them before they are stored.
+4096 entries, an entry past 512 characters), so the form rejects them before they are stored.
 
 The floor protects itself. The human-only check covers only `approval::*`,
 so without more an agent in mode `full` could call `configuration::set` on
@@ -932,8 +934,8 @@ stored values are never overwritten except to add a missing `rules` field.
     "function_id": "policy::check_permissions",
     "timeout_ms": 2000             // default 2000, at most 3999; a slower answer denies the call
   },
-  "never": ["secrets::*"],         // denied in every mode; no grant lifts it (default [], at most 4096)
-  "always_ask": ["shell::*"],      // held in every mode unless "approve always" (default [], at most 4096)
+  "never": ["secrets::*"],         // denied in every mode; no grant lifts it (default [], at most 4096, each at most 512 characters)
+  "always_ask": ["shell::*"],      // held in every mode unless "approve always" (default [], at most 4096, each at most 512 characters)
   "deciders": ["iii-cli:call"],    // who may decide (default); see "Who decides"
   "decider_keys": []               // read only from the --pinned file; a stored value is ignored. See "Signed decisions"
 }

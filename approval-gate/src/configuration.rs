@@ -477,7 +477,17 @@ impl EntryError {
 /// The stored value, validated; `None` when the entry holds `null`.
 async fn fetch_stored_config(iii: &IIIClient) -> Result<Option<WorkerConfig>, EntryError> {
     let value = get_config_value(iii).await.map_err(EntryError::of_read)?;
-    stored_config(&value).map_err(EntryError::Refused)
+    stored_config_off_thread(value)
+        .await
+        .map_err(EntryError::Refused)
+}
+
+/// [`stored_config`] on the blocking pool: the check compiles both floor
+/// lists, as the floor cache does, and neither runs on an async worker thread.
+async fn stored_config_off_thread(value: Value) -> Result<Option<WorkerConfig>, String> {
+    tokio::task::spawn_blocking(move || stored_config(&value))
+        .await
+        .unwrap_or_else(|e| Err(format!("the check of the value did not finish: {e}")))
 }
 
 /// A stored value read as a configuration: `None` for `null`.
@@ -1064,6 +1074,25 @@ mod tests {
             );
         })
         .await;
+    }
+
+    /// A reloaded value is checked (its floor compiled) off the async
+    /// thread: on a current-thread runtime its own thread compiles nothing.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_reloaded_value_is_checked_off_the_async_thread() {
+        use crate::floor::COMPILES_ON_THIS_THREAD;
+        let before = COMPILES_ON_THIS_THREAD.with(std::cell::Cell::get);
+        let cfg = stored_config_off_thread(json!({ "never": ["secrets::*"] }))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(cfg.never, vec!["secrets::*".to_string()]);
+        assert!(
+            stored_config_off_thread(json!({ "never": [""] }))
+                .await
+                .is_err()
+        );
+        assert_eq!(COMPILES_ON_THIS_THREAD.with(std::cell::Cell::get), before);
     }
 
     /// A reload that reads the entry clears the note, whatever it said; one

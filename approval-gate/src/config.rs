@@ -110,6 +110,7 @@ fn floor_schema(description: &str) -> schemars::schema::Schema {
         "items": {
             "type": "string",
             "minLength": 1,
+            "maxLength": crate::floor::MAX_FLOOR_ENTRY_CHARS,
             // No whitespace anywhere (`shell::exec ` would match nothing):
             // exactly the set the gate refuses (Unicode White_Space and the
             // BOM), listed outright, since validators read `\s` differently.
@@ -124,7 +125,7 @@ fn floor_schema(description: &str) -> schemars::schema::Schema {
 
 fn never_schema(_gen: &mut schemars::r#gen::SchemaGenerator) -> schemars::schema::Schema {
     floor_schema(
-        "Functions an agent may never call on this deployment: denied in every mode (manual, auto and full), and no grant lifts it. Checked right after the human-only defense, before mode, grants, `rules` and `policy`. Wins over `always_ask`. While this list or `always_ask` is non-empty, configuration writes (`configuration::set`, `ensure`, `register`, `migrate`) are denied to agents in every mode too, so no agent rewrites this entry through them; keep anything else that can change the stored entry (its files, a shell) away from agents.\n\nA list with an invalid pattern, or with more than 4096 entries, is refused as a whole: the worker does not boot with it, and a hot reload keeps the last good configuration.",
+        "Functions an agent may never call on this deployment: denied in every mode (manual, auto and full), and no grant lifts it. Checked right after the human-only defense, before mode, grants, `rules` and `policy`. Wins over `always_ask`. While this list or `always_ask` is non-empty, configuration writes (`configuration::set`, `ensure`, `register`, `migrate`) are denied to agents in every mode too, so no agent rewrites this entry through them; keep anything else that can change the stored entry (its files, a shell) away from agents.\n\nA list with an invalid pattern, with more than 4096 entries, or with an entry longer than 512 characters, is refused as a whole: the worker does not boot with it, and a hot reload keeps the last good configuration.",
     )
 }
 
@@ -142,7 +143,7 @@ Default: [\"iii-cli:call\"], so a decision is made with `iii call approval::reso
 
 fn always_ask_schema(_gen: &mut schemars::r#gen::SchemaGenerator) -> schemars::schema::Schema {
     floor_schema(
-        "Functions a person must approve every time: held in every mode (manual, auto and full), even when a rule or the auto-mode trust list allows them. Only an `approved_always` grant for that exact function in the session lets a call through, whenever it was made (`approval::approve-always`, which a console calls when a person picks \"approve always\" on a prompt).\n\nA list with an invalid pattern, or with more than 4096 entries, is refused as a whole: the worker does not boot with it, and a hot reload keeps the last good configuration.",
+        "Functions a person must approve every time: held in every mode (manual, auto and full), even when a rule or the auto-mode trust list allows them. Only an `approved_always` grant for that exact function in the session lets a call through, whenever it was made (`approval::approve-always`, which a console calls when a person picks \"approve always\" on a prompt).\n\nA list with an invalid pattern, with more than 4096 entries, or with an entry longer than 512 characters, is refused as a whole: the worker does not boot with it, and a hot reload keeps the last good configuration.",
     )
 }
 
@@ -316,13 +317,7 @@ impl WorkerConfig {
         // Bounded before anything compiles: the floor is compiled for every
         // new snapshot, inside the pre-call hook's budget.
         for (name, list) in [("never", &self.never), ("always_ask", &self.always_ask)] {
-            if list.len() > crate::floor::MAX_FLOOR_ENTRIES {
-                return Err(format!(
-                    "{name}: {} entries, more than the {} a floor list may hold",
-                    list.len(),
-                    crate::floor::MAX_FLOOR_ENTRIES
-                ));
-            }
+            crate::floor::check_list(name, list)?;
         }
         self.never_patterns().map_err(|e| format!("never: {e}"))?;
         crate::deciders::check(&self.deciders).map_err(|e| format!("deciders: {e}"))?;
@@ -429,11 +424,15 @@ impl WorkerConfig {
 
     /// The compiled `never` list.
     pub fn never_patterns(&self) -> Result<PatternList, String> {
+        #[cfg(test)]
+        crate::floor::COMPILES_ON_THIS_THREAD.with(|n| n.set(n.get() + 1));
         PatternList::compile(&self.never)
     }
 
     /// The compiled `always_ask` list.
     pub fn always_ask_patterns(&self) -> Result<PatternList, String> {
+        #[cfg(test)]
+        crate::floor::COMPILES_ON_THIS_THREAD.with(|n| n.set(n.get() + 1));
         PatternList::compile(&self.always_ask)
     }
 

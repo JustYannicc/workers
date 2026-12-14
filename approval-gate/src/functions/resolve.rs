@@ -620,7 +620,7 @@ fn execute_payload(req: &ResolveRequest, turn_id: &str, grants: Option<&[String]
 /// The floor's refusal of `record`'s call, if the floor now covers it.
 async fn floor_refusal(deps: &Deps, record: &PendingApprovalRecord) -> Option<DenialEnvelope> {
     let cfg = deps.config().await;
-    let floor = deps.floor(&cfg);
+    let floor = deps.floor(&cfg).await;
     let args = &record.arguments_excerpt;
     let view = CallView {
         session_id: &record.session_id,
