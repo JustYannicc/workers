@@ -141,6 +141,7 @@ mod tests {
             reason: None,
             access_duration: None,
             namespace: None,
+            expected: None,
         }
     }
 

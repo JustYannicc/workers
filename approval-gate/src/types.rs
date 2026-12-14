@@ -471,6 +471,22 @@ pub struct ResolveRequest {
     /// call held in another namespace.
     #[serde(default)]
     pub namespace: Option<String>,
+    /// The call the surface showed. When given, an allow is refused
+    /// (`approval/invalid_payload`) unless the stored record still has this
+    /// `pending_at` and the gate's own copy of the call has these arguments.
+    #[serde(default)]
+    pub expected: Option<ResolveExpected>,
+}
+
+/// What a surface showed of the call it decides on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ResolveExpected {
+    /// The record's `pending_at`, as the inbox showed it.
+    pub pending_at: i64,
+    /// `sha256:<hex>` of the canonical JSON of the arguments as
+    /// `approval::get-pending` shows them whole (credential values hidden):
+    /// the same value as the challenge's shown `arguments_digest`.
+    pub arguments_digest: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
