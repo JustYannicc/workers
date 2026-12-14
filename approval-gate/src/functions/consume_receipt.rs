@@ -10,7 +10,9 @@
 //! With a receipt key loaded (`--receipt-key`) and a `nonce` in the request,
 //! an approved answer carries `consumed_at` and the gate's `signature` over
 //! them (`crate::receipt_key`), so a worker that took this function's id
-//! while the gate was down cannot answer `approved: true` for it.
+//! while the gate was down cannot answer `approved: true` for it. A caller
+//! that takes only a signed answer says `signed_only`: a gate that cannot
+//! sign then refuses as `unsigned` before it takes the receipt.
 
 use super::Deps;
 use crate::error::ApprovalError;
@@ -44,6 +46,14 @@ pub async fn handle(
         consumed_at: None,
         signature: None,
     };
+    if req.signed_only && (req.nonce.is_none() || deps.pinned.receipt_key().is_none()) {
+        tracing::warn!(
+            session_id = %req.session_id,
+            function_id = %req.function_id,
+            "receipt consume refused: a signed answer was asked and this gate cannot sign it; the receipt is kept"
+        );
+        return Ok(refused(Refused::Unsigned));
+    }
     let caller = crate::deciders::caller_name();
     if caller
         .as_deref()
@@ -130,6 +140,7 @@ mod tests {
             arguments,
             namespace: None,
             nonce: None,
+            signed_only: false,
         }
     }
 
@@ -352,6 +363,39 @@ mod tests {
             // Not over another nonce.
             let other = text.replace(NONCE, "nonce_other-0123456789");
             assert!(public.verify(other.as_bytes(), &signature).is_err());
+        })
+        .await;
+    }
+
+    /// A caller that takes only a signed answer: a gate without a key, or a
+    /// request without a nonce, refuses as `unsigned` and keeps the receipt,
+    /// which a signed consume then takes; a gate with a key signs it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn signed_only_keeps_the_receipt_when_the_gate_cannot_sign() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            let _issued = hold_and_issue(&stack).await;
+            let asked = ConsumeReceiptRequest {
+                signed_only: true,
+                ..with_nonce(consume_req(held_args()))
+            };
+            let unkeyed = handle(&stack.deps, asked.clone()).await.unwrap();
+            assert_eq!(unkeyed.refused, Some(Refused::Unsigned));
+            assert!(!unkeyed.approved);
+            let no_nonce = ConsumeReceiptRequest {
+                signed_only: true,
+                ..consume_req(held_args())
+            };
+            assert_eq!(
+                handle(&stack.deps, no_nonce).await.unwrap().refused,
+                Some(Refused::Unsigned)
+            );
+            // Still there: an unsigned consume takes it.
+            assert!(
+                handle(&stack.deps, consume_req(held_args()))
+                    .await
+                    .unwrap()
+                    .approved
+            );
         })
         .await;
     }

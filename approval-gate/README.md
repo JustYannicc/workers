@@ -449,7 +449,11 @@ stored record's `pending_at` is that one and the digest of the gate's own
 copy of the arguments, credential values hidden, is that one; a call the gate
 holds no copy of never matches. A folder request has no arguments and no copy:
 it is matched on `pending_at` alone, and `arguments_digest` may be left out
-(for a function call it is required). A `deny` ignores it. Under keys the
+(for a function call it is required). `expected` may also give the record's
+`kind` as shown; an allow of a record of another kind is refused, and so is
+one of a record that is not a function call while the gate holds its copy
+of a function call under the same ids (a held call rewritten in the state
+worker as a folder request). A `deny` ignores it. Under keys the
 signature covers `expected` too, as part of the request. Whatever `expected`
 checked against is what the receipt comes from: a copy that changed after the
 check issues none.
@@ -808,7 +812,10 @@ the answer also carries:
   a top-level `_caller_worker_id`).
 
 A refusal carries no signature, nor does an approved answer without a nonce
-or from a gate without a key. A function that checks signatures refuses
+or from a gate without a key. A function that takes only a signed answer
+sends `signed_only: true` with its nonce: a gate that cannot sign it (no key,
+or no nonce sent) then refuses as `unsigned` before it takes the receipt, so
+the person's allow is not spent on an answer the function would refuse. A function that checks signatures refuses
 unless the signature verifies against the public half it was given, over
 exactly that payload with its own nonce, session, function, namespace and
 arguments.
