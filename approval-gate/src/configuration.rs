@@ -215,7 +215,15 @@ pub struct Recovery {
     stored_once: Arc<AtomicBool>,
     first_wait: Duration,
     running: Arc<AtomicBool>,
+    /// Runs in [`Self::attempt`] right after it reads `stored_once`, where a
+    /// concurrent reload once could slip in.
+    #[cfg(test)]
+    after_applied_read: Option<TestHook>,
 }
+
+#[cfg(test)]
+type TestHook =
+    Arc<dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> + Send + Sync>;
 
 impl Recovery {
     pub fn new(
@@ -238,6 +246,8 @@ impl Recovery {
             stored_once,
             first_wait: Duration::from_secs(30),
             running: Arc::default(),
+            #[cfg(test)]
+            after_applied_read: None,
         }
     }
 
@@ -286,8 +296,19 @@ impl Recovery {
     }
 
     /// One try: whether the entry is now applied.
+    ///
+    /// Runs under [`RELOAD`] from the read of `stored_once` to the apply: a
+    /// reload that applied an entry between that read and the ensure would
+    /// leave this try thinking nothing was ever applied, and once the entry
+    /// was gone the ensure would install the seed over it. A reload waits for
+    /// the try, as it waits for another reload.
     async fn attempt(&self) -> bool {
+        let _one_at_a_time = RELOAD.lock().await;
         let applied_before = self.stored_once.load(Ordering::Acquire);
+        #[cfg(test)]
+        if let Some(hook) = &self.after_applied_read {
+            hook().await;
+        }
         if self.seed_failed || applied_before {
             let why = if self.seed_failed {
                 "the seed did not load"
@@ -325,7 +346,6 @@ impl Recovery {
         }
         // Whether it applied is read under the same lock, so a reload that
         // notes a gone entry right after cannot hide that this one applied.
-        let _one_at_a_time = RELOAD.lock().await;
         apply_reload(
             &self.cell,
             fetch_stored_config(&self.iii).await,
@@ -1042,6 +1062,107 @@ mod tests {
                 raw.as_ref().map_or(true, |r| r["value"].is_null()),
                 "the recovery seeded {raw:?}"
             );
+        })
+        .await;
+    }
+
+    /// A reload that reads the entry clears the note, whatever it said; one
+    /// that finds nothing stored read no entry, and the note stays.
+    #[tokio::test]
+    async fn a_reload_that_reads_the_entry_clears_the_note() {
+        let pin = PinState::default();
+        let cell: ConfigCell = Arc::new(RwLock::new(Arc::new(WorkerConfig::default())));
+        for note in [
+            "on reload: not read (timeout)",
+            "on reload: value refused (EXPAND_FAILED)",
+            "still not applied (the entry it ran on is gone and no entry is stored)",
+        ] {
+            pin.stored_entry(Some(note.into()));
+            apply_reload(&cell, Ok(None), &pin).await;
+            assert_eq!(pin.report().stored_entry_refused.as_deref(), Some(note));
+            apply_reload(&cell, Ok(Some(WorkerConfig::default())), &pin).await;
+            assert_eq!(pin.report().stored_entry_refused, None, "{note}");
+        }
+    }
+
+    /// A reload that applies the entry while a recovery's try runs, after
+    /// the try read whether an entry was ever applied, and the entry then
+    /// moved away: the try must not install its seed over the gone entry.
+    /// The hook runs the reload and the move at exactly that point; the try
+    /// holds the reload lock there, so the reload waits for it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_reload_during_a_recovery_try_is_never_seeded_over() {
+        use crate::testkit::{BootOpts, call, with_stack};
+
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            let id = config_id();
+            let moved = "approval-gate-moved-away-during-recovery";
+            call(
+                &stack.iii,
+                "configuration::set",
+                json!({ "id": id, "value": { "never": ["secrets::*"] } }),
+            )
+            .await
+            .unwrap();
+            let pin = Arc::new(PinState::default());
+            pin.stored_entry(Some("at start: not read (timeout)".into()));
+            let cell: ConfigCell = Arc::new(RwLock::new(Arc::new(WorkerConfig::default())));
+            let seed = WorkerConfig {
+                grant_reask_limit: 7,
+                ..WorkerConfig::default()
+            };
+            let mut recovery = Recovery::new(
+                (*stack.iii).clone(),
+                cell.clone(),
+                pin.clone(),
+                Some(seed),
+                false,
+            );
+            let reloader = recovery.clone();
+            let iii = stack.iii.clone();
+            let racing: Arc<std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>> = Arc::default();
+            let slot = racing.clone();
+            recovery.after_applied_read = Some(Arc::new(move || {
+                let reloader = reloader.clone();
+                let iii = iii.clone();
+                let slot = slot.clone();
+                Box::pin(async move {
+                    let mut task = tokio::spawn(async move {
+                        reload_from(&reloader, fetch_stored_config(&iii)).await;
+                        call(
+                            &iii,
+                            "configuration::migrate",
+                            json!({ "from_id": config_id(), "to_id": moved }),
+                        )
+                        .await
+                        .unwrap();
+                    });
+                    // Without the lock the reload and the move finish here,
+                    // before the try goes on; with it they wait for the try.
+                    if tokio::time::timeout(Duration::from_secs(1), &mut task)
+                        .await
+                        .is_err()
+                    {
+                        *slot.lock().unwrap() = Some(task);
+                    }
+                })
+            }));
+            recovery.attempt().await;
+            let pending = racing.lock().unwrap().take();
+            if let Some(task) = pending {
+                task.await.unwrap();
+            }
+            let raw = call(
+                &stack.iii,
+                "configuration::get",
+                json!({ "id": id, "raw": true }),
+            )
+            .await;
+            assert!(
+                raw.as_ref().map_or(true, |r| r["value"].is_null()),
+                "the recovery seeded over the gone entry: {raw:?}"
+            );
+            assert_eq!(cell.read().await.never, vec!["secrets::*".to_string()]);
         })
         .await;
     }
