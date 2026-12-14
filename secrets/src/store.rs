@@ -957,6 +957,104 @@ impl Store {
         Err(kept_changing())
     }
 
+    /// The worker new secrets go to, when `backend` names one.
+    pub async fn backend_worker(&self) -> Option<String> {
+        self.state
+            .lock()
+            .await
+            .backend
+            .as_ref()
+            .map(|target| target.worker.clone())
+    }
+
+    /// The vault secrets whose value is still in vault.json, by name.
+    pub async fn in_file(&self) -> Result<Vec<String>, SecretsError> {
+        let mut guard = self.state.lock().await;
+        Ok(guard
+            .vault()?
+            .secrets
+            .values()
+            .filter(|record| record.backend.is_none())
+            .map(|record| record.name.clone())
+            .collect())
+    }
+
+    /// Move `name`'s value from vault.json to the configured backend: the
+    /// value goes to the backend as a new item, is read back from it and
+    /// compared, and only then does the record point at the item, under the
+    /// vault lock, with its name, readers, hint and fingerprint as they were.
+    /// The sealed copy goes with that commit. `Ok(false)` when the backend
+    /// already keeps it. A record that changed meanwhile, or a read-back that
+    /// differs, drops the new item and changes nothing; running it again is
+    /// safe.
+    pub async fn move_to_backend(&self, name: &str) -> Result<bool, SecretsError> {
+        validate_name(name)?;
+        let mut guard = self.state.lock().await;
+        let Some(configured) = guard.backend.clone() else {
+            return Err(SecretsError::new(
+                codes::SECRET_BACKEND_UNAVAILABLE,
+                "no backend is set: there is nowhere to move a value to",
+            ));
+        };
+        let Some(record) = guard.vault()?.secrets.get(name).cloned() else {
+            return Err(SecretsError::not_found(name));
+        };
+        if record.backend.is_some() {
+            return Ok(false);
+        }
+        let value = Values::File.get(&mut guard, &self.env_key, &record).await?;
+        let paths = guard.paths.clone();
+        drop(guard);
+
+        let values = Values::Worker {
+            target: configured.clone(),
+            caller: self.caller.as_deref(),
+        };
+        let remote = values.put_to_worker(name, &value).await?;
+        let mut kept = record.clone();
+        kept.backend = Some(remote.clone());
+        let read_back = values.get_from_worker(&kept).await;
+        let same = matches!(&read_back, Ok(held) if held.expose() == value.expose());
+        let mut guard = self.state.lock().await;
+        if !same {
+            self.abandon(guard, name, remote);
+            return Err(match read_back {
+                Err(error) => error,
+                Ok(_) => SecretsError::new(
+                    codes::SECRET_BACKEND_UNAVAILABLE,
+                    format!("`{name}` read back from the backend differs; nothing was moved"),
+                ),
+            });
+        }
+        let unchanged = guard.paths == paths
+            && guard.backend.as_ref() == Some(&configured)
+            && guard
+                .vault()
+                .ok()
+                .and_then(|vault| vault.secrets.get(name))
+                .map(serde_json::to_value)
+                .and_then(Result::ok)
+                == serde_json::to_value(&record).ok();
+        if !unchanged {
+            self.abandon(guard, name, remote);
+            return Err(SecretsError::new(
+                codes::SECRET_BACKEND_UNAVAILABLE,
+                format!(
+                    "`{name}` or the backend changed while it was moved; nothing was moved, run it again"
+                ),
+            ));
+        }
+        let mut next = guard.vault()?.clone();
+        if let Some(stored) = next.secrets.get_mut(name) {
+            Placed::Kept(remote.clone()).apply(&mut guard, &self.env_key, stored, &value)?;
+        }
+        if let Err(error) = guard.commit(next) {
+            self.abandon(guard, name, remote);
+            return Err(error);
+        }
+        Ok(true)
+    }
+
     /// Replace the allowlist.
     pub async fn access(
         &self,
@@ -4133,6 +4231,97 @@ mod tests {
         gate.notify_one();
         let error = swap.unwrap().await.unwrap().unwrap_err();
         assert_eq!(error.code, codes::BACKEND_AUTH_FAILED, "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_secret_in_the_file_moves_to_the_backend_with_its_readers() {
+        let fx = fixture();
+        let (store, stand_in) = stand_in_store(&fx).await;
+        // Made while no backend was set: sealed in vault.json.
+        store.set_backend(None).await;
+        store
+            .set("A", &VALUE.into(), Some(vec!["w".into(), "r".into()]), None)
+            .await
+            .unwrap();
+        let before = store.get("A").await.unwrap().unwrap();
+        // No backend: nowhere to move to.
+        let error = store.move_to_backend("A").await.unwrap_err();
+        assert_eq!(error.code, codes::SECRET_BACKEND_UNAVAILABLE, "{error}");
+        store.set_backend(Some(keeper("vault-keeper"))).await;
+        assert_eq!(store.in_file().await.unwrap(), ["A"]);
+        assert!(store.move_to_backend("A").await.unwrap());
+        // The record now points at the item; readers, hint and fingerprint
+        // as they were; the value reads back for its reader.
+        let after = store.get("A").await.unwrap().unwrap();
+        assert_eq!(after.backend.as_deref(), Some("vault-keeper"));
+        assert_eq!(after.consumers, before.consumers);
+        assert_eq!(after.fingerprint, before.fingerprint);
+        assert_eq!(after.hint, before.hint);
+        assert_eq!(store.resolve("A", Some("w")).await.unwrap().expose(), VALUE);
+        assert_eq!(
+            stand_in.value(&reference_of(&store, "A").await).as_deref(),
+            Some(VALUE)
+        );
+        let record = store.state.lock().await.vault().unwrap().secrets["A"].clone();
+        assert!(
+            record.nonce.is_empty() && record.ciphertext.is_empty(),
+            "the sealed copy is gone"
+        );
+        assert!(store.in_file().await.unwrap().is_empty());
+        // Again: already moved, nothing changes.
+        assert!(!store.move_to_backend("A").await.unwrap());
+        assert_eq!(stand_in.items.lock().unwrap().len(), 1);
+        // A name that does not exist.
+        let missing = store.move_to_backend("NOPE").await.unwrap_err();
+        assert_eq!(missing.code, codes::SECRET_NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn a_secret_that_changes_while_it_moves_stays_where_it_was() {
+        let fx = fixture();
+        let (store, stand_in) = stand_in_store(&fx).await;
+        store.set_backend(None).await;
+        store
+            .set("A", &VALUE.into(), Some(vec!["w".into()]), None)
+            .await
+            .unwrap();
+        store.set_backend(Some(keeper("vault-keeper"))).await;
+        let store = std::sync::Arc::new(store);
+        let mut moving = None;
+        let gate = held(&stand_in, "put", async {
+            let store = store.clone();
+            moving = Some(tokio::spawn(
+                async move { store.move_to_backend("A").await },
+            ));
+        })
+        .await;
+        // Rotated in the file meanwhile.
+        store.set_backend(None).await;
+        store
+            .set("A", &"x-rotated-meanwhile-1".into(), None, None)
+            .await
+            .unwrap();
+        store.set_backend(Some(keeper("vault-keeper"))).await;
+        gate.notify_one();
+        let error = moving.unwrap().await.unwrap().unwrap_err();
+        assert_eq!(error.code, codes::SECRET_BACKEND_UNAVAILABLE, "{error}");
+        assert!(error.message.contains("changed"), "{error}");
+        // Still in the file, with the rotated value; the new item is dropped.
+        assert!(store.get("A").await.unwrap().unwrap().backend.is_none());
+        assert_eq!(
+            store.resolve("A", Some("w")).await.unwrap().expose(),
+            "x-rotated-meanwhile-1"
+        );
+        eventually("the unsaved item to be dropped", || {
+            stand_in.items.lock().unwrap().is_empty()
+        })
+        .await;
+        // Running it again moves it.
+        assert!(store.move_to_backend("A").await.unwrap());
+        assert_eq!(
+            store.resolve("A", Some("w")).await.unwrap().expose(),
+            "x-rotated-meanwhile-1"
+        );
     }
 
     #[tokio::test]

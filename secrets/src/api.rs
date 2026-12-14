@@ -27,9 +27,10 @@ pub mod ids {
     pub const DETECT: &str = "secrets::detect";
     pub const IMPORT: &str = "secrets::import";
     pub const STATUS: &str = "secrets::status";
+    pub const MOVE_TO_BACKEND: &str = "secrets::move-to-backend";
     /// Private and observable: called with every change event.
     pub const ON_CHANGED: &str = "secrets::on-changed";
-    pub const ALL_FUNCTIONS: [&str; 10] = [
+    pub const ALL_FUNCTIONS: [&str; 11] = [
         SET,
         COMPARE_AND_SET,
         ACCESS,
@@ -40,6 +41,7 @@ pub mod ids {
         DETECT,
         IMPORT,
         STATUS,
+        MOVE_TO_BACKEND,
     ];
 }
 
@@ -176,6 +178,36 @@ pub struct NameRequest {
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct EmptyRequest {}
+
+/// `secrets::move-to-backend`: without `name`, or with `dry_run`, which vault
+/// secrets are still in vault.json; with `name`, move that one to the
+/// configured backend.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct MoveRequest {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub dry_run: bool,
+    /// Engine-stamped id of the calling connection; any client value is overwritten.
+    #[serde(rename = "_caller_worker_id", default)]
+    #[schemars(skip)]
+    pub caller_worker_id: Option<String>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct MoveResponse {
+    /// The worker new secrets go to, when `backend` names one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backend: Option<String>,
+    /// Vault secrets still kept in vault.json, by name.
+    pub in_file: Vec<String>,
+    /// The secret this call moved, when it moved one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub moved: Option<String>,
+    /// Why nothing was moved for `name` (already kept by the backend).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skipped: Option<String>,
+}
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ResolveRequest {
