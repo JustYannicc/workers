@@ -50,7 +50,7 @@ pub async fn handle(deps: &Deps, req: EvaluateRequest) -> Result<EvaluateRespons
     }
 
     let cfg = deps.config().await;
-    let floor = deps.floor(&cfg);
+    let floor = deps.floor(&cfg).await;
     // Tolerant read like the gate's: a state outage degrades to configuration
     // defaults rather than failing the probe open.
     let stored = settings::read_tolerant(deps.iii.as_ref(), &req.session_id).await;

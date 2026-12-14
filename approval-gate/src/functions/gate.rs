@@ -79,7 +79,7 @@ pub async fn handle(deps: &Deps, input: HookInput) -> Result<HookOutput, Approva
     //    outage degrades to the configuration defaults: safe, because the
     //    default never widens beyond what the deployment configured.
     let cfg = deps.config().await;
-    let floor = deps.floor(&cfg);
+    let floor = deps.floor(&cfg).await;
 
     // With a policy configured, a redelivered step for a call already held
     // holds again before the ladder can ask the policy a second time. Without

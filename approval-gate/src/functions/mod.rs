@@ -155,8 +155,8 @@ impl Deps {
 
     /// The compiled floor of `cfg`, a snapshot [`Self::config`] returned:
     /// compiled the first time that snapshot is seen.
-    pub fn floor(&self, cfg: &Arc<WorkerConfig>) -> Arc<crate::floor::CompiledFloor> {
-        self.floor.get(cfg)
+    pub async fn floor(&self, cfg: &Arc<WorkerConfig>) -> Arc<crate::floor::CompiledFloor> {
+        self.floor.get(cfg).await
     }
 }
 

@@ -10,11 +10,14 @@
 //! alive, so its address cannot be reused by a later snapshot while the
 //! cache still points at it.
 //!
-//! How long the lists may be is capped at validation
-//! ([`MAX_FLOOR_ENTRIES`]), so even a compile after a reload stays bounded.
+//! How long the lists and their entries may be is capped at validation
+//! ([`MAX_FLOOR_ENTRIES`], [`MAX_FLOOR_ENTRY_CHARS`]), so even a compile after
+//! a reload stays bounded. The compile runs on tokio's blocking pool, never on
+//! an async worker thread, and the cache's lock is tokio's: a handler waiting
+//! for a compile another started yields its thread instead of blocking it.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Weak};
 
 use crate::config::WorkerConfig;
 use crate::permissions::PatternList;
@@ -27,6 +30,33 @@ use crate::permissions::PatternList;
 /// this; a release build compiles both lists full (16384 globs) in about
 /// 1.2 s, once per snapshot.
 pub const MAX_FLOOR_ENTRIES: usize = 4096;
+
+/// The most characters one `never` or `always_ask` entry may hold. A longer
+/// one fails validation: a glob compiles to a regular expression, and an
+/// unbounded one would make a compile unbounded.
+pub const MAX_FLOOR_ENTRY_CHARS: usize = 512;
+
+/// Whether `list`, the floor list `name`, is within the caps: at most
+/// [`MAX_FLOOR_ENTRIES`] entries of at most [`MAX_FLOOR_ENTRY_CHARS`]
+/// characters each. Checked before anything compiles or compares the
+/// entries; a refusal names the place, never the content.
+pub fn check_list(name: &str, list: &[String]) -> Result<(), String> {
+    if list.len() > MAX_FLOOR_ENTRIES {
+        return Err(format!(
+            "{name}: {} entries, more than the {MAX_FLOOR_ENTRIES} a floor list may hold",
+            list.len()
+        ));
+    }
+    if let Some(index) = list
+        .iter()
+        .position(|entry| entry.chars().count() > MAX_FLOOR_ENTRY_CHARS)
+    {
+        return Err(format!(
+            "{name}: pattern {index} is longer than the {MAX_FLOOR_ENTRY_CHARS} characters a floor entry may hold"
+        ));
+    }
+    Ok(())
+}
 
 /// A snapshot's `never` and `always_ask`, compiled; a list that does not
 /// compile carries why (by place, never content), and the floor then denies.
@@ -46,24 +76,51 @@ impl CompiledFloor {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many floor lists were compiled on this thread (by
+    /// [`WorkerConfig::never_patterns`] and its twin): a test on a
+    /// current-thread runtime sees none when the compile ran elsewhere.
+    pub(crate) static COMPILES_ON_THIS_THREAD: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
 /// The compiled floor of the last snapshot a handler asked about.
 #[derive(Debug, Default)]
 pub struct FloorCache {
-    last: Mutex<Option<(Weak<WorkerConfig>, Arc<CompiledFloor>)>>,
+    /// Tokio's lock, held across the compile so a snapshot is compiled once
+    /// however many handlers ask at once; the others wait without blocking
+    /// their thread.
+    last: tokio::sync::Mutex<Option<(Weak<WorkerConfig>, Arc<CompiledFloor>)>>,
     compiles: AtomicUsize,
 }
 
 impl FloorCache {
     /// The compiled floor of `cfg`: compiled the first time this snapshot is
-    /// seen, reused after.
-    pub fn get(&self, cfg: &Arc<WorkerConfig>) -> Arc<CompiledFloor> {
-        let mut last = self.last.lock().unwrap_or_else(|p| p.into_inner());
+    /// seen (on the blocking pool), reused after.
+    pub async fn get(&self, cfg: &Arc<WorkerConfig>) -> Arc<CompiledFloor> {
+        let mut last = self.last.lock().await;
         if let Some((seen, floor)) = last.as_ref()
             && std::ptr::eq(seen.as_ptr(), Arc::as_ptr(cfg))
         {
             return floor.clone();
         }
-        let floor = Arc::new(CompiledFloor::compile(cfg));
+        let snapshot = cfg.clone();
+        let floor = match tokio::task::spawn_blocking(move || CompiledFloor::compile(&snapshot))
+            .await
+        {
+            Ok(floor) => Arc::new(floor),
+            // A compile that panicked: the floor denies, as for a list that
+            // does not compile, and the next call tries again.
+            Err(e) => {
+                tracing::error!(error = %e, "the floor's compile did not finish; the floor denies");
+                let failed = || Err("the floor's compile did not finish".to_string());
+                return Arc::new(CompiledFloor {
+                    never: failed(),
+                    always_ask: failed(),
+                });
+            }
+        };
         self.compiles.fetch_add(1, Ordering::Relaxed);
         *last = Some((Arc::downgrade(cfg), floor.clone()));
         floor
@@ -86,12 +143,12 @@ mod tests {
         })
     }
 
-    #[test]
-    fn a_snapshot_is_compiled_once_and_a_new_one_again() {
+    #[tokio::test]
+    async fn a_snapshot_is_compiled_once_and_a_new_one_again() {
         let cache = FloorCache::default();
         let first = with_never(&["secrets::*"]);
         for _ in 0..1_000 {
-            let floor = cache.get(&first);
+            let floor = cache.get(&first).await;
             assert!(
                 floor
                     .never
@@ -104,7 +161,7 @@ mod tests {
         assert_eq!(cache.compiles(), 1);
         // A reload swaps in another snapshot, equal or not: compiled again.
         let second = with_never(&["shell::*"]);
-        let floor = cache.get(&second);
+        let floor = cache.get(&second).await;
         assert!(
             floor
                 .never
@@ -122,20 +179,20 @@ mod tests {
                 .is_none()
         );
         assert_eq!(cache.compiles(), 2);
-        let _ = cache.get(&second);
+        let _ = cache.get(&second).await;
         assert_eq!(cache.compiles(), 2);
     }
 
     /// A snapshot dropped and a new one allocated where it was is never
     /// served the old floor: the cache's weak pointer keeps the old
     /// allocation, so the new one cannot land on its address.
-    #[test]
-    fn a_new_snapshot_never_gets_a_dropped_ones_floor() {
+    #[tokio::test]
+    async fn a_new_snapshot_never_gets_a_dropped_ones_floor() {
         let cache = FloorCache::default();
         for round in 0..100 {
             let glob = format!("ns{round}::*");
             let cfg = with_never(&[glob.as_str()]);
-            let floor = cache.get(&cfg);
+            let floor = cache.get(&cfg).await;
             let id = format!("ns{round}::x");
             assert!(
                 floor
@@ -149,6 +206,81 @@ mod tests {
             drop(cfg);
         }
         assert_eq!(cache.compiles(), 100);
+    }
+
+    /// The compile runs on the blocking pool: on a current-thread runtime the
+    /// runtime's own thread compiles nothing. Many handlers asking about one
+    /// snapshot at once compile it once.
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_compile_runs_off_the_async_thread_and_once_per_snapshot() {
+        let cache = Arc::new(FloorCache::default());
+        let cfg = with_never(&["secrets::*", "shell::*"]);
+        let before = COMPILES_ON_THIS_THREAD.with(std::cell::Cell::get);
+        let asking: Vec<_> = (0..16)
+            .map(|_| {
+                let (cache, cfg) = (cache.clone(), cfg.clone());
+                tokio::spawn(async move { cache.get(&cfg).await })
+            })
+            .collect();
+        for asked in asking {
+            let floor = asked.await.unwrap();
+            assert!(
+                floor
+                    .never
+                    .as_ref()
+                    .unwrap()
+                    .matching(None, None, "shell::exec")
+                    .is_some()
+            );
+        }
+        assert_eq!(cache.compiles(), 1);
+        assert_eq!(
+            COMPILES_ON_THIS_THREAD.with(std::cell::Cell::get),
+            before,
+            "compiled on the runtime's own thread"
+        );
+    }
+
+    /// An entry past its length is refused before anything compiles, by
+    /// place and never by content; at the length it loads.
+    #[test]
+    fn a_floor_entry_past_its_length_is_refused() {
+        let at = format!("{}::x", "a".repeat(MAX_FLOOR_ENTRY_CHARS - 3));
+        let past = format!("{}::x", "a".repeat(MAX_FLOOR_ENTRY_CHARS - 2));
+        assert!(check_list("never", std::slice::from_ref(&at)).is_ok());
+        let err = check_list("always_ask", &["ok::*".to_string(), past.clone()]).unwrap_err();
+        assert_eq!(
+            err,
+            "always_ask: pattern 1 is longer than the 512 characters a floor entry may hold"
+        );
+        // Characters, not bytes: 512 two-byte characters are within it.
+        assert!(check_list("never", &["é".repeat(MAX_FLOOR_ENTRY_CHARS)]).is_ok());
+        assert!(check_list("never", &["é".repeat(MAX_FLOOR_ENTRY_CHARS + 1)]).is_err());
+        for field in ["never", "always_ask"] {
+            assert!(WorkerConfig::from_json(&serde_json::json!({ field: [at.clone()] })).is_ok());
+            let err =
+                WorkerConfig::from_json(&serde_json::json!({ field: [past.clone()] })).unwrap_err();
+            assert!(
+                err.starts_with(&format!("{field}: pattern 0 is longer")),
+                "{err}"
+            );
+            assert!(!err.contains("aaaa"), "{err}");
+        }
+        let pinned = crate::pinned::Pinned::from_yaml(&format!("never:\n  - \"{past}\"\n"));
+        assert!(
+            pinned
+                .unwrap_err()
+                .starts_with("never: pattern 0 is longer"),
+            "a pinned list is held to it too"
+        );
+        let schema = WorkerConfig::json_schema();
+        for field in ["never", "always_ask"] {
+            assert_eq!(
+                schema["properties"][field]["items"]["maxLength"],
+                serde_json::json!(MAX_FLOOR_ENTRY_CHARS),
+                "{field}"
+            );
+        }
     }
 
     /// Through the handlers on a running gate: probes against one snapshot
