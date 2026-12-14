@@ -73,6 +73,7 @@ async fn run(cli: Cli, env_key: EnvKey) -> anyhow::Result<()> {
             .with_caller(Arc::new(secrets::backend::EngineCaller(iii.clone()))),
     );
     store.set_backend(config.backend_target()).await;
+    store.set_keep_in_vault(config.keep_in_vault.clone()).await;
     let vault_path = store.vault_path().await;
     match store.open().await {
         Ok(count) => tracing::info!(vault = %vault_path.display(), count, "vault open"),

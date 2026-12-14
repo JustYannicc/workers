@@ -68,11 +68,15 @@ pub fn bind_reload(iii: &Arc<IIIClient>, ctx: Arc<Ctx>) -> Reload {
                 match fetch(&engine).await {
                     Ok(config) => {
                         ctx.callers.set_managers(config.managers.clone());
-                        // The paths and the backend change together, under
-                        // the vault lock.
+                        // The paths, the backend and keep_in_vault change
+                        // together, under the vault lock.
                         if ctx
                             .store
-                            .apply_config(StorePaths::from_config(&config), config.backend_target())
+                            .apply_config(
+                                StorePaths::from_config(&config),
+                                config.backend_target(),
+                                config.keep_in_vault.clone(),
+                            )
                             .await
                         {
                             let vault = ctx.store.vault_path().await;

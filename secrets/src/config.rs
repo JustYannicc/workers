@@ -37,6 +37,12 @@ pub struct SecretsConfig {
     /// secret stays where it was created.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backend: Option<crate::backend::BackendConfig>,
+    /// Name patterns (`*` matches any run of characters) whose values are
+    /// always sealed in vault.json, whatever `backend` says: new secrets,
+    /// rotations, and `secrets::move-to-backend`, which skips them. For a
+    /// secret the backend itself needs, such as its own token's key.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keep_in_vault: Vec<String>,
     /// Worker names that may create, set, share, import and delete any
     /// secret. Any other worker writes its own with secrets::compare-and-set
     /// (itself the only consumer of a new one), and may delete a vault secret
@@ -51,6 +57,7 @@ impl Default for SecretsConfig {
             key_file: None,
             env_file: DEFAULT_ENV_FILE.to_owned(),
             backend: None,
+            keep_in_vault: Vec::new(),
             managers: default_managers(),
         }
     }
@@ -77,6 +84,8 @@ impl SecretsConfig {
         if let Some(backend) = &config.backend {
             backend.target()?;
         }
+        config.keep_in_vault = crate::names::normalize_consumers(config.keep_in_vault)
+            .map_err(|_| "keep_in_vault must be secret name patterns".to_owned())?;
         config.managers = crate::names::normalize_consumers(config.managers)
             .map_err(|_| "managers must be worker names".to_owned())?;
         Ok(config)
@@ -160,6 +169,23 @@ mod tests {
         ] {
             assert!(SecretsConfig::from_json(&bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn keep_in_vault_is_optional_and_trimmed() {
+        let config = SecretsConfig::from_json(&json!({})).unwrap();
+        assert!(config.keep_in_vault.is_empty());
+        assert!(
+            config.to_json().get("keep_in_vault").is_none(),
+            "stock entries are unchanged"
+        );
+        let config = SecretsConfig::from_json(
+            &json!({"keep_in_vault": [" ONEPASSWORD_*_KEY ", "", "LOCAL_ONLY"]}),
+        )
+        .unwrap();
+        assert_eq!(config.keep_in_vault, ["ONEPASSWORD_*_KEY", "LOCAL_ONLY"]);
+        assert!(SecretsConfig::from_json(&json!({"keep_in_vault": "A"})).is_err());
+        assert!(SecretsConfig::schema()["properties"]["keep_in_vault"].is_object());
     }
 
     #[test]

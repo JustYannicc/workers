@@ -369,6 +369,8 @@ managers: [ade]          # workers that may change any secret (Access scope); `*
 #   provider: worker
 #   worker: vault-keeper # serves vault-keeper::secrets::put, get, delete
 #   timeout_ms: 8000     # per forwarded call, 1000 to 9000 (a compare-and-set's whole budget)
+# keep_in_vault:         # name patterns (`*` a wildcard) always sealed in vault.json; default none
+#   - ONEPASSWORD_*_KEY
 ```
 
 Every Compose namespace has its own `secrets` entry (`<namespace>-secrets`),
@@ -410,7 +412,8 @@ Console's key forms work as before. `get` and `list` show the worker as
 
 - **A secret stays where it was created.** Changing `backend` applies to secrets
   created from then on; a rotation (`set`, `compare-and-set`, `import`) writes
-  to the worker that already holds the value.
+  to the worker that already holds the value. Two exceptions: a rotation that
+  worker cannot take, and a name `keep_in_vault` names (both below).
 - **A write never overwrites a live item.** Every value, a rotated one
   included, goes to a new item. The record moves to it only once the vault
   has saved it; until then the old item stays live, so a write that fails,
@@ -485,7 +488,13 @@ A backend takes its own credentials at startup.
 | `<worker>::secrets::get` | `{name, reference}` | `{value}`; refuses a `reference` whose item is not `name`'s |
 | `<worker>::secrets::delete` | `{name, reference}` | `{deleted}`, a boolean; `false` for an item already gone |
 
-**Moving existing secrets.** A secret stays where it was created, so turning a backend on leaves the secrets already in vault.json there. `secrets::move-to-backend` (managers only) moves them, one per call: without `name`, or with `dry_run`, it lists the vault secrets still in vault.json (`in_file`); with `name` it puts that secret's value to the backend as a new item, reads it back through the backend and compares, and only then switches the record to it under the vault lock, with the same name, readers, hint and fingerprint; the sealed copy goes with that commit. One the backend already keeps is skipped (`skipped`). If the record or the backend changed meanwhile, or the value read back differs, the new item is dropped and nothing changes, so running it again is safe. No value is returned or logged.
+**Moving existing secrets.** A secret stays where it was created, so turning a backend on leaves the secrets already in vault.json there. `secrets::move-to-backend` (managers only) moves them, one per call: without `name`, or with `dry_run`, it lists the vault secrets still in vault.json (`in_file`, and apart from those, `kept_local`, which `keep_in_vault` keeps there); with `name` it puts that secret's value to the backend as a new item, reads it back through the backend and compares, and only then switches the record to it under the vault lock, with the same name, readers, hint and fingerprint; the sealed copy goes with that commit. One the backend already keeps, or `keep_in_vault` names, is skipped (`skipped`). If the record or the backend changed meanwhile, or the value read back differs, the new item is dropped and nothing changes, so running it again is safe. No value is returned or logged.
+
+**Values read once stay in memory.** A value a worker keeps is cached in this process's memory by the worker and its `reference`, the first time it is read or when `secrets` writes it, so `resolve` and the comparing read of `compare-and-set` ask the worker once per item, not on every call. That matters for a backend with a request limit (a 1Password Individual or Families account allows about 1,000 requests a day, account-wide), and it keeps a value already read resolving while the backend is down. The cache cannot go stale: a backend never reuses a `reference` or writes over an item, so a rotation points the record at a new entry, and the old item's entry is forgotten when it is dropped (at most 512 entries, oldest out first). The consumer check runs on every call as before. Values live only in this process's memory, zeroized when dropped; a restart starts it empty. An edit made in the backend's own store to an item `secrets` already read is not seen.
+
+**A rotation the backend cannot take is sealed in vault.json.** Workers rewrite their own secrets: an OAuth refresh token the provider has already rotated, a session, a site's state. Losing such a write loses the account, so when `set`, `import`, or a `compare-and-set` whose value matched, cannot write an existing worker-held secret's new value to its worker (the put fails, or too little of the budget is left to start it), the value is sealed in vault.json instead, the record drops its `backend`, and the call answers as usual. A `compare-and-set` does so only if the record is still the one it compared and the caller is still a consumer, and waits for the vault lock only within its budget; otherwise the worker's error stands. The old item is dropped after the commit as usual, or left and logged while the worker is down. Each such write is logged (name, worker, code, never the value), and the secret then appears in `secrets::move-to-backend`'s `in_file`: moving it again puts it back with the backend. A new secret is not sealed: when its worker cannot take it, the call fails and nothing is written.
+
+**`keep_in_vault`** lists name patterns (`*` matches any run of characters, as in `managers`) whose values are always sealed in vault.json, whatever `backend` says: a new secret, a rotation of one a worker kept until then (whose old item is dropped), and `move-to-backend`, which skips it and lists it in `kept_local`, not `in_file`. A `compare-and-set` of one a worker keeps still compares against the worker's value. Use it for the backend's own credentials, such as the 1Password service account token's key (`ONEPASSWORD_*_KEY`), which cannot live in the store it unlocks, and for any secret you would rather keep local. It is applied with `backend`, on a reload too; a write that was out at the worker when it changed starts over.
 
 Before every call, `secrets` checks who would receive it: `engine::functions::info` must name the worker `backend` names, and `engine::workers::info` must list a connected worker registered under exactly that name, in `secrets`' own namespace, with the function among its own; otherwise nothing is sent, no record is written, and the call is `SECRET_BACKEND_UNAVAILABLE`. The lookups count against the call's `timeout_ms`. This stops a connection that registered the backend's function ids without that worker's name (on iii 0.27.1 the engine otherwise names the id's first segment as its worker); it does not stop a process that registers under the backend worker's own name while the real one is down, nor a change of host in the milliseconds between the check and the call, which includes the moment the real worker disconnects: the engine still lists it then while another connection may already have taken its function ids. A backend worker named `iii-cli:…` is refused, since the engine lets any number of connections use such a name.
 
@@ -512,8 +521,8 @@ This first version is a local protected store, not a hardware-backed vault.
   an item (a delete, a replaced item) runs in the background after the
   commit. A secret kept by a worker other than the one `backend` names now is
   called with the default `timeout_ms`, 8000. `compare-and-set` compares
-  against the value the backend returns, so an edit made in the backend's own
-  store between that read and the write is not detected. There is no move
+  against the value the backend returned when `secrets` last read or wrote
+  that item, so an edit made in the backend's own store is not detected. There is no move
   of an existing secret between backends yet.
 - Items no record points at can be left in a backend's own store: one a
   write created after `secrets` stopped waiting for it (`timeout_ms`), one

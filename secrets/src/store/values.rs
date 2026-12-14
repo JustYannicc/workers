@@ -41,8 +41,18 @@ impl<'a> Values<'a> {
         }
     }
 
-    /// Where `record`'s value lives, or a new secret's when there is none.
-    pub(super) fn at(record: Option<&SecretRecord>, remotes: Remotes<'a>) -> Self {
+    /// Where a write of `name` puts its new value: in the vault when
+    /// `keep_in_vault` names it, whatever `backend` says; otherwise where
+    /// `record`'s value lives, or a new secret's when there is none.
+    pub(super) fn at(
+        record: Option<&SecretRecord>,
+        name: &str,
+        keep_in_vault: &[String],
+        remotes: Remotes<'a>,
+    ) -> Self {
+        if kept_in_vault(keep_in_vault, name) {
+            return Self::File;
+        }
         match record {
             Some(record) => Self::of(record, remotes),
             None => Self::for_new(remotes),
@@ -64,7 +74,7 @@ impl<'a> Values<'a> {
     }
 
     /// Where a secret that does not exist yet keeps its value.
-    pub(super) fn for_new(remotes: Remotes<'a>) -> Self {
+    fn for_new(remotes: Remotes<'a>) -> Self {
         match remotes.configured {
             None => Self::File,
             Some(target) => Self::Worker {
@@ -269,6 +279,8 @@ impl Placed {
                     .key(env_key, true)?
                     .seal(&record.name, value.expose().as_bytes())?;
                 record.set_sealed(&sealed);
+                // Sealed here now, whoever kept it before.
+                record.backend = None;
             }
             Self::Kept(remote) => {
                 record.backend = Some(remote.clone());
@@ -278,6 +290,14 @@ impl Placed {
         }
         Ok(())
     }
+}
+
+/// Whether `keep_in_vault` (name patterns, `*` a wildcard) keeps `name`'s
+/// value in vault.json.
+pub(super) fn kept_in_vault(keep_in_vault: &[String], name: &str) -> bool {
+    keep_in_vault
+        .iter()
+        .any(|pattern| crate::access::name_matches(pattern, name))
 }
 
 fn reachable(caller: Option<&dyn Caller>) -> Result<&dyn Caller, SecretsError> {
