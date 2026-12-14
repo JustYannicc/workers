@@ -5005,6 +5005,16 @@ mod tests {
         assert!(sealed_in_vault(&store, "A").await);
         assert_eq!(store.in_file().await.unwrap().fell_back, ["A"]);
         assert_eq!(
+            store
+                .get("A")
+                .await
+                .unwrap()
+                .unwrap()
+                .fell_back_from
+                .as_deref(),
+            Some("vault-keeper")
+        );
+        assert_eq!(
             store.resolve("A", Some("w")).await.unwrap().expose(),
             "x-renewed-value-1"
         );

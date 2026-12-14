@@ -250,6 +250,7 @@ impl SecretRecord {
             last_resolved_at: self.last_resolved_at.clone(),
             last_resolved_by: self.last_resolved_by.clone(),
             backend: self.backend.as_ref().map(|backend| backend.worker.clone()),
+            fell_back_from: self.fell_back_from.clone(),
             created_by: self.created_by.clone(),
         }
     }
@@ -273,6 +274,7 @@ impl EnvGrant {
             last_resolved_at: self.last_resolved_at.clone(),
             last_resolved_by: self.last_resolved_by.clone(),
             backend: None,
+            fell_back_from: None,
             created_by: None,
         }
     }

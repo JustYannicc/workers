@@ -94,6 +94,10 @@ pub struct SecretMeta {
     /// vault.json (`backend: worker`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backend: Option<String>,
+    /// The worker that kept the value until a rotation it could not take
+    /// was sealed in vault.json instead; there until it is moved back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fell_back_from: Option<String>,
     /// The worker that created it with `secrets::compare-and-set`; absent
     /// when it was created with `secrets::set` or `secrets::import`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
