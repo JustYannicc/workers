@@ -65,6 +65,13 @@ struct Cli {
     #[arg(long)]
     pinned: Option<String>,
 
+    /// An Ed25519 private key in PKCS#8 PEM (`openssl genpkey -algorithm
+    /// ed25519`) that signs an approved `approval::receipt::consume` answer
+    /// sent with a nonce. One that does not load stops the gate. See the
+    /// README's "Signed receipts".
+    #[arg(long)]
+    receipt_key: Option<String>,
+
     #[arg(long, env = "III_URL", default_value = "ws://127.0.0.1:49134")]
     url: String,
 
@@ -132,7 +139,25 @@ async fn run() -> Result<()> {
                 format!("the pinned file {path} could not be loaded; the gate does not start without what it pins")
             })?,
         None => approval_gate::pinned::Pinned::default(),
+    })
+    .with_receipt_key(match cli.receipt_key.as_deref() {
+        // Fail closed: a gate asked to sign that cannot would answer
+        // unsigned, which a worker checking signatures refuses anyway, but an
+        // operator must hear of it at start, not from refused calls.
+        Some(path) => Some(
+            approval_gate::receipt_key::ReceiptKey::from_file(path)
+                .map_err(anyhow::Error::msg)
+                .with_context(|| {
+                    format!("the receipt key {path} could not be loaded; the gate does not start without it")
+                })?,
+        ),
+        None => None,
     }));
+    if pinned.receipt_key().is_some() {
+        tracing::info!(
+            "loaded the receipt key: approved consume answers sent with a nonce are signed"
+        );
+    }
     if pinned.pinned.pinned {
         tracing::info!(
             keys = pinned.pinned.decider_keys.len(),

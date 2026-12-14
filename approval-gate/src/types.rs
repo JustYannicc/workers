@@ -643,6 +643,13 @@ pub struct ConsumeReceiptRequest {
     /// The namespace the function runs in; absent means the implicit one.
     #[serde(default)]
     pub namespace: Option<String>,
+    /// A fresh value of the caller's, 16 to 128 characters of
+    /// `[A-Za-z0-9_-]`. With a receipt key loaded, an approved answer is
+    /// then signed over it (`signature`), so the caller can tell the gate's
+    /// answer from another worker's.
+    #[serde(default)]
+    #[schemars(length(min = 16, max = 128), regex(pattern = r"^[A-Za-z0-9_-]+$"))]
+    pub nonce: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
@@ -661,6 +668,16 @@ pub struct ConsumeReceiptResponse {
     /// with other arguments).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub refused: Option<Refused>,
+    /// When the receipt was taken, ms epoch. Present with `signature`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub consumed_at: Option<i64>,
+    /// Present when `approved`, the consume sent a `nonce` and the gate has
+    /// a receipt key: standard base64 (with padding) of the Ed25519
+    /// signature over the UTF-8 bytes of the canonical JSON of
+    /// `{"v":1,"nonce","session_id","function_id","namespace","arguments_digest","approved":true,"consumed_at"}`,
+    /// checked against the public half `approval::pinned` reports.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub signature: Option<String>,
 }
 
 /// Why a consume found no receipt to take.

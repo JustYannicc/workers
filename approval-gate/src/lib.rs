@@ -41,6 +41,7 @@ pub mod pending;
 pub mod permissions;
 pub mod pinned;
 pub mod policy;
+pub mod receipt_key;
 pub mod receipts;
 pub mod redact;
 pub mod session;

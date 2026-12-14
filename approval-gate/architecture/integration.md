@@ -21,8 +21,8 @@ operational contract).
 | `approval::add-always-allow` / `remove-always-allow` | a caller `deciders` names (default `iii call`; the console only when listed) | Curate the auto-mode trust list (idempotent add / no-op remove). `namespace?` is the namespace the entry covers (absent = the implicit namespace); add and remove match the exact `(namespace, function_id)` pair, so a remove without it leaves a namespaced entry in place. |
 | `approval::approve-always` | a caller `deciders` names (default `iii call`; the console only when listed) | Per-session grant honoured in **every** mode; call it right before `resolve { decision: "allow" }` for an "Approve always" button. Pass the pending record's `namespace`: the grant's `namespace` and `function_id` are compared exactly (a `*` in the id is a plain character, not a glob); one sent without `namespace` covers only the implicit namespace, not the namespace the prompt showed. |
 | `approval::challenge` | a caller `deciders` names, while `decider_keys` is set | `{ function_id, request }` → `{ nonce, expires_at, namespace, message }`: the message to sign (SSHSIG, namespace `approval`) for one decision; send the decision with `signature` and `nonce` added. Spent by the first decision it signs, two minutes; the gate keeps nothing until then; bound to the request and, for `approval::resolve`, to the gate's copy of the call and the stored record it acts on, which it checks where it reads that record. See the README's [Signed decisions](../README.md#signed-decisions). |
-| `approval::pinned` | any caller | `{}` → `{ pinned, decider_keys, never, always_ask }`: what the gate pinned at start from `--pinned` (public keys only, and the floor's base no stored entry removes from); never writes. |
-| `approval::receipt::consume` | the released function's own worker (an agent's worker gets `no_allow`) | `{ session_id, function_id, arguments, namespace? }` → `{ approved, decided_at?, refused? }` (`refused`: `no_allow` \| `used` \| `arguments_changed`): take, once, the receipt a person's `allow` through `approval::resolve` left for exactly these arguments. See [Approval receipts](#approval-receipts). |
+| `approval::pinned` | any caller | `{}` → `{ pinned, decider_keys, never, always_ask, policy, stored_entry_refused?, receipt_key? }`: what the gate pinned at start from `--pinned` (public keys only, and the floor's base no stored entry removes from), and the public half of the `--receipt-key` as SPKI PEM; never writes. |
+| `approval::receipt::consume` | the released function's own worker (an agent's worker gets `no_allow`) | `{ session_id, function_id, arguments, namespace?, nonce? }` → `{ approved, decided_at?, refused?, consumed_at?, signature? }` (`refused`: `no_allow` \| `used` \| `arguments_changed`): take, once, the receipt a person's `allow` through `approval::resolve` left for exactly these arguments. See [Approval receipts](#approval-receipts). |
 | `approval::get-settings` | console | Effective settings + `source: "stored" \| "defaults"`. Never writes. |
 | `approval::clear-settings` | a caller `deciders` names (default `iii call`; the console only when listed) | Drop the stored record; revert to deployment defaults. |
 | `approval::on-config-change` / `on-session-deleted` / `on-turn-completed` | targets of this worker's observers of `configuration::on-updated`, `session::on-deleted`, `harness::on-turn-completed` | Internal — never call directly. |
@@ -163,6 +163,13 @@ shell is the CLI) and from `state::*` writes. An agent's worker that calls
 `approval::receipt::consume` gets `no_allow` and takes nothing; another
 caller can spend a receipt (refusing the call), never make one. Receipts
 live in one gate process: run one gate per engine.
+
+With the gate down, any worker that registers `approval::receipt::consume`
+first can answer `approved: true`. A gate started with `--receipt-key`
+signs an approved answer to a consume that sends a `nonce`: the function
+sends a fresh nonce and refuses unless `signature` verifies against the
+public half the deployment gave it, over the payload the README's
+[Signed receipts](../README.md#signed-receipts) names.
 
 A person who decides on a call whose `arguments_complete` is `false` can read
 the arguments whole with `approval::get-pending` and `full_arguments: true`

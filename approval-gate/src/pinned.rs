@@ -66,6 +66,8 @@ pub struct Pinned {
 pub struct PinState {
     pub pinned: Pinned,
     refused: std::sync::Mutex<Option<String>>,
+    /// The key that signs a consume's approved answer (`--receipt-key`).
+    receipt_key: Option<crate::receipt_key::ReceiptKey>,
 }
 
 /// What `approval::pinned` answers.
@@ -81,6 +83,11 @@ pub struct PinnedReport {
     /// notes. Absent once an entry is applied.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stored_entry_refused: Option<String>,
+    /// The public half of the receipt key (`--receipt-key`) as SPKI PEM
+    /// (`-----BEGIN PUBLIC KEY-----` …), present only when a key is loaded.
+    /// A deployment checks it against the file it gives workers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub receipt_key: Option<String>,
 }
 
 impl PinState {
@@ -88,7 +95,19 @@ impl PinState {
         Self {
             pinned,
             refused: Default::default(),
+            receipt_key: None,
         }
+    }
+
+    /// The same, signing approved consume answers with `key`.
+    pub fn with_receipt_key(mut self, key: Option<crate::receipt_key::ReceiptKey>) -> Self {
+        self.receipt_key = key;
+        self
+    }
+
+    /// The receipt key, when one was loaded.
+    pub fn receipt_key(&self) -> Option<&crate::receipt_key::ReceiptKey> {
+        self.receipt_key.as_ref()
     }
 
     pub fn apply(&self, cfg: WorkerConfig) -> WorkerConfig {
@@ -108,6 +127,10 @@ impl PinState {
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .clone(),
+            receipt_key: self
+                .receipt_key
+                .as_ref()
+                .map(|key| key.public_pem().to_string()),
         }
     }
 }

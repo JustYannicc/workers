@@ -656,10 +656,11 @@ iii call approval::receipt::consume session_id=s_1 function_id=pay::send \
   receipt there could be forged. A receipt lives one harness call; a gate that
   stops loses its receipts, which refuses the calls in flight. Turn
   completion and session deletion drop any left over.
-- **`consume`.** Takes `{ session_id, function_id, arguments, namespace? }`
+- **`consume`.** Takes `{ session_id, function_id, arguments, namespace?, nonce? }`
   (`session_id` is the harness's `__harness_session` metadata stamp;
   `namespace` is the one the function runs in, absent for the implicit one)
-  and answers `{ approved, decided_at?, refused? }`, where `refused` says why
+  and answers `{ approved, decided_at?, refused?, consumed_at?, signature? }`
+  (the last two when signed, see [Signed receipts](#signed-receipts)), where `refused` says why
   not: `no_allow` (no person's allow of this function in this session is in
   flight), `used` (an earlier consume took the receipt for these arguments in
   this namespace while its release still runs; once the release ends the
@@ -740,6 +741,66 @@ so on `approval::on-pending-created`). A failure, a reply without one or no
 answer in time means no summary, never a deny. The summary goes wherever the
 record goes, notification channels included: a describer must not repeat
 secrets.
+
+### Signed receipts
+
+With the gate down, any worker that registers `approval::receipt::consume`
+first answers in its place, and can answer `approved: true`. A signed
+receipt makes the gate's answer one no other worker can make.
+
+Start the gate with `--receipt-key <path>`, an Ed25519 private key in PKCS#8
+PEM, as `openssl genpkey -algorithm ed25519 -out receipt-key.pem` writes it.
+A key file that does not load stops the gate at start. Without the flag there
+is no key and every answer is as above. The gate never logs the key or any
+part of it. `approval::pinned` reports the public half as SPKI PEM text
+(`-----BEGIN PUBLIC KEY-----` …) in `receipt_key`, present only when a key is
+loaded; a deployment gives workers that public half (`openssl pkey -in
+receipt-key.pem -pubout`) and checks the report against the file it gave them.
+The key file is the server's filesystem boundary, the same as the decider keys.
+
+A function sends `nonce`, a fresh value of its own, 16 to 128 characters of
+`[A-Za-z0-9_-]` (any other shape is refused as `approval/invalid_payload`).
+When the answer is `approved: true`, a nonce was sent and the gate has a key,
+the answer also carries:
+
+- `consumed_at`: when the receipt was taken, integer milliseconds;
+- `signature`: standard base64 (with padding) of the 64-byte Ed25519
+  signature over the UTF-8 bytes of the canonical JSON (the digest's form
+  above: keys sorted by UTF-8 bytes, no whitespace) of
+
+  ```text
+  {"v":1,"nonce":"<nonce>","session_id":"<session_id>","function_id":"<function_id>",
+   "namespace":<the request's namespace, or null>,"arguments_digest":"<digest of the request's arguments>",
+   "approved":true,"consumed_at":<the same integer>}
+  ```
+
+  each value as the request sent it, the digest taken as above (so without
+  a top-level `_caller_worker_id`).
+
+A refusal carries no signature, nor does an approved answer without a nonce
+or from a gate without a key. A function that checks signatures refuses
+unless the signature verifies against the public half it was given, over
+exactly that payload with its own nonce, session, function, namespace and
+arguments.
+
+A client checks its canonical form and verifier against this fixture. Key:
+the Ed25519 seed `000102…1e1f` (the bytes 0 to 31), PKCS#8 body
+`MC4CAQAwBQYDK2VwBCIEIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f`, public
+half `MCowBQYDK2VwAyEAA6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=`. A consume
+of `{"to":"a","amount":10}` for `pay::send` in session `s_1`, no namespace,
+nonce `n0nce_fixture-0123456789`, consumed at `1765400000000` signs
+
+```text
+{"approved":true,"arguments_digest":"sha256:7c56e729164a8d612635682801cc7c48cbc87bb7684483b483d4d329c68de502","consumed_at":1765400000000,"function_id":"pay::send","namespace":null,"nonce":"n0nce_fixture-0123456789","session_id":"s_1","v":1}
+```
+
+as
+
+```text
+4rW8DG0FZT/jpxJf21DoG91KAzPRliHcVe6AKie8sO4VL8D6e2iJsHNiD/pVmU8hYUUdWbeYqaZZiuc4Vrc2CA==
+```
+
+`src/receipt_key.rs` pins the same constants.
 
 ## Event functions
 

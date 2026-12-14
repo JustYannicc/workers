@@ -402,6 +402,9 @@ pub struct BootOpts {
     pub on_execute: Option<String>,
     /// What the gate pins at start, as `--pinned` would.
     pub pinned: Option<crate::pinned::Pinned>,
+    /// The seed of the receipt key the gate signs with, as `--receipt-key`
+    /// would load it.
+    pub receipt_key: Option<[u8; 32]>,
 }
 
 impl Default for BootOpts {
@@ -419,6 +422,7 @@ impl BootOpts {
             function_resolve_replacement: None,
             function_resolve_fails: false,
             pinned: None,
+            receipt_key: None,
             function_resolve_settled: false,
             on_execute: None,
         }
@@ -432,6 +436,7 @@ impl BootOpts {
             function_resolve_replacement: None,
             function_resolve_fails: false,
             pinned: None,
+            receipt_key: None,
             function_resolve_settled: false,
             on_execute: None,
         }
@@ -445,6 +450,7 @@ impl BootOpts {
             function_resolve_replacement: None,
             function_resolve_fails: false,
             pinned: None,
+            receipt_key: None,
             function_resolve_settled: false,
             on_execute: None,
         }
@@ -458,6 +464,7 @@ impl BootOpts {
             function_resolve_replacement: None,
             function_resolve_fails: false,
             pinned: None,
+            receipt_key: None,
             function_resolve_settled: false,
             on_execute: None,
         }
@@ -471,6 +478,7 @@ impl BootOpts {
             function_resolve_replacement: None,
             function_resolve_fails: false,
             pinned: None,
+            receipt_key: None,
             function_resolve_settled: false,
             on_execute: None,
         }
@@ -484,6 +492,7 @@ impl BootOpts {
             function_resolve_replacement: None,
             function_resolve_fails: false,
             pinned: None,
+            receipt_key: None,
             function_resolve_settled: false,
             on_execute: None,
         }
@@ -497,6 +506,7 @@ impl BootOpts {
             function_resolve_replacement: None,
             function_resolve_fails: false,
             pinned: None,
+            receipt_key: None,
             function_resolve_settled: false,
             on_execute: None,
         }
@@ -504,6 +514,13 @@ impl BootOpts {
 
     pub fn replacing_pending_on_resolve(mut self, replacement: Value) -> Self {
         self.function_resolve_replacement = Some(replacement);
+        self
+    }
+
+    /// The gate signs approved consume answers with the key whose secret is
+    /// `seed`, as from a `--receipt-key` file.
+    pub fn with_receipt_key(mut self, seed: [u8; 32]) -> Self {
+        self.receipt_key = Some(seed);
         self
     }
 
@@ -634,9 +651,12 @@ pub async fn boot(engine: &Engine, opts: BootOpts) -> TestStack {
     configuration::register_config(&iii, None)
         .await
         .expect("register approval-gate configuration schema");
-    let pinned = Arc::new(crate::pinned::PinState::new(
-        opts.pinned.clone().unwrap_or_default(),
-    ));
+    let pinned = Arc::new(
+        crate::pinned::PinState::new(opts.pinned.clone().unwrap_or_default()).with_receipt_key(
+            opts.receipt_key
+                .map(|seed| crate::receipt_key::ReceiptKey::from_seed(&seed)),
+        ),
+    );
     let mut cfg = configuration::start_config(&iii, &pinned, None)
         .await
         .expect("fetch approval-gate configuration");
