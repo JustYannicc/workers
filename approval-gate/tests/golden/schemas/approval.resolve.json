@@ -1,5 +1,5 @@
 {
-  "description": "Apply a human decision to a held call: release it for execution (allow) or deliver a denial (deny). Only a caller the gate's `deciders` names (by default `iii call`), and once `decider_keys` is set, with a signature over its `approval::challenge`.",
+  "description": "Apply a human decision to a held call: release it for execution (allow) or deliver a denial (deny). With `expected`, an allow is refused unless the call is still the one shown (its pending_at and the digest of its shown arguments). Only a caller the gate's `deciders` names (by default `iii call`), and once `decider_keys` is set, with a signature over its `approval::challenge`.",
   "function_id": "approval::resolve",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -36,6 +36,25 @@
           "deny"
         ],
         "type": "string"
+      },
+      "ResolveExpected": {
+        "description": "What a surface showed of the call it decides on.",
+        "properties": {
+          "arguments_digest": {
+            "description": "`sha256:<hex>` of the canonical JSON of the arguments as `approval::get-pending` shows them whole (credential values hidden): the same value as the challenge's shown `arguments_digest`.",
+            "type": "string"
+          },
+          "pending_at": {
+            "description": "The record's `pending_at`, as the inbox showed it.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "arguments_digest",
+          "pending_at"
+        ],
+        "type": "object"
       }
     },
     "properties": {
@@ -53,6 +72,18 @@
       },
       "decision": {
         "$ref": "#/definitions/ResolveDecision"
+      },
+      "expected": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/ResolveExpected"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "The call the surface showed. When given, an allow is refused (`approval/invalid_payload`) unless the stored record still has this `pending_at` and the gate's own copy of the call has these arguments."
       },
       "function_call_id": {
         "type": "string"

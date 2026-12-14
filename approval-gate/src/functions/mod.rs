@@ -49,7 +49,7 @@ pub const FILESYSTEM_ACCESS_WATCH_ID: &str = "approval::filesystem-access-watch"
 pub const FILESYSTEM_ACCESS_WATCH_DESC: &str = "post_call hook (observer of harness::hook::on-post-call): watch shell::*/coder::* dispatch failures for a jail-scope filesystem_access_request and hold a filesystem_access pending approval for it. Called by the harness only.";
 
 pub const RESOLVE_ID: &str = "approval::resolve";
-pub const RESOLVE_DESC: &str = "Apply a human decision to a held call: release it for execution (allow) or deliver a denial (deny). Only a caller the gate's `deciders` names (by default `iii call`), and once `decider_keys` is set, with a signature over its `approval::challenge`.";
+pub const RESOLVE_DESC: &str = "Apply a human decision to a held call: release it for execution (allow) or deliver a denial (deny). With `expected`, an allow is refused unless the call is still the one shown (its pending_at and the digest of its shown arguments). Only a caller the gate's `deciders` names (by default `iii call`), and once `decider_keys` is set, with a signature over its `approval::challenge`.";
 
 pub const LIST_PENDING_ID: &str = "approval::list-pending";
 pub const LIST_PENDING_DESC: &str = "The pending inbox across sessions, with tenancy filters; the catch-up path for notification workers after a restart.";

@@ -94,6 +94,22 @@ pub async fn handle(deps: &Deps, req: ResolveRequest) -> Result<ResolveResponse,
     let keyed =
         super::require_signature(deps, super::RESOLVE_ID, signed.as_ref(), binding.as_ref())
             .await?;
+    // A surface that says what it showed gets its allow only for that call:
+    // the same hold, and the gate's copy of the same arguments.
+    if req.decision == ResolveDecision::Allow
+        && let Some(expected) = &req.expected
+        && let Some(why) = changed_since_shown(expected, &record, copy.as_ref())
+    {
+        tracing::warn!(
+            session_id = %req.session_id,
+            function_call_id = %req.function_call_id,
+            why,
+            "allow refused: the call changed since the surface showed it"
+        );
+        return Err(ApprovalError::InvalidPayload(format!(
+            "the call changed since it was shown ({why}); read it again and decide on what it is now"
+        )));
+    }
     let verified = if keyed {
         // Without its own copy (it restarted since the hold, or the copy was
         // pushed out by newer ones or aged out), the gate can show only what
@@ -113,6 +129,30 @@ pub async fn handle(deps: &Deps, req: ResolveRequest) -> Result<ResolveResponse,
         None
     };
     resolve_record(deps, &req, record, stored, verified).await
+}
+
+/// Why the call is not the one `expected` says the surface showed: the
+/// stored record's `pending_at` differs, or the digest of the redacted
+/// arguments of the gate's own copy does (no copy never matches). `None`
+/// when it is the same call.
+fn changed_since_shown(
+    expected: &crate::types::ResolveExpected,
+    record: &PendingApprovalRecord,
+    copy: Option<&crate::held::Held>,
+) -> Option<&'static str> {
+    if record.pending_at != expected.pending_at {
+        return Some("pending_at differs");
+    }
+    let shown = copy
+        .map(|held| receipts::arguments_digest(&crate::redact::redact_secrets(&held.arguments)));
+    if shown.as_deref() != Some(expected.arguments_digest.as_str()) {
+        return Some(if copy.is_none() {
+            "the gate holds no copy of its arguments"
+        } else {
+            "arguments_digest differs"
+        });
+    }
+    None
 }
 
 /// Apply `req` to `record`, read from the key as `stored`. `verified` is the
@@ -1048,6 +1088,7 @@ mod tests {
             reason: reason.map(str::to_string),
             access_duration: None,
             namespace: None,
+            expected: None,
         }
     }
 
@@ -1219,6 +1260,121 @@ mod tests {
                 assert!(log_snapshot(&stack.resolved).is_empty());
             },
         )
+        .await;
+    }
+
+    /// Hold `c_1` through the gate, as the harness's hook does, so the gate
+    /// keeps its own copy; the record as stored.
+    async fn hold_through_the_gate(stack: &TestStack) -> PendingApprovalRecord {
+        let input: crate::types::HookInput =
+            serde_json::from_value(crate::testkit::hook_input("s_1", "c_1", "shell::run")).unwrap();
+        crate::testkit::as_harness(crate::functions::gate::handle(&stack.deps, input))
+            .await
+            .unwrap();
+        serde_json::from_value(state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1").await).unwrap()
+    }
+
+    /// The digest of the arguments as `approval::get-pending` shows them
+    /// whole: the gate's copy, credential values hidden.
+    fn shown_digest(stack: &TestStack) -> String {
+        let held = stack.deps.held.get("s_1", "c_1").unwrap();
+        receipts::arguments_digest(&crate::redact::redact_secrets(&held.arguments))
+    }
+
+    fn allow_expecting(pending_at: i64, arguments_digest: String) -> ResolveRequest {
+        ResolveRequest {
+            expected: Some(crate::types::ResolveExpected {
+                pending_at,
+                arguments_digest,
+            }),
+            ..req(ResolveDecision::Allow, None)
+        }
+    }
+
+    /// An allow that says what it showed releases the call when the hold
+    /// and the gate's copy of its arguments are the ones shown.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_allow_expecting_the_call_it_showed_releases_it() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            let record = hold_through_the_gate(&stack).await;
+            let res = handle(
+                &stack.deps,
+                allow_expecting(record.pending_at, shown_digest(&stack)),
+            )
+            .await
+            .unwrap();
+            assert!(res.resolved);
+            assert_eq!(
+                log_snapshot(&stack.harness_calls)[0]["action"],
+                json!("execute")
+            );
+        })
+        .await;
+    }
+
+    /// Another hold under the same ids (another `pending_at`), other
+    /// arguments, the digest of the arguments before redaction, or a call the
+    /// gate holds no copy of: the allow is refused and nothing is released.
+    /// A deny still settles the call.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_allow_expecting_another_call_is_refused() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            let record = hold_through_the_gate(&stack).await;
+            let shown = shown_digest(&stack);
+            let held = stack.deps.held.get("s_1", "c_1").unwrap();
+            for (why, expected) in [
+                ("pending_at", allow_expecting(record.pending_at + 1, shown.clone())),
+                (
+                    "other arguments",
+                    allow_expecting(
+                        record.pending_at,
+                        receipts::arguments_digest(&json!({ "cmd": "rm -rf /" })),
+                    ),
+                ),
+                (
+                    "the unredacted digest",
+                    allow_expecting(record.pending_at, held.arguments_digest.clone()),
+                ),
+            ] {
+                let refused = handle(&stack.deps, expected).await;
+                assert!(
+                    matches!(&refused, Err(ApprovalError::InvalidPayload(m)) if m.contains("changed")),
+                    "{why}: {refused:?}"
+                );
+            }
+            stack.deps.held.forget("s_1", "c_1");
+            let refused = handle(&stack.deps, allow_expecting(record.pending_at, shown.clone())).await;
+            assert!(
+                matches!(&refused, Err(ApprovalError::InvalidPayload(m)) if m.contains("no copy")),
+                "no copy: {refused:?}"
+            );
+            assert!(log_snapshot(&stack.harness_calls).is_empty(), "nothing released");
+            assert!(
+                state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1")
+                    .await
+                    .is_object()
+            );
+
+            let deny = ResolveRequest {
+                decision: ResolveDecision::Deny,
+                ..allow_expecting(record.pending_at + 1, shown)
+            };
+            assert!(handle(&stack.deps, deny).await.unwrap().resolved);
+        })
+        .await;
+    }
+
+    /// Without `expected` an allow is decided as before.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_allow_without_expected_is_unchanged() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            hold_through_the_gate(&stack).await;
+            stack.deps.held.forget("s_1", "c_1");
+            let res = handle(&stack.deps, req(ResolveDecision::Allow, None))
+                .await
+                .unwrap();
+            assert!(res.resolved, "no copy, no expectation: released as before");
+        })
         .await;
     }
 
@@ -1669,6 +1825,7 @@ mod tests {
                     reason: None,
                     access_duration: None,
                     namespace: None,
+                    expected: None,
                 },
             )
             .await
@@ -1727,6 +1884,7 @@ mod tests {
             reason: None,
             access_duration: scope,
             namespace: None,
+            expected: None,
         }
     }
 
@@ -2075,6 +2233,7 @@ mod tests {
                 reason: None,
                 access_duration: None,
                 namespace: None,
+                expected: None,
             };
             handle(&stack.deps, req).await.unwrap();
 
@@ -2103,6 +2262,7 @@ mod tests {
                 reason: None,
                 access_duration: Some(AccessDuration::Always),
                 namespace: None,
+                expected: None,
             };
             handle(&stack.deps, req).await.unwrap();
 

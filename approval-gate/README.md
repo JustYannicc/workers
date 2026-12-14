@@ -438,6 +438,16 @@ turn, function and namespace the record names. While the gate holds its copy,
 `approval::resolve` refuses an `allow` (`approval/invalid_payload`) of a
 record that no longer agrees with it; a `deny` still settles it.
 
+A surface can bind its `allow` to the call it showed, with or without
+`decider_keys`: `expected: { "pending_at": <the record's>, "arguments_digest":
+<the digest of the arguments as approval::get-pending shows them whole> }`
+(the same value as a challenge's shown `arguments_digest`). The allow is then
+refused (`approval/invalid_payload`, saying the call changed) unless the
+stored record's `pending_at` is that one and the digest of the gate's own
+copy of the arguments, credential values hidden, is that one; a call the gate
+holds no copy of never matches. A `deny` ignores it. Under keys the signature
+covers `expected` too, as part of the request.
+
 Any client that decides for a person needs its connection's name in
 `deciders`: the `telegram-bot` worker's buttons call `approval::resolve` and
 `approval::approve-always`, and get `approval/not_a_decider` under the
