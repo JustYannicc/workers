@@ -64,10 +64,12 @@ pub trait Caller: Send + Sync {
         timeout_ms: u64,
     ) -> BoxFuture<'a, Result<Option<String>, iii_sdk::errors::Error>> {
         Box::pin(async move {
+            let started = std::time::Instant::now();
+            let own = self.namespace();
             let detail = match self
                 .call(
                     FUNCTION_INFO,
-                    json!({ "function_id": function_id }),
+                    json!({ "function_id": function_id, "namespace": own }),
                     timeout_ms,
                 )
                 .await
@@ -79,12 +81,17 @@ pub trait Caller: Send + Sync {
             let Some(named) = detail.get("worker_name").and_then(Value::as_str) else {
                 return Ok(None);
             };
-            let own = self.namespace();
+            // The second lookup gets only what the first left.
+            let left = timeout_ms
+                .saturating_sub(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX));
+            if left == 0 {
+                return Err(iii_sdk::errors::Error::Timeout);
+            }
             let info = match self
                 .call(
                     WORKER_INFO,
                     json!({ "name": named, "namespace": own }),
-                    timeout_ms,
+                    left,
                 )
                 .await
             {
@@ -182,7 +189,10 @@ impl BackendConfig {
             Self::File {} => Ok(None),
             Self::Worker { worker, timeout_ms } => {
                 let worker = worker.trim();
+                // The engine lets any number of connections use a name that
+                // starts `iii-cli:`, so such a name is no one worker.
                 if worker.is_empty()
+                    || worker.starts_with("iii-cli:")
                     || worker.contains("::")
                     || worker.chars().any(|c| c.is_whitespace() || c.is_control())
                 {
@@ -259,9 +269,12 @@ async fn invoke(
     let left = target
         .timeout_ms
         .saturating_sub(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX));
-    if left == 0 {
+    // The lookups take a millisecond or two. One that took half the budget
+    // or more leaves a call that may time out and land late, so none is sent.
+    if left == 0 || left < target.timeout_ms / 2 {
         return Err(unavailable(format!(
-            "`{function_id}` was not asked: finding who serves it took all of {} ms",
+            "`{function_id}` was not asked: finding who serves it took {} of {} ms",
+            target.timeout_ms - left,
             target.timeout_ms
         )));
     }
@@ -393,7 +406,7 @@ pub async fn get(
     reply
         .get("value")
         .and_then(Value::as_str)
-        .filter(|value| !value.is_empty())
+        .filter(|value| !value.trim().is_empty())
         .map(SecretString::from)
         .ok_or_else(|| invalid_reply(&format!("{}::secrets::get", target.worker), "VALUE"))
 }

@@ -1006,7 +1006,9 @@ async fn a_nameless_connection_serving_the_backend_gets_nothing() {
     // The engine knows the function now, and names its first segment.
     let named = {
         let mut named = None;
-        for _ in 0..50 {
+        // The engine takes a nameless connection's registrations once its
+        // namespace grace (5 s) has passed.
+        for _ in 0..150 {
             if let Ok(detail) = invoke(
                 &console,
                 "engine::functions::info",
