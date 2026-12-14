@@ -29,6 +29,8 @@ pub const MAX_TIMEOUT_MS: u64 = 9_000;
 const FUNCTION_NOT_FOUND: &str = "function_not_found";
 /// Which worker serves a function, by the engine's own record.
 const FUNCTION_INFO: &str = "engine::functions::info";
+/// A named worker and the functions it serves.
+const WORKER_INFO: &str = "engine::workers::info";
 /// The backend codes passed on as `inner_code`. Any other code a backend
 /// sends becomes [`UNRECOGNIZED`]: a backend could put anything there, a
 /// value included.
@@ -47,15 +49,22 @@ pub trait Caller: Send + Sync {
         timeout_ms: u64,
     ) -> BoxFuture<'a, Result<Value, iii_sdk::errors::Error>>;
 
-    /// The name of the worker that serves `function_id`, as the engine says
-    /// (`engine::functions::info`); `None` when no worker does.
+    /// The name of the connected, named worker that serves `function_id`
+    /// in this worker's namespace; `None` when no such worker does.
+    ///
+    /// `engine::functions::info` alone is not enough: on iii 0.27.1, when no
+    /// named worker owns a function it names the function id's first
+    /// segment, so a connection that registers `w::secrets::put` and no
+    /// worker name is reported as worker `w`. So the worker it names must
+    /// also be listed by `engine::workers::info` under that exact name, in
+    /// this namespace, with the function among its own.
     fn host_of<'a>(
         &'a self,
         function_id: &'a str,
         timeout_ms: u64,
     ) -> BoxFuture<'a, Result<Option<String>, iii_sdk::errors::Error>> {
         Box::pin(async move {
-            match self
+            let detail = match self
                 .call(
                     FUNCTION_INFO,
                     json!({ "function_id": function_id }),
@@ -63,26 +72,65 @@ pub trait Caller: Send + Sync {
                 )
                 .await
             {
-                Ok(detail) => Ok(detail
-                    .get("worker_name")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)),
-                Err(iii_sdk::errors::Error::Remote { code, .. })
-                    if code.eq_ignore_ascii_case(FUNCTION_NOT_FOUND)
-                        || code.eq_ignore_ascii_case("not_found") =>
-                {
-                    Ok(None)
-                }
-                Err(error) => Err(error),
-            }
+                Ok(detail) => detail,
+                Err(error) if is_not_found(&error) => return Ok(None),
+                Err(error) => return Err(error),
+            };
+            let Some(named) = detail.get("worker_name").and_then(Value::as_str) else {
+                return Ok(None);
+            };
+            let own = self.namespace();
+            let info = match self
+                .call(
+                    WORKER_INFO,
+                    json!({ "name": named, "namespace": own }),
+                    timeout_ms,
+                )
+                .await
+            {
+                Ok(info) => info,
+                Err(error) if is_not_found(&error) => return Ok(None),
+                Err(error) => return Err(error),
+            };
+            let worker = &info["worker"];
+            let listed = worker.get("name").and_then(Value::as_str) == Some(named)
+                && worker.get("namespace").and_then(Value::as_str) == Some(own.as_str());
+            let serves = info["functions"].as_array().is_some_and(|functions| {
+                functions.iter().any(|function| {
+                    function.get("function_id").and_then(Value::as_str) == Some(function_id)
+                        && function.get("namespace").and_then(Value::as_str) == Some(own.as_str())
+                })
+            });
+            Ok((listed && serves).then(|| named.to_owned()))
         })
     }
+
+    /// This worker's namespace on the engine.
+    fn namespace(&self) -> String {
+        crate::access::DEFAULT_NAMESPACE.to_owned()
+    }
+}
+
+fn is_not_found(error: &iii_sdk::errors::Error) -> bool {
+    matches!(
+        error,
+        iii_sdk::errors::Error::Remote { code, .. }
+            if code.eq_ignore_ascii_case(FUNCTION_NOT_FOUND)
+                || code.eq_ignore_ascii_case("not_found")
+    )
 }
 
 /// Calls through the engine.
 pub struct EngineCaller(pub Arc<IIIClient>);
 
 impl Caller for EngineCaller {
+    fn namespace(&self) -> String {
+        self.0
+            .namespace()
+            .filter(|namespace| !namespace.trim().is_empty())
+            .unwrap_or_else(|| crate::access::DEFAULT_NAMESPACE.to_owned())
+    }
+
     fn call<'a>(
         &'a self,
         function_id: &'a str,
@@ -341,9 +389,11 @@ pub async fn get(
         json!({ "name": name, "reference": reference }),
     )
     .await?;
+    // `secrets` never stores an empty value, so an empty answer is no value.
     reply
         .get("value")
         .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
         .map(SecretString::from)
         .ok_or_else(|| invalid_reply(&format!("{}::secrets::get", target.worker), "VALUE"))
 }
@@ -686,9 +736,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_engine_answers_who_serves_a_function_by_its_record() {
-        // EngineCaller's default host_of reads engine::functions::info.
-        struct Engine(Value);
+    async fn an_empty_value_is_no_value() {
+        let stand_in = StandIn::default();
+        *stand_in.answer.lock().unwrap() = Some(json!({ "value": "" }));
+        let error = get(&stand_in, &target(), "A", "item-1").await.unwrap_err();
+        assert_eq!(error.code, codes::BACKEND_ERROR, "{error}");
+        assert!(error.message.contains("INVALID_REPLY_VALUE"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn the_host_is_a_named_worker_the_engine_lists_with_the_function() {
+        // The engine as it answers the two lookups. `workers` is what
+        // engine::workers::info knows, by name.
+        struct Engine {
+            named: &'static str,
+            workers: Value,
+        }
         impl Caller for Engine {
             fn call<'a>(
                 &'a self,
@@ -697,22 +760,68 @@ mod tests {
                 _timeout_ms: u64,
             ) -> BoxFuture<'a, Result<Value, iii_sdk::errors::Error>> {
                 Box::pin(async move {
-                    assert_eq!(function_id, FUNCTION_INFO);
-                    assert_eq!(payload["function_id"], "vault-keeper::secrets::get");
-                    Ok(self.0.clone())
+                    match function_id {
+                        FUNCTION_INFO => Ok(json!({
+                            "function_id": payload["function_id"],
+                            "worker_name": self.named,
+                            "namespace": "default",
+                        })),
+                        WORKER_INFO => match self.workers.get(payload["name"].as_str().unwrap()) {
+                            Some(info) => Ok(info.clone()),
+                            None => Err(iii_sdk::errors::Error::Remote {
+                                code: "NOT_FOUND".into(),
+                                message: "no such worker".into(),
+                                stacktrace: None,
+                            }),
+                        },
+                        other => panic!("unexpected call {other}"),
+                    }
                 })
             }
         }
-        let engine = Engine(
-            json!({ "function_id": "vault-keeper::secrets::get", "worker_name": "vault-keeper", "namespace": "default" }),
-        );
+        const ID: &str = "vault-keeper::secrets::get";
+        let serving = |namespace: &str, functions: Value| {
+            json!({
+                "worker": { "name": "vault-keeper", "namespace": namespace, "id": "w1" },
+                "functions": functions,
+            })
+        };
+        let own =
+            json!([{ "function_id": ID, "namespace": "default", "worker_name": "vault-keeper" }]);
+
+        // The named worker lists the function: it is the host.
+        let engine = Engine {
+            named: "vault-keeper",
+            workers: json!({ "vault-keeper": serving("default", own.clone()) }),
+        };
         assert_eq!(
-            engine
-                .host_of("vault-keeper::secrets::get", 1000)
-                .await
-                .unwrap(),
-            Some("vault-keeper".to_owned())
+            engine.host_of(ID, 1000).await.unwrap(),
+            Some("vault-keeper".into())
         );
+
+        // A connection that registered the function and no worker name: the
+        // engine still names the id's first segment, but no worker of that
+        // name is listed.
+        let engine = Engine {
+            named: "vault-keeper",
+            workers: json!({}),
+        };
+        assert_eq!(engine.host_of(ID, 1000).await.unwrap(), None);
+
+        // A worker of that name runs, but the function is not among its own
+        // (another connection holds it).
+        let engine = Engine {
+            named: "vault-keeper",
+            workers: json!({ "vault-keeper": serving("default", json!([])) }),
+        };
+        assert_eq!(engine.host_of(ID, 1000).await.unwrap(), None);
+
+        // The named worker is in another namespace.
+        let engine = Engine {
+            named: "vault-keeper",
+            workers: json!({ "vault-keeper": serving("other", own) }),
+        };
+        assert_eq!(engine.host_of(ID, 1000).await.unwrap(), None);
     }
 
     #[tokio::test]
