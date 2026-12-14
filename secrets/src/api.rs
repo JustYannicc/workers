@@ -201,6 +201,10 @@ pub struct MoveResponse {
     pub backend: Option<String>,
     /// Vault secrets still kept in vault.json that can be moved, by name.
     pub in_file: Vec<String>,
+    /// Of `in_file`, those a worker kept until it could not take a rotation
+    /// (1Password down or over its limit): sealed in vault.json then, and
+    /// moved back by `move-to-backend` like the rest.
+    pub fell_back: Vec<String>,
     /// Vault secrets `keep_in_vault` keeps in vault.json, by name; never
     /// moved.
     pub kept_local: Vec<String>,
