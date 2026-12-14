@@ -90,20 +90,36 @@ fn receipt_consume_is_the_documented_shape() {
     }))
     .unwrap();
     assert_eq!(req.namespace, None);
+    assert_eq!(req.nonce, None);
     assert_eq!(
         serde_json::to_value(ConsumeReceiptResponse {
             approved: true,
             decided_at: Some(5),
             refused: None,
+            consumed_at: None,
+            signature: None,
         })
         .unwrap(),
         json!({ "approved": true, "decided_at": 5 })
     );
     assert_eq!(
         serde_json::to_value(ConsumeReceiptResponse {
+            approved: true,
+            decided_at: Some(5),
+            refused: None,
+            consumed_at: Some(6),
+            signature: Some("c2ln".into()),
+        })
+        .unwrap(),
+        json!({ "approved": true, "decided_at": 5, "consumed_at": 6, "signature": "c2ln" })
+    );
+    assert_eq!(
+        serde_json::to_value(ConsumeReceiptResponse {
             approved: false,
             decided_at: None,
             refused: Some(approval_gate::types::Refused::ArgumentsChanged),
+            consumed_at: None,
+            signature: None,
         })
         .unwrap(),
         json!({ "approved": false, "refused": "arguments_changed" })

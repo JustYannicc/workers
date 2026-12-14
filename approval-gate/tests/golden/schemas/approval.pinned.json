@@ -1,5 +1,5 @@
 {
-  "description": "Read what the gate pinned at start (--pinned): the decider keys every decision must be signed with (public keys) and the base of never and always_ask, which no configuration::set removes from; never writes.",
+  "description": "Read what the gate pinned at start (--pinned): the decider keys every decision must be signed with (public keys) and the base of never and always_ask, which no configuration::set removes from, and the receipt key's public half (--receipt-key); never writes.",
   "function_id": "approval::pinned",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -92,6 +92,13 @@
           }
         ],
         "description": "The policy function every call no rule matched goes to, or none."
+      },
+      "receipt_key": {
+        "description": "The public half of the receipt key (`--receipt-key`) as SPKI PEM (`-----BEGIN PUBLIC KEY-----` …), present only when a key is loaded. A deployment checks it against the file it gives workers.",
+        "type": [
+          "string",
+          "null"
+        ]
       },
       "stored_entry_refused": {
         "description": "Why the stored configuration entry was not applied, by the kind of failure only: `value refused` when the last one read did not parse or validate, or could not be read because of what is stored; `not read` when it could not be read at all (a worker down, an entry moved away), which the gate keeps retrying; and the start's and the retries' own notes. Absent once an entry is applied.",

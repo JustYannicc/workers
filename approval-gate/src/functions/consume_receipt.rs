@@ -6,11 +6,16 @@
 //! delivery) answers `no_allow` and takes nothing, so an agent cannot spend
 //! the receipt of a call a person allowed; any other caller can spend a
 //! receipt, never make one.
+//!
+//! With a receipt key loaded (`--receipt-key`) and a `nonce` in the request,
+//! an approved answer carries `consumed_at` and the gate's `signature` over
+//! them (`crate::receipt_key`), so a worker that took this function's id
+//! while the gate was down cannot answer `approved: true` for it.
 
 use super::Deps;
 use crate::error::ApprovalError;
 use crate::receipts::Consumed;
-use crate::types::{ConsumeReceiptRequest, ConsumeReceiptResponse, Refused, validate_id};
+use crate::types::{ConsumeReceiptRequest, ConsumeReceiptResponse, Refused, now_ms, validate_id};
 
 pub async fn handle(
     deps: &Deps,
@@ -23,6 +28,22 @@ pub async fn handle(
         ));
     }
     super::validate_namespace(req.namespace.as_deref())?;
+    if let Some(nonce) = &req.nonce
+        && !crate::receipt_key::valid_nonce(nonce)
+    {
+        return Err(ApprovalError::InvalidPayload(format!(
+            "nonce must be {} to {} characters of [A-Za-z0-9_-]",
+            crate::receipt_key::NONCE_MIN,
+            crate::receipt_key::NONCE_MAX
+        )));
+    }
+    let refused = |why| ConsumeReceiptResponse {
+        approved: false,
+        decided_at: None,
+        refused: Some(why),
+        consumed_at: None,
+        signature: None,
+    };
     let caller = crate::deciders::caller_name();
     if caller
         .as_deref()
@@ -34,11 +55,7 @@ pub async fn handle(
             caller = caller.as_deref().unwrap_or_default(),
             "receipt consume refused: an agent's worker takes no receipt"
         );
-        return Ok(ConsumeReceiptResponse {
-            approved: false,
-            decided_at: None,
-            refused: Some(Refused::NoAllow),
-        });
+        return Ok(refused(Refused::NoAllow));
     }
     let found = deps.receipts.consume(
         &req.session_id,
@@ -46,21 +63,40 @@ pub async fn handle(
         &req.arguments,
         req.namespace.as_deref(),
     );
-    let refused = |why| ConsumeReceiptResponse {
-        approved: false,
-        decided_at: None,
-        refused: Some(why),
-    };
     Ok(match found {
-        Consumed::Taken(receipt) => ConsumeReceiptResponse {
-            approved: true,
-            decided_at: Some(receipt.decided_at),
-            refused: None,
-        },
+        Consumed::Taken(receipt) => approved(deps, &req, receipt.decided_at),
         Consumed::Used => refused(Refused::Used),
         Consumed::OtherArguments => refused(Refused::ArgumentsChanged),
         Consumed::NoAllow => refused(Refused::NoAllow),
     })
+}
+
+/// The approved answer, signed when the request sent a nonce and the gate
+/// has a receipt key.
+fn approved(deps: &Deps, req: &ConsumeReceiptRequest, decided_at: i64) -> ConsumeReceiptResponse {
+    let signed = match (req.nonce.as_deref(), deps.pinned.receipt_key()) {
+        (Some(nonce), Some(key)) => {
+            let consumed_at = now_ms();
+            let payload = crate::receipt_key::payload(
+                nonce,
+                &req.session_id,
+                &req.function_id,
+                req.namespace.as_deref(),
+                &req.arguments,
+                consumed_at,
+            );
+            Some((consumed_at, key.sign(&payload)))
+        }
+        _ => None,
+    };
+    let (consumed_at, signature) = signed.unzip();
+    ConsumeReceiptResponse {
+        approved: true,
+        decided_at: Some(decided_at),
+        refused: None,
+        consumed_at,
+        signature,
+    }
 }
 
 #[cfg(test)]
@@ -93,6 +129,7 @@ mod tests {
             function_id: "shell::run".into(),
             arguments,
             namespace: None,
+            nonce: None,
         }
     }
 
@@ -173,6 +210,8 @@ mod tests {
                     approved: false,
                     decided_at: None,
                     refused: Some(Refused::NoAllow),
+                    consumed_at: None,
+                    signature: None,
                 }
             );
         })
@@ -238,9 +277,143 @@ mod tests {
                     approved: true,
                     decided_at: Some(1234),
                     refused: None,
+                    consumed_at: None,
+                    signature: None,
                 }
             );
             assert!(stack.deps.receipts.is_empty());
+        })
+        .await;
+    }
+
+    const KEY_SEED: [u8; 32] = [42; 32];
+    const NONCE: &str = "nonce_0123456789-abcdef";
+
+    /// Hold `c_1` and issue its receipt as a person's allow would, decided
+    /// at 1234.
+    async fn hold_and_issue(stack: &TestStack) -> crate::receipts::Issued {
+        hold(stack, "c_1").await;
+        let record: crate::types::PendingApprovalRecord =
+            serde_json::from_value(state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1").await).unwrap();
+        let held = stack.deps.held.agrees(&record).unwrap();
+        stack
+            .deps
+            .receipts
+            .issue(crate::receipts::for_allow(&record, &held, 1234))
+    }
+
+    fn with_nonce(req: ConsumeReceiptRequest) -> ConsumeReceiptRequest {
+        ConsumeReceiptRequest {
+            nonce: Some(NONCE.into()),
+            ..req
+        }
+    }
+
+    /// The signature of an approved answer verifies against the public half
+    /// `approval::pinned` reports, over exactly the payload the README names.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_signed_answer_verifies_over_exactly_its_payload() {
+        use base64::Engine;
+        use ed25519_dalek::pkcs8::DecodePublicKey;
+        use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+
+        let opts = BootOpts::needs_approval().with_receipt_key(KEY_SEED);
+        with_stack(opts, |stack| async move {
+            let _issued = hold_and_issue(&stack).await;
+            // The engine adds its caller key to what the function received;
+            // the digest leaves it out on both sides.
+            let mut delivered = held_args();
+            delivered["_caller_worker_id"] = json!("pay");
+            let res = handle(&stack.deps, with_nonce(consume_req(delivered)))
+                .await
+                .unwrap();
+            assert!(res.approved);
+            let consumed_at = res.consumed_at.expect("a signed answer says when");
+            let signature = res.signature.expect("signed");
+
+            let report = call(&stack.iii, "approval::pinned", json!({}))
+                .await
+                .unwrap();
+            let pem = report["receipt_key"].as_str().expect("the report carries the key");
+            assert!(pem.starts_with("-----BEGIN PUBLIC KEY-----"), "{pem}");
+            let public = VerifyingKey::from_public_key_pem(pem).unwrap();
+            let text = format!(
+                r#"{{"approved":true,"arguments_digest":"{}","consumed_at":{consumed_at},"function_id":"shell::run","namespace":null,"nonce":"{NONCE}","session_id":"s_1","v":1}}"#,
+                arguments_digest(&held_args())
+            );
+            let bytes: [u8; 64] = base64::engine::general_purpose::STANDARD
+                .decode(&signature)
+                .unwrap()
+                .try_into()
+                .unwrap();
+            let signature = Signature::from_bytes(&bytes);
+            assert!(public.verify(text.as_bytes(), &signature).is_ok(), "{text}");
+            // Not over another nonce.
+            let other = text.replace(NONCE, "nonce_other-0123456789");
+            assert!(public.verify(other.as_bytes(), &signature).is_err());
+        })
+        .await;
+    }
+
+    /// A refusal, an answer without a nonce, and any answer of a gate
+    /// without a key carry no signature.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn only_an_approved_answer_to_a_nonce_under_a_key_is_signed() {
+        let opts = BootOpts::needs_approval().with_receipt_key(KEY_SEED);
+        with_stack(opts, |stack| async move {
+            let refused = handle(&stack.deps, with_nonce(consume_req(held_args())))
+                .await
+                .unwrap();
+            assert_eq!(refused.refused, Some(Refused::NoAllow));
+            assert_eq!((refused.signature, refused.consumed_at), (None, None));
+
+            let _issued = hold_and_issue(&stack).await;
+            let unsigned = handle(&stack.deps, consume_req(held_args())).await.unwrap();
+            assert!(unsigned.approved, "no nonce: approved as before");
+            assert_eq!((unsigned.signature, unsigned.consumed_at), (None, None));
+        })
+        .await;
+
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            let _issued = hold_and_issue(&stack).await;
+            let res = handle(&stack.deps, with_nonce(consume_req(held_args())))
+                .await
+                .unwrap();
+            assert!(res.approved, "no key: approved as before");
+            assert_eq!((res.signature, res.consumed_at), (None, None));
+            let report = call(&stack.iii, "approval::pinned", json!({}))
+                .await
+                .unwrap();
+            assert!(report.get("receipt_key").is_none(), "{report}");
+        })
+        .await;
+    }
+
+    /// A nonce of another shape is refused before anything is taken.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_bad_nonce_is_refused_and_takes_nothing() {
+        let opts = BootOpts::needs_approval().with_receipt_key(KEY_SEED);
+        with_stack(opts, |stack| async move {
+            let _issued = hold_and_issue(&stack).await;
+            for bad in ["short", "has space 0123456789", &"a".repeat(129), "nonce+0123456789/="] {
+                let req = ConsumeReceiptRequest {
+                    nonce: Some(bad.to_string()),
+                    ..consume_req(held_args())
+                };
+                let err = handle(&stack.deps, req).await.unwrap_err();
+                assert_eq!(err.code(), "approval/invalid_payload", "{bad:?}");
+            }
+            assert_eq!(stack.deps.receipts.len(), 1, "nothing was taken");
+            // Through the engine too.
+            let err = call(
+                &stack.iii,
+                "approval::receipt::consume",
+                json!({ "session_id": "s_1", "function_id": "shell::run", "arguments": held_args(), "nonce": "short" }),
+            )
+            .await
+            .unwrap_err();
+            assert!(err.to_string().contains("nonce"), "{err}");
+            assert_eq!(stack.deps.receipts.len(), 1);
         })
         .await;
     }

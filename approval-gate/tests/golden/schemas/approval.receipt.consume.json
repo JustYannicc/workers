@@ -1,5 +1,5 @@
 {
-  "description": "Ask, from inside a function, whether a person allowed exactly this call through approval::resolve: takes the single-use receipt for these session, function, namespace and arguments (compared by sha256 of canonical JSON) and answers approved: true once. Grants, mode full, allow rules and policy allows leave no receipt. Human-only for agents.",
+  "description": "Ask, from inside a function, whether a person allowed exactly this call through approval::resolve: takes the single-use receipt for these session, function, namespace and arguments (compared by sha256 of canonical JSON) and answers approved: true once. Grants, mode full, allow rules and policy allows leave no receipt. With a nonce and a receipt key loaded (--receipt-key), an approved answer carries the gate's Ed25519 signature. Human-only for agents.",
   "function_id": "approval::receipt::consume",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -15,6 +15,17 @@
       "namespace": {
         "default": null,
         "description": "The namespace the function runs in; absent means the implicit one.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "nonce": {
+        "default": null,
+        "description": "A fresh value of the caller's, 16 to 128 characters of `[A-Za-z0-9_-]`. With a receipt key loaded, an approved answer is then signed over it (`signature`), so the caller can tell the gate's answer from another worker's.",
+        "maxLength": 128,
+        "minLength": 16,
+        "pattern": "^[A-Za-z0-9_-]+$",
         "type": [
           "string",
           "null"
@@ -51,6 +62,14 @@
         "description": "True only when a person allowed exactly this call and this consume is the first to take its receipt.",
         "type": "boolean"
       },
+      "consumed_at": {
+        "description": "When the receipt was taken, ms epoch. Present with `signature`.",
+        "format": "int64",
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
       "decided_at": {
         "description": "When the person allowed it, ms epoch. Present when `approved`.",
         "format": "int64",
@@ -69,6 +88,13 @@
           }
         ],
         "description": "Why not, when not `approved`: `no_allow` (no person's allow of this function in this session is in flight), `used` (an earlier consume took the receipt for these arguments in this namespace while its release still runs; after the release ends the answer is `no_allow`) or `arguments_changed` (a person allowed this function in this session with other arguments)."
+      },
+      "signature": {
+        "description": "Present when `approved`, the consume sent a `nonce` and the gate has a receipt key: standard base64 (with padding) of the Ed25519 signature over the UTF-8 bytes of the canonical JSON of `{\"v\":1,\"nonce\",\"session_id\",\"function_id\",\"namespace\",\"arguments_digest\",\"approved\":true,\"consumed_at\"}`, checked against the public half `approval::pinned` reports.",
+        "type": [
+          "string",
+          "null"
+        ]
       }
     },
     "required": [

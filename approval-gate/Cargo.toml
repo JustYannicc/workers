@@ -40,6 +40,10 @@ sha2 = "0.10"
 # A decider's signature over one decision: an OpenSSH SSHSIG, verified against
 # the public keys the definition names (decider_keys).
 ssh-key = { version = "0.7", default-features = false, features = ["alloc", "ecdsa", "p256", "ed25519"] }
+# The receipt key (`--receipt-key`): an Ed25519 key in PKCS#8 PEM that signs
+# a consume's answer (the version ssh-key uses). Also signs FIDO2-shaped
+# decisions in the tests of signed.rs.
+ed25519-dalek = { version = "3", default-features = false, features = ["pem", "zeroize"] }
 
 [features]
 # Test-only seam: exposes `testkit` (engine bootstrap for the engine-backed
@@ -49,8 +53,6 @@ ssh-key = { version = "0.7", default-features = false, features = ["alloc", "ecd
 testkit = []
 
 [dev-dependencies]
-# Signs FIDO2-shaped decisions in the tests of signed.rs (the version ssh-key uses).
-ed25519-dalek = { version = "3", default-features = false }
 # Self-reference enabling the `testkit` feature for the integration tests
 # (which link the lib) so `cargo test` works without `--all-features`.
 approval-gate = { path = ".", features = ["testkit"] }
