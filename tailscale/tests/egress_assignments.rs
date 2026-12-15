@@ -862,7 +862,7 @@ async fn a_routed_caller_may_not_change_egress_assignments() {
         .unwrap();
     reload(&rig);
     let before = stored(&rig);
-    let refused = "caller_routed: scraper is routed and may not change egress assignments";
+    let refused = "caller_routed: scraper is routed and may not change egress routing";
     let error = as_caller(
         "scraper",
         assignments::remove(
@@ -888,6 +888,16 @@ async fn a_routed_caller_may_not_change_egress_assignments() {
     let error = as_caller("scraper", routes::set(&rig.egress, changed))
         .await
         .unwrap_err();
+    assert_eq!(error, refused);
+    // Nor send a route through another exit node by hand.
+    let by_hand: tailscale::egress::functions::UseInput =
+        serde_json::from_value(json!({"route": "home", "exit_node": "exit-2"})).unwrap();
+    let error = as_caller(
+        "scraper",
+        tailscale::egress::functions::use_exit_node(&rig.egress, by_hand),
+    )
+    .await
+    .unwrap_err();
     assert_eq!(error, refused);
     assert_eq!(stored(&rig), before, "nothing was saved");
     // An unrouted caller may.

@@ -29,7 +29,7 @@ pub const USE_ID: &str = "tailscale::egress::use";
 
 const STATUS_DESC: &str = "Whether an egress route is up: its own userspace node runs, its exit node is in use and online. Returns the route's proxy (socks5h on loopback), which forwards only while the route is up and refuses otherwise, so traffic never leaves directly. `listening` says the worker holds the route's ports, bound as soon as the route is defined, so nothing else on the host answers there. Call it before sending through the route; when `up` is false, `reason` says why.";
 const VERIFY_DESC: &str = "Fetch the check page through an egress route and report the public address it saw, so a caller knows its traffic leaves at the exit node. The address must be one of the route's `expect_addresses`, or, when that list is empty, a public endpoint the route's own node sees for its exit node; `expected_by` says which. The page is also fetched straight from this machine (`direct_address`). `ok` is false when the route is down, the fetch fails, the address matches neither, nothing can prove it (an empty list never passes on its own), or the route's address is this machine's own, so the exit node cannot be told apart.";
-const USE_DESC: &str = "Send an egress route through one of its exit nodes by hand, whatever its order says, for hold_minutes (default 60); exit_node null hands the route back to its settings. The address the route's traffic leaves from changes; while that node is down the route stays down.";
+const USE_DESC: &str = "Send an egress route through one of its exit nodes by hand, whatever its order says, for hold_minutes (default 60); exit_node null hands the route back to its settings. The address the route's traffic leaves from changes; while that node is down the route stays down. Refused for a caller that is itself routed (`caller_routed`).";
 const ON_CHANGED_DESC: &str = "Called with an egress route's state whenever it changes (up or down, exit node, reason). Observe it; only this worker calls it.";
 const ON_ASSIGNMENT_CHANGED_DESC: &str = "Called whenever a change loosens a worker's routing: its assignment removed (`removed`), its `on_down` set to `direct` (`on_down_direct`), or its `allow_direct` grown (`allow_direct_added`), however the change was made, with the assignment before and after, the worker that called `assignments::set` or `::remove` for exactly that change, and when it was written; or `unknown_previous` (no worker) when the file it replaced could not be read. Events wait, up to 64, until something observes; drop one whose `event_id` you have seen. Observe it; only this worker calls it.";
 
@@ -261,6 +261,8 @@ pub fn register(iii: &IIIClient, egress: &Arc<Egress>) {
 }
 
 pub async fn use_exit_node(egress: &Egress, input: UseInput) -> Result<RouteState, String> {
+    // Moving a route to another exit node moves every worker routed through it.
+    super::assignments::refuse_routed_caller(&egress.settings().egress)?;
     known(egress, &input.route)?;
     let hold = input.hold_minutes.unwrap_or(60);
     if !(1..=10_080).contains(&hold) {

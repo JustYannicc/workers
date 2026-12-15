@@ -85,13 +85,14 @@ pub fn caller() -> Option<String> {
         .filter(|name| !name.is_empty())
 }
 
-/// Refuses a change of egress assignments asked for by a worker that is itself routed: one that
-/// could otherwise take its own routing away.
+/// Refuses a change of egress routing (an assignment, a route an assigned worker uses, the exit
+/// node a route uses by hand) asked for by a worker that is itself routed: one that could
+/// otherwise take its own routing away or move it.
 pub fn refuse_routed_caller(config: &EgressConfig) -> Result<Option<String>, String> {
     let caller = caller();
     match &caller {
         Some(name) if config.assignments.contains_key(name) => Err(format!(
-            "caller_routed: {name} is routed and may not change egress assignments"
+            "caller_routed: {name} is routed and may not change egress routing"
         )),
         _ => Ok(caller),
     }
