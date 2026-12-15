@@ -27,8 +27,8 @@ use crate::permissions::PatternList;
 /// keeps the last good snapshot, a start under `--pinned` runs on the pin).
 /// The deployment's own seed holds a few hundred in each. Under `--pinned` a
 /// list is the pinned one joined with the stored additions, so at most twice
-/// this; a release build compiles both lists full (16384 globs) in about
-/// 1.2 s, once per snapshot.
+/// this per list. The three lists together can hold 24576 patterns,
+/// compiled once per snapshot.
 pub const MAX_FLOOR_ENTRIES: usize = 4096;
 
 /// The most characters one floor entry may hold. A longer
@@ -68,7 +68,7 @@ pub struct CompiledFloor {
 }
 
 impl CompiledFloor {
-    /// Compile both lists of `cfg`. The handlers go through [`FloorCache`].
+    /// Compile the three lists of `cfg`. The handlers go through [`FloorCache`].
     pub fn compile(cfg: &WorkerConfig) -> Self {
         Self {
             never: cfg.never_patterns(),
