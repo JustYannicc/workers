@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use iii_sdk::{
     CallRequest, Capture, InitOptions, ObserverHandle, ObserverOptions, RegisterFunction, Source,
-    register_worker,
+    WorkerMetadata, register_worker,
 };
 use serde_json::json;
 use tokio::time::{sleep, timeout};
@@ -3043,8 +3043,9 @@ fn answer_page(stream: &mut std::net::TcpStream, title: &str) {
 async fn incognito_tab_through_its_own_proxy() {
     let (http_proxy, http_seen) = recording_http_proxy("via-http-proxy");
     let (socks_proxy, socks_seen) = recording_socks5_proxy("via-socks5-proxy");
+    // The caller is named, and listed in proxy_callers: only a listed worker may give a tab a proxy.
     let seed = format!(
-        "browser:\n  allowed_proxies:\n    - {}\n    - {}\n",
+        "browser:\n  proxy_callers:\n    - proxy-test-caller\n  allowed_proxies:\n    - {}\n    - {}\n",
         serde_json::to_string(&http_proxy).unwrap(),
         serde_json::to_string(&socks_proxy).unwrap()
     );
@@ -3053,7 +3054,16 @@ async fn incognito_tab_through_its_own_proxy() {
         return;
     };
 
-    let client = register_worker(&h.engine_ws, InitOptions::default());
+    let client = register_worker(
+        &h.engine_ws,
+        InitOptions {
+            metadata: Some(WorkerMetadata {
+                name: "proxy-test-caller".to_string(),
+                ..WorkerMetadata::default()
+            }),
+            ..InitOptions::default()
+        },
+    );
     sleep(Duration::from_millis(500)).await;
 
     let try_call = |function_id: &str, payload: serde_json::Value| {
