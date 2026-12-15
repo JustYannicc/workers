@@ -261,12 +261,10 @@ pub async fn call(api: &Api, input: CallInput) -> Result<RawOutput, String> {
     if let Some(name) = &store_as {
         secrets::ensure_free(api.engine(), name).await?;
     }
-    let response = api.send(request).await.map_err(|error| {
-        // An answer that echoes a secret the worker put in must not carry it back out.
-        sent_values.iter().fold(error, |error, value| {
-            error.replace(value.as_str(), secrets::WITHHELD)
-        })
-    })?;
+    // An error that echoes a secret the worker put in must not carry it back
+    // out; the API layer withholds it before the error's detail is shortened.
+    request.withheld = sent_values.clone();
+    let response = api.send(request).await?;
     let (mut body, taken) = secrets::withhold(response.body.clone());
     for value in &sent_values {
         scrub_value(&mut body, value);

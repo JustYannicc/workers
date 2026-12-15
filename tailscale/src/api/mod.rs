@@ -61,6 +61,9 @@ pub struct Request {
     pub body: Body,
     pub accept: Option<&'static str>,
     pub if_match: Option<String>,
+    /// Values the request carries that an error must never repeat: a secret
+    /// put into the body, withheld before the error's detail is shortened.
+    pub withheld: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -83,6 +86,7 @@ impl Request {
             body: Body::None,
             accept: None,
             if_match: None,
+            withheld: Vec::new(),
         }
     }
 
@@ -165,7 +169,7 @@ impl Api {
                 renewed = true;
                 continue;
             }
-            return into_result(response, &token);
+            return into_result(response, &token, &request.withheld);
         }
     }
 
@@ -248,7 +252,7 @@ pub const HUJSON: &str = "application/hujson";
 
 /// An error for a non-2xx answer; its text never carries a credential, the
 /// bearer the request was sent with included.
-fn into_result(response: Response, bearer: &str) -> Result<Response, String> {
+fn into_result(response: Response, bearer: &str, withheld: &[String]) -> Result<Response, String> {
     if (200..300).contains(&response.status) {
         return Ok(response);
     }
@@ -272,12 +276,13 @@ fn into_result(response: Response, bearer: &str) -> Result<Response, String> {
             other => (other.to_string(), false),
         },
     };
-    // Redact before shortening: a bearer cut in two would no longer match.
-    let detail = if bearer.is_empty() {
-        detail
-    } else {
-        detail.replace(bearer, secrets::WITHHELD)
-    };
+    // Redact before shortening: a bearer or a sent secret cut in two would no longer match.
+    let detail = std::iter::once(bearer)
+        .chain(withheld.iter().map(String::as_str))
+        .filter(|value| !value.is_empty())
+        .fold(detail, |detail, value| {
+            detail.replace(value, secrets::WITHHELD)
+        });
     let detail = secrets::scrub(&detail);
     let detail = if whole {
         detail
@@ -403,7 +408,7 @@ mod tests {
             status: 400,
             etag: None,
             body: serde_json::json!({"message": "bad key tskey-auth-abc", "key": "tskey-auth-abc"}),
-        }, "")
+        }, "", &[])
         .unwrap_err();
         assert!(!error.contains("tskey-auth-abc"), "{error}");
         let error = into_result(
@@ -413,6 +418,7 @@ mod tests {
                 body: Value::String("echo tskey-auth-abc".into()),
             },
             "",
+            &[],
         )
         .unwrap_err();
         assert!(!error.contains("tskey-auth-abc"), "{error}");
@@ -427,6 +433,7 @@ mod tests {
                 body: serde_json::json!({"message": "token opaque-bearer-123 lacks scope"}),
             },
             "opaque-bearer-123",
+            &[],
         )
         .unwrap_err();
         assert!(!error.contains("opaque-bearer-123"), "{error}");
@@ -444,9 +451,28 @@ mod tests {
                     body: Value::String(format!("{}{bearer} lacks scope", "x".repeat(padding))),
                 },
                 bearer,
+                &[],
             )
             .unwrap_err();
             assert!(!error.contains("opaque-bear"), "{padding}: {error}");
+        }
+    }
+
+    #[test]
+    fn a_sent_secret_across_the_cut_is_withheld_whole() {
+        let sent = "opaque-webhook-secret-456".to_string();
+        for padding in [280, 285, 290, 299] {
+            let error = into_result(
+                Response {
+                    status: 400,
+                    etag: None,
+                    body: Value::String(format!("{}{sent} rejected", "x".repeat(padding))),
+                },
+                "bearer",
+                std::slice::from_ref(&sent),
+            )
+            .unwrap_err();
+            assert!(!error.contains("opaque-web"), "{padding}: {error}");
         }
     }
 
@@ -468,6 +494,7 @@ mod tests {
                 body: serde_json::json!({"message": "precondition failed"}),
             },
             "",
+            &[],
         )
         .unwrap_err();
         assert_eq!(
