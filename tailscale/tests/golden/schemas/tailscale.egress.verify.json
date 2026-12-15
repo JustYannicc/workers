@@ -1,5 +1,5 @@
 {
-  "description": "Fetch the check page through an egress route and report the public address it saw, so a caller knows its traffic leaves at the exit node. The address must be one of the route's `expect_addresses`, or, when that list is empty, a public endpoint the route's own node sees for its exit node; `expected_by` says which. `ok` is false when the route is down, the fetch fails, the address matches neither, or nothing can prove it (an empty list never passes on its own).",
+  "description": "Fetch the check page through an egress route and report the public address it saw, so a caller knows its traffic leaves at the exit node. The address must be one of the route's `expect_addresses`, or, when that list is empty, a public endpoint the route's own node sees for its exit node; `expected_by` says which. The page is also fetched straight from this machine (`direct_address`). `ok` is false when the route is down, the fetch fails, the address matches neither, nothing can prove it (an empty list never passes on its own), or the route's address is this machine's own, so the exit node cannot be told apart.",
   "function_id": "tailscale::egress::verify",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -41,6 +41,13 @@
     "properties": {
       "address_seen": {
         "description": "The public address the check page saw.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "direct_address": {
+        "description": "The public address the check page saw when fetched straight from this machine, without the route; null when that fetch failed or no address was seen through the route. When it equals `address_seen`, the route cannot be told apart from this machine's own way out (the exit node shares this machine's public address) and `ok` is false.",
         "type": [
           "string",
           "null"

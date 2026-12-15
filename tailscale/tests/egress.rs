@@ -242,14 +242,7 @@ async fn a_route_signs_in_takes_its_exit_node_and_only_then_carries_traffic() {
     assert_eq!(state.proxy, format!("socks5h://127.0.0.1:{}", rig.port));
     assert!(gate_forwards(rig.port).await);
 
-    let verified = functions::verify(
-        &rig.egress,
-        RouteInput {
-            route: "home".into(),
-        },
-    )
-    .await
-    .unwrap();
+    let verified = verify_seeing(&rig, "198.51.100.7").await;
     // No expected addresses, and the stand-in shows no endpoint for the exit node: the address
     // is seen, and proves nothing.
     assert!(!verified.ok, "{verified:?}");
@@ -818,12 +811,37 @@ async fn a_route_whose_port_changes_lets_go_of_the_old_one() {
     assert!(free, "the old port is free");
 }
 
-/// What `verify` says for the route, with the check page answering `address`.
+/// This machine's own public address, as the check page answers a fetch without the route.
+const OWN_ADDRESS: &str = "192.0.2.200";
+
+/// What `verify` says for the route, with the check page answering `address` through the route
+/// and [`OWN_ADDRESS`] straight from this machine.
 async fn verify_seeing(rig: &Rig, address: &str) -> functions::VerifyOutput {
+    verify_seeing_direct(rig, address, Some(OWN_ADDRESS)).await
+}
+
+/// What `verify` says when the check page answers `address` to the fetch through the route (it
+/// comes first) and `direct` to the fetch straight from this machine (`None`: it fails).
+async fn verify_seeing_direct(
+    rig: &Rig,
+    address: &str,
+    direct: Option<&str>,
+) -> functions::VerifyOutput {
     rig.check.reset().await;
     Mock::given(method("GET"))
         .and(path("/ip"))
         .respond_with(ResponseTemplate::new(200).set_body_string(format!("{address}\n")))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&rig.check)
+        .await;
+    let then = match direct {
+        Some(direct) => ResponseTemplate::new(200).set_body_string(format!("{direct}\n")),
+        None => ResponseTemplate::new(503),
+    };
+    Mock::given(method("GET"))
+        .and(path("/ip"))
+        .respond_with(then)
         .mount(&rig.check)
         .await;
     functions::verify(
@@ -849,6 +867,22 @@ async fn verify_holds_the_seen_address_against_the_routes_list() {
     assert!(verified.ok, "{verified:?}");
     assert_eq!(verified.expected_by, Some(ExpectedBy::List));
     assert_eq!(verified.reason, None);
+    assert_eq!(verified.direct_address.as_deref(), Some(OWN_ADDRESS));
+
+    // The exit node leaves from this machine's own address: listed, and still not proven.
+    let verified = verify_seeing_direct(&rig, "198.51.100.7", Some("198.51.100.7")).await;
+    assert!(!verified.ok, "{verified:?}");
+    assert_eq!(verified.direct_address.as_deref(), Some("198.51.100.7"));
+    assert_eq!(
+        verified.reason.as_deref(),
+        Some(functions::SAME_AS_DIRECT),
+        "the exit node cannot be told apart"
+    );
+
+    // The fetch without the route fails: that alone fails nothing.
+    let verified = verify_seeing_direct(&rig, "198.51.100.7", None).await;
+    assert!(verified.ok, "{verified:?}");
+    assert_eq!(verified.direct_address, None);
 
     let verified = verify_seeing(&rig, "198.51.100.8").await;
     assert!(!verified.ok);
@@ -883,6 +917,12 @@ async fn without_a_list_verify_holds_the_seen_address_against_the_exit_nodes_end
     let verified = verify_seeing(&rig, "1.2.3.4").await;
     assert!(verified.ok, "{verified:?}");
     assert_eq!(verified.expected_by, Some(ExpectedBy::Tailnet));
+
+    // The hub and the exit node share one public address: the tailnet's endpoint matches, and
+    // proves nothing.
+    let verified = verify_seeing_direct(&rig, "1.2.3.4", Some("::ffff:1.2.3.4")).await;
+    assert!(!verified.ok, "{verified:?}");
+    assert_eq!(verified.reason.as_deref(), Some(functions::SAME_AS_DIRECT));
 
     let verified = verify_seeing(&rig, "5.6.7.8").await;
     assert!(!verified.ok);

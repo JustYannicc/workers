@@ -25,7 +25,7 @@ pub const ON_CHANGED_ID: &str = "tailscale::egress::on-changed";
 pub const USE_ID: &str = "tailscale::egress::use";
 
 const STATUS_DESC: &str = "Whether an egress route is up: its own userspace node runs, its exit node is in use and online. Returns the route's proxy (socks5h on loopback), which forwards only while the route is up and refuses otherwise, so traffic never leaves directly. `listening` says the worker holds the route's ports, bound as soon as the route is defined, so nothing else on the host answers there. Call it before sending through the route; when `up` is false, `reason` says why.";
-const VERIFY_DESC: &str = "Fetch the check page through an egress route and report the public address it saw, so a caller knows its traffic leaves at the exit node. The address must be one of the route's `expect_addresses`, or, when that list is empty, a public endpoint the route's own node sees for its exit node; `expected_by` says which. `ok` is false when the route is down, the fetch fails, the address matches neither, or nothing can prove it (an empty list never passes on its own).";
+const VERIFY_DESC: &str = "Fetch the check page through an egress route and report the public address it saw, so a caller knows its traffic leaves at the exit node. The address must be one of the route's `expect_addresses`, or, when that list is empty, a public endpoint the route's own node sees for its exit node; `expected_by` says which. The page is also fetched straight from this machine (`direct_address`). `ok` is false when the route is down, the fetch fails, the address matches neither, nothing can prove it (an empty list never passes on its own), or the route's address is this machine's own, so the exit node cannot be told apart.";
 const USE_DESC: &str = "Send an egress route through one of its exit nodes by hand, whatever its order says, for hold_minutes (default 60); exit_node null hands the route back to its settings. The address the route's traffic leaves from changes; while that node is down the route stays down.";
 const ON_CHANGED_DESC: &str = "Called with an egress route's state whenever it changes (up or down, exit node, reason). Observe it; only this worker calls it.";
 
@@ -64,6 +64,21 @@ pub struct VerifyOutput {
     pub expected_by: Option<ExpectedBy>,
     /// Why `ok` is false.
     pub reason: Option<String>,
+    /// The public address the check page saw when fetched straight from this machine, without
+    /// the route; null when that fetch failed or no address was seen through the route. When
+    /// it equals `address_seen`, the route cannot be told apart from this machine's own way
+    /// out (the exit node shares this machine's public address) and `ok` is false.
+    pub direct_address: Option<String>,
+}
+
+/// Why `verify` fails when the route's address is this machine's own.
+pub const SAME_AS_DIRECT: &str = "the route's exit address is the same as this machine's own; the exit node cannot be told apart";
+
+/// How long each fetch of the check page may take, through the route and straight out alike.
+const CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
+pub(super) fn check_timeout() -> std::time::Duration {
+    CHECK_TIMEOUT
 }
 
 pub fn catalog() -> Vec<FunctionSpec> {
@@ -273,6 +288,7 @@ pub async fn verify(egress: &Egress, input: RouteInput) -> Result<VerifyOutput, 
         exit_node: state.exit_node.name.clone(),
         expected_by: None,
         reason: Some(reason),
+        direct_address: None,
     };
     if !state.up {
         return Ok(fail(
@@ -303,12 +319,41 @@ pub async fn verify(egress: &Egress, input: RouteInput) -> Result<VerifyOutput, 
         Expected::List(route.expect_addresses.clone())
     };
     let verdict = exit_address::judge(&seen, &expected, &state.exit_node.name);
+    // An exit node that shares this machine's public address passes every check above while
+    // proving nothing: the same page fetched without the route says so.
+    let direct_address = direct_address(&settings.egress.check_url).await;
+    let same = direct_address
+        .as_deref()
+        .is_some_and(|direct| exit_address::same_address(direct, &seen));
     Ok(VerifyOutput {
-        ok: verdict.ok,
+        ok: verdict.ok && !same,
         route: input.route,
         address_seen: Some(seen),
         exit_node: state.exit_node.name,
         expected_by: verdict.expected_by,
-        reason: verdict.reason,
+        reason: if same {
+            Some(SAME_AS_DIRECT.to_string())
+        } else {
+            verdict.reason
+        },
+        direct_address,
     })
+}
+
+/// The address the check page sees when fetched straight from this machine, with no proxy and
+/// the same timeout as through the route; `None` when it cannot be fetched.
+async fn direct_address(check_url: &str) -> Option<String> {
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(CHECK_TIMEOUT)
+        .build()
+        .ok()?;
+    let answer = client.get(check_url).send().await.ok()?;
+    if !answer.status().is_success() {
+        return None;
+    }
+    let text = answer.text().await.ok()?;
+    let address: String = text.trim().chars().take(64).collect();
+    (!address.is_empty()).then_some(address)
 }

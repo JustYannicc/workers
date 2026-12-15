@@ -115,6 +115,15 @@ fn address_of(text: &str) -> Option<IpAddr> {
         .map(|ip| ip.to_canonical())
 }
 
+/// Whether two answers of the check page name the same address: equal as IP addresses (an
+/// IPv4-mapped one counts as its IPv4 address), or as text when either is not one.
+pub fn same_address(a: &str, b: &str) -> bool {
+    match (address_of(a), address_of(b)) {
+        (Some(a), Some(b)) => a == b,
+        _ => a.trim() == b.trim(),
+    }
+}
+
 /// Whether the check page's answer `seen` proves the route leaves where it should.
 pub fn judge(seen: &str, expected: &Expected, exit_node: &str) -> Verdict {
     let seen_ip = address_of(seen);
@@ -286,6 +295,15 @@ mod tests {
             Some("`5.6.7.8` is not a public endpoint the tailnet shows for `home` (1.2.3.4)")
         );
         assert!(!judge("not an address", &tailnet, "home").ok);
+    }
+
+    #[test]
+    fn the_same_address_is_the_same_however_it_is_written() {
+        assert!(same_address("1.2.3.4", " 1.2.3.4\n"));
+        assert!(same_address("::ffff:1.2.3.4", "1.2.3.4"));
+        assert!(same_address("2001:0db8::7", "2001:db8:0:0::7"));
+        assert!(!same_address("1.2.3.4", "1.2.3.5"));
+        assert!(same_address("not an address", "not an address"));
     }
 
     #[test]

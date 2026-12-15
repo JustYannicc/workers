@@ -1019,7 +1019,7 @@ impl Egress {
         let client = reqwest::Client::builder()
             .proxy(reqwest::Proxy::all(proxy_url(port)).map_err(|e| format!("api_error: {e}"))?)
             .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(15))
+            .timeout(functions::check_timeout())
             .build()
             .map_err(|e| format!("api_error: {e}"))?;
         *cached = Some((port, client.clone()));
