@@ -1,17 +1,23 @@
 //! Keeps the launcher's file in step with the settings, and restarts each worker whose way out
 //! changed, so it starts again inside (or outside) its route.
 //!
-//! A restart is pending until `compose::restart` answers that it happened: one that fails is
-//! tried again on every later pass. Restarts run beside the pass, never inside it, so steering
-//! the routes never waits on them.
+//! A restart is pending until `compose::restart` answers that it happened. Each worker's restart
+//! runs beside the pass, never inside it, so steering the routes never waits on it, and has a
+//! timeout of its own (`egress.restart_timeout_seconds`): Compose stops a worker and waits for it
+//! before starting it again, which can take far longer than an ordinary engine call. While one
+//! is in flight no second one starts for that worker, and after one fails the next waits 10 s,
+//! doubling up to 5 minutes, so a slow Compose is never asked to restart a worker over and over.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::json;
-use tokio::task::{JoinHandle, JoinSet};
+use tokio::task::JoinHandle;
+use tokio::time::Instant;
 
 use super::file::{self, AssignmentsFile};
 use crate::api::EngineCall;
@@ -20,6 +26,53 @@ use crate::egress::config::EgressConfig;
 /// Workers waiting for a restart, each with the number of the change that asked for it, so a
 /// restart that began before a later change does not settle that one.
 type Pending = Arc<Mutex<BTreeMap<String, u64>>>;
+
+/// Asks Compose to restart a worker, waiting up to the given time for its answer.
+pub type RestartCall = Arc<
+    dyn Fn(String, Duration) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send>>
+        + Send
+        + Sync,
+>;
+
+/// `compose::restart` through `engine`, whose own timeout bounds it; the caller's bounds it too.
+pub fn restart_through(engine: EngineCall) -> RestartCall {
+    Arc::new(move |worker: String, _| {
+        let engine = engine.clone();
+        Box::pin(async move {
+            engine(
+                "compose::restart".to_string(),
+                json!({ "container": worker }),
+            )
+            .await
+            .map(|_| ())
+        })
+    })
+}
+
+/// The first pause after a failed restart.
+pub const RESTART_BACKOFF: Duration = Duration::from_secs(10);
+/// The longest pause after failed restarts.
+pub const RESTART_BACKOFF_MAX: Duration = Duration::from_secs(300);
+
+/// The pause after `failures` failed restarts in a row.
+pub fn restart_backoff(failures: u32) -> Duration {
+    RESTART_BACKOFF
+        .saturating_mul(1 << failures.saturating_sub(1).min(5))
+        .min(RESTART_BACKOFF_MAX)
+}
+
+/// What is known of one worker's restarts.
+#[derive(Default)]
+struct Restarts {
+    /// Workers whose restart is in flight.
+    in_flight: HashSet<String>,
+    /// Workers whose last restarts failed: how many in a row, and when the next may start.
+    failed: HashMap<String, (u32, Instant)>,
+    /// Why each worker's last restart failed, logged once until it changes.
+    said: HashMap<String, String>,
+    /// The restart tasks, for [`LaunchFile::settled`].
+    tasks: Vec<JoinHandle<()>>,
+}
 
 pub struct LaunchFile {
     path: PathBuf,
@@ -30,10 +83,9 @@ pub struct LaunchFile {
     pending: Pending,
     /// Counts the changes that asked for restarts.
     changes: Mutex<u64>,
-    /// The restarts under way.
-    restarting: Mutex<Option<JoinHandle<()>>>,
-    /// Why each worker's last restart failed, logged once until it changes.
-    restart_failed: Arc<Mutex<HashMap<String, String>>>,
+    restarts: Arc<Mutex<Restarts>>,
+    /// How a restart is asked for; `None`: `compose::restart` over the pass's engine.
+    restart: Option<RestartCall>,
 }
 
 impl LaunchFile {
@@ -44,9 +96,15 @@ impl LaunchFile {
             failed: Mutex::new(None),
             pending: Arc::default(),
             changes: Mutex::new(0),
-            restarting: Mutex::new(None),
-            restart_failed: Arc::default(),
+            restarts: Arc::default(),
+            restart: None,
         }
+    }
+
+    /// Asks for restarts through `restart` instead of the pass's engine.
+    pub fn with_restart(mut self, restart: RestartCall) -> Self {
+        self.restart = Some(restart);
+        self
     }
 
     pub fn path(&self) -> &Path {
@@ -64,7 +122,12 @@ impl LaunchFile {
     /// fails is tried again on the next pass.
     pub async fn sync(&self, settings: &EgressConfig, engine: &EngineCall) {
         self.write(settings);
-        self.restart_pending(engine);
+        let restart = self
+            .restart
+            .clone()
+            .unwrap_or_else(|| restart_through(engine.clone()));
+        let timeout = Duration::from_secs(settings.restart_timeout_seconds.max(1));
+        self.restart_pending(&restart, timeout);
     }
 
     fn write(&self, settings: &EgressConfig) {
@@ -118,11 +181,9 @@ impl LaunchFile {
         }
     }
 
-    fn restart_pending(&self, engine: &EngineCall) {
-        let mut restarting = self.restarting.lock().unwrap();
-        if restarting.as_ref().is_some_and(|task| !task.is_finished()) {
-            return;
-        }
+    /// Starts the restart of each pending worker that has none in flight and is not waiting
+    /// after a failure.
+    fn restart_pending(&self, restart: &RestartCall, timeout: Duration) {
         let asked: Vec<(String, u64)> = self
             .pending
             .lock()
@@ -130,60 +191,79 @@ impl LaunchFile {
             .iter()
             .map(|(worker, change)| (worker.clone(), *change))
             .collect();
-        if asked.is_empty() {
-            return;
-        }
-        let (engine, pending, failed) = (
-            engine.clone(),
-            self.pending.clone(),
-            self.restart_failed.clone(),
-        );
-        *restarting = Some(tokio::spawn(async move {
-            let mut restarts = JoinSet::new();
-            for (worker, change) in asked {
-                let engine = engine.clone();
-                restarts.spawn(async move {
-                    let answer = engine(
-                        "compose::restart".to_string(),
-                        json!({ "container": worker }),
-                    )
-                    .await;
-                    (worker, change, answer)
-                });
+        let mut restarts = self.restarts.lock().unwrap();
+        restarts.tasks.retain(|task| !task.is_finished());
+        let now = Instant::now();
+        for (worker, change) in asked {
+            if restarts.in_flight.contains(&worker)
+                || restarts
+                    .failed
+                    .get(&worker)
+                    .is_some_and(|(_, next)| now < *next)
+            {
+                continue;
             }
-            while let Some(done) = restarts.join_next().await {
-                let Ok((worker, change, answer)) = done else {
-                    continue;
+            restarts.in_flight.insert(worker.clone());
+            let (restart, pending, state) =
+                (restart.clone(), self.pending.clone(), self.restarts.clone());
+            restarts.tasks.push(tokio::spawn(async move {
+                let answer = match tokio::time::timeout(timeout, restart(worker.clone(), timeout))
+                    .await
+                {
+                    Ok(answer) => answer,
+                    Err(_) => Err(format!(
+                        "compose::restart did not answer within {} s (egress.restart_timeout_seconds)",
+                        timeout.as_secs()
+                    )),
                 };
-                match answer {
-                    Ok(_) => {
-                        let mut pending = pending.lock().unwrap();
-                        if pending.get(&worker) == Some(&change) {
-                            pending.remove(&worker);
-                        }
-                        failed.lock().unwrap().remove(&worker);
-                        tracing::info!(worker, "restarted: its egress assignment changed");
-                    }
-                    Err(error) => {
-                        let previous = failed.lock().unwrap().insert(worker.clone(), error.clone());
-                        if previous.as_ref() != Some(&error) {
-                            tracing::warn!(
-                                worker,
-                                %error,
-                                "its egress assignment changed, but it could not be restarted; it keeps its old way out, and the restart is tried again on the next pass"
-                            );
-                        }
-                    }
-                }
-            }
-        }));
+                settle(&worker, change, answer, &pending, &state);
+            }));
+        }
     }
 
     /// Waits for the restarts under way, if any.
     pub async fn settled(&self) {
-        let task = self.restarting.lock().unwrap().take();
-        if let Some(task) = task {
+        let tasks = std::mem::take(&mut self.restarts.lock().unwrap().tasks);
+        for task in tasks {
             let _ = task.await;
+        }
+    }
+}
+
+/// Records how `worker`'s restart for change `change` ended.
+fn settle(
+    worker: &str,
+    change: u64,
+    answer: Result<(), String>,
+    pending: &Pending,
+    state: &Mutex<Restarts>,
+) {
+    let mut restarts = state.lock().unwrap();
+    restarts.in_flight.remove(worker);
+    match answer {
+        Ok(()) => {
+            let mut pending = pending.lock().unwrap();
+            if pending.get(worker) == Some(&change) {
+                pending.remove(worker);
+            }
+            restarts.failed.remove(worker);
+            restarts.said.remove(worker);
+            tracing::info!(worker, "restarted: its egress assignment changed");
+        }
+        Err(error) => {
+            let failures = restarts.failed.get(worker).map_or(0, |(n, _)| *n) + 1;
+            let wait = restart_backoff(failures);
+            restarts
+                .failed
+                .insert(worker.to_string(), (failures, Instant::now() + wait));
+            if restarts.said.insert(worker.to_string(), error.clone()).as_ref() != Some(&error) {
+                tracing::warn!(
+                    worker,
+                    %error,
+                    retry_in_seconds = wait.as_secs(),
+                    "its egress assignment changed, but it could not be restarted; it keeps its old way out, and the restart is tried again"
+                );
+            }
         }
     }
 }
@@ -198,4 +278,15 @@ fn ensure_state_root(root: &Path) -> std::io::Result<PathBuf> {
         std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700))?;
     }
     root.canonicalize()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_pause_after_failed_restarts_doubles_from_ten_seconds_to_five_minutes() {
+        let pauses: Vec<u64> = (1..=8).map(|n| restart_backoff(n).as_secs()).collect();
+        assert_eq!(pauses, [10, 20, 40, 80, 160, 300, 300, 300]);
+    }
 }

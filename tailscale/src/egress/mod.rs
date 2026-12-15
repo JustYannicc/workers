@@ -245,6 +245,14 @@ impl Egress {
         self
     }
 
+    /// Asks Compose for restarts through `restart`, with its own timeout, instead of an ordinary
+    /// engine call.
+    pub fn with_restart(mut self, restart: assignments::sync::RestartCall) -> Self {
+        let path = self.launch.path().to_path_buf();
+        self.launch = LaunchFile::new(path).with_restart(restart);
+        self
+    }
+
     /// Where the launcher's file is written.
     pub fn assignments_file(&self) -> &Path {
         self.launch.path()

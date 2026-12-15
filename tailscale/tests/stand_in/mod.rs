@@ -26,10 +26,14 @@ pub struct Engine {
     pub calls: Vec<(String, Value)>,
     /// The worker's own settings entry (`configuration::get` / `set`).
     pub config: Option<Value>,
-    /// Containers `compose::restart` was asked to restart, in order.
+    /// Containers `compose::restart` restarted, in order, once it answered.
     pub restarted: Vec<String>,
+    /// Containers `compose::restart` was asked to restart, in order, as each call began.
+    pub restart_asked: Vec<String>,
     /// `compose::restart` fails while this is set (Compose is unreachable).
     pub restart_fails: bool,
+    /// `compose::restart` takes this long to answer (Compose stopping a slow worker).
+    pub restart_takes: Option<std::time::Duration>,
 }
 
 pub type Shared = Arc<Mutex<Engine>>;
@@ -37,7 +41,20 @@ pub type Shared = Arc<Mutex<Engine>>;
 pub fn engine(shared: Shared) -> EngineCall {
     Arc::new(move |function_id: String, payload: Value| {
         let shared = shared.clone();
-        Box::pin(async move { answer(&shared, &function_id, payload) })
+        Box::pin(async move {
+            if function_id == "compose::restart" {
+                let takes = {
+                    let mut engine = shared.lock().unwrap();
+                    let container = payload["container"].as_str().unwrap_or_default();
+                    engine.restart_asked.push(container.to_string());
+                    engine.restart_takes
+                };
+                if let Some(takes) = takes {
+                    tokio::time::sleep(takes).await;
+                }
+            }
+            answer(&shared, &function_id, payload)
+        })
     })
 }
 

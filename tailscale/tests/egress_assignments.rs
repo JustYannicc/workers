@@ -10,6 +10,7 @@ mod stand_in;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use serde_json::json;
 use tailscale::config::WorkerConfig;
@@ -297,8 +298,8 @@ async fn a_pass_writes_the_launchers_file_and_restarts_each_worker_it_moved() {
     assert_eq!(stamped.assignments.len(), 1);
 }
 
-#[tokio::test]
-async fn a_restart_that_fails_stays_pending_and_is_tried_again() {
+#[tokio::test(start_paused = true)]
+async fn a_restart_that_fails_stays_pending_and_is_tried_again_after_a_pause() {
     let rig = rig_with(home(1055, 1056));
     pass(&rig).await;
     rig.engine.lock().unwrap().restart_fails = true;
@@ -311,16 +312,70 @@ async fn a_restart_that_fails_stays_pending_and_is_tried_again() {
     assert_eq!(rig.egress.pending_restarts(), ["scraper"]);
     let listed = assignments::list(&rig.egress, ListAssignmentsInput {});
     assert!(listed.assignments[0].restart_pending);
+    assert_eq!(asked(&rig), ["scraper"]);
 
-    // The file is written already: only the restart is left, and the next pass asks again.
+    // The file is written already: only the restart is left. The next pass waits 10 s after
+    // the failure, then asks again; after a second failure it waits 20 s.
     pass(&rig).await;
-    assert!(restarted(&rig).is_empty());
+    assert!(asked(&rig).is_empty(), "not within 10 s of the failure");
+    tokio::time::advance(Duration::from_secs(10)).await;
+    pass(&rig).await;
+    assert_eq!(asked(&rig), ["scraper"]);
+    tokio::time::advance(Duration::from_secs(10)).await;
+    pass(&rig).await;
+    assert!(asked(&rig).is_empty(), "the pause doubled");
+    tokio::time::advance(Duration::from_secs(10)).await;
     rig.engine.lock().unwrap().restart_fails = false;
     pass(&rig).await;
     assert_eq!(restarted(&rig), ["scraper"]);
     assert!(rig.egress.pending_restarts().is_empty());
     pass(&rig).await;
     assert!(restarted(&rig).is_empty(), "restarted once");
+}
+
+fn asked(rig: &Rig) -> Vec<String> {
+    std::mem::take(&mut rig.engine.lock().unwrap().restart_asked)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_slow_restart_is_not_asked_again_while_it_runs_and_has_a_timeout_of_its_own() {
+    let rig = rig_with(home(1055, 1056));
+    pass(&rig).await;
+    // Compose takes 30 s to stop and start the worker: far past an ordinary call's 5 s, within
+    // the restart's own 60 s.
+    rig.engine.lock().unwrap().restart_takes = Some(Duration::from_secs(30));
+    assignments::set(&rig.egress, assign("scraper", "home", None))
+        .await
+        .unwrap();
+    reload(&rig);
+    for _ in 0..5 {
+        rig.egress.tick().await;
+        tokio::time::advance(Duration::from_secs(5)).await;
+    }
+    rig.egress.restarts_settled().await;
+    assert_eq!(asked(&rig), ["scraper"], "asked once while it ran");
+    assert_eq!(restarted(&rig), ["scraper"]);
+    assert!(rig.egress.pending_restarts().is_empty());
+
+    // One that takes longer than the restart's timeout fails, and is not asked again at once.
+    assignments::remove(
+        &rig.egress,
+        UnassignInput {
+            worker: "scraper".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let mut value = stored(&rig);
+    value["egress"]["restart_timeout_seconds"] = json!(20);
+    rig.engine.lock().unwrap().config = Some(value);
+    reload(&rig);
+    pass(&rig).await;
+    assert_eq!(asked(&rig), ["scraper"]);
+    assert!(restarted(&rig).is_empty(), "timed out after 20 s");
+    assert_eq!(rig.egress.pending_restarts(), ["scraper"]);
+    pass(&rig).await;
+    assert!(asked(&rig).is_empty(), "waits after the failure");
 }
 
 #[tokio::test]

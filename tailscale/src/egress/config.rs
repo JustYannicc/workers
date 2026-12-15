@@ -28,6 +28,9 @@ pub struct EgressConfig {
     /// Workers that must never be routed, by name, each with why (one that listens on the host's
     /// loopback for others, an engine's in-process worker). An assignment for one is refused.
     pub unroutable: BTreeMap<String, String>,
+    /// How long `compose::restart` of a worker whose way out changed may take, in seconds:
+    /// Compose stops the worker and waits for it before starting it again.
+    pub restart_timeout_seconds: u64,
 }
 
 impl Default for EgressConfig {
@@ -40,6 +43,7 @@ impl Default for EgressConfig {
             check_url: "https://api.ipify.org".to_string(),
             assignments: BTreeMap::new(),
             unroutable: BTreeMap::new(),
+            restart_timeout_seconds: 60,
         }
     }
 }
@@ -140,6 +144,9 @@ impl EgressConfig {
         }
         if self.check_seconds == 0 {
             return Err("egress.check_seconds must be greater than zero".to_string());
+        }
+        if !(1..=3600).contains(&self.restart_timeout_seconds) {
+            return Err("egress.restart_timeout_seconds is 1 to 3600".to_string());
         }
         if !self.check_url.is_empty() {
             let url = url::Url::parse(&self.check_url)

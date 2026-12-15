@@ -52,6 +52,25 @@ pub fn engine(iii: IIIClient) -> EngineCall {
     })
 }
 
+/// `compose::restart` over the worker's engine connection, with the timeout it is given rather
+/// than an ordinary call's five seconds.
+pub fn restart(iii: IIIClient) -> crate::egress::assignments::sync::RestartCall {
+    Arc::new(move |worker: String, timeout: Duration| {
+        let iii = iii.clone();
+        Box::pin(async move {
+            iii.call(CallRequest {
+                function_id: "compose::restart".to_string(),
+                payload: serde_json::json!({ "container": worker }),
+                action: None,
+                timeout_ms: Some(timeout.as_millis().try_into().unwrap_or(u64::MAX)),
+            })
+            .await
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+        })
+    })
+}
+
 /// A request to the admin API. `path` is relative to `/api/v2` and starts with `/`.
 #[derive(Debug, Clone)]
 pub struct Request {
