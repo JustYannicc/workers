@@ -1038,8 +1038,7 @@ impl RawPage {
                 }
             };
             let session = client.session(session_id);
-            let events = session.subscribe();
-            initialize_page(&session, options, stealth).await?;
+            let events = initialize_page(&session, options, stealth).await?;
             Ok((session, events))
         }
         .await;
@@ -1963,7 +1962,11 @@ async fn initialize_page(
     page: &CdpSession,
     options: &RawBrowserOptions,
     stealth: bool,
-) -> Result<(), String> {
+) -> Result<EventReceiver, String> {
+    // This receiver is the page's main-frame listener. Subscribe before any
+    // command can enable Fetch so a request paused immediately is still
+    // delivered to RawPage and resumed or failed.
+    let main_frame_events = page.subscribe();
     for (method, params) in [
         ("Page.enable", json!({})),
         ("Page.getFrameTree", json!({})),
@@ -2089,7 +2092,7 @@ async fn initialize_page(
         .map_err(|e| e.to_string())?
         .await
         .map_err(|e| e.to_string())?;
-    Ok(())
+    Ok(main_frame_events)
 }
 
 fn referer(options: &RawBrowserOptions) -> String {
@@ -2649,6 +2652,109 @@ mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn subscribes_before_fetch_enable_and_handles_the_first_paused_request() {
+        use std::io::{Read, Write};
+        use std::os::unix::net::UnixStream;
+        use std::sync::Mutex;
+
+        fn read_message(stream: &mut UnixStream) -> Value {
+            let mut frame = Vec::new();
+            loop {
+                let mut byte = [0u8; 1];
+                stream.read_exact(&mut byte).unwrap();
+                if byte[0] == 0 {
+                    return serde_json::from_slice(&frame).unwrap();
+                }
+                frame.push(byte[0]);
+            }
+        }
+
+        fn write_message(stream: &mut UnixStream, message: Value) {
+            let mut frame = serde_json::to_vec(&message).unwrap();
+            frame.push(0);
+            stream.write_all(&frame).unwrap();
+        }
+
+        let (client_stream, mut server_stream) = UnixStream::pair().unwrap();
+        let client =
+            CdpClient::from_pipe(client_stream.try_clone().unwrap(), client_stream, None).unwrap();
+        let methods = Arc::new(Mutex::new(Vec::new()));
+        let recorded_methods = methods.clone();
+        let server = std::thread::spawn(move || {
+            loop {
+                let command = read_message(&mut server_stream);
+                let method = command["method"].as_str().unwrap().to_string();
+                recorded_methods.lock().unwrap().push(method.clone());
+                let id = command["id"].as_u64().unwrap();
+                if method == "Fetch.enable" {
+                    write_message(
+                        &mut server_stream,
+                        json!({
+                            "method": "Fetch.requestPaused",
+                            "sessionId": "main-session",
+                            "params": {
+                                "requestId": "paused-1",
+                                "resourceType": "Image",
+                                "request": {"url": "https://example.test/image"}
+                            }
+                        }),
+                    );
+                }
+                let result = if method == "Target.createTarget" {
+                    json!({"targetId": "target-1"})
+                } else {
+                    json!({})
+                };
+                write_message(&mut server_stream, json!({"id": id, "result": result}));
+                if method == "Target.createTarget" {
+                    write_message(
+                        &mut server_stream,
+                        json!({
+                            "method": "Target.attachedToTarget",
+                            "params": {
+                                "sessionId": "main-session",
+                                "targetInfo": {"targetId": "target-1", "type": "page"}
+                            }
+                        }),
+                    );
+                }
+                if method == "Fetch.failRequest" {
+                    break;
+                }
+            }
+        });
+
+        let options =
+            RawBrowserOptions::from_payload(&json!({"disable_resources": true, "timeout": 2000.0}))
+                .unwrap();
+        let mut page = tokio::time::timeout(
+            Duration::from_secs(4),
+            RawPage::open(&client, None, &options, false),
+        )
+        .await
+        .expect("RawPage.open timed out")
+        .unwrap();
+        let event = tokio::time::timeout(Duration::from_secs(1), page.events.recv())
+            .await
+            .expect("Fetch.requestPaused was lost")
+            .unwrap();
+        assert_eq!(event.method, "Fetch.requestPaused");
+        page.intercept(&event, &options).await.unwrap();
+        assert!(
+            methods
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|method| method == "Fetch.failRequest")
+        );
+
+        drop(page);
+        server.join().unwrap();
+        client.close().unwrap();
+    }
 
     #[test]
     fn validates_defaults_and_safe_refusals() {
