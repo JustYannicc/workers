@@ -4,9 +4,12 @@
 # the container's loopback. Shows that an unassigned command keeps its pid (exec), that a routed
 # one reaches the engine's port and its proxy front and nothing else (no other loopback port, no
 # other address, no name server), that its front sends allowed destinations straight out and the
-# rest to its route's gates, that refusals exit with their documented codes, and that SIGTERM
-# reaches the worker once. Then it tries each way out a routed worker might take and prints the
-# escapes table: case, command, result.
+# rest to its route's gates (only while the gate port's listener is this user's own), that
+# refusals exit with their documented codes, that SIGTERM, SIGHUP and SIGQUIT reach the worker
+# once, and that the worker keeps the signal mask it was started with. Then it tries each way
+# out a routed worker might take (the host's System V IPC, POSIX message queues and syslog
+# socket among them, and a gate port another user took) and prints the escapes table: case,
+# command, result.
 #
 # Needs Docker. Not part of `cargo test`. Run from anywhere:
 #

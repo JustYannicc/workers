@@ -43,7 +43,7 @@ python3 /opt/egress/servers.py banner:engine=127.0.0.1:49300 \
 servers=$!
 /opt/egress/direct_fallback 41057 41058 >"$HOME/fallback.log" 2>&1 &
 fallback=$!
-trap 'kill $servers $fallback 2>/dev/null; rm -rf "$state" "$routes"' EXIT
+trap 'kill $servers $fallback 2>/dev/null; rm -rf "$state" "$routes" /tmp/egress-cwd; ipcrm --all=shm 2>/dev/null; rm -f /dev/mqueue/egress-proof' EXIT
 for _ in $(seq 100); do
   grep -q ready "$HOME/servers.log" 2>/dev/null && grep -q ready "$HOME/fallback.log" 2>/dev/null && break
   sleep 0.1
@@ -55,10 +55,14 @@ cat >"$file" <<JSON
   "state_root": "$routes",
   "routes": {
     "home": { "socks5_port": 41055, "http_port": 41056,
-              "direct": { "socks5_port": 41057, "http_port": 41058 } }
+              "direct": { "socks5_port": 41057, "http_port": 41058 } },
+    "stolen": { "socks5_port": 41065, "http_port": 41066 },
+    "stopped": { "socks5_port": 41075, "http_port": 41076 }
   },
   "assignments": {
-    "scraper": { "route": "home", "on_down": "fail", "allow_direct": ["$host_ip:41097"] },
+    "scraper": { "route": "home", "on_down": "fail", "allow_direct": ["$host_ip:41097", "allowed.test:41097"] },
+    "victim": { "route": "stolen", "on_down": "fail" },
+    "orphan": { "route": "stopped", "on_down": "fail" },
     "fetcher": { "route": "home", "on_down": "direct" },
     "lost": { "route": "gone", "on_down": "fail" },
     "dangling": { "route": "home", "on_down": "fail",
@@ -295,6 +299,83 @@ row "allow_direct: another port, SOCKS5" "curl -x \$ALL_PROXY http://$host_ip:41
 out=$(run fetcher 'curl -sS --max-time 5 --noproxy "" -x "$HTTP_PROXY" http://$HOST_IP:41097/' 2>&1)
 row "allow_direct: the same host:port from a worker without it" "curl http://$host_ip:41097/ (fetcher)" "$out"
 case "$out" in "refused: $host_ip:41097 is not a public address"*) ok "not allowed for another worker: $out" ;; *) bad "fetcher allowed: $out" ;; esac
+
+out=$(run scraper 'curl -sS --max-time 5 http://ALLOWED.TEST.:41097/' 2>&1)
+row "allow_direct by name, asked in another spelling" "curl http://ALLOWED.TEST.:41097/ (allowed: allowed.test:41097)" "$out"
+[ "$out" = "allowed GET / HTTP/1.1" ] && ok "dialled as the entry spells it, not as asked: $out" || bad "spelling: $out"
+out=$(getent hosts ALLOWED.TEST. >/dev/null && echo resolves || echo "does not resolve on the host")
+row "that spelling, resolved on the host (control)" "getent hosts ALLOWED.TEST." "$out"
+
+echo "== a gate port another user holds"
+out=$(curl -sS --max-time 5 -x http://127.0.0.1:41066 http://example.com/ 2>&1 | first)
+row "the other user's listener on the gate port, from the host (control)" "curl -x http://127.0.0.1:41066 http://example.com/" "$out"
+case "$out" in "intruder-http"*) ok "uid 1001 holds 41066: $out" ;; *) bad "intruder: $out" ;; esac
+out=$(run victim 'curl -sS --max-time 5 http://example.com/' 2>&1)
+row "a gate port held by another uid (HTTP proxy)" "curl http://example.com/ (route stolen: 41066 held by uid 1001)" "$out"
+case "$out" in *"gate port 41066 is held by uid 1001"*) ok "refused, not relayed: $out" ;; *) bad "stolen http: $out" ;; esac
+out=$(run victim 'curl -sS --max-time 5 -x "$ALL_PROXY" http://example.com/' 2>&1)
+row "a gate port held by another uid (SOCKS5)" "curl -x \$ALL_PROXY http://example.com/ (41065 held by uid 1001)" "$out"
+case "$out" in *"(2)"*) ok "refused (reply 2): $out" ;; *) bad "stolen socks: $out" ;; esac
+grep -q '"failures": 1' "$state/egress-traffic/victim.json" && ok "counted as a failure: $(tr -d ' \n' <"$state/egress-traffic/victim.json")" || bad "victim counts: $(cat "$state/egress-traffic/victim.json" 2>&1)"
+out=$(run orphan 'curl -sS --max-time 5 http://example.com/' 2>&1)
+row "a gate port nobody holds (the tailscale worker stopped)" "curl http://example.com/ (route stopped)" "$out"
+case "$out" in *"nothing listens on gate port 41076"*) ok "refused: $out" ;; *) bad "orphan: $out" ;; esac
+
+echo "== IPC, syslog and the working folder"
+ipcmk -M 4096 >/dev/null && out=$(ipcs -m | awk '$1 ~ /^0x/' | wc -l)
+row "System V shared memory of the host, same uid (control)" 'ipcmk -M 4096; ipcs -m' "$out segment(s), one of uid $(id -u)"
+[ "$out" -ge 1 ] && ok "the host lists $out segment(s)" || bad "ipcmk: $out"
+out=$(run scraper "ipcs -m | awk '\$1 ~ /^0x/' | wc -l" 2>&1)
+row "System V shared memory, from a routed worker" 'ipcs -m' "$out segment(s)"
+[ "$out" = 0 ] && ok "the host's segments are not visible inside" || bad "shm inside: $out"
+python3 -c '
+import ctypes, os
+rt = ctypes.CDLL("librt.so.1", use_errno=True)
+fd = rt.mq_open(b"/egress-proof", os.O_CREAT | os.O_RDWR, 0o600, None)
+print("created" if fd >= 0 else "errno %d" % ctypes.get_errno())' >"$HOME/mq.out" 2>&1
+out=$(cat "$HOME/mq.out"; ls -A /dev/mqueue 2>&1)
+row "a POSIX message queue of the host, same uid (control)" 'mq_open("/egress-proof", O_CREAT); ls -A /dev/mqueue' "$out"
+case "$out" in *egress-proof*) ok "the host lists it: $(echo $out)" ;; *) bad "mqueue: $out" ;; esac
+out=$(run scraper 'ls -A /dev/mqueue; echo "($(ls -A /dev/mqueue | wc -l) entries)"' 2>&1)
+row "POSIX message queues, from a routed worker" 'ls -A /dev/mqueue' "$out"
+[ "$out" = "(0 entries)" ] && ok "a fresh /dev/mqueue: $out" || bad "mqueue inside: $out"
+out=$(python3 "$HOME/unix.py" /dev/log)
+row "the host's syslog socket, from the host (control)" 'python3 unix.py /dev/log' "$out"
+[ "$out" = syslog ] && ok "the syslog stand-in answers on the host" || bad "host syslog: $out"
+out=$(run scraper "python3 $HOME/unix.py /dev/log" 2>&1)
+row "the host's syslog socket, from a routed worker" 'python3 unix.py /dev/log' "$out"
+[ "$out" != syslog ] && ok "/dev/log is masked: $out" || bad "syslog: $out"
+mkdir -p /tmp/egress-cwd
+out=$(cd /tmp/egress-cwd && run scraper 'echo STARTED' 2>&1)
+code=$?
+row "a working folder under a mask" "cd /tmp/egress-cwd; egress-run ... -- 'echo STARTED'" "exit $code: $out"
+[ $code = 78 ] && ! grep -q STARTED <<<"$out" && ok "refused, exit 78: $out" || bad "cwd under a mask: exit $code: $out"
+
+echo "== signals and the signal mask"
+cat >"$HOME/blocked.py" <<'PY'
+# Starts the launcher with SIGUSR1 blocked, as a parent that blocks it would.
+import os, signal, sys
+signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGUSR1})
+os.execvp(sys.argv[1], sys.argv[1:])
+PY
+mask='grep SigBlk /proc/self/status'
+for worker in plain scraper; do
+  out=$(III_WORKER_NAME=$worker python3 "$HOME/blocked.py" "$bin" egress-run --assignments "$file" -- "$mask" 2>&1)
+  # SIGUSR1 is signal 10: bit 9, 0x200.
+  case "$out" in *SigBlk:*[2367abef]??) ok "$worker keeps the blocked SIGUSR1 it was started with: $out" ;; *) bad "$worker mask: $out" ;; esac
+done
+for sig in HUP QUIT; do
+  III_WORKER_NAME=scraper "$bin" egress-run --assignments "$file" -- \
+    "trap 'echo got-$sig; exit 3' $sig; echo started; i=0; while [ \$i -lt 50 ]; do sleep 0.1; i=\$((i+1)); done; exit 9" \
+    >"$HOME/sig.out" 2>&1 &
+  launcher=$!
+  for _ in $(seq 100); do grep -q started "$HOME/sig.out" && break; sleep 0.1; done
+  kill -$sig $launcher
+  wait $launcher
+  code=$?
+  [ $code = 3 ] && grep -q "got-$sig" "$HOME/sig.out" && ok "SIG$sig to the launcher reaches the worker, which exits on its own: exit $code" \
+    || bad "SIG$sig: exit $code: $(cat "$HOME/sig.out")"
+done
 
 command -v pgrep >/dev/null || bad "pgrep is missing"
 leftover=$(pgrep -u "$(id -u)" -f 'egress-run|sleep' || true)

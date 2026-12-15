@@ -15,7 +15,7 @@ if [ ! -f ui/dist/page.js ]; then
 fi
 
 echo "== build ($(rustc --version), $(unshare --version))"
-unshare --help | grep -E -- '--(user|map-root-user|net|mount|pid|fork|mount-proc|kill-child)\b' | sed 's/^/   /'
+unshare --help | grep -E -- '--(user|map-root-user|net|mount|ipc|uts|pid|fork|mount-proc|kill-child)\b' | sed 's/^/   /'
 cargo build --locked --bin tailscale --example direct_fallback 2>&1 | tail -n 2
 if [ -n "${CLIPPY:-}" ]; then
   echo "== clippy (linux)"
@@ -28,8 +28,20 @@ install -m 0755 "$CARGO_TARGET_DIR/debug/tailscale" /opt/egress/tailscale
 install -m 0755 "$CARGO_TARGET_DIR/debug/examples/direct_fallback" /opt/egress/direct_fallback
 install -m 0755 tests/egress_run/scenario.sh tests/egress_run/servers.py /opt/egress/
 useradd --create-home --uid 1000 runner 2>/dev/null || true
+useradd --create-home --uid 1001 intruder 2>/dev/null || true
 # Where a host resolver's socket would be (nscd); the scenario serves a stand-in there.
 install -d -o runner -g runner /run/nscd
+# The host's syslog socket, which root serves for everyone.
+python3 /opt/egress/servers.py unix:syslog=/dev/log >/tmp/syslog.log 2>&1 &
+for _ in $(seq 50); do [ -S /dev/log ] && break; sleep 0.1; done
+chmod 666 /dev/log
+# A name that resolves on the host only, for an allow_direct entry given by name.
+echo "$(hostname -I | awk '{print $1}') allowed.test" >>/etc/hosts
+# Another user takes a route's gate ports while the tailscale worker is not running.
+setpriv --reuid=1001 --regid=1001 --init-groups --reset-env \
+  python3 /opt/egress/servers.py socks:intruder-socks5=127.0.0.1:41065 http:intruder-http=127.0.0.1:41066 \
+  >/tmp/intruder.log 2>&1 &
+for _ in $(seq 50); do grep -q ready /tmp/intruder.log 2>/dev/null && break; sleep 0.1; done
 echo "== scenario, as $(id -un 1000) (uid 1000)"
 exec setpriv --reuid=1000 --regid=1000 --init-groups --reset-env \
   env PATH=/usr/local/bin:/usr/bin:/bin HOME=/home/runner bash /opt/egress/scenario.sh
