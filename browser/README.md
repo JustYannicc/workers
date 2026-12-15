@@ -179,6 +179,11 @@ opened by those processes. Keep it off for signed-in sessions. Restart
 existing browsers when changing the setting. Linux root requires the same opt-in for every executable. Prefer running
 as a non-root user.
 
+Chromium status reports whether this build supports Scrapling compatibility
+mode in `scrapling_compat_supported`. Safe mode rejects all `extra_flags`.
+Compatibility mode accepts only `--hide-scrollbars`, `--mute-audio`,
+`--no-pings`, `--disable-webgl` and `--disable-webgl2`, without values.
+
 When nothing is found, session calls fail with an
 error that starts with `chromium_missing:` and says how to fix it; the ADE
 recognises the marker and offers the install.
