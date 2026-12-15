@@ -374,8 +374,8 @@ fn summarize(
                 (true, None) => "Open a new incognito blank tab".to_string(),
                 (false, None) => "Open a new blank tab".to_string(),
             };
-            if requested_url.is_some_and(address_is_private) {
-                line.push_str(" (a device on your own network)");
+            if let Some(note) = requested_url.and_then(address_note) {
+                line.push_str(&format!(" ({note})"));
             }
             if let Some(proxy_host) = string(arguments, "proxy").and_then(safe_proxy_host) {
                 line.push_str(&format!(" through proxy {proxy_host}"));
@@ -401,8 +401,8 @@ fn summarize(
                 Some(current) => format!("Go to {url} in tab {tab} (currently {current})"),
                 None => format!("Go to {url} in tab {tab}"),
             };
-            if string(arguments, "url").is_some_and(address_is_private) {
-                line.push_str(" (a device on your own network)");
+            if let Some(note) = string(arguments, "url").and_then(address_note) {
+                line.push_str(&format!(" ({note})"));
             }
             line
         }
@@ -727,20 +727,41 @@ fn safe_proxy_host(raw: &str) -> Option<String> {
 }
 
 /// Local boundary for the browser's address classification.
-fn address_is_private(raw_url: &str) -> bool {
+fn address_note(raw_url: &str) -> Option<&'static str> {
     let Ok(url) = url::Url::parse(raw_url) else {
-        return false;
+        return None;
     };
     let Some(host) = url.host() else {
-        return false;
+        return None;
     };
     match host {
-        url::Host::Domain(domain) => domain
-            .trim_end_matches('.')
-            .to_ascii_lowercase()
-            .ends_with(".local"),
-        url::Host::Ipv4(address) => address.is_private() || is_carrier_grade_nat(address),
-        url::Host::Ipv6(address) => address.segments()[0] & 0xfe00 == 0xfc00,
+        url::Host::Domain(domain) => {
+            let domain = domain.trim_end_matches('.').to_ascii_lowercase();
+            if domain == "localhost" || domain.ends_with(".localhost") {
+                Some("this machine")
+            } else if domain.ends_with(".local") {
+                Some("a device on your own network")
+            } else {
+                None
+            }
+        }
+        url::Host::Ipv4(address) if address.is_loopback() || address.is_unspecified() => {
+            Some("this machine")
+        }
+        url::Host::Ipv4(address) if address.is_link_local() => Some("a link-local address"),
+        url::Host::Ipv4(address) if address.is_private() || is_carrier_grade_nat(address) => {
+            Some("a device on your own network")
+        }
+        url::Host::Ipv6(address) if address.is_loopback() || address.is_unspecified() => {
+            Some("this machine")
+        }
+        url::Host::Ipv6(address) if address.segments()[0] & 0xffc0 == 0xfe80 => {
+            Some("a link-local address")
+        }
+        url::Host::Ipv6(address) if address.segments()[0] & 0xfe00 == 0xfc00 => {
+            Some("a device on your own network")
+        }
+        _ => None,
     }
 }
 
@@ -886,7 +907,11 @@ mod tests {
             "http://[fd12::1]/",
             "http://printer.local/",
         ] {
-            assert!(address_is_private(url), "{url}");
+            assert_eq!(
+                address_note(url),
+                Some("a device on your own network"),
+                "{url}"
+            );
             let start = summarize(
                 "browser::sessions::start",
                 &json!({ "url": url }),
@@ -916,7 +941,28 @@ mod tests {
             "http://100.128.0.1/",
             "http://printer.local.example/",
         ] {
-            assert!(!address_is_private(url), "{url}");
+            assert_eq!(address_note(url), None, "{url}");
+        }
+    }
+
+    #[test]
+    fn approval_cards_mark_loopback_and_link_local_destinations() {
+        for (url, note) in [
+            ("http://127.0.0.1:43123/", "this machine"),
+            ("http://[::1]:43123/", "this machine"),
+            ("http://169.254.169.254/", "a link-local address"),
+            ("http://[fe80::1]/", "a link-local address"),
+            ("http://console.localhost/", "this machine"),
+        ] {
+            assert_eq!(address_note(url), Some(note), "{url}");
+            let summary = summarize(
+                "browser::sessions::start",
+                &json!({ "url": url }),
+                &PageContext::default(),
+                None,
+            )
+            .unwrap();
+            assert!(summary.ends_with(&format!(" ({note})")), "{summary}");
         }
     }
 
