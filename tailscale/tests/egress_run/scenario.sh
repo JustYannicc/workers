@@ -391,8 +391,17 @@ for worker in plain scraper; do
   # SIGUSR1 is signal 10: bit 9, 0x200.
   case "$out" in *SigBlk:*[2367abef]??) ok "$worker keeps the blocked SIGUSR1 it was started with: $out" ;; *) bad "$worker mask: $out" ;; esac
 done
+# A background job of a non-interactive shell starts with SIGINT and SIGQUIT ignored, which the
+# launcher keeps in the worker as an exec would; these launchers start with both at their
+# defaults, as Compose starts them.
+cat >"$HOME/defaults.py" <<'PY'
+import os, signal, sys
+for sig in (signal.SIGINT, signal.SIGQUIT):
+    signal.signal(sig, signal.SIG_DFL)
+os.execvp(sys.argv[1], sys.argv[1:])
+PY
 for sig in HUP QUIT; do
-  III_WORKER_NAME=scraper "$bin" egress-run --assignments "$file" -- \
+  III_WORKER_NAME=scraper python3 "$HOME/defaults.py" "$bin" egress-run --assignments "$file" -- \
     "trap 'echo got-$sig; exit 3' $sig; echo started; i=0; while [ \$i -lt 50 ]; do sleep 0.1; i=\$((i+1)); done; exit 9" \
     >"$HOME/sig.out" 2>&1 &
   launcher=$!
@@ -419,6 +428,11 @@ out=$(tr '\n' ' ' <"$HOME/sig.out")
 row "SIGHUP, then SIGTERM, to a routed worker's launcher" "kill -HUP; kill -TERM (worker traps both, exits 3 on TERM)" "exit $code: $out"
 [ $code = 3 ] && grep -q got-HUP "$HOME/sig.out" && grep -q got-TERM "$HOME/sig.out" \
   && ok "SIGHUP then SIGTERM: both reach the worker: exit $code" || bad "HUP then TERM: exit $code: $out"
+# A launcher started as a shell's background job ignores SIGQUIT: so does its routed worker.
+out=$(III_WORKER_NAME=scraper "$bin" egress-run --assignments "$file" -- 'grep SigIgn /proc/self/status' 2>&1 &
+wait)
+# SIGQUIT is signal 3: bit 2.
+case "$out" in *SigIgn:*[4567cdef]) ok "a background launcher's ignored SIGQUIT stays ignored in the routed worker: $out" ;; *) bad "background QUIT: $out" ;; esac
 # A launcher started ignoring SIGHUP (as under nohup): the worker ignores it too, routed or not.
 cat >"$HOME/ignoring.py" <<'PY'
 import os, signal, sys
