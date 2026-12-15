@@ -16,6 +16,7 @@ pub mod config;
 mod daemon;
 pub mod decide;
 mod direct;
+pub mod exit_address;
 mod fallback;
 pub mod functions;
 mod gate;
@@ -955,6 +956,23 @@ impl Egress {
         states.insert(name.to_string(), next.clone());
         drop(states);
         (self.emit)(next);
+    }
+
+    /// The public endpoints the route's own daemon shows for the exit node it uses now
+    /// ([`exit_address::exit_endpoints`]).
+    pub async fn exit_endpoints(&self, route: &str) -> Result<Vec<std::net::IpAddr>, String> {
+        let settings = self.settings();
+        let socket = settings
+            .egress
+            .state_root()
+            .join(route)
+            .join("tailscaled.sock");
+        let text = cli(&settings, &socket, &["status", "--json"])
+            .await
+            .map_err(|error| error.chars().take(200).collect::<String>())?;
+        let status = serde_json::from_str::<Value>(&text)
+            .map_err(|error| format!("its status is not JSON: {error}"))?;
+        Ok(exit_address::exit_endpoints(&status))
     }
 
     /// A client that sends everything through the route's gate.

@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::json;
 use tailscale::config::WorkerConfig;
 use tailscale::egress::config::{OnDown, RouteConfig};
+use tailscale::egress::exit_address::ExpectedBy;
 use tailscale::egress::functions::{self, RouteInput};
 use tailscale::egress::{Egress, RouteState};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -249,8 +250,17 @@ async fn a_route_signs_in_takes_its_exit_node_and_only_then_carries_traffic() {
     )
     .await
     .unwrap();
-    assert!(verified.ok, "{verified:?}");
+    // No expected addresses, and the stand-in shows no endpoint for the exit node: the address
+    // is seen, and proves nothing.
+    assert!(!verified.ok, "{verified:?}");
     assert_eq!(verified.address_seen.as_deref(), Some("198.51.100.7"));
+    assert_eq!(verified.expected_by, None);
+    assert_eq!(
+        verified.reason.as_deref(),
+        Some(
+            "cannot prove the exit address: no expected addresses and the tailnet shows no public endpoint for `home`"
+        )
+    );
 
     // The exit node goes offline: down, and the gate refuses. Nothing is sent directly.
     write_status(&rig.dir, &[("home", false, true)]).await;
@@ -806,4 +816,83 @@ async fn a_route_whose_port_changes_lets_go_of_the_old_one() {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
     assert!(free, "the old port is free");
+}
+
+/// What `verify` says for the route, with the check page answering `address`.
+async fn verify_seeing(rig: &Rig, address: &str) -> functions::VerifyOutput {
+    rig.check.reset().await;
+    Mock::given(method("GET"))
+        .and(path("/ip"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(format!("{address}\n")))
+        .mount(&rig.check)
+        .await;
+    functions::verify(
+        &rig.egress,
+        RouteInput {
+            route: "home".into(),
+        },
+    )
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn verify_holds_the_seen_address_against_the_routes_list() {
+    let rig = rig_with(OnDown::FailClosed, &["home"], |r| {
+        r.expect_addresses = vec!["198.51.100.7".into(), "198.51.100.9".into()];
+    })
+    .await;
+    bring_up(&rig, &[("home", true, true)]).await;
+    assert!(status(&rig).up);
+
+    let verified = verify_seeing(&rig, "198.51.100.7").await;
+    assert!(verified.ok, "{verified:?}");
+    assert_eq!(verified.expected_by, Some(ExpectedBy::List));
+    assert_eq!(verified.reason, None);
+
+    let verified = verify_seeing(&rig, "198.51.100.8").await;
+    assert!(!verified.ok);
+    assert_eq!(verified.expected_by, Some(ExpectedBy::List));
+    assert_eq!(verified.address_seen.as_deref(), Some("198.51.100.8"));
+    assert_eq!(
+        verified.reason.as_deref(),
+        Some(
+            "`198.51.100.8` is not one of the addresses this route expects (198.51.100.7, 198.51.100.9)"
+        )
+    );
+}
+
+#[tokio::test]
+async fn without_a_list_verify_holds_the_seen_address_against_the_exit_nodes_endpoints() {
+    let rig = rig(OnDown::FailClosed, &["home"]).await;
+    start(&rig).await;
+    // The exit node in use, as the route's own node sees it: a public endpoint among private
+    // and Tailscale ones.
+    write_state(
+        &rig.dir,
+        json!({"BackendState": "Running", "Peer": {"nodekey:0": {
+            "HostName": "home", "DNSName": "home.example.ts.net.", "TailscaleIPs": ["100.64.0.1"],
+            "Online": true, "ExitNodeOption": true, "ExitNode": true,
+            "CurAddr": "1.2.3.4:41641",
+            "Addrs": ["192.168.1.20:41641", "1.2.3.4:41641", "[fd7a:115c:a1e0::1]:41641"]}}}),
+    );
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    rig.egress.tick().await;
+    assert!(status(&rig).up, "{:?}", status(&rig));
+
+    let verified = verify_seeing(&rig, "1.2.3.4").await;
+    assert!(verified.ok, "{verified:?}");
+    assert_eq!(verified.expected_by, Some(ExpectedBy::Tailnet));
+
+    let verified = verify_seeing(&rig, "5.6.7.8").await;
+    assert!(!verified.ok);
+    assert_eq!(verified.expected_by, Some(ExpectedBy::Tailnet));
+    assert_eq!(
+        verified.reason.as_deref(),
+        Some("`5.6.7.8` is not a public endpoint the tailnet shows for `home` (1.2.3.4)")
+    );
+
+    // A private endpoint of the exit node proves nothing.
+    let verified = verify_seeing(&rig, "192.168.1.20").await;
+    assert!(!verified.ok, "{verified:?}");
 }

@@ -82,7 +82,8 @@ pub struct RouteConfig {
     pub auth_key: String,
     /// Host name of the route's node on the tailnet. Empty: `iii-egress-<route>`.
     pub hostname: String,
-    /// Addresses `egress::verify` must see; empty accepts any address the check page reports.
+    /// Addresses `egress::verify` must see. Empty: the check page must see one of the exit
+    /// node's public endpoints, as the route's own node reports them.
     pub expect_addresses: Vec<String>,
     /// Loopback port of the route's fallback SOCKS5 gate, for workers assigned to it with
     /// `on_down: direct`: through the route while it is up, straight out while it is down;

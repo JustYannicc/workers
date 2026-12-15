@@ -12,6 +12,7 @@ use super::assignments::functions::{
     self as assignments, AssignInput, AssignmentEntry, ListAssignmentsInput, ListAssignmentsOutput,
     UnassignInput, UnassignOutput,
 };
+use super::exit_address::{self, Expected, ExpectedBy};
 use super::routes::{
     self, ListInput, ListOutput, RemoveInput, RemoveOutput, RouteSummary, SetInput,
 };
@@ -24,7 +25,7 @@ pub const ON_CHANGED_ID: &str = "tailscale::egress::on-changed";
 pub const USE_ID: &str = "tailscale::egress::use";
 
 const STATUS_DESC: &str = "Whether an egress route is up: its own userspace node runs, its exit node is in use and online. Returns the route's proxy (socks5h on loopback), which forwards only while the route is up and refuses otherwise, so traffic never leaves directly. `listening` says the worker holds the route's ports, bound as soon as the route is defined, so nothing else on the host answers there. Call it before sending through the route; when `up` is false, `reason` says why.";
-const VERIFY_DESC: &str = "Fetch the check page through an egress route and report the public address it saw, so a caller knows its traffic leaves at the exit node. `ok` is false when the route is down, the fetch fails, or the address is not one the route's settings expect.";
+const VERIFY_DESC: &str = "Fetch the check page through an egress route and report the public address it saw, so a caller knows its traffic leaves at the exit node. The address must be one of the route's `expect_addresses`, or, when that list is empty, a public endpoint the route's own node sees for its exit node; `expected_by` says which. `ok` is false when the route is down, the fetch fails, the address matches neither, or nothing can prove it (an empty list never passes on its own).";
 const USE_DESC: &str = "Send an egress route through one of its exit nodes by hand, whatever its order says, for hold_minutes (default 60); exit_node null hands the route back to its settings. The address the route's traffic leaves from changes; while that node is down the route stays down.";
 const ON_CHANGED_DESC: &str = "Called with an egress route's state whenever it changes (up or down, exit node, reason). Observe it; only this worker calls it.";
 
@@ -48,7 +49,8 @@ pub struct UseInput {
 
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct VerifyOutput {
-    /// Traffic through the route reached the check page from an expected address.
+    /// Traffic through the route reached the check page from an address that proves it left at
+    /// the exit node.
     pub ok: bool,
     /// Route name.
     pub route: String,
@@ -56,6 +58,10 @@ pub struct VerifyOutput {
     pub address_seen: Option<String>,
     /// The exit node the route uses.
     pub exit_node: String,
+    /// What the seen address was held against: `list` (the route's `expect_addresses`) or
+    /// `tailnet` (the exit node's public endpoints, as the route's own node sees them); null
+    /// when no address was seen or nothing could prove it.
+    pub expected_by: Option<ExpectedBy>,
     /// Why `ok` is false.
     pub reason: Option<String>,
 }
@@ -265,6 +271,7 @@ pub async fn verify(egress: &Egress, input: RouteInput) -> Result<VerifyOutput, 
         route: input.route.clone(),
         address_seen: None,
         exit_node: state.exit_node.name.clone(),
+        expected_by: None,
         reason: Some(reason),
     };
     if !state.up {
@@ -290,13 +297,18 @@ pub async fn verify(egress: &Egress, input: RouteInput) -> Result<VerifyOutput, 
         }
     };
     let seen: String = answer.trim().chars().take(64).collect();
-    let expected =
-        route.expect_addresses.is_empty() || route.expect_addresses.iter().any(|a| a == &seen);
+    let expected = if route.expect_addresses.is_empty() {
+        Expected::Tailnet(egress.exit_endpoints(&input.route).await)
+    } else {
+        Expected::List(route.expect_addresses.clone())
+    };
+    let verdict = exit_address::judge(&seen, &expected, &state.exit_node.name);
     Ok(VerifyOutput {
-        ok: expected,
+        ok: verdict.ok,
         route: input.route,
-        address_seen: Some(seen.clone()),
+        address_seen: Some(seen),
         exit_node: state.exit_node.name,
-        reason: (!expected).then(|| format!("`{seen}` is not an address this route expects")),
+        expected_by: verdict.expected_by,
+        reason: verdict.reason,
     })
 }
