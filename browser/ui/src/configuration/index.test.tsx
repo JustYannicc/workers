@@ -328,6 +328,22 @@ describe('BrowserConfigEditor schema parity', () => {
     expect(migrated.future_browser_setting).toEqual({ keep: true })
   })
 
+  it('removes new browser fields from stale flat siblings during migration', () => {
+    const migrated = migrateBrowserConfiguration(
+      {
+        browser: {},
+        route_resolver: 'stale::resolve',
+        block_host_networks: false,
+        allow_host_networks: ['127.0.0.1:43123'],
+      },
+      {},
+    )
+
+    expect(migrated).not.toHaveProperty('route_resolver')
+    expect(migrated).not.toHaveProperty('block_host_networks')
+    expect(migrated).not.toHaveProperty('allow_host_networks')
+  })
+
   it('renders wrapped browser settings instead of stale flat siblings', () => {
     const html = renderToStaticMarkup(
       <BrowserConfigEditor

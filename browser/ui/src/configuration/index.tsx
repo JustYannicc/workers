@@ -73,6 +73,7 @@ const BROWSER_OWNED_TOP_LEVEL_FIELDS = [
   'allow_attach',
   'allowed_proxies',
   'proxy_callers',
+  'route_resolver',
   'block_host_networks',
   'allow_host_networks',
   'scrapling',
