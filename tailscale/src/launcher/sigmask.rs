@@ -52,7 +52,10 @@ mod tests {
         use std::os::unix::process::CommandExt;
         let bits = 1u64 << (libc::SIGUSR1 - 1);
         let mut command = std::process::Command::new("sh");
-        command.args(["-c", "grep -E '^SigBlk' /proc/self/status 2>/dev/null || echo none"]);
+        command.args([
+            "-c",
+            "grep -E '^SigBlk' /proc/self/status 2>/dev/null || echo none",
+        ]);
         // SAFETY: restore is async-signal-safe.
         unsafe {
             command.pre_exec(move || restore(bits));

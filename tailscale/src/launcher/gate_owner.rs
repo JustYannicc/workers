@@ -82,10 +82,7 @@ impl GateOwner {
         }
         match verdict(&uids, self.uid, port) {
             Ok(()) => {
-                self.verified
-                    .lock()
-                    .unwrap()
-                    .insert(port, Instant::now());
+                self.verified.lock().unwrap().insert(port, Instant::now());
                 Ok(())
             }
             Err(why) => self.refused(why),
@@ -148,16 +145,18 @@ pub fn listener_uids(table: &str, port: u16) -> Vec<u32> {
 fn reaches_loopback(address: IpAddr) -> bool {
     match address {
         IpAddr::V4(v4) => v4 == Ipv4Addr::LOCALHOST || v4.is_unspecified(),
-        IpAddr::V6(v6) => {
-            v6.is_unspecified() || v6.to_ipv4_mapped() == Some(Ipv4Addr::LOCALHOST)
-        }
+        IpAddr::V6(v6) => v6.is_unspecified() || v6.to_ipv4_mapped() == Some(Ipv4Addr::LOCALHOST),
     }
 }
 
 /// An address as the kernel prints it: each 32-bit word in hex, in the host's byte order.
 fn decode(hex: &str) -> Option<IpAddr> {
     let word = |at: usize| -> Option<[u8; 4]> {
-        Some(u32::from_str_radix(hex.get(at..at + 8)?, 16).ok()?.to_ne_bytes())
+        Some(
+            u32::from_str_radix(hex.get(at..at + 8)?, 16)
+                .ok()?
+                .to_ne_bytes(),
+        )
     };
     match hex.len() {
         8 => Some(IpAddr::V4(Ipv4Addr::from(word(0)?))),
@@ -199,9 +198,20 @@ mod tests {
 
     #[test]
     fn the_listeners_a_loopback_connection_reaches_are_read_with_their_uids() {
-        assert_eq!(listener_uids(TCP, 1055), [1000], "the connection is not a listener");
-        assert_eq!(listener_uids(TCP, 1056), [1001], "0.0.0.0 takes 127.0.0.1 too");
-        assert!(listener_uids(TCP, 1057).is_empty(), "127.0.0.2 is not 127.0.0.1");
+        assert_eq!(
+            listener_uids(TCP, 1055),
+            [1000],
+            "the connection is not a listener"
+        );
+        assert_eq!(
+            listener_uids(TCP, 1056),
+            [1001],
+            "0.0.0.0 takes 127.0.0.1 too"
+        );
+        assert!(
+            listener_uids(TCP, 1057).is_empty(),
+            "127.0.0.2 is not 127.0.0.1"
+        );
         assert_eq!(listener_uids(TCP, 1058), [1000, 1001]);
         assert!(listener_uids(TCP, 9999).is_empty());
         assert_eq!(listener_uids(TCP6, 1059), [1002], ":: takes mapped IPv4");
@@ -220,7 +230,10 @@ mod tests {
         // Ours on 127.0.0.1 and another uid's on every address: refused, both could answer.
         assert!(verdict(&listener_uids(TCP, 1058), 1000, 1058).is_err());
         let none = verdict(&listener_uids(TCP, 1057), 1000, 1057).unwrap_err();
-        assert!(none.starts_with("nothing listens on gate port 1057"), "{none}");
+        assert!(
+            none.starts_with("nothing listens on gate port 1057"),
+            "{none}"
+        );
     }
 
     #[test]

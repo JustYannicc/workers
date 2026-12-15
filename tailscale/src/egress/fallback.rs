@@ -485,7 +485,10 @@ mod tests {
         assert_eq!(codes, [0, 0]);
         // Its route is removed: the reconcile stops the gate's task.
         serving.abort();
-        assert!(cut(stream).await, "the direct connection ended with its gate");
+        assert!(
+            cut(stream).await,
+            "the direct connection ended with its gate"
+        );
     }
 
     #[tokio::test]

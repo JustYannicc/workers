@@ -9,7 +9,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::traffic::{self, Traffic};
+use super::traffic::{self, Running, Traffic};
 use super::{Assignment, WhenDown, problem};
 use crate::egress::Egress;
 use crate::egress::routes::{FIRST_PROXY_PORT, free_from, proxy_ports_of, store_settings, stored};
@@ -57,6 +57,11 @@ pub struct AssignmentEntry {
     /// What its proxies carried since it last started, as its launcher counted it; null when
     /// there is no count (not started since it was assigned, or not routed).
     pub traffic: Option<Traffic>,
+    /// The way out its running launcher actually applied (`route`, `on_down`, and `since`, when
+    /// it started), as the launcher wrote it; null while no launcher runs it routed. When it
+    /// differs from `route` and `on_down` above, the worker still runs the old way: a restart is
+    /// pending, or the worker was started otherwise. This worker only reports it.
+    pub running: Option<Running>,
 }
 
 /// A route's state, in a word.
@@ -126,6 +131,7 @@ fn entry(egress: &Egress, worker: &str, assignment: &Assignment) -> AssignmentEn
         error: problem(&settings.egress, worker, assignment),
         restart_pending: egress.pending_restarts().iter().any(|w| w == worker),
         traffic: traffic::read(egress.assignments_file(), worker),
+        running: traffic::running(egress.assignments_file(), worker),
     }
 }
 

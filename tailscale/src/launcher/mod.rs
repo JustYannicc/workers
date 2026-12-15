@@ -295,7 +295,10 @@ pub fn run(args: RunArgs) -> ExitCode {
         }
     };
     let way = match plan(&worker, &file) {
-        Plan::Exec => return exec(&line, mask),
+        Plan::Exec => {
+            crate::egress::assignments::traffic::not_running(&path, &worker);
+            return exec(&line, mask);
+        }
         Plan::Refuse(reason) => return refuse(&reason),
         Plan::Route(way) => way,
     };

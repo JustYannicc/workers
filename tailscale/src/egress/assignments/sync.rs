@@ -256,7 +256,12 @@ fn settle(
             restarts
                 .failed
                 .insert(worker.to_string(), (failures, Instant::now() + wait));
-            if restarts.said.insert(worker.to_string(), error.clone()).as_ref() != Some(&error) {
+            if restarts
+                .said
+                .insert(worker.to_string(), error.clone())
+                .as_ref()
+                != Some(&error)
+            {
                 tracing::warn!(
                     worker,
                     %error,

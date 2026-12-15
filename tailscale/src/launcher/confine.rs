@@ -46,7 +46,9 @@ pub fn private_mounts() -> std::io::Result<()> {
 }
 
 /// Always masked, when they exist. `/dev/log` is often a link into `/run`, then masked with it.
-pub const BUILT_IN: [&str; 6] = ["/run", "/var/run", "/tmp", "/var/tmp", "/dev/shm", "/dev/log"];
+pub const BUILT_IN: [&str; 6] = [
+    "/run", "/var/run", "/tmp", "/var/tmp", "/dev/shm", "/dev/log",
+];
 
 /// Folders the worker may use as scratch: their masks take anyone's files (`1777`).
 const SCRATCH: [&str; 3] = ["/tmp", "/var/tmp", "/dev/shm"];

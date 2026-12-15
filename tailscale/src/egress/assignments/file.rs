@@ -101,6 +101,7 @@ pub struct FileAssignment {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WayOut {
     pub route: String,
+    pub on_down: WhenDown,
     pub ports: Ports,
     pub allow_direct: Vec<String>,
 }
@@ -203,7 +204,12 @@ impl AssignmentsFile {
     /// still active, and every port `before` gave a route that `self` no longer gives it, retired
     /// at `now` with the workers `before` assigned to that route. A port given back to its own
     /// route is no longer retired.
-    pub fn retire_from(&self, before: &AssignmentsFile, now: u64, pending: &[String]) -> Vec<RetiredPort> {
+    pub fn retire_from(
+        &self,
+        before: &AssignmentsFile,
+        now: u64,
+        pending: &[String],
+    ) -> Vec<RetiredPort> {
         let kept = self.ports();
         let holds = |port: u16, route: &str| kept.iter().any(|(p, r)| *p == port && *r == route);
         let mut retired: Vec<RetiredPort> = before
@@ -286,6 +292,7 @@ impl AssignmentsFile {
         }
         Some(Ok(WayOut {
             route: assignment.route.clone(),
+            on_down: assignment.on_down,
             ports,
             allow_direct: assignment.allow_direct.clone(),
         }))
@@ -494,7 +501,8 @@ mod tests {
     }
 
     #[test]
-    fn a_port_a_route_lets_go_of_stays_retired_until_its_workers_restarted_and_ten_minutes_passed() {
+    fn a_port_a_route_lets_go_of_stays_retired_until_its_workers_restarted_and_ten_minutes_passed()
+    {
         let before = from(&settings());
         let mut config = settings();
         config.routes.get_mut("home").unwrap().socks5_port = 1060;
@@ -513,7 +521,10 @@ mod tests {
         after.retired_ports = retired;
         // Kept from every other route, not from its own.
         let reserved = after.reserved_ports("away", 1_000, &[]);
-        assert!(reserved.contains(&1055) && reserved.contains(&1060), "{reserved:?}");
+        assert!(
+            reserved.contains(&1055) && reserved.contains(&1060),
+            "{reserved:?}"
+        );
         assert!(!after.reserved_ports("home", 1_000, &[]).contains(&1055));
         // Ten minutes on, with a worker still waiting for its restart: still retired.
         let later = 1_000 + RETIRE_SECONDS;

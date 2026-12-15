@@ -93,6 +93,35 @@
           }
         ]
       },
+      "Running": {
+        "description": "What a worker's launcher applied when it started the worker.",
+        "properties": {
+          "on_down": {
+            "allOf": [
+              {
+                "$ref": "#/definitions/WhenDown"
+              }
+            ],
+            "description": "What its traffic does while that route is down, as its launcher applied it: `fail` or `direct`."
+          },
+          "route": {
+            "description": "The route its launcher started it in.",
+            "type": "string"
+          },
+          "since": {
+            "description": "Unix seconds when its launcher started it.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "on_down",
+          "route",
+          "since"
+        ],
+        "type": "object"
+      },
       "Traffic": {
         "description": "A routed worker's proxy traffic since its launcher started.",
         "properties": {
@@ -185,6 +214,17 @@
       "route_exists": {
         "description": "The route exists in this worker's settings.",
         "type": "boolean"
+      },
+      "running": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Running"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "The way out its running launcher actually applied (`route`, `on_down`, and `since`, when it started), as the launcher wrote it; null while no launcher runs it routed. When it differs from `route` and `on_down` above, the worker still runs the old way: a restart is pending, or the worker was started otherwise. This worker only reports it."
       },
       "state": {
         "anyOf": [

@@ -239,7 +239,10 @@ pub async fn set(egress: &Egress, input: SetInput) -> Result<RouteSummary, Strin
     proxy_ports.insert(route.direct_http_port);
     // Ports a launcher started from the last file written may still relay to, for another route.
     let reserved = egress.reserved_ports(&name);
-    for (field, port) in [("socks5_port", input.socks5_port), ("http_port", input.http_port)] {
+    for (field, port) in [
+        ("socks5_port", input.socks5_port),
+        ("http_port", input.http_port),
+    ] {
         if let Some(port) = port.filter(|p| *p != 0 && reserved.contains(p)) {
             return Err(format!(
                 "invalid_request: {field} {port} belongs to another route, or did until recently and a worker started from then may still use it; pick another; nothing was changed"

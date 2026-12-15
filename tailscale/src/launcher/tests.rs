@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use super::*;
+use crate::egress::assignments::WhenDown;
 use crate::egress::assignments::file::Ports;
 
 fn file_with(json: serde_json::Value) -> (PathBuf, impl Drop) {
@@ -59,6 +60,7 @@ fn an_assigned_worker_gets_its_routes_gates_and_allowances() {
         plan("scraper", &file),
         Plan::Route(WayOut {
             route: "home".into(),
+            on_down: WhenDown::Fail,
             ports: gates(1055, 1056),
             allow_direct: vec!["db.internal:5432".into()],
         })
@@ -67,6 +69,7 @@ fn an_assigned_worker_gets_its_routes_gates_and_allowances() {
         plan("fetcher", &file),
         Plan::Route(WayOut {
             route: "home".into(),
+            on_down: WhenDown::Direct,
             ports: gates(1057, 1058),
             allow_direct: vec![],
         })
@@ -162,7 +165,14 @@ fn the_run_line_is_one_argument_run_by_the_shell() {
 fn a_working_folder_that_is_a_mask_or_under_one_is_found() {
     let masks = [PathBuf::from("/tmp-x"), PathBuf::from("/srv/state")];
     assert_eq!(under_mask(Path::new("/tmp-x"), &masks), Some(&masks[0]));
-    assert_eq!(under_mask(Path::new("/srv/state/home"), &masks), Some(&masks[1]));
-    assert_eq!(under_mask(Path::new("/srv/stateful"), &masks), None, "a sibling, not under");
+    assert_eq!(
+        under_mask(Path::new("/srv/state/home"), &masks),
+        Some(&masks[1])
+    );
+    assert_eq!(
+        under_mask(Path::new("/srv/stateful"), &masks),
+        None,
+        "a sibling, not under"
+    );
     assert_eq!(under_mask(Path::new("/srv"), &masks), None);
 }

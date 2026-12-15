@@ -1,6 +1,8 @@
-//! What a routed worker's proxy front counted: its launcher writes it as a small file of its
-//! own, `egress-traffic/<worker>.json` beside the assignments file, readable by this user only,
-//! in a folder every routed worker's namespace masks, and `assignments::list` reads it.
+//! What a routed worker's proxy front counted, and the way out its launcher applied: its
+//! launcher writes them as a small file of its own, `egress-traffic/<worker>.json` beside the
+//! assignments file, readable by this user only, in a folder every routed worker's namespace
+//! masks, and `assignments::list` reads it. `running` is written as the launcher starts the
+//! worker and set to null as it exits.
 //!
 //! A file rather than a call over the engine: the launcher would otherwise have to connect to
 //! the engine as a worker of its own, for every routed worker, to report four numbers. A file
@@ -33,6 +35,27 @@ pub struct Traffic {
     pub since: u64,
 }
 
+/// What a worker's launcher applied when it started the worker.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Running {
+    /// The route its launcher started it in.
+    pub route: String,
+    /// What its traffic does while that route is down, as its launcher applied it: `fail` or
+    /// `direct`.
+    pub on_down: super::WhenDown,
+    /// Unix seconds when its launcher started it.
+    pub since: u64,
+}
+
+/// The file: the counts, and what the launcher applied while the worker runs.
+#[derive(Serialize, Deserialize)]
+struct Written {
+    #[serde(flatten)]
+    traffic: Traffic,
+    #[serde(default)]
+    running: Option<Running>,
+}
+
 /// Where the launcher of `worker` writes its counts, beside the assignments file at
 /// `assignments`.
 pub fn path(assignments: &Path, worker: &str) -> PathBuf {
@@ -43,14 +66,40 @@ pub fn path(assignments: &Path, worker: &str) -> PathBuf {
         .join(format!("{worker}.json"))
 }
 
-/// What the launcher of `worker` last wrote; `None` when it wrote nothing that can be read.
-pub fn read(assignments: &Path, worker: &str) -> Option<Traffic> {
+fn read_file(assignments: &Path, worker: &str) -> Option<Written> {
     let text = std::fs::read_to_string(path(assignments, worker)).ok()?;
     serde_json::from_str(&text).ok()
 }
 
-/// Writes the counts in one step, readable by this user only, in a folder only it can open.
-pub fn write(assignments: &Path, worker: &str, traffic: &Traffic) -> std::io::Result<()> {
+/// What the launcher of `worker` last counted; `None` when it wrote nothing that can be read.
+pub fn read(assignments: &Path, worker: &str) -> Option<Traffic> {
+    read_file(assignments, worker).map(|w| w.traffic)
+}
+
+/// What the launcher of `worker` applied, while it runs the worker; `None` when it is not
+/// running it routed (or wrote nothing that can be read).
+pub fn running(assignments: &Path, worker: &str) -> Option<Running> {
+    read_file(assignments, worker).and_then(|w| w.running)
+}
+
+/// Says, in an existing file, that no launcher runs `worker` routed: for a launcher that starts
+/// it unrouted, after an earlier one that ran it routed was stopped without saying so.
+pub fn not_running(assignments: &Path, worker: &str) {
+    if let Some(written) = read_file(assignments, worker)
+        && written.running.is_some()
+    {
+        let _ = write(assignments, worker, &written.traffic, None);
+    }
+}
+
+/// Writes the counts and what the launcher applied (`None` once the worker has stopped) in one
+/// step, readable by this user only, in a folder only it can open.
+pub fn write(
+    assignments: &Path,
+    worker: &str,
+    traffic: &Traffic,
+    running: Option<&Running>,
+) -> std::io::Result<()> {
     let path = path(assignments, worker);
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
@@ -60,7 +109,11 @@ pub fn write(assignments: &Path, worker: &str, traffic: &Traffic) -> std::io::Re
             std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
         }
     }
-    super::file::write_private_json(&path, traffic)
+    let written = Written {
+        traffic: traffic.clone(),
+        running: running.cloned(),
+    };
+    super::file::write_private_json(&path, &written)
 }
 
 #[cfg(test)]
@@ -78,7 +131,16 @@ mod tests {
             p95_connect_ms: Some(42),
             since: 7,
         };
-        write(&assignments, "scraper", &traffic).unwrap();
+        let started = Running {
+            route: "home".into(),
+            on_down: super::super::WhenDown::Fail,
+            since: 7,
+        };
+        write(&assignments, "scraper", &traffic, Some(&started)).unwrap();
+        assert_eq!(read(&assignments, "scraper"), Some(traffic.clone()));
+        assert_eq!(running(&assignments, "scraper"), Some(started));
+        write(&assignments, "scraper", &traffic, None).unwrap();
+        assert_eq!(running(&assignments, "scraper"), None, "stopped");
         assert_eq!(read(&assignments, "scraper"), Some(traffic));
         #[cfg(unix)]
         {

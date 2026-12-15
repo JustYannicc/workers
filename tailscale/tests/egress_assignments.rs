@@ -144,7 +144,7 @@ async fn assignments_are_listed_with_their_routes_and_a_route_in_use_stays() {
         serde_json::to_value(&made).unwrap(),
         json!({"worker": "scraper", "route": "home", "on_down": "fail", "allow_direct": [],
                "route_exists": true, "state": "starting", "error": null,
-               "restart_pending": false, "traffic": null})
+               "restart_pending": false, "traffic": null, "running": null})
     );
     // Direct: the route gets its fallback gates' ports, past the ones it holds.
     assignments::set(&rig.egress, assign("fetcher", "home", Some("direct")))
@@ -170,10 +170,10 @@ async fn assignments_are_listed_with_their_routes_and_a_route_in_use_stays() {
             "assignments": [
                 {"worker": "fetcher", "route": "home", "on_down": "direct", "allow_direct": [],
                  "route_exists": true, "state": "starting", "error": null,
-                 "restart_pending": false, "traffic": null},
+                 "restart_pending": false, "traffic": null, "running": null},
                 {"worker": "scraper", "route": "home", "on_down": "fail", "allow_direct": [],
                  "route_exists": true, "state": "starting", "error": null,
-                 "restart_pending": false, "traffic": null}
+                 "restart_pending": false, "traffic": null, "running": null}
             ],
             "unroutable": [{"worker": "http", "reason": "serves the host's loopback for others"}]
         })
@@ -612,4 +612,45 @@ async fn a_port_a_route_let_go_of_is_not_handed_to_another_while_a_launcher_may_
     }))
     .unwrap();
     routes::set(&rig.egress, back).await.unwrap();
+}
+
+#[tokio::test]
+async fn the_way_out_a_running_launcher_applied_is_listed_beside_the_assignment() {
+    use tailscale::egress::assignments::traffic::{self, Running, Traffic};
+    let rig = rig_with(home(1055, 1056));
+    assignments::set(&rig.egress, assign("scraper", "home", Some("fail")))
+        .await
+        .unwrap();
+    reload(&rig);
+    pass(&rig).await;
+    let counts = Traffic {
+        connections: 0,
+        failures: 0,
+        p95_connect_ms: None,
+        since: 42,
+    };
+    // Its launcher started it before the assignment moved it to direct: it still runs `fail`.
+    let applied = Running {
+        route: "home".into(),
+        on_down: tailscale::egress::assignments::WhenDown::Fail,
+        since: 42,
+    };
+    traffic::write(
+        rig.egress.assignments_file(),
+        "scraper",
+        &counts,
+        Some(&applied),
+    )
+    .unwrap();
+    let listed =
+        serde_json::to_value(assignments::list(&rig.egress, ListAssignmentsInput {})).unwrap();
+    assert_eq!(
+        listed["assignments"][0]["running"],
+        json!({"route": "home", "on_down": "fail", "since": 42})
+    );
+    // Stopped: nothing runs it routed.
+    traffic::write(rig.egress.assignments_file(), "scraper", &counts, None).unwrap();
+    let listed =
+        serde_json::to_value(assignments::list(&rig.egress, ListAssignmentsInput {})).unwrap();
+    assert_eq!(listed["assignments"][0]["running"], json!(null));
 }

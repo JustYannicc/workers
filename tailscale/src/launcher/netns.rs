@@ -30,7 +30,7 @@ use super::{
     confine, one_line, proxy_env, say, sigmask, under_mask,
 };
 use crate::egress::assignments::file::Ports;
-use crate::egress::assignments::traffic;
+use crate::egress::assignments::traffic::{self, Running};
 
 /// The ports served inside, by the index their connections cross with.
 const ENGINE: u8 = 0;
@@ -162,7 +162,9 @@ pub fn run_outer(routed: Routed) -> ExitCode {
         }
         Ok(None) => {}
         Err(reason) => {
-            say(&format!("masks: {reason}; refusing to start {worker} unrouted"));
+            say(&format!(
+                "masks: {reason}; refusing to start {worker} unrouted"
+            ));
             return ExitCode::from(EXIT_REFUSED);
         }
     }
@@ -287,15 +289,26 @@ pub fn run_outer(routed: Routed) -> ExitCode {
             }
         });
 
+        // What this launcher applied, written with the counts from the first tick on, so
+        // `assignments::list` can set it beside the assignment.
+        let applied = Running {
+            route: way.route.clone(),
+            on_down: way.on_down,
+            since: outside.front.stats.snapshot().since,
+        };
         let counts = {
-            let (outside, assignments, worker) =
-                (outside.clone(), assignments.clone(), worker.clone());
+            let (outside, assignments, worker, applied) = (
+                outside.clone(),
+                assignments.clone(),
+                worker.clone(),
+                applied.clone(),
+            );
             tokio::spawn(async move {
                 let mut every = tokio::time::interval(COUNTS_EVERY);
                 loop {
                     every.tick().await;
                     if let Some(now) = outside.front.stats.changed() {
-                        let _ = traffic::write(&assignments, &worker, &now);
+                        let _ = traffic::write(&assignments, &worker, &now, Some(&applied));
                     }
                 }
             })
@@ -353,7 +366,8 @@ pub fn run_outer(routed: Routed) -> ExitCode {
             }
         };
         counts.abort();
-        let _ = traffic::write(&assignments, &worker, &outside.front.stats.snapshot());
+        // The worker has stopped: nothing runs routed for it now.
+        let _ = traffic::write(&assignments, &worker, &outside.front.stats.snapshot(), None);
         if let Some(relay) = relay {
             let _ = tokio::time::timeout(Duration::from_secs(2), relay).await;
         }
