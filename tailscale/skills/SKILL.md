@@ -52,11 +52,8 @@ publicly; stopping a Serve route removes it. The worker never runs `serve reset`
 - Never publish anything publicly (`mode: funnel`) without the person's
   explicit yes in that conversation, and say that anyone with the link can
   open it.
-- Funnel needs a one-time tailnet-admin approval; `share`/`serve::add` return
-  `stage: authorization_required` with the approval URL until that is done.
-- `tailscale up` refuses flags when non-default preferences exist, so
-  `connect` runs it bare; change preferences with `prefs::set`, never by
-  reconnecting.
+- Funnel needs a one-time tailnet-admin approval; `share`/`serve::add` return `stage: authorization_required` with the approval URL until that is done.
+- `tailscale up` refuses flags when non-default preferences exist, so `connect` runs it bare; change preferences with `prefs::set`, never by reconnecting.
 - Taildrive commands fail under the macOS GUI app, which manages Taildrive.
 - `serve::add` targets must be a local port, a loopback URL, or an absolute
   path; `file::send` paths and `cert` output paths must be absolute.
@@ -64,8 +61,8 @@ publicly; stopping a Serve route removes it. The worker never runs `serve reset`
 - Policy, tag, route, user and DNS changes can cut devices off, the person's
   own included: run `policy::validate` and `policy::preview` first, pass
   `policy::set` the etag from `policy::get`, and undo with `policy::rollback`.
-- No function returns a key (`keys::create` gives `secret://NAME`); `api::*` is
-  for endpoints the typed functions miss. Egress proxies fail closed.
+- No function returns a key (`keys::create` gives `secret://NAME`); `api::*` is for endpoints the typed functions miss. Egress proxies fail closed.
+- Assigning a worker to a route restarts it, reaching only the engine and the route's proxies; it cannot be undone without another restart.
 - A `refused:` answer is the operator's `node_guard`, an allow-list: final, for every caller.
 
 ## Functions
@@ -118,3 +115,5 @@ Tailnet (admin API):
 - `tailscale::dns::config::get` / `tailscale::dns::config::set` / `tailscale::tailnet::settings::get` / `tailscale::tailnet::settings::set` / `tailscale::users::list` / `tailscale::users::get` / `tailscale::users::approve` / `tailscale::users::suspend` / `tailscale::users::restore` / `tailscale::users::delete` / `tailscale::users::role::set` — the tailnet's DNS (nameservers, split DNS, MagicDNS), settings (approval, key duration, HTTPS) and users.
 - `tailscale::api::get` / `tailscale::api::call` — any other admin API endpoint, with credentials withheld.
 - `tailscale::egress::status` / `tailscale::egress::verify` / `tailscale::egress::use` — whether an egress route is up, its proxy and why it last changed; the address its traffic leaves from; send it through one exit node by hand. Refuse to send when `up` is false.
+- `tailscale::egress::routes::list` / `tailscale::egress::routes::set` / `tailscale::egress::routes::remove` — every route with its proxy and state; create or change one (its auth key goes to secrets); take one out (refused while a worker uses it).
+- `tailscale::egress::assignments::list` / `tailscale::egress::assignments::set` / `tailscale::egress::assignments::remove` — which route each worker's traffic leaves through (`on_down` `fail` or `direct`) and which workers must never be routed; route a worker (it restarts); give it back to the host.
