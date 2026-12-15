@@ -49,6 +49,8 @@ pub struct ChromiumStatusOutput {
     /// missing or the sandbox policy refuses the launch.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sandboxed: Option<bool>,
+    /// Whether this build supports Scrapling compatibility mode.
+    pub scrapling_compat_supported: bool,
     /// The configured interactive engine (`chromium`, `lightpanda`, or
     /// `obscura`). Scrapling's browser tiers use Chromium either way.
     pub engine: String,
@@ -126,6 +128,7 @@ pub fn status(cfg: &WorkerConfig) -> ChromiumStatusOutput {
         path: resolved.as_ref().map(|r| r.path.display().to_string()),
         version,
         source: resolved.as_ref().map(|r| r.source),
+        scrapling_compat_supported: crate::config::scrapling_compat_supported(),
         sandboxed: resolved.as_ref().and_then(|r| {
             chromium::launch_status(
                 chromium::needs_no_sandbox(r),

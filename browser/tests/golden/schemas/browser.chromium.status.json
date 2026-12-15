@@ -14,6 +14,7 @@
       "engine",
       "found",
       "install",
+      "scrapling_compat_supported",
       "searched"
     ],
     "properties": {
@@ -63,6 +64,10 @@
           "boolean",
           "null"
         ]
+      },
+      "scrapling_compat_supported": {
+        "description": "Whether this build supports Scrapling compatibility mode.",
+        "type": "boolean"
       },
       "searched": {
         "description": "The places looked, in order.",

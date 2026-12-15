@@ -357,9 +357,22 @@ impl RawBrowserOptions {
         self.wait = self.wait.min(cap);
     }
 
+    // Accept only complete switches. Never forward caller-supplied values,
+    // aliases, command prefixes or Chromium feature lists to a local process.
+    fn validate_extra_flags(&self) -> Result<(), String> {
+        for flag in &self.extra_flags {
+            match flag.as_str() {
+                "--mute-audio" | "--hide-scrollbars" | "--no-pings" | "--disable-webgl"
+                | "--disable-webgl2" => {}
+                _ => return Err("Unsupported Chromium switch in extra_flags".into()),
+            }
+        }
+        Ok(())
+    }
+
     pub fn validate_policy(&self, mode: SecurityMode) -> Result<(), String> {
         if mode == SecurityMode::Compat {
-            return Ok(());
+            return self.validate_extra_flags();
         }
         // Keep in sync with `sessions::uses_compat_only_options`, or an
         // option refused here slips through session-open and only errors at
@@ -2607,26 +2620,7 @@ fn launch_command(
     gate: Option<&EgressGate>,
     no_sandbox: bool,
 ) -> Result<Command, String> {
-    if options.extra_flags.iter().any(|arg| {
-        let flag = arg.trim().to_ascii_lowercase();
-        let flag = flag
-            .trim_start_matches(['-', '/'])
-            .split('=')
-            .next()
-            .unwrap_or_default();
-        flag.contains("sandbox")
-            || matches!(
-                flag,
-                "single-process"
-                    | "no-zygote"
-                    | "renderer-cmd-prefix"
-                    | "utility-cmd-prefix"
-                    | "gpu-launcher"
-                    | "zygote-cmd-prefix"
-            )
-    }) {
-        return Err("Scrapling cannot change the Chromium sandbox through extra_flags".into());
-    }
+    options.validate_extra_flags()?;
     let mut command = Command::new(executable);
     command
         .stdin(Stdio::null())
@@ -2710,7 +2704,7 @@ mod tests {
         let options = RawBrowserOptions::from_payload(&json!({
             "proxy": "http://proxy",
             "cdp_url": "ws://remote",
-            "extra_flags": ["--no-proxy-server"]
+            "extra_flags": ["--no-pings"]
         }))
         .unwrap();
         let error = options.validate_policy(SecurityMode::Safe).unwrap_err();
@@ -2869,17 +2863,31 @@ mod tests {
     }
 
     #[test]
-    fn compat_flags_cannot_disable_the_sandbox() {
+    fn compat_flags_are_exact_and_checked_again_at_launch() {
+        let options = RawBrowserOptions::from_payload(&json!({
+            "extra_flags": ["--hide-scrollbars", "--mute-audio", "--no-pings", "--disable-webgl", "--disable-webgl2"]
+        })).unwrap();
+        assert!(options.validate_policy(SecurityMode::Compat).is_ok());
+        assert!(options.validate_policy(SecurityMode::Safe).is_err());
         for flag in [
             "--no-sandbox",
             "-no-sandbox=true",
             "--disable-seccomp-filter-sandbox",
             "--single-process",
+            "--disable-web-security",
+            "--no-zygote",
+            "--disable-gpu-sandbox",
+            "--disable-setuid-sandbox",
+            "--no-pings=1",
+            " --no-pings",
+            "--no-proxy-server",
+            "--unknown",
         ] {
             let options = RawBrowserOptions::from_payload(&json!({"extra_flags":[flag]})).unwrap();
+            assert!(options.validate_policy(SecurityMode::Compat).is_err());
             let path = Path::new("chromium");
             let err = launch_command(path, path, &options, false, None, false).unwrap_err();
-            assert!(err.contains("sandbox"));
+            assert!(err.contains("extra_flags"));
         }
     }
 
