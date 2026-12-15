@@ -35,14 +35,37 @@ pub struct EnvSource {
 }
 
 pub(crate) struct PreparedEnv {
-    target: PathBuf,
-    next: Zeroizing<String>,
+    pub(crate) replacement: fsutil::StagedFile,
+    original: Option<fsutil::StagedFile>,
 }
 
 impl PreparedEnv {
-    pub(crate) fn write(self) -> Result<(), SecretsError> {
-        fsutil::write_private_atomic(&self.target, self.next.as_bytes())
-            .map_err(|_| SecretsError::vault("could not persist the environment file"))
+    pub(crate) fn publish(self) -> std::io::Result<EnvRepair> {
+        let target = self.replacement.target.clone();
+        self.replacement.publish()?;
+        Ok(EnvRepair {
+            target,
+            original: self.original,
+        })
+    }
+}
+
+pub(crate) struct EnvRepair {
+    target: PathBuf,
+    original: Option<fsutil::StagedFile>,
+}
+
+impl EnvRepair {
+    pub(crate) fn sync(&self) -> std::io::Result<()> {
+        fsutil::sync_parent(&self.target)
+    }
+
+    pub(crate) fn restore(self) -> std::io::Result<()> {
+        match self.original {
+            Some(staged) => staged.publish()?,
+            None => std::fs::remove_file(&self.target)?,
+        }
+        fsutil::sync_parent(&self.target)
     }
 }
 
@@ -101,7 +124,10 @@ impl EnvSource {
     /// Set `name` in `.env` (created owner-only when missing). Returns the
     /// file's path.
     pub fn write(&self, name: &str, value: &SecretString) -> Result<String, SecretsError> {
-        self.prepare(name, value)?.write()?;
+        self.prepare(name, value)?
+            .publish()
+            .and_then(|published| published.sync())
+            .map_err(|_| SecretsError::vault("could not persist the environment file"))?;
         Ok(self
             .dotenv
             .as_deref()
@@ -123,12 +149,23 @@ impl EnvSource {
         })?;
         let line = Zeroizing::new(assignment(name, value.expose())?);
         // Write through a symlink to the file it points at.
-        let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let resolved = std::fs::canonicalize(path);
+        if resolved.is_err() && path.is_symlink() {
+            return Err(SecretsError::vault(
+                "environment file link cannot be resolved",
+            ));
+        }
+        let target = resolved.unwrap_or_else(|_| {
+            // On the first write only the project directory exists. Resolve
+            // that directory too, preserving symlinked project support.
+            path.parent()
+                .and_then(|dir| dir.canonicalize().ok())
+                .zip(path.file_name())
+                .map_or_else(|| path.to_path_buf(), |(parent, name)| parent.join(name))
+        });
         let current = match std::fs::read_to_string(&target) {
-            Ok(text) => Zeroizing::new(text),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                Zeroizing::new(String::new())
-            }
+            Ok(text) => Some(Zeroizing::new(text)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
             Err(error) => {
                 return Err(SecretsError::vault(format!(
                     "{} could not be read: {}",
@@ -137,8 +174,32 @@ impl EnvSource {
                 )));
             }
         };
-        let next = Zeroizing::new(upsert(&current, name, &line));
-        Ok(PreparedEnv { target, next })
+        let text = current.as_ref().map_or("", |v| v.as_str());
+        let next = Zeroizing::new(upsert(text, name, &line));
+        // A malformed quote must not change the meaning of another entry.
+        let mut before = crate::detect::parse_dotenv(text);
+        let mut after = crate::detect::parse_dotenv(&next);
+        before.remove(name);
+        if !after
+            .remove(name)
+            .is_some_and(|saved| saved.expose() == value.expose())
+            || before.len() != after.len()
+            || !before.iter().all(|(key, old)| {
+                after
+                    .get(key)
+                    .is_some_and(|new| old.expose() == new.expose())
+            })
+        {
+            return Err(SecretsError::vault("environment update did not round-trip"));
+        }
+        let stage = |bytes: &[u8]| {
+            fsutil::StagedFile::new(&target, bytes)
+                .map_err(|_| SecretsError::vault("could not stage the environment file"))
+        };
+        Ok(PreparedEnv {
+            replacement: stage(next.as_bytes())?,
+            original: current.map(|text| stage(text.as_bytes())).transpose()?,
+        })
     }
 
     pub fn dotenv_path(&self) -> Option<&Path> {
@@ -177,10 +238,11 @@ pub fn assignment(name: &str, value: &str) -> Result<String, SecretsError> {
 /// commented placeholder (`# NAME=`) is replaced; otherwise `line` is
 /// appended. Every other byte is kept.
 pub fn upsert(text: &str, name: &str, line: &str) -> String {
-    let spans: Vec<_> = scan_dotenv(text)
-        .into_iter()
+    let entries = scan_dotenv(text);
+    let spans: Vec<_> = entries
+        .iter()
         .filter(|entry| entry.key == name)
-        .map(|entry| entry.span)
+        .map(|entry| &entry.span)
         .collect();
     let mut out = String::with_capacity(text.len() + line.len() + 1);
     if !spans.is_empty() {
@@ -196,7 +258,7 @@ pub fn upsert(text: &str, name: &str, line: &str) -> String {
         out.push_str(&text[at..]);
         return out;
     }
-    if let Some(span) = placeholder(text, name) {
+    if let Some(span) = placeholder(text, name, &entries) {
         out.push_str(&text[..span.start]);
         out.push_str(line);
         out.push('\n');
@@ -214,10 +276,28 @@ pub fn upsert(text: &str, name: &str, line: &str) -> String {
 
 /// The first comment line that is only `# NAME=` (optionally `export`ed):
 /// what an env template leaves for a key to be filled in.
-fn placeholder(text: &str, name: &str) -> Option<std::ops::Range<usize>> {
+fn placeholder(
+    text: &str,
+    name: &str,
+    entries: &[crate::detect::DotenvEntry],
+) -> Option<std::ops::Range<usize>> {
     let mut start = 0;
+    let mut definitions = entries.iter().peekable();
     for line in text.split_inclusive('\n') {
         let end = start + line.len();
+        while definitions
+            .peek()
+            .is_some_and(|entry| entry.span.end <= start)
+        {
+            definitions.next();
+        }
+        if definitions
+            .peek()
+            .is_some_and(|entry| entry.span.contains(&start))
+        {
+            start = end;
+            continue;
+        }
         let body = line.trim();
         if let Some(comment) = body.strip_prefix('#') {
             let comment = comment.trim_start();
@@ -291,6 +371,19 @@ mod tests {
     }
 
     #[test]
+    fn template_comments_are_only_recognized_between_definitions() {
+        for q in ['\'', '"'] {
+            let text = format!("TEXT={q}first\n# SAMPLE=\nlast{q}\n");
+            for suffix in ["", "# export SAMPLE=\n"] {
+                let output = upsert(&format!("{text}{suffix}"), "SAMPLE", "SAMPLE=example");
+                assert_eq!(output, format!("{text}SAMPLE=example\n"));
+                assert_eq!(value_of(&text, "TEXT"), value_of(&output, "TEXT"));
+                assert_eq!(value_of(&output, "SAMPLE").as_deref(), Some("example"));
+            }
+        }
+    }
+
+    #[test]
     fn upsert_fills_a_placeholder_or_appends() {
         let text = "# Paste one key\n# MOONSHOT_API_KEY=\n# XAI_API_KEY=xai-example\nA=1";
         let next = upsert(text, "MOONSHOT_API_KEY", "MOONSHOT_API_KEY=sk-1");
@@ -302,6 +395,39 @@ mod tests {
         let next = upsert(text, "XAI_API_KEY", "XAI_API_KEY=xai-2");
         assert!(next.ends_with("A=1\nXAI_API_KEY=xai-2\n"), "{next}");
         assert_eq!(upsert("", "A", "A=1"), "A=1\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unresolved_environment_link_is_left_intact() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join(".env");
+        std::os::unix::fs::symlink("missing", &path).unwrap();
+        let source = EnvSource {
+            dotenv: Some(path.clone()),
+            process_env: false,
+        };
+        assert!(source.write("A", &"example".into()).is_err());
+        assert_eq!(std::fs::read_link(path).unwrap(), Path::new("missing"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_first_write_can_use_a_symlinked_project() {
+        let root = tempfile::tempdir().unwrap();
+        let real = root.path().join("project");
+        let alias = root.path().join("alias");
+        std::fs::create_dir(&real).unwrap();
+        std::os::unix::fs::symlink(&real, &alias).unwrap();
+        let source = EnvSource {
+            dotenv: Some(alias.join(".env")),
+            process_env: false,
+        };
+        source.write("A", &"example".into()).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(real.join(".env")).unwrap(),
+            "A=example\n"
+        );
     }
 
     #[test]

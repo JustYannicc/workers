@@ -55,5 +55,11 @@ pub(crate) fn before_upgrade(path: &Path, expected: &Vault) -> Result<String, Se
     if &original != expected {
         return Err(failed());
     }
-    keep(path, expected.version, &bytes).map_err(|_| failed())
+    keep(path, expected.version, &bytes).map_err(|error| {
+        if fsutil::link_failed(&error) {
+            SecretsError::vault(fsutil::HARD_LINK_REQUIRED)
+        } else {
+            failed()
+        }
+    })
 }

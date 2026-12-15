@@ -165,10 +165,16 @@ ReadDirectoryChangesW), and an event naming `.env` re-reads the shared
 variables and reports what changed on `secrets::on-changed`. Where the platform
 cannot watch, an edit made by hand still applies on the next resolution but
 is not announced. A value it writes must fit on one line; `.env` is written
-atomically and left owner-only (`0600`). When a write changes both a value
-and its readers, the worker first removes the old grant, then replaces
-the value and saves the new grant. An interruption can leave the variable
-unshared. Repeat the write with the intended readers to finish it.
+atomically and left owner-only (`0600`). Before replacing an environment
+value the worker stages and syncs the replacement files and their repairs.
+A preparation failure leaves both files unchanged. If the readers change, it closes the
+previous grant first. Then it replaces the value and publishes the new grant. If a rename fails
+it restores the old value before reopening its grant. A crash can leave
+the variable unshared and owner-only temporary files beside the originals.
+Check the value and readers before retrying. If a directory sync fails
+after the new grant is published the replacement may already be visible.
+Repair failures or an uncertain index sync block writes until reload.
+Keep external editors stopped during the update.
 
 ## Functions
 
@@ -437,7 +443,10 @@ Console's key forms work as before. `get` and `list` show the worker as
   and never deletes the copy. A failed backup leaves reads available and
   blocks writes and inventory until a successful reload after repair.
   The index must be a regular file. New files and backups require exclusive
-  creation by hard link. A directory sync error after a rename on Unix
+  creation by hard link. Use real directories for the vault and key and
+  regular files for both. Confirm that the service account can create a
+  hard link and sync each directory before upgrading.
+  A directory sync error after a rename on Unix
   means the replacement is visible but may be lost on restart. The worker
   returns an error, keeps both backend items and blocks writes and inventory
   until reload. Check the index before retrying.

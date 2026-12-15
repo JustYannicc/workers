@@ -180,6 +180,8 @@ impl Vault {
     /// cannot be parsed is an error, never an empty vault: the next write
     /// would otherwise destroy every stored value.
     pub fn load(path: &Path) -> Result<Option<Self>, SecretsError> {
+        fsutil::check_path(path)
+            .map_err(|_| SecretsError::vault("expected a regular vault in a real directory"))?;
         match std::fs::symlink_metadata(path) {
             Ok(metadata) if metadata.is_file() => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -242,6 +244,9 @@ impl Vault {
     pub fn create(&self, path: &Path) -> Result<(), SecretsError> {
         match fsutil::create_private_exclusive(path, &self.encoded(path)?) {
             Ok(true) => Ok(()),
+            Err(error) if fsutil::link_failed(&error) => {
+                Err(SecretsError::vault(fsutil::HARD_LINK_REQUIRED))
+            }
             _ => Err(SecretsError::vault(
                 "could not create a new vault exclusively",
             )),
@@ -249,16 +254,15 @@ impl Vault {
     }
 
     pub fn save(&self, path: &Path) -> Result<(), SecretsError> {
-        self.replace(path)?;
+        self.stage(path)?
+            .publish()
+            .map_err(|_| SecretsError::vault("vault replacement failed"))?;
         fsutil::sync_parent(path).map_err(|_| SecretsError::vault("vault directory sync failed"))
     }
 
-    /// Replace the file. State::commit publishes the same snapshot in memory
-    /// before syncing the directory, so a sync failure cannot trigger a
-    /// rollback of a backend item that the new file already references.
-    pub(crate) fn replace(&self, path: &Path) -> Result<(), SecretsError> {
-        fsutil::replace_private(path, &self.encoded(path)?)
-            .map_err(|_| SecretsError::vault("vault could not be written"))
+    pub(crate) fn stage(&self, path: &Path) -> Result<fsutil::StagedFile, SecretsError> {
+        fsutil::StagedFile::new(path, &self.encoded(path)?)
+            .map_err(|_| SecretsError::vault("vault could not be staged"))
     }
 
     fn validate(&self, path: &Path) -> Result<(), SecretsError> {

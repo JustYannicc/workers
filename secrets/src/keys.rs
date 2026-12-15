@@ -164,6 +164,8 @@ pub fn load_master_key(request: KeyRequest<'_>) -> Result<LoadedKey, SecretsErro
         ));
     }
     for _ in 0..2 {
+        fsutil::check_path(file)
+            .map_err(|_| SecretsError::key("expected a regular key in a real directory"))?;
         match std::fs::read_to_string(file) {
             Ok(text) => {
                 let text = Zeroizing::new(text);
@@ -226,6 +228,9 @@ pub fn load_master_key(request: KeyRequest<'_>) -> Result<LoadedKey, SecretsErro
                     }
                     // Someone else created it first: read theirs.
                     Ok(false) => continue,
+                    Err(error) if fsutil::link_failed(&error) => {
+                        return Err(SecretsError::key(fsutil::HARD_LINK_REQUIRED));
+                    }
                     Err(error) => {
                         return Err(SecretsError::key(format!(
                             "key file {} could not be created: {}",
@@ -408,6 +413,22 @@ mod tests {
         assert!(load_master_key(request(&env, &file)).is_err());
         mode(0o700);
         assert!(!load_master_key(request(&env, &file)).unwrap().created);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_key_file_and_its_directory_cannot_be_symlinks() {
+        use std::os::unix::fs::symlink;
+        let root = tempfile::tempdir().unwrap();
+        let key = root.path().join("keys/test.key");
+        let env = EnvKey::default();
+        load_master_key(request(&env, &key)).unwrap();
+        let alias = root.path().join("alias.key");
+        symlink(&key, &alias).unwrap();
+        assert!(load_master_key(request(&env, &alias)).is_err());
+        let dir = root.path().join("alias");
+        symlink(key.parent().unwrap(), &dir).unwrap();
+        assert!(load_master_key(request(&env, &dir.join("test.key"))).is_err());
     }
 
     #[test]

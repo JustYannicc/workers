@@ -24,27 +24,81 @@ pub fn ensure_private_dir(dir: &Path) -> io::Result<()> {
     builder.mode(DIR_MODE);
     match builder.create(dir) {
         Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists && dir.is_dir() => {}
+        Err(error)
+            if error.kind() == io::ErrorKind::AlreadyExists
+                && fs::symlink_metadata(dir)?.is_dir() => {}
         Err(error) => return Err(error),
     }
     tighten(dir, DIR_MODE)
 }
 
-/// Replace `path` with `bytes` atomically, owner-only.
+/// A synced, owner-only sibling. An abandoned preparation removes its
+/// temporary file. Only publish changes the target.
+pub(crate) struct StagedFile {
+    pub(crate) target: PathBuf,
+    temporary: PathBuf,
+}
+
+impl StagedFile {
+    pub(crate) fn new(path: &Path, bytes: &[u8]) -> io::Result<Self> {
+        Ok(Self {
+            target: path.to_owned(),
+            temporary: write_temp(path, bytes)?,
+        })
+    }
+
+    /// The caller syncs the directory separately, after it has recorded
+    /// which version is visible even if syncing fails.
+    pub(crate) fn publish(self) -> io::Result<()> {
+        fs::rename(&self.temporary, &self.target)
+    }
+}
+
+impl Drop for StagedFile {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.temporary);
+    }
+}
+
 pub fn write_private_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    replace_private(path, bytes)?;
+    StagedFile::new(path, bytes)?.publish()?;
     sync_parent(path)
 }
 
-/// Publish the replacement. The caller must sync the parent after updating
-/// its view of the file: a failed sync cannot undo a successful rename.
-pub fn replace_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let tmp = write_temp(path, bytes)?;
-    if let Err(error) = fs::rename(&tmp, path) {
-        let _ = fs::remove_file(&tmp);
-        return Err(error);
+/// A configured key or index and its immediate directory are never aliases.
+pub(crate) fn check_path(path: &Path) -> io::Result<()> {
+    for (entry, directory) in [(path.parent(), true), (Some(path), false)] {
+        let Some(entry) = entry else { continue };
+        match fs::symlink_metadata(entry) {
+            Ok(m) if (directory && m.is_dir()) || (!directory && m.is_file()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            _ => {
+                return Err(io::Error::other(
+                    "expected a real directory and regular file",
+                ));
+            }
+        }
     }
     Ok(())
+}
+
+pub const HARD_LINK_REQUIRED: &str =
+    "cannot create an exclusive hard link; check filesystem support and permissions";
+
+#[derive(Debug)]
+struct LinkFailed;
+
+impl std::fmt::Display for LinkFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(HARD_LINK_REQUIRED)
+    }
+}
+impl std::error::Error for LinkFailed {}
+
+pub(crate) fn link_failed(error: &io::Error) -> bool {
+    error
+        .get_ref()
+        .is_some_and(|inner| inner.is::<LinkFailed>())
 }
 
 /// Create `path` with `bytes` atomically unless it already exists. Returns
@@ -57,7 +111,7 @@ pub fn create_private_exclusive(path: &Path, bytes: &[u8]) -> io::Result<bool> {
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(false),
         // Never replace a concurrent creator's file on a filesystem
         // without hard links.
-        Err(error) => Err(error),
+        Err(error) => Err(io::Error::new(error.kind(), LinkFailed)),
     };
     let _ = fs::remove_file(&tmp);
     if matches!(outcome, Ok(true)) {

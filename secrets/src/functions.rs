@@ -95,7 +95,7 @@ impl Ctx {
 
     /// Log one change and call `secrets::on-changed` with it.
     pub fn changed(&self, event: &ChangedEvent) {
-        tracing::info!(name = event.name, action = ?event.action, "secret changed");
+        tracing::info!(count = 1, "secret changed");
         events::emit(&self.iii, event);
     }
 }
@@ -389,7 +389,7 @@ async fn move_to_backend(
     let (moved, skipped) = match request.name.as_deref() {
         Some(name) if !request.dry_run => match ctx.store.move_to_backend(name).await? {
             MoveOutcome::Moved => {
-                tracing::info!(name, "moved a secret's value to the backend");
+                tracing::info!(count = 1, "moved a secret to the backend");
                 (Some(name.to_owned()), None)
             }
             MoveOutcome::AlreadyInBackend => {
@@ -461,12 +461,7 @@ async fn resolve(ctx: Arc<Ctx>, request: ResolveRequest) -> Result<ResolveRespon
         StoreKind::Vault => ctx.store.resolve(name, caller.as_deref()).await?,
         StoreKind::Env => ctx.store.resolve_env(name, caller.as_deref()).await?,
     };
-    tracing::info!(
-        name,
-        store = ?store,
-        caller = caller.as_deref().unwrap_or_default(),
-        "secret resolved"
-    );
+    tracing::info!(count = 1, "secret resolved");
     Ok(ResolveResponse {
         name: name.to_owned(),
         value,
@@ -483,6 +478,7 @@ async fn import(ctx: Arc<Ctx>, request: ImportRequest) -> Result<SecretMeta, Sec
     ctx.manager_only(request.caller_worker_id.as_deref(), "import a secret")
         .await?;
     validate_name(&request.name)?;
+    ctx.store.check_import().await?;
     let names = [request.name.clone()];
     let found = ctx
         .detector()

@@ -104,6 +104,11 @@ pub struct Store {
 /// `None` while it is unset. Kept in memory only.
 type Seen = Option<[u8; 32]>;
 
+struct PreparedIndex {
+    snapshot: Vault,
+    file: fsutil::StagedFile,
+}
+
 struct State {
     paths: StorePaths,
     /// The worker new vault secrets keep their values in; `None`: the vault.
@@ -114,7 +119,7 @@ struct State {
     keep_in_vault: Vec<String>,
     /// Loaded on first use; `None` again after a reconfiguration.
     vault: Option<Vault>,
-    writes_blocked: bool,
+    write_error: Option<SecretsError>,
     key: Option<MasterKey>,
     /// Per shared variable; filled by the first scan.
     env_seen: HashMap<String, Seen>,
@@ -137,7 +142,7 @@ impl State {
             keep_in_vault,
             worker_held,
             vault: None,
-            writes_blocked: false,
+            write_error: None,
             key: None,
             env_seen: HashMap::new(),
         }
@@ -162,7 +167,7 @@ impl State {
             self.vault = Some(vault);
         }
         let vault = self.vault.as_ref().expect("vault loaded above");
-        if !self.writes_blocked
+        if self.write_error.is_none()
             && vault.backend_index.is_none()
             && (self.backend.is_some() || vault.holds_worker_values())
         {
@@ -174,9 +179,10 @@ impl State {
                 });
             if let Err(error) = migration {
                 // Keep reads available. Only a fresh load can retry the upgrade.
-                self.writes_blocked = true;
+                self.write_error = Some(error.clone());
                 tracing::error!(
                     code = error.code,
+                    hard_link_required = error.message == fsutil::HARD_LINK_REQUIRED,
                     "backend index migration failed; writes and backend inventory disabled"
                 );
             }
@@ -193,8 +199,8 @@ impl State {
     fn key(&mut self, env: &EnvKey, create: bool) -> Result<&MasterKey, SecretsError> {
         if self.key.is_none() {
             let vault = self.vault()?.clone();
-            if create {
-                self.check_writable()?;
+            if create && vault.secrets.is_empty() {
+                self.stage(vault.clone())?;
             }
             let file = self.paths.key_path(&vault.vault_id);
             let loaded = keys::load_master_key(KeyRequest {
@@ -210,7 +216,8 @@ impl State {
             {
                 tracing::info!(path = %file.display(), "created master key file");
             }
-            if vault.key_check.is_none() && !vault.secrets.is_empty() && !self.writes_blocked {
+            if vault.key_check.is_none() && !vault.secrets.is_empty() && self.write_error.is_none()
+            {
                 let mut next = vault;
                 next.key_check = Some(loaded.key.key_check());
                 self.commit(next)?;
@@ -251,10 +258,8 @@ impl State {
     /// Check before external writes and again at commit. In particular never
     /// let a cached snapshot overwrite a missing or replaced data volume.
     fn check_writable(&self) -> Result<(), SecretsError> {
-        if self.writes_blocked {
-            return Err(SecretsError::vault(
-                "vault writes are disabled until reload",
-            ));
+        if let Some(error) = &self.write_error {
+            return Err(error.clone());
         }
         let disk = Vault::load(&self.paths.vault_path())?;
         if disk.is_none() || self.vault != disk {
@@ -263,7 +268,12 @@ impl State {
         Ok(())
     }
 
-    fn commit(&mut self, mut next: Vault) -> Result<(), SecretsError> {
+    fn commit(&mut self, next: Vault) -> Result<(), SecretsError> {
+        let prepared = self.stage(next)?;
+        self.publish(prepared)
+    }
+
+    fn stage(&self, mut next: Vault) -> Result<PreparedIndex, SecretsError> {
         self.check_writable()?;
         if next.key_check.is_none()
             && !next.secrets.is_empty()
@@ -275,19 +285,104 @@ impl State {
             index.record_count = next.secrets.len();
         }
         next.version = next.format_version();
-        next.replace(&self.paths.vault_path())?;
+        Ok(PreparedIndex {
+            file: next.stage(&self.paths.vault_path())?,
+            snapshot: next,
+        })
+    }
+
+    fn publish(&mut self, prepared: PreparedIndex) -> Result<(), SecretsError> {
+        let PreparedIndex {
+            snapshot: next,
+            file,
+        } = prepared;
+        file.publish()
+            .map_err(|_| SecretsError::vault("vault replacement failed"))?;
         self.worker_held
             .store(next.holds_worker_values(), Ordering::Relaxed);
         self.vault = Some(next);
         // The rename has already happened. Keep both backend items if
         // durability is uncertain, and refuse more writes until reload.
         if fsutil::sync_parent(&self.paths.vault_path()).is_err() {
-            self.writes_blocked = true;
-            return Err(SecretsError::vault(
-                "vault replaced but directory sync failed",
-            ));
+            return Err(self.block_writes("vault replaced but directory sync failed"));
         }
         Ok(())
+    }
+
+    fn block_writes(&mut self, message: &str) -> SecretsError {
+        let error = SecretsError::vault(message);
+        self.write_error = Some(error.clone());
+        error
+    }
+
+    /// Prepare *all* replacements, including both repairs, before changing
+    /// either file. No reader can run while this lock is held. Removing the
+    /// grant durably first also protects readers across a crash.
+    fn commit_env(
+        &mut self,
+        name: &str,
+        next: Vault,
+        env: crate::envstore::PreparedEnv,
+    ) -> Result<(), SecretsError> {
+        let grant = self.stage(next)?;
+        self.publish_env(name, grant, env)
+    }
+
+    fn publish_env(
+        &mut self,
+        name: &str,
+        grant: PreparedIndex,
+        env: crate::envstore::PreparedEnv,
+    ) -> Result<(), SecretsError> {
+        let current = self.vault.as_ref().expect("loaded before staging");
+        let previous = if current
+            .env
+            .get(name)
+            .is_some_and(|old| old.consumers != grant.snapshot.env[name].consumers)
+        {
+            let mut closed = current.clone();
+            closed.env.remove(name);
+            let previous = self.stage(current.clone())?;
+            let revoke = self.stage(closed)?;
+            self.publish(revoke)?;
+            Some(previous)
+        } else {
+            None
+        };
+
+        let repair = match env.publish() {
+            Ok(repair) => repair,
+            Err(_) => return self.repair_env(previous, None),
+        };
+        if repair.sync().is_err() {
+            return self.repair_env(previous, Some(repair));
+        }
+        match self.publish(grant) {
+            // If the rename succeeded, the new grant and value already
+            // agree. A failed sync blocks writes; never revert the value
+            // under a grant that could already be visible on disk.
+            Err(error) if self.write_error.is_some() => Err(error),
+            Err(_) => self.repair_env(previous, Some(repair)),
+            Ok(()) => Ok(()),
+        }
+    }
+
+    fn repair_env(
+        &mut self,
+        previous: Option<PreparedIndex>,
+        repair: Option<crate::envstore::EnvRepair>,
+    ) -> Result<(), SecretsError> {
+        // Re-enable the prior readers only after their value is durable.
+        if repair.is_some_and(|env| env.restore().is_err())
+            || previous.is_some_and(|index| self.publish(index).is_err())
+        {
+            return Err(self.block_writes(
+                "environment repair failed; check the value and grant before reload",
+            ));
+        }
+        Err(SecretsError::vault(
+            "environment update failed; previous state restored",
+        ))
     }
 }
 
@@ -487,7 +582,7 @@ fn commit_write(
     // kept. The caller drops either in the background, once the vault lock
     // is released.
     if let Err(error) = state.commit(next) {
-        if state.writes_blocked {
+        if state.write_error.is_some() {
             *to_drop = None;
         }
         return Err(error);
@@ -905,6 +1000,15 @@ impl Store {
         let count = state.vault()?.secrets.len();
         self.scan_env(state);
         Ok(count)
+    }
+
+    /// Check before starting a login shell. The actual write rechecks
+    /// after the shell returns and the lock is reacquired.
+    pub(crate) async fn check_import(&self) -> Result<(), SecretsError> {
+        let mut state = self.state.lock().await;
+        let snapshot = state.vault()?.clone();
+        state.stage(snapshot)?;
+        Ok(())
     }
 
     pub async fn vault_path(&self) -> PathBuf {
@@ -1523,7 +1627,7 @@ impl Store {
             guard.commit(next)
         };
         if let Err(error) = commit() {
-            if !guard.writes_blocked {
+            if guard.write_error.is_none() {
                 self.abandon(guard, name, remote, &fence);
             }
             return Err(error);
@@ -1634,11 +1738,14 @@ impl Store {
             ));
         };
         let invalid = || SecretsError::vault("could not verify the backend index");
+        if let Some(error) = &state.write_error {
+            return Err(error.clone());
+        }
         let disk = Vault::load(&state.paths.vault_path())
             .map_err(|_| invalid())?
             .ok_or_else(invalid)?;
         // A stale or incomplete file must not make a live item look unused.
-        if state.writes_blocked || state.vault.as_ref().is_some_and(|live| live != &disk) {
+        if state.vault.as_ref().is_some_and(|live| live != &disk) {
             return Err(invalid());
         }
         // A removed reference must not reappear after a crash.
@@ -1926,22 +2033,7 @@ impl Store {
         let source = self.env_source(state);
         let before = source.read_one(name).map(|found| digest(&found.value));
         let mut next = state.vault()?.clone();
-        if let Some(value) = value {
-            state.check_writable()?;
-            let prepared = source.prepare(name, value)?;
-            // A crash between two file replacements must never hand the new
-            // value to the old readers, or the old value to the new ones.
-            if let (Some(old), Some(readers)) = (next.env.get(name), consumers.as_ref())
-                && old.consumers != *readers
-            {
-                let mut closed = next.clone();
-                closed.env.remove(name);
-                state.commit(closed)?;
-            }
-            prepared.write()?;
-        }
-        let current = source.read_one(name);
-        let seen = current.as_ref().map(|found| digest(&found.value));
+        state.check_writable()?;
         let at = now();
         let created = !next.env.contains_key(name);
         let grant = next.env.entry(name.to_owned()).or_insert_with(|| EnvGrant {
@@ -1960,8 +2052,15 @@ impl Store {
             grant.description = description;
         }
         grant.updated_at = at.clone();
-        let meta = grant.meta(current.as_ref());
-        state.commit(next)?;
+        if let Some(value) = value {
+            let env = source.prepare(name, value)?;
+            state.commit_env(name, next, env)?;
+        } else {
+            state.commit(next)?;
+        }
+        let current = source.read_one(name);
+        let seen = current.as_ref().map(|found| digest(&found.value));
+        let meta = state.vault.as_ref().expect("committed").env[name].meta(current.as_ref());
         // The watcher must not report this write again.
         state.env_seen.insert(name.to_owned(), seen);
         // As the watcher reports it: a variable that appears is created.
@@ -2864,6 +2963,108 @@ mod tests {
         path
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn either_unwritable_directory_preserves_the_value_and_grant() {
+        use std::os::unix::fs::PermissionsExt;
+        let fx = fixture();
+        let store = Store::new(fx.paths.clone(), EnvKey::default()).without_process_env();
+        let env = dotenv(&fx);
+        let path = fx.paths.vault_path();
+        store
+            .set_env("A", Some(&VALUE.into()), Some(vec!["old".into()]), None)
+            .await
+            .unwrap();
+        let old_index = std::fs::read(&path).unwrap();
+        let old_env = std::fs::read(&env).unwrap();
+        for dir in [env.parent().unwrap(), path.parent().unwrap()] {
+            let previous = dir.metadata().unwrap().permissions();
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+            if std::fs::File::create(dir.join("probe")).is_ok() {
+                std::fs::set_permissions(dir, previous).unwrap();
+                continue; // Root can still write.
+            }
+            for readers in [None, Some(vec!["new".into()])] {
+                let result = store
+                    .set_env("A", Some(&"next".into()), readers, None)
+                    .await;
+                assert_eq!(result.unwrap_err().code, codes::VAULT_ERROR);
+                assert_eq!(std::fs::read(&path).unwrap(), old_index);
+                assert_eq!(std::fs::read(&env).unwrap(), old_env);
+            }
+            std::fs::set_permissions(dir, previous).unwrap();
+        }
+        assert_eq!(
+            store.resolve_env("A", Some("old")).await.unwrap().expose(),
+            VALUE
+        );
+        assert!(store.resolve_env("A", Some("new")).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn either_failed_rename_repairs_the_value_before_reopening_the_grant() {
+        for fail_grant in [false, true] {
+            let fx = fixture();
+            let store = Store::new(fx.paths.clone(), EnvKey::default()).without_process_env();
+            store
+                .set_env("A", Some(&VALUE.into()), Some(vec!["old".into()]), None)
+                .await
+                .unwrap();
+            let old_env = std::fs::read(dotenv(&fx)).unwrap();
+            let old_index = std::fs::read(fx.paths.vault_path()).unwrap();
+            let mut state = store.state.lock().await;
+            let mut next = state.vault().unwrap().clone();
+            next.env.get_mut("A").unwrap().consumers = vec!["new".into()];
+            let mut grant = state.stage(next).unwrap();
+            let mut env = store
+                .env_source(&state)
+                .prepare("A", &"next".into())
+                .unwrap();
+            // Force rename onto a directory after all preparations succeeded.
+            if fail_grant {
+                grant.file.target = fx.paths.data_dir.clone();
+            } else {
+                env.replacement.target = fx.paths.data_dir.clone();
+            }
+            assert!(state.publish_env("A", grant, env).is_err());
+            assert!(state.write_error.is_none());
+            drop(state);
+            assert_eq!(std::fs::read(dotenv(&fx)).unwrap(), old_env);
+            assert_eq!(std::fs::read(fx.paths.vault_path()).unwrap(), old_index);
+            assert_eq!(
+                store.resolve_env("A", Some("old")).await.unwrap().expose(),
+                VALUE
+            );
+            assert!(store.resolve_env("A", Some("new")).await.is_err());
+            store
+                .set_env("A", Some(&"next".into()), Some(vec!["new".into()]), None)
+                .await
+                .unwrap();
+            assert!(store.resolve_env("A", Some("old")).await.is_err());
+            assert_eq!(
+                store.resolve_env("A", Some("new")).await.unwrap().expose(),
+                "next"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn data_directory_symlinks_are_never_initialized_or_tightened() {
+        use std::os::unix::fs::symlink;
+        let fx = fixture();
+        let real = fx._root.path().join("other");
+        std::fs::create_dir(&real).unwrap();
+        let permissions = real.metadata().unwrap().permissions();
+        std::fs::create_dir_all(fx.paths.data_dir.parent().unwrap()).unwrap();
+        symlink(&real, &fx.paths.data_dir).unwrap();
+        let (store, _) = stand_in_store(&fx).await;
+        assert!(store.open().await.is_err());
+        assert!(fsutil::ensure_private_dir(&fx.paths.data_dir).is_err());
+        assert_eq!(real.metadata().unwrap().permissions(), permissions);
+        assert_eq!(std::fs::read_dir(real).unwrap().count(), 0);
+    }
+
     #[tokio::test]
     async fn env_store_shares_a_variable_and_reads_it_live() {
         let fx = fixture();
@@ -3356,6 +3557,7 @@ mod tests {
                 .await
                 .is_err()
         );
+        assert!(store.check_import().await.is_err());
         assert!(!key.exists());
         assert!(!dotenv(&fx).exists());
         assert!(backend.calls.lock().unwrap().is_empty());
