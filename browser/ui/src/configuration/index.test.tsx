@@ -207,6 +207,9 @@ describe('BrowserConfigEditor schema parity', () => {
       'allow_cookie_import',
       'allow_attach',
       'allowed_proxies',
+      'proxy_callers',
+      'block_host_networks',
+      'allow_host_networks',
       'scrapling',
     ]) {
       expect(html).toContain(`data-field="${field}`)
@@ -230,6 +233,16 @@ describe('BrowserConfigEditor schema parity', () => {
       />,
     )
     expect(listed).toContain('value="socks5://127.0.0.1:1080, http://127.0.0.1:8080"')
+  })
+
+  it('exposes host filtering and the callers allowed to choose a proxy', () => {
+    const html = renderToStaticMarkup(
+      <BrowserConfigEditor selection="access" value={value} errors={new Map()} onChange={() => {}} />,
+    )
+    for (const field of ['proxy_callers', 'block_host_networks', 'allow_host_networks']) {
+      expect(html).toContain(`data-field="${field}`)
+    }
+    expect(html).toContain('proxy_callers')
   })
 
   it('offers the live view frame density with its range, half steps, default and help', () => {

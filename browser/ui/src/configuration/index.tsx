@@ -72,6 +72,9 @@ const BROWSER_OWNED_TOP_LEVEL_FIELDS = [
   'allow_cookie_import',
   'allow_attach',
   'allowed_proxies',
+  'proxy_callers',
+  'block_host_networks',
+  'allow_host_networks',
   'scrapling',
   // Legacy projection fields remain accepted by the Rust parser.
   'allow_loopback',
@@ -100,6 +103,9 @@ const DEFAULTS = {
   allow_cookie_import: true,
   allow_attach: false,
   allowed_proxies: [] as string[],
+  proxy_callers: [] as string[],
+  block_host_networks: true,
+  allow_host_networks: [] as string[],
   scrapling: {
     security_mode: 'safe',
     chromium_executable: '',
@@ -156,6 +162,10 @@ const FIELD_SECTION: Record<string, SectionId> = {
   origin_policies: 'access',
   allow_history_access: 'access',
   allow_cookie_import: 'access',
+  allowed_proxies: 'access',
+  proxy_callers: 'access',
+  block_host_networks: 'access',
+  allow_host_networks: 'access',
   scrapling: 'scraping',
 }
 
@@ -526,7 +536,7 @@ function CommaListField({
   error,
   onChange,
 }: {
-  field: 'allowed_schemes' | 'allowed_proxies'
+  field: 'allowed_schemes' | 'allowed_proxies' | 'proxy_callers' | 'allow_host_networks'
   label: string
   hint: string
   placeholder: string
@@ -1028,7 +1038,7 @@ export function BrowserConfigEditor({
     viewport: 'The canvas new sessions open at, and how screenshots and the live view are captured.',
     limits: 'How much live history and how large a page snapshot each tab keeps. Changes apply after saving.',
     behavior: 'Timeouts, tab sleep, and the destinations a tab may open. Changes apply after saving.',
-    access: 'Sensitive browser data and permissions, by origin.',
+    access: 'Network reach, private tabs, sensitive data and permissions by origin.',
     scraping: 'The isolated Scrapling-compatible runtime.',
   }
 
@@ -1331,6 +1341,31 @@ export function BrowserConfigEditor({
         {selection === 'access' ? (
           <>
             <ConfigSection
+              title="Host network filter"
+              description="Interactive Chromium pages use the loopback filter even when address blocking is off. Other engines and external browsers cannot use it."
+            >
+              <SettingsList className="br-cfg-section-list">
+                <CheckField
+                  field="block_host_networks"
+                  label="Block local network addresses"
+                  hint="Blocks loopback, unspecified, link-local, and this machine's interface addresses. Turn off only when direct access to those destinations is intentional."
+                  value={value.block_host_networks}
+                  fallback={DEFAULTS.block_host_networks}
+                  error={fieldError(errors, 'block_host_networks')}
+                  onChange={(next) => setBoolean('block_host_networks', next)}
+                />
+                <CommaListField
+                  field="allow_host_networks"
+                  label="Local address exceptions"
+                  hint="Exact host:port entries for operator-controlled stand-in pages. Exceptions do not go through upstream proxies and do not override Scrapling safe mode."
+                  placeholder="127.0.0.1:43123"
+                  value={stringList(value.allow_host_networks, DEFAULTS.allow_host_networks)}
+                  error={fieldError(errors, 'allow_host_networks')}
+                  onChange={(hosts) => onChange({ ...value, allow_host_networks: hosts })}
+                />
+              </SettingsList>
+            </ConfigSection>
+            <ConfigSection
               title="Sensitive browser data"
               description="These switches apply to every session and caller unless the capability is disabled here."
             >
@@ -1361,9 +1396,18 @@ export function BrowserConfigEditor({
             >
               <SettingsList className="br-cfg-section-list">
                 <CommaListField
+                  field="proxy_callers"
+                  label="Callers allowed to choose a proxy"
+                  hint="Comma-separated worker names. Only these callers may set a per-tab proxy, and the proxy must also appear in Allowed proxies. Empty refuses every caller."
+                  placeholder="trusted-worker"
+                  value={stringList(value.proxy_callers, DEFAULTS.proxy_callers)}
+                  error={fieldError(errors, 'proxy_callers')}
+                  onChange={(callers) => onChange({ ...value, proxy_callers: callers })}
+                />
+                <CommaListField
                   field="allowed_proxies"
                   label="Allowed proxies"
-                  hint="Comma-separated scheme://host:port entries (http, https, socks4 or socks5), with no username or password. A caller can choose only a proxy listed here."
+                  hint="Comma-separated scheme://host:port entries (http, https, socks4 or socks5), with no username or password. Only callers listed above can choose a proxy listed here."
                   placeholder="socks5://127.0.0.1:1080"
                   value={stringList(value.allowed_proxies, DEFAULTS.allowed_proxies)}
                   error={fieldError(errors, 'allowed_proxies')}
