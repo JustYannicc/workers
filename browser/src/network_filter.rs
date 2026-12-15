@@ -722,11 +722,11 @@ async fn proxy(client: &mut TcpStream, runtime: &FilterRuntime) -> Result<(), Pr
             .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
             .await
             .map_err(|error| ProxyError::new("502 Bad Gateway", error.to_string()))?;
-        if request.len() > split {
-            if let Err(error) = upstream.write_all(&request[split..]).await {
-                invalidate_cached_route(runtime, &route).await;
-                return Err(ProxyError::new("502 Bad Gateway", error.to_string()));
-            }
+        if request.len() > split
+            && let Err(error) = upstream.write_all(&request[split..]).await
+        {
+            invalidate_cached_route(runtime, &route).await;
+            return Err(ProxyError::new("502 Bad Gateway", error.to_string()));
         }
         if let Err(error) = tokio::io::copy_bidirectional(client, &mut upstream).await {
             invalidate_cached_route(runtime, &route).await;
@@ -766,13 +766,12 @@ async fn proxy(client: &mut TcpStream, runtime: &FilterRuntime) -> Result<(), Pr
         invalidate_cached_route(runtime, &route).await;
         return Err(ProxyError::new("502 Bad Gateway", error.to_string()));
     }
-    if request.len() > split {
-        if websocket {
-            if let Err(error) = upstream.write_all(&request[split..]).await {
-                invalidate_cached_route(runtime, &route).await;
-                return Err(ProxyError::new("502 Bad Gateway", error.to_string()));
-            }
-        }
+    if request.len() > split
+        && websocket
+        && let Err(error) = upstream.write_all(&request[split..]).await
+    {
+        invalidate_cached_route(runtime, &route).await;
+        return Err(ProxyError::new("502 Bad Gateway", error.to_string()));
     }
     if websocket {
         if let Err(error) = tokio::io::copy_bidirectional(client, &mut upstream).await {

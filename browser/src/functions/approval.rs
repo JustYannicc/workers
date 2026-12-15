@@ -624,10 +624,10 @@ fn act_summary(arguments: &Value, page: &PageContext, target: Option<&Target>) -
             Some(name) => format!("Move over {name} {location}"),
             None => format!("Move over an element in tab {tab} {location}"),
         },
-        "press" => match string(arguments, "key") {
-            Some(key) => format!("Press {key} in tab {tab} {location}"),
-            None => return None,
-        },
+        "press" => format!(
+            "Press {} in tab {tab} {location}",
+            string(arguments, "key")?
+        ),
         "scroll" => format!("Scroll the page in tab {tab} {location}"),
         "drag" => format!("Drag in tab {tab} {location}"),
         _ => return None,
@@ -705,7 +705,7 @@ fn safe_url(raw: &str) -> Option<String> {
     }
     // Fragments often carry OAuth tokens or one-time credentials.
     url.set_fragment(None);
-    Some(scrub_sensitive_assignments(&url.to_string()))
+    Some(scrub_sensitive_assignments(url.as_ref()))
 }
 
 fn safe_host(raw: &str) -> Option<String> {
@@ -728,12 +728,8 @@ fn safe_proxy_host(raw: &str) -> Option<String> {
 
 /// Local boundary for the browser's address classification.
 fn address_note(raw_url: &str) -> Option<&'static str> {
-    let Ok(url) = url::Url::parse(raw_url) else {
-        return None;
-    };
-    let Some(host) = url.host() else {
-        return None;
-    };
+    let url = url::Url::parse(raw_url).ok()?;
+    let host = url.host()?;
     match host {
         url::Host::Domain(domain) => {
             let domain = domain.trim_end_matches('.').to_ascii_lowercase();

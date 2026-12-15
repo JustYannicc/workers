@@ -4305,18 +4305,6 @@ async fn spawn_event_pumps(
         .map_err(|error| format!("failed to read the main frame: {error}"))?;
 
     if origin_gate_enabled {
-        let mut enable = cdp_fetch::EnableParams::default();
-        enable.patterns = Some(vec![
-            cdp_fetch::RequestPattern::builder()
-                .resource_type(cdp_network::ResourceType::Document)
-                .build(),
-        ]);
-        page.execute(enable)
-            .await
-            .map_err(|error| format!("browser request policy failed to enable: {error}"))?;
-    }
-
-    if origin_gate_enabled {
         let main_frame = main_frame
             .clone()
             .ok_or_else(|| "origin policy gate found no main frame".to_string())?;
@@ -4324,6 +4312,19 @@ async fn spawn_event_pumps(
             .event_listener::<cdp_fetch::EventRequestPaused>()
             .await
             .map_err(|error| format!("origin policy gate failed to listen: {error}"))?;
+        // Interception starts only once the main frame's listener is in place, so the first
+        // paused request is never missed and nothing waits on a listener that is not there.
+        let enable = cdp_fetch::EnableParams {
+            patterns: Some(vec![
+                cdp_fetch::RequestPattern::builder()
+                    .resource_type(cdp_network::ResourceType::Document)
+                    .build(),
+            ]),
+            ..Default::default()
+        };
+        page.execute(enable)
+            .await
+            .map_err(|error| format!("browser request policy failed to enable: {error}"))?;
 
         let s = session.clone();
         let sx = sessions.clone();
