@@ -4670,6 +4670,13 @@ fn reap_orphan_server(name: &str, profile: &std::path::Path) {
     }
 }
 
+/// chromiumoxide's defaults that weaken Chromium: never passed.
+const LEFT_TO_CHROMIUM: &[&str] = &[
+    "enable-features", // NetworkService, NetworkServiceInProcess
+    "disable-ipc-flooding-protection",
+    "disable-client-side-phishing-detection",
+];
+
 /// One profile for the whole browser, like a browser: Chromium holds a
 /// process singleton per profile, which is exactly why every tab shares one
 /// process instead of getting its own.
@@ -4682,21 +4689,23 @@ fn build_browser_config(
     live_extension: Option<&std::path::Path>,
     provided: Option<&crate::chromium::provider::Launch>,
 ) -> Result<BrowserConfig, String> {
-    let mut builder = BrowserConfig::builder();
-    // A provider that leaves default switches out gets chromiumoxide's
-    // defaults without them; otherwise chromiumoxide adds its defaults
-    // itself, exactly as without a provider.
-    if let Some(launch) = provided.filter(|launch| !launch.drop.is_empty()) {
-        builder = builder.disable_default_args();
-        for (name, values) in crate::chromium::provider::DEFAULT_ARGS {
-            if launch.drop.iter().any(|dropped| dropped == name) {
-                continue;
-            }
-            builder = match values {
-                [] => builder.arg(*name),
-                values => builder.arg((*name, *values)),
-            };
+    // chromiumoxide 0.9 enables NetworkServiceInProcess and disables
+    // Chromium's IPC flooding protection. Its arguments are additive, so
+    // overriding one feature would still leave those defaults in effect.
+    // Pass its defaults without them and let Chromium isolate its network
+    // service, enforce IPC limits and choose its phishing checks. A provider
+    // may leave more of them out.
+    let mut builder = BrowserConfig::builder().disable_default_args();
+    for (name, values) in crate::chromium::provider::DEFAULT_ARGS {
+        if LEFT_TO_CHROMIUM.contains(name)
+            || provided.is_some_and(|launch| launch.drop.iter().any(|dropped| dropped == name))
+        {
+            continue;
         }
+        builder = match values {
+            [] => builder.arg(*name),
+            values => builder.arg((*name, *values)),
+        };
     }
     // Every page opens with an explicit device scale factor of 1, so
     // screenshots, PDFs, picks and `act` coordinates stay in CSS pixels even
@@ -6151,6 +6160,29 @@ mod tests {
     }
 
     #[test]
+    fn interactive_launch_leaves_network_and_ipc_isolation_to_chromium() {
+        let path = std::path::Path::new("chromium");
+        for headless in [false, true] {
+            let config =
+                build_browser_config(&WorkerConfig::default(), path, false, headless, path, None, None)
+                    .unwrap();
+            let launch = format!("{config:?}");
+            assert!(launch.contains("disable_default_args: true"));
+            for arg in [
+                "enable-automation",
+                "disable-popup-blocking",
+                "disable-hang-monitor",
+                "IdleDetection",
+            ] {
+                assert!(launch.contains(arg), "{arg}");
+            }
+            assert!(!launch.contains("disable-client-side-phishing-detection"));
+            assert!(!launch.contains("NetworkServiceInProcess"));
+            assert!(!launch.contains("disable-ipc-flooding-protection"));
+        }
+    }
+
+    #[test]
     fn a_retry_cannot_disable_the_sandbox_by_default() {
         let cfg = WorkerConfig::default();
         let path = std::path::Path::new("chromium");
@@ -6488,11 +6520,29 @@ mod provider_launch_tests {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         let script = recorder(&dir);
+        // What chromiumoxide passes when left alone holds the whole copy.
+        let alone = BrowserConfig::builder()
+            .user_data_dir(dir.join("alone"))
+            .chrome_executable(&script)
+            .build()
+            .unwrap();
+        alone.launch().unwrap().wait().await.unwrap();
+        let alone = std::fs::read_to_string(script.with_extension("args")).unwrap();
+        for (name, values) in crate::chromium::provider::DEFAULT_ARGS {
+            let arg = match values {
+                [] => format!("--{name}"),
+                values => format!("--{name}={}", values.join(",")),
+            };
+            assert!(alone.lines().any(|line| line == arg), "{arg}: {alone}");
+        }
         let (stock, stock_env) = launched_with(&script, None).await;
+        for name in LEFT_TO_CHROMIUM {
+            let switch = format!("--{name}");
+            assert!(!stock.iter().any(|arg| arg.starts_with(&switch)), "{stock:?}");
+        }
         assert!(stock.contains("--enable-automation"), "{stock:?}");
         assert_eq!(stock_env, "unset");
-        // Dropping one default rebuilds the rest from DEFAULT_ARGS: they must
-        // be exactly what chromiumoxide passes by itself.
+        // A provider that leaves one default out keeps all the others.
         let provided = launch(&["enable-automation"]);
         let (mine, env) = launched_with(&script, Some(&provided)).await;
         assert_eq!(env, "key-value-5678");
