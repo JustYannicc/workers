@@ -45,8 +45,8 @@ pub struct ChromiumStatusOutput {
     /// download), `playwright`, or `puppeteer`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<Source>,
-    /// False when sessions launch this Chromium with `--no-sandbox` (a
-    /// cache copy on a Linux that blocks the user-namespace sandbox).
+    /// Sandbox for the next interactive launch. Absent if Chromium is
+    /// missing or the sandbox policy refuses the launch.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sandboxed: Option<bool>,
     /// The configured interactive engine (`chromium`, `lightpanda`, or
@@ -126,7 +126,12 @@ pub fn status(cfg: &WorkerConfig) -> ChromiumStatusOutput {
         path: resolved.as_ref().map(|r| r.path.display().to_string()),
         version,
         source: resolved.as_ref().map(|r| r.source),
-        sandboxed: resolved.as_ref().map(|r| !chromium::needs_no_sandbox(r)),
+        sandboxed: resolved.as_ref().and_then(|r| {
+            chromium::launch_status(
+                chromium::needs_no_sandbox(r),
+                cfg.allow_unsandboxed_chromium,
+            )
+        }),
         engine: cfg.engine.as_str().to_string(),
         searched: env.searched(),
         install: install_support(),

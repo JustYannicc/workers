@@ -52,6 +52,7 @@ const BROWSER_OWNED_TOP_LEVEL_FIELDS = [
   'executable',
   'data_dir',
   'headless',
+  'allow_unsandboxed_chromium',
   'max_sessions',
   'console_buffer',
   'network_buffer',
@@ -87,6 +88,7 @@ const DEFAULTS = {
   executable: '',
   data_dir: './data/browser',
   headless: true,
+  allow_unsandboxed_chromium: false,
   max_sessions: 4,
   console_buffer: 500,
   network_buffer: 500,
@@ -146,6 +148,7 @@ const FIELD_SECTION: Record<string, SectionId> = {
   executable: 'launch',
   data_dir: 'launch',
   headless: 'launch',
+  allow_unsandboxed_chromium: 'launch',
   max_sessions: 'launch',
   allow_attach: 'launch',
   viewport_width: 'viewport',
@@ -1112,6 +1115,15 @@ export function BrowserConfigEditor({
                   fallback={DEFAULTS.headless}
                   error={fieldError(errors, 'headless')}
                   onChange={(next) => setBoolean('headless', next)}
+                />
+                <CheckField
+                  field="allow_unsandboxed_chromium"
+                  label="Allow Chromium without its sandbox"
+                  hint="Weakens isolation for every site. Permits a fallback for interactive and local Scrapling launches when the sandbox is unavailable. Keep off for signed-in sessions."
+                  value={value.allow_unsandboxed_chromium}
+                  fallback={DEFAULTS.allow_unsandboxed_chromium}
+                  error={fieldError(errors, 'allow_unsandboxed_chromium')}
+                  onChange={(next) => setBoolean('allow_unsandboxed_chromium', next)}
                 />
                 <CheckField
                   field="allow_attach"

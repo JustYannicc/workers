@@ -2398,18 +2398,30 @@ fn register_doctor(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     }),
                     Some(_) => {}
                 }
-                let unsandboxed = chromium_source.is_some_and(|source| {
-                    crate::chromium::runs_without_sandbox(
-                        source,
-                        crate::chromium::sandbox_blocked(),
-                    )
-                });
-                if unsandboxed {
+                let interactive_blocked =
+                    chromium_source.is_some_and(crate::chromium::source_needs_fallback);
+                let scrapling_blocked = crate::scrapling::raw_browser::sandbox_blocked(&cfg);
+                let blocked = interactive_blocked || scrapling_blocked;
+                if blocked {
+                    let affected = match (interactive_blocked, scrapling_blocked) {
+                        (true, true) => "Interactive and local Scrapling Chromium",
+                        (true, false) => "Interactive Chromium",
+                        _ => "Local Scrapling Chromium",
+                    };
+                    let (reason, remedy) = if cfg.allow_unsandboxed_chromium {
+                        (
+                            "launches without sandbox protection",
+                            "Turn off allow_unsandboxed_chromium and restart the browser",
+                        )
+                    } else {
+                        (
+                            "cannot launch because the sandbox is unavailable",
+                            crate::chromium::NO_SANDBOX_HOW,
+                        )
+                    };
                     issues.push(doctor::DoctorIssue {
-                        what: "Chromium runs without its sandbox: this Linux blocks the \
-                               user-namespace sandbox for a Chromium that has no AppArmor profile"
-                            .to_string(),
-                        enable_how: crate::chromium::NO_SANDBOX_HOW.to_string(),
+                        what: format!("{affected} {reason}"),
+                        enable_how: remedy.to_string(),
                     });
                 }
 
@@ -2438,6 +2450,7 @@ fn register_doctor(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
 
                 Ok::<_, Error>(doctor::DoctorOutput {
                     ok: chromium_path.is_some()
+                        && (!blocked || cfg.allow_unsandboxed_chromium)
                         && !chromium_silent
                         && active_sessions < cfg.max_sessions,
                     engine: cfg.engine.as_str().to_string(),

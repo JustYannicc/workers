@@ -673,7 +673,12 @@ impl RawBrowser {
                 true,
             )
         } else {
-            let executable = chromium_executable(config, options.real_chrome)?;
+            let resolved = chromium_executable(config, options.real_chrome)?;
+            let no_sandbox = crate::chromium::permit_launch(
+                crate::chromium::needs_no_sandbox(&resolved),
+                config.allow_unsandboxed_chromium,
+            )?;
+            let executable = resolved.path;
             // The exact-version pin exists for the compat fingerprint story
             // (its error message says so); safe mode must accept whatever
             // Chromium the system has or the default config is dead on every
@@ -690,13 +695,30 @@ impl RawBrowser {
                     .map_err(|e| e.to_string())??;
             }
             let profile = TempProfile::new()?;
-            let mut command =
-                launch_command(&executable, &profile.path, options, stealth, gate.as_ref());
+            let mut command = launch_command(
+                &executable,
+                &profile.path,
+                options,
+                stealth,
+                gate.as_ref(),
+                no_sandbox,
+            )?;
             let client = CdpClient::launch_pipe(&mut command).map_err(|e| e.to_string())?;
             (Some(profile), client, false)
         };
 
-        initialize_root(&client, persistent && !remote).await?;
+        initialize_root(&client, persistent && !remote)
+            .await
+            .map_err(|error| {
+                if remote || config.allow_unsandboxed_chromium {
+                    error
+                } else {
+                    format!(
+                        "{error}. If Chromium exited during startup, check its sandbox. {}",
+                        crate::chromium::NO_SANDBOX_HOW
+                    )
+                }
+            })?;
         let child_router = tokio::spawn(route_child_targets(client.clone(), stealth));
         let context_id = if remote {
             Some(create_browser_context(&client, options.proxy.as_deref()).await?)
@@ -2384,25 +2406,37 @@ fn box_origin(quad: &Value) -> Option<(f64, f64)> {
     (max_x > min_x && max_y > min_y).then_some((min_x, min_y))
 }
 
-fn chromium_executable(config: &WorkerConfig, _real_chrome: bool) -> Result<PathBuf, String> {
+pub(crate) fn sandbox_blocked(config: &WorkerConfig) -> bool {
+    chromium_executable(config, false)
+        .is_ok_and(|resolved| crate::chromium::needs_no_sandbox(&resolved))
+}
+
+fn chromium_executable(
+    config: &WorkerConfig,
+    _real_chrome: bool,
+) -> Result<crate::chromium::Resolved, String> {
     if !config.scrapling.chromium_executable.is_empty() {
         let path = PathBuf::from(&config.scrapling.chromium_executable);
-        return path.is_file().then_some(path).ok_or_else(|| {
-            "configured browser.scrapling.chromium_executable is not a file".to_string()
-        });
+        return path
+            .is_file()
+            .then_some(crate::chromium::Resolved {
+                path,
+                source: crate::chromium::Source::Configured,
+            })
+            .ok_or_else(|| {
+                "configured browser.scrapling.chromium_executable is not a file".to_string()
+            });
     }
     // Scrapling drives a real Chromium regardless of the interactive engine.
     let mut interactive = config.clone();
     interactive.engine = crate::config::BrowserEngine::Chromium;
     interactive.executable.clear();
-    crate::chromium::resolve_executable(&interactive)
-        .map(|resolved| resolved.path)
-        .ok_or_else(|| {
-            format!(
-                "{} (or configure browser.scrapling.chromium_executable)",
-                crate::chromium::missing_error(&interactive)
-            )
-        })
+    crate::chromium::resolve_executable(&interactive).ok_or_else(|| {
+        format!(
+            "{} (or configure browser.scrapling.chromium_executable)",
+            crate::chromium::missing_error(&interactive)
+        )
+    })
 }
 
 fn certify_chromium(path: &Path) -> Result<(), String> {
@@ -2571,7 +2605,28 @@ fn launch_command(
     options: &RawBrowserOptions,
     stealth: bool,
     gate: Option<&EgressGate>,
-) -> Command {
+    no_sandbox: bool,
+) -> Result<Command, String> {
+    if options.extra_flags.iter().any(|arg| {
+        let flag = arg.trim().to_ascii_lowercase();
+        let flag = flag
+            .trim_start_matches(['-', '/'])
+            .split('=')
+            .next()
+            .unwrap_or_default();
+        flag.contains("sandbox")
+            || matches!(
+                flag,
+                "single-process"
+                    | "no-zygote"
+                    | "renderer-cmd-prefix"
+                    | "utility-cmd-prefix"
+                    | "gpu-launcher"
+                    | "zygote-cmd-prefix"
+            )
+    }) {
+        return Err("Scrapling cannot change the Chromium sandbox through extra_flags".into());
+    }
     let mut command = Command::new(executable);
     command
         .stdin(Stdio::null())
@@ -2591,7 +2646,9 @@ fn launch_command(
             .arg("--mute-audio")
             .arg("--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4");
     }
-    command.arg("--no-sandbox");
+    if no_sandbox {
+        command.arg("--no-sandbox");
+    }
     command.args(scrapling_browser_args(options, stealth));
     if options.dns_over_https {
         command.arg("--dns-over-https-templates=https://cloudflare-dns.com/dns-query");
@@ -2614,7 +2671,7 @@ fn launch_command(
         .arg(format!("--user-data-dir={}", profile.display()))
         .arg(crate::scrapling::cdp::REMOTE_DEBUGGING_PIPE_ARG)
         .arg("about:blank");
-    command
+    Ok(command)
 }
 
 struct TempProfile {
@@ -2812,6 +2869,21 @@ mod tests {
     }
 
     #[test]
+    fn compat_flags_cannot_disable_the_sandbox() {
+        for flag in [
+            "--no-sandbox",
+            "-no-sandbox=true",
+            "--disable-seccomp-filter-sandbox",
+            "--single-process",
+        ] {
+            let options = RawBrowserOptions::from_payload(&json!({"extra_flags":[flag]})).unwrap();
+            let path = Path::new("chromium");
+            let err = launch_command(path, path, &options, false, None, false).unwrap_err();
+            assert!(err.contains("sandbox"));
+        }
+    }
+
+    #[test]
     fn launch_args_force_safe_proxy_and_webrtc() {
         let options = RawBrowserOptions::from_payload(&json!({})).unwrap();
         let profile = Path::new("/tmp/profile");
@@ -2827,7 +2899,10 @@ mod tests {
             &options,
             false,
             Some(&gate),
-        );
+            false,
+        )
+        .unwrap();
+        assert!(!command.get_args().any(|arg| arg == "--no-sandbox"));
         let args = command
             .get_args()
             .map(|value| value.to_string_lossy().to_string())
@@ -2849,7 +2924,9 @@ mod tests {
             &options,
             false,
             None,
-        );
+            true,
+        )
+        .unwrap();
         let actual = command
             .get_args()
             .map(|value| value.to_string_lossy().to_string())
@@ -2914,7 +2991,9 @@ mod tests {
             &options,
             true,
             None,
-        );
+            true,
+        )
+        .unwrap();
         let actual = command
             .get_args()
             .map(|value| value.to_string_lossy().to_string())

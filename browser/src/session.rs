@@ -4420,12 +4420,15 @@ async fn launch_resolved(
         message,
         exit_code: None,
     };
-    let no_sandbox = crate::chromium::needs_no_sandbox(resolved);
+    let no_sandbox = crate::chromium::permit_launch(
+        crate::chromium::needs_no_sandbox(resolved),
+        cfg.allow_unsandboxed_chromium,
+    )
+    .map_err(config_failure)?;
     if no_sandbox {
         tracing::warn!(
             path = %resolved.path.display(),
-            "launching chromium with --no-sandbox: this Linux blocks the user-namespace sandbox \
-             for binaries without an AppArmor profile"
+            "Chromium sandbox unavailable, using the operator-approved fallback"
         );
     }
     tracing::debug!(path = %resolved.path.display(), source = resolved.source.as_str(), "launching chromium");
@@ -4464,9 +4467,10 @@ async fn launch_resolved(
             if !no_sandbox
                 && sandbox_abort_on_cache_copy(resolved, &e.to_string(), provided.is_none()) =>
         {
+            crate::chromium::permit_launch(true, cfg.allow_unsandboxed_chromium)
+                .map_err(config_failure)?;
             // The probe and sysctls said the sandbox would work, yet Chromium
-            // aborted: remember it (browser::chromium::status then reports
-            // `sandboxed: false`) and relaunch once without the sandbox.
+            // aborted. Only an opted-in launch reaches this retry.
             tracing::warn!(
                 path = %resolved.path.display(),
                 error = %if provided.is_some() { String::from("<provided build>") } else { e.to_string() },
@@ -4480,10 +4484,10 @@ async fn launch_resolved(
     }
 }
 
-/// Chromium aborted for want of a sandbox and it is a copy the worker may
-/// launch with `--no-sandbox`; remembers it for status and doctor when
-/// `remember` (the browser's own Chromium: a provider's build that aborts
-/// says nothing about the machine's sandbox).
+/// Chromium aborted for want of a sandbox and it is a copy that could run
+/// without one; remembers it for status and doctor when `remember` (the
+/// browser's own Chromium: a provider's build that aborts says nothing about
+/// the machine's sandbox). A retry still requires operator permission.
 pub(crate) fn sandbox_abort_on_cache_copy(
     resolved: &crate::chromium::Resolved,
     error: &str,
@@ -4735,7 +4739,8 @@ fn build_browser_config(
     } else {
         builder.with_head()
     };
-    if no_sandbox {
+    // Also covers the orphan retry, which may be the first unsandboxed attempt.
+    if crate::chromium::permit_launch(no_sandbox, cfg.allow_unsandboxed_chromium)? {
         builder = builder.no_sandbox();
     }
     if let Some(launch) = provided {
@@ -6143,6 +6148,14 @@ mod tests {
         let own = replacement.finish().unwrap();
         assert!(!replacement.can_close(Some(&deadline)));
         assert!(replacement.can_close(Some(&own)));
+    }
+
+    #[test]
+    fn a_retry_cannot_disable_the_sandbox_by_default() {
+        let cfg = WorkerConfig::default();
+        let path = std::path::Path::new("chromium");
+        let error = build_browser_config(&cfg, path, true, true, path, None, None).unwrap_err();
+        assert!(error.contains("Chromium sandbox unavailable"));
     }
 
     #[test]
