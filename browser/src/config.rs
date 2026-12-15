@@ -286,6 +286,9 @@ pub struct WorkerConfig {
     pub data_dir: String,
     /// Launch sessions headless. Set false to watch a real window locally.
     pub headless: bool,
+    /// Permit launching Chromium without its sandbox on the next launch.
+    /// This weakens isolation. Never enabled by a session or fetch request.
+    pub allow_unsandboxed_chromium: bool,
     /// Maximum tabs kept live (with a page open) at once. Opening or waking
     /// a tab past this puts the least recently used unwatched tab to sleep;
     /// it fails only when every live tab is being watched.
@@ -373,6 +376,7 @@ impl Default for WorkerConfig {
             executable: String::new(),
             data_dir: "./data/browser".to_string(),
             headless: true,
+            allow_unsandboxed_chromium: false,
             max_sessions: 4,
             console_buffer: 500,
             network_buffer: 500,
@@ -477,6 +481,7 @@ mod tests {
         assert_eq!(c.executable, "");
         assert_eq!(c.data_dir, "./data/browser");
         assert!(c.headless);
+        assert!(!c.allow_unsandboxed_chromium);
         assert_eq!(c.max_sessions, 4);
         assert_eq!(c.console_buffer, 500);
         assert_eq!(c.network_buffer, 500);

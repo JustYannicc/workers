@@ -166,15 +166,20 @@ tiers. First hit wins:
 A Chrome you install yourself later therefore wins over the download without
 anything being removed.
 
-On a Linux that blocks unprivileged user namespaces for programs without an
-AppArmor profile (Ubuntu 23.10 and later), or whose container seccomp profile
-denies `unshare(CLONE_NEWUSER)` (the worker probes it with a forked child; EKS
-nodes show no sysctl for it), a Chromium from a user cache — the
-download, Playwright, Puppeteer — cannot start its sandbox ("No usable
-sandbox!"), so the worker launches those with `--no-sandbox`, as Playwright
-does; `browser::chromium::status` reports `sandboxed: false` and
-`browser::doctor` lists it as an issue. A distribution Chromium or Google
-Chrome ships the profile and keeps its sandbox. When nothing is found, session calls fail with an
+Chromium needs a working sandbox. If Linux blocks user namespaces for a
+cached browser, the worker refuses to launch it and explains how to restore
+the sandbox. Install your distribution's Chromium or allow unprivileged
+user namespaces. The doctor reports this condition. In Chromium status,
+`sandboxed` is absent when the launch would be refused.
+
+`allow_unsandboxed_chromium` defaults to false. Turning it on permits a
+fallback without a sandbox for interactive and local Scrapling launches
+only when the sandbox is unavailable. This weakens isolation for all sites
+opened by those processes. Keep it off for signed-in sessions. Restart
+existing browsers when changing the setting. Linux root requires the same opt-in for every executable. Prefer running
+as a non-root user.
+
+When nothing is found, session calls fail with an
 error that starts with `chromium_missing:` and says how to fix it; the ADE
 recognises the marker and offers the install.
 
@@ -575,6 +580,7 @@ browser:
   executable: ''            # empty = auto-detect Chrome/Chromium/Edge (then the browser::chromium::install copy), or `lightpanda` / `obscura` on PATH
   data_dir: ./data/browser  # profile/ (cookies, logins), downloads/, tabs.json; startup setting
   headless: true            # false shows a real window locally
+  allow_unsandboxed_chromium: false # opt in only in an isolated environment
   max_sessions: 4           # tabs with a page open at once; the LRU unwatched tab sleeps past it
   console_buffer: 500       # per-session console ring buffer (entries)
   network_buffer: 500       # per-session network ring buffer (entries)
