@@ -1,0 +1,47 @@
+{
+  "description": "Take an egress route out: its node stops and its proxy closes. `forget_key` also deletes the route's stored auth key.",
+  "function_id": "tailscale::egress::routes::remove",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "forget_key": {
+        "default": false,
+        "description": "Also delete the route's stored auth key.",
+        "type": "boolean"
+      },
+      "route": {
+        "description": "Route name.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "route"
+    ],
+    "title": "RemoveInput",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "key_forgotten": {
+        "description": "Its stored auth key was deleted too.",
+        "type": "boolean"
+      },
+      "removed": {
+        "description": "The route is out of the worker's settings.",
+        "type": "boolean"
+      },
+      "route": {
+        "description": "Route name.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "key_forgotten",
+      "removed",
+      "route"
+    ],
+    "title": "RemoveOutput",
+    "type": "object"
+  }
+}

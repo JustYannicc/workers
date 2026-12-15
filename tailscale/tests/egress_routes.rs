@@ -1,0 +1,185 @@
+//! `tailscale::egress::routes::*` against a stand-in engine: a route is created, changed and
+//! removed as the worker's own settings, its auth key goes into the secrets stand-in for this
+//! worker only, and no answer carries it. No daemon starts: the worker never ticks here.
+
+mod stand_in;
+
+use std::sync::{Arc, Mutex};
+
+use serde_json::json;
+use tailscale::config::WorkerConfig;
+use tailscale::egress::Egress;
+use tailscale::egress::config::RouteConfig;
+use tailscale::egress::routes::{self, ListInput, RemoveInput, SetInput};
+
+struct Rig {
+    egress: Egress,
+    config: tailscale::config::SharedConfig,
+    engine: stand_in::Shared,
+}
+
+fn rig() -> Rig {
+    let mut config = WorkerConfig::default();
+    config.egress.routes.insert(
+        "home".into(),
+        RouteConfig {
+            exit_nodes: vec!["sk1".into()],
+            socks5_port: 1055,
+            http_port: 1056,
+            wireguard_port: 41642,
+            ..RouteConfig::default()
+        },
+    );
+    config.validate().unwrap();
+    let engine: stand_in::Shared = Arc::new(Mutex::new(stand_in::Engine::default()));
+    engine.lock().unwrap().config = Some(config.to_json());
+    let shared = config.into_shared();
+    let egress = Egress::new(
+        shared.clone(),
+        stand_in::engine(engine.clone()),
+        Arc::new(|_| {}),
+    );
+    Rig {
+        egress,
+        config: shared,
+        engine,
+    }
+}
+
+/// The stand-in's secrets and settings as they are now, so no lock is held in a test.
+struct Snapshot {
+    secrets: std::collections::HashMap<String, (String, Vec<String>)>,
+    config: Option<serde_json::Value>,
+}
+
+fn snapshot(rig: &Rig) -> Snapshot {
+    let engine = rig.engine.lock().unwrap();
+    Snapshot {
+        secrets: engine.secrets.clone(),
+        config: engine.config.clone(),
+    }
+}
+
+/// What the configuration worker now holds, as the worker reads it on its next change.
+fn reload(rig: &Rig) {
+    let stored = rig.engine.lock().unwrap().config.clone().unwrap();
+    rig.config
+        .store(Arc::new(WorkerConfig::from_json(&stored).unwrap()));
+}
+
+fn set_input(route: &str, key: Option<&str>) -> SetInput {
+    serde_json::from_value(json!({
+        "route": route,
+        "exit_nodes": ["office-router"],
+        "auth_key": key,
+    }))
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_route_is_created_with_its_key_kept_in_secrets_for_this_worker_only() {
+    let rig = rig();
+    let made = routes::set(
+        &rig.egress,
+        set_input("office", Some("tskey-auth-SECRETVALUE")),
+    )
+    .await
+    .unwrap();
+    // Ports picked past the ones `home` holds.
+    assert_eq!(made.proxy, "socks5h://127.0.0.1:1057");
+    assert_eq!(made.wireguard_port, 41643);
+    assert!(made.has_key);
+    assert!(
+        !serde_json::to_string(&made)
+            .unwrap()
+            .contains("SECRETVALUE")
+    );
+
+    let engine = snapshot(&rig);
+    let (value, consumers) = engine
+        .secrets
+        .get("TAILSCALE_EGRESS_OFFICE_AUTH_KEY")
+        .unwrap();
+    assert_eq!(value, "tskey-auth-SECRETVALUE");
+    assert_eq!(consumers, &vec!["tailscale".to_string()]);
+    let stored = engine.config.clone().unwrap();
+    assert_eq!(
+        stored["egress"]["routes"]["office"]["auth_key"],
+        "secret://TAILSCALE_EGRESS_OFFICE_AUTH_KEY"
+    );
+    assert_eq!(
+        stored["egress"]["routes"]["home"]["socks5_port"], 1055,
+        "home is kept"
+    );
+    assert!(
+        !stored.to_string().contains("SECRETVALUE"),
+        "settings hold the reference only"
+    );
+
+    reload(&rig);
+    let listed = routes::list(&rig.egress, ListInput {});
+    let names: Vec<&str> = listed.routes.iter().map(|r| r.route.as_str()).collect();
+    assert_eq!(names, vec!["home", "office"]);
+    assert!(!listed.routes[0].has_key, "home has no key yet");
+}
+
+#[tokio::test]
+async fn a_change_keeps_what_it_does_not_name_and_a_bad_key_changes_nothing() {
+    let rig = rig();
+    let changed = routes::set(&rig.egress, set_input("home", None))
+        .await
+        .unwrap();
+    assert_eq!(changed.exit_nodes, vec!["office-router"]);
+    assert_eq!(
+        changed.proxy, "socks5h://127.0.0.1:1055",
+        "its own ports stay"
+    );
+    assert_eq!(changed.http_proxy.as_deref(), Some("http://127.0.0.1:1056"));
+
+    let before = rig.engine.lock().unwrap().config.clone();
+    let error = routes::set(&rig.egress, set_input("office", Some("not a key")))
+        .await
+        .unwrap_err();
+    assert!(error.starts_with("invalid_request:"), "{error}");
+    let error = routes::set(&rig.egress, set_input("Office", None))
+        .await
+        .unwrap_err();
+    assert!(error.contains("route name"), "{error}");
+    let engine = snapshot(&rig);
+    assert_eq!(engine.config, before, "nothing was saved");
+    assert!(engine.secrets.is_empty(), "no key was stored");
+}
+
+#[tokio::test]
+async fn a_route_is_removed_and_its_key_forgotten_on_request() {
+    let rig = rig();
+    routes::set(&rig.egress, set_input("office", Some("tskey-auth-X")))
+        .await
+        .unwrap();
+    reload(&rig);
+    let out = routes::remove(
+        &rig.egress,
+        RemoveInput {
+            route: "office".into(),
+            forget_key: true,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(out.removed && out.key_forgotten);
+    let engine = snapshot(&rig);
+    assert!(engine.secrets.is_empty());
+    let stored = engine.config.clone().unwrap();
+    assert!(stored["egress"]["routes"].get("office").is_none());
+    assert!(stored["egress"]["routes"].get("home").is_some());
+    let error = routes::remove(
+        &rig.egress,
+        RemoveInput {
+            route: "nowhere".into(),
+            forget_key: false,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(error.starts_with("unknown_route:"), "{error}");
+}

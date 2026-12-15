@@ -43,8 +43,19 @@ async fn wait_for_shutdown_signal() -> Result<()> {
     }
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
+    // Function payloads stay out of the engine's traces: they hold this node's peers, its
+    // tailnet's devices and users, and an egress route's auth key when one is set. Set before
+    // the runtime starts, while this is the only thread.
+    // SAFETY: nothing else runs yet, so no other thread reads the environment.
+    unsafe { std::env::set_var("III_DISABLE_TRACE_PAYLOADS", "1") };
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?
+        .block_on(run())
+}
+
+async fn run() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()

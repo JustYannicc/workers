@@ -23,6 +23,8 @@ pub struct Engine {
     pub claimed: Vec<String>,
     /// Every call made, in order: (function id, payload).
     pub calls: Vec<(String, Value)>,
+    /// The worker's own settings entry (`configuration::get` / `set`).
+    pub config: Option<Value>,
 }
 
 pub type Shared = Arc<Mutex<Engine>>;
@@ -81,6 +83,23 @@ fn answer(shared: &Shared, function_id: &str, payload: Value) -> Result<Value, S
             }
             engine.secrets.insert(name, (text("value"), consumers));
             Ok(json!({ "swapped": true }))
+        }
+        "secrets::set" => {
+            let consumers: Vec<String> =
+                serde_json::from_value(payload["consumers"].clone()).unwrap_or_default();
+            engine
+                .secrets
+                .insert(text("name"), (text("value"), consumers));
+            Ok(json!({ "ref": format!("secret://{}", text("name")) }))
+        }
+        "secrets::delete" => match engine.secrets.remove(&text("name")) {
+            Some(_) => Ok(json!({ "deleted": true })),
+            None => Err("remote error (SECRET_NOT_FOUND): no such secret".to_string()),
+        },
+        "configuration::get" => Ok(json!({ "id": text("id"), "value": engine.config.clone() })),
+        "configuration::set" => {
+            engine.config = Some(payload["value"].clone());
+            Ok(json!({ "id": text("id") }))
         }
         "state::claim-namespace" => {
             let mut claimed = false;

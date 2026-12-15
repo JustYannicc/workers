@@ -15,6 +15,7 @@ mod daemon;
 pub mod decide;
 pub mod functions;
 mod gate;
+pub mod routes;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -221,6 +222,11 @@ impl Egress {
             );
         }
         Some(state)
+    }
+
+    /// The engine calls the worker makes (settings, secrets).
+    pub fn engine(&self) -> &EngineCall {
+        &self.engine
     }
 
     pub fn settings(&self) -> WorkerConfig {

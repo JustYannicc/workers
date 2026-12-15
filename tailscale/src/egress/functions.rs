@@ -8,6 +8,9 @@ use iii_sdk::{CallAction, CallRequest, IIIClient, RegisterFunction};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::routes::{
+    self, ListInput, ListOutput, RemoveInput, RemoveOutput, RouteSummary, SetInput,
+};
 use super::{Egress, Emit, RouteState};
 use crate::functions::{FunctionSpec, spec};
 
@@ -58,6 +61,9 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<RouteInput, RouteState>(STATUS_ID, STATUS_DESC),
         spec::<RouteInput, VerifyOutput>(VERIFY_ID, VERIFY_DESC),
         spec::<UseInput, RouteState>(USE_ID, USE_DESC),
+        spec::<ListInput, ListOutput>(routes::LIST_ID, routes::LIST_DESC),
+        spec::<SetInput, RouteSummary>(routes::SET_ID, routes::SET_DESC),
+        spec::<RemoveInput, RemoveOutput>(routes::REMOVE_ID, routes::REMOVE_DESC),
     ]
 }
 
@@ -113,6 +119,33 @@ pub fn register(iii: &IIIClient, egress: &Arc<Egress>) {
             async move { use_exit_node(&egress, input).await.map_err(Error::Handler) }
         })
         .description(USE_DESC),
+    );
+    let shared = egress.clone();
+    iii.register_function(
+        routes::LIST_ID,
+        RegisterFunction::new_async(move |input: ListInput| {
+            let egress = shared.clone();
+            async move { Ok::<_, Error>(routes::list(&egress, input)) }
+        })
+        .description(routes::LIST_DESC),
+    );
+    let shared = egress.clone();
+    iii.register_function(
+        routes::SET_ID,
+        RegisterFunction::new_async(move |input: SetInput| {
+            let egress = shared.clone();
+            async move { routes::set(&egress, input).await.map_err(Error::Handler) }
+        })
+        .description(routes::SET_DESC),
+    );
+    let shared = egress.clone();
+    iii.register_function(
+        routes::REMOVE_ID,
+        RegisterFunction::new_async(move |input: RemoveInput| {
+            let egress = shared.clone();
+            async move { routes::remove(&egress, input).await.map_err(Error::Handler) }
+        })
+        .description(routes::REMOVE_DESC),
     );
     let shared = egress.clone();
     iii.register_function(

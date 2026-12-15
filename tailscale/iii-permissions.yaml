@@ -47,4 +47,5 @@ rules:
   - tailscale::tailnet::settings::get
   # api::get reads any admin API path (audit logs, keys, invites), so it waits for approval.
   - tailscale::egress::status
+  - tailscale::egress::routes::list
   - tailscale::egress::verify
