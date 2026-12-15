@@ -177,6 +177,7 @@ atomically and left owner-only (`0600`).
 | `secrets::access` | Replace a secret's `consumers`; `[]` revokes everyone. With `store: "env"`, shares the variable, whether or not it is set yet | denied |
 | `secrets::delete` | Delete a secret and revoke all access. With `store: "env"`, stops sharing the variable; it stays in `.env` | denied |
 | `secrets::resolve` | Return `{name, value}` for `secret://NAME` or `env://NAME` to a listed consumer | denied |
+| `secrets::backend-references` | Current item references for the configured backend worker alone | denied |
 | `secrets::get` / `secrets::list` | Metadata: `ref`, `store`, masked `hint`, `fingerprint` (vault), `location` (env), `consumers`, timestamps, last resolver. `get` takes `store` too | allowed |
 | `secrets::status` | Vault path, key source (`env` or `file`) and key path, count, vault format version, the `.env` the env store uses and how many variables it shares, and the master key's health as `key {ok, reason, key_file, env_var, fix}` (below) | allowed |
 | `secrets::detect` | Where existing values of the given names are, with masked hints and whether each equals the stored value | approval |
@@ -452,6 +453,14 @@ A backend takes its own credentials at startup.
 | `<worker>::secrets::put` | `{name, value}`; always creates an item, never writes over one | `{reference}`, its own id for the new item |
 | `<worker>::secrets::get` | `{name, reference}` | `{value}`; refuses a `reference` whose item is not `name`'s |
 | `<worker>::secrets::delete` | `{name, reference}` | `{deleted}`, a boolean; `false` for an item already gone |
+
+**Checking for unused items.** Only the configured backend worker in the
+same namespace can call `secrets::backend-references` with `{}`. It returns
+`{"references": [...]}` with just the current references to that worker's
+items. This internal function refuses observers and fails if it cannot verify
+the index, including when the vault file is missing. Treat any error as an
+unknown result. A write in progress can still commit a new reference after this
+snapshot. Absence alone is never permission to delete an item.
 
 Before every call, `secrets` checks who would receive it:
 `engine::functions::info` must name the worker `backend` names, and
