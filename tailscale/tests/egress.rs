@@ -475,6 +475,20 @@ async fn a_route_can_have_an_http_proxy_behind_the_same_gate() {
         Some(format!("http://127.0.0.1:{http_port}"))
     );
     assert!(gate_forwards(http_port).await);
+    assert!(state.up);
+
+    // The worker no longer holds the route's HTTP port (here: the settings name another one, not
+    // bound yet): routed workers send through it, so the route is not up.
+    let mut settings = (**rig.config.load()).clone();
+    settings.egress.routes.get_mut("home").unwrap().http_port = route_port();
+    rig.config.store(Arc::new(settings));
+    let state = status(&rig);
+    assert_eq!(state.listening.http, Some(false));
+    assert!(!state.up, "{state:?}");
+    assert_eq!(
+        state.reason.as_deref(),
+        Some("the worker does not hold the route's ports now")
+    );
 }
 
 #[tokio::test]

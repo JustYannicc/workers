@@ -138,9 +138,9 @@ echo "== the wrap line"
 III_WORKER_NAME=plain "$bin" egress-run --assignments "$file" -- 'echo "$$"; tr "\0" " " </proc/$$/cmdline' >"$HOME/exec.out" &
 launcher=$!
 wait $launcher
-[ "$(head -n 1 "$HOME/exec.out")" = "$launcher" ] && ok "unassigned: /bin/sh -c in place, pid $launcher kept" \
+[ "$(head -n 1 "$HOME/exec.out")" = "$launcher" ] && ok "unassigned: sh -c in place, pid $launcher kept" \
   || bad "unassigned: pid changed ($(cat "$HOME/exec.out"))"
-case "$(tail -n 1 "$HOME/exec.out")" in "/bin/sh -c "*) ok "its cmdline is the shell's: $(tail -n 1 "$HOME/exec.out")" ;; *) bad "cmdline" ;; esac
+case "$(tail -n 1 "$HOME/exec.out")" in "sh -c "*) ok "its cmdline is the shell's, sh from PATH as Compose runs it: $(tail -n 1 "$HOME/exec.out")" ;; *) bad "cmdline: $(tail -n 1 "$HOME/exec.out")" ;; esac
 III_WORKER_NAME=tailscale-on-this-box "$bin" egress-run --self -- 'echo "$$"' >"$HOME/self.out" &
 launcher=$!
 wait $launcher

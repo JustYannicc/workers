@@ -33,7 +33,7 @@ enum Mode {
     /// Run a worker's run line where its egress assignment says: in place when it has none,
     /// else inside namespaces that reach only the engine and its proxies.
     /// `tailscale egress-run --assignments <file> -- '<run line>'` (the run line as ONE
-    /// argument, run with `/bin/sh -c`), or `--self` for the tailscale worker's own run line.
+    /// argument, run with `sh -c`), or `--self` for the tailscale worker's own run line.
     EgressRun(launcher::RunArgs),
     /// The half of `egress-run` that runs inside the namespace.
     #[command(hide = true)]

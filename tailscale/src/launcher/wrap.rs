@@ -1,11 +1,11 @@
-//! How a server definition wraps a worker's run line, so the whole line runs inside the
+//! How a deployment's definition wraps a worker's run line, so the whole line runs inside the
 //! launcher.
 //!
 //! Compose runs a run line with `sh -c`. Wrapped unquoted (`tailscale egress-run -- node a.js &&
 //! node b.js`), that shell splits it first: `node b.js` runs after the launcher, outside it, and
 //! `;`, `|`, `&&`, `||`, `&`, redirections and the like all escape the same way. So the run line
 //! goes to the launcher as ONE argument, in single quotes, which the shell hands over untouched;
-//! the launcher runs it with `/bin/sh -c`, exactly as Compose would have. The launcher refuses
+//! the launcher runs it with `sh -c`, exactly as Compose would have. The launcher refuses
 //! more than one argument after `--` (exit 64) rather than guess at a line the shell has already
 //! taken apart.
 

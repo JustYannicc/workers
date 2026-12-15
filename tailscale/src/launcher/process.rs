@@ -1,9 +1,9 @@
-//! The launchers' children: the first SIGTERM or SIGINT passed on, the end of a child turned
+//! The launchers' children: the first SIGTERM, SIGINT, SIGHUP or SIGQUIT passed on, the end of a child turned
 //! into the launcher's own exit, and what a child does between fork and exec.
 
 use std::process::{ExitCode, ExitStatus};
 
-/// Passes on the first SIGTERM or SIGINT only. Compose may signal the launcher's whole process
+/// Passes on the first SIGTERM, SIGINT, SIGHUP or SIGQUIT only. Compose may signal the launcher's whole process
 /// group; the worker, in a group of its own, gets the signal once, from its launcher.
 #[derive(Default)]
 pub struct FirstSignal {

@@ -3,8 +3,12 @@
 //!
 //! - Mounts stop propagating ([`private_mounts`]), and empty private folders cover every place
 //!   a same-user socket or file of another worker or of the host could be opened by path
-//!   ([`mask`]): `/run`, `/var/run`, `/tmp`, `/var/tmp`, `/dev/shm`, the routes' state (their
-//!   LocalAPI sockets), the assignments file's folder, and each `--mask`.
+//!   ([`mask`]): `/run`, `/var/run`, `/tmp`, `/var/tmp`, `/dev/shm`, `/dev/log` (the host's
+//!   syslog socket, under `/dev/null`), the routes' state (their LocalAPI sockets), the
+//!   assignments file's folder, and each `--mask`.
+//! - `/dev/mqueue` gets a fresh `mqueue` of the namespace's own IPC namespace ([`mqueue`]), so
+//!   the host's POSIX message queues are not listed there; System V IPC is the namespace's own
+//!   already.
 //! - The namespace's loopback comes up ([`loopback_up`]).
 //! - No namespace of any kind can be made inside it ([`no_more_namespaces`]): a nested user
 //!   namespace would hold capabilities again.
@@ -41,8 +45,8 @@ pub fn private_mounts() -> std::io::Result<()> {
     Ok(())
 }
 
-/// Always masked, when they exist.
-pub const BUILT_IN: [&str; 5] = ["/run", "/var/run", "/tmp", "/var/tmp", "/dev/shm"];
+/// Always masked, when they exist. `/dev/log` is often a link into `/run`, then masked with it.
+pub const BUILT_IN: [&str; 6] = ["/run", "/var/run", "/tmp", "/var/tmp", "/dev/shm", "/dev/log"];
 
 /// Folders the worker may use as scratch: their masks take anyone's files (`1777`).
 const SCRATCH: [&str; 3] = ["/tmp", "/var/tmp", "/dev/shm"];
@@ -115,6 +119,28 @@ pub fn mask(mask: &Mask) -> std::io::Result<()> {
                 std::ptr::null(),
             )
         }
+    };
+    if done != 0 {
+        return Err(last_error());
+    }
+    Ok(())
+}
+
+/// Mounts a fresh `mqueue` over `/dev/mqueue`, when it exists: the queues of this namespace's
+/// own IPC namespace, which are none, instead of a view of the host's.
+pub fn mqueue() -> std::io::Result<()> {
+    if !Path::new("/dev/mqueue").is_dir() {
+        return Ok(());
+    }
+    // SAFETY: mount(2) with static NUL-terminated strings and no data.
+    let done = unsafe {
+        libc::mount(
+            c"mqueue".as_ptr(),
+            c"/dev/mqueue".as_ptr(),
+            c"mqueue".as_ptr(),
+            libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC,
+            std::ptr::null(),
+        )
     };
     if done != 0 {
         return Err(last_error());

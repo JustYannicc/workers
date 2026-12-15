@@ -40,6 +40,13 @@ pub struct Verdict {
 /// (100.64/10, Tailscale's own range), unique-local (fd00::/8 holds Tailscale's IPv6),
 /// documentation, benchmarking, multicast or reserved. An IPv4-mapped IPv6 address counts as
 /// its IPv4 address.
+///
+/// Transition addresses are refused too, because each carries an IPv4 address the check never
+/// sees, which a relay then reaches: 6to4 (`2002::/16` embeds any IPv4 address, private ones
+/// included) and its relays' anycast `192.88.99.0/24`, Teredo (`2001::/32`), and NAT64
+/// (`64:ff9b::/96` and the local-use `64:ff9b:1::/48`, outside `2000::/3`), which a NAT64
+/// gateway on this host's network would turn into any IPv4 address. So the direct fallback
+/// never dials a NAT64 destination.
 pub fn is_public(ip: IpAddr) -> bool {
     match ip.to_canonical() {
         IpAddr::V4(v4) => public_v4(v4),
@@ -55,6 +62,8 @@ fn public_v4(ip: Ipv4Addr) -> bool {
         || ip.is_link_local()
         || (a == 100 && (b & 0xc0) == 64)
         || (a == 192 && b == 0 && c == 0)
+        // 6to4 relay anycast.
+        || (a == 192 && b == 88 && c == 99)
         || ip.is_documentation()
         || (a == 198 && (b & 0xfe) == 18)
         || ip.is_multicast()
@@ -69,7 +78,10 @@ fn public_v6(ip: Ipv6Addr) -> bool {
     let global_unicast = (s[0] & 0xe000) == 0x2000;
     let documentation = (s[0] == 0x2001 && s[1] == 0x0db8) || (s[0] & 0xfff0) == 0x3ff0;
     let benchmarking = s[0] == 0x2001 && s[1] == 0x0002 && s[2] == 0;
-    global_unicast && !documentation && !benchmarking
+    // Transition addresses that carry an IPv4 address inside: 6to4 and Teredo.
+    let six_to_four = s[0] == 0x2002;
+    let teredo = s[0] == 0x2001 && s[1] == 0;
+    global_unicast && !documentation && !benchmarking && !six_to_four && !teredo
 }
 
 /// The public addresses of the exit node the route's node uses, from its `status --json`: the
@@ -213,6 +225,12 @@ mod tests {
             "2001:db8::1",
             "3fff::1",
             "::ffff:192.168.1.1",
+            "2002:c0a8:0101::1",
+            "2002:0808:0808::1",
+            "2001:0:4136:e378::1",
+            "192.88.99.1",
+            "64:ff9b::808:808",
+            "64:ff9b:1::1",
         ] {
             assert!(!is_public(ip(not)), "{not}");
         }

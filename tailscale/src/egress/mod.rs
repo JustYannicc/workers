@@ -326,9 +326,10 @@ impl Egress {
         if let Some(config) = self.settings().egress.routes.get(route) {
             state.listening = self.listening(route, config);
         }
-        if state.up && !state.listening.socks {
+        // Routed workers send through the HTTP port as much as the SOCKS5 one.
+        if state.up && (!state.listening.socks || state.listening.http == Some(false)) {
             state.up = false;
-            state.reason = Some("the worker does not hold the route's port now".to_string());
+            state.reason = Some("the worker does not hold the route's ports now".to_string());
         }
         // Up with its gate closed: the bus closed it since the last pass, or passes stopped
         // renewing its lease. Either way nothing goes through it.

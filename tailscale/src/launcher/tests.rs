@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::*;
 use crate::egress::assignments::file::Ports;
@@ -146,7 +146,7 @@ fn the_proxies_are_the_front_and_the_engine_stays_direct() {
 #[test]
 fn the_run_line_is_one_argument_run_by_the_shell() {
     let line = command_for("node dist/index.js --flag");
-    assert_eq!(line.get_program(), "/bin/sh");
+    assert_eq!(line.get_program(), "sh", "from PATH, as Compose runs it");
     let args: Vec<_> = line.get_args().collect();
     assert_eq!(args, ["-c", "node dist/index.js --flag"]);
 
@@ -156,4 +156,13 @@ fn the_run_line_is_one_argument_run_by_the_shell() {
         several.contains("ONE argument") && several.contains("'\\''"),
         "{several}"
     );
+}
+
+#[test]
+fn a_working_folder_that_is_a_mask_or_under_one_is_found() {
+    let masks = [PathBuf::from("/tmp-x"), PathBuf::from("/srv/state")];
+    assert_eq!(under_mask(Path::new("/tmp-x"), &masks), Some(&masks[0]));
+    assert_eq!(under_mask(Path::new("/srv/state/home"), &masks), Some(&masks[1]));
+    assert_eq!(under_mask(Path::new("/srv/stateful"), &masks), None, "a sibling, not under");
+    assert_eq!(under_mask(Path::new("/srv"), &masks), None);
 }

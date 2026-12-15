@@ -1,18 +1,18 @@
 //! `tailscale egress-run`: starts a worker where its egress assignment says.
 //!
-//! Compose starts every worker as `sh -c <run line>`, and the server's definition wraps every run
+//! Compose starts every worker as `sh -c <run line>`, and a deployment's definition wraps every run
 //! line ([`wrap`]) as `tailscale egress-run --assignments <file> -- '<run line>'`: the whole run
-//! line as ONE argument, run with `/bin/sh -c` as Compose would. The tailscale worker's own run
+//! line as ONE argument, run with `sh -c` (`sh` from `PATH`) as Compose would. The tailscale worker's own run
 //! line is wrapped with `--self` instead, and runs in place without reading anything. The
 //! launcher reads the worker's name from `III_WORKER_NAME` and its assignment from the file the
 //! tailscale worker writes ([`crate::egress::assignments::file`]):
 //!
-//! - No assignment: the run line replaces the launcher (`exec`), with the same pid, environment
-//!   and process tree as without it.
+//! - No assignment: the run line replaces the launcher (`exec`), with the same pid, environment,
+//!   process tree and signal mask as without it ([`sigmask`]).
 //! - No file yet: it waits up to 120 s for the tailscale worker to write one, then exits 75.
 //! - A file it cannot read, an assignment it cannot follow, no `III_WORKER_NAME`: it refuses to
 //!   start (exit 78), and never starts the worker unrouted.
-//! - Assigned: the run line runs in user, network, mount and pid namespaces of its own
+//! - Assigned: the run line runs in user, network, mount, IPC, UTS and pid namespaces of its own
 //!   ([`netns`], Linux), whose only reachable addresses are the engine's port and the worker's
 //!   proxy front, which sends each connection to an allowed destination or the route's gate
 //!   ([`front`]).
@@ -28,6 +28,8 @@ mod netns;
 // Its tests run on any Unix.
 #[cfg(all(unix, any(target_os = "linux", test)))]
 mod process;
+#[cfg(unix)]
+mod sigmask;
 pub mod wrap;
 
 use std::path::{Path, PathBuf};
@@ -68,7 +70,7 @@ pub struct RunArgs {
     /// for a file). Repeatable; it must exist.
     #[arg(long = "mask", value_name = "PATH")]
     pub masks: Vec<PathBuf>,
-    /// The run line, as ONE argument, run with `/bin/sh -c`.
+    /// The run line, as ONE argument, run with `sh -c`.
     #[arg(required = true, num_args = 1.., trailing_var_arg = true, allow_hyphen_values = true)]
     pub command: Vec<String>,
 }
@@ -94,6 +96,9 @@ pub struct InnerArgs {
     /// Paths to hide besides the built-in ones.
     #[arg(long = "mask")]
     pub masks: Vec<PathBuf>,
+    /// The signal mask the outer launcher was started with, as bits, for the worker.
+    #[arg(long, default_value_t = 0)]
+    pub sigmask: u64,
     #[arg(required = true, num_args = 1.., trailing_var_arg = true, allow_hyphen_values = true)]
     pub command: Vec<String>,
 }
@@ -196,11 +201,18 @@ pub fn proxy_env(socks5: u16, http: u16) -> Vec<(&'static str, String)> {
     ]
 }
 
-/// The run line through `/bin/sh -c`, as Compose runs it.
+/// The run line through `sh -c`, as Compose runs it: `sh` from `PATH`, as Compose names it.
 pub fn command_for(line: &str) -> std::process::Command {
-    let mut shell = std::process::Command::new("/bin/sh");
+    let mut shell = std::process::Command::new("sh");
     shell.arg("-c").arg(line);
     shell
+}
+
+/// The mask that covers `here`: one of `masks` (real paths) that is `here` or a folder above it.
+/// `here` is taken by its real path when it has one.
+pub fn under_mask<'a>(here: &Path, masks: &'a [PathBuf]) -> Option<&'a PathBuf> {
+    let real = here.canonicalize().unwrap_or_else(|_| here.to_path_buf());
+    masks.iter().find(|mask| real.starts_with(mask))
 }
 
 /// The one argument that is the run line; several are refused with the quoting rule.
@@ -228,10 +240,17 @@ pub struct Routed {
     /// The built-in masks aside: the routes' state, the assignments file's folder, `--mask`.
     pub masks: Vec<PathBuf>,
     pub line: String,
+    /// The signal mask the launcher was started with, for the worker ([`sigmask`]).
+    pub sigmask: u64,
 }
 
 /// `tailscale egress-run`.
 pub fn run(args: RunArgs) -> ExitCode {
+    // Read first, while it is the mask the launcher was started with.
+    #[cfg(unix)]
+    let mask = sigmask::current();
+    #[cfg(not(unix))]
+    let mask = 0;
     let line = match one_line(&args.command) {
         Ok(line) => line.to_string(),
         Err(reason) => {
@@ -240,7 +259,7 @@ pub fn run(args: RunArgs) -> ExitCode {
         }
     };
     if args.own {
-        return exec(&line);
+        return exec(&line, mask);
     }
     let Some(path) = args.assignments else {
         say(
@@ -276,7 +295,7 @@ pub fn run(args: RunArgs) -> ExitCode {
         }
     };
     let way = match plan(&worker, &file) {
-        Plan::Exec => return exec(&line),
+        Plan::Exec => return exec(&line, mask),
         Plan::Refuse(reason) => return refuse(&reason),
         Plan::Route(way) => way,
     };
@@ -314,6 +333,7 @@ pub fn run(args: RunArgs) -> ExitCode {
         assignments: path,
         masks,
         line,
+        sigmask: mask,
     })
 }
 
@@ -343,12 +363,18 @@ pub fn run_inner(_: InnerArgs) -> ExitCode {
     ExitCode::from(EXIT_SETUP)
 }
 
-/// Replaces this process with the run line.
+/// Replaces this process with the run line, with the signal mask the launcher was started with
+/// (`Command` empties it before the exec; [`sigmask::restore`] sets it again after).
 #[cfg(unix)]
-fn exec(line: &str) -> ExitCode {
+fn exec(line: &str, mask: u64) -> ExitCode {
     use std::os::unix::process::CommandExt;
-    let error = command_for(line).exec();
-    say(&format!("could not run /bin/sh: {error}"));
+    let mut command = command_for(line);
+    // SAFETY: restore is async-signal-safe.
+    unsafe {
+        command.pre_exec(move || sigmask::restore(mask));
+    }
+    let error = command.exec();
+    say(&format!("could not run sh: {error}"));
     ExitCode::from(if error.kind() == std::io::ErrorKind::NotFound {
         EXIT_NOT_FOUND
     } else {
@@ -357,11 +383,11 @@ fn exec(line: &str) -> ExitCode {
 }
 
 #[cfg(not(unix))]
-fn exec(line: &str) -> ExitCode {
+fn exec(line: &str, _: u64) -> ExitCode {
     match command_for(line).status() {
         Ok(status) => ExitCode::from(status.code().unwrap_or(1) as u8),
         Err(error) => {
-            say(&format!("could not run /bin/sh: {error}"));
+            say(&format!("could not run sh: {error}"));
             ExitCode::from(EXIT_NOT_FOUND)
         }
     }

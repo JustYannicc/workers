@@ -1,7 +1,8 @@
-//! A routed worker's namespaces (Linux). `unshare --user --map-root-user --net --mount --pid
-//! --fork --mount-proc --kill-child` (util-linux) starts this binary inside as
+//! A routed worker's namespaces (Linux). `unshare --user --map-root-user --net --mount --ipc
+//! --uts --pid --fork --mount-proc --kill-child` (util-linux) starts this binary inside as
 //! `egress-run-inner`, the first process of a new pid namespace, with its own network (nothing
-//! but a loopback), its own mounts and its own `/proc`.
+//! but a loopback), its own mounts and `/proc`, its own System V IPC and POSIX message queues,
+//! and its own host name.
 //!
 //! Inside, the launcher masks what a same-user process could open by path ([`super::confine`]),
 //! serves the engine's port and the worker's two proxy ports on its loopback, gives up every
@@ -26,7 +27,7 @@ use super::front::Front;
 use super::process::{FirstSignal, child_setup, exit_code, send, send_group};
 use super::{
     EXIT_CANNOT_RUN, EXIT_NOT_FOUND, EXIT_REFUSED, EXIT_SETUP, InnerArgs, Routed, command_for,
-    confine, one_line, proxy_env, say,
+    confine, one_line, proxy_env, say, sigmask, under_mask,
 };
 use crate::egress::assignments::file::Ports;
 use crate::egress::assignments::traffic;
@@ -124,6 +125,7 @@ pub fn run_outer(routed: Routed) -> ExitCode {
         assignments,
         masks,
         line,
+        sigmask,
     } = routed;
     let setup = |what: &str, error: &dyn std::fmt::Display| {
         say(&format!(
@@ -140,6 +142,30 @@ pub fn run_outer(routed: Routed) -> ExitCode {
             return ExitCode::from(EXIT_REFUSED);
         }
     };
+    // A working folder under a mask would be empty or gone inside: refused before anything
+    // starts, as an assignment that cannot be followed.
+    let here = std::env::current_dir().ok();
+    let covered = confine::masks(&masks).map(|all| {
+        let paths: Vec<_> = all.into_iter().map(|m| m.path).collect();
+        here.as_deref()
+            .and_then(|here| under_mask(here, &paths).map(|m| (here.to_path_buf(), m.clone())))
+    });
+    match covered {
+        Ok(Some((here, mask))) => {
+            say(&format!(
+                "the working folder {} is {} a masked path ({}), which is empty inside the namespace; refusing to start {worker} unrouted",
+                here.display(),
+                if here == mask { "itself" } else { "under" },
+                mask.display()
+            ));
+            return ExitCode::from(EXIT_REFUSED);
+        }
+        Ok(None) => {}
+        Err(reason) => {
+            say(&format!("masks: {reason}; refusing to start {worker} unrouted"));
+            return ExitCode::from(EXIT_REFUSED);
+        }
+    }
     let (outer, inner) = match channel::pair() {
         Ok(pair) => pair,
         Err(error) => return setup("no channel into the namespace", &error),
@@ -169,6 +195,8 @@ pub fn run_outer(routed: Routed) -> ExitCode {
                 "--map-root-user",
                 "--net",
                 "--mount",
+                "--ipc",
+                "--uts",
                 "--pid",
                 "--fork",
                 "--mount-proc",
@@ -181,7 +209,8 @@ pub fn run_outer(routed: Routed) -> ExitCode {
             .args(["--stderr", &stderr.as_raw_fd().to_string()])
             .args(["--engine", &engine.to_string()])
             .args(["--socks5", &way.ports.socks5_port.to_string()])
-            .args(["--http", &way.ports.http_port.to_string()]);
+            .args(["--http", &way.ports.http_port.to_string()])
+            .args(["--sigmask", &sigmask.to_string()]);
         for mask in &masks {
             unshare.arg("--mask").arg(mask);
         }
@@ -272,9 +301,13 @@ pub fn run_outer(routed: Routed) -> ExitCode {
             })
         };
 
-        let (Ok(mut terminate), Ok(mut interrupt)) = (
+        // A hang-up or a quit is passed on like a termination, then waited out, instead of
+        // ending the launcher and with it (by its parent-death signal) the worker at once.
+        let (Ok(mut terminate), Ok(mut interrupt), Ok(mut hangup), Ok(mut quit)) = (
             signal(SignalKind::terminate()),
             signal(SignalKind::interrupt()),
+            signal(SignalKind::hangup()),
+            signal(SignalKind::quit()),
         ) else {
             let _ = child.start_kill();
             return setup("no signal handling", &"");
@@ -315,6 +348,8 @@ pub fn run_outer(routed: Routed) -> ExitCode {
                 }
                 _ = terminate.recv() => pass(libc::SIGTERM, inner_pid),
                 _ = interrupt.recv() => pass(libc::SIGINT, inner_pid),
+                _ = hangup.recv() => pass(libc::SIGHUP, inner_pid),
+                _ = quit.recv() => pass(libc::SIGQUIT, inner_pid),
             }
         };
         counts.abort();
@@ -401,17 +436,24 @@ pub fn run_inner(args: InnerArgs) -> ExitCode {
         Ok(masks) => masks,
         Err(reason) => return fail("masks", &reason),
     };
+    // The outer launcher refused this already (exit 78); checked again where it matters.
+    let paths: Vec<_> = masks.iter().map(|m| m.path.clone()).collect();
+    if let Some(mask) = under_mask(&here, &paths) {
+        return fail(
+            &format!("the working folder {}", here.display()),
+            &format!("it is a masked path or under one ({})", mask.display()),
+        );
+    }
     for mask in &masks {
         if let Err(error) = confine::mask(mask) {
             return fail(&format!("could not mask {}", mask.path.display()), &error);
         }
     }
-    // The working folder again by its path: one under a mask is gone.
+    if let Err(error) = confine::mqueue() {
+        return fail("could not mount the namespace's own /dev/mqueue", &error);
+    }
     if let Err(error) = std::env::set_current_dir(&here) {
-        return fail(
-            &format!("the working folder {} is under a mask", here.display()),
-            &error,
-        );
+        return fail(&format!("the working folder {}", here.display()), &error);
     }
     if let Err(error) = confine::loopback_up() {
         return fail("could not bring the namespace's loopback up", &error);
@@ -451,9 +493,11 @@ pub fn run_inner(args: InnerArgs) -> ExitCode {
     runtime.block_on(async move {
         // Handlers before reporting in: the first process of a pid namespace ignores a signal
         // it has no handler for.
-        let (Ok(mut terminate), Ok(mut interrupt), Ok(mut children)) = (
+        let (Ok(mut terminate), Ok(mut interrupt), Ok(mut hangup), Ok(mut quit), Ok(mut children)) = (
             signal(SignalKind::terminate()),
             signal(SignalKind::interrupt()),
+            signal(SignalKind::hangup()),
+            signal(SignalKind::quit()),
             signal(SignalKind::child()),
         ) else {
             return fail("signal handling", &"could not be set up");
@@ -485,14 +529,19 @@ pub fn run_inner(args: InnerArgs) -> ExitCode {
         }
         let mut command = command_for(&line);
         command.envs(proxy_env(args.socks5, args.http));
-        // SAFETY: child_setup is async-signal-safe; this process is pid 1 here.
+        let mask = args.sigmask;
+        // SAFETY: child_setup and sigmask::restore are async-signal-safe; this process is pid 1
+        // here.
         unsafe {
-            std::os::unix::process::CommandExt::pre_exec(&mut command, || child_setup(1, true));
+            std::os::unix::process::CommandExt::pre_exec(&mut command, move || {
+                child_setup(1, true)?;
+                sigmask::restore(mask)
+            });
         }
         let worker = match command.spawn() {
             Ok(child) => child.id() as libc::pid_t,
             Err(error) => {
-                say(&format!("could not run /bin/sh: {error}"));
+                say(&format!("could not run sh: {error}"));
                 return ExitCode::from(if error.kind() == std::io::ErrorKind::NotFound {
                     EXIT_NOT_FOUND
                 } else {
@@ -519,6 +568,8 @@ pub fn run_inner(args: InnerArgs) -> ExitCode {
                 _ = children.recv() => {}
                 _ = terminate.recv() => if first.take() { send_group(worker, libc::SIGTERM); },
                 _ = interrupt.recv() => if first.take() { send_group(worker, libc::SIGINT); },
+                _ = hangup.recv() => if first.take() { send_group(worker, libc::SIGHUP); },
+                _ = quit.recv() => if first.take() { send_group(worker, libc::SIGQUIT); },
             }
         }
     })
