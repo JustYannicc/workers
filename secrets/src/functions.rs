@@ -149,7 +149,7 @@ pub fn register(ctx: &Arc<Ctx>) {
     register_fn::<BackendReferencesRequest, BackendReferencesResponse, _, _>(
         ctx,
         ids::BACKEND_REFERENCES,
-        "Only the configured backend worker may list the references this vault holds for it. No secret names, consumers or values.",
+        "Only the configured backend worker may list its store id, pending write ids and current references. No secret names, consumers or values.",
         backend_references,
     );
     register_fn::<NameRequest, Option<SecretMeta>, _, _>(
@@ -428,8 +428,7 @@ async fn backend_references(
         .callers
         .name_of(request.caller_worker_id.as_deref())
         .await?;
-    let references = ctx.store.backend_references(caller.as_deref()).await?;
-    Ok(BackendReferencesResponse { references })
+    ctx.store.backend_references(caller.as_deref()).await
 }
 
 async fn list(ctx: Arc<Ctx>, _: EmptyRequest) -> Result<ListResponse, SecretsError> {

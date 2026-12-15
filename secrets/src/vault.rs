@@ -21,10 +21,61 @@ pub const VAULT_VERSION: u32 = 1;
 /// The format version of a vault that holds a record whose value another
 /// worker keeps. A worker that only reads version 1 refuses such a vault
 /// instead of loading it and dropping the records' `backend` on its next
-/// write, which would lose those values. A vault without such a record is
-/// written as version 1, byte for byte as before.
+/// write, which would lose those values.
 pub const VAULT_VERSION_WITH_BACKENDS: u32 = 2;
+/// A backend index must survive every write, including one leaving no remote records.
+pub const VAULT_VERSION_WITH_INDEX: u32 = 3;
 pub const CIPHER: &str = "xchacha20poly1305";
+
+/// A store identity independent of the key file. Only opaque write ids and
+/// worker names are persisted here, never secret names or values.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackendIndex {
+    pub store_id: String,
+    pub pre_migration: String,
+    pub record_count: usize,
+    pub pending_writes: BTreeMap<String, String>,
+}
+
+/// The identity a backend attaches to a newly created item. Both ids must
+/// be present before the backend can consider it for orphan removal.
+#[derive(Clone, Debug)]
+pub struct WriteFence {
+    pub store_id: String,
+    pub write_id: String,
+}
+
+impl WriteFence {
+    pub fn new(store_id: &str) -> Self {
+        Self {
+            store_id: store_id.to_owned(),
+            write_id: uuid::Uuid::new_v4().to_string(),
+        }
+    }
+
+    pub fn clear(&self, next: &mut Vault, worker: &str) -> Result<(), SecretsError> {
+        let index = next
+            .backend_index
+            .as_mut()
+            .filter(|index| {
+                index.store_id == self.store_id
+                    && index
+                        .pending_writes
+                        .get(&self.write_id)
+                        .is_some_and(|name| name == worker)
+            })
+            .ok_or_else(|| {
+                SecretsError::vault("the pending backend write no longer belongs to this store")
+            })?;
+        index.pending_writes.remove(&self.write_id);
+        Ok(())
+    }
+}
+
+fn random_id(id: &str) -> bool {
+    uuid::Uuid::parse_str(id)
+        .is_ok_and(|uuid| uuid.get_version_num() == 4 && uuid.to_string() == id)
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Vault {
@@ -35,7 +86,8 @@ pub struct Vault {
     /// `MasterKey::key_check` of the key that sealed this vault's values.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key_check: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend_index: Option<BackendIndex>,
     pub secrets: BTreeMap<String, SecretRecord>,
     /// `env://NAME` grants. Omitted while empty, so a vault that never
     /// shared a variable keeps the original layout.
@@ -118,6 +170,7 @@ impl Vault {
             vault_id: uuid::Uuid::new_v4().to_string(),
             cipher: CIPHER.to_owned(),
             key_check: None,
+            backend_index: None,
             secrets: BTreeMap::new(),
             env: BTreeMap::new(),
         }
@@ -158,10 +211,36 @@ impl Vault {
         self.secrets.values().any(|record| record.backend.is_some())
     }
 
-    /// The format version this vault is written as: 2 while any value is
-    /// kept by another worker, else 1.
+    /// Upgrade an old index once, without changing the key identity or any item.
+    pub fn initialize_backend_index(&mut self, pre_migration: String) {
+        if self.backend_index.is_none() {
+            self.backend_index = Some(BackendIndex {
+                store_id: uuid::Uuid::new_v4().to_string(),
+                pre_migration,
+                record_count: self.secrets.len(),
+                pending_writes: BTreeMap::new(),
+            });
+            self.version = VAULT_VERSION_WITH_INDEX;
+        }
+    }
+
+    pub fn same_index(&self, other: &Self) -> bool {
+        self.vault_id == other.vault_id
+            && self.backend_index == other.backend_index
+            && self.secrets.len() == other.secrets.len()
+            && self.secrets.iter().all(|(name, record)| {
+                other
+                    .secrets
+                    .get(name)
+                    .is_some_and(|other| other.backend == record.backend)
+            })
+    }
+
+    /// Once upgraded, never silently drop the store identity or pending writes.
     pub fn format_version(&self) -> u32 {
-        if self.holds_worker_values() {
+        if self.backend_index.is_some() {
+            VAULT_VERSION_WITH_INDEX
+        } else if self.holds_worker_values() {
             VAULT_VERSION_WITH_BACKENDS
         } else {
             VAULT_VERSION
@@ -182,12 +261,25 @@ impl Vault {
     }
 
     fn validate(&self, path: &Path) -> Result<(), SecretsError> {
-        if self.version != VAULT_VERSION && self.version != VAULT_VERSION_WITH_BACKENDS {
-            return Err(SecretsError::vault(format!(
-                "vault {} has unsupported version {} (this worker reads {VAULT_VERSION} and {VAULT_VERSION_WITH_BACKENDS})",
-                path.display(),
-                self.version
-            )));
+        match (self.version, &self.backend_index) {
+            (VAULT_VERSION | VAULT_VERSION_WITH_BACKENDS, None) => {}
+            (VAULT_VERSION_WITH_INDEX, Some(index))
+                if random_id(&index.store_id)
+                    && index.record_count == self.secrets.len()
+                    && index
+                        .pending_writes
+                        .iter()
+                        .all(|(id, worker)| random_id(id) && !worker.trim().is_empty()) => {}
+            (VAULT_VERSION..=VAULT_VERSION_WITH_INDEX, _) => {
+                return Err(SecretsError::vault("incomplete backend index"));
+            }
+            _ => {
+                return Err(SecretsError::vault(format!(
+                    "vault {} has unsupported version {} (this worker reads versions 1 through 3)",
+                    path.display(),
+                    self.version
+                )));
+            }
         }
         if self.cipher != CIPHER {
             return Err(SecretsError::vault(format!(

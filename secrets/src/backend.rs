@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 
 use crate::error::{SecretsError, codes};
 use crate::secret::SecretString;
+use crate::vault::WriteFence;
 
 /// Also a worker-backed `compare-and-set`'s whole budget, so by default one
 /// fits a caller that waits 10 s (Codex's credential store).
@@ -377,8 +378,12 @@ pub async fn put(
     target: &Target,
     name: &str,
     value: &SecretString,
+    fence: &WriteFence,
 ) -> Result<String, SecretsError> {
-    let payload = json!({ "name": name, "value": value.expose() });
+    let payload = json!({
+        "name": name, "value": value.expose(),
+        "store_id": fence.store_id, "write_id": fence.write_id,
+    });
     let reply = invoke(caller, target, "put", payload).await?;
     reply
         .get("reference")
@@ -447,6 +452,8 @@ pub mod testing {
     pub struct StandIn {
         pub items: Mutex<HashMap<String, String>>,
         pub calls: Mutex<Vec<String>>,
+        /// Store and write markers seen before a put is allowed to finish.
+        pub markers: Mutex<Vec<(String, String)>>,
         /// Answer every call with this error reply instead.
         pub fail_with: Mutex<Option<Value>>,
         /// Answer every call with this reply instead.
@@ -583,6 +590,12 @@ pub mod testing {
         ) -> BoxFuture<'a, Result<Value, iii_sdk::errors::Error>> {
             Box::pin(async move {
                 self.calls.lock().unwrap().push(function_id.to_owned());
+                if function_id.ends_with("::put") {
+                    self.markers.lock().unwrap().push((
+                        payload["store_id"].as_str().unwrap().to_owned(),
+                        payload["write_id"].as_str().unwrap().to_owned(),
+                    ));
+                }
                 self.timeouts
                     .lock()
                     .unwrap()
@@ -628,6 +641,10 @@ mod tests {
     use super::testing::StandIn;
     use super::*;
 
+    fn fence() -> WriteFence {
+        WriteFence::new(&uuid::Uuid::new_v4().to_string())
+    }
+
     fn target() -> Target {
         Target {
             worker: "vault-keeper".into(),
@@ -639,7 +656,9 @@ mod tests {
     async fn put_get_delete_round_trip() {
         let stand_in = StandIn::default();
         let value = SecretString::from("sk-test-backend-value-1234");
-        let reference = put(&stand_in, &target(), "A", &value).await.unwrap();
+        let reference = put(&stand_in, &target(), "A", &value, &fence())
+            .await
+            .unwrap();
         assert_eq!(
             get(&stand_in, &target(), "A", &reference)
                 .await
@@ -648,9 +667,15 @@ mod tests {
             value.expose()
         );
         // Every put is a new item; the old one stays until it is dropped.
-        let again = put(&stand_in, &target(), "A", &"sk-test-rotated-0000".into())
-            .await
-            .unwrap();
+        let again = put(
+            &stand_in,
+            &target(),
+            "A",
+            &"sk-test-rotated-0000".into(),
+            &fence(),
+        )
+        .await
+        .unwrap();
         assert_ne!(again, reference);
         assert_eq!(stand_in.value(&reference).as_deref(), Some(value.expose()));
         delete(&stand_in, &target(), "A", &reference).await.unwrap();
@@ -681,9 +706,15 @@ mod tests {
             let error = get(&stand_in, &target(), "A", "item-1").await.unwrap_err();
             assert_eq!(error.code, expected);
             assert!(!error.message.contains("sk-leaked"), "{error}");
-            let error = put(&stand_in, &target(), "A", &"x-value-123456".into())
-                .await
-                .unwrap_err();
+            let error = put(
+                &stand_in,
+                &target(),
+                "A",
+                &"x-value-123456".into(),
+                &fence(),
+            )
+            .await
+            .unwrap_err();
             assert_eq!(error.code, expected);
             let error = delete(&stand_in, &target(), "A", "item-1")
                 .await
@@ -692,9 +723,15 @@ mod tests {
         }
         *stand_in.fail_with.lock().unwrap() =
             Some(json!({ "code": "SECRET_NOT_FOUND", "message": "gone" }));
-        let error = put(&stand_in, &target(), "A", &"x-value-123456".into())
-            .await
-            .unwrap_err();
+        let error = put(
+            &stand_in,
+            &target(),
+            "A",
+            &"x-value-123456".into(),
+            &fence(),
+        )
+        .await
+        .unwrap_err();
         assert!(
             error.message.contains("inner_code: SECRET_NOT_FOUND"),
             "{error}"
@@ -722,7 +759,9 @@ mod tests {
         *stand_in.host.lock().unwrap() = Some(Some("intruder".into()));
         let value: SecretString = "x-never-sent-123456".into();
         for error in [
-            put(&stand_in, &target(), "A", &value).await.unwrap_err(),
+            put(&stand_in, &target(), "A", &value, &fence())
+                .await
+                .unwrap_err(),
             get(&stand_in, &target(), "A", "item-1").await.unwrap_err(),
             delete(&stand_in, &target(), "A", "item-1")
                 .await
@@ -740,12 +779,18 @@ mod tests {
         );
         // No worker serves it at all.
         *stand_in.host.lock().unwrap() = Some(None);
-        let error = put(&stand_in, &target(), "A", &value).await.unwrap_err();
+        let error = put(&stand_in, &target(), "A", &value, &fence())
+            .await
+            .unwrap_err();
         assert!(error.message.contains("no worker serves"), "{error}");
         assert!(stand_in.calls.lock().unwrap().is_empty());
         // The named worker serves it: the call goes through.
         *stand_in.host.lock().unwrap() = Some(Some("vault-keeper".into()));
-        assert!(put(&stand_in, &target(), "A", &value).await.is_ok());
+        assert!(
+            put(&stand_in, &target(), "A", &value, &fence())
+                .await
+                .is_ok()
+        );
     }
 
     #[tokio::test]
@@ -856,9 +901,15 @@ mod tests {
             Some(json!({ "code": LEAKED, "message": "password hunter2 refused" }));
         check(get(&stand_in, &target(), "A", "item-1").await.unwrap_err());
         check(
-            put(&stand_in, &target(), "A", &"x-value-123456".into())
-                .await
-                .unwrap_err(),
+            put(
+                &stand_in,
+                &target(),
+                "A",
+                &"x-value-123456".into(),
+                &fence(),
+            )
+            .await
+            .unwrap_err(),
         );
         check(
             delete(&stand_in, &target(), "A", "item-1")

@@ -799,7 +799,10 @@ async fn a_value_another_worker_keeps_resolves_through_the_same_functions() {
                 let mut kept = kept.lock().unwrap();
                 // Every put is a new item, and ids are never reused, as the
                 // contract asks.
-                assert!(request.get("reference").is_none(), "{request}");
+                assert!(request.get("reference").is_none());
+                for field in ["store_id", "write_id"] {
+                    assert!(uuid::Uuid::parse_str(request[field].as_str().unwrap()).is_ok());
+                }
                 let reference = format!("item-{}", uuid::Uuid::new_v4());
                 kept.insert(
                     reference.clone(),
@@ -854,11 +857,20 @@ async fn a_value_another_worker_keeps_resolves_through_the_same_functions() {
     assert!(!listed.to_string().contains(VALUE), "{listed}");
     assert_eq!(listed["secrets"][0]["backend"], "stand-in");
     let reference = items.lock().unwrap().keys().next().unwrap().clone();
+    let inventory = invoke(&backend, ids::BACKEND_REFERENCES, json!({}))
+        .await
+        .unwrap();
+    let disk: Value = serde_json::from_slice(
+        &std::fs::read(root.path().join("data/secrets/vault.json")).unwrap(),
+    )
+    .unwrap();
     assert_eq!(
-        invoke(&backend, ids::BACKEND_REFERENCES, json!({}))
-            .await
-            .unwrap(),
-        json!({"references": [reference]})
+        inventory,
+        json!({
+            "store_id": disk["backend_index"]["store_id"],
+            "pending_writes": [],
+            "references": [reference]
+        })
     );
     let similar = connect(&engine.url, "stand-in-copy").await;
     let cli = connect(&engine.url, "iii-cli:call").await;

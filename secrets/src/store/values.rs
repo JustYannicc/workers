@@ -9,7 +9,7 @@ use crate::backend::{self, Caller, DEFAULT_TIMEOUT_MS, MIN_TIMEOUT_MS, Target};
 use crate::error::{SecretsError, codes};
 use crate::keys::EnvKey;
 use crate::secret::SecretString;
-use crate::vault::{RemoteValue, SecretRecord};
+use crate::vault::{RemoteValue, SecretRecord, WriteFence};
 
 #[derive(Clone)]
 pub(super) enum Values<'a> {
@@ -157,6 +157,7 @@ impl<'a> Values<'a> {
         &self,
         name: &str,
         value: &SecretString,
+        fence: &WriteFence,
     ) -> Result<RemoteValue, SecretsError> {
         match self {
             Self::File => Err(SecretsError::vault(format!(
@@ -164,7 +165,7 @@ impl<'a> Values<'a> {
             ))),
             Self::Worker { target, caller } => Ok(RemoteValue {
                 worker: target.worker.clone(),
-                reference: backend::put(reachable(*caller)?, target, name, value).await?,
+                reference: backend::put(reachable(*caller)?, target, name, value, fence).await?,
             }),
         }
     }
@@ -262,7 +263,7 @@ impl<'a> Values<'a> {
 pub(super) enum Placed {
     Sealed,
     FellBack(String),
-    Kept(RemoteValue),
+    Kept(RemoteValue, WriteFence),
 }
 
 impl Placed {
@@ -289,7 +290,7 @@ impl Placed {
                     record.fell_back_from = Some(worker.clone());
                 }
             }
-            Self::Kept(remote) => {
+            Self::Kept(remote, _) => {
                 record.fell_back_from = None;
                 record.backend = Some(remote.clone());
                 record.nonce.clear();

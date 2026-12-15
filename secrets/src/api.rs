@@ -192,8 +192,10 @@ pub struct BackendReferencesRequest {
     pub caller_worker_id: Option<String>,
 }
 
-#[derive(Serialize, JsonSchema)]
+#[derive(Debug, Serialize, JsonSchema)]
 pub struct BackendReferencesResponse {
+    pub store_id: String,
+    pub pending_writes: Vec<String>,
     pub references: Vec<String>,
 }
 

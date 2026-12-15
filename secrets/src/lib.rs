@@ -26,6 +26,7 @@ pub mod names;
 pub mod secret;
 pub mod store;
 pub mod vault;
+mod vault_backup;
 
 pub use error::SecretsError;
 pub use functions::{Ctx, register};

@@ -16,8 +16,8 @@ use tokio::sync::{Mutex, MutexGuard};
 
 use crate::access::is_authorized;
 use crate::api::{
-    DetectResponse, DetectResult, DetectedSource, KeyHealth, KeySourceKind, SecretMeta,
-    StatusResponse, StoreKind,
+    BackendReferencesResponse, DetectResponse, DetectResult, DetectedSource, KeyHealth,
+    KeySourceKind, SecretMeta, StatusResponse, StoreKind,
 };
 use crate::backend::{Caller, DEFAULT_TIMEOUT_MS, MIN_TIMEOUT_MS, Target};
 use crate::config::SecretsConfig;
@@ -30,7 +30,7 @@ use crate::fsutil;
 use crate::keys::{self, EnvKey, KeyRequest};
 use crate::names::{self, mask, normalize_consumers, validate_name};
 use crate::secret::SecretString;
-use crate::vault::{EnvGrant, RemoteValue, SecretRecord, VAULT_FILE, Vault};
+use crate::vault::{EnvGrant, RemoteValue, SecretRecord, VAULT_FILE, Vault, WriteFence};
 use values::{Placed, Remotes, Values, kept_in_vault};
 
 pub const MAX_VALUE_BYTES: usize = 64 * 1024;
@@ -114,6 +114,7 @@ struct State {
     keep_in_vault: Vec<String>,
     /// Loaded on first use; `None` again after a reconfiguration.
     vault: Option<Vault>,
+    upgrade_failed: bool,
     key: Option<MasterKey>,
     /// Per shared variable; filled by the first scan.
     env_seen: HashMap<String, Seen>,
@@ -136,6 +137,7 @@ impl State {
             keep_in_vault,
             worker_held,
             vault: None,
+            upgrade_failed: false,
             key: None,
             env_seen: HashMap::new(),
         }
@@ -158,6 +160,26 @@ impl State {
             self.worker_held
                 .store(vault.holds_worker_values(), Ordering::Relaxed);
             self.vault = Some(vault);
+        }
+        let vault = self.vault.as_ref().expect("vault loaded above");
+        if !self.upgrade_failed
+            && vault.backend_index.is_none()
+            && (self.backend.is_some() || vault.holds_worker_values())
+        {
+            let mut next = vault.clone();
+            let migration = crate::vault_backup::before_upgrade(&self.paths.vault_path(), vault)
+                .and_then(|backup| {
+                    next.initialize_backend_index(backup);
+                    self.commit(next)
+                });
+            if let Err(error) = migration {
+                // Keep reads available. Only a fresh load can retry the upgrade.
+                self.upgrade_failed = true;
+                tracing::error!(
+                    code = error.code,
+                    "backend index migration failed; writes and backend inventory disabled"
+                );
+            }
         }
         Ok(self.vault.as_ref().expect("vault loaded above"))
     }
@@ -185,7 +207,7 @@ impl State {
             {
                 tracing::info!(path = %file.display(), "created master key file");
             }
-            if vault.key_check.is_none() && !vault.secrets.is_empty() {
+            if vault.key_check.is_none() && !vault.secrets.is_empty() && !self.upgrade_failed {
                 let mut next = vault;
                 next.key_check = Some(loaded.key.key_check());
                 self.commit(next)?;
@@ -195,12 +217,60 @@ impl State {
         Ok(self.key.as_ref().expect("key loaded above"))
     }
 
+    /// Reserve an id before asking the backend, including for a rotation or move.
+    /// A crash after the reservation leaves that one write protected indefinitely.
+    fn reserve(&mut self, worker: &str) -> Result<WriteFence, SecretsError> {
+        let mut next = self.vault()?.clone();
+        let index = next
+            .backend_index
+            .as_mut()
+            .ok_or_else(|| SecretsError::vault("no backend index"))?;
+        let fence = WriteFence::new(&index.store_id);
+        index
+            .pending_writes
+            .insert(fence.write_id.clone(), worker.to_owned());
+        self.commit(next)?;
+        #[cfg(unix)]
+        if fsutil::sync_dir(&self.paths.data_dir).is_err() {
+            self.cancel(&fence, worker);
+            return Err(SecretsError::vault("pending write could not be synced"));
+        }
+        Ok(fence)
+    }
+
+    /// Once a write has been abandoned it cannot commit. A cleanup that
+    /// cannot be saved leaves its id protected, never the other way around.
+    fn cancel(&mut self, fence: &WriteFence, worker: &str) {
+        let Some(mut next) = self.vault.clone() else {
+            return;
+        };
+        if fence.clear(&mut next, worker).is_ok() && self.commit(next).is_err() {
+            tracing::warn!("could not release an abandoned backend write");
+        }
+    }
+
     fn commit(&mut self, mut next: Vault) -> Result<(), SecretsError> {
+        if self.upgrade_failed {
+            return Err(SecretsError::vault("backend index migration failed"));
+        }
         if next.key_check.is_none()
             && !next.secrets.is_empty()
             && let Some(key) = &self.key
         {
             next.key_check = Some(key.key_check());
+        }
+        if let Some(index) = &mut next.backend_index {
+            // Never write a cached identity back over a missing or replaced volume.
+            let disk = Vault::load(&self.paths.vault_path())?;
+            if !self
+                .vault
+                .as_ref()
+                .zip(disk.as_ref())
+                .is_some_and(|(live, disk)| live.same_index(disk))
+            {
+                return Err(SecretsError::vault("the backend index changed on disk"));
+            }
+            index.record_count = next.secrets.len();
         }
         next.version = next.format_version();
         next.save(&self.paths.vault_path())?;
@@ -340,7 +410,7 @@ fn commit_write(
         check(state.vault()?.secrets.get(name))?;
     }
     let new_item = match &placed {
-        Placed::Kept(remote) => Some(remote.clone()),
+        Placed::Kept(remote, _) => Some(remote.clone()),
         Placed::Sealed | Placed::FellBack(_) => None,
     };
     *to_drop = new_item.clone().map(|remote| Orphan::unsaved(name, remote));
@@ -349,6 +419,9 @@ fn commit_write(
         .fingerprint(value.expose().as_bytes());
     let at = now();
     let mut next = state.vault()?.clone();
+    if let Placed::Kept(remote, fence) = &placed {
+        fence.clear(&mut next, &remote.worker)?;
+    }
     let before = next
         .secrets
         .get(name)
@@ -673,6 +746,41 @@ impl Store {
         }
     }
 
+    /// Reserve under the vault lock, then give the backend the two ids
+    /// without holding that lock. Only a commit with this reservation can
+    /// install the returned reference.
+    async fn put_reserved(
+        &self,
+        values: &Values<'_>,
+        paths: &StorePaths,
+        name: &str,
+        value: &SecretString,
+        deadline: Option<Instant>,
+        at_least: Duration,
+    ) -> Result<(RemoteValue, WriteFence), SecretsError> {
+        let worker = values.worker().ok_or_else(kept_changing)?;
+        let fence = {
+            let mut guard = self.lock_by(deadline).await?;
+            if guard.paths != *paths {
+                return Err(kept_changing());
+            }
+            guard.reserve(worker)?
+        };
+        let put = match values.within(deadline, at_least) {
+            Ok(within) => within.put_to_worker(name, value, &fence).await,
+            Err(error) => Err(error),
+        };
+        match put {
+            Ok(remote) => Ok((remote, fence)),
+            Err(error) => {
+                if let Ok(mut guard) = self.lock_by(deadline).await {
+                    guard.cancel(&fence, worker);
+                }
+                Err(error)
+            }
+        }
+    }
+
     /// Ask the worker that kept `orphan`'s value to drop it, in the
     /// background: the reply, and the `secrets::on-changed` that follows it,
     /// wait for no worker. Only for an item the committed vault no longer
@@ -738,12 +846,16 @@ impl Store {
     ) -> Result<(SecretMeta, ChangedEvent), SecretsError> {
         let mut to_drop = None;
         let kept = match &placed {
-            Placed::Kept(remote) => Some((remote.clone(), write.value)),
+            Placed::Kept(remote, fence) => Some((remote.clone(), write.value, fence.clone())),
             Placed::Sealed | Placed::FellBack(_) => None,
         };
         let result = commit_write(&mut guard, &self.env_key, write, placed, &mut to_drop);
-        if let (Ok(_), Some((remote, value))) = (&result, kept) {
-            self.seen.put(&remote, value);
+        if let Some((remote, value, fence)) = kept {
+            if result.is_ok() {
+                self.seen.put(&remote, value);
+            } else {
+                guard.cancel(&fence, &remote.worker);
+            }
         }
         let configured = guard.backend.clone();
         drop(guard);
@@ -753,7 +865,14 @@ impl Store {
 
     /// Release the vault lock, and drop in the background the item `remote`
     /// written for `name`, which no saved record points at.
-    fn abandon(&self, guard: MutexGuard<'_, State>, name: &str, remote: RemoteValue) {
+    fn abandon(
+        &self,
+        mut guard: MutexGuard<'_, State>,
+        name: &str,
+        remote: RemoteValue,
+        fence: &WriteFence,
+    ) {
+        guard.cancel(fence, &remote.worker);
         let configured = guard.backend.clone();
         drop(guard);
         self.drop_in_background(configured, Some(Orphan::unsaved(name, remote)));
@@ -897,7 +1016,10 @@ impl Store {
             guard.key(&self.env_key, true)?;
             let paths = guard.paths.clone();
             drop(guard);
-            let remote = match values.put_to_worker(name, value).await {
+            let (remote, fence) = match self
+                .put_reserved(&values, &paths, name, value, None, Duration::ZERO)
+                .await
+            {
                 Ok(remote) => remote,
                 // A secret a worker keeps already (a renewal, a rotation)
                 // must not lose its new value because the worker cannot take
@@ -924,9 +1046,9 @@ impl Store {
             };
             let mut guard = self.state.lock().await;
             match still_placed(&mut guard, &paths, name, &remote) {
-                Ok(true) => return self.finish_write(guard, write, Placed::Kept(remote)),
+                Ok(true) => return self.finish_write(guard, write, Placed::Kept(remote, fence)),
                 placed => {
-                    self.abandon(guard, name, remote);
+                    self.abandon(guard, name, remote, &fence);
                     placed?;
                 }
             }
@@ -1100,15 +1222,11 @@ impl Store {
             let put = if seal_here {
                 Err(Seal::KeptInVault)
             } else {
-                match values.within(deadline, at_least) {
-                    Ok(within) => within
-                        .put_to_worker(name, value)
-                        .await
-                        .map_err(Seal::Refused),
-                    Err(error) => Err(Seal::Refused(error)),
-                }
+                self.put_reserved(&values, &paths, name, value, deadline, at_least)
+                    .await
+                    .map_err(Seal::Refused)
             };
-            let remote = match put {
+            let (remote, fence) = match put {
                 Ok(remote) => remote,
                 // A new secret has no value to lose: it fails.
                 Err(Seal::Refused(error)) if expected.is_none() => return Err(error),
@@ -1136,6 +1254,11 @@ impl Store {
             let mut guard = match self.lock_by(deadline).await {
                 Ok(guard) => guard,
                 Err(error) => {
+                    let state = self.state.clone();
+                    let worker = remote.worker.clone();
+                    tokio::spawn(async move {
+                        state.lock().await.cancel(&fence, &worker);
+                    });
                     self.drop_in_background(configured, Some(Orphan::unsaved(name, remote)));
                     return Err(error);
                 }
@@ -1150,28 +1273,29 @@ impl Store {
                         caller,
                     ),
                     Err(error) => {
-                        self.abandon(guard, name, remote);
+                        self.abandon(guard, name, remote, &fence);
                         return Err(error);
                     }
                 };
                 if lost {
-                    self.abandon(guard, name, remote);
+                    self.abandon(guard, name, remote, &fence);
                     return Ok(None);
                 }
                 match still_placed(&mut guard, &paths, name, &remote) {
                     Ok(true) => {
                         return Ok(Some(
-                            self.finish_write(guard, write, Placed::Kept(remote))?.1,
+                            self.finish_write(guard, write, Placed::Kept(remote, fence))?
+                                .1,
                         ));
                     }
                     Ok(false) => {}
                     Err(error) => {
-                        self.abandon(guard, name, remote);
+                        self.abandon(guard, name, remote, &fence);
                         return Err(error);
                     }
                 }
             }
-            self.abandon(guard, name, remote);
+            self.abandon(guard, name, remote, &fence);
         }
         Err(kept_changing())
     }
@@ -1339,14 +1463,16 @@ impl Store {
             target: configured.clone(),
             caller: self.caller.as_deref(),
         };
-        let remote = values.put_to_worker(name, &value).await?;
+        let (remote, fence) = self
+            .put_reserved(&values, &paths, name, &value, None, Duration::ZERO)
+            .await?;
         let mut kept = record.clone();
         kept.backend = Some(remote.clone());
         let read_back = values.get_from_worker(&kept).await;
         let same = matches!(&read_back, Ok(held) if held.expose() == value.expose());
         let mut guard = self.state.lock().await;
         if !same {
-            self.abandon(guard, name, remote);
+            self.abandon(guard, name, remote, &fence);
             return Err(match read_back {
                 Err(error) => error,
                 Ok(_) => SecretsError::new(
@@ -1366,7 +1492,7 @@ impl Store {
                 .and_then(Result::ok)
                 == serde_json::to_value(&record).ok();
         if !unchanged {
-            self.abandon(guard, name, remote);
+            self.abandon(guard, name, remote, &fence);
             return Err(SecretsError::new(
                 codes::SECRET_BACKEND_UNAVAILABLE,
                 format!(
@@ -1374,12 +1500,20 @@ impl Store {
                 ),
             ));
         }
-        let mut next = guard.vault()?.clone();
-        if let Some(stored) = next.secrets.get_mut(name) {
-            Placed::Kept(remote.clone()).apply(&mut guard, &self.env_key, stored, &value)?;
-        }
-        if let Err(error) = guard.commit(next) {
-            self.abandon(guard, name, remote);
+        let mut commit = || -> Result<(), SecretsError> {
+            let mut next = guard.vault()?.clone();
+            fence.clear(&mut next, &remote.worker)?;
+            let stored = next.secrets.get_mut(name).ok_or_else(kept_changing)?;
+            Placed::Kept(remote.clone(), fence.clone()).apply(
+                &mut guard,
+                &self.env_key,
+                stored,
+                &value,
+            )?;
+            guard.commit(next)
+        };
+        if let Err(error) = commit() {
+            self.abandon(guard, name, remote, &fence);
             return Err(error);
         }
         self.seen.put(&remote, &value);
@@ -1474,7 +1608,7 @@ impl Store {
     pub(crate) async fn backend_references(
         &self,
         caller: Option<&str>,
-    ) -> Result<Vec<String>, SecretsError> {
+    ) -> Result<BackendReferencesResponse, SecretsError> {
         let state = self.state.lock().await;
         let Some(worker) = caller.filter(|name| {
             state
@@ -1492,17 +1626,23 @@ impl Store {
             .map_err(|_| invalid())?
             .ok_or_else(invalid)?;
         // A stale or incomplete file must not make a live item look unused.
-        if let Some(live) = &state.vault
-            && (live.vault_id != disk.vault_id
-                || live.secrets.len() != disk.secrets.len()
-                || live.secrets.iter().any(|(name, record)| {
-                    disk.secrets
-                        .get(name)
-                        .is_none_or(|other| other.backend != record.backend)
-                }))
+        if state.upgrade_failed
+            || state
+                .vault
+                .as_ref()
+                .is_some_and(|live| !live.same_index(&disk))
         {
             return Err(invalid());
         }
+        // A removed reference must not reappear after a crash.
+        #[cfg(unix)]
+        fsutil::sync_dir(&state.paths.data_dir).map_err(|_| invalid())?;
+        let index = disk.backend_index.ok_or_else(invalid)?;
+        let pending_writes = index
+            .pending_writes
+            .into_iter()
+            .filter_map(|(id, owner)| (owner == worker).then_some(id))
+            .collect();
         let mut references = Vec::new();
         for record in disk.secrets.into_values() {
             if let Some(remote) = record.backend {
@@ -1518,7 +1658,11 @@ impl Store {
         }
         // Do not disclose the alphabetical order of the secret names.
         references.sort_unstable();
-        Ok(references)
+        Ok(BackendReferencesResponse {
+            store_id: index.store_id,
+            pending_writes,
+            references,
+        })
     }
 
     pub async fn list(&self) -> Result<Vec<SecretMeta>, SecretsError> {
@@ -3021,6 +3165,260 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn migration_preserves_old_references_without_asking_the_backend() {
+        let fx = fixture();
+        let (store, _) = stand_in_store(&fx).await;
+        store.set("A", &VALUE.into(), None, None).await.unwrap();
+        let reference = reference_of(&store, "A").await;
+        let path = fx.paths.vault_path();
+        let mut legacy = vault_json(&fx);
+        legacy.as_object_mut().unwrap().remove("backend_index");
+        legacy["version"] = 2.into();
+        // Keep the exact compact encoding, including its trailing whitespace.
+        let mut bytes = serde_json::to_vec(&legacy).unwrap();
+        bytes.extend_from_slice(b"  \n");
+        std::fs::write(&path, &bytes).unwrap();
+        let (migrated, backend) = stand_in_store(&fx).await;
+        migrated.open().await.unwrap();
+        let after = vault_json(&fx);
+        let backup = after["backend_index"]["pre_migration"].as_str().unwrap();
+        assert!(backup.starts_with("vault.v2."));
+        let copy = path.with_file_name(backup);
+        assert_eq!(std::fs::read(&copy).unwrap(), bytes);
+        #[cfg(unix)]
+        assert_eq!(fsutil::mode_of(&copy).unwrap(), 0o600);
+        assert_eq!(after["vault_id"], legacy["vault_id"]);
+        assert_eq!(after["secrets"], legacy["secrets"]);
+        assert_eq!(after["key_check"], legacy["key_check"]);
+        assert_eq!(after["backend_index"]["record_count"], 1);
+        let index = migrated
+            .backend_references(Some("vault-keeper"))
+            .await
+            .unwrap();
+        assert_eq!(index.references, [reference]);
+        assert_eq!(index.store_id, after["backend_index"]["store_id"]);
+        assert!(backend.calls.lock().unwrap().is_empty());
+        let (again, _) = stand_in_store(&fx).await;
+        again.open().await.unwrap();
+        assert_eq!(vault_json(&fx), after);
+        assert_eq!(std::fs::read(&copy).unwrap(), bytes);
+        // An absent volume after a restart creates a different identity,
+        // even before the new store has its first reference.
+        std::fs::remove_file(&path).unwrap();
+        let (fresh, _) = stand_in_store(&fx).await;
+        fresh.open().await.unwrap();
+        let empty = fresh
+            .backend_references(Some("vault-keeper"))
+            .await
+            .unwrap();
+        assert!(empty.references.is_empty());
+        assert_ne!(index.store_id, empty.store_id);
+        assert!(migrated.set("B", &VALUE.into(), None, None).await.is_err());
+        assert_eq!(
+            fresh
+                .backend_references(Some("vault-keeper"))
+                .await
+                .unwrap()
+                .store_id,
+            empty.store_id
+        );
+    }
+
+    #[tokio::test]
+    async fn a_crash_after_copying_a_v1_index_reuses_the_verified_copy() {
+        let fx = fixture();
+        let original = Store::new(fx.paths.clone(), EnvKey::default());
+        original
+            .set("LOCAL", &VALUE.into(), Some(vec!["w".into()]), None)
+            .await
+            .unwrap();
+        let path = fx.paths.vault_path();
+        let bytes = std::fs::read(&path).unwrap();
+        let old = Vault::load(&path).unwrap().unwrap();
+        let name = crate::vault_backup::before_upgrade(&path, &old).unwrap();
+        assert!(name.starts_with("vault.v1."));
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        let (again, backend) = stand_in_store(&fx).await;
+        again.open().await.unwrap();
+        assert_eq!(vault_json(&fx)["backend_index"]["pre_migration"], name);
+        assert_eq!(vault_json(&fx)["version"], 3);
+        assert_eq!(std::fs::read(path.with_file_name(name)).unwrap(), bytes);
+        assert!(backend.calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn failed_backup_preserves_reads_and_refuses_writes_without_replacing_the_copy() {
+        let fx = fixture();
+        let original = Store::new(fx.paths.clone(), EnvKey::default());
+        original
+            .set("LOCAL", &VALUE.into(), Some(vec!["w".into()]), None)
+            .await
+            .unwrap();
+        let path = fx.paths.vault_path();
+        let old = Vault::load(&path).unwrap().unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let copy = path.with_file_name(crate::vault_backup::before_upgrade(&path, &old).unwrap());
+        std::fs::write(&copy, b"incomplete").unwrap();
+        let (again, backend) = stand_in_store(&fx).await;
+        assert_eq!(again.open().await.unwrap(), 1);
+        assert_eq!(
+            again.resolve("LOCAL", Some("w")).await.unwrap().expose(),
+            VALUE
+        );
+        assert_eq!(again.list().await.unwrap().len(), 1);
+        assert_eq!(
+            again
+                .set("B", &VALUE.into(), None, None)
+                .await
+                .unwrap_err()
+                .code,
+            codes::VAULT_ERROR
+        );
+        assert_eq!(
+            again
+                .backend_references(Some("vault-keeper"))
+                .await
+                .unwrap_err()
+                .code,
+            codes::VAULT_ERROR
+        );
+        assert!(backend.calls.lock().unwrap().is_empty());
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        assert_eq!(std::fs::read(&copy).unwrap(), b"incomplete");
+    }
+
+    #[tokio::test]
+    async fn cold_load_refuses_missing_identity_counts_and_partial_indexes() {
+        let fx = fixture();
+        let (store, _) = stand_in_store(&fx).await;
+        store.set("A", &VALUE.into(), None, None).await.unwrap();
+        let original = vault_json(&fx);
+        for field in [
+            "backend_index",
+            "secrets",
+            "store_id",
+            "pending_writes",
+            "record_count",
+            "A",
+        ] {
+            let mut damaged = original.clone();
+            let parent = match field {
+                "secrets" | "backend_index" => &mut damaged,
+                "A" => &mut damaged["secrets"],
+                _ => &mut damaged["backend_index"],
+            };
+            assert!(parent.as_object_mut().unwrap().remove(field).is_some());
+            std::fs::write(fx.paths.vault_path(), serde_json::to_vec(&damaged).unwrap()).unwrap();
+            let (cold, _) = stand_in_store(&fx).await;
+            assert_eq!(cold.open().await.unwrap_err().code, codes::VAULT_ERROR);
+            assert_eq!(
+                cold.backend_references(Some("vault-keeper"))
+                    .await
+                    .unwrap_err()
+                    .code,
+                codes::VAULT_ERROR
+            );
+            assert_eq!(vault_json(&fx), damaged);
+        }
+    }
+
+    #[tokio::test]
+    async fn only_the_owning_backend_sees_pending_writes_and_commit_replaces_them_atomically() {
+        let fx = fixture();
+        let (store, backend) = stand_in_store(&fx).await;
+        let owner = Some("vault-keeper");
+        store
+            .set("A", &VALUE.into(), Some(vec!["w".into()]), None)
+            .await
+            .unwrap();
+        let first = reference_of(&store, "A").await;
+        let store = std::sync::Arc::new(store);
+        let mut task = None;
+        let gate = held(&backend, "put", async {
+            let store = store.clone();
+            task = Some(tokio::spawn(async move {
+                store
+                    .compare_and_set(
+                        "A",
+                        Some(&VALUE.into()),
+                        &"rotated".into(),
+                        None,
+                        Some("w"),
+                        Instant::now(),
+                    )
+                    .await
+            }));
+        })
+        .await;
+        let markers = backend.markers.lock().unwrap().clone();
+        let (store_id, write_id) = &markers[1];
+        assert_eq!(markers[0].0, *store_id);
+        assert_ne!(markers[0].1, *write_id);
+        let pending = store.backend_references(owner).await.unwrap();
+        assert_eq!(&pending.store_id, store_id);
+        assert_eq!(pending.pending_writes, std::slice::from_ref(write_id));
+        assert_eq!(pending.references, std::slice::from_ref(&first));
+        assert_eq!(
+            vault_json(&fx)["backend_index"]["pending_writes"][write_id],
+            "vault-keeper"
+        );
+        store.set_backend(Some(keeper("other"))).await;
+        assert!(
+            store
+                .backend_references(Some("other"))
+                .await
+                .unwrap()
+                .pending_writes
+                .is_empty()
+        );
+        store.set_backend(Some(keeper("vault-keeper"))).await;
+        gate.notify_one();
+        assert!(task.unwrap().await.unwrap().unwrap().is_some());
+        let committed = store.backend_references(owner).await.unwrap();
+        assert!(committed.pending_writes.is_empty());
+        assert_eq!(committed.references, [reference_of(&store, "A").await]);
+        assert_ne!(committed.references[0], first);
+    }
+
+    #[tokio::test]
+    async fn a_move_stays_fenced_through_read_back_and_a_restart_after_interruption() {
+        let fx = fixture();
+        let (store, backend) = stand_in_store(&fx).await;
+        store.set_backend(None).await;
+        store.set("LOCAL", &VALUE.into(), None, None).await.unwrap();
+        store.set_backend(Some(keeper("vault-keeper"))).await;
+        let store = std::sync::Arc::new(store);
+        let mut task = None;
+        let gate = held(&backend, "get", async {
+            let store = store.clone();
+            task = Some(tokio::spawn(
+                async move { store.move_to_backend("LOCAL").await },
+            ));
+        })
+        .await;
+        assert_eq!(backend.items.lock().unwrap().len(), 1);
+        let (store_id, write_id) = backend.markers.lock().unwrap()[0].clone();
+        let pending = store
+            .backend_references(Some("vault-keeper"))
+            .await
+            .unwrap();
+        assert_eq!(pending.pending_writes, std::slice::from_ref(&write_id));
+        let task = task.unwrap();
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        gate.notify_one();
+        let (again, _) = stand_in_store(&fx).await;
+        again.open().await.unwrap();
+        let recovered = again
+            .backend_references(Some("vault-keeper"))
+            .await
+            .unwrap();
+        assert_eq!(recovered.store_id, store_id);
+        assert_eq!(recovered.pending_writes, [write_id]);
+        assert!(recovered.references.is_empty());
+    }
+
+    #[tokio::test]
     async fn only_the_configured_backend_gets_its_current_references() {
         let fx = fixture();
         let (store, _) = stand_in_store(&fx).await;
@@ -3028,7 +3426,7 @@ mod tests {
         store.set("A", &VALUE.into(), None, None).await.unwrap();
         let first = reference_of(&store, "A").await;
         assert_eq!(
-            store.backend_references(backend).await.unwrap(),
+            store.backend_references(backend).await.unwrap().references,
             std::slice::from_ref(&first)
         );
         for caller in [
@@ -3045,13 +3443,17 @@ mod tests {
         store.set("A", &"rotated".into(), None, None).await.unwrap();
         let second = reference_of(&store, "A").await;
         assert_ne!(first, second);
-        assert_eq!(store.backend_references(backend).await.unwrap(), [second]);
+        assert_eq!(
+            store.backend_references(backend).await.unwrap().references,
+            [second]
+        );
         store.set_backend(Some(keeper("other"))).await;
         assert!(
             store
                 .backend_references(Some("other"))
                 .await
                 .unwrap()
+                .references
                 .is_empty()
         );
         assert_eq!(
@@ -3079,11 +3481,14 @@ mod tests {
         *stand_in.missing.lock().unwrap() = true;
         store.set("A", &"updated".into(), None, None).await.unwrap();
         assert!(sealed_in_vault(&store, "A").await);
-        assert_eq!(read().await.unwrap(), std::slice::from_ref(&kept));
+        assert_eq!(
+            read().await.unwrap().references,
+            std::slice::from_ref(&kept)
+        );
         *stand_in.missing.lock().unwrap() = false;
         store.move_to_backend("A").await.unwrap();
         assert_eq!(
-            read().await.unwrap(),
+            read().await.unwrap().references,
             [kept, reference_of(&store, "A").await]
         );
     }
@@ -3331,7 +3736,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_vault_is_version_2_only_while_a_worker_holds_a_value() {
+    async fn a_backend_index_keeps_its_version_even_after_the_last_remote_is_deleted() {
         let fx = fixture();
         let (store, _stand_in) = stand_in_store(&fx).await;
         store.set_backend(None).await;
@@ -3344,7 +3749,7 @@ mod tests {
             .unwrap();
         // A worker that reads only version 1 refuses it instead of dropping
         // the records' `backend` on its next write.
-        assert_eq!(vault_json(&fx)["version"], 2);
+        assert_eq!(vault_json(&fx)["version"], 3);
         assert_eq!(
             Store::new(fx.paths.clone(), EnvKey::default())
                 .open()
@@ -3353,7 +3758,7 @@ mod tests {
             2
         );
         store.delete("REMOTE").await.unwrap();
-        assert_eq!(vault_json(&fx)["version"], 1);
+        assert_eq!(vault_json(&fx)["version"], 3);
     }
 
     #[tokio::test]
@@ -3904,7 +4309,21 @@ mod tests {
             store.resolve("A", Some("w")).await.unwrap().expose(),
             "x-rotated-value-1"
         );
-        // Once the directory syncs again, so do the drops.
+        // Without a durable reservation the backend was never asked: the
+        // rotation was sealed locally. Move it once the directory syncs.
+        assert!(sealed_in_vault(&store, "A").await);
+        assert!(
+            store
+                .backend_references(Some("vault-keeper"))
+                .await
+                .unwrap()
+                .pending_writes
+                .is_empty()
+        );
+        assert_eq!(
+            store.move_to_backend("A").await.unwrap(),
+            MoveOutcome::Moved
+        );
         let second = reference_of(&store, "A").await;
         store
             .set("A", &"x-rotated-value-2".into(), None, None)
