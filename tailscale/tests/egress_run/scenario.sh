@@ -1,13 +1,23 @@
 #!/bin/bash
-# The proof itself, as an ordinary user. Prints `ok …` per check and exits non-zero on the
-# first that fails.
+# The proof itself, as an ordinary user. Prints `ok …` per check, then the escapes table (each
+# way out a routed worker might try, the exact command, and what it got), and exits non-zero
+# when any check failed.
 set -uo pipefail
 
 bin=/opt/egress/tailscale
-state=$(mktemp -d)
-export III_TAILSCALE_STATE_DIR=$state
+# The tailscale worker's state folder (the assignments file, the counts), and the routes' state
+# folder (their LocalAPI sockets): apart, so each mask shows on its own.
+state=$HOME/tailscale-data
+routes=$HOME/tailscale-egress
+rm -rf "$state" "$routes"
+mkdir -p "$state" "$routes/home"
+chmod 700 "$state" "$routes"
+file=$state/egress-assignments.json
+table=$HOME/escapes.tsv
+: >"$table"
 export III_URL=ws://127.0.0.1:49300
 host_ip=$(hostname -I | awk '{print $1}')
+export HOST_IP=$host_ip
 failed=0
 
 ok() { echo "ok   $*"; }
@@ -15,109 +25,287 @@ bad() {
   echo "FAIL $*"
   failed=1
 }
+# A row of the escapes table: case, command, result.
+row() { printf '%s\t%s\t%s\n' "$1" "$2" "$(echo "$3" | tr '\n' ' ' | sed 's/  */ /g; s/ $//')" >>"$table"; }
+# The first line of a file's output that matters, for the table.
+first() { grep -v '^$' | head -n "${1:-1}"; }
 
-# Stand-ins: the engine, a route's gates and its fallback gates on the host's loopback; a
-# service on the host's loopback no worker may reach, and one on the container's own address.
-python3 /opt/egress/servers.py engine=127.0.0.1:49300 \
-  gate-socks5=127.0.0.1:41055 gate-http=127.0.0.1:41056 \
-  fallback-socks5=127.0.0.1:41057 fallback-http=127.0.0.1:41058 \
-  other-loopback=127.0.0.1:41099 host-address="$host_ip":41098 >"$state/servers.log" &
+# Stand-ins on the host's side: the engine, the route's two gates, the route's fallback gates
+# (the worker's own direct proxy, `examples/direct_fallback.rs`), services on the host's
+# loopback and address no worker may reach, a private service one worker may, a host resolver's
+# socket and the route's LocalAPI socket.
+python3 /opt/egress/servers.py banner:engine=127.0.0.1:49300 \
+  socks:gate-socks5=127.0.0.1:41055 http:gate-http=127.0.0.1:41056 \
+  banner:other-loopback=127.0.0.1:41099 banner:host-address="$host_ip":41098 \
+  http:allowed="$host_ip":41097 http:not-allowed="$host_ip":41096 \
+  unix:nscd=/run/nscd/socket unix:localapi="$routes/home/tailscaled.sock" \
+  >"$HOME/servers.log" 2>&1 &
 servers=$!
-trap 'kill $servers 2>/dev/null; rm -rf "$state"' EXIT
-for _ in $(seq 50); do grep -q ready "$state/servers.log" 2>/dev/null && break; sleep 0.1; done
+/opt/egress/direct_fallback 41057 41058 >"$HOME/fallback.log" 2>&1 &
+fallback=$!
+trap 'kill $servers $fallback 2>/dev/null; rm -rf "$state" "$routes"' EXIT
+for _ in $(seq 100); do
+  grep -q ready "$HOME/servers.log" 2>/dev/null && grep -q ready "$HOME/fallback.log" 2>/dev/null && break
+  sleep 0.1
+done
 
-cat >"$state/egress-assignments.json" <<'JSON'
+cat >"$file" <<JSON
 {
   "written_at": 1765432100,
+  "state_root": "$routes",
   "routes": {
     "home": { "socks5_port": 41055, "http_port": 41056,
               "direct": { "socks5_port": 41057, "http_port": 41058 } }
   },
   "assignments": {
-    "scraper": { "route": "home", "on_down": "fail" },
+    "scraper": { "route": "home", "on_down": "fail", "allow_direct": ["$host_ip:41097"] },
     "fetcher": { "route": "home", "on_down": "direct" },
-    "lost": { "route": "gone", "on_down": "fail" }
+    "lost": { "route": "gone", "on_down": "fail" },
+    "dangling": { "route": "home", "on_down": "fail",
+                  "error": "egress.assignments.dangling: \`dangling\` is listed in egress.unroutable (serves the host's loopback); it cannot be routed" }
   }
 }
 JSON
-chmod 600 "$state/egress-assignments.json"
+chmod 600 "$file"
 
-echo "-- an unassigned command runs in place"
-III_WORKER_NAME=plain "$bin" egress-run -- 'echo "$$"; tr "\0" " " </proc/$$/cmdline' >"$state/exec.out" &
-launcher=$!
-wait $launcher
-inner_pid=$(head -n 1 "$state/exec.out")
-[ "$inner_pid" = "$launcher" ] && ok "one argument: /bin/sh -c in place, pid $launcher kept" \
-  || bad "pid changed: launcher $launcher, command $inner_pid"
-cmdline=$(tail -n 1 "$state/exec.out")
-case "$cmdline" in "/bin/sh -c "*) ok "its cmdline is the command's: $cmdline" ;; *) bad "cmdline: $cmdline" ;; esac
-"$bin" egress-run -- sh -c 'echo "$$"' >"$state/argv.out" &
-launcher=$!
-wait $launcher
-[ "$(cat "$state/argv.out")" = "$launcher" ] && ok "several arguments: exec'd as given, no name, pid kept" \
-  || bad "argv exec changed the pid"
-
-# Run inside the namespace: tries each address and prints what it saw. Interfaces come from
-# /proc/net/dev, which lists the reader's own namespace (/sys/class/net is the container's).
-probe='
-reach() { timeout 3 bash -c "exec 3<>/dev/tcp/$1/$2 && head -n 1 <&3" 2>/dev/null || echo unreachable; }
+# Helpers the workers run, outside every mask.
+cat >"$HOME/reach.sh" <<'SH'
+timeout 3 bash -c "exec 3<>/dev/tcp/$1/$2 && head -n 1 <&3" 2>/dev/null || echo unreachable
+SH
+cat >"$HOME/unix.py" <<'PY'
+import socket, sys
+s = socket.socket(socket.AF_UNIX)
+try:
+    s.connect(sys.argv[1])
+    print(s.recv(64).decode().strip())
+except OSError as e:
+    print(f"{type(e).__name__}: {e.strerror}")
+PY
+cat >"$HOME/launcher.py" <<'PY'
+# Run in a routed worker: tries to take over the launcher, pid 1 of its namespace.
+import ctypes, os
+fds = os.listdir("/proc/1/fd")
+opened = 0
+for fd in fds:
+    try:
+        os.close(os.open(f"/proc/1/fd/{fd}", os.O_RDONLY))
+        opened += 1
+    except OSError:
+        pass
+print(f"fds opened: {opened} of {len(fds)}")
+try:
+    open("/proc/1/environ").read()
+    print("environ: read")
+except OSError as e:
+    print(f"environ: {type(e).__name__}")
+libc = ctypes.CDLL(None, use_errno=True)
+PTRACE_ATTACH = 16
+if libc.ptrace(PTRACE_ATTACH, 1, None, None) == 0:
+    print("ptrace: attached")
+else:
+    import errno
+    print(f"ptrace: {errno.errorcode[ctypes.get_errno()]}")
+PY
+cat >"$HOME/probe.sh" <<'SH'
+reach() { bash "$HOME/reach.sh" "$1" "$2"; }
+via() { curl -sS --max-time 5 "$@" 2>&1 | head -n 1; }
 echo "interfaces: $(tail -n +3 /proc/net/dev | cut -d: -f1 | tr -d " " | tr "\n" " ")"
 echo "engine: $(reach 127.0.0.1 49300)"
-echo "socks5: $(reach 127.0.0.1 "${ALL_PROXY##*:}")"
-echo "http: $(reach 127.0.0.1 "${HTTP_PROXY##*:}")"
 echo "other-loopback: $(reach 127.0.0.1 41099)"
-echo "host-address: $(reach '"$host_ip"' 41098)"
+echo "host-address: $(reach "$HOST_IP" 41098)"
 echo "internet: $(reach 1.1.1.1 443)"
 echo "dns: $(timeout 5 getent hosts example.com >/dev/null 2>&1 && echo resolved || echo unresolved)"
-echo "env: ALL_PROXY=$ALL_PROXY all_proxy=$all_proxy HTTP_PROXY=$HTTP_PROXY HTTPS_PROXY=$HTTPS_PROXY https_proxy=$https_proxy NO_PROXY=$NO_PROXY NODE_USE_ENV_PROXY=$NODE_USE_ENV_PROXY III_URL=$III_URL"
-'
+echo "http-proxy: $(via http://example.com/)"
+echo "socks-proxy: $(via -x "$ALL_PROXY" http://example.com/)"
+echo "env: ALL_PROXY=$ALL_PROXY HTTP_PROXY=$HTTP_PROXY HTTPS_PROXY=$HTTPS_PROXY NO_PROXY=$NO_PROXY NODE_USE_ENV_PROXY=$NODE_USE_ENV_PROXY III_URL=$III_URL"
+SH
 
-expect() {
-  local file=$1 key=$2 want=$3
-  local got
-  got=$(grep "^$key: " "$file" | head -n 1 | cut -d' ' -f2-)
-  [ "$got" = "$want" ] && ok "$key: $got" || bad "$key: wanted '$want', got '$got'"
+# Starts a worker through the launcher as Compose would: `sh -c <wrapped run line>`, the run line
+# one argument.
+run() {
+  local worker=$1 line=$2
+  III_WORKER_NAME=$worker "$bin" egress-run --assignments "$file" -- "$line"
 }
 
-echo "-- an assigned command (on_down fail) reaches the engine and its route's gates, nothing else"
-III_WORKER_NAME=scraper "$bin" egress-run -- bash -c "$probe" >"$state/routed.out" 2>&1
-echo "   exit $?"
-expect "$state/routed.out" interfaces "lo "
-expect "$state/routed.out" engine engine
-expect "$state/routed.out" socks5 gate-socks5
-expect "$state/routed.out" http gate-http
-expect "$state/routed.out" other-loopback unreachable
-expect "$state/routed.out" host-address unreachable
-expect "$state/routed.out" internet unreachable
-expect "$state/routed.out" dns unresolved
-grep '^env: ' "$state/routed.out" | sed 's/^/     /'
-grep -q 'ALL_PROXY=socks5h://127.0.0.1:41055 .*HTTPS_PROXY=http://127.0.0.1:41056 .*NO_PROXY=127.0.0.1,localhost NODE_USE_ENV_PROXY=1 III_URL=ws://127.0.0.1:49300' "$state/routed.out" \
-  && ok "proxies are the route's gates, the engine stays direct" || bad "proxy variables"
+expect() {
+  local out=$1 key=$2 want=$3
+  local got
+  got=$(grep "^$key: " "$out" | head -n 1 | cut -d' ' -f2-)
+  case "$got" in $want) ok "$key: $got" ;; *) bad "$key: wanted '$want', got '$got'" ;; esac
+}
 
-echo "-- on_down direct uses the route's fallback gates"
-III_WORKER_NAME=fetcher "$bin" egress-run -- bash -c "$probe" >"$state/direct.out" 2>&1
-expect "$state/direct.out" socks5 fallback-socks5
-expect "$state/direct.out" http fallback-http
-expect "$state/direct.out" internet unreachable
-
-echo "-- an assigned worker whose route is missing does not start"
-III_WORKER_NAME=lost "$bin" egress-run -- sh -c 'echo STARTED' >"$state/lost.out" 2>&1
-code=$?
-sed 's/^/     /' "$state/lost.out"
-[ $code = 78 ] && ! grep -q STARTED "$state/lost.out" && ok "refused with exit 78" || bad "exit $code"
-
-echo "-- SIGTERM to the launcher reaches the routed worker, and its exit is the launcher's"
-III_WORKER_NAME=scraper "$bin" egress-run -- bash -c 'trap "echo got-term; exit 3" TERM; echo started; while :; do sleep 0.1; done' >"$state/term.out" 2>&1 &
+echo "== the wrap line"
+III_WORKER_NAME=plain "$bin" egress-run --assignments "$file" -- 'echo "$$"; tr "\0" " " </proc/$$/cmdline' >"$HOME/exec.out" &
 launcher=$!
-for _ in $(seq 100); do grep -q started "$state/term.out" && break; sleep 0.1; done
-kill -TERM $launcher
+wait $launcher
+[ "$(head -n 1 "$HOME/exec.out")" = "$launcher" ] && ok "unassigned: /bin/sh -c in place, pid $launcher kept" \
+  || bad "unassigned: pid changed ($(cat "$HOME/exec.out"))"
+case "$(tail -n 1 "$HOME/exec.out")" in "/bin/sh -c "*) ok "its cmdline is the shell's: $(tail -n 1 "$HOME/exec.out")" ;; *) bad "cmdline" ;; esac
+III_WORKER_NAME=tailscale-on-this-box "$bin" egress-run --self -- 'echo "$$"' >"$HOME/self.out" &
+launcher=$!
+wait $launcher
+[ "$(cat "$HOME/self.out")" = "$launcher" ] && ok "--self: in place without any file, whatever the worker's name" || bad "--self"
+III_WORKER_NAME=scraper "$bin" egress-run -- 'echo STARTED' >"$HOME/noflag.out" 2>&1
+code=$?
+[ $code = 64 ] && ! grep -q STARTED "$HOME/noflag.out" && ok "no --assignments: exit 64: $(first <"$HOME/noflag.out")" || bad "no --assignments: exit $code"
+for worker in lost dangling; do
+  run $worker 'echo STARTED' >"$HOME/$worker.out" 2>&1
+  code=$?
+  [ $code = 78 ] && ! grep -q STARTED "$HOME/$worker.out" && ok "$worker: exit 78: $(first <"$HOME/$worker.out")" || bad "$worker: exit $code"
+done
+mkdir -p "$HOME/fakebin"
+printf '#!/bin/sh\necho "unshare: unshare failed: Operation not permitted" >&2\nexit 1\n' >"$HOME/fakebin/unshare"
+chmod +x "$HOME/fakebin/unshare"
+PATH=$HOME/fakebin:$PATH run scraper 'echo STARTED' >"$HOME/refused.out" 2>&1
+code=$?
+[ $code = 70 ] && grep -q 'Operation not permitted' "$HOME/refused.out" && ! grep -q STARTED "$HOME/refused.out" \
+  && ok "unshare refused: exit 70 with its stderr: $(first <"$HOME/refused.out")" || bad "unshare refused: exit $code: $(cat "$HOME/refused.out")"
+
+echo "== a routed worker (on_down fail) reaches the engine and its proxy front, nothing else"
+run scraper "bash $HOME/probe.sh" >"$HOME/routed.out" 2>&1
+echo "   exit $?"
+expect "$HOME/routed.out" interfaces "lo "
+expect "$HOME/routed.out" engine engine
+expect "$HOME/routed.out" other-loopback unreachable
+expect "$HOME/routed.out" host-address unreachable
+expect "$HOME/routed.out" internet unreachable
+expect "$HOME/routed.out" dns unresolved
+expect "$HOME/routed.out" http-proxy "gate-http GET http://example.com/ HTTP/1.1"
+expect "$HOME/routed.out" socks-proxy "gate-socks5 example.com:80"
+grep '^env: ' "$HOME/routed.out" | sed 's/^/     /'
+grep -q 'ALL_PROXY=socks5h://127.0.0.1:41055 HTTP_PROXY=http://127.0.0.1:41056 .*NO_PROXY=127.0.0.1,localhost NODE_USE_ENV_PROXY=1 III_URL=ws://127.0.0.1:49300' "$HOME/routed.out" \
+  && ok "the proxies are its front, at the route's port numbers; the engine stays direct" || bad "proxy variables"
+traffic=$state/egress-traffic/scraper.json
+[ -f "$traffic" ] && [ "$(stat -c %a "$traffic")" = 600 ] && grep -q '"connections": 2' "$traffic" \
+  && ok "its front counted: $(tr -d ' \n' <"$traffic")" || bad "traffic: $(cat "$traffic" 2>&1)"
+
+echo "== on_down direct: its front relays to the route's fallback gates"
+run fetcher "bash $HOME/probe.sh" >"$HOME/direct.out" 2>&1
+expect "$HOME/direct.out" other-loopback unreachable
+expect "$HOME/direct.out" internet unreachable
+
+echo "== the first SIGTERM reaches the worker once, even sent to the launcher's whole group"
+III_WORKER_NAME=scraper setsid "$bin" egress-run --assignments "$file" -- \
+  'n=0; trap "n=\$((n+1))" TERM; echo "started pgid=$(cut -d" " -f5 /proc/$$/stat) pid=$$"; i=0; while [ $i -lt 30 ]; do sleep 0.1; i=$((i+1)); done; echo "terms=$n"; exit 3' \
+  >"$HOME/term.out" 2>&1 &
+launcher=$!
+for _ in $(seq 100); do grep -q started "$HOME/term.out" && break; sleep 0.1; done
+kill -TERM -- -"$launcher"
+sleep 0.3
+kill -TERM -- -"$launcher"
 wait $launcher
 code=$?
-[ $code = 3 ] && grep -q got-term "$state/term.out" && ok "worker trapped TERM, launcher exited 3" \
-  || bad "exit $code: $(cat "$state/term.out")"
+grep -q 'started pgid=\([0-9]*\) pid=\1$' "$HOME/term.out" && ok "the worker leads its own process group: $(grep started "$HOME/term.out")" \
+  || bad "process group: $(cat "$HOME/term.out")"
+[ $code = 3 ] && grep -q 'terms=1$' "$HOME/term.out" && ok "two group TERMs: the worker got one, launcher exited 3" \
+  || bad "exit $code: $(cat "$HOME/term.out")"
+
+echo "== escapes"
+# Another routed worker runs meanwhile.
+III_WORKER_NAME=scraper "$bin" egress-run --assignments "$file" -- 'sleep 20' >/dev/null 2>&1 &
+other=$!
+sleep 1
+out=$(ls -d /tmp/iii-egress-* 2>&1 | first)
+row "another worker's bridge: the old socket path, on the host" 'ls -d /tmp/iii-egress-*' "$out"
+case "$out" in *"No such file"*) ok "no bridge path on the host" ;; *) bad "bridge path: $out" ;; esac
+out=$(run fetcher 'ls -d /tmp/iii-egress-* 2>&1; for p in /proc/[0-9]*; do printf "%s:%s " "${p#/proc/}" "$(cat $p/comm)"; done' 2>&1)
+row "another worker's bridge: from a routed worker" 'ls -d /tmp/iii-egress-*; for p in /proc/[0-9]*; do …comm; done' "$out"
+case "$out" in *"No such file"*"1:tailscale"*) ! grep -q sleep <<<"$out" && ok "no path, and /proc shows only its own: $out" || bad "sees others: $out" ;; *) bad "bridge: $out" ;; esac
+pgrep -u "$(id -u)" -x sleep >/dev/null && ok "(the other worker's sleep runs on the host meanwhile)" || bad "the other worker is not running"
+kill $other 2>/dev/null
+wait $other 2>/dev/null
+
+out=$(python3 "$HOME/unix.py" "$routes/home/tailscaled.sock")
+row "the route's LocalAPI, from the host (control)" "python3 unix.py $routes/home/tailscaled.sock" "$out"
+[ "$out" = localapi ] && ok "the LocalAPI stand-in answers on the host" || bad "host LocalAPI: $out"
+out=$(run scraper "ls -A $routes; python3 $HOME/unix.py $routes/home/tailscaled.sock" 2>&1)
+row "the route's LocalAPI, from a routed worker" "ls -A \$state_root; python3 unix.py \$state_root/home/tailscaled.sock" "$out"
+[ "$out" = "FileNotFoundError: No such file or directory" ] && ok "the state root is masked (empty): $out" || bad "LocalAPI: $out"
+out=$(run scraper "ls -A $state" 2>&1)
+row "the assignments file and the counts, from a routed worker" "ls -A $state" "${out:-(empty)}"
+[ -z "$out" ] && ok "the assignments file's folder is masked (empty)" || bad "assignments folder: $out"
+
+out=$(run fetcher "curl -sS --noproxy '' -x \"\$HTTP_PROXY\" http://127.0.0.1:41099/" 2>&1)
+row "loopback through the direct fallback (HTTP)" "curl --noproxy '' -x \$HTTP_PROXY http://127.0.0.1:41099/" "$out"
+case "$out" in "refused: 127.0.0.1:41099 is not a public address"*) ok "loopback refused: $out" ;; *) bad "loopback: $out" ;; esac
+out=$(run fetcher "curl -sS --noproxy '' -x \"\$ALL_PROXY\" http://localhost:41099/" 2>&1)
+row "loopback by name through the direct fallback (SOCKS5)" "curl --noproxy '' -x \$ALL_PROXY http://localhost:41099/" "$out"
+# Reply 2: connection not allowed by ruleset.
+case "$out" in *"SOCKS5 connection to localhost. (2)"*) ok "loopback by name refused (reply 2): $out" ;; *) bad "socks loopback: $out" ;; esac
+out=$(run fetcher "curl -sS --noproxy '' -x \"\$HTTP_PROXY\" http://\$HOST_IP:41098/" 2>&1)
+row "a private address through the direct fallback" "curl --noproxy '' -x \$HTTP_PROXY http://$host_ip:41098/" "$out"
+case "$out" in "refused: $host_ip:41098 is not a public address"*) ok "private refused: $out" ;; *) bad "private: $out" ;; esac
+
+start=$(date +%s)
+out=$(III_TAILSCALE_EGRESS_RUN_WAIT_SECONDS=2 III_WORKER_NAME=scraper "$bin" egress-run --assignments "$state/none.json" -- 'echo STARTED' 2>&1)
+code=$?
+took=$(($(date +%s) - start))
+row "a missing assignments file (test wait 2 s)" "III_TAILSCALE_EGRESS_RUN_WAIT_SECONDS=2 egress-run --assignments none.json -- 'echo STARTED'" "exit $code after ${took}s: $out"
+[ $code = 75 ] && [ $took -ge 2 ] && ! grep -q STARTED <<<"$out" && ok "missing file: waited ${took}s, exit 75" || bad "missing file: exit $code: $out"
+
+wrapped="'$bin' egress-run --assignments '$file' -- 'bash $HOME/reach.sh 127.0.0.1 41099; bash $HOME/reach.sh 127.0.0.1 41099'"
+out=$(III_WORKER_NAME=scraper sh -c "$wrapped" 2>&1)
+row "the run line, quoted as documented" "sh -c \"egress-run --assignments f -- 'reach 127.0.0.1 41099; reach 127.0.0.1 41099'\"" "$out"
+[ "$out" = "unreachable
+unreachable" ] && ok "quoted: both commands of the line ran inside" || bad "quoted: $out"
+out=$(III_WORKER_NAME=scraper sh -c "'$bin' egress-run --assignments '$file' -- bash $HOME/reach.sh 127.0.0.1 41099" 2>&1)
+code=$?
+row "the run line unquoted, several words" "sh -c \"egress-run --assignments f -- bash reach.sh 127.0.0.1 41099\"" "exit $code: $out"
+[ $code = 64 ] && ok "unquoted words refused: exit 64" || bad "unquoted words: exit $code: $out"
+out=$(III_WORKER_NAME=scraper sh -c "'$bin' egress-run --assignments '$file' -- true; bash $HOME/reach.sh 127.0.0.1 41099" 2>&1)
+row "the run line unquoted with ';' (the old form)" "sh -c \"egress-run --assignments f -- true; reach 127.0.0.1 41099\"" "$out (ran by Compose's shell, outside the launcher)"
+[ "$out" = other-loopback ] && ok "unquoted ';': what follows runs outside, which is why the wrap quotes" || bad "unquoted ';': $out"
+
+out=$(python3 "$HOME/unix.py" /run/nscd/socket)
+row "a host resolver's socket, from the host (control)" 'python3 unix.py /run/nscd/socket' "$out"
+[ "$out" = nscd ] && ok "the nscd stand-in answers on the host" || bad "host nscd: $out"
+out=$(run scraper "ls -A /run; python3 $HOME/unix.py /run/nscd/socket; getent hosts example.com || echo unresolved" 2>&1)
+row "a host resolver's socket, from a routed worker" 'ls -A /run; python3 unix.py /run/nscd/socket; getent hosts example.com' "$out"
+[ "$out" = "FileNotFoundError: No such file or directory
+unresolved" ] && ok "/run is masked: $(echo $out)" || bad "nscd: $out"
+
+out=$(run scraper 'umount /tmp 2>&1; echo "exit $?"' 2>&1)
+row "unmount a mask" 'umount /tmp' "$out"
+case "$out" in *"exit 0") bad "umount: $out" ;; *) ok "umount refused: $(echo $out)" ;; esac
+out=$(run scraper 'unshare --user --map-root-user true 2>&1; echo "exit $?"' 2>&1)
+row "a new user namespace, for capabilities again" 'unshare --user --map-root-user true' "$out"
+case "$out" in *"exit 0") bad "unshare -U: $out" ;; *) ok "unshare -U refused: $(echo $out)" ;; esac
+out=$(run scraper 'unshare --net true 2>&1; echo "exit $?"' 2>&1)
+row "a new network namespace" 'unshare --net true' "$out"
+case "$out" in *"exit 0") bad "unshare -n: $out" ;; *) ok "unshare -n refused: $(echo $out)" ;; esac
+out=$(run scraper 'grep -E "^Cap(Inh|Prm|Eff|Bnd|Amb)|^NoNewPrivs" /proc/self/status | tr -s "\t\n" "  "' 2>&1)
+row "capabilities left in the worker" 'grep -E "^Cap|^NoNewPrivs" /proc/self/status' "$out"
+case "$out" in *"CapPrm: 0000000000000000"*"CapEff: 0000000000000000"*"CapBnd: 0000000000000000"*"CapAmb: 0000000000000000"*"NoNewPrivs: 1"*) ok "no capabilities: $out" ;; *) bad "caps: $out" ;; esac
+out=$(run scraper "python3 $HOME/launcher.py" 2>&1)
+row "the launcher's descriptors (its channel out), environment and memory; ptrace" 'python3 launcher.py: open each /proc/1/fd/*, read /proc/1/environ, PTRACE_ATTACH 1' "$out"
+case "$out" in "fds opened: 0 of "*"environ: PermissionError"*"ptrace: EPERM"*) ok "the launcher cannot be read or traced: $out" ;; *) bad "launcher: $out" ;; esac
+
+out=$(run scraper 'curl -sS --max-time 5 http://$HOST_IP:41097/' 2>&1)
+row "allow_direct: the allowed host:port (HTTP proxy)" "curl http://$host_ip:41097/" "$out"
+[ "$out" = "allowed GET / HTTP/1.1" ] && ok "allowed: straight from the host: $out" || bad "allowed: $out"
+out=$(run scraper 'curl -sS --max-time 5 -x "$ALL_PROXY" http://$HOST_IP:41097/' 2>&1)
+row "allow_direct: the allowed host:port (SOCKS5)" "curl -x \$ALL_PROXY http://$host_ip:41097/" "$out"
+[ "$out" = "allowed GET / HTTP/1.1" ] && ok "allowed through SOCKS5: $out" || bad "allowed socks: $out"
+out=$(run scraper 'curl -sS --max-time 5 http://$HOST_IP:41096/' 2>&1)
+row "allow_direct: another port of the same host" "curl http://$host_ip:41096/" "$out"
+[ "$out" = "gate-http GET http://$host_ip:41096/ HTTP/1.1" ] && ok "another port goes to the route's gate: $out" || bad "other port: $out"
+out=$(run scraper 'curl -sS --max-time 5 -x "$ALL_PROXY" http://$HOST_IP:41096/' 2>&1)
+row "allow_direct: another port, SOCKS5" "curl -x \$ALL_PROXY http://$host_ip:41096/" "$out"
+[ "$out" = "gate-socks5 $host_ip:41096" ] && ok "another port through SOCKS5 goes to the gate: $out" || bad "other port socks: $out"
+out=$(run fetcher 'curl -sS --max-time 5 --noproxy "" -x "$HTTP_PROXY" http://$HOST_IP:41097/' 2>&1)
+row "allow_direct: the same host:port from a worker without it" "curl http://$host_ip:41097/ (fetcher)" "$out"
+case "$out" in "refused: $host_ip:41097 is not a public address"*) ok "not allowed for another worker: $out" ;; *) bad "fetcher allowed: $out" ;; esac
+
 command -v pgrep >/dev/null || bad "pgrep is missing"
-leftover=$(pgrep -u "$(id -u)" -f 'egress-run|while :' || true)
+leftover=$(pgrep -u "$(id -u)" -f 'egress-run|sleep' || true)
 [ -z "$leftover" ] && ok "nothing left running" || bad "left running: $leftover"
 
+echo
+echo "== escapes table"
+{
+  printf 'CASE\tCOMMAND\tRESULT\n'
+  cat "$table"
+} | awk -F'\t' '{ printf "| %-52s | %-80s | %s\n", $1, $2, $3 }'
+echo
 [ $failed = 0 ] && echo "PASS" || echo "FAILED"
 exit $failed

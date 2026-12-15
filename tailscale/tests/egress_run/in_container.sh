@@ -15,7 +15,8 @@ if [ ! -f ui/dist/page.js ]; then
 fi
 
 echo "== build ($(rustc --version), $(unshare --version))"
-cargo build --locked --bin tailscale 2>&1 | tail -n 2
+unshare --help | grep -E -- '--(user|map-root-user|net|mount|pid|fork|mount-proc|kill-child)\b' | sed 's/^/   /'
+cargo build --locked --bin tailscale --example direct_fallback 2>&1 | tail -n 2
 if [ -n "${CLIPPY:-}" ]; then
   echo "== clippy (linux)"
   rustup component add clippy >/dev/null 2>&1
@@ -24,8 +25,11 @@ fi
 
 install -d -m 0755 /opt/egress
 install -m 0755 "$CARGO_TARGET_DIR/debug/tailscale" /opt/egress/tailscale
+install -m 0755 "$CARGO_TARGET_DIR/debug/examples/direct_fallback" /opt/egress/direct_fallback
 install -m 0755 tests/egress_run/scenario.sh tests/egress_run/servers.py /opt/egress/
 useradd --create-home --uid 1000 runner 2>/dev/null || true
+# Where a host resolver's socket would be (nscd); the scenario serves a stand-in there.
+install -d -o runner -g runner /run/nscd
 echo "== scenario, as $(id -un 1000) (uid 1000)"
 exec setpriv --reuid=1000 --regid=1000 --init-groups --reset-env \
   env PATH=/usr/local/bin:/usr/bin:/bin HOME=/home/runner bash /opt/egress/scenario.sh

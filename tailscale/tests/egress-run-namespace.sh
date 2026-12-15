@@ -2,9 +2,11 @@
 # Proves `tailscale egress-run` on Linux, in a container: builds the binary, then, as an
 # unprivileged user, starts commands through it against a stand-in engine and stand-in gates on
 # the container's loopback. Shows that an unassigned command keeps its pid (exec), that a routed
-# one reaches the engine's port and its route's gates and nothing else (no other loopback port,
-# no other address, no name server), that `on_down: direct` uses the fallback gates, that a
-# missing route refuses to start, and that SIGTERM reaches the worker.
+# one reaches the engine's port and its proxy front and nothing else (no other loopback port, no
+# other address, no name server), that its front sends allowed destinations straight out and the
+# rest to its route's gates, that refusals exit with their documented codes, and that SIGTERM
+# reaches the worker once. Then it tries each way out a routed worker might take and prints the
+# escapes table: case, command, result.
 #
 # Needs Docker. Not part of `cargo test`. Run from anywhere:
 #
@@ -12,9 +14,10 @@
 #   CLIPPY=1 tailscale/tests/egress-run-namespace.sh   # also clippy the Linux-only code
 #
 # Docker's default seccomp profile refuses unprivileged user namespaces, so the container runs
-# with `seccomp=unconfined`; the commands themselves run as an ordinary user. Cargo's registry
-# and target folder are kept in two Docker volumes (iii-tailscale-egress-run-*) between runs;
-# `docker volume rm` them to start clean.
+# with `seccomp=unconfined`, and Docker's masks over /proc keep a namespace from mounting a /proc
+# of its own, so it runs with `systempaths=unconfined`; the commands themselves run as an
+# ordinary user. Cargo's registry and target folder are kept in two Docker volumes
+# (iii-tailscale-egress-run-*) between runs; `docker volume rm` them to start clean.
 set -eu
 
 crate=$(cd "$(dirname "$0")/.." && pwd)
@@ -23,6 +26,7 @@ image=docker.io/library/rust:1-bookworm@sha256:e8e9a26557403bec5a37ba8b0c3f57ec0
 
 exec docker run --rm --platform linux/amd64 \
   --security-opt seccomp=unconfined \
+  --security-opt systempaths=unconfined \
   -v "$repo/tailscale:/src/tailscale:ro" \
   -v "$repo/crates:/src/crates:ro" \
   -v iii-tailscale-egress-run-registry:/usr/local/cargo/registry \
