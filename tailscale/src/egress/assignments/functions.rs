@@ -182,6 +182,7 @@ pub async fn set(egress: &Egress, input: AssignInput) -> Result<AssignmentEntry,
             .values()
             .flat_map(proxy_ports_of)
             .collect();
+        taken.extend(egress.reserved_ports(&assignment.route));
         let mut pick = |current: u16| {
             if current != 0 {
                 return current;

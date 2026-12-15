@@ -500,3 +500,61 @@ async fn refused(port: u16) -> bool {
         Ok(Ok(0) | Err(_))
     )
 }
+
+#[tokio::test]
+async fn a_port_a_route_let_go_of_is_not_handed_to_another_while_a_launcher_may_still_use_it() {
+    let rig = rig_with(home(1055, 1056));
+    assignments::set(&rig.egress, assign("scraper", "home", None))
+        .await
+        .unwrap();
+    reload(&rig);
+    pass(&rig).await;
+    assert_eq!(restarted(&rig), ["scraper"]);
+
+    // `home` moves to other ports; scraper's launcher, started from the file before, still
+    // relays to 1055 and 1056 until it restarts.
+    let moved: routes::SetInput = serde_json::from_value(json!({
+        "route": "home", "exit_nodes": ["exit-1"], "socks5_port": 2055, "http_port": 2056
+    }))
+    .unwrap();
+    routes::set(&rig.egress, moved).await.unwrap();
+    reload(&rig);
+    pass(&rig).await;
+    let written = file::read(rig.egress.assignments_file()).unwrap().unwrap();
+    let retired: Vec<(u16, &str, &[String])> = written
+        .retired_ports
+        .iter()
+        .map(|r| (r.port, r.route.as_str(), r.workers.as_slice()))
+        .collect();
+    assert_eq!(
+        retired,
+        [
+            (1055, "home", &["scraper".to_string()][..]),
+            (1056, "home", &["scraper".to_string()][..])
+        ]
+    );
+
+    // A new route is given neither, though scraper has restarted: ten minutes have not passed.
+    let away: routes::SetInput = serde_json::from_value(json!({
+        "route": "away", "exit_nodes": ["exit-2"], "http_port": 0
+    }))
+    .unwrap();
+    let made = routes::set(&rig.egress, away).await.unwrap();
+    assert_eq!(made.proxy, "socks5h://127.0.0.1:1057");
+    // Nor can one be asked for by number.
+    let taken: routes::SetInput = serde_json::from_value(json!({
+        "route": "other", "exit_nodes": ["exit-3"], "socks5_port": 1055
+    }))
+    .unwrap();
+    let error = routes::set(&rig.egress, taken).await.unwrap_err();
+    assert!(
+        error.starts_with("invalid_request: socks5_port 1055 belongs to another route"),
+        "{error}"
+    );
+    // `home` itself may take its old port back.
+    let back: routes::SetInput = serde_json::from_value(json!({
+        "route": "home", "exit_nodes": ["exit-1"], "socks5_port": 1055
+    }))
+    .unwrap();
+    routes::set(&rig.egress, back).await.unwrap();
+}

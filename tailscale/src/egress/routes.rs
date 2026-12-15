@@ -162,7 +162,10 @@ pub(super) fn proxy_ports_of(route: &RouteConfig) -> [u16; 4] {
     ]
 }
 
-/// The first port from `first` up that `taken` does not hold.
+/// The first port from `first` up that `taken` does not hold. Callers put in `taken` every port
+/// a route holds and [`Egress::reserved_ports`]: those the last assignments file still names
+/// for another route, or retired from one less than ten minutes ago or before its workers
+/// restarted.
 pub(super) fn free_from(first: u16, taken: &HashSet<u16>) -> u16 {
     (first..=u16::MAX)
         .find(|p| !taken.contains(p))
@@ -234,6 +237,16 @@ pub async fn set(egress: &Egress, input: SetInput) -> Result<RouteSummary, Strin
     }
     proxy_ports.insert(route.direct_socks5_port);
     proxy_ports.insert(route.direct_http_port);
+    // Ports a launcher started from the last file written may still relay to, for another route.
+    let reserved = egress.reserved_ports(&name);
+    for (field, port) in [("socks5_port", input.socks5_port), ("http_port", input.http_port)] {
+        if let Some(port) = port.filter(|p| *p != 0 && reserved.contains(p)) {
+            return Err(format!(
+                "invalid_request: {field} {port} belongs to another route, or did until recently and a worker started from then may still use it; pick another; nothing was changed"
+            ));
+        }
+    }
+    proxy_ports.extend(&reserved);
     route.exit_nodes = exit_nodes;
     if let Some(on_down) = input.on_down {
         route.on_down = on_down;

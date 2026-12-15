@@ -18,6 +18,12 @@
 //! }
 //! ```
 //!
+//! `retired_ports` (left out while empty) lists the gate ports an earlier file gave a route and
+//! this one no longer does, each with its route, when it was retired and the workers that used
+//! it: a launcher started from the earlier file may still relay to it, so no other route or
+//! fallback gate is given it until ten minutes have passed and every one of those workers has
+//! restarted ([`AssignmentsFile::reserved_ports`]). The launcher ignores it.
+//!
 //! `direct` is there only for a route some worker uses with `on_down: direct`. `state_root` is
 //! where the routes keep their daemons' state and LocalAPI sockets, which the launcher masks in
 //! every routed worker's namespace; a file without it is not an assignments file. An assignment
@@ -47,6 +53,34 @@ pub struct AssignmentsFile {
     pub state_root: PathBuf,
     pub routes: BTreeMap<String, FileRoute>,
     pub assignments: BTreeMap<String, FileAssignment>,
+    /// Gate ports an earlier file gave a route and this one does not; see the module's notes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub retired_ports: Vec<RetiredPort>,
+}
+
+/// A gate port taken from a route while launchers started from an earlier file may still use it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RetiredPort {
+    pub port: u16,
+    /// The route the earlier file gave it to.
+    pub route: String,
+    /// Unix seconds when it was retired.
+    pub since: u64,
+    /// The workers assigned to that route then: the port stays retired until each has restarted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub workers: Vec<String>,
+}
+
+/// How long a retired port is kept from other routes at the least, in seconds.
+pub const RETIRE_SECONDS: u64 = 600;
+
+impl RetiredPort {
+    /// Whether it is still kept from other routes at `now`, with `pending` the workers whose
+    /// restart has not happened yet.
+    pub fn active(&self, now: u64, pending: &[String]) -> bool {
+        now.saturating_sub(self.since) < RETIRE_SECONDS
+            || self.workers.iter().any(|w| pending.contains(w))
+    }
 }
 
 /// A worker's assignment as the launcher follows it.
@@ -144,7 +178,75 @@ impl AssignmentsFile {
             state_root,
             routes,
             assignments,
+            retired_ports: Vec::new(),
         }
+    }
+
+    /// Every gate port the file gives a route (its own gates, and its fallback gates when they
+    /// are written), with the route.
+    pub fn ports(&self) -> Vec<(u16, &str)> {
+        let mut ports = Vec::new();
+        for (name, route) in &self.routes {
+            let fallback = route.direct.map(|d| [d.socks5_port, d.http_port]);
+            for port in [route.socks5_port, route.http_port]
+                .into_iter()
+                .chain(fallback.into_iter().flatten())
+                .filter(|p| *p != 0)
+            {
+                ports.push((port, name.as_str()));
+            }
+        }
+        ports
+    }
+
+    /// The retired ports to write into `self`, the file replacing `before`: those of `before`
+    /// still active, and every port `before` gave a route that `self` no longer gives it, retired
+    /// at `now` with the workers `before` assigned to that route. A port given back to its own
+    /// route is no longer retired.
+    pub fn retire_from(&self, before: &AssignmentsFile, now: u64, pending: &[String]) -> Vec<RetiredPort> {
+        let kept = self.ports();
+        let holds = |port: u16, route: &str| kept.iter().any(|(p, r)| *p == port && *r == route);
+        let mut retired: Vec<RetiredPort> = before
+            .retired_ports
+            .iter()
+            .filter(|r| r.active(now, pending) && !holds(r.port, &r.route))
+            .cloned()
+            .collect();
+        for (port, route) in before.ports() {
+            if holds(port, route) || retired.iter().any(|r| r.port == port && r.route == route) {
+                continue;
+            }
+            let workers = before
+                .assignments
+                .iter()
+                .filter(|(_, a)| a.route == route)
+                .map(|(worker, _)| worker.clone())
+                .collect();
+            retired.push(RetiredPort {
+                port,
+                route: route.to_string(),
+                since: now,
+                workers,
+            });
+        }
+        retired.sort_by_key(|r| r.port);
+        retired
+    }
+
+    /// The ports no route but `route` may be given now: every port the file gives another route,
+    /// and every retired port of another route still active at `now`.
+    pub fn reserved_ports(&self, route: &str, now: u64, pending: &[String]) -> BTreeSet<u16> {
+        self.ports()
+            .into_iter()
+            .filter(|(_, r)| *r != route)
+            .map(|(port, _)| port)
+            .chain(
+                self.retired_ports
+                    .iter()
+                    .filter(|r| r.route != route && r.active(now, pending))
+                    .map(|r| r.port),
+            )
+            .collect()
     }
 
     /// How `worker` leaves. `None` when it has no assignment; `Err` when its assignment cannot
@@ -389,6 +491,54 @@ mod tests {
         config.assignments.get_mut("scraper").unwrap().allow_direct = vec!["10.0.0.5:22".into()];
         let allowed = from(&config);
         assert_eq!(allowed.changed_workers(Some(&moved)), vec!["scraper"]);
+    }
+
+    #[test]
+    fn a_port_a_route_lets_go_of_stays_retired_until_its_workers_restarted_and_ten_minutes_passed() {
+        let before = from(&settings());
+        let mut config = settings();
+        config.routes.get_mut("home").unwrap().socks5_port = 1060;
+        let after = from(&config);
+        let retired = after.retire_from(&before, 1_000, &[]);
+        assert_eq!(
+            retired,
+            vec![RetiredPort {
+                port: 1055,
+                route: "home".into(),
+                since: 1_000,
+                workers: vec!["mailer".into(), "scraper".into()],
+            }]
+        );
+        let mut after = after;
+        after.retired_ports = retired;
+        // Kept from every other route, not from its own.
+        let reserved = after.reserved_ports("away", 1_000, &[]);
+        assert!(reserved.contains(&1055) && reserved.contains(&1060), "{reserved:?}");
+        assert!(!after.reserved_ports("home", 1_000, &[]).contains(&1055));
+        // Ten minutes on, with a worker still waiting for its restart: still retired.
+        let later = 1_000 + RETIRE_SECONDS;
+        assert!(
+            after
+                .reserved_ports("away", later, &["scraper".into()])
+                .contains(&1055)
+        );
+        // Ten minutes on and every worker restarted: free.
+        assert!(!after.reserved_ports("away", later, &[]).contains(&1055));
+        // A later file carries what is still active and drops what is not.
+        let next = after.clone();
+        assert_eq!(next.retire_from(&after, 1_100, &[]).len(), 1);
+        assert!(next.retire_from(&after, later, &[]).is_empty());
+        // Given back to its route: no longer retired (and the port it moved to is, in turn).
+        let back = from(&settings());
+        let ports: Vec<u16> = back
+            .retire_from(&after, 1_100, &[])
+            .iter()
+            .map(|r| r.port)
+            .collect();
+        assert_eq!(ports, [1060]);
+        // Written only while there is something retired.
+        let text = serde_json::to_value(&back).unwrap();
+        assert!(text.get("retired_ports").is_none());
     }
 
     #[test]

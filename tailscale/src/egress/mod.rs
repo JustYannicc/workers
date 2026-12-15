@@ -255,6 +255,18 @@ impl Egress {
         self.launch.pending()
     }
 
+    /// The gate ports no route but `route` may be given now: those the assignments file last
+    /// written gives another route, and those it lists as retired from another route
+    /// ([`assignments::file::RetiredPort`]). Empty while there is no file to read.
+    pub fn reserved_ports(&self, route: &str) -> std::collections::HashSet<u16> {
+        let Ok(Some(file)) = assignments::file::read(self.assignments_file()) else {
+            return std::collections::HashSet::new();
+        };
+        file.reserved_ports(route, now_unix(), &self.pending_restarts())
+            .into_iter()
+            .collect()
+    }
+
     /// Waits for the restarts a pass started, if any are under way.
     pub async fn restarts_settled(&self) {
         self.launch.settled().await;

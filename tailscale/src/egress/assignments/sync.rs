@@ -88,6 +88,11 @@ impl LaunchFile {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
+        // Ports launchers started from the file being replaced may still use.
+        if let Some(before) = &before {
+            stamped.retired_ports =
+                stamped.retire_from(before, stamped.written_at, &self.pending());
+        }
         if let Err(error) = file::write(&self.path, &stamped) {
             return self.write_failed(error.to_string());
         }
