@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use iii_sdk::{
     CallRequest, Capture, InitOptions, ObserverHandle, ObserverOptions, RegisterFunction, Source,
-    WorkerMetadata, register_worker,
+    register_worker, runtime::WorkerMetadata,
 };
 use serde_json::json;
 use tokio::time::{sleep, timeout};
