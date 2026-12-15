@@ -127,6 +127,91 @@ visited pages, back/forward stack) and come back after a worker restart.
   can ask for sharper frames and a real phone page; see
   [Live view for native viewers](#live-view-for-native-viewers).
 
+## Host network filtering
+
+### Migration from earlier browser versions
+
+`block_host_networks` now defaults to `true`, so interactive Chromium refuses
+loopback, link-local, unspecified, and this machine's interface addresses.
+`allow_host_networks` is the exact `host:port` exception for an
+operator-controlled stand-in. Per-tab proxies now require both the caller's
+exact worker name in `proxy_callers` and the proxy in `allowed_proxies`; both
+lists default to empty. `browser::sessions::attach` remains opt-in through
+`allow_attach: true`, and the host filter also refuses it. Lightpanda and
+Obscura are refused while the filter is on. Scrapling's locally launched raw
+Chromium now goes through the filter in safe mode, in addition to its own
+address checks; remote `cdp_url` cannot be filtered and is refused while host
+filtering or a route resolver is enabled.
+
+To allow the destinations newly blocked for Chromium, set
+`block_host_networks: false`. To use Lightpanda, Obscura, attach, or remote
+`cdp_url`, also set `route_resolver: null`; attach additionally needs
+`allow_attach: true`. For per-tab proxies, list each allowed caller and proxy
+explicitly. Scrapling safe mode still filters its local raw Chromium even with
+host blocking off. Its former direct raw-browser and remote `cdp_url` paths
+require `scrapling.security_mode: compat` on a supported certified build,
+along with `block_host_networks: false` and `route_resolver: null`.
+
+### What the filter does
+
+Every interactive Chromium page uses a loopback-only HTTP/CONNECT filter,
+including regular tabs, incognito tabs without their own proxy, and incognito
+tabs routed through an operator-approved proxy. The filter resolves each
+destination itself, checks every answer against the active policy before
+opening a socket, then connects to the checked IP. It refuses loopback,
+unspecified, link-local, and addresses assigned to any interface on this
+machine; interface addresses refresh once a minute. This local DNS check and
+IP pinning also apply when traffic chains to
+an upstream proxy: HTTPS uses an IP-based CONNECT target, SOCKS receives the
+checked IP, and a plain HTTP proxy gets an IP authority while the original
+`Host` header is preserved. The upstream never resolves the destination name
+again, which prevents DNS rebinding but can affect upstream rules that match
+hostnames. The tab's `proxy_bypass` only selects direct versus upstream routing
+inside the filter.
+
+The browser process uses `--proxy-bypass-list=<-loopback>`,
+`--disable-quic`, and `--force-webrtc-ip-handling-policy=disable_non_proxied_udp`
+so Chromium cannot send loopback around the proxy or use QUIC, and cannot send
+non-proxied WebRTC UDP. The HTTP filter does not transport UDP, so direct
+WebRTC UDP is disabled. Because a local process can already reach the destinations
+the filter permits directly, it has no token; it binds only to loopback and
+refuses this host's own addresses when `block_host_networks` is enabled.
+These Chromium transport restrictions stay on when `block_host_networks` is
+false: Chromium still sends page traffic through the local filter, and QUIC or
+WebRTC UDP would bypass that route and any selected upstream proxy. Turning off
+address blocking relaxes the filter's destination checks; it does not change
+the route used for HTTP traffic.
+
+`block_host_networks` defaults to `true`. `allow_host_networks` is an exact
+`host:port` exception list for an operator-controlled stand-in page, such as
+`127.0.0.1:43123`; it does not allow another port on the same host. It permits
+the named protected address only on a direct filter route; the filter refuses
+to send it through an upstream proxy. Scrapling safe mode also checks its own
+destinations independently, so this interactive exception does not widen its
+policy. Keep exceptions narrow. `allowed_schemes` remains an independent
+navigation gate.
+
+The other interactive engines cannot be forced through this Chromium filter.
+With the default host filter enabled, Lightpanda and Obscura sessions are
+refused, and `browser::sessions::attach` cannot adopt an external browser. To
+use those paths, set `block_host_networks: false` and `route_resolver: null`
+only when direct browser networking is intentional; use Chromium when the
+filter is required. `browser::sessions::attach` still requires
+`allow_attach: true`. Scrapling's local raw Chromium also uses the filter (and
+keeps its separate safe-mode address checks); raw `cdp_url` is refused while
+host filtering or a route resolver is enabled. Remote CDP also requires
+`scrapling.security_mode: compat` on a supported build. An authenticated
+Scrapling proxy cannot be chained through the filter.
+
+`route_resolver` optionally chooses the filter's route for each host without
+an upstream proxy. It is called with `{ "host": "…" }` and must return
+`{ "via": "engine" }`,
+`{ "via": "route", "route": "…", "proxy": "…" }`, or
+`{ "via": "refused", "route": "…", "reason": "…" }`. A route proxy must
+also appear in `allowed_proxies`. Answers are cached for at most five seconds;
+call failures, timeouts, malformed answers, and failed proxy connections do
+not fall back to the engine route.
+
 ## Install
 
 ```bash
@@ -584,66 +669,6 @@ fallback during rollout. It has been removed, and with it the Python
 differentials that compared the two implementations call by call.
 
 ### The parse goldens
-
-## Host network filtering
-
-Every interactive Chromium page uses a loopback-only HTTP/CONNECT filter,
-including regular tabs, incognito tabs without their own proxy, and incognito
-tabs routed through an operator-approved proxy. The filter resolves each
-destination itself, checks every answer against the active policy before
-opening a socket, then connects to the checked IP. It refuses loopback,
-unspecified, link-local, and addresses assigned to any interface on this
-machine; interface addresses refresh once a minute. This local DNS check and
-IP pinning also apply when traffic chains to
-an upstream proxy: HTTPS uses an IP-based CONNECT target, SOCKS receives the
-checked IP, and a plain HTTP proxy gets an IP authority while the original
-`Host` header is preserved. The upstream never resolves the destination name
-again, which prevents DNS rebinding but can affect upstream rules that match
-hostnames. The tab's `proxy_bypass` only selects direct versus upstream routing
-inside the filter.
-
-The browser process uses `--proxy-bypass-list=<-loopback>`,
-`--disable-quic`, and `--force-webrtc-ip-handling-policy=disable_non_proxied_udp`
-so Chromium cannot send loopback around the proxy or use QUIC, and cannot send
-non-proxied WebRTC UDP. The HTTP filter does not transport UDP, so direct
-WebRTC UDP is disabled. Because a local process can already reach the destinations
-the filter permits directly, it has no token; it binds only to loopback and
-refuses this host's own addresses when `block_host_networks` is enabled.
-These Chromium transport restrictions stay on when `block_host_networks` is
-false: Chromium still sends page traffic through the local filter, and QUIC or
-WebRTC UDP would bypass that route and any selected upstream proxy. Turning off
-address blocking relaxes the filter's destination checks; it does not change
-the route used for HTTP traffic.
-
-`block_host_networks` defaults to `true`. `allow_host_networks` is an exact
-`host:port` exception list for an operator-controlled stand-in page, such as
-`127.0.0.1:43123`; it does not allow another port on the same host. It permits
-the named protected address only on a direct filter route; the filter refuses
-to send it through an upstream proxy. Scrapling safe mode also checks its own
-destinations independently, so this interactive exception does not widen its
-policy. Keep exceptions narrow. `allowed_schemes` remains an independent
-navigation gate.
-
-The other interactive engines cannot be forced through this Chromium filter.
-With the default host filter enabled, Lightpanda and Obscura sessions are
-refused, and `browser::sessions::attach` cannot adopt an external browser. To
-use those paths, set `block_host_networks: false` and `route_resolver: null`
-only when direct browser networking is intentional; use Chromium when the
-filter is required. `browser::sessions::attach` still requires
-`allow_attach: true`. Scrapling's local raw Chromium also uses the filter (and
-keeps its separate safe-mode address checks); raw `cdp_url` is refused while
-host filtering or a route resolver is enabled. Remote CDP also requires
-`scrapling.security_mode: compat` on a supported build. An authenticated
-Scrapling proxy cannot be chained through the filter.
-
-`route_resolver` optionally chooses the filter's route for each host without
-an upstream proxy. It is called with `{ "host": "…" }` and must return
-`{ "via": "engine" }`,
-`{ "via": "route", "route": "…", "proxy": "…" }`, or
-`{ "via": "refused", "route": "…", "reason": "…" }`. A route proxy must
-also appear in `allowed_proxies`. Answers are cached for at most five seconds;
-call failures, timeouts, malformed answers, and failed proxy connections do
-not fall back to the engine route.
 
 `tests/golden/schemas/browser.*.json` and `tests/golden/behavior/**` are the
 frozen record of what the Python implementation answered, captured while both
