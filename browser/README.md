@@ -588,12 +588,17 @@ differentials that compared the two implementations call by call.
 Every interactive Chromium page uses a loopback-only HTTP/CONNECT filter,
 including regular tabs, incognito tabs without their own proxy, and incognito
 tabs routed through an operator-approved proxy. The filter resolves each
-destination itself, checks every answer, then connects to the checked IP. It
-refuses loopback, unspecified, link-local, and addresses assigned to any
-interface on this machine; interface addresses refresh once a minute. When a
-tab has an upstream proxy, the filter sends it the checked IP, so that proxy
-cannot resolve the destination name again. The tab's `proxy_bypass` only
-selects direct versus upstream routing inside the filter.
+destination itself, checks every answer against the active policy before
+opening a socket, then connects to the checked IP. It refuses loopback,
+unspecified, link-local, and addresses assigned to any interface on this
+machine; interface addresses refresh once a minute. This local DNS check and
+IP pinning also apply when traffic chains to
+an upstream proxy: HTTPS uses an IP-based CONNECT target, SOCKS receives the
+checked IP, and a plain HTTP proxy gets an IP authority while the original
+`Host` header is preserved. The upstream never resolves the destination name
+again, which prevents DNS rebinding but can affect upstream rules that match
+hostnames. The tab's `proxy_bypass` only selects direct versus upstream routing
+inside the filter.
 
 The browser process uses `--proxy-bypass-list=<-loopback>`,
 `--disable-quic`, and `--force-webrtc-ip-handling-policy=disable_non_proxied_udp`
