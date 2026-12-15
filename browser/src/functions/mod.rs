@@ -66,7 +66,8 @@ pub const SESSIONS_START_DESC: &str = "Open a browser tab (a session) and return
      profile (cookies, logins) and stay open until stopped or until an optional ttl_ms; an \
      unused tab sleeps and wakes on the next call. incognito=true opens a PRIVATE tab: nothing \
      it does is saved, and inactivity closes it for good; with `proxy` (one the operator \
-     allowed) that tab's traffic leaves through that proxy while other tabs are unaffected.";
+     allowed, and a caller listed in `proxy_callers`) its traffic chains through the filter to \
+     that proxy while other tabs are unaffected.";
 pub const SESSIONS_LIST_ID: &str = "browser::sessions::list";
 pub const SESSIONS_LIST_DESC: &str =
     "List every browser tab, live or asleep, with its current URL, title, and activity.";
@@ -632,6 +633,10 @@ fn register_sessions_start(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                         incognito,
                         req.proxy.as_deref(),
                         req.proxy_bypass.as_deref(),
+                        iii_sdk::current_invocation()
+                            .and_then(|invocation| invocation.caller)
+                            .and_then(|caller| caller.worker_name)
+                            .as_deref(),
                     )
                     .map_err(handler_err)?
                 };
@@ -2395,9 +2400,26 @@ fn register_doctor(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     });
                 }
 
+                let host_filter_unsupported = (cfg.block_host_networks
+                    || cfg.route_resolver.is_some())
+                    && cfg.engine != crate::config::BrowserEngine::Chromium;
+                if host_filter_unsupported {
+                    issues.push(doctor::DoctorIssue {
+                        what: format!(
+                            "host network filtering or route resolution is enabled but {} cannot use the Chromium filter",
+                            cfg.engine.as_str()
+                        ),
+                        enable_how: "set engine to chromium, or set block_host_networks=false and route_resolver=null"
+                            .to_string(),
+                    });
+                }
+                let (host_network_filter_running, host_network_filter_refusals) =
+                    sx.host_filter_status().await;
+
                 Ok::<_, Error>(doctor::DoctorOutput {
                     ok: chromium_path.is_some()
                         && (!blocked || cfg.allow_unsandboxed_chromium)
+                        && !host_filter_unsupported
                         && !chromium_silent
                         && active_sessions < cfg.max_sessions,
                     engine: cfg.engine.as_str().to_string(),
@@ -2419,8 +2441,14 @@ fn register_doctor(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     default_origin_policy_set: cfg.default_origin_policy.is_some(),
                     allow_history_access: cfg.allow_history_access,
                     allow_cookie_import: cfg.allow_cookie_import,
-                    attach_enabled: cfg.allow_attach,
+                    attach_enabled: cfg.allow_attach
+                        && !cfg.block_host_networks
+                        && cfg.route_resolver.is_none(),
                     allowed_proxy_count: cfg.allowed_proxies.len() as u64,
+                    block_host_networks: cfg.block_host_networks,
+                    allow_host_network_count: cfg.allow_host_networks.len() as u64,
+                    host_network_filter_running,
+                    host_network_filter_refusals,
                     recording_available,
                     issues,
                 })

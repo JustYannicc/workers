@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::Hasher;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -14,8 +15,8 @@ use image::{GenericImageView, ImageEncoder};
 use serde_json::{Map, Value, json};
 
 use crate::config::{SecurityMode, WorkerConfig};
+use crate::network_filter::{NetworkFilter, ProxyCredentials};
 use crate::scrapling::cdp::{CdpClient, CdpEvent, CdpSession, EventReceiver};
-use crate::scrapling::egress_gate::EgressGate;
 use crate::scrapling::page::PageData;
 use crate::ssrf::SsrfPolicy;
 
@@ -652,7 +653,8 @@ pub struct RawBrowser {
     closed: AtomicBool,
     child_router: tokio::task::JoinHandle<()>,
     _profile: Option<TempProfile>,
-    _gate: Option<EgressGate>,
+    _gate: Option<Arc<NetworkFilter>>,
+    filter_credentials: Option<ProxyCredentials>,
 }
 
 impl RawBrowser {
@@ -661,19 +663,45 @@ impl RawBrowser {
         options: &RawBrowserOptions,
         stealth: bool,
         persistent: bool,
+        route_client: Option<Arc<iii_sdk::IIIClient>>,
     ) -> Result<Self, String> {
         crate::scrapling::browserforge::initialize_browser_defaults()?;
         options.validate_policy(config.scrapling.security_mode)?;
-        let gate = if config.scrapling.security_mode == SecurityMode::Safe {
+        if (config.block_host_networks || config.route_resolver.is_some())
+            && options.cdp_url.is_some()
+        {
+            return Err(
+                "remote Scrapling CDP cannot enforce block_host_networks; set block_host_networks=false only when connecting to that browser is intentional"
+                    .to_string(),
+            );
+        }
+        let strict_ssrf =
+            (config.scrapling.security_mode == SecurityMode::Safe).then_some(SsrfPolicy {
+                allow_loopback: config.scrapling.allow_loopback,
+            });
+        let filter_enabled =
+            config.block_host_networks || config.route_resolver.is_some() || strict_ssrf.is_some();
+        if filter_enabled && options.proxy_auth.is_some() {
+            return Err(
+                "the host network filter cannot forward authenticated Scrapling proxies"
+                    .to_string(),
+            );
+        }
+        let gate = if filter_enabled {
             Some(
-                EgressGate::start(SsrfPolicy {
-                    allow_loopback: config.scrapling.allow_loopback,
-                })
+                NetworkFilter::start_for_config(
+                    config,
+                    route_client,
+                    options.proxy.as_deref(),
+                    None,
+                    strict_ssrf,
+                )
                 .await?,
             )
         } else {
             None
         };
+        let filter_credentials = gate.as_ref().map(|filter| filter.credentials());
 
         let (client, profile, remote) = if let Some(url) = &options.cdp_url {
             (
@@ -708,7 +736,7 @@ impl RawBrowser {
                 &profile.path,
                 options,
                 stealth,
-                gate.as_ref(),
+                gate.as_deref(),
                 no_sandbox,
             )?;
             let client = CdpClient::launch_pipe(&mut command).map_err(|e| e.to_string())?;
@@ -742,6 +770,7 @@ impl RawBrowser {
             child_router,
             _profile: profile,
             _gate: gate,
+            filter_credentials,
         })
     }
 
@@ -805,7 +834,14 @@ impl RawBrowser {
         stealth: bool,
         context_id: Option<&str>,
     ) -> Result<PageData, String> {
-        let mut page = RawPage::open(&self.client, context_id, options, stealth).await?;
+        let mut page = RawPage::open(
+            &self.client,
+            context_id,
+            options,
+            stealth,
+            self.filter_credentials.clone(),
+        )
+        .await?;
         let result = page.navigate(url, options).await;
         page.close().await;
         result
@@ -819,8 +855,14 @@ impl RawBrowser {
         full_page: bool,
         format: &str,
     ) -> Result<(Vec<Value>, String, String), String> {
-        let mut page =
-            RawPage::open(&self.client, self.context_id.as_deref(), options, stealth).await?;
+        let mut page = RawPage::open(
+            &self.client,
+            self.context_id.as_deref(),
+            options,
+            stealth,
+            self.filter_credentials.clone(),
+        )
+        .await?;
         // Close the page on every path — an early `?` here would leak the tab.
         let shot = async {
             let final_url = page.navigate(url, options).await?.url;
@@ -964,6 +1006,7 @@ struct RawPage {
     session: CdpSession,
     target_id: String,
     events: EventReceiver,
+    filter_credentials: Option<ProxyCredentials>,
 }
 
 impl RawPage {
@@ -972,6 +1015,7 @@ impl RawPage {
         context_id: Option<&str>,
         options: &RawBrowserOptions,
         stealth: bool,
+        filter_credentials: Option<ProxyCredentials>,
     ) -> Result<Self, String> {
         let mut root_events = client.subscribe();
         let mut params = json!({"url": "about:blank", "newWindow": false});
@@ -1017,7 +1061,7 @@ impl RawPage {
             };
             let session = client.session(session_id);
             let events = session.subscribe();
-            initialize_page(&session, options, stealth).await?;
+            initialize_page(&session, options, stealth, filter_credentials.is_some()).await?;
             Ok((session, events))
         }
         .await;
@@ -1027,6 +1071,7 @@ impl RawPage {
                 session,
                 target_id,
                 events,
+                filter_credentials,
             }),
             Err(error) => {
                 if let Ok(close) = client.send("Target.closeTarget", json!({"targetId": target_id}))
@@ -1276,6 +1321,7 @@ impl RawPage {
         &self,
         event: &CdpEvent,
         options: &RawBrowserOptions,
+        filter_credentials: Option<&ProxyCredentials>,
     ) -> Result<(), String> {
         let request_id = event
             .params
@@ -1287,7 +1333,13 @@ impl RawPage {
             .pointer("/authChallenge/source")
             .and_then(Value::as_str)
             == Some("Proxy");
-        let response = if let (true, Some((username, password))) = (is_proxy, &options.proxy_auth) {
+        let response = if let (true, Some(credentials)) = (is_proxy, filter_credentials) {
+            json!({
+                "response": "ProvideCredentials",
+                "username": credentials.username,
+                "password": credentials.password
+            })
+        } else if let (true, Some((username, password))) = (is_proxy, &options.proxy_auth) {
             json!({
                 "response": "ProvideCredentials",
                 "username": username,
@@ -1358,7 +1410,8 @@ impl RawPage {
                 return Ok(());
             }
             "Fetch.authRequired" => {
-                self.authenticate(&event, options).await?;
+                self.authenticate(&event, options, self.filter_credentials.as_ref())
+                    .await?;
                 return Ok(());
             }
             _ => {}
@@ -1941,6 +1994,7 @@ async fn initialize_page(
     page: &CdpSession,
     options: &RawBrowserOptions,
     stealth: bool,
+    filter_auth: bool,
 ) -> Result<(), String> {
     for (method, params) in [
         ("Page.enable", json!({})),
@@ -1996,12 +2050,13 @@ async fn initialize_page(
         || options.block_ads
         || !options.blocked_domains.is_empty()
         || options.proxy_auth.is_some()
+        || filter_auth
     {
         page.send(
             "Fetch.enable",
             json!({
                 "patterns": [{"urlPattern": "*", "requestStage": "Request"}],
-                "handleAuthRequests": options.proxy_auth.is_some()
+                "handleAuthRequests": options.proxy_auth.is_some() || filter_auth
             }),
         )
         .map_err(|e| e.to_string())?
@@ -2494,10 +2549,7 @@ fn scrapling_browser_args(options: &RawBrowserOptions, stealth: bool) -> Vec<Str
     } else {
         arguments.extend(STEALTH_ARGS.iter().map(|value| (*value).to_string()));
         if options.block_webrtc {
-            arguments.extend([
-                "--webrtc-ip-handling-policy=disable_non_proxied_udp".to_string(),
-                "--force-webrtc-ip-handling-policy".to_string(),
-            ]);
+            arguments.push("--force-webrtc-ip-handling-policy=disable_non_proxied_udp".to_string());
         }
         if !options.allow_webgl {
             arguments.extend([
@@ -2518,10 +2570,46 @@ fn launch_command(
     profile: &Path,
     options: &RawBrowserOptions,
     stealth: bool,
-    gate: Option<&EgressGate>,
+    gate: Option<&NetworkFilter>,
     no_sandbox: bool,
 ) -> Result<Command, String> {
     options.validate_extra_flags()?;
+    if options.extra_flags.iter().any(|arg| {
+        let flag = arg.trim().to_ascii_lowercase();
+        let flag = flag
+            .trim_start_matches(['-', '/'])
+            .split('=')
+            .next()
+            .unwrap_or_default();
+        flag.contains("sandbox")
+            || gate.is_some()
+                && matches!(
+                    flag,
+                    "proxy-server"
+                        | "no-proxy-server"
+                        | "proxy-bypass-list"
+                        | "proxy-pac-url"
+                        | "host-resolver-rules"
+                        | "disable-quic"
+                        | "enable-quic"
+                        | "force-webrtc-ip-handling-policy"
+                        | "webrtc-ip-handling-policy"
+                )
+            || matches!(
+                flag,
+                "single-process"
+                    | "no-zygote"
+                    | "renderer-cmd-prefix"
+                    | "utility-cmd-prefix"
+                    | "gpu-launcher"
+                    | "zygote-cmd-prefix"
+            )
+    }) {
+        return Err(
+            "Scrapling cannot change the Chromium sandbox or host network filter through extra_flags"
+                .into(),
+        );
+    }
     let mut command = Command::new(executable);
     command
         .stdin(Stdio::null())
@@ -2549,7 +2637,7 @@ fn launch_command(
         command.arg("--dns-over-https-templates=https://cloudflare-dns.com/dns-query");
     }
     if let Some(proxy) = gate
-        .map(EgressGate::proxy_url)
+        .map(NetworkFilter::proxy_url)
         .or_else(|| options.proxy.clone())
     {
         command
@@ -2559,8 +2647,7 @@ fn launch_command(
     if gate.is_some() {
         command
             .arg("--disable-quic")
-            .arg("--force-webrtc-ip-handling-policy")
-            .arg("--webrtc-ip-handling-policy=disable_non_proxied_udp");
+            .arg("--force-webrtc-ip-handling-policy=disable_non_proxied_udp");
     }
     command
         .arg(format!("--user-data-dir={}", profile.display()))
@@ -2789,13 +2876,24 @@ mod tests {
 
     #[test]
     fn launch_args_force_safe_proxy_and_webrtc() {
-        let options = RawBrowserOptions::from_payload(&json!({})).unwrap();
+        // These operator-approved flags cannot override the worker-owned
+        // proxy, bypass, QUIC, WebRTC, or sandbox arguments.
+        let options = RawBrowserOptions::from_payload(&json!({
+            "extra_flags": ["--mute-audio", "--no-pings"]
+        }))
+        .unwrap();
         let profile = Path::new("/tmp/profile");
         let gate = tokio::runtime::Runtime::new()
             .unwrap()
-            .block_on(EgressGate::start(SsrfPolicy {
-                allow_loopback: true,
-            }))
+            .block_on(NetworkFilter::start_for_config(
+                &WorkerConfig::default(),
+                None,
+                None,
+                None,
+                Some(SsrfPolicy {
+                    allow_loopback: true,
+                }),
+            ))
             .unwrap();
         let command = launch_command(
             Path::new("/bin/true"),
@@ -2815,8 +2913,12 @@ mod tests {
             args.iter()
                 .any(|value| value.starts_with("--proxy-server=http://127.0.0.1:"))
         );
+        assert!(args.contains(&"--mute-audio".to_string()));
+        assert!(args.contains(&"--no-pings".to_string()));
         assert!(args.contains(&"--disable-quic".to_string()));
-        assert!(args.contains(&"--webrtc-ip-handling-policy=disable_non_proxied_udp".to_string()));
+        assert!(
+            args.contains(&"--force-webrtc-ip-handling-policy=disable_non_proxied_udp".to_string())
+        );
     }
 
     #[test]
@@ -3010,7 +3112,7 @@ mod tests {
         let options =
             RawBrowserOptions::from_payload(&json!({"retries": 1, "timeout": 5000})).unwrap();
         let page = tokio::time::timeout(Duration::from_secs(15), async {
-            let browser = RawBrowser::start(&config, &options, false, false).await?;
+            let browser = RawBrowser::start(&config, &options, false, false, None).await?;
             browser
                 .fetch(&format!("http://{address}/"), &options, false)
                 .await

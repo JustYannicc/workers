@@ -96,19 +96,16 @@ visited pages, back/forward stack) and come back after a worker restart.
   `socks5`), plus an optional `proxy_bypass` in Chromium's bypass-list
   syntax. Use it to see a site from another network or region, or to keep
   one identity's traffic apart from the rest. The proxy is set on the tab's
-  own browser context, so popups it opens use it too, and it goes away with
-  the tab. It carries the tab's HTTP(S) and WebSocket traffic, not WebRTC
-  UDP, which Chromium sends direct (a page can learn the host's own address
-  that way); with `socks4` Chromium also resolves hostnames itself, so use
-  `socks5` or `http(s)` when DNS must leave through the proxy too. A regular
-  tab refuses `proxy` (regular tabs share one profile and one network path).
-  Where a tab's traffic leaves from is the operator's call: only proxies
-  listed in `allowed_proxies` are accepted, and the list is empty by
-  default. Proxies that need a login are not supported (the worker does not
-  answer a proxy's login), and a `proxy` with a user or password in it is
-  refused; never put one there anyway, since iii traces record a call's
-  input. Point the tab at a proxy that needs none, such as a local
-  forwarder. Chromium engine only.
+  own filtered browser context, so popups use the same filter and route, and
+  the context goes away with the tab. HTTP, HTTPS and WebSocket requests use
+  the filter. It does not carry UDP; Chromium disables non-proxied WebRTC UDP
+  instead of sending it directly. A regular tab refuses `proxy`
+  (regular tabs share one profile and one network path). A caller must be in
+  `proxy_callers`, and the proxy must also be in `allowed_proxies`; both lists
+  are empty by default. Proxies with logins and proxy URLs containing user
+  names or passwords are refused. `proxy_bypass` skips the upstream proxy for
+  matching hosts while the filter still checks and dials the destination.
+  Chromium engine only.
 - **Clearing data.** `browser::clear-data` clears the *site* a tab is on
   (its cookies, its storage, the shared cache) — the ⋮ menu's "Clear cookies
   and site data". `browser::clear-browser-data` (Settings → Clear browser
@@ -582,6 +579,51 @@ differentials that compared the two implementations call by call.
 
 ### The parse goldens
 
+## Host network filtering
+
+Every interactive Chromium page uses a loopback-only HTTP/CONNECT filter,
+including regular tabs, incognito tabs without their own proxy, and incognito
+tabs routed through an operator-approved proxy. The filter resolves each
+destination itself, checks every answer, then connects to the checked IP. It
+refuses loopback, unspecified, link-local, and addresses assigned to any
+interface on this machine; interface addresses refresh once a minute. When a
+tab has an upstream proxy, the filter sends it the checked IP, so that proxy
+cannot resolve the destination name again. The tab's `proxy_bypass` only
+selects direct versus upstream routing inside the filter.
+
+The browser process uses `--proxy-bypass-list=<-loopback>`,
+`--disable-quic`, and `--force-webrtc-ip-handling-policy=disable_non_proxied_udp`
+so Chromium cannot send loopback around the proxy or use QUIC, and cannot send
+non-proxied WebRTC UDP. The HTTP filter does not transport UDP, so direct
+WebRTC UDP is disabled. The filter binds to loopback and requires a fresh
+random Basic-auth token. The token stays in memory and the worker answers
+Chromium's CDP auth challenge; it is absent from the proxy URL, process
+arguments, configuration, and traces.
+
+`block_host_networks` defaults to `true`. `allow_host_networks` is an exact
+`host:port` exception list for an operator-controlled stand-in page, such as
+`127.0.0.1:43123`; it does not allow another port on the same host. The
+exception permits the named destination even when it is a protected address,
+so keep it narrow. `allowed_schemes` remains an independent navigation gate.
+
+The other interactive engines cannot be forced through this Chromium filter.
+With host filtering enabled, Lightpanda and Obscura sessions are refused, and
+`browser::sessions::attach` cannot adopt an external browser. Set
+`block_host_networks: false` only when direct browser networking is intended.
+Scrapling's local raw Chromium also uses the filter (and keeps its existing
+safe-mode address checks); remote CDP is refused while host filtering or a
+route resolver is enabled. An authenticated Scrapling proxy cannot be chained
+through the filter.
+
+`route_resolver` optionally chooses the filter's route for each host without
+an upstream proxy. It is called with `{ "host": "…" }` and must return
+`{ "via": "engine" }`,
+`{ "via": "route", "route": "…", "proxy": "…" }`, or
+`{ "via": "refused", "route": "…", "reason": "…" }`. A route proxy must
+also appear in `allowed_proxies`. Answers are cached for at most five seconds;
+call failures, timeouts, malformed answers, and failed proxy connections do
+not fall back to the engine route.
+
 `tests/golden/schemas/browser.*.json` and `tests/golden/behavior/**` are the
 frozen record of what the Python implementation answered, captured while both
 ran side by side. They are no longer regenerable — the generator ran against
@@ -631,8 +673,12 @@ browser:
       scripting: deny
   allow_history_access: true
   allow_cookie_import: true
-  allow_attach: false       # true = allow sessions::attach into a running browser's real profile
-  allowed_proxies: []       # proxies an incognito tab may use, e.g. ['socks5://127.0.0.1:1080']; empty = none
+  allow_attach: false       # external CDP also requires block_host_networks=false and route_resolver=null
+  block_host_networks: true # loopback, link-local, unspecified, and this machine's interface addresses
+  allow_host_networks: []   # exact host:port exceptions, e.g. ['127.0.0.1:43123'] for a stand-in page
+  allowed_proxies: []       # upstream proxies an incognito tab or route resolver may use; empty = none
+  proxy_callers: []         # exact caller.worker_name values allowed to request a per-tab proxy
+  route_resolver: null      # optional function id returning engine, route, or refused for each host
 
   scrapling:
     security_mode: safe        # safe | compat; compat is Tier-1 certified builds only

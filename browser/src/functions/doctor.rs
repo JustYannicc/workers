@@ -59,6 +59,12 @@ pub struct DoctorOutput {
     /// How many proxies an incognito tab may be opened through
     /// (`allowed_proxies`); 0 = per-tab proxies are off.
     pub allowed_proxy_count: u64,
+    pub block_host_networks: bool,
+    pub allow_host_network_count: u64,
+    /// Whether at least one page is currently using the loopback filter.
+    pub host_network_filter_running: bool,
+    /// Refused proxy requests across the active shared and per-tab filters.
+    pub host_network_filter_refusals: u64,
     /// Whether ffmpeg is on PATH, which browser::recording requires.
     pub recording_available: bool,
     pub issues: Vec<DoctorIssue>,

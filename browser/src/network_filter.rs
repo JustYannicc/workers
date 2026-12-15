@@ -1,0 +1,1993 @@
+//! Loopback-only HTTP forward proxy for Chromium page traffic. It resolves
+//! every target itself, rejects protected addresses, and dials the checked
+//! address directly or asks an approved upstream proxy to dial that IP.
+
+use std::collections::HashSet;
+use std::io;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use arc_swap::ArcSwap;
+use async_trait::async_trait;
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use serde::Deserialize;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
+use tokio::time::Instant;
+use tokio_rustls::TlsConnector;
+use tokio_rustls::rustls::{ClientConfig, RootCertStore, pki_types::ServerName};
+
+use crate::config::{SharedConfig, WorkerConfig, normalize_proxy};
+use iii_sdk::IIIClient;
+use iii_sdk::protocol::CallRequest;
+
+const MAX_HEADER_BYTES: usize = 64 * 1024;
+const REFRESH_INTERVAL: Duration = Duration::from_secs(60);
+const AUTH_USERNAME: &str = "iii-browser-filter";
+const ROUTE_CACHE_TTL: Duration = Duration::from_secs(5);
+const ROUTE_CALL_TIMEOUT: Duration = Duration::from_secs(3);
+
+trait ProxyIo: AsyncRead + AsyncWrite + Unpin + Send {}
+impl<T> ProxyIo for T where T: AsyncRead + AsyncWrite + Unpin + Send {}
+type ProxyStream = Box<dyn ProxyIo>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AddressClass {
+    Host,
+    Private,
+    Public,
+}
+
+/// Classify a URL for an approval description. Host includes loopback,
+/// unspecified addresses, and every address currently assigned to this
+/// machine. Private includes RFC1918, CGNAT, ULA, link-local, and `.local`.
+/// DNS names are resolved synchronously; an unresolvable name is Public.
+pub fn address_class(raw_url: &str) -> AddressClass {
+    let Ok(url) = url::Url::parse(raw_url) else {
+        return AddressClass::Public;
+    };
+    let Some(raw_host) = url.host_str() else {
+        return AddressClass::Public;
+    };
+    let host = normalized_host(raw_host);
+    if host.ends_with(".local") {
+        return AddressClass::Private;
+    }
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        return classify_ip(ip, &current_host_addresses());
+    }
+    let Some(port) = url.port_or_known_default() else {
+        return AddressClass::Public;
+    };
+    match (host.as_str(), port).to_socket_addrs() {
+        Ok(addresses) => {
+            let hosts = current_host_addresses();
+            let mut saw_private = false;
+            for address in addresses {
+                match classify_ip(address.ip(), &hosts) {
+                    AddressClass::Host => return AddressClass::Host,
+                    AddressClass::Private => saw_private = true,
+                    AddressClass::Public => {}
+                }
+            }
+            if saw_private {
+                AddressClass::Private
+            } else {
+                AddressClass::Public
+            }
+        }
+        Err(_) => AddressClass::Public,
+    }
+}
+
+fn classify_ip(address: IpAddr, host_addresses: &HashSet<IpAddr>) -> AddressClass {
+    if host_addresses.contains(&address) || address.is_loopback() || address.is_unspecified() {
+        return AddressClass::Host;
+    }
+    let v4 = match address {
+        IpAddr::V4(v4) => Some(v4),
+        IpAddr::V6(v6) => v6.to_ipv4_mapped(),
+    };
+    if let Some(v4) = v4 {
+        if address.is_ipv6() {
+            return classify_ip(IpAddr::V4(v4), host_addresses);
+        }
+        if v4.is_private() || v4.is_link_local() || in_v4(&v4, "100.64.0.0/10") {
+            return AddressClass::Private;
+        }
+    } else if let IpAddr::V6(v6) = address
+        && (in_v6(&v6, "fc00::/7") || in_v6(&v6, "fe80::/10"))
+    {
+        return AddressClass::Private;
+    }
+    AddressClass::Public
+}
+
+fn in_v4(address: &Ipv4Addr, network: &str) -> bool {
+    network
+        .parse::<ipnet::Ipv4Net>()
+        .is_ok_and(|net| net.contains(address))
+}
+
+fn in_v6(address: &Ipv6Addr, network: &str) -> bool {
+    network
+        .parse::<ipnet::Ipv6Net>()
+        .is_ok_and(|net| net.contains(address))
+}
+
+fn normalized_host(raw: &str) -> String {
+    let host = raw.trim_start_matches('[').trim_end_matches(']');
+    let address = host.split_once('%').map_or(host, |(address, _)| address);
+    address
+        .parse::<IpAddr>()
+        .map(|ip| ip.to_string())
+        .unwrap_or_else(|_| host.trim_end_matches('.').to_ascii_lowercase())
+}
+
+fn current_host_addresses() -> HashSet<IpAddr> {
+    interface_addresses().unwrap_or_default()
+}
+
+fn interface_addresses() -> io::Result<HashSet<IpAddr>> {
+    let interfaces = if_addrs::get_if_addrs()?;
+    Ok(interfaces
+        .into_iter()
+        .map(|interface| interface.ip())
+        .collect())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct HostPort {
+    host: String,
+    port: u16,
+}
+
+/// Normalize the config's exact `host:port` allow entry.
+pub fn normalize_host_port(raw: &str) -> Result<String, String> {
+    let raw = raw.trim();
+    let authority_port = if raw.starts_with('[') {
+        raw.rsplit_once("]:").map(|(_, port)| port)
+    } else {
+        raw.rsplit_once(':').map(|(_, port)| port)
+    }
+    .ok_or_else(host_port_shape)?;
+    let port = authority_port
+        .parse::<u16>()
+        .ok()
+        .filter(|port| *port != 0)
+        .ok_or_else(host_port_shape)?;
+    let url = url::Url::parse(&format!("http://{raw}")).map_err(|_| host_port_shape())?;
+    if url.username() != ""
+        || url.password().is_some()
+        || url.path() != "/"
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || url.port_or_known_default() != Some(port)
+    {
+        return Err(host_port_shape());
+    }
+    let host = url.host_str().map(normalized_host).unwrap_or_default();
+    if host.is_empty() {
+        return Err(host_port_shape());
+    }
+    let authority_host = if host.contains(':') {
+        format!("[{host}]")
+    } else {
+        host
+    };
+    Ok(format!("{authority_host}:{port}"))
+}
+
+fn host_port_shape() -> String {
+    "expected an exact host:port entry (bracket IPv6 addresses)".to_string()
+}
+
+fn parse_host_port(raw: &str) -> Result<HostPort, String> {
+    let normalized = normalize_host_port(raw)?;
+    let url = url::Url::parse(&format!("http://{normalized}")).map_err(|_| host_port_shape())?;
+    Ok(HostPort {
+        host: normalized_host(url.host_str().ok_or_else(host_port_shape)?),
+        port: url.port_or_known_default().ok_or_else(host_port_shape)?,
+    })
+}
+
+#[derive(Clone)]
+enum SettingsSource {
+    Shared(SharedConfig),
+    Fixed(FilterSettings),
+}
+
+#[derive(Debug, Clone)]
+struct FilterSettings {
+    block_host_networks: bool,
+    allow_host_networks: Vec<HostPort>,
+    allowed_proxies: Vec<String>,
+    route_resolver: Option<String>,
+}
+
+impl FilterSettings {
+    fn from_config(config: &WorkerConfig) -> Self {
+        Self {
+            block_host_networks: config.block_host_networks,
+            allow_host_networks: config
+                .allow_host_networks
+                .iter()
+                .filter_map(|entry| parse_host_port(entry).ok())
+                .collect(),
+            allowed_proxies: config
+                .allowed_proxies
+                .iter()
+                .filter_map(|entry| normalize_proxy(entry).ok())
+                .collect(),
+            route_resolver: config.route_resolver.clone(),
+        }
+    }
+
+    fn allows(&self, target: &RequestTarget) -> bool {
+        self.allow_host_networks
+            .iter()
+            .any(|entry| entry.port == target.port && entry.host == target.host)
+    }
+}
+
+#[async_trait]
+trait Resolver: Send + Sync {
+    async fn resolve(&self, host: &str, port: u16) -> Result<Vec<SocketAddr>, String>;
+}
+
+struct SystemResolver;
+
+#[async_trait]
+impl Resolver for SystemResolver {
+    async fn resolve(&self, host: &str, port: u16) -> Result<Vec<SocketAddr>, String> {
+        if let Ok(address) = host.parse::<IpAddr>() {
+            return Ok(vec![SocketAddr::new(address, port)]);
+        }
+        tokio::net::lookup_host((host, port))
+            .await
+            .map(|addresses| addresses.collect())
+            .map_err(|error| error.to_string())
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct ProxyCredentials {
+    pub username: String,
+    pub password: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "via", rename_all = "lowercase", deny_unknown_fields)]
+enum RouteDecision {
+    Engine,
+    Route {
+        #[serde(rename = "route")]
+        _route: String,
+        proxy: String,
+    },
+    Refused {
+        #[serde(rename = "route")]
+        _route: String,
+        reason: String,
+    },
+}
+
+fn decode_route_decision(value: serde_json::Value) -> Result<RouteDecision, String> {
+    let object = value
+        .as_object()
+        .ok_or_else(|| "route resolver answer must be an object".to_string())?;
+    let via = object
+        .get("via")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| "route resolver answer must name `via`".to_string())?;
+    let expected_fields: &[&str] = match via {
+        "engine" => &["via"],
+        "route" => &["via", "route", "proxy"],
+        "refused" => &["via", "route", "reason"],
+        _ => return Err("route resolver answer has an unknown `via` value".to_string()),
+    };
+    if object.len() != expected_fields.len()
+        || expected_fields
+            .iter()
+            .any(|field| !object.contains_key(*field))
+    {
+        return Err("route resolver answer has missing or unknown fields".to_string());
+    }
+    serde_json::from_value(value).map_err(|error| error.to_string())
+}
+
+#[async_trait]
+trait RouteLookup: Send + Sync {
+    async fn lookup(&self, function_id: &str, host: &str) -> Result<RouteDecision, String>;
+}
+
+struct IiiRouteLookup {
+    client: Arc<IIIClient>,
+}
+
+#[async_trait]
+impl RouteLookup for IiiRouteLookup {
+    async fn lookup(&self, function_id: &str, host: &str) -> Result<RouteDecision, String> {
+        let response = self
+            .client
+            .call(CallRequest {
+                function_id: function_id.to_string(),
+                payload: serde_json::json!({ "host": host }),
+                action: None,
+                timeout_ms: Some(ROUTE_CALL_TIMEOUT.as_millis() as u64),
+            })
+            .await
+            .map_err(|error| error.to_string())?;
+        decode_route_decision(response)
+    }
+}
+
+#[derive(Clone)]
+struct CachedRoute {
+    decision: RouteDecision,
+    expires_at: Instant,
+}
+
+#[derive(Debug)]
+struct RouteSelection {
+    upstream: Option<UpstreamProxy>,
+    cache_key: Option<String>,
+}
+
+/// A loopback-only filtering proxy. Its random basic-auth secret is handed
+/// to Chromium through CDP's auth challenge response, never in argv, config,
+/// traces, or the proxy URL.
+pub struct NetworkFilter {
+    address: SocketAddr,
+    token: String,
+    refusals: Arc<AtomicU64>,
+    stop: Option<oneshot::Sender<()>>,
+    task: JoinHandle<()>,
+    refresh_task: JoinHandle<()>,
+}
+
+impl NetworkFilter {
+    pub async fn start_shared(
+        config: SharedConfig,
+        client: Arc<IIIClient>,
+        upstream: Option<&str>,
+        bypass: Option<&str>,
+    ) -> Result<Arc<Self>, String> {
+        Self::start(
+            SettingsSource::Shared(config),
+            upstream,
+            bypass,
+            None,
+            Some(Arc::new(IiiRouteLookup { client })),
+            Arc::new(SystemResolver),
+        )
+        .await
+    }
+
+    pub(crate) async fn start_for_config(
+        config: &WorkerConfig,
+        client: Option<Arc<IIIClient>>,
+        upstream: Option<&str>,
+        bypass: Option<&str>,
+        strict_ssrf: Option<crate::ssrf::SsrfPolicy>,
+    ) -> Result<Arc<Self>, String> {
+        let route_lookup = match (config.route_resolver.is_some(), client) {
+            (true, Some(client)) => {
+                Some(Arc::new(IiiRouteLookup { client }) as Arc<dyn RouteLookup>)
+            }
+            (true, None) => {
+                return Err("route_resolver needs the iii client".to_string());
+            }
+            (false, _) => None,
+        };
+        Self::start(
+            SettingsSource::Fixed(FilterSettings::from_config(config)),
+            upstream,
+            bypass,
+            strict_ssrf,
+            route_lookup,
+            Arc::new(SystemResolver),
+        )
+        .await
+    }
+
+    async fn start(
+        settings: SettingsSource,
+        upstream: Option<&str>,
+        bypass: Option<&str>,
+        strict_ssrf: Option<crate::ssrf::SsrfPolicy>,
+        route_lookup: Option<Arc<dyn RouteLookup>>,
+        resolver: Arc<dyn Resolver>,
+    ) -> Result<Arc<Self>, String> {
+        let mut initial_addresses = interface_addresses()
+            .map_err(|error| format!("reading local interface addresses: {error}"))?;
+        if initial_addresses.is_empty() {
+            return Err("no local interface addresses were found".to_string());
+        }
+        let addresses = Arc::new(ArcSwap::from_pointee(std::mem::take(
+            &mut initial_addresses,
+        )));
+        let upstream = upstream.map(UpstreamProxy::parse).transpose()?;
+        let token = uuid::Uuid::new_v4().simple().to_string();
+        let refusals = Arc::new(AtomicU64::new(0));
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .map_err(|error| format!("starting browser host network filter: {error}"))?;
+        let address = listener
+            .local_addr()
+            .map_err(|error| format!("reading browser host network filter address: {error}"))?;
+        let (stop, mut stopped) = oneshot::channel();
+        let runtime = Arc::new(FilterRuntime {
+            settings,
+            upstream,
+            bypass: bypass.map(str::to_string),
+            strict_ssrf,
+            route_lookup,
+            routes: tokio::sync::Mutex::new(std::collections::HashMap::new()),
+            resolver,
+            addresses: addresses.clone(),
+            token: token.clone(),
+            refusals: refusals.clone(),
+        });
+        let task = tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = &mut stopped => break,
+                    accepted = listener.accept() => match accepted {
+                        Ok((client, _)) => {
+                            let runtime = runtime.clone();
+                            tokio::spawn(async move { handle(client, runtime).await; });
+                        }
+                        Err(_) => break,
+                    }
+                }
+            }
+        });
+        let refresh_task = tokio::spawn(async move {
+            let mut interval = tokio::time::interval(REFRESH_INTERVAL);
+            loop {
+                interval.tick().await;
+                if let Ok(current) = interface_addresses()
+                    && !current.is_empty()
+                {
+                    addresses.store(Arc::new(current));
+                }
+            }
+        });
+        Ok(Arc::new(Self {
+            address,
+            token,
+            refusals,
+            stop: Some(stop),
+            task,
+            refresh_task,
+        }))
+    }
+
+    pub fn proxy_url(&self) -> String {
+        format!("http://{}", self.address)
+    }
+
+    pub(crate) fn credentials(&self) -> ProxyCredentials {
+        // Chromium's Fetch.authRequired handler needs an owned value. Keep
+        // the random token in this filter and return no token to logs.
+        ProxyCredentials {
+            username: AUTH_USERNAME.to_string(),
+            password: self.token.clone(),
+        }
+    }
+
+    pub fn refusals(&self) -> u64 {
+        self.refusals.load(Ordering::Relaxed)
+    }
+
+    pub fn is_running(&self) -> bool {
+        !self.task.is_finished()
+    }
+}
+
+impl Drop for NetworkFilter {
+    fn drop(&mut self) {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
+        self.task.abort();
+        self.refresh_task.abort();
+    }
+}
+
+struct FilterRuntime {
+    settings: SettingsSource,
+    upstream: Option<UpstreamProxy>,
+    bypass: Option<String>,
+    strict_ssrf: Option<crate::ssrf::SsrfPolicy>,
+    route_lookup: Option<Arc<dyn RouteLookup>>,
+    routes: tokio::sync::Mutex<std::collections::HashMap<String, CachedRoute>>,
+    resolver: Arc<dyn Resolver>,
+    addresses: Arc<ArcSwap<HashSet<IpAddr>>>,
+    token: String,
+    refusals: Arc<AtomicU64>,
+}
+
+impl FilterRuntime {
+    fn settings(&self) -> FilterSettings {
+        match &self.settings {
+            SettingsSource::Shared(config) => {
+                let config = config.load();
+                FilterSettings::from_config(&config)
+            }
+            SettingsSource::Fixed(settings) => settings.clone(),
+        }
+    }
+
+    async fn route_for(&self, host: &str) -> Result<RouteSelection, ProxyError> {
+        if let Some(upstream) = &self.upstream {
+            return Ok(RouteSelection {
+                upstream: Some(upstream.clone()),
+                cache_key: None,
+            });
+        }
+        let settings = self.settings();
+        let Some(function_id) = settings.route_resolver else {
+            return Ok(RouteSelection {
+                upstream: None,
+                cache_key: None,
+            });
+        };
+        let cache_key = format!("{function_id}\0{host}");
+        let decision = {
+            let mut routes = self.routes.lock().await;
+            let now = Instant::now();
+            routes.retain(|_, cached| cached.expires_at > now);
+            routes.get(&cache_key).map(|cached| cached.decision.clone())
+        };
+        let decision = if let Some(decision) = decision {
+            decision
+        } else {
+            let resolver = self
+                .route_lookup
+                .as_ref()
+                .ok_or_else(|| ProxyError::new("403 Forbidden", "route resolver is unavailable"))?;
+            let response =
+                tokio::time::timeout(ROUTE_CALL_TIMEOUT, resolver.lookup(&function_id, host))
+                    .await
+                    .map_err(|_| ProxyError::new("403 Forbidden", "route resolver timed out"))?
+                    .map_err(|_| ProxyError::new("403 Forbidden", "route resolver call failed"))?;
+            {
+                let mut routes = self.routes.lock().await;
+                routes.insert(
+                    cache_key.clone(),
+                    CachedRoute {
+                        decision: response.clone(),
+                        expires_at: Instant::now() + ROUTE_CACHE_TTL,
+                    },
+                );
+            }
+            response
+        };
+        match decision {
+            RouteDecision::Engine => Ok(RouteSelection {
+                upstream: None,
+                cache_key: None,
+            }),
+            RouteDecision::Route { proxy, .. } => {
+                let normalized = normalize_proxy(&proxy).map_err(|_| {
+                    ProxyError::new("403 Forbidden", "route resolver selected an invalid proxy")
+                })?;
+                if !settings
+                    .allowed_proxies
+                    .iter()
+                    .any(|entry| entry == &normalized)
+                {
+                    return Err(ProxyError::new(
+                        "403 Forbidden",
+                        "route resolver selected a proxy outside `allowed_proxies`",
+                    ));
+                }
+                let upstream = UpstreamProxy::parse(&normalized)
+                    .map_err(|_| ProxyError::new("403 Forbidden", "route proxy is invalid"))?;
+                Ok(RouteSelection {
+                    upstream: Some(upstream),
+                    cache_key: Some(cache_key),
+                })
+            }
+            RouteDecision::Refused { reason, .. } => {
+                let reason = reason
+                    .chars()
+                    .filter(|character| !character.is_control())
+                    .take(160)
+                    .collect::<String>();
+                Err(ProxyError::new(
+                    "403 Forbidden",
+                    if reason.is_empty() {
+                        "route resolver refused this host".to_string()
+                    } else {
+                        format!("route resolver refused this host: {reason}")
+                    },
+                ))
+            }
+        }
+    }
+
+    async fn invalidate_route(&self, cache_key: &str) {
+        self.routes.lock().await.remove(cache_key);
+    }
+}
+
+#[derive(Debug, Clone)]
+struct UpstreamProxy {
+    scheme: String,
+    host: String,
+    port: u16,
+}
+
+impl UpstreamProxy {
+    fn parse(raw: &str) -> Result<Self, String> {
+        let normalized = normalize_proxy(raw)?;
+        let url = url::Url::parse(&normalized).map_err(|_| "invalid upstream proxy".to_string())?;
+        Ok(Self {
+            scheme: url.scheme().to_string(),
+            host: normalized_host(url.host_str().ok_or("invalid upstream proxy")?),
+            port: url
+                .port_or_known_default()
+                .ok_or("invalid upstream proxy")?,
+        })
+    }
+}
+
+#[derive(Debug)]
+struct ProxyError {
+    status: &'static str,
+    reason: String,
+}
+
+impl ProxyError {
+    fn new(status: &'static str, reason: impl Into<String>) -> Self {
+        Self {
+            status,
+            reason: reason.into(),
+        }
+    }
+}
+
+async fn handle(mut client: TcpStream, runtime: Arc<FilterRuntime>) {
+    if let Err(error) = proxy(&mut client, &runtime).await {
+        if error.status.starts_with("403") || error.status.starts_with("407") {
+            runtime.refusals.fetch_add(1, Ordering::Relaxed);
+        }
+        let body = format!("browser host network filter: {}\n", error.reason);
+        let auth = if error.status.starts_with("407") {
+            "Proxy-Authenticate: Basic realm=\"iii browser filter\"\r\n"
+        } else {
+            ""
+        };
+        let _ = client.write_all(format!(
+            "HTTP/1.1 {}\r\n{auth}Content-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            error.status,
+            body.len(),
+        ).as_bytes()).await;
+    }
+}
+
+async fn proxy(client: &mut TcpStream, runtime: &FilterRuntime) -> Result<(), ProxyError> {
+    let request = read_head(client).await?;
+    let split = request
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .map(|position| position + 4)
+        .ok_or_else(|| ProxyError::new("400 Bad Request", "incomplete request headers"))?;
+    let head = std::str::from_utf8(&request[..split])
+        .map_err(|_| ProxyError::new("400 Bad Request", "request headers are not UTF-8"))?;
+    if !authorized(head, &runtime.token) {
+        return Err(ProxyError::new(
+            "407 Proxy Authentication Required",
+            "proxy authentication required",
+        ));
+    }
+    let first_end = head
+        .find("\r\n")
+        .ok_or_else(|| ProxyError::new("400 Bad Request", "missing request line"))?;
+    let mut request_line = head[..first_end].split_whitespace();
+    let method = request_line.next().unwrap_or_default();
+    let raw_target = request_line.next().unwrap_or_default();
+    let version = request_line.next().unwrap_or_default();
+    if request_line.next().is_some() || !version.starts_with("HTTP/") {
+        return Err(ProxyError::new("400 Bad Request", "invalid request line"));
+    }
+    let parsed = RequestTarget::parse(method, raw_target)
+        .map_err(|reason| ProxyError::new("400 Bad Request", reason))?;
+    let settings = runtime.settings();
+    let allowlisted = settings.allows(&parsed);
+    let resolved = resolve_target(&parsed, runtime, &settings, allowlisted).await?;
+    // Reject protected destinations before asking another worker to choose a
+    // route for them. The decision still happens before any socket is dialed.
+    let route = runtime.route_for(&parsed.host).await?;
+    let use_upstream = route.upstream.is_some()
+        && !bypass_matches(runtime.bypass.as_deref(), &parsed.host, parsed.port);
+
+    if parsed.connect {
+        let mut upstream = if use_upstream {
+            match connect_upstream_tunnel(
+                route.upstream.as_ref().expect("upstream selected"),
+                resolved,
+                parsed.port,
+                runtime.resolver.as_ref(),
+            )
+            .await
+            {
+                Ok(upstream) => upstream,
+                Err(error) => {
+                    invalidate_cached_route(runtime, &route).await;
+                    return Err(error);
+                }
+            }
+        } else {
+            Box::new(
+                TcpStream::connect(SocketAddr::new(resolved, parsed.port))
+                    .await
+                    .map_err(|_| {
+                        ProxyError::new("502 Bad Gateway", "destination connection failed")
+                    })?,
+            ) as ProxyStream
+        };
+        client
+            .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+            .await
+            .map_err(|error| ProxyError::new("502 Bad Gateway", error.to_string()))?;
+        if request.len() > split {
+            if let Err(error) = upstream.write_all(&request[split..]).await {
+                invalidate_cached_route(runtime, &route).await;
+                return Err(ProxyError::new("502 Bad Gateway", error.to_string()));
+            }
+        }
+        if let Err(error) = tokio::io::copy_bidirectional(client, &mut upstream).await {
+            invalidate_cached_route(runtime, &route).await;
+            return Err(ProxyError::new("502 Bad Gateway", error.to_string()));
+        }
+        return Ok(());
+    }
+
+    let mut upstream = if use_upstream {
+        match connect_upstream_request(
+            route.upstream.as_ref().expect("upstream selected"),
+            &parsed,
+            resolved,
+            runtime.resolver.as_ref(),
+        )
+        .await
+        {
+            Ok(upstream) => upstream,
+            Err(error) => {
+                invalidate_cached_route(runtime, &route).await;
+                return Err(error);
+            }
+        }
+    } else {
+        Box::new(
+            TcpStream::connect(SocketAddr::new(resolved, parsed.port))
+                .await
+                .map_err(|_| ProxyError::new("502 Bad Gateway", "destination connection failed"))?,
+        ) as ProxyStream
+    };
+    let via_http_proxy = route
+        .upstream
+        .as_ref()
+        .is_some_and(|proxy| use_upstream && matches!(proxy.scheme.as_str(), "http" | "https"));
+    let forwarded = forwarded_request(head, first_end, &parsed, resolved, via_http_proxy)?;
+    if let Err(error) = upstream.write_all(forwarded.as_bytes()).await {
+        invalidate_cached_route(runtime, &route).await;
+        return Err(ProxyError::new("502 Bad Gateway", error.to_string()));
+    }
+    if request.len() > split {
+        if let Err(error) = upstream.write_all(&request[split..]).await {
+            invalidate_cached_route(runtime, &route).await;
+            return Err(ProxyError::new("502 Bad Gateway", error.to_string()));
+        }
+    }
+    if let Err(error) = tokio::io::copy_bidirectional(client, &mut upstream).await {
+        invalidate_cached_route(runtime, &route).await;
+        return Err(ProxyError::new("502 Bad Gateway", error.to_string()));
+    }
+    Ok(())
+}
+
+async fn invalidate_cached_route(runtime: &FilterRuntime, route: &RouteSelection) {
+    if let Some(cache_key) = &route.cache_key {
+        runtime.invalidate_route(cache_key).await;
+    }
+}
+
+async fn resolve_target(
+    target: &RequestTarget,
+    runtime: &FilterRuntime,
+    settings: &FilterSettings,
+    allowlisted: bool,
+) -> Result<IpAddr, ProxyError> {
+    let resolved = runtime
+        .resolver
+        .resolve(&target.host, target.port)
+        .await
+        .map_err(|_| {
+            ProxyError::new("502 Bad Gateway", "destination name could not be resolved")
+        })?;
+    if resolved.is_empty() {
+        return Err(ProxyError::new(
+            "502 Bad Gateway",
+            "destination name has no addresses",
+        ));
+    }
+    if !allowlisted && settings.block_host_networks {
+        let host_addresses = runtime.addresses.load();
+        for address in &resolved {
+            if let Some(reason) = blocked_address(address.ip(), &host_addresses) {
+                return Err(ProxyError::new("403 Forbidden", reason));
+            }
+        }
+    }
+    if !allowlisted && let Some(policy) = runtime.strict_ssrf {
+        for address in &resolved {
+            if let Some(reason) = crate::ssrf::check_ip(address.ip(), &policy) {
+                return Err(ProxyError::new(
+                    "403 Forbidden",
+                    format!("blocked {reason}"),
+                ));
+            }
+        }
+    }
+    Ok(resolved[0].ip())
+}
+
+fn blocked_address(address: IpAddr, host_addresses: &HashSet<IpAddr>) -> Option<&'static str> {
+    if host_addresses.contains(&address) {
+        return Some("host interface address is blocked");
+    }
+    if let IpAddr::V6(v6) = address
+        && let Some(v4) = v6.to_ipv4_mapped()
+    {
+        return blocked_address(IpAddr::V4(v4), host_addresses);
+    }
+    match address {
+        IpAddr::V4(v4) if v4.is_loopback() => Some("loopback address is blocked"),
+        IpAddr::V4(v4) if v4.is_unspecified() => Some("unspecified address is blocked"),
+        IpAddr::V4(v4) if v4.is_link_local() => Some("link-local address is blocked"),
+        IpAddr::V6(v6) if v6.is_loopback() => Some("loopback address is blocked"),
+        IpAddr::V6(v6) if v6.is_unspecified() => Some("unspecified address is blocked"),
+        IpAddr::V6(v6) if in_v6(&v6, "fe80::/10") => Some("link-local address is blocked"),
+        _ => None,
+    }
+}
+
+fn authorized(head: &str, token: &str) -> bool {
+    let expected = BASE64.encode(format!("{AUTH_USERNAME}:{token}"));
+    head.lines().skip(1).any(|line| {
+        line.split_once(':').is_some_and(|(name, value)| {
+            if !name.trim().eq_ignore_ascii_case("Proxy-Authorization") {
+                return false;
+            }
+            let mut parts = value.split_whitespace();
+            parts
+                .next()
+                .is_some_and(|scheme| scheme.eq_ignore_ascii_case("Basic"))
+                && parts.next() == Some(expected.as_str())
+                && parts.next().is_none()
+        })
+    })
+}
+
+async fn read_head(stream: &mut TcpStream) -> Result<Vec<u8>, ProxyError> {
+    let mut request = Vec::with_capacity(1024);
+    while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+        if request.len() == MAX_HEADER_BYTES {
+            return Err(ProxyError::new(
+                "431 Request Header Fields Too Large",
+                "request headers exceed 64 KiB",
+            ));
+        }
+        let start = request.len();
+        let end = (start + 4096).min(MAX_HEADER_BYTES);
+        request.resize(end, 0);
+        let read = stream
+            .read(&mut request[start..end])
+            .await
+            .map_err(|error| ProxyError::new("400 Bad Request", error.to_string()))?;
+        request.truncate(start + read);
+        if read == 0 {
+            return Err(ProxyError::new(
+                "400 Bad Request",
+                "connection closed before headers",
+            ));
+        }
+    }
+    Ok(request)
+}
+
+#[derive(Debug)]
+struct RequestTarget {
+    host: String,
+    port: u16,
+    scheme: String,
+    path_query: String,
+    connect: bool,
+    websocket: bool,
+}
+
+impl RequestTarget {
+    fn parse(method: &str, raw: &str) -> Result<Self, String> {
+        if method.eq_ignore_ascii_case("CONNECT") {
+            let url = url::Url::parse(&format!("https://{raw}/"))
+                .map_err(|_| "invalid CONNECT target".to_string())?;
+            return Ok(Self {
+                host: normalized_host(url.host_str().ok_or("CONNECT target has no host")?),
+                port: url
+                    .port_or_known_default()
+                    .ok_or("CONNECT target has no port")?,
+                scheme: "https".to_string(),
+                path_query: String::new(),
+                connect: true,
+                websocket: false,
+            });
+        }
+        let url = url::Url::parse(raw)
+            .map_err(|_| "request target must be an absolute URL".to_string())?;
+        let websocket = matches!(url.scheme(), "ws" | "wss");
+        let scheme = match url.scheme() {
+            "http" | "ws" => "http",
+            "https" | "wss" => "https",
+            _ => return Err("only HTTP, HTTPS, and WebSocket requests are supported".to_string()),
+        };
+        let host = normalized_host(url.host_str().ok_or("request target has no host")?);
+        let port = url
+            .port_or_known_default()
+            .ok_or("request target has no port")?;
+        let mut path_query = url.path().to_string();
+        if let Some(query) = url.query() {
+            path_query.push('?');
+            path_query.push_str(query);
+        }
+        Ok(Self {
+            host,
+            port,
+            scheme: scheme.to_string(),
+            path_query,
+            connect: false,
+            websocket,
+        })
+    }
+
+    fn host_header(&self) -> String {
+        let default = if self.scheme == "https" { 443 } else { 80 };
+        let host = if self.host.contains(':') {
+            format!("[{}]", self.host)
+        } else {
+            self.host.clone()
+        };
+        if self.port == default {
+            host
+        } else {
+            format!("{host}:{}", self.port)
+        }
+    }
+}
+
+fn authority(address: IpAddr, port: u16) -> String {
+    match address {
+        IpAddr::V4(v4) => format!("{v4}:{port}"),
+        IpAddr::V6(v6) => format!("[{v6}]:{port}"),
+    }
+}
+
+fn forwarded_request(
+    head: &str,
+    first_end: usize,
+    target: &RequestTarget,
+    address: IpAddr,
+    through_proxy: bool,
+) -> Result<String, ProxyError> {
+    let mut words = head[..first_end].split_whitespace();
+    let method = words.next().unwrap_or_default();
+    let _ = words.next();
+    let version = words.next().unwrap_or("HTTP/1.1");
+    let request_target = if through_proxy {
+        format!(
+            "{}://{}{}",
+            target.scheme,
+            authority(address, target.port),
+            target.path_query
+        )
+    } else {
+        target.path_query.clone().if_empty("/")
+    };
+    let mut forwarded = format!("{method} {request_target} {version}\r\n");
+    let header_lines = head[first_end + 2..].split("\r\n");
+    let mut upgrade = None;
+    for line in header_lines {
+        if line.is_empty() {
+            continue;
+        }
+        let (name, value) = line
+            .split_once(':')
+            .ok_or_else(|| ProxyError::new("400 Bad Request", "malformed request header"))?;
+        if name.eq_ignore_ascii_case("upgrade") {
+            upgrade = Some(value.trim().to_string());
+        }
+        if name.eq_ignore_ascii_case("host")
+            || name.eq_ignore_ascii_case("connection")
+            || name.eq_ignore_ascii_case("proxy-connection")
+            || name.eq_ignore_ascii_case("proxy-authorization")
+            || name.eq_ignore_ascii_case("keep-alive")
+            || name.to_ascii_lowercase().starts_with("proxy-")
+        {
+            continue;
+        }
+        forwarded.push_str(line);
+        forwarded.push_str("\r\n");
+    }
+    forwarded.push_str("Host: ");
+    forwarded.push_str(&target.host_header());
+    forwarded.push_str("\r\n");
+    let is_websocket = target.websocket
+        || upgrade
+            .as_deref()
+            .is_some_and(|value| value.eq_ignore_ascii_case("websocket"));
+    if is_websocket {
+        if let Some(upgrade) = upgrade {
+            forwarded.push_str("Connection: Upgrade\r\nUpgrade: ");
+            forwarded.push_str(&upgrade);
+            forwarded.push_str("\r\n");
+        }
+    } else {
+        forwarded.push_str("Connection: close\r\n");
+    }
+    forwarded.push_str("\r\n");
+    Ok(forwarded)
+}
+
+trait IfEmpty {
+    fn if_empty(self, default: &str) -> Self;
+}
+
+impl IfEmpty for String {
+    fn if_empty(self, default: &str) -> Self {
+        if self.is_empty() {
+            default.to_string()
+        } else {
+            self
+        }
+    }
+}
+
+fn bypass_matches(raw: Option<&str>, host: &str, port: u16) -> bool {
+    let host = normalized_host(host);
+    raw.into_iter()
+        .flat_map(|list| list.split([';', ',']))
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty())
+        .any(|entry| bypass_entry_matches(entry, &host, port))
+}
+
+fn bypass_entry_matches(raw: &str, host: &str, port: u16) -> bool {
+    let entry = raw.to_ascii_lowercase();
+    if entry == "*" {
+        return true;
+    }
+    // Chromium uses this token to disable its implicit loopback bypass. The
+    // filter has no implicit bypass, so it intentionally matches nothing.
+    if entry == "<-loopback>" {
+        return false;
+    }
+    if entry == "<local>" {
+        return !host.contains('.') && host.parse::<IpAddr>().is_err();
+    }
+
+    if let Ok(network) = entry.parse::<ipnet::IpNet>() {
+        return host
+            .parse::<IpAddr>()
+            .is_ok_and(|address| network.contains(&address));
+    }
+
+    let (pattern, pattern_port) = split_bypass_port(&entry);
+    if pattern_port.is_some_and(|pattern_port| pattern_port != port) {
+        return false;
+    }
+    let pattern = normalized_host(pattern);
+    if let Some(suffix) = pattern.strip_prefix("*.") {
+        return host == suffix || host.ends_with(&format!(".{suffix}"));
+    }
+    if let Some(suffix) = pattern.strip_prefix('.') {
+        return host == suffix || host.ends_with(&format!(".{suffix}"));
+    }
+    host == pattern
+}
+
+fn split_bypass_port(entry: &str) -> (&str, Option<u16>) {
+    let (host, port) = if entry.starts_with('[') {
+        let Some(index) = entry.rfind("]:") else {
+            return (entry, None);
+        };
+        (&entry[..=index], &entry[index + 2..])
+    } else if let Some((host, port)) = entry.rsplit_once(':') {
+        (host, port)
+    } else {
+        return (entry, None);
+    };
+    match port.parse::<u16>() {
+        Ok(port) => (host, Some(port)),
+        Err(_) => (entry, None),
+    }
+}
+
+async fn connect_upstream_request(
+    proxy: &UpstreamProxy,
+    target: &RequestTarget,
+    address: IpAddr,
+    resolver: &dyn Resolver,
+) -> Result<ProxyStream, ProxyError> {
+    let mut stream = connect_upstream(proxy, resolver).await?;
+    if proxy.scheme == "socks5" || proxy.scheme == "socks4" {
+        socks_connect(&mut *stream, proxy.scheme.as_str(), address, target.port).await?;
+    }
+    Ok(stream)
+}
+
+async fn connect_upstream_tunnel(
+    proxy: &UpstreamProxy,
+    address: IpAddr,
+    port: u16,
+    resolver: &dyn Resolver,
+) -> Result<ProxyStream, ProxyError> {
+    let mut stream = connect_upstream(proxy, resolver).await?;
+    match proxy.scheme.as_str() {
+        "http" | "https" => {
+            let destination = authority(address, port);
+            stream
+                .write_all(format!("CONNECT {destination} HTTP/1.1\r\nHost: {destination}\r\nProxy-Connection: keep-alive\r\n\r\n").as_bytes())
+                .await
+                .map_err(|error| ProxyError::new("502 Bad Gateway", error.to_string()))?;
+            let response = read_response_head(&mut *stream).await?;
+            let status = response
+                .split_whitespace()
+                .nth(1)
+                .and_then(|value| value.parse::<u16>().ok());
+            if !status.is_some_and(|status| (200..300).contains(&status)) {
+                return Err(ProxyError::new(
+                    "502 Bad Gateway",
+                    "upstream proxy refused CONNECT",
+                ));
+            }
+        }
+        "socks4" | "socks5" => {
+            socks_connect(&mut *stream, proxy.scheme.as_str(), address, port).await?
+        }
+        _ => {
+            return Err(ProxyError::new(
+                "502 Bad Gateway",
+                "unsupported upstream proxy",
+            ));
+        }
+    }
+    Ok(stream)
+}
+
+async fn connect_upstream(
+    proxy: &UpstreamProxy,
+    resolver: &dyn Resolver,
+) -> Result<ProxyStream, ProxyError> {
+    let addresses = resolver
+        .resolve(&proxy.host, proxy.port)
+        .await
+        .map_err(|_| {
+            ProxyError::new(
+                "502 Bad Gateway",
+                "upstream proxy name could not be resolved",
+            )
+        })?;
+    let address = addresses
+        .first()
+        .ok_or_else(|| ProxyError::new("502 Bad Gateway", "upstream proxy has no addresses"))?;
+    let stream = TcpStream::connect(SocketAddr::new(address.ip(), proxy.port))
+        .await
+        .map_err(|_| ProxyError::new("502 Bad Gateway", "upstream proxy connection failed"))?;
+    if proxy.scheme != "https" {
+        return Ok(Box::new(stream));
+    }
+    let native = rustls_native_certs::load_native_certs();
+    let mut roots = RootCertStore::empty();
+    let (added, _) = roots.add_parsable_certificates(native.certs);
+    if added == 0 {
+        return Err(ProxyError::new(
+            "502 Bad Gateway",
+            "no trust anchors for HTTPS proxy",
+        ));
+    }
+    let config = ClientConfig::builder()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let connector = TlsConnector::from(Arc::new(config));
+    let server_name = ServerName::try_from(proxy.host.clone())
+        .map_err(|_| ProxyError::new("502 Bad Gateway", "invalid HTTPS proxy name"))?;
+    connector
+        .connect(server_name, stream)
+        .await
+        .map(|stream| Box::new(stream) as ProxyStream)
+        .map_err(|_| ProxyError::new("502 Bad Gateway", "HTTPS proxy TLS failed"))
+}
+
+async fn socks_connect(
+    stream: &mut dyn ProxyIo,
+    scheme: &str,
+    address: IpAddr,
+    port: u16,
+) -> Result<(), ProxyError> {
+    match scheme {
+        "socks5" => socks5_connect(stream, address, port).await,
+        "socks4" => socks4_connect(stream, address, port).await,
+        _ => Err(ProxyError::new(
+            "502 Bad Gateway",
+            "unsupported SOCKS proxy",
+        )),
+    }
+}
+
+async fn socks5_connect(
+    stream: &mut dyn ProxyIo,
+    address: IpAddr,
+    port: u16,
+) -> Result<(), ProxyError> {
+    stream.write_all(&[5, 1, 0]).await.map_err(upstream_error)?;
+    let mut response = [0u8; 2];
+    stream
+        .read_exact(&mut response)
+        .await
+        .map_err(upstream_error)?;
+    if response != [5, 0] {
+        return Err(ProxyError::new(
+            "502 Bad Gateway",
+            "SOCKS5 proxy rejected anonymous auth",
+        ));
+    }
+    let mut request = vec![5, 1, 0];
+    match address {
+        IpAddr::V4(v4) => {
+            request.push(1);
+            request.extend_from_slice(&v4.octets());
+        }
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                request.push(1);
+                request.extend_from_slice(&v4.octets());
+            } else {
+                request.push(4);
+                request.extend_from_slice(&v6.octets());
+            }
+        }
+    }
+    request.extend_from_slice(&port.to_be_bytes());
+    stream.write_all(&request).await.map_err(upstream_error)?;
+    let mut reply = [0u8; 4];
+    stream
+        .read_exact(&mut reply)
+        .await
+        .map_err(upstream_error)?;
+    if reply[0] != 5 || reply[1] != 0 {
+        return Err(ProxyError::new(
+            "502 Bad Gateway",
+            "SOCKS5 proxy refused destination",
+        ));
+    }
+    let address_size = match reply[3] {
+        1 => 4,
+        4 => 16,
+        3 => {
+            let mut size = [0u8; 1];
+            stream.read_exact(&mut size).await.map_err(upstream_error)?;
+            size[0] as usize
+        }
+        _ => return Err(ProxyError::new("502 Bad Gateway", "invalid SOCKS5 reply")),
+    };
+    let mut tail = vec![0u8; address_size + 2];
+    stream.read_exact(&mut tail).await.map_err(upstream_error)?;
+    Ok(())
+}
+
+async fn socks4_connect(
+    stream: &mut dyn ProxyIo,
+    address: IpAddr,
+    port: u16,
+) -> Result<(), ProxyError> {
+    let v4 = match address {
+        IpAddr::V4(v4) => v4,
+        IpAddr::V6(v6) => v6
+            .to_ipv4_mapped()
+            .ok_or_else(|| ProxyError::new("502 Bad Gateway", "SOCKS4 cannot route IPv6"))?,
+    };
+    let mut request = vec![4, 1];
+    request.extend_from_slice(&port.to_be_bytes());
+    request.extend_from_slice(&v4.octets());
+    request.push(0);
+    stream.write_all(&request).await.map_err(upstream_error)?;
+    let mut response = [0u8; 8];
+    stream
+        .read_exact(&mut response)
+        .await
+        .map_err(upstream_error)?;
+    if response[1] != 90 {
+        return Err(ProxyError::new(
+            "502 Bad Gateway",
+            "SOCKS4 proxy refused destination",
+        ));
+    }
+    Ok(())
+}
+
+async fn read_response_head(stream: &mut dyn ProxyIo) -> Result<String, ProxyError> {
+    let mut response = Vec::with_capacity(256);
+    while !response.windows(4).any(|window| window == b"\r\n\r\n") {
+        if response.len() >= 16 * 1024 {
+            return Err(ProxyError::new(
+                "502 Bad Gateway",
+                "upstream proxy headers too large",
+            ));
+        }
+        let mut chunk = [0u8; 512];
+        let read = stream.read(&mut chunk).await.map_err(upstream_error)?;
+        if read == 0 {
+            return Err(ProxyError::new(
+                "502 Bad Gateway",
+                "upstream proxy closed CONNECT",
+            ));
+        }
+        response.extend_from_slice(&chunk[..read]);
+    }
+    String::from_utf8(response)
+        .map_err(|_| ProxyError::new("502 Bad Gateway", "upstream proxy response is not UTF-8"))
+}
+
+fn upstream_error(error: io::Error) -> ProxyError {
+    ProxyError::new("502 Bad Gateway", error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::{HashMap, VecDeque};
+    use std::sync::Mutex;
+    use std::sync::atomic::AtomicUsize;
+
+    struct TestResolver {
+        addresses: Mutex<HashMap<String, Vec<SocketAddr>>>,
+        sequences: Mutex<HashMap<String, VecDeque<Vec<SocketAddr>>>>,
+        calls: Mutex<HashMap<String, usize>>,
+    }
+
+    impl TestResolver {
+        fn new() -> Self {
+            Self {
+                addresses: Mutex::new(HashMap::new()),
+                sequences: Mutex::new(HashMap::new()),
+                calls: Mutex::new(HashMap::new()),
+            }
+        }
+
+        fn set(&self, host: &str, addresses: Vec<SocketAddr>) {
+            self.addresses
+                .lock()
+                .unwrap()
+                .insert(host.to_string(), addresses);
+        }
+
+        fn sequence(&self, host: &str, answers: Vec<Vec<SocketAddr>>) {
+            self.sequences
+                .lock()
+                .unwrap()
+                .insert(host.to_string(), answers.into_iter().collect());
+        }
+
+        fn calls(&self, host: &str) -> usize {
+            self.calls.lock().unwrap().get(host).copied().unwrap_or(0)
+        }
+    }
+
+    #[async_trait]
+    impl Resolver for TestResolver {
+        async fn resolve(&self, host: &str, port: u16) -> Result<Vec<SocketAddr>, String> {
+            *self
+                .calls
+                .lock()
+                .unwrap()
+                .entry(host.to_string())
+                .or_default() += 1;
+            if let Ok(address) = host.parse::<IpAddr>() {
+                return Ok(vec![SocketAddr::new(address, port)]);
+            }
+            if let Some(answer) = self
+                .sequences
+                .lock()
+                .unwrap()
+                .get_mut(host)
+                .and_then(VecDeque::pop_front)
+            {
+                return Ok(answer);
+            }
+            self.addresses
+                .lock()
+                .unwrap()
+                .get(host)
+                .cloned()
+                .ok_or_else(|| format!("no test address for {host}"))
+        }
+    }
+
+    struct QueueRouteLookup {
+        answers: Mutex<VecDeque<Result<RouteDecision, String>>>,
+        calls: AtomicUsize,
+    }
+
+    impl QueueRouteLookup {
+        fn new(answers: Vec<Result<RouteDecision, String>>) -> Self {
+            Self {
+                answers: Mutex::new(answers.into()),
+                calls: AtomicUsize::new(0),
+            }
+        }
+
+        fn calls(&self) -> usize {
+            self.calls.load(Ordering::Relaxed)
+        }
+    }
+
+    #[async_trait]
+    impl RouteLookup for QueueRouteLookup {
+        async fn lookup(&self, _function_id: &str, _host: &str) -> Result<RouteDecision, String> {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            self.answers
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_else(|| Err("no route answer".to_string()))
+        }
+    }
+
+    struct SlowRouteLookup;
+
+    #[async_trait]
+    impl RouteLookup for SlowRouteLookup {
+        async fn lookup(&self, _function_id: &str, _host: &str) -> Result<RouteDecision, String> {
+            std::future::pending().await
+        }
+    }
+
+    fn settings(
+        allow_hosts: Vec<String>,
+        allowed_proxies: Vec<String>,
+        route_resolver: Option<&str>,
+    ) -> FilterSettings {
+        FilterSettings {
+            block_host_networks: true,
+            allow_host_networks: allow_hosts
+                .iter()
+                .map(|entry| parse_host_port(entry).unwrap())
+                .collect(),
+            allowed_proxies: allowed_proxies
+                .iter()
+                .map(|entry| normalize_proxy(entry).unwrap())
+                .collect(),
+            route_resolver: route_resolver.map(str::to_string),
+        }
+    }
+
+    async fn filter(
+        settings: FilterSettings,
+        upstream: Option<&str>,
+        bypass: Option<&str>,
+        route_lookup: Option<Arc<dyn RouteLookup>>,
+        resolver: Arc<dyn Resolver>,
+    ) -> Arc<NetworkFilter> {
+        NetworkFilter::start(
+            SettingsSource::Fixed(settings),
+            upstream,
+            bypass,
+            None,
+            route_lookup,
+            resolver,
+        )
+        .await
+        .unwrap()
+    }
+
+    async fn read_headers(stream: &mut TcpStream) -> Vec<u8> {
+        let mut response = Vec::new();
+        let mut chunk = [0u8; 1024];
+        while !response.windows(4).any(|window| window == b"\r\n\r\n") {
+            let read = stream.read(&mut chunk).await.unwrap();
+            assert_ne!(read, 0, "connection ended before headers");
+            response.extend_from_slice(&chunk[..read]);
+        }
+        response
+    }
+
+    async fn proxy_get(filter: &NetworkFilter, target: &str, include_token: bool) -> String {
+        let mut client = TcpStream::connect(filter.address).await.unwrap();
+        let auth = if include_token {
+            format!(
+                "Proxy-Authorization: Basic {}\r\n",
+                BASE64.encode(format!("{AUTH_USERNAME}:{}", filter.token))
+            )
+        } else {
+            String::new()
+        };
+        client
+            .write_all(
+                format!("GET {target} HTTP/1.1\r\nHost: test\r\n{auth}Connection: close\r\n\r\n")
+                    .as_bytes(),
+            )
+            .await
+            .unwrap();
+        let response = read_headers(&mut client).await;
+        String::from_utf8(response)
+            .unwrap()
+            .lines()
+            .next()
+            .unwrap()
+            .to_string()
+    }
+
+    async fn local_response_server(
+        response_status: &'static str,
+    ) -> (SocketAddr, JoinHandle<String>) {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let request = read_head(&mut stream).await.unwrap();
+            let text = String::from_utf8(request).unwrap();
+            let body = "ok";
+            stream
+                .write_all(
+                    format!(
+                        "HTTP/1.1 {response_status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+            text
+        });
+        (address, task)
+    }
+
+    #[test]
+    fn chromium_bypass_rules_only_skip_the_upstream_proxy() {
+        assert!(bypass_matches(
+            Some("*.internal.example;10.0.0.0/8"),
+            "api.internal.example",
+            443
+        ));
+        assert!(bypass_matches(
+            Some("*.internal.example;10.0.0.0/8"),
+            "10.2.3.4",
+            443
+        ));
+        assert!(bypass_matches(Some("fc00::/7"), "fc00::12", 443));
+        assert!(bypass_matches(Some("printer:80"), "printer", 80));
+        assert!(!bypass_matches(Some("printer:80"), "printer", 8080));
+        assert!(bypass_matches(Some("<local>"), "printer", 80));
+        assert!(!bypass_matches(Some("<-loopback>"), "127.0.0.1", 80));
+    }
+
+    #[test]
+    fn address_classes_cover_host_private_and_public_targets() {
+        assert_eq!(address_class("http://127.0.0.1:80"), AddressClass::Host);
+        assert_eq!(address_class("http://0.0.0.0:80"), AddressClass::Host);
+        assert_eq!(address_class("http://10.4.5.6"), AddressClass::Private);
+        assert_eq!(address_class("http://100.64.0.1"), AddressClass::Private);
+        assert_eq!(address_class("http://[fc00::1]"), AddressClass::Private);
+        assert_eq!(address_class("http://[fe80::1]"), AddressClass::Private);
+        assert_eq!(address_class("http://device.local"), AddressClass::Private);
+        assert_eq!(address_class("http://203.0.113.4"), AddressClass::Public);
+        assert_eq!(address_class("not a url"), AddressClass::Public);
+        if let Some(address) = current_host_addresses()
+            .into_iter()
+            .find(|address| !address.is_loopback() && !address.is_unspecified())
+        {
+            let host = match address {
+                IpAddr::V4(v4) => v4.to_string(),
+                IpAddr::V6(v6) => format!("[{v6}]"),
+            };
+            assert_eq!(
+                address_class(&format!("http://{host}:80")),
+                AddressClass::Host
+            );
+        }
+    }
+
+    #[test]
+    fn route_resolver_answers_reject_unknown_or_missing_fields() {
+        for answer in [
+            serde_json::json!({"via": "engine", "proxy": "http://proxy.example:3128"}),
+            serde_json::json!({"via": "route", "route": "home"}),
+            serde_json::json!({"via": "route", "proxy": "http://proxy.example:3128"}),
+            serde_json::json!({"via": "refused", "route": "blocked"}),
+            serde_json::json!({"via": "unknown"}),
+        ] {
+            assert!(
+                decode_route_decision(answer.clone()).is_err(),
+                "unexpectedly accepted {answer}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn proxy_requires_the_random_auth_token() {
+        let filter = filter(
+            settings(Vec::new(), Vec::new(), None),
+            None,
+            None,
+            None,
+            Arc::new(TestResolver::new()),
+        )
+        .await;
+        let status = proxy_get(&filter, "http://127.0.0.1:9/", false).await;
+        assert!(status.starts_with("HTTP/1.1 407"), "{status}");
+        assert_eq!(filter.refusals(), 1);
+        let status = proxy_get(&filter, "http://127.0.0.1:9/", true).await;
+        assert!(status.starts_with("HTTP/1.1 403"), "{status}");
+    }
+
+    #[tokio::test]
+    async fn refuses_loopback_unspecified_link_local_and_interface_addresses() {
+        let resolver = Arc::new(TestResolver::new());
+        resolver.set(
+            "mixed.test",
+            vec![
+                SocketAddr::new("203.0.113.9".parse().unwrap(), 9),
+                SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 9),
+            ],
+        );
+        let filter = filter(
+            settings(Vec::new(), Vec::new(), None),
+            None,
+            None,
+            None,
+            resolver,
+        )
+        .await;
+        let mut targets = vec![
+            "http://127.0.0.2:9/".to_string(),
+            "http://0.0.0.0:9/".to_string(),
+            "http://169.254.12.34:9/".to_string(),
+            "http://[::1]:9/".to_string(),
+            "http://[::]:9/".to_string(),
+            "http://[fe80::1]:9/".to_string(),
+        ];
+        if let Some(address) = interface_addresses()
+            .unwrap()
+            .into_iter()
+            .find(|address| !address.is_loopback() && !address.is_unspecified())
+        {
+            let host = match address {
+                IpAddr::V4(v4) => v4.to_string(),
+                IpAddr::V6(v6) => format!("[{v6}]"),
+            };
+            targets.push(format!("http://{host}:9/"));
+        }
+        for target in &targets {
+            let status = proxy_get(&filter, target, true).await;
+            assert!(status.starts_with("HTTP/1.1 403"), "{status}");
+        }
+        let mixed = proxy_get(&filter, "http://mixed.test:9/", true).await;
+        assert!(mixed.starts_with("HTTP/1.1 403"), "{mixed}");
+        assert_eq!(filter.refusals() as usize, targets.len() + 1);
+    }
+
+    #[tokio::test]
+    async fn dials_the_checked_address_and_preserves_the_host_header() {
+        let (origin, response) = local_response_server("200 OK").await;
+        let resolver = Arc::new(TestResolver::new());
+        resolver.set("pin.test", vec![origin]);
+        let filter = filter(
+            settings(
+                vec![format!("pin.test:{}", origin.port())],
+                Vec::new(),
+                None,
+            ),
+            None,
+            None,
+            None,
+            resolver.clone(),
+        )
+        .await;
+        let status = proxy_get(
+            &filter,
+            &format!("http://pin.test:{}/pinned?q=1", origin.port()),
+            true,
+        )
+        .await;
+        assert!(status.starts_with("HTTP/1.1 200"), "{status}");
+        let request = response.await.unwrap();
+        assert!(request.starts_with("GET /pinned?q=1 HTTP/1.1\r\n"));
+        assert!(request.contains(&format!("\r\nHost: pin.test:{}\r\n", origin.port())));
+        assert_eq!(resolver.calls("pin.test"), 1);
+    }
+
+    #[tokio::test]
+    async fn a_public_dns_answer_that_rebinds_to_loopback_is_refused() {
+        let (proxy_address, upstream_request) = local_response_server("200 OK").await;
+        let resolver = Arc::new(TestResolver::new());
+        resolver.sequence(
+            "rebind.test",
+            vec![
+                vec![SocketAddr::new("203.0.113.9".parse().unwrap(), 80)],
+                vec![SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 80)],
+            ],
+        );
+        let upstream = format!("http://{proxy_address}");
+        let filter = filter(
+            settings(Vec::new(), Vec::new(), None),
+            Some(&upstream),
+            None,
+            None,
+            resolver.clone(),
+        )
+        .await;
+        let first = proxy_get(&filter, "http://rebind.test/first", true).await;
+        assert!(first.starts_with("HTTP/1.1 200"), "{first}");
+        let sent = upstream_request.await.unwrap();
+        assert!(sent.starts_with("GET http://203.0.113.9:80/first HTTP/1.1\r\n"));
+        let second = proxy_get(&filter, "http://rebind.test/second", true).await;
+        assert!(second.starts_with("HTTP/1.1 403"), "{second}");
+        assert_eq!(resolver.calls("rebind.test"), 2);
+    }
+
+    #[tokio::test]
+    async fn route_resolver_supports_engine_route_and_refused() {
+        let proxy = "socks5://relay.example:1080";
+        let lookup = Arc::new(QueueRouteLookup::new(vec![
+            Ok(RouteDecision::Engine),
+            Ok(RouteDecision::Route {
+                _route: "home".to_string(),
+                proxy: proxy.to_string(),
+            }),
+            Ok(RouteDecision::Refused {
+                _route: "blocked".to_string(),
+                reason: "route is unavailable".to_string(),
+            }),
+            Ok(RouteDecision::Route {
+                _route: "unlisted".to_string(),
+                proxy: "http://other.example:3128".to_string(),
+            }),
+        ]));
+        let runtime = FilterRuntime {
+            settings: SettingsSource::Fixed(settings(
+                Vec::new(),
+                vec![proxy.to_string()],
+                Some("route::resolve"),
+            )),
+            upstream: None,
+            bypass: None,
+            strict_ssrf: None,
+            route_lookup: Some(lookup.clone()),
+            routes: tokio::sync::Mutex::new(HashMap::new()),
+            resolver: Arc::new(TestResolver::new()),
+            addresses: Arc::new(ArcSwap::from_pointee(interface_addresses().unwrap())),
+            token: "test-token".to_string(),
+            refusals: Arc::new(AtomicU64::new(0)),
+        };
+        assert!(
+            runtime
+                .route_for("engine.test")
+                .await
+                .unwrap()
+                .upstream
+                .is_none()
+        );
+        assert_eq!(
+            runtime
+                .route_for("route.test")
+                .await
+                .unwrap()
+                .upstream
+                .unwrap()
+                .scheme,
+            "socks5"
+        );
+        let error = runtime.route_for("refused.test").await.unwrap_err();
+        assert_eq!(error.status, "403 Forbidden");
+        assert!(error.reason.contains("route is unavailable"));
+        let error = runtime.route_for("unlisted.test").await.unwrap_err();
+        assert_eq!(error.status, "403 Forbidden");
+        assert!(error.reason.contains("`allowed_proxies`"));
+        assert_eq!(lookup.calls(), 4);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn route_resolver_errors_and_timeouts_fail_closed() {
+        let error_lookup = Arc::new(QueueRouteLookup::new(vec![Err("failed".to_string())]));
+        let error_runtime = FilterRuntime {
+            settings: SettingsSource::Fixed(settings(
+                Vec::new(),
+                Vec::new(),
+                Some("route::resolve"),
+            )),
+            upstream: None,
+            bypass: None,
+            strict_ssrf: None,
+            route_lookup: Some(error_lookup),
+            routes: tokio::sync::Mutex::new(HashMap::new()),
+            resolver: Arc::new(TestResolver::new()),
+            addresses: Arc::new(ArcSwap::from_pointee(interface_addresses().unwrap())),
+            token: "test-token".to_string(),
+            refusals: Arc::new(AtomicU64::new(0)),
+        };
+        assert!(error_runtime.route_for("error.test").await.is_err());
+
+        let timeout_runtime = FilterRuntime {
+            settings: SettingsSource::Fixed(settings(
+                Vec::new(),
+                Vec::new(),
+                Some("route::resolve"),
+            )),
+            upstream: None,
+            bypass: None,
+            strict_ssrf: None,
+            route_lookup: Some(Arc::new(SlowRouteLookup)),
+            routes: tokio::sync::Mutex::new(HashMap::new()),
+            resolver: Arc::new(TestResolver::new()),
+            addresses: Arc::new(ArcSwap::from_pointee(interface_addresses().unwrap())),
+            token: "test-token".to_string(),
+            refusals: Arc::new(AtomicU64::new(0)),
+        };
+        let error = timeout_runtime.route_for("timeout.test").await.unwrap_err();
+        assert_eq!(error.status, "403 Forbidden");
+        assert!(error.reason.contains("timed out"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn route_cache_expires_after_five_seconds() {
+        let lookup = Arc::new(QueueRouteLookup::new(vec![
+            Ok(RouteDecision::Engine),
+            Ok(RouteDecision::Engine),
+        ]));
+        let runtime = FilterRuntime {
+            settings: SettingsSource::Fixed(settings(
+                Vec::new(),
+                Vec::new(),
+                Some("route::resolve"),
+            )),
+            upstream: None,
+            bypass: None,
+            strict_ssrf: None,
+            route_lookup: Some(lookup.clone()),
+            routes: tokio::sync::Mutex::new(HashMap::new()),
+            resolver: Arc::new(TestResolver::new()),
+            addresses: Arc::new(ArcSwap::from_pointee(interface_addresses().unwrap())),
+            token: "test-token".to_string(),
+            refusals: Arc::new(AtomicU64::new(0)),
+        };
+        runtime.route_for("cached.test").await.unwrap();
+        runtime.route_for("cached.test").await.unwrap();
+        assert_eq!(lookup.calls(), 1);
+        tokio::time::advance(ROUTE_CACHE_TTL + Duration::from_millis(1)).await;
+        runtime.route_for("fresh.test").await.unwrap();
+        assert_eq!(lookup.calls(), 2);
+        let routes = runtime.routes.lock().await;
+        assert_eq!(routes.len(), 1);
+        assert!(routes.contains_key("route::resolve\0fresh.test"));
+    }
+
+    #[tokio::test]
+    async fn failed_route_proxy_is_dropped_without_direct_fallback() {
+        let dead = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let dead_proxy_port = dead.local_addr().unwrap().port();
+        drop(dead);
+        let (origin, response) = local_response_server("200 OK").await;
+        let proxy = format!("http://127.0.0.1:{dead_proxy_port}");
+        let lookup = Arc::new(QueueRouteLookup::new(vec![
+            Ok(RouteDecision::Route {
+                _route: "home".to_string(),
+                proxy: proxy.clone(),
+            }),
+            Ok(RouteDecision::Engine),
+        ]));
+        let resolver = Arc::new(TestResolver::new());
+        resolver.set("route-failure.test", vec![origin]);
+        let filter = filter(
+            settings(
+                vec![format!("route-failure.test:{}", origin.port())],
+                vec![proxy],
+                Some("route::resolve"),
+            ),
+            None,
+            None,
+            Some(lookup.clone()),
+            resolver,
+        )
+        .await;
+        let target = format!("http://route-failure.test:{}/first", origin.port());
+        let first = proxy_get(&filter, &target, true).await;
+        assert!(first.starts_with("HTTP/1.1 502"), "{first}");
+        assert_eq!(lookup.calls(), 1);
+        let second = proxy_get(&filter, &target, true).await;
+        assert!(second.starts_with("HTTP/1.1 200"), "{second}");
+        assert_eq!(lookup.calls(), 2);
+        let origin_request = response.await.unwrap();
+        assert!(origin_request.starts_with("GET /first HTTP/1.1\r\n"));
+    }
+
+    #[tokio::test]
+    async fn manual_and_resolved_proxy_paths_chain_and_still_refuse_loopback() {
+        let (manual_proxy_address, manual_proxy_request) = local_response_server("200 OK").await;
+        let (route_proxy_address, route_proxy_request) = local_response_server("200 OK").await;
+        let manual_proxy = format!("http://{manual_proxy_address}");
+        let route_proxy = format!("http://{route_proxy_address}");
+        let lookup = Arc::new(QueueRouteLookup::new(vec![Ok(RouteDecision::Route {
+            _route: "home".to_string(),
+            proxy: route_proxy.clone(),
+        })]));
+        let resolver = Arc::new(TestResolver::new());
+        resolver.set(
+            "per-tab.test",
+            vec![SocketAddr::new("203.0.113.10".parse().unwrap(), 80)],
+        );
+        resolver.set(
+            "routed.test",
+            vec![SocketAddr::new("203.0.113.11".parse().unwrap(), 80)],
+        );
+        let manual = filter(
+            settings(
+                Vec::new(),
+                vec![manual_proxy.clone(), route_proxy.clone()],
+                Some("route::resolve"),
+            ),
+            Some(&manual_proxy),
+            None,
+            Some(lookup.clone()),
+            resolver.clone(),
+        )
+        .await;
+        let dynamic = filter(
+            settings(
+                Vec::new(),
+                vec![manual_proxy, route_proxy],
+                Some("route::resolve"),
+            ),
+            None,
+            None,
+            Some(lookup.clone()),
+            resolver,
+        )
+        .await;
+        let manual_status = proxy_get(&manual, "http://per-tab.test/path", true).await;
+        assert!(manual_status.starts_with("HTTP/1.1 200"), "{manual_status}");
+        let manual_request = manual_proxy_request.await.unwrap();
+        assert!(
+            manual_request.starts_with("GET http://203.0.113.10:80/path HTTP/1.1\r\n"),
+            "{manual_request}"
+        );
+
+        let routed_status = proxy_get(&dynamic, "http://routed.test/path", true).await;
+        assert!(routed_status.starts_with("HTTP/1.1 200"), "{routed_status}");
+        let route_request = route_proxy_request.await.unwrap();
+        assert!(
+            route_request.starts_with("GET http://203.0.113.11:80/path HTTP/1.1\r\n"),
+            "{route_request}"
+        );
+        assert_eq!(lookup.calls(), 1, "manual tab skips the route resolver");
+
+        let loopback = "http://127.0.0.1:9/";
+        let manual_status = proxy_get(&manual, loopback, true).await;
+        let routed_status = proxy_get(&dynamic, loopback, true).await;
+        assert!(manual_status.starts_with("HTTP/1.1 403"), "{manual_status}");
+        assert!(routed_status.starts_with("HTTP/1.1 403"), "{routed_status}");
+        assert_eq!(
+            lookup.calls(),
+            1,
+            "protected hosts are blocked before route lookup"
+        );
+    }
+}
