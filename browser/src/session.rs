@@ -5209,6 +5209,26 @@ mod tests {
     }
 
     #[test]
+    fn udp_paths_stay_disabled_when_host_address_blocking_is_off() {
+        let path = std::path::Path::new("chromium");
+        let proxy = "http://127.0.0.1:4567";
+        let config = WorkerConfig {
+            block_host_networks: false,
+            ..WorkerConfig::default()
+        };
+        let browser = build_browser_config(&config, path, false, true, path, proxy).unwrap();
+        let browser = format!("{browser:?}");
+        for flag in [
+            "proxy-bypass-list",
+            "disable-quic",
+            "force-webrtc-ip-handling-policy",
+            "disable_non_proxied_udp",
+        ] {
+            assert!(browser.contains(flag), "{flag}: {browser}");
+        }
+    }
+
+    #[test]
     fn a_capture_waits_longer_for_a_bigger_picture() {
         use std::time::Duration;
         assert_eq!(capture_timeout(0.0), Duration::from_secs(2));

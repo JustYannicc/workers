@@ -607,6 +607,11 @@ non-proxied WebRTC UDP. The HTTP filter does not transport UDP, so direct
 WebRTC UDP is disabled. Because a local process can already reach the destinations
 the filter permits directly, it has no token; it binds only to loopback and
 refuses this host's own addresses when `block_host_networks` is enabled.
+These Chromium transport restrictions stay on when `block_host_networks` is
+false: Chromium still sends page traffic through the local filter, and QUIC or
+WebRTC UDP would bypass that route and any selected upstream proxy. Turning off
+address blocking relaxes the filter's destination checks; it does not change
+the route used for HTTP traffic.
 
 `block_host_networks` defaults to `true`. `allow_host_networks` is an exact
 `host:port` exception list for an operator-controlled stand-in page, such as
