@@ -36,7 +36,8 @@ fn supplied_failed_engine_cannot_skip() {
             "supplied_engine_serves_real_state",
             "--nocapture",
         ])
-        .env("III_ENGINE_BIN", "/bin/false")
+        // macOS installs false in /usr/bin. The child must start and exit.
+        .env("III_ENGINE_BIN", "false")
         .output()
         .expect("run failed-engine regression in isolated process");
     assert!(
