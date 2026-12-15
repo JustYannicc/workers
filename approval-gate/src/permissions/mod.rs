@@ -198,7 +198,7 @@ impl Permissions {
 
 /// Function patterns with no action, in the rule grammar (`*` globs, the
 /// `<namespace>/` qualifier, the same compile errors): the `never` and
-/// `always_ask` lists. Each pattern compiles as a deny rule, so a qualified
+/// `ask_each_time` and `always_ask` lists. Each pattern compiles as a deny rule, so a qualified
 /// pattern also matches a call that names no namespace (fail closed), and a
 /// bare pattern catches the old mesh spelling as a deny does.
 #[derive(Debug, Clone)]

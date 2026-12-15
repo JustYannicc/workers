@@ -107,7 +107,9 @@ implementation):
    any floor list has entries, a configuration write → **deny**
    too, in every mode (`floor_protects_itself`, below)
 3. **`ask_each_time`** match → **hold**, in every mode; no standing grant
-   lifts it, but `approval::resolve` can still approve the current call
+   lifts it. A matching inline deny or, when no inline rule matches, a policy
+   denial or unavailable policy still denies the call. A person can approve
+   a held call once through `approval::resolve`
 4. **`always_ask`** match → **hold**, in every mode, unless the first
    inline rule to match the call is a `deny`, or no inline rule matches and
    the `policy` denies it or cannot answer (it stays denied, over any grant:
@@ -980,7 +982,7 @@ stored values are never overwritten except to add a missing `rules` field.
 }
 ```
 
-Put `ask_each_time` in the file passed to `--pinned` to require a separate human approval for every matching call, even when a rule allows it or the session is in `full` mode. A pinned list stays in force if `configuration::set` drops it. `approval::approve-always` refuses a match with a message to approve this call instead; the Console shows that error in the card, leaves it pending, and waits for a separate one-off approval through `approval::resolve`.
+Put `ask_each_time` in the file passed to `--pinned` to require a separate human approval for every matching call, even when a rule allows it or the session is in `full` mode. A pinned list stays in force if `configuration::set` drops it. `approval::approve-always` refuses a match with a message to approve this call instead. The call remains pending for a separate decision through `approval::resolve`.
 
 `policy.timeout_ms` counts against the gate hook's own 5 s budget
 (`harness::hook::on-pre-call`, `fail_closed`): after the policy answers

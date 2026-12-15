@@ -718,7 +718,13 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn the_floor_denies_configuration_writes_in_every_mode() {
         let p = FakePolicy::replying(json!({ "decision": "allow" }));
-        for cfg in [floored(&["secrets::*"], &[]), floored(&[], &["shell::*"])] {
+        let mut each = floored(&[], &[]);
+        each.ask_each_time = vec!["shell::*".into()];
+        for cfg in [
+            floored(&["secrets::*"], &[]),
+            floored(&[], &["shell::*"]),
+            each,
+        ] {
             for mode in MODES {
                 for write in CONFIGURATION_WRITES {
                     let granted = settings(mode, &[write]);
@@ -1013,6 +1019,21 @@ pub(crate) mod tests {
                 );
             }
         }
+    }
+
+    #[tokio::test]
+    async fn an_inline_denial_still_wins_over_ask_each_time() {
+        let mut cfg = config(vec![json!("!shell::*")], None);
+        cfg.ask_each_time = vec!["shell::*".into()];
+        let policy = FakePolicy::replying(json!({ "decision": "allow" }));
+        for mode in MODES {
+            let granted = settings(mode, &["shell::run"]);
+            assert!(matches!(
+                run(&cfg, &granted, "shell::run", &policy).await,
+                Outcome::Deny(Denial::Rule { .. })
+            ));
+        }
+        assert!(policy.asked().is_empty());
     }
 
     /// A `rules` list that does not compile runs only its readable deny

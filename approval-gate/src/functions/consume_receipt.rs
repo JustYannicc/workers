@@ -264,6 +264,27 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn an_ask_each_time_allow_issues_one_receipt_during_execution() {
+        let opts = BootOpts::needs_approval().running_on_execute("test::released");
+        with_stack(opts, |stack| async move {
+            *stack.config.write().await = std::sync::Arc::new(crate::config::WorkerConfig {
+                ask_each_time: vec!["shell::run".into()],
+                policy: None,
+                ..crate::config::WorkerConfig::default()
+            });
+            register_released_function(&stack.iii, vec![held_args(), held_args()]);
+            hold(&stack, "c_1").await;
+            let res = resolve::handle(&stack.deps, resolve_req("c_1", ResolveDecision::Allow))
+                .await
+                .unwrap();
+            assert!(res.resolved);
+            assert_eq!(released_answers(&stack), vec![json!([true, false])]);
+            assert!(stack.deps.receipts.is_empty());
+        })
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn consume_answers_when_the_person_allowed() {
         with_stack(BootOpts::needs_approval(), |stack| async move {
             hold(&stack, "c_1").await;

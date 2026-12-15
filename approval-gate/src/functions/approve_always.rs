@@ -26,17 +26,6 @@ pub async fn handle(
         ))
     })?;
     let matched = ask_each_time.matching(req.namespace.as_deref(), None, &req.function_id);
-    let matched = matched.or_else(|| {
-        // This request predates explicit namespaces and cannot carry the
-        // engine's implicit namespace. If one is omitted, conservatively
-        // check every namespace-qualified ask_each_time pattern for the id.
-        req.namespace.is_none().then(|| {
-            cfg.ask_each_time.iter().find_map(|pattern| {
-                let (namespace, _) = pattern.split_once('/')?;
-                ask_each_time.matching(Some(namespace), None, &req.function_id)
-            })
-        })?
-    });
     if matched.is_some() {
         return Err(ApprovalError::InvalidPayload(format!(
             "{} is asked every time: approve this call instead",
@@ -182,6 +171,27 @@ mod tests {
                     .contains("browser::navigate is asked every time: approve this call instead")
             );
             assert!(state_get(&stack.iii, SETTINGS_SCOPE, "s_1").await.is_null());
+        })
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_qualified_floor_refuses_its_namespace_and_an_unspecified_one() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            *stack.config.write().await = std::sync::Arc::new(crate::config::WorkerConfig {
+                ask_each_time: vec!["work/browser::navigate".into()],
+                ..crate::config::WorkerConfig::default()
+            });
+            for ns in [None, Some("work")] {
+                let error = handle(&stack.deps, grant(ns, "browser::navigate"))
+                    .await
+                    .unwrap_err();
+                assert!(error.to_string().contains("asked every time"));
+            }
+            assert!(state_get(&stack.iii, SETTINGS_SCOPE, "s_1").await.is_null());
+            handle(&stack.deps, grant(Some("other"), "browser::navigate"))
+                .await
+                .unwrap();
         })
         .await;
     }

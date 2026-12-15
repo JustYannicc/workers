@@ -1,5 +1,5 @@
 {
-  "description": "Read what the gate pinned at start (--pinned): the decider keys every decision must be signed with (public keys) and the base of never and always_ask, which no configuration::set removes from, and the receipt key's public half (--receipt-key); never writes.",
+  "description": "Read what the gate pinned at start (--pinned): the decider keys every decision must be signed with (public keys) and the base of never, ask_each_time and always_ask, which no configuration::set removes from, and the receipt key's public half (--receipt-key); never writes.",
   "function_id": "approval::pinned",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",

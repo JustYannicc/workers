@@ -80,7 +80,7 @@ adapt to).
    `execute`.
 4. The deployment floor, which no mode lifts: a `never` match → deny (the
    permissions envelope, the pattern as `rule_id`), in every mode, whatever
-   the grants; while `never` or `always_ask` is non-empty, a call to one of
+   the grants; while `never`, `ask_each_time` or `always_ask` is non-empty, a call to one of
    `ladder::CONFIGURATION_WRITES` (`configuration::set` / `ensure` /
    `register` / `migrate`, any namespace) → deny `floor_protects_itself`, so
    no agent rewrites the entry that holds the floor; a sub-agent in another
@@ -100,7 +100,7 @@ adapt to).
    is valid as a whole (a probe of it still reports a hold while a policy
    applies or a `rules` line for the function constrains arguments). Such a grant is
    honoured whenever it was made, including before the function joined
-   `always_ask`; only `approval::approve-always` writes one. `never` wins. Both lists compile through the rule
+   `always_ask`; only `approval::approve-always` writes one. `never` wins. A match on `ask_each_time` also holds, even with a standing grant. All three lists compile through the rule
    compiler (`permissions::PatternList`, each pattern a deny rule, so a
    qualified pattern fails closed for a call without namespace).
    Pure short-circuits (`decision::pre_policy_allow`): `full` → continue;

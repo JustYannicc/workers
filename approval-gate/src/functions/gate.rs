@@ -194,7 +194,7 @@ fn denial_reason(call: &HookCall, denial: Denial) -> String {
         Denial::FloorInvalid { error } => gate_unavailable_envelope(
             &call.function_id,
             &format!(
-                "approval-gate cannot read its never / always_ask lists ({error}), so {} is denied.",
+                "approval-gate cannot read its never / ask_each_time / always_ask lists ({error}), so {} is denied.",
                 call.function_id
             ),
         ),

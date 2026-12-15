@@ -102,7 +102,7 @@ Under every mode sits the deployment's **floor**, two optional lists of function
 **`always_ask`** (held in every mode; only an `approved_always` grant for that exact function lets a
 call through, and a call whose first matching inline rule is a `deny`, or that no inline rule
 matches and the policy denies or cannot answer for, stays denied). No mode, `always_allow` entry,
-`allow` rule or policy answer lifts either. While either list is non-empty, the floor also protects
+`allow` rule or policy answer lifts these lists. `ask_each_time` also requires a new decision for every call, even with an existing grant. While any list is non-empty, the floor also protects
 itself: the configuration writes (`configuration::set`, `ensure`, `register`, `migrate`) are denied
 in every mode, so no agent rewrites the entry that holds it through them. Anything else that can
 change the stored entry (its files under the `fs` adapter, through a shell) is the deployment's to
@@ -131,12 +131,14 @@ flowchart TD
   never -->|yes| deny4["deny (never)"]
   never -->|no| guard{"floor set AND configuration write?"}
   guard -->|yes| deny5["deny (floor_protects_itself)"]
-  guard -->|no| ask{"matches always_ask?"}
+  guard -->|no| ask{"matches ask_each_time or always_ask?"}
   ask -->|yes| askRule{"first matching inline rule is a deny?"}
   askRule -->|yes| deny2
   askRule -->|no| askPolicy{"policy configured, no inline rule matched, and the policy denies or cannot answer?"}
   askPolicy -->|yes| denyP["deny (policy / gate_unavailable)"]
-  askPolicy -->|no| askGrant{"function_id in approved_always, and the rules valid as a whole?"}
+  askPolicy -->|no| each{"matches ask_each_time?"}
+  each -->|yes| hold
+  each -->|no| askGrant{"function_id in approved_always, and the rules valid as a whole?"}
   askGrant -->|yes| allow
   askGrant -->|no| hold
   ask -->|no| full{"mode full?"}
@@ -180,13 +182,13 @@ picks "approve always"), or by whatever can write the `approval_settings` state 
 
 ### Mode matrix
 
-| Mode | `never` | `always_ask` | `always_ask` + `approved_always` | `rules` `allow` | `approved_always` | `always_allow` | `rules` `deny` | otherwise (`policy`, else hold) |
-|---|---|---|---|---|---|---|---|---|
-| `manual` | deny | hold | allow | allow | allow | dormant | deny | policy / hold |
-| `auto` | deny | hold | allow | allow | allow | allow | deny | policy / hold |
-| `full` | deny | hold | allow | allow | allow | allow | allow | allow |
+| Mode | `never` | `ask_each_time` | `always_ask` | `always_ask` + `approved_always` | `rules` `allow` | `approved_always` | `always_allow` | `rules` `deny` | otherwise (`policy`, else hold) |
+|---|---|---|---|---|---|---|---|---|---|
+| `manual` | deny | hold | hold | allow | allow | allow | dormant | deny | policy / hold |
+| `auto` | deny | hold | hold | allow | allow | allow | allow | deny | policy / hold |
+| `full` | deny | hold | hold | allow | allow | allow | allow | allow | allow |
 
-A call `always_ask` covers whose first matching `rules` entry is a `deny` is denied in every mode
+A call `ask_each_time` or `always_ask` covers whose first matching `rules` entry is a `deny` is denied in every mode
 (a `deny` an earlier `allow` shadows does not count); so is one no `rules` entry matches that the
 `policy` denies or cannot answer for, before any grant. While `never` or
 `always_ask` is non-empty, a configuration write is denied in every mode.
@@ -534,6 +536,7 @@ not configuration (see [The `approval::gate` hook](#the-approvalgate-hook)).
     "timeout_ms": 2000                 // default 2000, below 4000
   },
   "never": ["secrets::*"],             // denied in every mode; no grant lifts it (default [])
+  "ask_each_time": ["mail::send"],     // no standing grant can lift the hold
   "always_ask": ["shell::*"],          // held in every mode unless approved_always (default [])
   "deciders": ["iii-cli:call"]         // who may decide (default); see Who decides
 }
@@ -546,14 +549,15 @@ not configuration (see [The `approval::gate` hook](#the-approvalgate-hook)).
 | `grant_reask_limit` | `integer` | How many times `approval::filesystem-access-watch` holds the same call again for a filesystem-access rejection before it lets the error reach the model. Default `3`. |
 | `policy` | `{ function_id, timeout_ms? } \| null` | Optional policy function asked about a call no rule matched (see [Yaml policy dependency](#yaml-policy-dependency)). `function_id` must not be an `approval::*` function; `timeout_ms` defaults to `2000` and must be at least 1 and below `4000`. Absent or `null`: a call no rule matched holds. |
 | `never` | `string[]` (function patterns) | The floor: denied in every mode, whatever the grants, rules or policy. Patterns use the `rules` grammar without `!` and without whitespace (globs, the `<namespace>/` qualifier). Default `[]`. |
+| `ask_each_time` | `string[]` (function patterns) | Hold every matching call unless a stricter denial applies. A standing grant never releases it. |
 | `always_ask` | `string[]` (function patterns) | The floor: held in every mode; only an `approved_always` grant for the exact function lets a call through, and a call whose first matching inline rule is a `deny`, or that no inline rule matches and the `policy` denies or cannot answer for, is still denied. Same grammar as `never`. Default `[]`. |
 | `deciders` | `string[]` (caller names) | Who may decide: the callers, by the engine-stamped `caller.worker_name`, that the decision functions accept (see [Who decides](#who-decides)). An entry ending in `:` is a prefix. `harness`, `mcp-server`, `mcp-apps` and `iii-engine` are refused. Default `["iii-cli:call"]`. |
 
-A `never` or `always_ask` list with an invalid pattern is refused as a whole (the schema refuses the
+A `never`, `ask_each_time` or `always_ask` list with an invalid pattern is refused as a whole (the schema refuses the
 common mistakes, the worker the rest): dropping it the way a bad `rules` list is dropped would lift
 the floor, so the worker does not boot with it as its stored value (a `--config` seed with one fails to
 load, which stops a first boot), and a hot
-reload keeps the last good configuration. While either list is non-empty, agents cannot write
+reload keeps the last good configuration. While any list is non-empty, agents cannot write
 configuration in any mode, so the floor is changed by a person with `configuration::set`; the
 console's form for this entry does not yet have fields for `never`, `always_ask` or `policy`.
 
@@ -990,7 +994,7 @@ All `approval::*` and `configuration::*` functions are operator surfaces — an 
    `approval::*` with rule `human_only_function` — even under `mode: "full"` and even when the
    dispatch policy is `allow: ["*"]`. The settings RPCs are reached only through user-initiated
    console calls, which never pass through the trigger pipeline. `configuration::*` is not
-   human-only: while `never` or `always_ask` is non-empty, the gate denies its writes (`set`,
+   human-only: while `never`, `ask_each_time` or `always_ask` is non-empty, the gate denies its writes (`set`,
    `ensure`, `register`, `migrate`) in every mode with rule `floor_protects_itself`; without a
    floor, a `configuration::*` call walks the ladder like any other, and agent exposure is the
    only defense.

@@ -654,7 +654,7 @@ async fn floor_refusal(deps: &Deps, record: &PendingApprovalRecord) -> Option<De
         Denial::FloorInvalid { error } => gate_unavailable_envelope(
             function_id,
             &format!(
-                "approval-gate cannot read its never / always_ask lists ({error}), so {function_id} is denied."
+                "approval-gate cannot read its never / ask_each_time / always_ask lists ({error}), so {function_id} is denied."
             ),
         ),
         // `floor_denial` gives only the three above.

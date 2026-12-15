@@ -76,7 +76,7 @@ pub const CONSUME_RECEIPT_ID: &str = "approval::receipt::consume";
 pub const CONSUME_RECEIPT_DESC: &str = "Ask, from inside a function, whether a person allowed exactly this call through approval::resolve: takes the single-use receipt for these session, function, namespace and arguments (compared by sha256 of canonical JSON) and answers approved: true once. Grants, mode full, allow rules and policy allows leave no receipt. With a nonce and a receipt key loaded (--receipt-key), an approved answer carries the gate's Ed25519 signature. Human-only for agents.";
 
 pub const PINNED_ID: &str = "approval::pinned";
-pub const PINNED_DESC: &str = "Read what the gate pinned at start (--pinned): the decider keys every decision must be signed with (public keys) and the base of never and always_ask, which no configuration::set removes from, and the receipt key's public half (--receipt-key); never writes.";
+pub const PINNED_DESC: &str = "Read what the gate pinned at start (--pinned): the decider keys every decision must be signed with (public keys) and the base of never, ask_each_time and always_ask, which no configuration::set removes from, and the receipt key's public half (--receipt-key); never writes.";
 pub const GET_SETTINGS_ID: &str = "approval::get-settings";
 pub const GET_SETTINGS_DESC: &str = "Read the session's effective settings (stored record or configuration defaults); never writes.";
 
