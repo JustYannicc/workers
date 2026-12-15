@@ -47,7 +47,14 @@
         ]
       },
       "direct_address": {
-        "description": "The public address the check page saw when fetched straight from this machine, without the route; null when that fetch failed or no address was seen through the route. When it equals `address_seen`, the route cannot be told apart from this machine's own way out (the exit node shares this machine's public address) and `ok` is false.",
+        "description": "The public address the check page saw when fetched straight from this machine, without the route; null when that fetch failed or no address was seen through the route. When it equals `address_seen`, the route cannot be told apart from this machine's own way out (the exit node shares this machine's public address) and `ok` is false. It is fetched over the same IP family as `address_seen`, so the two can be compared.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "direct_note": {
+        "description": "Why `direct_address` is null when a page was seen through the route: this machine has no way to reach the check page over that family, or the fetch failed.",
         "type": [
           "string",
           "null"

@@ -117,8 +117,9 @@ pub fn exit_endpoints(status: &Value) -> Vec<IpAddr> {
     endpoints
 }
 
-/// The IP of `ip:port` (`[v6]:port` for IPv6), or of a bare address.
-fn address_of(text: &str) -> Option<IpAddr> {
+/// The IP of `ip:port` (`[v6]:port` for IPv6), or of a bare address; an IPv4-mapped one as its
+/// IPv4 address.
+pub fn address_of(text: &str) -> Option<IpAddr> {
     let text = text.trim();
     text.parse::<SocketAddr>()
         .map(|addr| addr.ip())

@@ -1,6 +1,7 @@
 //! `tailscale::egress::status`, `tailscale::egress::verify`, and the
 //! `tailscale::egress::on-changed` and `tailscale::egress::on-assignment-changed` events.
 
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 use iii_sdk::errors::Error;
@@ -70,8 +71,12 @@ pub struct VerifyOutput {
     /// The public address the check page saw when fetched straight from this machine, without
     /// the route; null when that fetch failed or no address was seen through the route. When
     /// it equals `address_seen`, the route cannot be told apart from this machine's own way
-    /// out (the exit node shares this machine's public address) and `ok` is false.
+    /// out (the exit node shares this machine's public address) and `ok` is false. It is
+    /// fetched over the same IP family as `address_seen`, so the two can be compared.
     pub direct_address: Option<String>,
+    /// Why `direct_address` is null when a page was seen through the route: this machine has no
+    /// way to reach the check page over that family, or the fetch failed.
+    pub direct_note: Option<String>,
 }
 
 /// Why `verify` fails when the route's address is this machine's own.
@@ -320,6 +325,7 @@ pub async fn verify(egress: &Egress, input: RouteInput) -> Result<VerifyOutput, 
         expected_by: None,
         reason: Some(reason),
         direct_address: None,
+        direct_note: None,
     };
     if !state.up {
         return Ok(fail(
@@ -351,8 +357,12 @@ pub async fn verify(egress: &Egress, input: RouteInput) -> Result<VerifyOutput, 
     };
     let verdict = exit_address::judge(&seen, &expected, &state.exit_node.name);
     // An exit node that shares this machine's public address passes every check above while
-    // proving nothing: the same page fetched without the route says so.
-    let direct_address = direct_address(&settings.egress.check_url).await;
+    // proving nothing: the same page fetched without the route, over the same IP family, says so.
+    let (direct_address, direct_note) =
+        match direct_address(&settings.egress.check_url, &seen).await {
+            Ok(address) => (Some(address), None),
+            Err(note) => (None, Some(note)),
+        };
     let same = direct_address
         .as_deref()
         .is_some_and(|direct| exit_address::same_address(direct, &seen));
@@ -368,23 +378,76 @@ pub async fn verify(egress: &Egress, input: RouteInput) -> Result<VerifyOutput, 
             verdict.reason
         },
         direct_address,
+        direct_note,
     })
 }
 
 /// The address the check page sees when fetched straight from this machine, with no proxy and
-/// the same timeout as through the route; `None` when it cannot be fetched.
-async fn direct_address(check_url: &str) -> Option<String> {
-    let client = reqwest::Client::builder()
+/// the same timeout as through the route, over the IP family of `seen` (the address it saw
+/// through the route): an IPv4 address seen through the route is compared with this machine's
+/// IPv4 one, never with its IPv6 one. `Err` says why there is none.
+async fn direct_address(check_url: &str, seen: &str) -> Result<String, String> {
+    let url = url::Url::parse(check_url).map_err(|error| format!("check_url: {error}"))?;
+    let port = url.port_or_known_default().ok_or("check_url has no port")?;
+    let mut client = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(CHECK_TIMEOUT)
-        .build()
-        .ok()?;
-    let answer = client.get(check_url).send().await.ok()?;
-    if !answer.status().is_success() {
-        return None;
+        .timeout(CHECK_TIMEOUT);
+    // Without an address seen, there is no family to keep to.
+    if let Some(family) = exit_address::address_of(seen) {
+        let (v4, name) = (
+            family.is_ipv4(),
+            if family.is_ipv4() { "IPv4" } else { "IPv6" },
+        );
+        let addresses: Vec<SocketAddr> = match url.host() {
+            Some(url::Host::Ipv4(ip)) => vec![SocketAddr::new(IpAddr::V4(ip), port)],
+            Some(url::Host::Ipv6(ip)) => vec![SocketAddr::new(IpAddr::V6(ip), port)],
+            Some(url::Host::Domain(host)) => tokio::net::lookup_host((host, port))
+                .await
+                .map_err(|error| format!("check_url's host does not resolve here: {error}"))?
+                .collect(),
+            None => return Err("check_url has no host".to_string()),
+        };
+        let same: Vec<SocketAddr> = addresses
+            .into_iter()
+            .filter(|address| address.ip().to_canonical().is_ipv4() == v4)
+            .collect();
+        if same.is_empty() {
+            return Err(format!(
+                "the route's address is {name} and check_url has no {name} address to fetch it over from this machine, so the two cannot be compared"
+            ));
+        }
+        let unspecified = if v4 {
+            IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED)
+        } else {
+            IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED)
+        };
+        client = client.local_address(unspecified);
+        if let Some(url::Host::Domain(host)) = url.host() {
+            client = client.resolve_to_addrs(host, &same);
+        }
     }
-    let text = answer.text().await.ok()?;
+    let client = client
+        .build()
+        .map_err(|error| format!("no client for the direct fetch: {error}"))?;
+    let failed = |why: String| {
+        format!("the check page could not be fetched straight from this machine: {why}")
+    };
+    let answer = client
+        .get(check_url)
+        .send()
+        .await
+        .map_err(|error| failed(error.without_url().to_string()))?;
+    if !answer.status().is_success() {
+        return Err(failed(format!("it answered {}", answer.status())));
+    }
+    let text = answer
+        .text()
+        .await
+        .map_err(|error| failed(error.without_url().to_string()))?;
     let address: String = text.trim().chars().take(64).collect();
-    (!address.is_empty()).then_some(address)
+    if address.is_empty() {
+        return Err(failed("it answered nothing".to_string()));
+    }
+    Ok(address)
 }

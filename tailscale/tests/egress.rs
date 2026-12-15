@@ -893,10 +893,28 @@ async fn verify_holds_the_seen_address_against_the_routes_list() {
         "the exit node cannot be told apart"
     );
 
-    // The fetch without the route fails: that alone fails nothing.
+    // The fetch without the route fails: that alone fails nothing, and says so.
     let verified = verify_seeing_direct(&rig, "198.51.100.7", None).await;
     assert!(verified.ok, "{verified:?}");
     assert_eq!(verified.direct_address, None);
+    assert!(
+        verified
+            .direct_note
+            .as_deref()
+            .is_some_and(|note| note.contains("could not be fetched straight")),
+        "{verified:?}"
+    );
+
+    // An IPv6 address through the route is never held against this machine's IPv4 one: the
+    // check page here has only an IPv4 address, so there is nothing to compare.
+    let verified = verify_seeing(&rig, "2001:db8::7").await;
+    assert_eq!(verified.direct_address, None, "{verified:?}");
+    assert_eq!(
+        verified.direct_note.as_deref(),
+        Some(
+            "the route's address is IPv6 and check_url has no IPv6 address to fetch it over from this machine, so the two cannot be compared"
+        )
+    );
 
     let verified = verify_seeing(&rig, "198.51.100.8").await;
     assert!(!verified.ok);
