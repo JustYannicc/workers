@@ -29,6 +29,8 @@ pub fn ignored() -> u64 {
 }
 
 /// Ignores each of [`HANDLED`] that `bits` names. Async-signal-safe, for between fork and exec.
+/// Only the routed path, on Linux, starts a worker that needs it.
+#[cfg(any(target_os = "linux", test))]
 pub fn ignore(bits: u64) -> std::io::Result<()> {
     for signal in HANDLED {
         // SAFETY: signal(2) setting SIG_IGN, which is async-signal-safe.
