@@ -99,11 +99,13 @@ visited pages, back/forward stack) and come back after a worker restart.
   own filtered browser context, so popups use the same filter and route, and
   the context goes away with the tab. HTTP, HTTPS and WebSocket requests use
   the filter. It does not carry UDP; Chromium disables non-proxied WebRTC UDP
-  instead of sending it directly. A regular tab refuses `proxy`
-  (regular tabs share one profile and one network path). A caller must be in
-  `proxy_callers`, and the proxy must also be in `allowed_proxies`; both lists
-  are empty by default. Proxies with logins and proxy URLs containing user
-  names or passwords are refused. `proxy_bypass` skips the upstream proxy for
+  instead of sending it directly. The context overrides Chromium's built-in
+  loopback proxy bypass with `<-loopback>`, so loopback requests still reach
+  the filter. A regular tab refuses `proxy` (regular tabs share one profile
+  and one network path). A caller must be in `proxy_callers`, and the proxy
+  must also be in `allowed_proxies`; both lists are empty by default. Proxies
+  with logins and proxy URLs containing user names or passwords are refused
+  because calls are traced. `proxy_bypass` skips the upstream proxy for
   matching hosts while the filter still checks and dials the destination.
   Chromium engine only.
 - **Clearing data.** `browser::clear-data` clears the *site* a tab is on
