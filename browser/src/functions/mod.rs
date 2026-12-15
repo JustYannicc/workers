@@ -3,6 +3,7 @@
 //! registration lives here so `register_all` reads as the product surface.
 
 pub mod act;
+pub mod approval;
 pub mod attach;
 pub mod chromium;
 pub mod clear_data;
@@ -303,6 +304,32 @@ pub const COOKIES_CLEAR_ID: &str = "browser::cookies::clear";
 pub const COOKIES_CLEAR_DESC: &str = "Delete the cookies the tab's current page can see (its site's cookies). Other sites keep \
      theirs; browser::clear-browser-data removes everything.";
 
+const INTERNAL_FUNCTION_IDS: &[&str] = &[
+    "browser::pick::hint",
+    "browser::pick::start",
+    "browser::pick::resolve",
+    "browser::pick::stop",
+    "browser::screencast::start",
+    "browser::screencast::stop",
+    "browser::frame",
+];
+
+fn register_browser_function(
+    iii: &Arc<IIIClient>,
+    function_id: &str,
+    mut registration: RegisterFunction,
+) {
+    if !INTERNAL_FUNCTION_IDS.contains(&function_id) {
+        let mut metadata = approval::function_metadata(function_id)
+            .expect("every non-internal browser function must have an approval describer");
+        if function_id == SCREENSHOT_ID {
+            metadata["display"] = json!(true);
+        }
+        registration = registration.metadata(metadata);
+    }
+    iii.register_function(function_id, registration);
+}
+
 /// One wire-surface entry: everything the golden schema test pins.
 pub struct FunctionSpec {
     pub function_id: &'static str,
@@ -446,6 +473,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
 }
 
 pub fn register_all(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
+    approval::register_all(iii, sessions);
     register_sessions_start(iii, sessions);
     register_sessions_list(iii, sessions);
     register_sessions_stop(iii, sessions);
@@ -616,7 +644,8 @@ fn ensure_origin_permission(
 
 fn register_sessions_start(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
-    iii.register_function(
+    register_browser_function(
+        iii,
         SESSIONS_START_ID,
         RegisterFunction::new_async(move |req: sessions::StartInput| {
             let sx = sx.clone();
@@ -688,7 +717,8 @@ fn register_sessions_start(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
 
 fn register_sessions_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
-    iii.register_function(
+    register_browser_function(
+        iii,
         SESSIONS_LIST_ID,
         RegisterFunction::new_async(move |_req: sessions::ListInput| {
             let sx = sx.clone();
@@ -755,7 +785,8 @@ fn register_sessions_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
 
 fn register_sessions_stop(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
-    iii.register_function(
+    register_browser_function(
+        iii,
         SESSIONS_STOP_ID,
         RegisterFunction::new_async(move |req: sessions::StopInput| {
             let sx = sx.clone();
@@ -773,7 +804,8 @@ fn register_sessions_stop(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
 
 fn register_sessions_attach(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
-    iii.register_function(
+    register_browser_function(
+        iii,
         SESSIONS_ATTACH_ID,
         RegisterFunction::new_async(move |req: attach::AttachInput| {
             let sx = sx.clone();
@@ -836,7 +868,8 @@ fn register_sessions_attach(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
 
 fn register_tabs_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
-    iii.register_function(
+    register_browser_function(
+        iii,
         TABS_LIST_ID,
         RegisterFunction::new_async(move |req: attach::TabsListInput| {
             let sx = sx.clone();
@@ -857,7 +890,8 @@ fn register_tabs_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
 
 fn register_navigate(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
-    iii.register_function(
+    register_browser_function(
+        iii,
         NAVIGATE_ID,
         RegisterFunction::new_async(move |req: navigate::NavigateInput| {
             let sx = sx.clone();
@@ -916,7 +950,8 @@ fn register_navigate(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
 
 fn register_snapshot(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
-    iii.register_function(
+    register_browser_function(
+        iii,
         SNAPSHOT_ID,
         RegisterFunction::new_async(move |req: snapshot::SnapshotInput| {
             let sx = sx.clone();
@@ -987,7 +1022,8 @@ fn register_snapshot(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
 
 fn register_elements(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
-    iii.register_function(
+    register_browser_function(
+        iii,
         ELEMENTS_ID,
         RegisterFunction::new_async(move |req: elements::ElementsInput| {
             let sx = sx.clone();
@@ -1003,7 +1039,8 @@ fn register_elements(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
 
 fn register_screenshot(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
-    iii.register_function(
+    register_browser_function(
+        iii,
         SCREENSHOT_ID,
         RegisterFunction::new_async(move |req: screenshot::ScreenshotInput| {
             let sx = sx.clone();
@@ -1464,7 +1501,8 @@ async fn dispatch_drag(
 
 fn register_act(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
-    iii.register_function(
+    register_browser_function(
+        iii,
         ACT_ID,
         RegisterFunction::new_async(move |req: act::ActInput| {
             let sx = sx.clone();
@@ -1668,7 +1706,8 @@ async fn perform_in(session: &Session, req: &act::ActInput, group: &str) -> Resu
 fn register_run(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
     let bus = iii.clone();
-    iii.register_function(
+    register_browser_function(
+        iii,
         RUN_ID,
         RegisterFunction::new_async(move |req: run::RunInput| {
             let sx = sx.clone();
@@ -1932,7 +1971,8 @@ async fn drive(
 
 fn register_evaluate(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
-    iii.register_function(
+    register_browser_function(
+        iii,
         EVALUATE_ID,
         RegisterFunction::new_async(move |req: evaluate::EvaluateInput| {
             let sx = sx.clone();
@@ -1970,7 +2010,8 @@ fn register_evaluate(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
 
 fn register_execute(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
-    iii.register_function(
+    register_browser_function(
+        iii,
         EXECUTE_ID,
         RegisterFunction::new_async(move |req: execute::ExecuteInput| {
             let sx = sx.clone();
@@ -2094,7 +2135,7 @@ fn register_execute(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
 
 fn register_handoff(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
-    iii.register_function(
+    register_browser_function(iii,
         HANDOFF_ID,
         RegisterFunction::new_async(move |req: handoff::HandoffInput| {
             let sx = sx.clone();
@@ -2198,7 +2239,8 @@ fn register_handoff(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
 
 fn register_handoff_confirm(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
-    iii.register_function(
+    register_browser_function(
+        iii,
         HANDOFF_CONFIRM_ID,
         RegisterFunction::new_async(move |req: handoff::HandoffConfirmInput| {
             let sx = sx.clone();
@@ -2220,7 +2262,8 @@ fn register_handoff_confirm(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
 
 fn register_chromium_status(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
-    iii.register_function(
+    register_browser_function(
+        iii,
         CHROMIUM_STATUS_ID,
         RegisterFunction::new_async(move |_req: chromium::ChromiumStatusInput| {
             let sx = sx.clone();
@@ -2237,7 +2280,8 @@ fn register_chromium_status(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
 
 fn register_chromium_install(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
-    iii.register_function(
+    register_browser_function(
+        iii,
         CHROMIUM_INSTALL_ID,
         RegisterFunction::new_async(move |req: chromium::ChromiumInstallInput| {
             let sx = sx.clone();
@@ -2292,7 +2336,8 @@ fn register_chromium_install(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
 }
 
 fn register_obscura_install(iii: &Arc<IIIClient>) {
-    iii.register_function(
+    register_browser_function(
+        iii,
         OBSCURA_INSTALL_ID,
         RegisterFunction::new_async(move |req: obscura::ObscuraInstallInput| async move {
             let done = crate::obscura::install(req.force)
@@ -2314,7 +2359,8 @@ fn register_obscura_install(iii: &Arc<IIIClient>) {
 
 fn register_doctor(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
-    iii.register_function(
+    register_browser_function(
+        iii,
         DOCTOR_ID,
         RegisterFunction::new_async(move |_req: doctor::DoctorInput| {
             let sx = sx.clone();
@@ -2460,7 +2506,8 @@ fn register_doctor(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
 
 fn register_console_read(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
-    iii.register_function(
+    register_browser_function(
+        iii,
         CONSOLE_READ_ID,
         RegisterFunction::new_async(move |req: console::ConsoleReadInput| {
             let sx = sx.clone();
@@ -2514,7 +2561,8 @@ fn register_console_read(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
 
 fn register_network_read(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
-    iii.register_function(
+    register_browser_function(
+        iii,
         NETWORK_READ_ID,
         RegisterFunction::new_async(move |req: network::NetworkReadInput| {
             let sx = sx.clone();
@@ -2560,7 +2608,8 @@ fn register_network_read(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
 
 fn register_pick_start(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
-    iii.register_function(
+    register_browser_function(
+        iii,
         PICK_START_ID,
         RegisterFunction::new_async(move |req: pick::PickStartInput| {
             let sx = sx.clone();
@@ -2584,7 +2633,8 @@ fn register_pick_start(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
 
 fn register_pick_resolve(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
-    iii.register_function(
+    register_browser_function(
+        iii,
         PICK_RESOLVE_ID,
         RegisterFunction::new_async(move |req: pick::PickResolveInput| {
             let sx = sx.clone();
@@ -2604,7 +2654,8 @@ fn register_pick_resolve(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
 
 fn register_pick_stop(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
-    iii.register_function(
+    register_browser_function(
+        iii,
         PICK_STOP_ID,
         RegisterFunction::new_async(move |req: pick::PickStopInput| {
             let sx = sx.clone();
@@ -2649,7 +2700,8 @@ async fn evaluate_json(
 
 fn register_find_in_page(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
-    iii.register_function(
+    register_browser_function(
+        iii,
         FIND_IN_PAGE_ID,
         RegisterFunction::new_async(move |req: find_in_page::FindInput| {
             let sx = sx.clone();
@@ -2694,7 +2746,8 @@ fn register_find_in_page(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
 
 fn register_zoom(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
-    iii.register_function(
+    register_browser_function(
+        iii,
         ZOOM_ID,
         RegisterFunction::new_async(move |req: zoom::ZoomInput| {
             let sx = sx.clone();
@@ -2744,7 +2797,8 @@ fn register_zoom(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
 
 fn register_pdf(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
-    iii.register_function(
+    register_browser_function(
+        iii,
         PDF_ID,
         RegisterFunction::new_async(move |req: pdf::PdfInput| {
             let sx = sx.clone();
@@ -2810,7 +2864,8 @@ fn same_site_str(value: &cdp_network::CookieSameSite) -> String {
 
 fn register_cookies_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
-    iii.register_function(
+    register_browser_function(
+        iii,
         COOKIES_LIST_ID,
         RegisterFunction::new_async(move |req: cookies::CookiesListInput| {
             let sx = sx.clone();
@@ -2851,7 +2906,8 @@ fn register_cookies_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
 
 fn register_cookies_set(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
-    iii.register_function(
+    register_browser_function(
+        iii,
         COOKIES_SET_ID,
         RegisterFunction::new_async(move |req: cookies::CookiesSetInput| {
             let sx = sx.clone();
@@ -2923,7 +2979,8 @@ async fn delete_site_cookies(session: &Session) -> Result<usize, Error> {
 
 fn register_cookies_clear(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
-    iii.register_function(
+    register_browser_function(
+        iii,
         COOKIES_CLEAR_ID,
         RegisterFunction::new_async(move |req: cookies::CookiesClearInput| {
             let sx = sx.clone();
@@ -2941,7 +2998,8 @@ fn register_cookies_clear(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
 
 fn register_resize(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
-    iii.register_function(
+    register_browser_function(
+        iii,
         RESIZE_ID,
         RegisterFunction::new_async(move |req: resize::ResizeInput| {
             let sx = sx.clone();
@@ -3003,7 +3061,8 @@ fn register_resize(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
 
 fn register_history_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
-    iii.register_function(
+    register_browser_function(
+        iii,
         HISTORY_LIST_ID,
         RegisterFunction::new_async(move |req: history_list::HistoryListInput| {
             let sx = sx.clone();
@@ -3026,7 +3085,8 @@ fn register_history_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
 
 fn register_clear_data(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
-    iii.register_function(
+    register_browser_function(
+        iii,
         CLEAR_DATA_ID,
         RegisterFunction::new_async(move |req: clear_data::ClearDataInput| {
             let sx = sx.clone();
@@ -3068,7 +3128,8 @@ fn register_clear_data(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
 
 fn register_clear_browser_data(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
-    iii.register_function(
+    register_browser_function(
+        iii,
         CLEAR_BROWSER_DATA_ID,
         RegisterFunction::new_async(move |_req: clear_data::ClearBrowserDataInput| {
             let sx = sx.clone();
@@ -3087,7 +3148,8 @@ fn register_clear_browser_data(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
 
 fn register_downloads_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
-    iii.register_function(
+    register_browser_function(
+        iii,
         DOWNLOADS_LIST_ID,
         RegisterFunction::new_async(move |req: downloads::DownloadsListInput| {
             let sx = sx.clone();
@@ -3108,7 +3170,8 @@ fn register_downloads_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
 
 fn register_download(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
-    iii.register_function(
+    register_browser_function(
+        iii,
         DOWNLOAD_ID,
         RegisterFunction::new_async(move |req: downloads::DownloadInput| {
             let sx = sx.clone();
@@ -3160,7 +3223,8 @@ fn register_download(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
 
 fn register_download_remove(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
-    iii.register_function(
+    register_browser_function(
+        iii,
         DOWNLOAD_REMOVE_ID,
         RegisterFunction::new_async(move |req: downloads::DownloadRemoveInput| {
             let sx = sx.clone();
@@ -3192,7 +3256,8 @@ fn register_download_remove(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
 
 fn register_upload(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
-    iii.register_function(
+    register_browser_function(
+        iii,
         UPLOAD_ID,
         RegisterFunction::new_async(move |req: upload::UploadInput| {
             let sx = sx.clone();
@@ -3343,7 +3408,8 @@ async fn history_committed(
 
 fn register_history(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
-    iii.register_function(
+    register_browser_function(
+        iii,
         HISTORY_ID,
         RegisterFunction::new_async(move |req: history::HistoryInput| {
             let sx = sx.clone();
@@ -3539,7 +3605,8 @@ fn convert_dom_node(
 
 fn register_dom_read(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
-    iii.register_function(
+    register_browser_function(
+        iii,
         DOM_READ_ID,
         RegisterFunction::new_async(move |req: dom::DomReadInput| {
             let sx = sx.clone();
@@ -3613,7 +3680,8 @@ async fn frontend_node_id(session: &Session, backend_id: i64) -> Result<cdp_dom:
 
 fn register_styles_read(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
-    iii.register_function(
+    register_browser_function(
+        iii,
         STYLES_READ_ID,
         RegisterFunction::new_async(move |req: styles::StylesReadInput| {
             let sx = sx.clone();
@@ -3671,7 +3739,8 @@ fn register_styles_read(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
 
 fn register_styles_write(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
-    iii.register_function(
+    register_browser_function(
+        iii,
         STYLES_WRITE_ID,
         RegisterFunction::new_async(move |req: styles::StylesWriteInput| {
             let sx = sx.clone();
@@ -3755,7 +3824,8 @@ fn register_styles_write(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
 
 fn register_pick_hint(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
-    iii.register_function(
+    register_browser_function(
+        iii,
         PICK_HINT_ID,
         RegisterFunction::new_async(move |req: hint::PickHintInput| {
             let sx = sx.clone();
@@ -3824,7 +3894,8 @@ fn register_pick_hint(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
 
 fn register_screencast_start(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
-    iii.register_function(
+    register_browser_function(
+        iii,
         SCREENCAST_START_ID,
         RegisterFunction::new_async(move |req: frame::ScreencastStartInput| {
             let sx = sx.clone();
@@ -3863,7 +3934,8 @@ fn register_screencast_start(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
 
 fn register_screencast_stop(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
-    iii.register_function(
+    register_browser_function(
+        iii,
         SCREENCAST_STOP_ID,
         RegisterFunction::new_async(move |req: frame::ScreencastStopInput| {
             let sx = sx.clone();
@@ -3892,7 +3964,8 @@ fn register_screencast_stop(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
 
 fn register_recording_start(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
-    iii.register_function(
+    register_browser_function(
+        iii,
         RECORDING_START_ID,
         RegisterFunction::new_async(move |req: recording::RecordingStartInput| {
             let sx = sx.clone();
@@ -3916,7 +3989,8 @@ fn register_recording_start(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
 
 fn register_recording_stop(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
-    iii.register_function(
+    register_browser_function(
+        iii,
         RECORDING_STOP_ID,
         RegisterFunction::new_async(move |req: recording::RecordingStopInput| {
             let sx = sx.clone();
@@ -3944,7 +4018,8 @@ fn register_recording_stop(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
 
 fn register_frame(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
-    iii.register_function(
+    register_browser_function(
+        iii,
         FRAME_ID,
         RegisterFunction::new_async(move |req: frame::FrameInput| {
             let sx = sx.clone();

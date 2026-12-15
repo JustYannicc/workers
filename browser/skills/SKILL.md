@@ -64,6 +64,7 @@ on navigation; re-snapshot before acting after any page change.
   next navigation and never touch source files. Use them to find the right
   value, then edit the codebase.
 - `browser::pick::*`, `browser::screencast::*`, and `browser::frame` are console-UI plumbing, not agent surface.
+- Approval cards describe held browser calls without showing cookie values, passwords, sensitive typed values, or proxy credentials.
 - Navigation is limited to the configured URL schemes (http/https by
   default).
 
