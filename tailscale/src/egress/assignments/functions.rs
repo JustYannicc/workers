@@ -251,8 +251,8 @@ pub async fn set(egress: &Egress, input: AssignInput) -> Result<AssignmentEntry,
         route["direct_socks5_port"] = json!(socks5);
         route["direct_http_port"] = json!(http);
     }
-    egress.note_caller(&worker, caller);
     store_settings(egress, value).await?;
+    egress.note_caller(&worker, caller, Some(assignment.clone()));
     Ok(entry(egress, &worker, &assignment))
 }
 
@@ -268,8 +268,8 @@ pub async fn remove(egress: &Egress, input: UnassignInput) -> Result<UnassignOut
     if let Some(assignments) = value["egress"]["assignments"].as_object_mut() {
         assignments.remove(&worker);
     }
-    egress.note_caller(&worker, caller);
     store_settings(egress, value).await?;
+    egress.note_caller(&worker, caller, None);
     Ok(UnassignOutput {
         worker,
         removed: true,

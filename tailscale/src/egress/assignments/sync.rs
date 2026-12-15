@@ -96,7 +96,7 @@ pub struct LaunchFile {
     /// How a restart is asked for; `None`: `compose::restart` over the pass's engine.
     restart: Option<RestartCall>,
     /// Raises `tailscale::egress::on-assignment-changed` for a change that loosens routing.
-    loosened: Option<loosened::Emit>,
+    loosened: loosened::Raiser,
     /// The callers `assignments::set` and `::remove` noted, for those events.
     pub(crate) callers: Callers,
 }
@@ -112,7 +112,7 @@ impl LaunchFile {
             changes: Mutex::new(0),
             restarts: Arc::default(),
             restart: None,
-            loosened: None,
+            loosened: loosened::Raiser::default(),
             callers: Callers::default(),
         }
     }
@@ -129,7 +129,7 @@ impl LaunchFile {
 
     /// Raises an event through `emit` for every change that loosens a worker's routing.
     pub fn set_loosened(&mut self, emit: loosened::Emit) {
-        self.loosened = Some(emit);
+        self.loosened = loosened::Raiser::new(emit);
     }
 
     pub fn path(&self) -> &Path {
@@ -203,6 +203,8 @@ impl LaunchFile {
         held: &BTreeMap<String, String>,
         engine: &EngineCall,
     ) {
+        // Events nothing observed before go out once something does.
+        self.loosened.flush();
         self.write(settings, held);
         let restart = self
             .restart
@@ -264,8 +266,10 @@ impl LaunchFile {
         self.failed.lock().unwrap().take();
         *self.written.lock().unwrap() = Some(next);
         *self.last.lock().unwrap() = Some(stamped.clone());
-        if let (Some(before), Some(emit)) = (&before, &self.loosened) {
-            loosened::raise(before, &stamped, stamped.written_at, &self.callers, emit);
+        // The first file ever written replaces nothing, and loosens nothing.
+        if before.is_some() || unknown.is_some() {
+            let found = loosened::events(before.as_ref(), &stamped, now, &self.callers);
+            self.loosened.raise(found);
         }
         let changed = stamped.changed_workers(before.as_ref());
         if !changed.is_empty() {

@@ -912,12 +912,15 @@ async fn a_change_that_loosens_routing_raises_an_event_however_it_was_made() {
         Arc::new(|_| {}),
     )
     .with_assignments_file(path)
-    .with_loosened(Arc::new(move |event| sink.lock().unwrap().push(event)));
+    .with_loosened(Arc::new(move |event| {
+        sink.lock().unwrap().push(event);
+        true
+    }));
     let taken =
         |seen: &Arc<Mutex<Vec<AssignmentChanged>>>| -> Vec<(String, Loosening, Option<String>)> {
             std::mem::take(&mut *seen.lock().unwrap())
                 .into_iter()
-                .map(|e| (e.worker, e.change, e.caller))
+                .map(|e| (e.worker.unwrap_or_default(), e.change, e.caller))
                 .collect()
         };
     pass(&rig).await;
@@ -968,5 +971,25 @@ async fn a_change_that_loosens_routing_raises_an_event_however_it_was_made() {
     assert_eq!(
         taken(&seen),
         [("scraper".to_string(), Loosening::Removed, None)]
+    );
+
+    // A worker that starts again over a damaged file cannot tell what changed: it says so.
+    std::fs::write(rig.egress.assignments_file(), "{").unwrap();
+    let sink = seen.clone();
+    let again = Egress::new(
+        rig.config.clone(),
+        stand_in::engine(rig.engine.clone()),
+        Arc::new(|_| {}),
+    )
+    .with_assignments_file(rig.egress.assignments_file().to_path_buf())
+    .with_loosened(Arc::new(move |event| {
+        sink.lock().unwrap().push(event);
+        true
+    }));
+    again.tick().await;
+    again.restarts_settled().await;
+    assert_eq!(
+        taken(&seen),
+        [(String::new(), Loosening::UnknownPrevious, None)]
     );
 }

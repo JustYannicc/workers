@@ -263,9 +263,15 @@ impl Egress {
         self
     }
 
-    /// Notes who asked for a change of `worker`'s assignment, for the event it may raise.
-    pub(crate) fn note_caller(&self, worker: &str, caller: Option<String>) {
-        self.launch.callers.note(worker, caller);
+    /// Notes who changed `worker`'s assignment to `after` (`None`: removed), once the change is
+    /// stored, for the event exactly that change may raise.
+    pub(crate) fn note_caller(
+        &self,
+        worker: &str,
+        caller: Option<String>,
+        after: Option<assignments::Assignment>,
+    ) {
+        self.launch.callers.note(worker, caller, after);
     }
 
     /// Where the launcher's file is written.

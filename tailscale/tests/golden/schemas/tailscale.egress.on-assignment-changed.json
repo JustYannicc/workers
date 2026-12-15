@@ -1,5 +1,5 @@
 {
-  "description": "Called whenever a change loosens a worker's routing: its assignment removed (`removed`), its `on_down` set to `direct` (`on_down_direct`), or its `allow_direct` grown (`allow_direct_added`), however the change was made, with the assignment before and after, the worker that called `assignments::set` or `::remove` when it came through them, and when it was written. Observe it; only this worker calls it.",
+  "description": "Called whenever a change loosens a worker's routing: its assignment removed (`removed`), its `on_down` set to `direct` (`on_down_direct`), or its `allow_direct` grown (`allow_direct_added`), however the change was made, with the assignment before and after, the worker that called `assignments::set` or `::remove` for exactly that change, and when it was written; or `unknown_previous` (no worker) when the file it replaced could not be read. Events wait, up to 64, until something observes; drop one whose `event_id` you have seen. Observe it; only this worker calls it.",
   "function_id": "tailscale::egress::on-assignment-changed",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -56,6 +56,13 @@
               "allow_direct_added"
             ],
             "type": "string"
+          },
+          {
+            "description": "The file this write replaced could not be read: any worker's routing may have been loosened since, and nothing tells which. `worker`, `before` and `after` are null.",
+            "enum": [
+              "unknown_previous"
+            ],
+            "type": "string"
           }
         ]
       },
@@ -110,7 +117,7 @@
         "description": "Its assignment before."
       },
       "caller": {
-        "description": "The worker that called `assignments::set` or `::remove` for it, as the engine named it; null when the change came another way (`configuration::set`, a change while this worker was stopped) or the engine did not say.",
+        "description": "The worker that called `assignments::set` or `::remove` for exactly this change, as the engine named it; null when the change came another way (`configuration::set`, a change while this worker was stopped), the engine did not say, or the file was written before the call had noted it.",
         "type": [
           "string",
           "null"
@@ -122,17 +129,24 @@
             "$ref": "#/definitions/Loosening"
           }
         ],
-        "description": "How: `removed`, `on_down_direct` or `allow_direct_added`."
+        "description": "How: `removed`, `on_down_direct`, `allow_direct_added` or `unknown_previous`."
+      },
+      "event_id": {
+        "description": "The same for the same change written at the same time: a subscriber that sees one again drops it.",
+        "type": "string"
       },
       "worker": {
-        "description": "The worker whose routing was loosened.",
-        "type": "string"
+        "description": "The worker whose routing was loosened; null for `unknown_previous`.",
+        "type": [
+          "string",
+          "null"
+        ]
       }
     },
     "required": [
       "at",
       "change",
-      "worker"
+      "event_id"
     ],
     "title": "AssignmentChanged",
     "type": "object"
@@ -192,6 +206,13 @@
               "allow_direct_added"
             ],
             "type": "string"
+          },
+          {
+            "description": "The file this write replaced could not be read: any worker's routing may have been loosened since, and nothing tells which. `worker`, `before` and `after` are null.",
+            "enum": [
+              "unknown_previous"
+            ],
+            "type": "string"
           }
         ]
       },
@@ -246,7 +267,7 @@
         "description": "Its assignment before."
       },
       "caller": {
-        "description": "The worker that called `assignments::set` or `::remove` for it, as the engine named it; null when the change came another way (`configuration::set`, a change while this worker was stopped) or the engine did not say.",
+        "description": "The worker that called `assignments::set` or `::remove` for exactly this change, as the engine named it; null when the change came another way (`configuration::set`, a change while this worker was stopped), the engine did not say, or the file was written before the call had noted it.",
         "type": [
           "string",
           "null"
@@ -258,17 +279,24 @@
             "$ref": "#/definitions/Loosening"
           }
         ],
-        "description": "How: `removed`, `on_down_direct` or `allow_direct_added`."
+        "description": "How: `removed`, `on_down_direct`, `allow_direct_added` or `unknown_previous`."
+      },
+      "event_id": {
+        "description": "The same for the same change written at the same time: a subscriber that sees one again drops it.",
+        "type": "string"
       },
       "worker": {
-        "description": "The worker whose routing was loosened.",
-        "type": "string"
+        "description": "The worker whose routing was loosened; null for `unknown_previous`.",
+        "type": [
+          "string",
+          "null"
+        ]
       }
     },
     "required": [
       "at",
       "change",
-      "worker"
+      "event_id"
     ],
     "title": "AssignmentChanged",
     "type": "object"
