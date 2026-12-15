@@ -735,6 +735,9 @@ mod tests {
             );
             let mut record = state_get(&stack.iii, PENDING_SCOPE, "s_1/c_cc").await;
             record["approved"] = json!(true);
+            // The release must carry this gate's approval mark as well as the stored flag.
+            let approved = crate::pending::parse_record(&record).expect("held spawn");
+            stack.deps.held.mark(&approved);
             state_set(&stack.iii, PENDING_SCOPE, "s_1/c_cc", record).await;
             assert_eq!(
                 handle(&stack.deps, input).await.unwrap(),
@@ -784,6 +787,9 @@ mod tests {
             );
             let mut record = state_get(&stack.iii, PENDING_SCOPE, "s_1/c_cc").await;
             record["approved"] = json!(true);
+            // The release must carry this gate's approval mark as well as the stored flag.
+            let approved = crate::pending::parse_record(&record).expect("held spawn");
+            stack.deps.held.mark(&approved);
             state_set(&stack.iii, PENDING_SCOPE, "s_1/c_cc", record).await;
             assert_eq!(
                 handle(&stack.deps, input).await.unwrap(),
