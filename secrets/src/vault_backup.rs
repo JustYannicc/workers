@@ -52,7 +52,7 @@ pub(crate) fn before_upgrade(path: &Path, expected: &Vault) -> Result<String, Se
     let failed = || SecretsError::vault("could not verify the pre-migration index backup");
     let bytes = fs::read(path).map_err(|_| failed())?;
     let original: Vault = serde_json::from_slice(&bytes).map_err(|_| failed())?;
-    if original.version != expected.version || !original.same_index(expected) {
+    if &original != expected {
         return Err(failed());
     }
     keep(path, expected.version, &bytes).map_err(|_| failed())

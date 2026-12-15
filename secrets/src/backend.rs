@@ -182,6 +182,14 @@ fn default_timeout_ms() -> u64 {
     DEFAULT_TIMEOUT_MS
 }
 
+// The engine lets many connections use names starting with iii-cli:.
+pub(crate) fn valid_owner(worker: &str) -> bool {
+    !worker.is_empty()
+        && !worker.starts_with("iii-cli:")
+        && !worker.contains("::")
+        && !worker.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
 impl BackendConfig {
     /// The worker new secrets go to, or `None` for `file`. A name with `::`,
     /// whitespace or nothing in it, or a timeout out of range, is refused.
@@ -190,13 +198,7 @@ impl BackendConfig {
             Self::File {} => Ok(None),
             Self::Worker { worker, timeout_ms } => {
                 let worker = worker.trim();
-                // The engine lets any number of connections use a name that
-                // starts `iii-cli:`, so such a name is no one worker.
-                if worker.is_empty()
-                    || worker.starts_with("iii-cli:")
-                    || worker.contains("::")
-                    || worker.chars().any(|c| c.is_whitespace() || c.is_control())
-                {
+                if !valid_owner(worker) {
                     return Err(
                         "backend.worker must be a worker name, without `::` or spaces".to_owned(),
                     );

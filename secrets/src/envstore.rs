@@ -34,6 +34,18 @@ pub struct EnvSource {
     pub process_env: bool,
 }
 
+pub(crate) struct PreparedEnv {
+    target: PathBuf,
+    next: Zeroizing<String>,
+}
+
+impl PreparedEnv {
+    pub(crate) fn write(self) -> Result<(), SecretsError> {
+        fsutil::write_private_atomic(&self.target, self.next.as_bytes())
+            .map_err(|_| SecretsError::vault("could not persist the environment file"))
+    }
+}
+
 impl EnvSource {
     /// Current values of `names`: `.env` first, the file being what the
     /// console edits; then this worker's environment. Blank values count as
@@ -89,6 +101,21 @@ impl EnvSource {
     /// Set `name` in `.env` (created owner-only when missing). Returns the
     /// file's path.
     pub fn write(&self, name: &str, value: &SecretString) -> Result<String, SecretsError> {
+        self.prepare(name, value)?.write()?;
+        Ok(self
+            .dotenv
+            .as_deref()
+            .expect("prepared path")
+            .display()
+            .to_string())
+    }
+
+    /// Validate and prepare the update before changing the grant.
+    pub(crate) fn prepare(
+        &self,
+        name: &str,
+        value: &SecretString,
+    ) -> Result<PreparedEnv, SecretsError> {
         let path = self.dotenv.as_deref().ok_or_else(|| {
             SecretsError::invalid_request(
                 "this secrets worker has no project .env to write to (III_COMPOSE_DIR is not set)",
@@ -111,14 +138,7 @@ impl EnvSource {
             }
         };
         let next = Zeroizing::new(upsert(&current, name, &line));
-        fsutil::write_private_atomic(&target, next.as_bytes()).map_err(|error| {
-            SecretsError::vault(format!(
-                "{} could not be written: {}",
-                target.display(),
-                error.kind()
-            ))
-        })?;
-        Ok(path.display().to_string())
+        Ok(PreparedEnv { target, next })
     }
 
     pub fn dotenv_path(&self) -> Option<&Path> {

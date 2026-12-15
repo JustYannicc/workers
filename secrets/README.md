@@ -165,7 +165,10 @@ ReadDirectoryChangesW), and an event naming `.env` re-reads the shared
 variables and reports what changed on `secrets::on-changed`. Where the platform
 cannot watch, an edit made by hand still applies on the next resolution but
 is not announced. A value it writes must fit on one line; `.env` is written
-atomically and left owner-only (`0600`).
+atomically and left owner-only (`0600`). When a write changes both a value
+and its readers, the worker first removes the old grant, then replaces
+the value and saves the new grant. An interruption can leave the variable
+unshared. Repeat the write with the intended readers to finish it.
 
 ## Functions
 
@@ -433,24 +436,31 @@ Console's key forms work as before. `get` and `list` show the worker as
   syncs the directory. It records the basename in `backend_index.pre_migration`
   and never deletes the copy. A failed backup leaves reads available and
   blocks writes and inventory until a successful reload after repair.
+  The index must be a regular file. New files and backups require exclusive
+  creation by hard link. A directory sync error after a rename on Unix
+  means the replacement is visible but may be lost on restart. The worker
+  returns an error, keeps both backend items and blocks writes and inventory
+  until reload. Check the index before retrying.
   Older workers refuse version 3 even after the last remote record is gone.
   To roll back, stop writes and restore the kept file with its matching key
   and previous worker. Later writes disappear from the index. Their new
   items can remain unreferenced, and older references can point at removed
   items or obsolete values. Never use a stale snapshot to authorize cleanup
-  or run two writers against the same index.
+  or run two writers against the same index. A clone shares the original
+  store id, and record counts cannot detect a consistent stale copy.
+  Restore matching environment values too, since the old grants apply again.
 - **Dropping items.** Removing a secret drops its record first; a rotation
   saves the record that points at the new item first. Then the old item is
   dropped, in the background after the commit, not ordered against the reply:
   the reply and `secrets::on-changed` wait for no worker. Before it is
   dropped, the vault's directory is synced, so the saved record survives a
   crash; when that sync fails, the old item is left in the backend and logged
-  (name, worker, code) instead. Windows cannot sync a directory, so there
+  with a count instead. Windows cannot sync a directory, so there
   every item a rotation replaces or a delete removes is left in the backend's
   own store, and logged, for you to remove there. When the vault cannot save
   a record, the new item is dropped instead and the old one kept, and the
   caller gets the vault's error. A worker that cannot drop an item is logged
-  (name, worker, code), and the secret is gone, or rotated, either way.
+  with a count, and the secret is gone or rotated either way.
 - **No worker is called while the vault lock is held.** A write (`set`,
   `import`, `compare-and-set`) reads the record under the lock, releases it,
   asks the worker, then takes the lock again to commit, so a slow worker
@@ -539,7 +549,7 @@ cleanup off while restoring a backup.
 
 **Values read once stay in memory.** A value a worker keeps is cached in this process's memory by the worker and its `reference`, the first time it is read or when `secrets` writes it, so `resolve` and the comparing read of `compare-and-set` ask the worker once per item, not on every call. That matters for a backend with a request limit (a 1Password Individual or Families account allows about 1,000 requests a day, account-wide), and it keeps a value already read resolving while the backend is down. The cache cannot go stale: a backend never reuses a `reference` or writes over an item, so a rotation points the record at a new entry, and the old item's entry is forgotten when it is dropped (at most 512 entries, oldest out first). The consumer check runs on every call as before. Values live only in this process's memory, zeroized when dropped; a restart starts it empty. An edit made in the backend's own store to an item `secrets` already read is not seen until `secrets` restarts; change values through `secrets::set`.
 
-**A rotation the backend cannot take is sealed in vault.json.** Workers rewrite their own secrets: an OAuth refresh token the provider has already rotated, a session, a site's state. Losing such a write loses the account, so when `set`, `import`, or a `compare-and-set` whose value matched, cannot write an existing worker-held secret's new value to its worker (the put fails, or too little of the budget is left to start it), the value is sealed in vault.json instead, the record drops its `backend`, and the call answers as usual. A `compare-and-set` does so only if the record is still the one it compared and the caller is still a consumer, and waits for the vault lock only within its budget; otherwise the worker's error stands. When it cannot even read the worker's value to compare (the worker down and the value not read since `secrets` started), it compares `expected` with the record's fingerprint instead, a keyed hash under the vault's master key, which only the value itself matches: a match is sealed as above, anything else is a swap lost. The old item is dropped after the commit as usual, or left and logged while the worker is down. Each such write is logged (name, worker, code, never the value), and the record keeps the worker's name (`fell_back_from`) through later rotations: the secret then appears in `secrets::move-to-backend`'s `in_file` and, named apart, in `fell_back`, and stays in vault.json until it is moved; moving it puts it back with the backend and clears the mark. A new secret is not sealed: when its worker cannot take it, the call fails and nothing is written.
+**A rotation the backend cannot take is sealed in vault.json.** Workers rewrite their own secrets: an OAuth refresh token the provider has already rotated, a session, a site's state. Losing such a write loses the account, so when `set`, `import`, or a `compare-and-set` whose value matched, cannot write an existing worker-held secret's new value to its worker (the put fails, or too little of the budget is left to start it), the value is sealed in vault.json instead, the record drops its `backend`, and the call answers as usual. A `compare-and-set` does so only if the record is still the one it compared and the caller is still a consumer, and waits for the vault lock only within its budget; otherwise the worker's error stands. When it cannot even read the worker's value to compare (the worker down and the value not read since `secrets` started), it compares `expected` with the record's fingerprint instead, a keyed hash under the vault's master key, which only the value itself matches: a match is sealed as above, anything else is a swap lost. The old item is dropped after the commit as usual, or left and logged while the worker is down. Each successful fallback logs only a count and a fixed message after commit, and the record keeps the worker's name (`fell_back_from`) through later rotations: the secret then appears in `secrets::move-to-backend`'s `in_file` and, named apart, in `fell_back`, and stays in vault.json until it is moved; moving it puts it back with the backend and clears the mark. A new secret is not sealed: when its worker cannot take it, the call fails and nothing is written.
 
 **`keep_in_vault`** lists name patterns (`*` matches any run of characters, as in `managers`) whose values are always sealed in vault.json, whatever `backend` says: a new secret, a rotation of one a worker kept until then (whose old item is dropped), and `move-to-backend`, which skips it and lists it in `kept_local`, not `in_file`. A `compare-and-set` of one a worker keeps still compares against the worker's value. Use it for the backend's own credentials, such as the 1Password service account token's key (`ONEPASSWORD_*_KEY`), which cannot live in the store it unlocks, and for any secret you would rather keep local. It is applied with `backend`, on a reload too; a write that was out at the worker when it changed starts over. One that is not a list of name patterns does not stop the worker: every value is then kept in vault.json, and a warning says so, until it is fixed.
 

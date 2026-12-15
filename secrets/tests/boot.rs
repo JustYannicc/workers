@@ -445,3 +445,96 @@ async fn check(signal: Option<&str>) {
         "{logs}"
     );
 }
+
+/// Run a real worker against the listing side of the fake engine. No
+/// backend is registered: migration and rollback need only the index.
+async fn list_names(binary: &std::path::Path, project: &std::path::Path) -> BTreeSet<String> {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let engine = support::fake_engine(move |frame| {
+        match frame["type"].as_str().unwrap_or_default() {
+            "invokefunction" if frame["invocation_id"].is_string() => {
+                let result = match frame["function_id"].as_str().unwrap() {
+                    "configuration::ensure" => json!({"action":"kept","entry":{"id":"secrets","value":frame["data"]["initial_value"]}}),
+                    "configuration::get" => json!({"value":{"data_dir":"data/secrets","backend":{"provider":"worker","worker":"sample-vault"}}}),
+                    "engine::workers::list" => json!({"workers":[{"id":CONSOLE,"name":"ade","namespace":"default"}]}),
+                    _ => panic!("unexpected request during listing"),
+                };
+                vec![reply(&frame, result)]
+            }
+            "registerfunction" if frame["id"] == "secrets::on-config-change" => {
+                vec![invocation(1, "secrets::list", json!({}), CONSOLE)]
+            }
+            "invocationresult" => {
+                tx.send(frame).unwrap();
+                vec![]
+            }
+            _ => vec![],
+        }
+    }).await;
+    let _worker = Worker(
+        Command::new(binary)
+            .env_clear()
+            .current_dir(project)
+            .env("III_URL", &engine.url)
+            .env("III_COMPOSE_DIR", project)
+            .env("HOME", project)
+            .env("XDG_CONFIG_HOME", project.join("xdg"))
+            .env("OTEL_ENABLED", "false")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let response = tokio::time::timeout(Duration::from_secs(10), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(response["error"].is_null());
+    response["result"]["secrets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|record| record["name"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[tokio::test]
+#[ignore = "set III_PREVIOUS_SECRETS_BIN to the previous worker binary"]
+async fn previous_binary_lists_the_same_names_after_restoring_the_kept_copy() {
+    use std::fs;
+    use std::path::Path;
+
+    let previous = std::env::var_os("III_PREVIOUS_SECRETS_BIN").unwrap();
+    let previous = Path::new(&previous).canonicalize().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path();
+    let index = project.join("data/secrets/vault.json");
+    fs::create_dir_all(index.parent().unwrap()).unwrap();
+    let mut vault =
+        json!({"version":2,"vault_id":"fixture","cipher":"xchacha20poly1305","secrets":{}});
+    for name in ["FIRST", "SECOND"] {
+        vault["secrets"][name] = json!({
+            "name":name,"consumers":[],"hint":"","fingerprint":"",
+            "created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z",
+            "nonce":"","ciphertext":"","backend":{"worker":"sample-vault","reference":format!("item-{name}")}
+        });
+    }
+    let bytes = serde_json::to_vec(&vault).unwrap();
+    fs::write(&index, &bytes).unwrap();
+    let before = list_names(&previous, project).await;
+    assert_eq!(
+        before,
+        BTreeSet::from(["FIRST".to_owned(), "SECOND".to_owned()])
+    );
+    assert_eq!(
+        list_names(Path::new(env!("CARGO_BIN_EXE_secrets")), project).await,
+        before
+    );
+    let upgraded: Value = serde_json::from_slice(&fs::read(&index).unwrap()).unwrap();
+    assert_eq!(upgraded["version"], 3);
+    let copy = index.with_file_name(upgraded["backend_index"]["pre_migration"].as_str().unwrap());
+    assert_eq!(fs::read(&copy).unwrap(), bytes);
+    fs::copy(&copy, &index).unwrap();
+    assert_eq!(list_names(&previous, project).await, before);
+    assert_eq!(fs::read(&index).unwrap(), bytes);
+}

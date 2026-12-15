@@ -246,13 +246,8 @@ impl<'a> Values<'a> {
             Ok(caller) => backend::delete(caller, &target, name, &remote.reference).await,
             Err(error) => Err(error),
         };
-        if let Err(error) = result {
-            tracing::warn!(
-                name,
-                worker = target.worker,
-                code = error.code,
-                "the worker that kept this secret's value did not drop it"
-            );
+        if result.is_err() {
+            tracing::warn!(count = 1, "backend item could not be dropped");
         }
     }
 }

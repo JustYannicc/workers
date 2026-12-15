@@ -114,7 +114,7 @@ struct State {
     keep_in_vault: Vec<String>,
     /// Loaded on first use; `None` again after a reconfiguration.
     vault: Option<Vault>,
-    upgrade_failed: bool,
+    writes_blocked: bool,
     key: Option<MasterKey>,
     /// Per shared variable; filled by the first scan.
     env_seen: HashMap<String, Seen>,
@@ -137,7 +137,7 @@ impl State {
             keep_in_vault,
             worker_held,
             vault: None,
-            upgrade_failed: false,
+            writes_blocked: false,
             key: None,
             env_seen: HashMap::new(),
         }
@@ -152,7 +152,7 @@ impl State {
                 Some(vault) => vault,
                 None => {
                     let vault = Vault::new();
-                    vault.save(&path)?;
+                    vault.create(&path)?;
                     tracing::info!(path = %path.display(), "created empty vault");
                     vault
                 }
@@ -162,7 +162,7 @@ impl State {
             self.vault = Some(vault);
         }
         let vault = self.vault.as_ref().expect("vault loaded above");
-        if !self.upgrade_failed
+        if !self.writes_blocked
             && vault.backend_index.is_none()
             && (self.backend.is_some() || vault.holds_worker_values())
         {
@@ -174,7 +174,7 @@ impl State {
                 });
             if let Err(error) = migration {
                 // Keep reads available. Only a fresh load can retry the upgrade.
-                self.upgrade_failed = true;
+                self.writes_blocked = true;
                 tracing::error!(
                     code = error.code,
                     "backend index migration failed; writes and backend inventory disabled"
@@ -193,6 +193,9 @@ impl State {
     fn key(&mut self, env: &EnvKey, create: bool) -> Result<&MasterKey, SecretsError> {
         if self.key.is_none() {
             let vault = self.vault()?.clone();
+            if create {
+                self.check_writable()?;
+            }
             let file = self.paths.key_path(&vault.vault_id);
             let loaded = keys::load_master_key(KeyRequest {
                 env,
@@ -207,7 +210,7 @@ impl State {
             {
                 tracing::info!(path = %file.display(), "created master key file");
             }
-            if vault.key_check.is_none() && !vault.secrets.is_empty() && !self.upgrade_failed {
+            if vault.key_check.is_none() && !vault.secrets.is_empty() && !self.writes_blocked {
                 let mut next = vault;
                 next.key_check = Some(loaded.key.key_check());
                 self.commit(next)?;
@@ -220,6 +223,7 @@ impl State {
     /// Reserve an id before asking the backend, including for a rotation or move.
     /// A crash after the reservation leaves that one write protected indefinitely.
     fn reserve(&mut self, worker: &str) -> Result<WriteFence, SecretsError> {
+        check_owner(worker)?;
         let mut next = self.vault()?.clone();
         let index = next
             .backend_index
@@ -230,11 +234,6 @@ impl State {
             .pending_writes
             .insert(fence.write_id.clone(), worker.to_owned());
         self.commit(next)?;
-        #[cfg(unix)]
-        if fsutil::sync_dir(&self.paths.data_dir).is_err() {
-            self.cancel(&fence, worker);
-            return Err(SecretsError::vault("pending write could not be synced"));
-        }
         Ok(fence)
     }
 
@@ -249,10 +248,23 @@ impl State {
         }
     }
 
-    fn commit(&mut self, mut next: Vault) -> Result<(), SecretsError> {
-        if self.upgrade_failed {
-            return Err(SecretsError::vault("backend index migration failed"));
+    /// Check before external writes and again at commit. In particular never
+    /// let a cached snapshot overwrite a missing or replaced data volume.
+    fn check_writable(&self) -> Result<(), SecretsError> {
+        if self.writes_blocked {
+            return Err(SecretsError::vault(
+                "vault writes are disabled until reload",
+            ));
         }
+        let disk = Vault::load(&self.paths.vault_path())?;
+        if disk.is_none() || self.vault != disk {
+            return Err(SecretsError::vault("the vault changed on disk"));
+        }
+        Ok(())
+    }
+
+    fn commit(&mut self, mut next: Vault) -> Result<(), SecretsError> {
+        self.check_writable()?;
         if next.key_check.is_none()
             && !next.secrets.is_empty()
             && let Some(key) = &self.key
@@ -260,23 +272,21 @@ impl State {
             next.key_check = Some(key.key_check());
         }
         if let Some(index) = &mut next.backend_index {
-            // Never write a cached identity back over a missing or replaced volume.
-            let disk = Vault::load(&self.paths.vault_path())?;
-            if !self
-                .vault
-                .as_ref()
-                .zip(disk.as_ref())
-                .is_some_and(|(live, disk)| live.same_index(disk))
-            {
-                return Err(SecretsError::vault("the backend index changed on disk"));
-            }
             index.record_count = next.secrets.len();
         }
         next.version = next.format_version();
-        next.save(&self.paths.vault_path())?;
+        next.replace(&self.paths.vault_path())?;
         self.worker_held
             .store(next.holds_worker_values(), Ordering::Relaxed);
         self.vault = Some(next);
+        // The rename has already happened. Keep both backend items if
+        // durability is uncertain, and refuse more writes until reload.
+        if fsutil::sync_parent(&self.paths.vault_path()).is_err() {
+            self.writes_blocked = true;
+            return Err(SecretsError::vault(
+                "vault replaced but directory sync failed",
+            ));
+        }
         Ok(())
     }
 }
@@ -476,7 +486,15 @@ fn commit_write(
     // before dropped; if it cannot, the new item is dropped and the old one
     // kept. The caller drops either in the background, once the vault lock
     // is released.
-    state.commit(next)?;
+    if let Err(error) = state.commit(next) {
+        if state.writes_blocked {
+            *to_drop = None;
+        }
+        return Err(error);
+    }
+    if matches!(placed, Placed::FellBack(_)) {
+        tracing::warn!(count = 1, "backend unavailable; replacement sealed locally");
+    }
     *to_drop = before
         .filter(|before| new_item.as_ref() != Some(before))
         .map(|remote| Orphan {
@@ -523,18 +541,11 @@ fn still_placed(
     Ok(Values::at(record, name, &keep_in_vault, remotes).worker() == Some(remote.worker.as_str()))
 }
 
-/// Log that `name`'s new value is sealed in vault.json because the worker
-/// that keeps the secret could not take it (never the value), and say so on
-/// the record.
-fn fell_back(name: &str, values: &Values<'_>, error: &SecretsError) -> Placed {
-    let worker = values.worker().unwrap_or_default();
-    tracing::warn!(
-        name,
-        worker,
-        code = error.code,
-        "the worker that keeps this secret could not take its new value; it is sealed in vault.json until it is moved again"
-    );
-    Placed::FellBack(worker.to_owned())
+fn check_owner(worker: &str) -> Result<(), SecretsError> {
+    if !crate::backend::valid_owner(worker) {
+        return Err(SecretsError::vault("invalid backend owner"));
+    }
+    Ok(())
 }
 
 /// A write that found its vault, or the worker its value belongs with,
@@ -610,8 +621,8 @@ fn note_resolution(state: &mut State, name: &str, caller: Option<&str>) {
         record.last_resolved_at = Some(now());
         record.last_resolved_by = caller.map(str::to_owned);
     }
-    if let Err(error) = state.commit(next) {
-        tracing::warn!(error = %error, "could not record the resolution");
+    if state.commit(next).is_err() {
+        tracing::warn!(count = 1, "could not record the resolution");
     }
 }
 
@@ -806,13 +817,10 @@ impl Store {
             };
             match committed_in {
                 Some(dir) => {
-                    if let Err(error) = fsutil::sync_dir(&dir) {
+                    if fsutil::sync_dir(&dir).is_err() {
                         tracing::warn!(
-                            name,
-                            worker = remote.worker,
-                            code = codes::VAULT_ERROR,
-                            error = %error.kind(),
-                            "left this secret's old value in the worker that keeps it: the vault update that stopped using it is not known to be durable"
+                            count = 1,
+                            "old backend item retained because durability is uncertain"
                         );
                         return;
                     }
@@ -823,10 +831,8 @@ impl Store {
                     let mut state = state.lock().await;
                     if !state.vault().is_ok_and(|vault| !in_use(vault, &remote)) {
                         tracing::warn!(
-                            name,
-                            worker = remote.worker,
-                            code = codes::BACKEND_ERROR,
-                            "left an item a write did not use in the worker that keeps it: a record may point at it"
+                            count = 1,
+                            "unused backend item retained because it may be referenced"
                         );
                         return;
                     }
@@ -1012,6 +1018,8 @@ impl Store {
             if let Values::File = values {
                 return self.finish_write(guard, write, Placed::Sealed);
             }
+            check_owner(values.worker().expect("worker placement"))?;
+            guard.check_writable()?;
             // The key must be there before a worker is asked.
             guard.key(&self.env_key, true)?;
             let paths = guard.paths.clone();
@@ -1027,9 +1035,8 @@ impl Store {
                 // later. A new secret is not: it fails, as does one deleted
                 // meanwhile, which would now be new.
                 Err(error)
-                    if current
-                        .as_ref()
-                        .is_some_and(|record| record.backend.is_some()) =>
+                    if let Some(remote) =
+                        current.as_ref().and_then(|record| record.backend.as_ref()) =>
                 {
                     let mut guard = self.state.lock().await;
                     let exists = guard.paths == paths
@@ -1039,7 +1046,7 @@ impl Store {
                     if !exists {
                         return Err(error);
                     }
-                    let placed = fell_back(name, &values, &error);
+                    let placed = Placed::FellBack(remote.worker.clone());
                     return self.finish_write(guard, write, placed);
                 }
                 Err(error) => return Err(error),
@@ -1162,6 +1169,8 @@ impl Store {
                 .deadline(started)
                 .map(|own| kept.map_or(own, |kept| kept.min(own)));
             kept = deadline;
+            check_owner(held_by.worker().expect("worker placement"))?;
+            guard.check_writable()?;
             // The key must be there before a worker is asked.
             guard.key(&self.env_key, true)?;
             let paths = guard.paths.clone();
@@ -1387,7 +1396,7 @@ impl Store {
             return Sealed::Done(why.into_error().map_or(Ok(None), Err));
         }
         let placed = match &why {
-            Seal::Refused(error) => fell_back(write.name, values, error),
+            Seal::Refused(_) => Placed::FellBack(values.worker().unwrap_or_default().to_owned()),
             Seal::KeptInVault => Placed::Sealed,
         };
         Sealed::Done(
@@ -1455,6 +1464,7 @@ impl Store {
         if kept_in_vault(&guard.keep_in_vault, name) {
             return Ok(MoveOutcome::KeptInVault);
         }
+        guard.check_writable()?;
         let value = Values::File.get(&mut guard, &self.env_key, &record).await?;
         let paths = guard.paths.clone();
         drop(guard);
@@ -1513,7 +1523,9 @@ impl Store {
             guard.commit(next)
         };
         if let Err(error) = commit() {
-            self.abandon(guard, name, remote, &fence);
+            if !guard.writes_blocked {
+                self.abandon(guard, name, remote, &fence);
+            }
             return Err(error);
         }
         self.seen.put(&remote, &value);
@@ -1626,12 +1638,7 @@ impl Store {
             .map_err(|_| invalid())?
             .ok_or_else(invalid)?;
         // A stale or incomplete file must not make a live item look unused.
-        if state.upgrade_failed
-            || state
-                .vault
-                .as_ref()
-                .is_some_and(|live| !live.same_index(&disk))
-        {
+        if state.writes_blocked || state.vault.as_ref().is_some_and(|live| live != &disk) {
             return Err(invalid());
         }
         // A removed reference must not reappear after a crash.
@@ -1920,7 +1927,18 @@ impl Store {
         let before = source.read_one(name).map(|found| digest(&found.value));
         let mut next = state.vault()?.clone();
         if let Some(value) = value {
-            source.write(name, value)?;
+            state.check_writable()?;
+            let prepared = source.prepare(name, value)?;
+            // A crash between two file replacements must never hand the new
+            // value to the old readers, or the old value to the new ones.
+            if let (Some(old), Some(readers)) = (next.env.get(name), consumers.as_ref())
+                && old.consumers != *readers
+            {
+                let mut closed = next.clone();
+                closed.env.remove(name);
+                state.commit(closed)?;
+            }
+            prepared.write()?;
         }
         let current = source.read_one(name);
         let seen = current.as_ref().map(|found| digest(&found.value));
@@ -2055,8 +2073,8 @@ impl Store {
             grant.last_resolved_at = Some(now());
             grant.last_resolved_by = caller.map(str::to_owned);
         }
-        if let Err(error) = state.commit(next) {
-            tracing::warn!(error = %error, "could not record the resolution");
+        if state.commit(next).is_err() {
+            tracing::warn!(count = 1, "could not record the resolution");
         }
         Ok(value.value)
     }
@@ -3254,6 +3272,17 @@ mod tests {
             .set("LOCAL", &VALUE.into(), Some(vec!["w".into()]), None)
             .await
             .unwrap();
+        original
+            .set_env(
+                "SHARED",
+                Some(&VALUE.into()),
+                Some(vec!["old".into()]),
+                None,
+            )
+            .await
+            .unwrap();
+        let env = dotenv(&fx);
+        let before = std::fs::read(&env).unwrap();
         let path = fx.paths.vault_path();
         let old = Vault::load(&path).unwrap().unwrap();
         let bytes = std::fs::read(&path).unwrap();
@@ -3282,9 +3311,125 @@ mod tests {
                 .code,
             codes::VAULT_ERROR
         );
+        assert_eq!(
+            again
+                .set_env(
+                    "SHARED",
+                    Some(&"replacement".into()),
+                    Some(vec!["new".into()]),
+                    None
+                )
+                .await
+                .unwrap_err()
+                .code,
+            codes::VAULT_ERROR
+        );
+        assert_eq!(std::fs::read(&env).unwrap(), before);
+        assert_eq!(
+            again
+                .resolve_env("SHARED", Some("old"))
+                .await
+                .unwrap()
+                .expose(),
+            VALUE
+        );
+        assert!(again.resolve_env("SHARED", Some("new")).await.is_err());
         assert!(backend.calls.lock().unwrap().is_empty());
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
         assert_eq!(std::fs::read(&copy).unwrap(), b"incomplete");
+    }
+
+    #[tokio::test]
+    async fn a_failed_upgrade_of_an_empty_vault_does_not_create_a_key_or_environment_file() {
+        let fx = fixture();
+        let path = fx.paths.vault_path();
+        let old = Vault::new();
+        old.create(&path).unwrap();
+        let key = fx.paths.key_path(&old.vault_id).unwrap();
+        let copy = crate::vault_backup::before_upgrade(&path, &old).unwrap();
+        std::fs::write(path.with_file_name(copy), b"damaged").unwrap();
+        let (store, backend) = stand_in_store(&fx).await;
+        assert!(store.set("A", &VALUE.into(), None, None).await.is_err());
+        assert!(
+            store
+                .set_env("A", Some(&VALUE.into()), None, None)
+                .await
+                .is_err()
+        );
+        assert!(!key.exists());
+        assert!(!dotenv(&fx).exists());
+        assert!(backend.calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_empty_file_is_never_initialized() {
+        let fx = fixture();
+        let path = fx.paths.vault_path();
+        std::fs::create_dir_all(&fx.paths.data_dir).unwrap();
+        std::fs::write(&path, b"").unwrap();
+        let (store, _) = stand_in_store(&fx).await;
+        assert_eq!(store.open().await.unwrap_err().code, codes::VAULT_ERROR);
+        assert!(std::fs::read(path).unwrap().is_empty());
+        assert_eq!(std::fs::read_dir(&fx.paths.data_dir).unwrap().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_dangling_or_resolved_symlink_is_never_a_vault() {
+        let fx = fixture();
+        let path = fx.paths.vault_path();
+        let target = path.with_file_name("target");
+        std::fs::create_dir_all(&fx.paths.data_dir).unwrap();
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        for exists in [false, true] {
+            if exists {
+                Vault::new().create(&target).unwrap();
+            }
+            let (store, _) = stand_in_store(&fx).await;
+            assert_eq!(store.open().await.unwrap_err().code, codes::VAULT_ERROR);
+            assert_eq!(std::fs::read_link(&path).unwrap(), target);
+            assert_eq!(target.exists(), exists);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_damaged_owner_cannot_reserve_or_poison_the_next_load() {
+        let fx = fixture();
+        let (store, _) = stand_in_store(&fx).await;
+        store.set("A", &VALUE.into(), None, None).await.unwrap();
+        let path = fx.paths.vault_path();
+        let mut damaged = vault_json(&fx);
+        damaged["secrets"]["A"]["backend"]["worker"] = "".into();
+        damaged.as_object_mut().unwrap().remove("backend_index");
+        damaged["version"] = 2.into();
+        std::fs::write(&path, serde_json::to_vec(&damaged).unwrap()).unwrap();
+        let (again, backend) = stand_in_store(&fx).await;
+        assert_eq!(again.open().await.unwrap(), 1);
+        let before = std::fs::read(&path).unwrap();
+        assert_eq!(
+            again
+                .set("A", &"replacement".into(), None, None)
+                .await
+                .unwrap_err()
+                .code,
+            codes::VAULT_ERROR
+        );
+        assert!(again.state.lock().await.reserve(" ").is_err());
+        assert!(backend.calls.lock().unwrap().is_empty());
+        let mut bad = Vault::load(&path).unwrap().unwrap();
+        bad.backend_index
+            .as_mut()
+            .unwrap()
+            .pending_writes
+            .insert(uuid::Uuid::new_v4().to_string(), String::new());
+        assert!(bad.save(&path).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        let (cold, _) = stand_in_store(&fx).await;
+        assert_eq!(cold.open().await.unwrap(), 1);
+        assert_eq!(
+            vault_json(&fx)["backend_index"]["pending_writes"],
+            serde_json::json!({})
+        );
     }
 
     #[tokio::test]
@@ -3512,7 +3657,8 @@ mod tests {
         disk.save(&path).unwrap();
         assert_eq!(read().await.unwrap_err().code, codes::VAULT_ERROR);
         disk.secrets.clear();
-        disk.save(&path).unwrap();
+        assert!(disk.save(&path).is_err());
+        std::fs::write(&path, serde_json::to_vec(&disk).unwrap()).unwrap();
         assert_eq!(read().await.unwrap_err().code, codes::VAULT_ERROR);
         Vault::new().save(&path).unwrap();
         assert_eq!(read().await.unwrap_err().code, codes::VAULT_ERROR);
@@ -3837,14 +3983,42 @@ mod tests {
         let fx = fixture();
         let (store, stand_in) = stand_in_store(&fx).await;
         store.set("A", &VALUE.into(), None, None).await.unwrap();
-        let result = with_unsaveable_vault(&fx, store.set("B", &VALUE.into(), None, None)).await;
-        assert_eq!(result.unwrap_err().code, codes::VAULT_ERROR);
-        assert!(store.get("B").await.unwrap().is_none());
-        // Only A's item is left in the worker.
-        eventually("B's unsaved item to be dropped", || {
-            stand_in.items.lock().unwrap().len() == 1
+        let live = reference_of(&store, "A").await;
+        let store = std::sync::Arc::new(store);
+        let mut writer = None;
+        let gate = held(&stand_in, "put", async {
+            let store = store.clone();
+            writer = Some(tokio::spawn(async move {
+                store.set("B", &VALUE.into(), None, None).await
+            }));
         })
         .await;
+        let result = with_unsaveable_vault(&fx, async {
+            gate.notify_one();
+            writer.unwrap().await.unwrap()
+        })
+        .await;
+        assert_eq!(result.unwrap_err().code, codes::VAULT_ERROR);
+        assert!(store.get("B").await.unwrap().is_none());
+        eventually("the backend to drop the unsaved item", || {
+            stand_in
+                .calls
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|call| call.ends_with("::delete"))
+                && stand_in.items.lock().unwrap().len() == 1
+        })
+        .await;
+        assert_eq!(stand_in.value(&live).as_deref(), Some(VALUE));
+        assert_eq!(
+            stand_in.calls.lock().unwrap().as_slice(),
+            [
+                "vault-keeper::secrets::put",
+                "vault-keeper::secrets::put",
+                "vault-keeper::secrets::delete"
+            ]
+        );
     }
 
     #[tokio::test]
@@ -4262,6 +4436,53 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn failed_directory_sync_after_put_retains_both_items_and_blocks_writes() {
+        use std::os::unix::fs::PermissionsExt;
+        let fx = fixture();
+        let dir = &fx.paths.data_dir;
+        let (store, backend) = stand_in_store(&fx).await;
+        store.set("A", &VALUE.into(), None, None).await.unwrap();
+        let before = reference_of(&store, "A").await;
+        let store = std::sync::Arc::new(store);
+        let mut writer = None;
+        let gate = held(&backend, "put", async {
+            let store = store.clone();
+            writer = Some(tokio::spawn(async move {
+                store.set("A", &"replacement".into(), None, None).await
+            }));
+        })
+        .await;
+        let mode =
+            |mode| std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).unwrap();
+        mode(0o300);
+        let can_sync = std::fs::File::open(dir).is_ok();
+        gate.notify_one();
+        let result = writer.unwrap().await.unwrap();
+        mode(0o700);
+        if can_sync {
+            return; // Root can still open the directory.
+        }
+        assert_eq!(result.unwrap_err().code, codes::VAULT_ERROR);
+        let after = reference_of(&store, "A").await;
+        assert_ne!(before, after);
+        assert_eq!(
+            vault_json(&fx)["secrets"]["A"]["backend"]["reference"],
+            after
+        );
+        assert!(store.delete("A").await.is_err());
+        assert!(
+            store
+                .backend_references(Some("vault-keeper"))
+                .await
+                .is_err()
+        );
+        tokio::task::yield_now().await;
+        assert_eq!(backend.value(&before).as_deref(), Some(VALUE));
+        assert_eq!(backend.value(&after).as_deref(), Some("replacement"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn an_old_item_is_dropped_only_once_the_vault_update_is_durable() {
         use std::os::unix::fs::PermissionsExt;
         let fx = fixture();
@@ -4292,38 +4513,28 @@ mod tests {
         // The drops run on this test's thread while it sleeps.
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         mode(0o700).unwrap();
-        rotated.unwrap();
-        assert!(deleted.unwrap().is_some());
-        // Both old items are left where they are, not dropped.
-        assert_eq!(stand_in.value(&a).as_deref(), Some(VALUE));
-        assert_eq!(stand_in.value(&b).as_deref(), Some(VALUE));
-        assert!(
-            !stand_in
-                .calls
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|call| call.ends_with("::delete"))
-        );
-        assert_eq!(
-            store.resolve("A", Some("w")).await.unwrap().expose(),
-            "x-rotated-value-1"
-        );
-        // Without a durable reservation the backend was never asked: the
-        // rotation was sealed locally. Move it once the directory syncs.
-        assert!(sealed_in_vault(&store, "A").await);
+        assert_eq!(rotated.unwrap_err().code, codes::VAULT_ERROR);
+        assert_eq!(deleted.unwrap_err().code, codes::VAULT_ERROR);
         assert!(
             store
                 .backend_references(Some("vault-keeper"))
                 .await
-                .unwrap()
-                .pending_writes
-                .is_empty()
+                .is_err()
         );
-        assert_eq!(
-            store.move_to_backend("A").await.unwrap(),
-            MoveOutcome::Moved
-        );
+        assert_eq!(stand_in.value(&a).as_deref(), Some(VALUE));
+        assert_eq!(stand_in.value(&b).as_deref(), Some(VALUE));
+        assert_eq!(stand_in.calls.lock().unwrap().len(), 2);
+        // The reservation rename succeeded but could not be synced. No
+        // backend call followed it. A reload sees both original references.
+        let store = Store::new(fx.paths.clone(), EnvKey::default()).with_caller(stand_in.clone());
+        store.set_backend(Some(keeper("vault-keeper"))).await;
+        assert_eq!(store.open().await.unwrap(), 2);
+        assert_eq!(reference_of(&store, "A").await, a);
+        assert_eq!(reference_of(&store, "B").await, b);
+        store
+            .set("A", &"x-rotated-value-1".into(), None, None)
+            .await
+            .unwrap();
         let second = reference_of(&store, "A").await;
         store
             .set("A", &"x-rotated-value-2".into(), None, None)

@@ -182,6 +182,12 @@ pub fn load_master_key(request: KeyRequest<'_>) -> Result<LoadedKey, SecretsErro
                     tracing::warn!(path = %file.display(), error = %error, "could not narrow key file permissions");
                 }
                 verify(&key, request.key_check, &file.display().to_string())?;
+                // A prior create may have linked the file but failed to sync
+                // the directory. Retry before sealing the first record.
+                if request.create {
+                    fsutil::sync_parent(file)
+                        .map_err(|_| SecretsError::key("key directory could not be synced"))?;
+                }
                 return Ok(LoadedKey {
                     key,
                     source: KeySource::File(file.to_path_buf()),
@@ -379,6 +385,29 @@ mod tests {
                 fsutil::DIR_MODE
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_key_left_by_a_failed_sync_must_be_durable_before_first_use() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("keys");
+        let file = dir.join("vault.key");
+        let env = EnvKey::default();
+        std::fs::create_dir(&dir).unwrap();
+        let mode =
+            |bits| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(bits)).unwrap();
+        mode(0o300);
+        if std::fs::File::open(&dir).is_ok() {
+            mode(0o700);
+            return;
+        }
+        assert!(load_master_key(request(&env, &file)).is_err());
+        assert!(file.is_file());
+        assert!(load_master_key(request(&env, &file)).is_err());
+        mode(0o700);
+        assert!(!load_master_key(request(&env, &file)).unwrap().created);
     }
 
     #[test]

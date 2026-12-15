@@ -77,7 +77,7 @@ fn random_id(id: &str) -> bool {
         .is_ok_and(|uuid| uuid.get_version_num() == 4 && uuid.to_string() == id)
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Vault {
     pub version: u32,
     /// Random, not secret: names the default key file.
@@ -97,7 +97,7 @@ pub struct Vault {
 
 /// Who may resolve one environment variable through `env://NAME`. The value
 /// stays in `.env` or the worker's environment.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EnvGrant {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -112,7 +112,7 @@ pub struct EnvGrant {
     pub last_resolved_by: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SecretRecord {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -180,17 +180,13 @@ impl Vault {
     /// cannot be parsed is an error, never an empty vault: the next write
     /// would otherwise destroy every stored value.
     pub fn load(path: &Path) -> Result<Option<Self>, SecretsError> {
-        let raw = match std::fs::read(path) {
-            Ok(raw) => raw,
+        match std::fs::symlink_metadata(path) {
+            Ok(metadata) if metadata.is_file() => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => {
-                return Err(SecretsError::vault(format!(
-                    "vault {} could not be read: {}",
-                    path.display(),
-                    error.kind()
-                )));
-            }
-        };
+            _ => return Err(SecretsError::vault("vault must be a regular file")),
+        }
+        let raw =
+            std::fs::read(path).map_err(|_| SecretsError::vault("vault could not be read"))?;
         let vault: Self = serde_json::from_slice(&raw).map_err(|error| {
             SecretsError::vault(format!(
                 "vault {} is not valid ({:?} error at line {}); fix or move it aside",
@@ -224,18 +220,6 @@ impl Vault {
         }
     }
 
-    pub fn same_index(&self, other: &Self) -> bool {
-        self.vault_id == other.vault_id
-            && self.backend_index == other.backend_index
-            && self.secrets.len() == other.secrets.len()
-            && self.secrets.iter().all(|(name, record)| {
-                other
-                    .secrets
-                    .get(name)
-                    .is_some_and(|other| other.backend == record.backend)
-            })
-    }
-
     /// Once upgraded, never silently drop the store identity or pending writes.
     pub fn format_version(&self) -> u32 {
         if self.backend_index.is_some() {
@@ -247,17 +231,34 @@ impl Vault {
         }
     }
 
-    pub fn save(&self, path: &Path) -> Result<(), SecretsError> {
+    fn encoded(&self, path: &Path) -> Result<Vec<u8>, SecretsError> {
+        self.validate(path)?;
         let mut json = serde_json::to_vec_pretty(self)
             .map_err(|_| SecretsError::vault("vault could not be serialized"))?;
         json.push(b'\n');
-        fsutil::write_private_atomic(path, &json).map_err(|error| {
-            SecretsError::vault(format!(
-                "vault {} could not be written: {}",
-                path.display(),
-                error.kind()
-            ))
-        })
+        Ok(json)
+    }
+
+    pub fn create(&self, path: &Path) -> Result<(), SecretsError> {
+        match fsutil::create_private_exclusive(path, &self.encoded(path)?) {
+            Ok(true) => Ok(()),
+            _ => Err(SecretsError::vault(
+                "could not create a new vault exclusively",
+            )),
+        }
+    }
+
+    pub fn save(&self, path: &Path) -> Result<(), SecretsError> {
+        self.replace(path)?;
+        fsutil::sync_parent(path).map_err(|_| SecretsError::vault("vault directory sync failed"))
+    }
+
+    /// Replace the file. State::commit publishes the same snapshot in memory
+    /// before syncing the directory, so a sync failure cannot trigger a
+    /// rollback of a backend item that the new file already references.
+    pub(crate) fn replace(&self, path: &Path) -> Result<(), SecretsError> {
+        fsutil::replace_private(path, &self.encoded(path)?)
+            .map_err(|_| SecretsError::vault("vault could not be written"))
     }
 
     fn validate(&self, path: &Path) -> Result<(), SecretsError> {
@@ -266,10 +267,9 @@ impl Vault {
             (VAULT_VERSION_WITH_INDEX, Some(index))
                 if random_id(&index.store_id)
                     && index.record_count == self.secrets.len()
-                    && index
-                        .pending_writes
-                        .iter()
-                        .all(|(id, worker)| random_id(id) && !worker.trim().is_empty()) => {}
+                    && index.pending_writes.iter().all(|(id, worker)| {
+                        random_id(id) && crate::backend::valid_owner(worker)
+                    }) => {}
             (VAULT_VERSION..=VAULT_VERSION_WITH_INDEX, _) => {
                 return Err(SecretsError::vault("incomplete backend index"));
             }

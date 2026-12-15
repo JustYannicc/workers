@@ -32,12 +32,18 @@ pub fn ensure_private_dir(dir: &Path) -> io::Result<()> {
 
 /// Replace `path` with `bytes` atomically, owner-only.
 pub fn write_private_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    replace_private(path, bytes)?;
+    sync_parent(path)
+}
+
+/// Publish the replacement. The caller must sync the parent after updating
+/// its view of the file: a failed sync cannot undo a successful rename.
+pub fn replace_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let tmp = write_temp(path, bytes)?;
     if let Err(error) = fs::rename(&tmp, path) {
         let _ = fs::remove_file(&tmp);
         return Err(error);
     }
-    sync_parent(path);
     Ok(())
 }
 
@@ -49,14 +55,13 @@ pub fn create_private_exclusive(path: &Path, bytes: &[u8]) -> io::Result<bool> {
     let outcome = match fs::hard_link(&tmp, path) {
         Ok(()) => Ok(true),
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(false),
-        // Filesystems without hard links: check-then-rename. Only another
-        // secrets worker on the same vault could race this window.
-        Err(_) if !path.exists() => fs::rename(&tmp, path).map(|()| true),
-        Err(_) => Ok(false),
+        // Never replace a concurrent creator's file on a filesystem
+        // without hard links.
+        Err(error) => Err(error),
     };
     let _ = fs::remove_file(&tmp);
     if matches!(outcome, Ok(true)) {
-        sync_parent(path);
+        sync_parent(path)?;
     }
     outcome
 }
@@ -128,14 +133,16 @@ pub fn sync_dir(_dir: &Path) -> io::Result<()> {
     ))
 }
 
-/// Persist the rename itself. Best effort: not every platform can open a
-/// directory for syncing.
-fn sync_parent(path: &Path) {
-    if let Some(dir) = path.parent()
-        && let Ok(handle) = File::open(dir)
-    {
-        let _ = handle.sync_all();
-    }
+/// Persist the directory entry on platforms that support directory sync.
+pub fn sync_parent(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    sync_dir(
+        path.parent()
+            .ok_or_else(|| io::Error::other("no parent directory"))?,
+    )?;
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
 }
 
 #[cfg(test)]
