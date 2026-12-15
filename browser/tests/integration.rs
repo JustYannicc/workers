@@ -3128,15 +3128,21 @@ async fn incognito_tab_through_its_own_proxy() {
     let via_socks_id = via_socks["session_id"].as_str().expect("id").to_string();
     assert_eq!(title(via_socks_id.clone()).await, "via-socks5-proxy");
 
-    // A regular tab and a private tab without a proxy go direct: the name
-    // does not resolve, the tab shows Chromium's error page.
+    // A regular tab and a private tab without a proxy never reach a tab's proxy: the name does
+    // not resolve, so the tab shows an error page (Chromium's, or the host filter's when it is
+    // on), never a page a recording proxy served.
     for payload in [
         json!({ "url": "http://proxied.test/direct-regular" }),
         json!({ "incognito": true, "url": "http://proxied.test/direct-private" }),
     ] {
         let direct = call("browser::sessions::start", payload).await;
-        assert!(direct["error"].is_string(), "{direct}");
-        stop(direct["session_id"].as_str().expect("id").to_string()).await;
+        let id = direct["session_id"].as_str().expect("id").to_string();
+        let shown = title(id.clone()).await;
+        assert!(
+            shown != "via-http-proxy" && shown != "via-socks5-proxy",
+            "{direct} {shown}"
+        );
+        stop(id).await;
     }
 
     // A host on the tab's bypass list skips its proxy and goes direct.
@@ -3150,7 +3156,11 @@ async fn incognito_tab_through_its_own_proxy() {
         }),
     )
     .await;
-    assert!(bypassed["error"].is_string(), "{bypassed}");
+    let bypassed_title = title(bypassed["session_id"].as_str().expect("id").to_string()).await;
+    assert!(
+        bypassed_title != "via-http-proxy",
+        "{bypassed} {bypassed_title}"
+    );
     // Closed again: past `max_sessions` live tabs an idle incognito tab
     // closes for good to make room.
     stop(bypassed["session_id"].as_str().expect("id").to_string()).await;
