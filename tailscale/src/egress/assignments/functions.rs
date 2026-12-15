@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::traffic::{self, Running, Traffic};
-use super::{Assignment, WhenDown, problem};
+use super::{Assignment, WhenDown, problem, refuse_routed_caller};
 use crate::egress::Egress;
 use crate::egress::routes::{FIRST_PROXY_PORT, free_from, proxy_ports_of, store_settings, stored};
 
@@ -159,6 +159,7 @@ pub fn list(egress: &Egress, _: ListAssignmentsInput) -> ListAssignmentsOutput {
 pub async fn set(egress: &Egress, input: AssignInput) -> Result<AssignmentEntry, String> {
     let worker = input.worker.trim().to_string();
     let settings = egress.settings();
+    let caller = refuse_routed_caller(&settings.egress)?;
     let own = settings.egress.assignments.get(&worker);
     let assignment = Assignment {
         route: input.route.trim().to_string(),
@@ -220,12 +221,14 @@ pub async fn set(egress: &Egress, input: AssignInput) -> Result<AssignmentEntry,
         route["direct_socks5_port"] = json!(socks5);
         route["direct_http_port"] = json!(http);
     }
+    egress.note_caller(&worker, caller);
     store_settings(egress, value).await?;
     Ok(entry(egress, &worker, &assignment))
 }
 
 pub async fn remove(egress: &Egress, input: UnassignInput) -> Result<UnassignOutput, String> {
     let worker = input.worker.trim().to_string();
+    let caller = refuse_routed_caller(&egress.settings().egress)?;
     if !egress.settings().egress.assignments.contains_key(&worker) {
         return Err(format!(
             "unknown_assignment: `{worker}` has no egress assignment; it is not routed"
@@ -235,6 +238,7 @@ pub async fn remove(egress: &Egress, input: UnassignInput) -> Result<UnassignOut
     if let Some(assignments) = value["egress"]["assignments"].as_object_mut() {
         assignments.remove(&worker);
     }
+    egress.note_caller(&worker, caller);
     store_settings(egress, value).await?;
     Ok(UnassignOutput {
         worker,

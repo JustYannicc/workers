@@ -1,5 +1,5 @@
-//! `tailscale::egress::status`, `tailscale::egress::verify` and the
-//! `tailscale::egress::on-changed` event.
+//! `tailscale::egress::status`, `tailscale::egress::verify`, and the
+//! `tailscale::egress::on-changed` and `tailscale::egress::on-assignment-changed` events.
 
 use std::sync::Arc;
 
@@ -12,6 +12,7 @@ use super::assignments::functions::{
     self as assignments, AssignInput, AssignmentEntry, ListAssignmentsInput, ListAssignmentsOutput,
     UnassignInput, UnassignOutput,
 };
+use super::assignments::loosened::{self, AssignmentChanged};
 use super::exit_address::{self, Expected, ExpectedBy};
 use super::routes::{
     self, ListInput, ListOutput, RemoveInput, RemoveOutput, RouteSummary, SetInput,
@@ -22,12 +23,14 @@ use crate::functions::{FunctionSpec, spec};
 pub const STATUS_ID: &str = "tailscale::egress::status";
 pub const VERIFY_ID: &str = "tailscale::egress::verify";
 pub const ON_CHANGED_ID: &str = "tailscale::egress::on-changed";
+pub const ON_ASSIGNMENT_CHANGED_ID: &str = "tailscale::egress::on-assignment-changed";
 pub const USE_ID: &str = "tailscale::egress::use";
 
 const STATUS_DESC: &str = "Whether an egress route is up: its own userspace node runs, its exit node is in use and online. Returns the route's proxy (socks5h on loopback), which forwards only while the route is up and refuses otherwise, so traffic never leaves directly. `listening` says the worker holds the route's ports, bound as soon as the route is defined, so nothing else on the host answers there. Call it before sending through the route; when `up` is false, `reason` says why.";
 const VERIFY_DESC: &str = "Fetch the check page through an egress route and report the public address it saw, so a caller knows its traffic leaves at the exit node. The address must be one of the route's `expect_addresses`, or, when that list is empty, a public endpoint the route's own node sees for its exit node; `expected_by` says which. The page is also fetched straight from this machine (`direct_address`). `ok` is false when the route is down, the fetch fails, the address matches neither, nothing can prove it (an empty list never passes on its own), or the route's address is this machine's own, so the exit node cannot be told apart.";
 const USE_DESC: &str = "Send an egress route through one of its exit nodes by hand, whatever its order says, for hold_minutes (default 60); exit_node null hands the route back to its settings. The address the route's traffic leaves from changes; while that node is down the route stays down.";
 const ON_CHANGED_DESC: &str = "Called with an egress route's state whenever it changes (up or down, exit node, reason). Observe it; only this worker calls it.";
+const ON_ASSIGNMENT_CHANGED_DESC: &str = "Called whenever a change loosens a worker's routing: its assignment removed (`removed`), its `on_down` set to `direct` (`on_down_direct`), or its `allow_direct` grown (`allow_direct_added`), however the change was made, with the assignment before and after, the worker that called `assignments::set` or `::remove` when it came through them, and when it was written. Observe it; only this worker calls it.";
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct RouteInput {
@@ -95,41 +98,65 @@ pub fn catalog() -> Vec<FunctionSpec> {
         ),
         spec::<AssignInput, AssignmentEntry>(assignments::SET_ID, assignments::SET_DESC),
         spec::<UnassignInput, UnassignOutput>(assignments::REMOVE_ID, assignments::REMOVE_DESC),
+        spec::<RouteState, RouteState>(ON_CHANGED_ID, ON_CHANGED_DESC),
+        spec::<AssignmentChanged, AssignmentChanged>(
+            ON_ASSIGNMENT_CHANGED_ID,
+            ON_ASSIGNMENT_CHANGED_DESC,
+        ),
     ]
 }
 
-/// The emitter for `tailscale::egress::on-changed`: a fire-and-forget call, skipped while nobody observes.
-pub fn register_event(iii: &IIIClient) -> Emit {
+/// Registers the private event `id`, carrying a `T`, and returns its emitter: a fire-and-forget
+/// call, skipped while nobody observes.
+fn register_private_event<T>(
+    iii: &IIIClient,
+    id: &'static str,
+    description: &'static str,
+) -> Arc<dyn Fn(T) + Send + Sync>
+where
+    T: Serialize + JsonSchema + Send + 'static,
+{
     let function = iii.register_function(
-        ON_CHANGED_ID,
+        id,
         RegisterFunction::new(|event: serde_json::Value| Ok::<_, Error>(event))
-            .description(ON_CHANGED_DESC)
-            .request_format(
-                serde_json::to_value(schemars::schema_for!(RouteState)).unwrap_or_default(),
-            )
-            .response_format(
-                serde_json::to_value(schemars::schema_for!(RouteState)).unwrap_or_default(),
-            )
+            .description(description)
+            .request_format(serde_json::to_value(schemars::schema_for!(T)).unwrap_or_default())
+            .response_format(serde_json::to_value(schemars::schema_for!(T)).unwrap_or_default())
             .private(),
     );
     let iii = iii.clone();
-    Arc::new(move |state: RouteState| {
+    Arc::new(move |event: T| {
         if !function.is_observed() {
             return;
         }
         let iii = iii.clone();
+        let payload = serde_json::to_value(&event).unwrap_or_default();
         tokio::spawn(async move {
             let request = CallRequest {
-                function_id: ON_CHANGED_ID.to_string(),
-                payload: serde_json::to_value(&state).unwrap_or_default(),
+                function_id: id.to_string(),
+                payload,
                 action: Some(CallAction::Void),
                 timeout_ms: None,
             };
             if let Err(error) = iii.call(request).await {
-                tracing::warn!(%error, "egress change not emitted");
+                tracing::warn!(%error, event = id, "egress event not emitted");
             }
         });
     })
+}
+
+/// The emitter for `tailscale::egress::on-changed`.
+pub fn register_event(iii: &IIIClient) -> Emit {
+    register_private_event::<RouteState>(iii, ON_CHANGED_ID, ON_CHANGED_DESC)
+}
+
+/// The emitter for `tailscale::egress::on-assignment-changed`.
+pub fn register_assignment_event(iii: &IIIClient) -> loosened::Emit {
+    register_private_event::<AssignmentChanged>(
+        iii,
+        ON_ASSIGNMENT_CHANGED_ID,
+        ON_ASSIGNMENT_CHANGED_DESC,
+    )
 }
 
 pub fn register(iii: &IIIClient, egress: &Arc<Egress>) {

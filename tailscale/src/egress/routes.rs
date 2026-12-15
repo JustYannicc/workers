@@ -222,6 +222,15 @@ pub async fn set(egress: &Egress, input: SetInput) -> Result<RouteSummary, Strin
         );
     }
     let settings = egress.settings();
+    // A change of a route assigned workers use changes their way out.
+    if settings
+        .egress
+        .assignments
+        .values()
+        .any(|a| a.route == name)
+    {
+        super::assignments::refuse_routed_caller(&settings.egress)?;
+    }
     let mut route = settings
         .egress
         .routes

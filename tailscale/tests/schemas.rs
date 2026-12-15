@@ -104,6 +104,8 @@ fn catalog_lists_all_functions_in_registration_order() {
             "tailscale::egress::assignments::list",
             "tailscale::egress::assignments::set",
             "tailscale::egress::assignments::remove",
+            "tailscale::egress::on-changed",
+            "tailscale::egress::on-assignment-changed",
         ]
     );
 }

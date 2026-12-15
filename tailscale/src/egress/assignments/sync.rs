@@ -20,6 +20,7 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use super::file::{self, AssignmentsFile};
+use super::loosened::{self, Callers};
 use crate::api::EngineCall;
 use crate::egress::config::EgressConfig;
 
@@ -86,6 +87,10 @@ pub struct LaunchFile {
     restarts: Arc<Mutex<Restarts>>,
     /// How a restart is asked for; `None`: `compose::restart` over the pass's engine.
     restart: Option<RestartCall>,
+    /// Raises `tailscale::egress::on-assignment-changed` for a change that loosens routing.
+    loosened: Option<loosened::Emit>,
+    /// The callers `assignments::set` and `::remove` noted, for those events.
+    pub(crate) callers: Callers,
 }
 
 impl LaunchFile {
@@ -98,13 +103,24 @@ impl LaunchFile {
             changes: Mutex::new(0),
             restarts: Arc::default(),
             restart: None,
+            loosened: None,
+            callers: Callers::default(),
         }
     }
 
+    /// Writes the file at `path` instead.
+    pub fn set_path(&mut self, path: PathBuf) {
+        self.path = path;
+    }
+
     /// Asks for restarts through `restart` instead of the pass's engine.
-    pub fn with_restart(mut self, restart: RestartCall) -> Self {
+    pub fn set_restart(&mut self, restart: RestartCall) {
         self.restart = Some(restart);
-        self
+    }
+
+    /// Raises an event through `emit` for every change that loosens a worker's routing.
+    pub fn set_loosened(&mut self, emit: loosened::Emit) {
+        self.loosened = Some(emit);
     }
 
     pub fn path(&self) -> &Path {
@@ -161,6 +177,9 @@ impl LaunchFile {
         }
         self.failed.lock().unwrap().take();
         *self.written.lock().unwrap() = Some(next);
+        if let (Some(before), Some(emit)) = (&before, &self.loosened) {
+            loosened::raise(before, &stamped, stamped.written_at, &self.callers, emit);
+        }
         let changed = stamped.changed_workers(before.as_ref());
         if !changed.is_empty() {
             let change = {

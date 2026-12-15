@@ -654,3 +654,138 @@ async fn the_way_out_a_running_launcher_applied_is_listed_beside_the_assignment(
         serde_json::to_value(assignments::list(&rig.egress, ListAssignmentsInput {})).unwrap();
     assert_eq!(listed["assignments"][0]["running"], json!(null));
 }
+
+/// Runs `call` as an invocation the engine says `worker` made.
+async fn as_caller<T>(worker: &str, call: impl std::future::Future<Output = T>) -> T {
+    let ctx = iii_sdk::InvocationCtx {
+        function_id: "tailscale::egress::assignments::set".into(),
+        invocation_id: "test".into(),
+        caller: Some(iii_sdk::Caller {
+            worker_name: Some(worker.into()),
+            ..iii_sdk::Caller::default()
+        }),
+        activation: None,
+        observe_depth: 0,
+        metadata: None,
+        traceparent: None,
+        baggage: None,
+    };
+    iii_sdk::scope(ctx, call).await
+}
+
+#[tokio::test]
+async fn a_routed_caller_may_not_change_egress_assignments() {
+    let rig = rig_with(home(1055, 1056));
+    assignments::set(&rig.egress, assign("scraper", "home", None))
+        .await
+        .unwrap();
+    reload(&rig);
+    let before = stored(&rig);
+    let refused = "caller_routed: scraper is routed and may not change egress assignments";
+    let error = as_caller(
+        "scraper",
+        assignments::remove(
+            &rig.egress,
+            UnassignInput {
+                worker: "scraper".into(),
+            },
+        ),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error, refused);
+    let error = as_caller(
+        "scraper",
+        assignments::set(&rig.egress, assign("fetcher", "home", Some("direct"))),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error, refused);
+    // The route it uses: refused too.
+    let changed: routes::SetInput =
+        serde_json::from_value(json!({"route": "home", "exit_nodes": ["exit-2"]})).unwrap();
+    let error = as_caller("scraper", routes::set(&rig.egress, changed))
+        .await
+        .unwrap_err();
+    assert_eq!(error, refused);
+    assert_eq!(stored(&rig), before, "nothing was saved");
+    // An unrouted caller may.
+    as_caller(
+        "ops",
+        assignments::set(&rig.egress, assign("fetcher", "home", Some("direct"))),
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_change_that_loosens_routing_raises_an_event_however_it_was_made() {
+    use tailscale::egress::assignments::loosened::{AssignmentChanged, Loosening};
+    let seen: Arc<Mutex<Vec<AssignmentChanged>>> = Arc::default();
+    let sink = seen.clone();
+    let mut rig = rig_with(home(1055, 1056));
+    let path = rig.egress.assignments_file().to_path_buf();
+    rig.egress = Egress::new(
+        rig.config.clone(),
+        stand_in::engine(rig.engine.clone()),
+        Arc::new(|_| {}),
+    )
+    .with_assignments_file(path)
+    .with_loosened(Arc::new(move |event| sink.lock().unwrap().push(event)));
+    let taken =
+        |seen: &Arc<Mutex<Vec<AssignmentChanged>>>| -> Vec<(String, Loosening, Option<String>)> {
+            std::mem::take(&mut *seen.lock().unwrap())
+                .into_iter()
+                .map(|e| (e.worker, e.change, e.caller))
+                .collect()
+        };
+    pass(&rig).await;
+    as_caller(
+        "ops",
+        assignments::set(&rig.egress, assign("scraper", "home", None)),
+    )
+    .await
+    .unwrap();
+    reload(&rig);
+    pass(&rig).await;
+    assert!(taken(&seen).is_empty(), "a new assignment tightens");
+
+    let opened: AssignInput = serde_json::from_value(json!({
+        "worker": "scraper", "route": "home", "on_down": "direct", "allow_direct": ["db:5432"]
+    }))
+    .unwrap();
+    as_caller("ops", assignments::set(&rig.egress, opened))
+        .await
+        .unwrap();
+    reload(&rig);
+    pass(&rig).await;
+    assert_eq!(
+        taken(&seen),
+        [
+            (
+                "scraper".to_string(),
+                Loosening::OnDownDirect,
+                Some("ops".to_string())
+            ),
+            (
+                "scraper".to_string(),
+                Loosening::AllowDirectAdded,
+                Some("ops".to_string())
+            ),
+        ]
+    );
+
+    // Removed behind the functions' back: raised all the same, with no caller.
+    let mut value = stored(&rig);
+    value["egress"]["assignments"]
+        .as_object_mut()
+        .unwrap()
+        .remove("scraper");
+    rig.engine.lock().unwrap().config = Some(value);
+    reload(&rig);
+    pass(&rig).await;
+    assert_eq!(
+        taken(&seen),
+        [("scraper".to_string(), Loosening::Removed, None)]
+    );
+}

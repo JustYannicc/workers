@@ -241,16 +241,27 @@ impl Egress {
 
     /// Writes the launcher's file at `path` instead of where the environment says.
     pub fn with_assignments_file(mut self, path: PathBuf) -> Self {
-        self.launch = LaunchFile::new(path);
+        self.launch.set_path(path);
         self
     }
 
     /// Asks Compose for restarts through `restart`, with its own timeout, instead of an ordinary
     /// engine call.
     pub fn with_restart(mut self, restart: assignments::sync::RestartCall) -> Self {
-        let path = self.launch.path().to_path_buf();
-        self.launch = LaunchFile::new(path).with_restart(restart);
+        self.launch.set_restart(restart);
         self
+    }
+
+    /// Raises `tailscale::egress::on-assignment-changed` through `emit` for every change that
+    /// loosens a worker's routing.
+    pub fn with_loosened(mut self, emit: assignments::loosened::Emit) -> Self {
+        self.launch.set_loosened(emit);
+        self
+    }
+
+    /// Notes who asked for a change of `worker`'s assignment, for the event it may raise.
+    pub(crate) fn note_caller(&self, worker: &str, caller: Option<String>) {
+        self.launch.callers.note(worker, caller);
     }
 
     /// Where the launcher's file is written.

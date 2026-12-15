@@ -144,7 +144,8 @@ pub fn register_all(
     let emit = crate::egress::functions::register_event(iii);
     let egress = std::sync::Arc::new(
         crate::egress::Egress::new(config, engine, emit)
-            .with_restart(crate::api::restart(iii.clone())),
+            .with_restart(crate::api::restart(iii.clone()))
+            .with_loosened(crate::egress::functions::register_assignment_event(iii)),
     );
     crate::egress::functions::register(iii, &egress);
     egress.spawn();

@@ -12,6 +12,7 @@
 
 pub mod file;
 pub mod functions;
+pub mod loosened;
 pub mod sync;
 pub mod traffic;
 
@@ -69,6 +70,30 @@ pub fn own_names() -> Vec<String> {
         names.push(name.trim().to_string());
     }
     names
+}
+
+/// The worker that made the call being served, as the engine names it (its `III_WORKER_NAME`
+/// for a worker Compose starts). `None` outside an invocation, or when the engine did not say.
+/// The engine takes a worker's word for its name: this tells workers apart, it does not prove
+/// which one called.
+pub fn caller() -> Option<String> {
+    iii_sdk::current_invocation()?
+        .caller?
+        .worker_name
+        .map(|name| name.trim().to_string())
+        .filter(|name| !name.is_empty())
+}
+
+/// Refuses a change of egress assignments asked for by a worker that is itself routed: one that
+/// could otherwise take its own routing away.
+pub fn refuse_routed_caller(config: &EgressConfig) -> Result<Option<String>, String> {
+    let caller = caller();
+    match &caller {
+        Some(name) if config.assignments.contains_key(name) => Err(format!(
+            "caller_routed: {name} is routed and may not change egress assignments"
+        )),
+        _ => Ok(caller),
+    }
 }
 
 /// Checks `egress.unroutable`, the part of the assignments settings that can fail a load.

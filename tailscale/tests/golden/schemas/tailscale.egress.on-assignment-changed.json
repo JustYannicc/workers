@@ -1,0 +1,276 @@
+{
+  "description": "Called whenever a change loosens a worker's routing: its assignment removed (`removed`), its `on_down` set to `direct` (`on_down_direct`), or its `allow_direct` grown (`allow_direct_added`), however the change was made, with the assignment before and after, the worker that called `assignments::set` or `::remove` when it came through them, and when it was written. Observe it; only this worker calls it.",
+  "function_id": "tailscale::egress::on-assignment-changed",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Assignment": {
+        "description": "Where a worker's traffic leaves.",
+        "properties": {
+          "allow_direct": {
+            "description": "Destinations the worker reaches straight from this host instead of through the route, each exactly `host:port` (an IP address or a name, resolved on this host; no wildcards), at most 32. Private addresses are allowed: reaching one is what this is for.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "on_down": {
+            "allOf": [
+              {
+                "$ref": "#/definitions/WhenDown"
+              }
+            ],
+            "default": "fail",
+            "description": "What the worker's traffic does while the route is down."
+          },
+          "route": {
+            "description": "The egress route, by name.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "route"
+        ],
+        "type": "object"
+      },
+      "Loosening": {
+        "description": "How a worker's routing was loosened.",
+        "oneOf": [
+          {
+            "description": "Its assignment was removed: its traffic leaves straight from the host.",
+            "enum": [
+              "removed"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Its `on_down` became `direct`: while its route is down, its traffic leaves straight from the host.",
+            "enum": [
+              "on_down_direct"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Its `allow_direct` gained an entry: it reaches one more destination straight from the host.",
+            "enum": [
+              "allow_direct_added"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "WhenDown": {
+        "description": "What an assigned worker's traffic does while its route is down.",
+        "oneOf": [
+          {
+            "description": "It fails: nothing leaves.",
+            "enum": [
+              "fail"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "It leaves straight from this host, through the route's fallback gates.",
+            "enum": [
+              "direct"
+            ],
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "description": "The payload of `tailscale::egress::on-assignment-changed`.",
+    "properties": {
+      "after": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Assignment"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Its assignment after; null once removed."
+      },
+      "at": {
+        "description": "Unix seconds when this worker wrote the change into the launcher's file.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "before": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Assignment"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Its assignment before."
+      },
+      "caller": {
+        "description": "The worker that called `assignments::set` or `::remove` for it, as the engine named it; null when the change came another way (`configuration::set`, a change while this worker was stopped) or the engine did not say.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "change": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/Loosening"
+          }
+        ],
+        "description": "How: `removed`, `on_down_direct` or `allow_direct_added`."
+      },
+      "worker": {
+        "description": "The worker whose routing was loosened.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "at",
+      "change",
+      "worker"
+    ],
+    "title": "AssignmentChanged",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Assignment": {
+        "description": "Where a worker's traffic leaves.",
+        "properties": {
+          "allow_direct": {
+            "description": "Destinations the worker reaches straight from this host instead of through the route, each exactly `host:port` (an IP address or a name, resolved on this host; no wildcards), at most 32. Private addresses are allowed: reaching one is what this is for.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "on_down": {
+            "allOf": [
+              {
+                "$ref": "#/definitions/WhenDown"
+              }
+            ],
+            "default": "fail",
+            "description": "What the worker's traffic does while the route is down."
+          },
+          "route": {
+            "description": "The egress route, by name.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "route"
+        ],
+        "type": "object"
+      },
+      "Loosening": {
+        "description": "How a worker's routing was loosened.",
+        "oneOf": [
+          {
+            "description": "Its assignment was removed: its traffic leaves straight from the host.",
+            "enum": [
+              "removed"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Its `on_down` became `direct`: while its route is down, its traffic leaves straight from the host.",
+            "enum": [
+              "on_down_direct"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Its `allow_direct` gained an entry: it reaches one more destination straight from the host.",
+            "enum": [
+              "allow_direct_added"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "WhenDown": {
+        "description": "What an assigned worker's traffic does while its route is down.",
+        "oneOf": [
+          {
+            "description": "It fails: nothing leaves.",
+            "enum": [
+              "fail"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "It leaves straight from this host, through the route's fallback gates.",
+            "enum": [
+              "direct"
+            ],
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "description": "The payload of `tailscale::egress::on-assignment-changed`.",
+    "properties": {
+      "after": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Assignment"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Its assignment after; null once removed."
+      },
+      "at": {
+        "description": "Unix seconds when this worker wrote the change into the launcher's file.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "before": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Assignment"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Its assignment before."
+      },
+      "caller": {
+        "description": "The worker that called `assignments::set` or `::remove` for it, as the engine named it; null when the change came another way (`configuration::set`, a change while this worker was stopped) or the engine did not say.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "change": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/Loosening"
+          }
+        ],
+        "description": "How: `removed`, `on_down_direct` or `allow_direct_added`."
+      },
+      "worker": {
+        "description": "The worker whose routing was loosened.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "at",
+      "change",
+      "worker"
+    ],
+    "title": "AssignmentChanged",
+    "type": "object"
+  }
+}
