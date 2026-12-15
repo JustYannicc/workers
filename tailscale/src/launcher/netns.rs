@@ -24,7 +24,7 @@ use tokio::signal::unix::{SignalKind, signal};
 
 use super::channel::{self, Message};
 use super::front::Front;
-use super::process::{FirstSignal, child_setup, exit_code, send, send_group};
+use super::process::{Signals, child_setup, exit_code, send, send_group};
 use super::{
     EXIT_CANNOT_RUN, EXIT_NOT_FOUND, EXIT_REFUSED, EXIT_SETUP, InnerArgs, Routed, command_for,
     confine, one_line, proxy_env, say, sigmask, under_mask,
@@ -126,6 +126,7 @@ pub fn run_outer(routed: Routed) -> ExitCode {
         masks,
         line,
         sigmask,
+        ignored,
     } = routed;
     let setup = |what: &str, error: &dyn std::fmt::Display| {
         say(&format!(
@@ -212,7 +213,8 @@ pub fn run_outer(routed: Routed) -> ExitCode {
             .args(["--engine", &engine.to_string()])
             .args(["--socks5", &way.ports.socks5_port.to_string()])
             .args(["--http", &way.ports.http_port.to_string()])
-            .args(["--sigmask", &sigmask.to_string()]);
+            .args(["--sigmask", &sigmask.to_string()])
+            .args(["--ignored", &ignored.to_string()]);
         for mask in &masks {
             unshare.arg("--mask").arg(mask);
         }
@@ -315,7 +317,8 @@ pub fn run_outer(routed: Routed) -> ExitCode {
         };
 
         // A hang-up or a quit is passed on like a termination, then waited out, instead of
-        // ending the launcher and with it (by its parent-death signal) the worker at once.
+        // ending the launcher and with it (by its parent-death signal) the worker at once. Each
+        // passes once within a second, so a later, different one still gets through.
         let (Ok(mut terminate), Ok(mut interrupt), Ok(mut hangup), Ok(mut quit)) = (
             signal(SignalKind::terminate()),
             signal(SignalKind::interrupt()),
@@ -325,10 +328,10 @@ pub fn run_outer(routed: Routed) -> ExitCode {
             let _ = child.start_kill();
             return setup("no signal handling", &"");
         };
-        let mut first = FirstSignal::default();
+        let mut signals = Signals::default();
         let mut inner_pid: Option<libc::pid_t> = None;
         let mut pass = |signal: libc::c_int, inner_pid: Option<libc::pid_t>| {
-            if !first.take() {
+            if !signals.take(signal, std::time::Instant::now()) {
                 return;
             }
             match inner_pid {
@@ -543,12 +546,13 @@ pub fn run_inner(args: InnerArgs) -> ExitCode {
         }
         let mut command = command_for(&line);
         command.envs(proxy_env(args.socks5, args.http));
-        let mask = args.sigmask;
-        // SAFETY: child_setup and sigmask::restore are async-signal-safe; this process is pid 1
-        // here.
+        let (mask, ignored) = (args.sigmask, args.ignored);
+        // SAFETY: child_setup, sigmask::restore and sigmask::ignore are async-signal-safe; this
+        // process is pid 1 here.
         unsafe {
             std::os::unix::process::CommandExt::pre_exec(&mut command, move || {
                 child_setup(1, true)?;
+                sigmask::ignore(ignored)?;
                 sigmask::restore(mask)
             });
         }
@@ -564,7 +568,12 @@ pub fn run_inner(args: InnerArgs) -> ExitCode {
             }
         };
         // As the namespace's first process, it reaps every orphan, and ends with the worker.
-        let mut first = FirstSignal::default();
+        let mut signals = Signals::default();
+        let mut pass = |signal: libc::c_int| {
+            if signals.take(signal, std::time::Instant::now()) {
+                send_group(worker, signal);
+            }
+        };
         loop {
             loop {
                 let mut raw = 0;
@@ -580,10 +589,10 @@ pub fn run_inner(args: InnerArgs) -> ExitCode {
             }
             tokio::select! {
                 _ = children.recv() => {}
-                _ = terminate.recv() => if first.take() { send_group(worker, libc::SIGTERM); },
-                _ = interrupt.recv() => if first.take() { send_group(worker, libc::SIGINT); },
-                _ = hangup.recv() => if first.take() { send_group(worker, libc::SIGHUP); },
-                _ = quit.recv() => if first.take() { send_group(worker, libc::SIGQUIT); },
+                _ = terminate.recv() => pass(libc::SIGTERM),
+                _ = interrupt.recv() => pass(libc::SIGINT),
+                _ = hangup.recv() => pass(libc::SIGHUP),
+                _ = quit.recv() => pass(libc::SIGQUIT),
             }
         }
     })

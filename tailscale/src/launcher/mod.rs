@@ -99,6 +99,10 @@ pub struct InnerArgs {
     /// The signal mask the outer launcher was started with, as bits, for the worker.
     #[arg(long, default_value_t = 0)]
     pub sigmask: u64,
+    /// Which of SIGTERM, SIGINT, SIGHUP and SIGQUIT the outer launcher was started ignoring, as
+    /// bits, ignored again in the worker.
+    #[arg(long, default_value_t = 0)]
+    pub ignored: u64,
     #[arg(required = true, num_args = 1.., trailing_var_arg = true, allow_hyphen_values = true)]
     pub command: Vec<String>,
 }
@@ -242,15 +246,17 @@ pub struct Routed {
     pub line: String,
     /// The signal mask the launcher was started with, for the worker ([`sigmask`]).
     pub sigmask: u64,
+    /// The handled signals the launcher was started ignoring, for the worker ([`sigmask`]).
+    pub ignored: u64,
 }
 
 /// `tailscale egress-run`.
 pub fn run(args: RunArgs) -> ExitCode {
-    // Read first, while it is the mask the launcher was started with.
+    // Read first, while they are what the launcher was started with.
     #[cfg(unix)]
-    let mask = sigmask::current();
+    let (mask, ignored) = (sigmask::current(), sigmask::ignored());
     #[cfg(not(unix))]
-    let mask = 0;
+    let (mask, ignored) = (0, 0);
     let line = match one_line(&args.command) {
         Ok(line) => line.to_string(),
         Err(reason) => {
@@ -337,6 +343,7 @@ pub fn run(args: RunArgs) -> ExitCode {
         masks,
         line,
         sigmask: mask,
+        ignored,
     })
 }
 

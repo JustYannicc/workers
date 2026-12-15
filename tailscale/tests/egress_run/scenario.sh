@@ -374,7 +374,7 @@ code=$?
 row "a working folder under a mask" "cd /tmp/egress-cwd; egress-run ... -- 'echo STARTED'" "exit $code: $out"
 [ $code = 78 ] && ! grep -q STARTED <<<"$out" && ok "refused, exit 78: $out" || bad "cwd under a mask: exit $code: $out"
 
-echo "== signals and the signal mask"
+echo "== signals, the signal mask and ignored signals"
 cat >"$HOME/blocked.py" <<'PY'
 # Starts the launcher with SIGUSR1 blocked, as a parent that blocks it would.
 import os, signal, sys
@@ -402,6 +402,33 @@ for sig in HUP QUIT; do
   code=$?
   [ $code = 3 ] && grep -q "got-$sig" "$HOME/sig.out" && ok "SIG$sig to the launcher reaches the worker, which exits on its own: exit $code" \
     || bad "SIG$sig: exit $code: $(cat "$HOME/sig.out")"
+done
+
+# A hang-up the worker survives, then a termination: each signal is passed on, not only the first.
+III_WORKER_NAME=scraper "$bin" egress-run --assignments "$file" -- \
+  "trap 'echo got-HUP' HUP; trap 'echo got-TERM; exit 3' TERM; echo started; i=0; while [ \$i -lt 50 ]; do sleep 0.1; i=\$((i+1)); done; exit 9" \
+  >"$HOME/sig.out" 2>&1 &
+launcher=$!
+for _ in $(seq 100); do grep -q started "$HOME/sig.out" && break; sleep 0.1; done
+kill -HUP $launcher
+for _ in $(seq 50); do grep -q got-HUP "$HOME/sig.out" && break; sleep 0.1; done
+kill -TERM $launcher
+wait $launcher
+code=$?
+out=$(tr '\n' ' ' <"$HOME/sig.out")
+row "SIGHUP, then SIGTERM, to a routed worker's launcher" "kill -HUP; kill -TERM (worker traps both, exits 3 on TERM)" "exit $code: $out"
+[ $code = 3 ] && grep -q got-HUP "$HOME/sig.out" && grep -q got-TERM "$HOME/sig.out" \
+  && ok "SIGHUP then SIGTERM: both reach the worker: exit $code" || bad "HUP then TERM: exit $code: $out"
+# A launcher started ignoring SIGHUP (as under nohup): the worker ignores it too, routed or not.
+cat >"$HOME/ignoring.py" <<'PY'
+import os, signal, sys
+signal.signal(signal.SIGHUP, signal.SIG_IGN)
+os.execvp(sys.argv[1], sys.argv[1:])
+PY
+for worker in plain scraper; do
+  out=$(III_WORKER_NAME=$worker python3 "$HOME/ignoring.py" "$bin" egress-run --assignments "$file" -- 'grep SigIgn /proc/self/status' 2>&1)
+  # SIGHUP is signal 1: bit 0.
+  case "$out" in *SigIgn:*[13579bdf]) ok "$worker ignores the SIGHUP its launcher was started ignoring: $out" ;; *) bad "$worker ignored: $out" ;; esac
 done
 
 command -v pgrep >/dev/null || bad "pgrep is missing"

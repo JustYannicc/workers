@@ -1,19 +1,34 @@
-//! The launchers' children: the first SIGTERM, SIGINT, SIGHUP or SIGQUIT passed on, the end of a child turned
-//! into the launcher's own exit, and what a child does between fork and exec.
+//! The launchers' children: each SIGTERM, SIGINT, SIGHUP or SIGQUIT passed on once, the end of a
+//! child turned into the launcher's own exit, and what a child does between fork and exec.
 
+use std::collections::HashMap;
 use std::process::{ExitCode, ExitStatus};
+use std::time::{Duration, Instant};
 
-/// Passes on the first SIGTERM, SIGINT, SIGHUP or SIGQUIT only. Compose may signal the launcher's whole process
-/// group; the worker, in a group of its own, gets the signal once, from its launcher.
+/// How long a signal counts as the same one: Compose may signal the launcher's whole process
+/// group and the launcher itself, and both arrive together.
+pub const SAME_SIGNAL: Duration = Duration::from_secs(1);
+
+/// Passes each SIGTERM, SIGINT, SIGHUP or SIGQUIT on, but the same signal only once within
+/// [`SAME_SIGNAL`] of passing it: the worker, in a group of its own, gets a group signal once,
+/// from its launcher, and a later signal (a hang-up, then a termination) still reaches it.
 #[derive(Default)]
-pub struct FirstSignal {
-    sent: bool,
+pub struct Signals {
+    passed: HashMap<libc::c_int, Instant>,
 }
 
-impl FirstSignal {
-    /// Whether `signal` is the first to pass on; it is taken either way.
-    pub fn take(&mut self) -> bool {
-        !std::mem::replace(&mut self.sent, true)
+impl Signals {
+    /// Whether `signal`, arriving at `now`, is passed on.
+    pub fn take(&mut self, signal: libc::c_int, now: Instant) -> bool {
+        if self
+            .passed
+            .get(&signal)
+            .is_some_and(|at| now.saturating_duration_since(*at) < SAME_SIGNAL)
+        {
+            return false;
+        }
+        self.passed.insert(signal, now);
+        true
     }
 }
 
@@ -82,10 +97,16 @@ mod tests {
     }
 
     #[test]
-    fn only_the_first_signal_passes_and_never_to_init_or_a_group() {
-        let mut first = FirstSignal::default();
-        assert!(first.take());
-        assert!(!first.take());
+    fn each_signal_passes_once_within_a_second_and_never_to_init_or_a_group() {
+        let mut signals = Signals::default();
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        assert!(signals.take(libc::SIGTERM, at(0)));
+        assert!(!signals.take(libc::SIGTERM, at(300)), "the group's copy");
+        assert!(signals.take(libc::SIGHUP, at(400)), "another signal");
+        assert!(signals.take(libc::SIGTERM, at(1_200)), "a later one");
+        assert!(!signals.take(libc::SIGHUP, at(1_300)));
+        assert!(signals.take(libc::SIGHUP, at(1_500)));
         assert!(!send(1, libc::SIGTERM));
         assert!(!send(0, libc::SIGTERM));
         assert!(!send(-5, libc::SIGTERM));
