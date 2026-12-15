@@ -45,15 +45,15 @@ publicly; stopping a Serve route removes it. The worker never runs `serve reset`
 
 ## Boundaries
 
-- Read functions (`status`, `peers::list`, `netcheck`, `ping`, `whois`,
-  `dns::status`, `prefs::get`, `serve::list`, `devices::list`, …) are allowed by
-  default. Everything else changes the node or the network and is
-  approval-gated; do not chain approvals for a person, ask once per action.
-- Never publish anything publicly (`mode: funnel`) without the person's
-  explicit yes in that conversation, and say that anyone with the link can
-  open it.
-- Funnel needs a one-time tailnet-admin approval; `share`/`serve::add` return `stage: authorization_required` with the approval URL until that is done.
-- `tailscale up` refuses flags when non-default preferences exist, so `connect` runs it bare; change preferences with `prefs::set`, never by reconnecting.
+- Reads (`status`, `peers::list`, `netcheck`, `whois`, `serve::list`, …) are
+  allowed by default; everything else is approval-gated: ask once per action.
+- Every `devices::*` function goes to approval, reads included, unless an
+  operator granted it: the admin API reads every device the credential sees.
+- A device write answering `refreshed: null` has applied: retry only `devices::get`.
+- Never publish publicly (`mode: funnel`) without the person's explicit yes,
+  saying anyone with the link can open it. Funnel needs a one-time admin
+  approval: until then `share`/`serve::add` return `authorization_required`.
+- Change preferences with `prefs::set`, never by reconnecting.
 - Taildrive commands fail under the macOS GUI app, which manages Taildrive.
 - `serve::add` targets must be a local port, a loopback URL, or an absolute
   path; `file::send` paths and `cert` output paths must be absolute.
