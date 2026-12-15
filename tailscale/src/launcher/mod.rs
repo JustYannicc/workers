@@ -22,6 +22,7 @@ mod channel;
 #[cfg(target_os = "linux")]
 mod confine;
 pub mod front;
+mod gate_owner;
 #[cfg(target_os = "linux")]
 mod netns;
 // Its tests run on any Unix.

@@ -6,7 +6,8 @@
 //! - dials it straight from the host when it is exactly one of the worker's `allow_direct`
 //!   entries (names resolve on the host; private addresses are allowed, which is their point);
 //! - otherwise relays it to the route's gate (or its fallback gate under `on_down: direct`),
-//!   handing on what it read, so the gate decides as it does for any client.
+//!   handing on what it read, so the gate decides as it does for any client, once it has
+//!   checked that the gate port's listener is the launcher's own uid's ([`GateOwner`]).
 //!
 //! It counts what it carries ([`Stats`]), for `assignments::list`.
 
@@ -17,6 +18,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
+use super::gate_owner::GateOwner;
 use crate::egress::assignments::traffic::Traffic;
 use crate::egress::proxy::{self, Form, Target};
 
@@ -98,10 +100,12 @@ impl Stats {
     }
 }
 
-/// A worker's proxy front: the destinations it may reach directly, and its counts.
+/// A worker's proxy front: the destinations it may reach directly, its counts, and the check
+/// of who holds its gate ports.
 pub struct Front {
     pub allow: Vec<Target>,
     pub stats: Stats,
+    gates: GateOwner,
 }
 
 impl Front {
@@ -114,11 +118,24 @@ impl Front {
         Ok(Self {
             allow,
             stats: Stats::default(),
+            gates: GateOwner::ours(),
         })
     }
 
-    fn allows(&self, target: &Target) -> bool {
-        self.allow.iter().any(|allowed| allowed.same(target))
+    /// The `allow_direct` entry `target` names, as configured: the front dials the entry's own
+    /// host and port, never the client's spelling of them.
+    fn allowed(&self, target: &Target) -> Option<&Target> {
+        self.allow.iter().find(|allowed| allowed.same(target))
+    }
+
+    /// Opens a connection to the gate at `gate` once its listener is known to be the
+    /// launcher's uid's; a failed connect makes the next one look again.
+    async fn to_gate(&self, gate: u16) -> Result<TcpStream, GateRefused> {
+        self.gates.check(gate).map_err(GateRefused::NotOurs)?;
+        TcpStream::connect(("127.0.0.1", gate)).await.map_err(|_| {
+            self.gates.forget(gate);
+            GateRefused::Unreachable
+        })
     }
 
     /// Serves one connection to the worker's SOCKS5 proxy; `gate` is the route's SOCKS5 gate.
@@ -132,8 +149,8 @@ impl Front {
         };
         self.stats.opened();
         let started = Instant::now();
-        if request.connect && self.allows(&request.target) {
-            let mut upstream = match self.dial(&request.target, started).await {
+        if let Some(entry) = self.allowed(&request.target).filter(|_| request.connect) {
+            let mut upstream = match self.dial(entry, started).await {
                 Ok(upstream) => upstream,
                 Err(error) => return proxy::socks5_reply(client, proxy::socks5_code(&error)).await,
             };
@@ -143,8 +160,20 @@ impl Front {
         }
         // To the gate: a greeting of its own (the client's was answered here), then the
         // client's request as it sent it; the gate's reply goes back to the client.
-        let opened = async {
-            let mut upstream = TcpStream::connect(("127.0.0.1", gate)).await?;
+        let mut upstream = match self.to_gate(gate).await {
+            Ok(upstream) => upstream,
+            Err(refused) => {
+                self.stats.failed();
+                // Not allowed by ruleset when the port is not the worker's; else a general
+                // failure, as a closed gate's.
+                let code = match refused {
+                    GateRefused::NotOurs(_) => 2,
+                    GateRefused::Unreachable => 1,
+                };
+                return proxy::socks5_reply(client, code).await;
+            }
+        };
+        let opened = async move {
             upstream.write_all(&[5, 1, 0]).await?;
             let mut method = [0u8; 2];
             upstream.read_exact(&mut method).await?;
@@ -174,11 +203,11 @@ impl Front {
         };
         self.stats.opened();
         let started = Instant::now();
-        if let Some(form) = head.form.as_ref().filter(|f| self.allows(f.target())) {
-            let mut upstream = match self.dial(form.target(), started).await {
+        if let Some(entry) = head.form.as_ref().and_then(|f| self.allowed(f.target())) {
+            let mut upstream = match self.dial(entry, started).await {
                 Ok(upstream) => upstream,
                 Err(error) => {
-                    let why = format!("{} could not be reached: {error}\n", form.target());
+                    let why = format!("{entry} could not be reached: {error}\n");
                     return proxy::http_answer(client, "502 Bad Gateway", &why).await;
                 }
             };
@@ -190,9 +219,16 @@ impl Front {
             Some(Form::Connect(_)) => tunnel_succeeded,
             _ => |_| true,
         };
-        let Ok(mut upstream) = TcpStream::connect(("127.0.0.1", gate)).await else {
-            self.stats.failed();
-            return proxy::http_answer(client, "502 Bad Gateway", "").await;
+        let mut upstream = match self.to_gate(gate).await {
+            Ok(upstream) => upstream,
+            Err(refused) => {
+                self.stats.failed();
+                let why = match refused {
+                    GateRefused::NotOurs(why) => format!("{why}\n"),
+                    GateRefused::Unreachable => String::new(),
+                };
+                return proxy::http_answer(client, "502 Bad Gateway", &why).await;
+            }
         };
         upstream.write_all(&head.raw).await?;
         relay(client, upstream, started, judge, &self.stats).await;
@@ -212,6 +248,14 @@ impl Front {
             }
         }
     }
+}
+
+/// Why a connection was not relayed to the gate.
+enum GateRefused {
+    /// The port's listener is not the launcher's uid's, or there is none.
+    NotOurs(String),
+    /// The connect failed.
+    Unreachable,
 }
 
 /// A SOCKS5 reply that says the destination was reached.
@@ -424,6 +468,26 @@ mod tests {
         stream.read_exact(&mut echoed).await.unwrap();
         assert_eq!(echoed, request);
         assert_eq!(front.stats.snapshot().failures, 0);
+    }
+
+    #[test]
+    fn an_allowed_destination_is_dialled_as_configured_not_as_the_client_spelled_it() {
+        let front = Front::new(&["db:5432".into(), "Cache.Internal.:6379".into()]).unwrap();
+        let asked = |host: &str, port| Target {
+            host: host.into(),
+            port,
+        };
+        for (client, configured) in [
+            (asked("db.", 5432), "db:5432"),
+            (asked("DB", 5432), "db:5432"),
+            (asked("cache.internal", 6379), "Cache.Internal.:6379"),
+            (asked("CACHE.INTERNAL.", 6379), "Cache.Internal.:6379"),
+        ] {
+            let entry = front.allowed(&client).expect("allowed");
+            assert_eq!(entry.to_string(), configured, "{client}");
+        }
+        assert!(front.allowed(&asked("db", 5433)).is_none());
+        assert!(front.allowed(&asked("x.db", 5432)).is_none());
     }
 
     #[test]
