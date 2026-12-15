@@ -190,7 +190,7 @@ run fetcher "bash $HOME/probe.sh" >"$HOME/direct.out" 2>&1
 expect "$HOME/direct.out" other-loopback unreachable
 expect "$HOME/direct.out" internet unreachable
 
-echo "== the first SIGTERM reaches the worker once, even sent to the launcher's whole group"
+echo "== a SIGTERM reaches the worker once, even sent to the launcher's whole group"
 III_WORKER_NAME=scraper setsid "$bin" egress-run --assignments "$file" -- \
   'n=0; trap "n=\$((n+1))" TERM; echo "started pgid=$(cut -d" " -f5 /proc/$$/stat) pid=$$"; i=0; while [ $i -lt 30 ]; do sleep 0.1; i=$((i+1)); done; echo "terms=$n"; exit 3' \
   >"$HOME/term.out" 2>&1 &

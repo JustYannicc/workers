@@ -115,8 +115,8 @@ enum Event {
     Gone,
 }
 
-/// Outside the namespace: starts `unshare`, serves what crosses, passes the first signal on to
-/// the inner launcher once it has reported in, and exits as it does.
+/// Outside the namespace: starts `unshare`, serves what crosses, passes each signal on (once per
+/// signal within a second) to the inner launcher once it has reported in, and exits as it does.
 pub fn run_outer(routed: Routed) -> ExitCode {
     let Routed {
         worker,
