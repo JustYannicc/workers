@@ -5148,9 +5148,15 @@ mod tests {
     fn interactive_launch_leaves_network_and_ipc_isolation_to_chromium() {
         let path = std::path::Path::new("chromium");
         for headless in [false, true] {
-            let config =
-                build_browser_config(&WorkerConfig::default(), path, false, headless, path)
-                    .unwrap();
+            let config = build_browser_config(
+                &WorkerConfig::default(),
+                path,
+                false,
+                headless,
+                path,
+                "http://127.0.0.1:9",
+            )
+            .unwrap();
             let launch = format!("{config:?}");
             assert!(launch.contains("disable_default_args: true"));
             for arg in [
