@@ -1,12 +1,12 @@
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use clap::Parser;
+use clap::{Parser, Subcommand};
 use iii_sdk::runtime::WorkerMetadata;
 use iii_sdk::{InitOptions, register_worker};
 
 use tailscale::config::WorkerConfig;
-use tailscale::{configuration, functions, guard, manifest, ui};
+use tailscale::{configuration, functions, guard, launcher, manifest, ui};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -14,6 +14,9 @@ use tailscale::{configuration, functions, guard, manifest, ui};
     about = "Tailscale as an iii worker: connectivity, peers, exit nodes, preferences, Serve and Funnel publishing, Taildrop, certificates, accounts, and updates."
 )]
 struct Cli {
+    /// Without a subcommand, the binary runs as the worker.
+    #[command(subcommand)]
+    mode: Option<Mode>,
     /// YAML seed applied only when the `tailscale` configuration entry is first created.
     #[arg(long)]
     config: Option<String>,
@@ -23,6 +26,17 @@ struct Cli {
     /// Print the registry manifest as JSON and exit without connecting.
     #[arg(long)]
     manifest: bool,
+}
+
+#[derive(Subcommand, Debug)]
+enum Mode {
+    /// Run a worker's command where its egress assignment says: in place when it has none,
+    /// else inside a network namespace that reaches only the engine and its route's gates.
+    /// `tailscale egress-run -- <command…>`; one argument runs with `/bin/sh -c`.
+    EgressRun(launcher::RunArgs),
+    /// The half of `egress-run` that runs inside the namespace.
+    #[command(hide = true)]
+    EgressRunInner(launcher::InnerArgs),
 }
 
 async fn wait_for_shutdown_signal() -> Result<()> {
@@ -43,7 +57,15 @@ async fn wait_for_shutdown_signal() -> Result<()> {
     }
 }
 
-fn main() -> Result<()> {
+fn main() -> Result<std::process::ExitCode> {
+    // Parsed before anything else, and before the environment is touched: `egress-run` hands
+    // the command the environment it was given.
+    let cli = Cli::parse();
+    match cli.mode {
+        Some(Mode::EgressRun(args)) => return Ok(launcher::run(args)),
+        Some(Mode::EgressRunInner(args)) => return Ok(launcher::run_inner(args)),
+        None => {}
+    }
     // Function payloads stay out of the engine's traces: they hold this node's peers, its
     // tailnet's devices and users, and an egress route's auth key when one is set. Set before
     // the runtime starts, while this is the only thread.
@@ -52,10 +74,11 @@ fn main() -> Result<()> {
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?
-        .block_on(run())
+        .block_on(run(cli))?;
+    Ok(std::process::ExitCode::SUCCESS)
 }
 
-async fn run() -> Result<()> {
+async fn run(cli: Cli) -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -63,7 +86,6 @@ async fn run() -> Result<()> {
         )
         .init();
 
-    let cli = Cli::parse();
     if cli.manifest {
         println!(
             "{}",
@@ -116,8 +138,8 @@ async fn run() -> Result<()> {
     )
     .into_shared();
 
-    functions::register_all(&iii, config.clone());
-    configuration::observe_config_changes(&iii, config);
+    let egress = functions::register_all(&iii, config.clone());
+    configuration::observe_config_changes(&iii, config, move || egress.wake());
     ui::register(&iii);
 
     tracing::info!(
@@ -145,5 +167,19 @@ mod tests {
             .expect("url argument should exist");
 
         assert_eq!(url.get_env(), Some(std::ffi::OsStr::new("III_URL")));
+    }
+
+    #[test]
+    fn egress_run_takes_the_command_after_the_separator() {
+        use clap::Parser;
+        let cli =
+            Cli::try_parse_from(["tailscale", "egress-run", "--", "node", "--inspect", "x.js"])
+                .unwrap();
+        let Some(super::Mode::EgressRun(args)) = cli.mode else {
+            panic!("egress-run is a subcommand");
+        };
+        assert_eq!(args.command, ["node", "--inspect", "x.js"]);
+        assert!(Cli::try_parse_from(["tailscale", "egress-run"]).is_err());
+        assert!(Cli::try_parse_from(["tailscale"]).unwrap().mode.is_none());
     }
 }

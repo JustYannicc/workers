@@ -10,9 +10,12 @@
 //! started, before its exit node takes effect, is never reachable through the
 //! gate, so nothing a caller sends leaves directly.
 
+pub mod assignments;
 pub mod config;
 mod daemon;
 pub mod decide;
+mod direct;
+mod fallback;
 pub mod functions;
 mod gate;
 pub mod routes;
@@ -30,8 +33,10 @@ use tokio::net::TcpListener;
 use tokio::process::{Child, Command};
 use tokio::task::JoinHandle;
 
+use self::assignments::sync::LaunchFile;
 use self::config::RouteConfig;
 use self::decide::{OnlineSince, Status, choose, parse_status};
+use self::fallback::{Fallbacks, Kind, Upstream};
 use self::gate::Gate;
 use crate::api::EngineCall;
 use crate::config::{SharedConfig, WorkerConfig};
@@ -158,6 +163,13 @@ impl Drop for Runtime {
     }
 }
 
+/// A running route's gate and the daemon's own proxy ports behind it.
+struct Behind {
+    gate: Arc<Gate>,
+    socks5: u16,
+    http: Option<u16>,
+}
+
 pub struct Egress {
     config: SharedConfig,
     engine: EngineCall,
@@ -169,9 +181,15 @@ pub struct Egress {
     waiting: Mutex<HashMap<String, (Instant, String)>>,
     /// Each running route's gate: open while the route is up. Closing it, or dropping it with
     /// the route, also cuts every connection the gate forwards.
-    gates: Mutex<HashMap<String, Arc<Gate>>>,
+    gates: Arc<Mutex<HashMap<String, Behind>>>,
     /// The routes whose `tailscaled` runs.
     daemons: Mutex<std::collections::HashSet<String>>,
+    /// The launcher's file of assignments, kept in step with the settings.
+    launch: LaunchFile,
+    /// The fallback gates of routes used with `on_down: direct`.
+    fallbacks: Fallbacks,
+    /// Starts a pass now, after the settings changed.
+    wake: tokio::sync::Notify,
 }
 
 /// How often a route that cannot start yet looks for its auth key again.
@@ -198,9 +216,43 @@ impl Egress {
             states: Arc::new(RwLock::new(BTreeMap::new())),
             http: Mutex::new(None),
             waiting: Mutex::new(HashMap::new()),
-            gates: Mutex::new(HashMap::new()),
+            gates: Arc::new(Mutex::new(HashMap::new())),
             daemons: Mutex::new(std::collections::HashSet::new()),
+            launch: LaunchFile::new(assignments::file::path()),
+            fallbacks: Fallbacks::default(),
+            wake: tokio::sync::Notify::new(),
         }
+    }
+
+    /// Writes the launcher's file at `path` instead of where the environment says.
+    pub fn with_assignments_file(mut self, path: PathBuf) -> Self {
+        self.launch = LaunchFile::new(path);
+        self
+    }
+
+    /// Where the launcher's file is written.
+    pub fn assignments_file(&self) -> &Path {
+        self.launch.path()
+    }
+
+    /// Starts a pass now: the settings changed.
+    pub fn wake(&self) {
+        self.wake.notify_one();
+    }
+
+    /// A route's way through its daemon, for its fallback gates.
+    fn upstream(&self, route: &str, kind: Kind) -> Upstream {
+        let gates = self.gates.clone();
+        let route = route.to_string();
+        Arc::new(move || {
+            let gates = gates.lock().unwrap();
+            let behind = gates.get(&route)?;
+            let port = match kind {
+                Kind::Socks5 => Some(behind.socks5),
+                Kind::Http => behind.http,
+            }?;
+            Some((behind.gate.subscribe(), port))
+        })
     }
 
     pub fn state(&self, route: &str) -> Option<RouteState> {
@@ -213,7 +265,7 @@ impl Egress {
                 .lock()
                 .unwrap()
                 .get(route)
-                .is_some_and(|gate| gate.is_open())
+                .is_some_and(|behind| behind.gate.is_open())
         {
             state.up = false;
             state.reason = Some(
@@ -245,7 +297,10 @@ impl Egress {
                     tracing::error!(%error, "an egress pass failed");
                 }
                 let seconds = egress.config.load().egress.check_seconds.max(1);
-                tokio::time::sleep(Duration::from_secs(seconds)).await;
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_secs(seconds)) => {}
+                    _ = egress.wake.notified() => {}
+                }
             }
         });
     }
@@ -254,11 +309,20 @@ impl Egress {
     /// read each daemon, steer its exit node, and publish what changed.
     pub async fn tick(&self) {
         let settings = self.settings();
+        self.launch.sync(&settings.egress, &self.engine).await;
+        self.fallbacks
+            .reconcile(&settings.egress, |route, kind| self.upstream(route, kind))
+            .await;
         let mut runtimes = self.runtimes.lock().await;
         let restarted: Vec<String> = runtimes
             .iter()
             .filter(|(name, runtime)| {
-                settings.egress.routes.get(*name) != Some(&runtime.config)
+                settings
+                    .egress
+                    .routes
+                    .get(*name)
+                    .map(RouteConfig::daemon_view)
+                    != Some(runtime.config.daemon_view())
                     || runtime.dir != settings.egress.state_root().join(name)
                     || runtime.binary != settings.egress.tailscaled_binary
             })
@@ -388,10 +452,14 @@ impl Egress {
         // Closed until a pass finds the route up and its bus says the node runs.
         let dir = settings.egress.state_root().join(name);
         let gate = Gate::new();
-        self.gates
-            .lock()
-            .unwrap()
-            .insert(name.to_string(), gate.clone());
+        self.gates.lock().unwrap().insert(
+            name.to_string(),
+            Behind {
+                gate: gate.clone(),
+                socks5: inner_port,
+                http: inner_http_port,
+            },
+        );
         let mut tasks = vec![
             tokio::spawn(gate::serve(listener, inner_port, gate.clone())),
             tokio::spawn(gate::watch_bus(dir.join("tailscaled.sock"), gate.clone())),
@@ -812,8 +880,8 @@ impl Egress {
         });
         // A pass opens the gate itself, checked against the bus (`Gate::open_if`); here it only
         // ever closes.
-        if !up && let Some(gate) = self.gates.lock().unwrap().get(name) {
-            gate.shut();
+        if !up && let Some(behind) = self.gates.lock().unwrap().get(name) {
+            behind.gate.shut();
         }
         let mut states = self.states.write().unwrap();
         let previous = states.get(name);

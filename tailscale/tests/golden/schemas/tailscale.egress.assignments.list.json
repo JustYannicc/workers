@@ -1,0 +1,140 @@
+{
+  "description": "Which egress route each assigned worker's traffic leaves through, with what it does while the route is down and the route's state; and the workers that must never be routed, with why. A worker not listed leaves straight from the host.",
+  "function_id": "tailscale::egress::assignments::list",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "ListAssignmentsInput",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "AssignmentEntry": {
+        "properties": {
+          "on_down": {
+            "allOf": [
+              {
+                "$ref": "#/definitions/WhenDown"
+              }
+            ],
+            "description": "What its traffic does while the route is down: `fail` or `direct`."
+          },
+          "route": {
+            "description": "The egress route its traffic leaves through.",
+            "type": "string"
+          },
+          "route_exists": {
+            "description": "The route exists in this worker's settings.",
+            "type": "boolean"
+          },
+          "state": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/RouteStatus"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The route's state: `up`, `down`, or `starting` before the worker has read it; null when the route does not exist."
+          },
+          "worker": {
+            "description": "Worker name (its Compose container key).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "on_down",
+          "route",
+          "route_exists",
+          "worker"
+        ],
+        "type": "object"
+      },
+      "RouteStatus": {
+        "description": "A route's state, in a word.",
+        "oneOf": [
+          {
+            "description": "Traffic through the route leaves at its exit node now.",
+            "enum": [
+              "up"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The route is down; `tailscale::egress::status` says why.",
+            "enum": [
+              "down"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The worker has not read the route yet.",
+            "enum": [
+              "starting"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "UnroutableEntry": {
+        "properties": {
+          "reason": {
+            "description": "Why it must never be routed.",
+            "type": "string"
+          },
+          "worker": {
+            "description": "Worker name.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason",
+          "worker"
+        ],
+        "type": "object"
+      },
+      "WhenDown": {
+        "description": "What an assigned worker's traffic does while its route is down.",
+        "oneOf": [
+          {
+            "description": "It fails: nothing leaves.",
+            "enum": [
+              "fail"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "It leaves straight from this host, through the route's fallback gates.",
+            "enum": [
+              "direct"
+            ],
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "properties": {
+      "assignments": {
+        "description": "Every assigned worker, in name order. A worker not listed is not routed.",
+        "items": {
+          "$ref": "#/definitions/AssignmentEntry"
+        },
+        "type": "array"
+      },
+      "unroutable": {
+        "description": "Workers that must never be routed, in name order.",
+        "items": {
+          "$ref": "#/definitions/UnroutableEntry"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "assignments",
+      "unroutable"
+    ],
+    "title": "ListAssignmentsOutput",
+    "type": "object"
+  }
+}

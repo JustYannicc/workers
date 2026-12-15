@@ -1,6 +1,7 @@
 //! A stand-in for what the admin API functions talk to: the admin API itself
 //! (a `wiremock` server on loopback) and the engine functions they call
-//! (`auth::get_token`, `secrets::*`, `state::*`), kept in memory.
+//! (`auth::get_token`, `secrets::*`, `state::*`, `configuration::*`, `compose::restart`), kept
+//! in memory.
 #![allow(dead_code)]
 
 use std::collections::HashMap;
@@ -25,6 +26,8 @@ pub struct Engine {
     pub calls: Vec<(String, Value)>,
     /// The worker's own settings entry (`configuration::get` / `set`).
     pub config: Option<Value>,
+    /// Containers `compose::restart` was asked to restart, in order.
+    pub restarted: Vec<String>,
 }
 
 pub type Shared = Arc<Mutex<Engine>>;
@@ -100,6 +103,10 @@ fn answer(shared: &Shared, function_id: &str, payload: Value) -> Result<Value, S
         "configuration::set" => {
             engine.config = Some(payload["value"].clone());
             Ok(json!({ "id": text("id") }))
+        }
+        "compose::restart" => {
+            engine.restarted.push(text("container"));
+            Ok(json!({ "container": text("container") }))
         }
         "state::claim-namespace" => {
             let mut claimed = false;

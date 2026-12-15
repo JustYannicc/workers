@@ -4,5 +4,6 @@ pub mod configuration;
 pub mod egress;
 pub mod functions;
 pub mod guard;
+pub mod launcher;
 pub mod manifest;
 pub mod ui;

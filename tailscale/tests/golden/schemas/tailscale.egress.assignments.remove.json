@@ -1,0 +1,37 @@
+{
+  "description": "Take a worker's egress assignment out: it is restarted and its traffic leaves straight from the host again.",
+  "function_id": "tailscale::egress::assignments::remove",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "worker": {
+        "description": "Worker name.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "worker"
+    ],
+    "title": "UnassignInput",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "removed": {
+        "description": "The assignment is out of the worker's settings.",
+        "type": "boolean"
+      },
+      "worker": {
+        "description": "Worker name.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "removed",
+      "worker"
+    ],
+    "title": "UnassignOutput",
+    "type": "object"
+  }
+}

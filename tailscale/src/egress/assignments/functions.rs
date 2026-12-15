@@ -1,0 +1,209 @@
+//! `tailscale::egress::assignments::*`: which route each worker's traffic leaves through, as a
+//! person manages it in iii. Like the routes, an assignment is a setting of this worker,
+//! written into its own settings entry; the worker picks the change up, rewrites the launcher's
+//! file and restarts the worker it moved.
+
+use std::collections::HashSet;
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use super::{Assignment, WhenDown};
+use crate::egress::Egress;
+use crate::egress::routes::{FIRST_PROXY_PORT, free_from, proxy_ports_of, store_settings, stored};
+
+pub const LIST_ID: &str = "tailscale::egress::assignments::list";
+pub const SET_ID: &str = "tailscale::egress::assignments::set";
+pub const REMOVE_ID: &str = "tailscale::egress::assignments::remove";
+
+pub const LIST_DESC: &str = "Which egress route each assigned worker's traffic leaves through, with what it does while the route is down and the route's state; and the workers that must never be routed, with why. A worker not listed leaves straight from the host.";
+pub const SET_DESC: &str = "Send a worker's traffic out through an egress route: it is restarted inside a network namespace that reaches only the engine and the route's proxies. `on_down`: `fail` (default; nothing leaves while the route is down) or `direct` (straight from the host while it is down). Refused for this worker, for one listed as unroutable, and for a route that does not exist.";
+pub const REMOVE_DESC: &str = "Take a worker's egress assignment out: it is restarted and its traffic leaves straight from the host again.";
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct ListAssignmentsInput {}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ListAssignmentsOutput {
+    /// Every assigned worker, in name order. A worker not listed is not routed.
+    pub assignments: Vec<AssignmentEntry>,
+    /// Workers that must never be routed, in name order.
+    pub unroutable: Vec<UnroutableEntry>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct AssignmentEntry {
+    /// Worker name (its Compose container key).
+    pub worker: String,
+    /// The egress route its traffic leaves through.
+    pub route: String,
+    /// What its traffic does while the route is down: `fail` or `direct`.
+    pub on_down: WhenDown,
+    /// The route exists in this worker's settings.
+    pub route_exists: bool,
+    /// The route's state: `up`, `down`, or `starting` before the worker has read it; null when
+    /// the route does not exist.
+    pub state: Option<RouteStatus>,
+}
+
+/// A route's state, in a word.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum RouteStatus {
+    /// Traffic through the route leaves at its exit node now.
+    Up,
+    /// The route is down; `tailscale::egress::status` says why.
+    Down,
+    /// The worker has not read the route yet.
+    Starting,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct UnroutableEntry {
+    /// Worker name.
+    pub worker: String,
+    /// Why it must never be routed.
+    pub reason: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct AssignInput {
+    /// Worker name, as Compose keys its container (`III_WORKER_NAME`).
+    pub worker: String,
+    /// Egress route name.
+    pub route: String,
+    /// `fail` (default) or `direct`; left out: the worker's own, else `fail`.
+    #[serde(default)]
+    pub on_down: Option<WhenDown>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct UnassignInput {
+    /// Worker name.
+    pub worker: String,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct UnassignOutput {
+    /// Worker name.
+    pub worker: String,
+    /// The assignment is out of the worker's settings.
+    pub removed: bool,
+}
+
+fn entry(egress: &Egress, worker: &str, assignment: &Assignment) -> AssignmentEntry {
+    let exists = egress
+        .settings()
+        .egress
+        .routes
+        .contains_key(&assignment.route);
+    let state = exists.then(|| match egress.state(&assignment.route) {
+        Some(state) if state.up => RouteStatus::Up,
+        Some(_) => RouteStatus::Down,
+        None => RouteStatus::Starting,
+    });
+    AssignmentEntry {
+        worker: worker.to_string(),
+        route: assignment.route.clone(),
+        on_down: assignment.on_down,
+        route_exists: exists,
+        state,
+    }
+}
+
+pub fn list(egress: &Egress, _: ListAssignmentsInput) -> ListAssignmentsOutput {
+    let settings = egress.settings();
+    ListAssignmentsOutput {
+        assignments: settings
+            .egress
+            .assignments
+            .iter()
+            .map(|(worker, assignment)| entry(egress, worker, assignment))
+            .collect(),
+        unroutable: settings
+            .egress
+            .unroutable
+            .iter()
+            .map(|(worker, reason)| UnroutableEntry {
+                worker: worker.clone(),
+                reason: reason.clone(),
+            })
+            .collect(),
+    }
+}
+
+pub async fn set(egress: &Egress, input: AssignInput) -> Result<AssignmentEntry, String> {
+    let worker = input.worker.trim().to_string();
+    let settings = egress.settings();
+    let assignment = Assignment {
+        route: input.route.trim().to_string(),
+        on_down: input
+            .on_down
+            .or_else(|| settings.egress.assignments.get(&worker).map(|a| a.on_down))
+            .unwrap_or_default(),
+    };
+    let mut next = settings.clone();
+    next.egress
+        .assignments
+        .insert(worker.clone(), assignment.clone());
+    // A route used with `direct` gets its fallback gates' ports the first time.
+    let mut fallback = None;
+    if assignment.on_down == WhenDown::Direct
+        && let Some(route) = next.egress.routes.get(&assignment.route)
+        && (route.direct_socks5_port == 0 || route.direct_http_port == 0)
+    {
+        let mut taken: HashSet<u16> = next
+            .egress
+            .routes
+            .values()
+            .flat_map(proxy_ports_of)
+            .collect();
+        let mut pick = |current: u16| {
+            if current != 0 {
+                return current;
+            }
+            let port = free_from(FIRST_PROXY_PORT, &taken);
+            taken.insert(port);
+            port
+        };
+        let ports = (pick(route.direct_socks5_port), pick(route.direct_http_port));
+        let route = next
+            .egress
+            .routes
+            .get_mut(&assignment.route)
+            .expect("found above");
+        (route.direct_socks5_port, route.direct_http_port) = ports;
+        fallback = Some(ports);
+    }
+    next.validate()
+        .map_err(|reason| format!("invalid_request: {reason}; nothing was changed"))?;
+    let mut value = stored(egress).await?;
+    value["egress"]["assignments"][&worker] =
+        serde_json::to_value(&assignment).expect("an assignment serializes");
+    if let Some((socks5, http)) = fallback {
+        let route = &mut value["egress"]["routes"][&assignment.route];
+        route["direct_socks5_port"] = json!(socks5);
+        route["direct_http_port"] = json!(http);
+    }
+    store_settings(egress, value).await?;
+    Ok(entry(egress, &worker, &assignment))
+}
+
+pub async fn remove(egress: &Egress, input: UnassignInput) -> Result<UnassignOutput, String> {
+    let worker = input.worker.trim().to_string();
+    if !egress.settings().egress.assignments.contains_key(&worker) {
+        return Err(format!(
+            "unknown_assignment: `{worker}` has no egress assignment; it is not routed"
+        ));
+    }
+    let mut value = stored(egress).await?;
+    if let Some(assignments) = value["egress"]["assignments"].as_object_mut() {
+        assignments.remove(&worker);
+    }
+    store_settings(egress, value).await?;
+    Ok(UnassignOutput {
+        worker,
+        removed: true,
+    })
+}

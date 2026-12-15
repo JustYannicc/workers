@@ -1,0 +1,147 @@
+{
+  "description": "Send a worker's traffic out through an egress route: it is restarted inside a network namespace that reaches only the engine and the route's proxies. `on_down`: `fail` (default; nothing leaves while the route is down) or `direct` (straight from the host while it is down). Refused for this worker, for one listed as unroutable, and for a route that does not exist.",
+  "function_id": "tailscale::egress::assignments::set",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "WhenDown": {
+        "description": "What an assigned worker's traffic does while its route is down.",
+        "oneOf": [
+          {
+            "description": "It fails: nothing leaves.",
+            "enum": [
+              "fail"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "It leaves straight from this host, through the route's fallback gates.",
+            "enum": [
+              "direct"
+            ],
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "properties": {
+      "on_down": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/WhenDown"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "`fail` (default) or `direct`; left out: the worker's own, else `fail`."
+      },
+      "route": {
+        "description": "Egress route name.",
+        "type": "string"
+      },
+      "worker": {
+        "description": "Worker name, as Compose keys its container (`III_WORKER_NAME`).",
+        "type": "string"
+      }
+    },
+    "required": [
+      "route",
+      "worker"
+    ],
+    "title": "AssignInput",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "RouteStatus": {
+        "description": "A route's state, in a word.",
+        "oneOf": [
+          {
+            "description": "Traffic through the route leaves at its exit node now.",
+            "enum": [
+              "up"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The route is down; `tailscale::egress::status` says why.",
+            "enum": [
+              "down"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The worker has not read the route yet.",
+            "enum": [
+              "starting"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "WhenDown": {
+        "description": "What an assigned worker's traffic does while its route is down.",
+        "oneOf": [
+          {
+            "description": "It fails: nothing leaves.",
+            "enum": [
+              "fail"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "It leaves straight from this host, through the route's fallback gates.",
+            "enum": [
+              "direct"
+            ],
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "properties": {
+      "on_down": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/WhenDown"
+          }
+        ],
+        "description": "What its traffic does while the route is down: `fail` or `direct`."
+      },
+      "route": {
+        "description": "The egress route its traffic leaves through.",
+        "type": "string"
+      },
+      "route_exists": {
+        "description": "The route exists in this worker's settings.",
+        "type": "boolean"
+      },
+      "state": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/RouteStatus"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "The route's state: `up`, `down`, or `starting` before the worker has read it; null when the route does not exist."
+      },
+      "worker": {
+        "description": "Worker name (its Compose container key).",
+        "type": "string"
+      }
+    },
+    "required": [
+      "on_down",
+      "route",
+      "route_exists",
+      "worker"
+    ],
+    "title": "AssignmentEntry",
+    "type": "object"
+  }
+}

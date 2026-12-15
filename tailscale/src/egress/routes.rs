@@ -23,10 +23,10 @@ pub const REMOVE_ID: &str = "tailscale::egress::routes::remove";
 
 pub const LIST_DESC: &str = "Every egress route this worker has, with its exit nodes, its proxy on loopback, whether it has its auth key, and its state (up, why not, the exit node in use). For choosing a route to send a site's traffic through.";
 pub const SET_DESC: &str = "Create or change an egress route: a userspace node of its own that sends traffic out through the exit nodes you name, in order, failing closed by default. `auth_key` (a tailnet auth key, `tskey-auth-…`, tagged for egress) is needed once, for the node to join: it is stored in the secrets worker for this worker only and never returned. Ports left out are picked. The route starts within a pass once it has its key.";
-pub const REMOVE_DESC: &str = "Take an egress route out: its node stops and its proxy closes. `forget_key` also deletes the route's stored auth key.";
+pub const REMOVE_DESC: &str = "Take an egress route out: its node stops and its proxy closes. `forget_key` also deletes the route's stored auth key. Refused while a worker is assigned to it.";
 
 /// The first loopback port a route's proxies are given, and the first WireGuard port.
-const FIRST_PROXY_PORT: u16 = 1055;
+pub(super) const FIRST_PROXY_PORT: u16 = 1055;
 const FIRST_WIREGUARD_PORT: u16 = 41642;
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -152,15 +152,25 @@ pub fn list(egress: &Egress, _: ListInput) -> ListOutput {
     }
 }
 
+/// Every loopback port a route's gates take; 0 for one it does not have.
+pub(super) fn proxy_ports_of(route: &RouteConfig) -> [u16; 4] {
+    [
+        route.socks5_port,
+        route.http_port,
+        route.direct_socks5_port,
+        route.direct_http_port,
+    ]
+}
+
 /// The first port from `first` up that `taken` does not hold.
-fn free_from(first: u16, taken: &HashSet<u16>) -> u16 {
+pub(super) fn free_from(first: u16, taken: &HashSet<u16>) -> u16 {
     (first..=u16::MAX)
         .find(|p| !taken.contains(p))
         .unwrap_or(first)
 }
 
 /// The worker's own settings entry as the configuration worker holds it.
-async fn stored(egress: &Egress) -> Result<Value, String> {
+pub(super) async fn stored(egress: &Egress) -> Result<Value, String> {
     let answer = (egress.engine())(
         "configuration::get".to_string(),
         json!({ "id": config_id() }),
@@ -174,7 +184,7 @@ async fn stored(egress: &Egress) -> Result<Value, String> {
         .unwrap_or_else(|| json!({})))
 }
 
-async fn store_settings(egress: &Egress, value: Value) -> Result<(), String> {
+pub(super) async fn store_settings(egress: &Egress, value: Value) -> Result<(), String> {
     (egress.engine())(
         "configuration::set".to_string(),
         json!({ "id": config_id(), "value": value }),
@@ -219,10 +229,11 @@ pub async fn set(egress: &Egress, input: SetInput) -> Result<RouteSummary, Strin
     let mut proxy_ports = HashSet::new();
     let mut wireguard_ports = HashSet::new();
     for (_, other) in others {
-        proxy_ports.insert(other.socks5_port);
-        proxy_ports.insert(other.http_port);
+        proxy_ports.extend(proxy_ports_of(other));
         wireguard_ports.insert(other.wireguard_port);
     }
+    proxy_ports.insert(route.direct_socks5_port);
+    proxy_ports.insert(route.direct_http_port);
     route.exit_nodes = exit_nodes;
     if let Some(on_down) = input.on_down {
         route.on_down = on_down;
@@ -282,6 +293,19 @@ pub async fn remove(egress: &Egress, input: RemoveInput) -> Result<RemoveOutput,
     let Some(route) = settings.egress.routes.get(&name).cloned() else {
         return Err(format!("unknown_route: no egress route `{name}`"));
     };
+    let users: Vec<&str> = settings
+        .egress
+        .assignments
+        .iter()
+        .filter(|(_, a)| a.route == name)
+        .map(|(worker, _)| worker.as_str())
+        .collect();
+    if !users.is_empty() {
+        return Err(format!(
+            "route_in_use: egress route `{name}` is used by {}; remove their assignments first (tailscale::egress::assignments::remove)",
+            users.join(", ")
+        ));
+    }
     let mut value = stored(egress).await?;
     if let Some(routes) = value["egress"]["routes"].as_object_mut() {
         routes.remove(&name);

@@ -8,6 +8,10 @@ use iii_sdk::{CallAction, CallRequest, IIIClient, RegisterFunction};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::assignments::functions::{
+    self as assignments, AssignInput, AssignmentEntry, ListAssignmentsInput, ListAssignmentsOutput,
+    UnassignInput, UnassignOutput,
+};
 use super::routes::{
     self, ListInput, ListOutput, RemoveInput, RemoveOutput, RouteSummary, SetInput,
 };
@@ -64,6 +68,12 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<ListInput, ListOutput>(routes::LIST_ID, routes::LIST_DESC),
         spec::<SetInput, RouteSummary>(routes::SET_ID, routes::SET_DESC),
         spec::<RemoveInput, RemoveOutput>(routes::REMOVE_ID, routes::REMOVE_DESC),
+        spec::<ListAssignmentsInput, ListAssignmentsOutput>(
+            assignments::LIST_ID,
+            assignments::LIST_DESC,
+        ),
+        spec::<AssignInput, AssignmentEntry>(assignments::SET_ID, assignments::SET_DESC),
+        spec::<UnassignInput, UnassignOutput>(assignments::REMOVE_ID, assignments::REMOVE_DESC),
     ]
 }
 
@@ -146,6 +156,41 @@ pub fn register(iii: &IIIClient, egress: &Arc<Egress>) {
             async move { routes::remove(&egress, input).await.map_err(Error::Handler) }
         })
         .description(routes::REMOVE_DESC),
+    );
+    let shared = egress.clone();
+    iii.register_function(
+        assignments::LIST_ID,
+        RegisterFunction::new_async(move |input: ListAssignmentsInput| {
+            let egress = shared.clone();
+            async move { Ok::<_, Error>(assignments::list(&egress, input)) }
+        })
+        .description(assignments::LIST_DESC),
+    );
+    let shared = egress.clone();
+    iii.register_function(
+        assignments::SET_ID,
+        RegisterFunction::new_async(move |input: AssignInput| {
+            let egress = shared.clone();
+            async move {
+                assignments::set(&egress, input)
+                    .await
+                    .map_err(Error::Handler)
+            }
+        })
+        .description(assignments::SET_DESC),
+    );
+    let shared = egress.clone();
+    iii.register_function(
+        assignments::REMOVE_ID,
+        RegisterFunction::new_async(move |input: UnassignInput| {
+            let egress = shared.clone();
+            async move {
+                assignments::remove(&egress, input)
+                    .await
+                    .map_err(Error::Handler)
+            }
+        })
+        .description(assignments::REMOVE_DESC),
     );
     let shared = egress.clone();
     iii.register_function(

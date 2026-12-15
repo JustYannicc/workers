@@ -1,0 +1,31 @@
+#!/bin/bash
+# Run by ../egress-run-namespace.sh inside the container, as root: builds the binary from a copy
+# of the sources, then runs scenario.sh as an ordinary user.
+set -euo pipefail
+
+mkdir -p /work/crates
+tar -C /src --exclude='tailscale/target' --exclude='*/node_modules' \
+  -cf - tailscale crates/console-ui crates/config-client | tar -C /work -xf -
+cd /work/tailscale
+# The page is embedded at build time and not needed here; stand-ins when it was never built.
+if [ ! -f ui/dist/page.js ]; then
+  mkdir -p ui/dist
+  echo 'export {};' >ui/dist/page.js
+  echo '[data-iii-ui="tailscale"]{}' >ui/dist/styles.css
+fi
+
+echo "== build ($(rustc --version), $(unshare --version))"
+cargo build --locked --bin tailscale 2>&1 | tail -n 2
+if [ -n "${CLIPPY:-}" ]; then
+  echo "== clippy (linux)"
+  rustup component add clippy >/dev/null 2>&1
+  cargo clippy --locked --all-targets -- -D warnings 2>&1 | grep -vE '^ +(Compiling|Checking) '
+fi
+
+install -d -m 0755 /opt/egress
+install -m 0755 "$CARGO_TARGET_DIR/debug/tailscale" /opt/egress/tailscale
+install -m 0755 tests/egress_run/scenario.sh tests/egress_run/servers.py /opt/egress/
+useradd --create-home --uid 1000 runner 2>/dev/null || true
+echo "== scenario, as $(id -un 1000) (uid 1000)"
+exec setpriv --reuid=1000 --regid=1000 --init-groups --reset-env \
+  env PATH=/usr/local/bin:/usr/bin:/bin HOME=/home/runner bash /opt/egress/scenario.sh

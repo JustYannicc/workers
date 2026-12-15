@@ -116,11 +116,14 @@ async fn rig_with(
     let events = Arc::new(Mutex::new(Vec::new()));
     let sink = events.clone();
     let shared = config.into_shared();
-    let egress = Arc::new(Egress::new(
-        shared.clone(),
-        stand_in::engine(engine.clone()),
-        Arc::new(move |state| sink.lock().unwrap().push(state)),
-    ));
+    let egress = Arc::new(
+        Egress::new(
+            shared.clone(),
+            stand_in::engine(engine.clone()),
+            Arc::new(move |state| sink.lock().unwrap().push(state)),
+        )
+        .with_assignments_file(root.join("egress-assignments.json")),
+    );
     Rig {
         egress,
         config: shared,

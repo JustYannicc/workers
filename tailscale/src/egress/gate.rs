@@ -99,6 +99,11 @@ impl Gate {
         self.open.send_replace(None);
     }
 
+    /// Follows whether the gate is open, for a connection that must be cut when it closes.
+    pub(super) fn subscribe(&self) -> watch::Receiver<Option<Instant>> {
+        self.open.subscribe()
+    }
+
     /// Whether the gate is open now.
     pub fn is_open(&self) -> bool {
         is_open(&self.open.borrow())
@@ -113,7 +118,7 @@ impl Gate {
     }
 }
 
-fn is_open(until: &Option<Instant>) -> bool {
+pub(super) fn is_open(until: &Option<Instant>) -> bool {
     until.is_some_and(|until| Instant::now() < until)
 }
 
@@ -135,7 +140,7 @@ async fn closed(mut open: watch::Receiver<Option<Instant>>) {
 /// otherwise, and cuts it when the gate closes.
 pub async fn serve(listener: TcpListener, inner_port: u16, gate: Arc<Gate>) {
     loop {
-        let mut client = match listener.accept().await {
+        let client = match listener.accept().await {
             Ok((client, _)) => client,
             Err(error) => {
                 // Out of file descriptors and the like: wait instead of spinning.
@@ -144,26 +149,34 @@ pub async fn serve(listener: TcpListener, inner_port: u16, gate: Arc<Gate>) {
                 continue;
             }
         };
-        let open = gate.open.subscribe();
+        let open = gate.subscribe();
         if !is_open(&open.borrow()) {
             drop(client);
             continue;
         }
-        tokio::spawn(async move {
-            let Ok(mut inner) = TcpStream::connect(("127.0.0.1", inner_port)).await else {
-                return;
-            };
-            // Closed while connecting: nothing is passed on.
-            if !is_open(&open.borrow()) {
-                return;
-            }
-            tokio::select! {
-                // A close wins over bytes waiting to be passed on.
-                biased;
-                _ = closed(open) => {}
-                _ = tokio::io::copy_bidirectional(&mut client, &mut inner) => {}
-            }
-        });
+        tokio::spawn(forward(client, inner_port, open));
+    }
+}
+
+/// Passes one connection on to the daemon's proxy at `inner_port` while `open` says the gate is
+/// open, and cuts it when the gate closes.
+pub(super) async fn forward(
+    mut client: TcpStream,
+    inner_port: u16,
+    open: watch::Receiver<Option<Instant>>,
+) {
+    let Ok(mut inner) = TcpStream::connect(("127.0.0.1", inner_port)).await else {
+        return;
+    };
+    // Closed while connecting: nothing is passed on.
+    if !is_open(&open.borrow()) {
+        return;
+    }
+    tokio::select! {
+        // A close wins over bytes waiting to be passed on.
+        biased;
+        _ = closed(open) => {}
+        _ = tokio::io::copy_bidirectional(&mut client, &mut inner) => {}
     }
 }
 

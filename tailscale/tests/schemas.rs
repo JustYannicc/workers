@@ -101,6 +101,9 @@ fn catalog_lists_all_functions_in_registration_order() {
             "tailscale::egress::routes::list",
             "tailscale::egress::routes::set",
             "tailscale::egress::routes::remove",
+            "tailscale::egress::assignments::list",
+            "tailscale::egress::assignments::set",
+            "tailscale::egress::assignments::remove",
         ]
     );
 }

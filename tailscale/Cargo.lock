@@ -1694,6 +1694,7 @@ dependencies = [
  "clap",
  "iii-console-ui",
  "iii-sdk",
+ "libc",
  "qrcode",
  "reqwest",
  "schemars",

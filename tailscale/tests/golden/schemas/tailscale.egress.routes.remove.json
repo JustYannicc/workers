@@ -1,5 +1,5 @@
 {
-  "description": "Take an egress route out: its node stops and its proxy closes. `forget_key` also deletes the route's stored auth key.",
+  "description": "Take an egress route out: its node stops and its proxy closes. `forget_key` also deletes the route's stored auth key. Refused while a worker is assigned to it.",
   "function_id": "tailscale::egress::routes::remove",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",

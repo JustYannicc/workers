@@ -122,7 +122,11 @@ pub fn catalog() -> Vec<FunctionSpec> {
     specs
 }
 
-pub fn register_all(iii: &IIIClient, config: SharedConfig) {
+/// Registers every function and starts the egress routes, whose handle it returns.
+pub fn register_all(
+    iii: &IIIClient,
+    config: SharedConfig,
+) -> std::sync::Arc<crate::egress::Egress> {
     node::register(iii, &config);
     peers::register(iii, &config);
     share::register(iii, &config);
@@ -141,6 +145,7 @@ pub fn register_all(iii: &IIIClient, config: SharedConfig) {
     let egress = std::sync::Arc::new(crate::egress::Egress::new(config, engine, emit));
     crate::egress::functions::register(iii, &egress);
     egress.spawn();
+    egress
 }
 
 pub(crate) async fn run_output(config: &WorkerConfig, args: &[&str]) -> Result<Vec<u8>, String> {

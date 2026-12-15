@@ -1,0 +1,268 @@
+//! A route's fallback gates, for workers assigned to it with `on_down: direct`: a SOCKS5 and an
+//! HTTP proxy port on loopback (`direct_socks5_port`, `direct_http_port`). While the route is
+//! up they pass each connection to the route's daemon, exactly as its own gates do, and cut it
+//! when the route goes down. While it is down they are a plain direct proxy ([`super::direct`]).
+//! A route's own gates stay fail-closed whatever its fallback gates do.
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use tokio::net::TcpListener;
+use tokio::sync::watch;
+use tokio::task::JoinHandle;
+use tokio::time::Instant;
+
+use super::assignments::file::{Ports, direct_routes};
+use super::config::EgressConfig;
+use super::{direct, gate};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Socks5,
+    Http,
+}
+
+/// Where a fallback gate sends a connection while its route is up: whether the route's gate is
+/// open, and the daemon's own proxy port. `None` while the route has no daemon.
+pub type Upstream = Arc<dyn Fn() -> Option<(watch::Receiver<Option<Instant>>, u16)> + Send + Sync>;
+
+/// Serves a fallback gate: through the route while its gate is open, straight out otherwise.
+pub async fn serve(listener: TcpListener, kind: Kind, upstream: Upstream) {
+    loop {
+        let client = match listener.accept().await {
+            Ok((client, _)) => client,
+            Err(error) => {
+                tracing::warn!(%error, "an egress fallback gate could not accept a connection");
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                continue;
+            }
+        };
+        let through = upstream().filter(|(open, _)| gate::is_open(&open.borrow()));
+        tokio::spawn(async move {
+            match (through, kind) {
+                (Some((open, port)), _) => gate::forward(client, port, open).await,
+                (None, Kind::Socks5) => direct::socks5(client).await,
+                (None, Kind::Http) => direct::http(client).await,
+            }
+        });
+    }
+}
+
+/// A route's running fallback gates: their ports and their listeners.
+type Running = (Ports, Vec<JoinHandle<()>>);
+
+/// The fallback gates that run, by route.
+#[derive(Default)]
+pub struct Fallbacks {
+    running: tokio::sync::Mutex<HashMap<String, Running>>,
+    /// Why a route's fallback gates could not start, logged when it changes.
+    failed: Mutex<HashMap<String, String>>,
+}
+
+impl Fallbacks {
+    /// Runs the fallback gates of every route some worker uses with `on_down: direct`, and
+    /// stops the rest. `upstream` gives a route's way through its daemon.
+    pub async fn reconcile(
+        &self,
+        settings: &EgressConfig,
+        upstream: impl Fn(&str, Kind) -> Upstream,
+    ) {
+        let wanted: BTreeMap<String, Ports> = direct_routes(settings)
+            .into_iter()
+            .filter_map(|name| {
+                let route = settings.routes.get(&name)?;
+                let ports = Ports {
+                    socks5_port: route.direct_socks5_port,
+                    http_port: route.direct_http_port,
+                };
+                (ports.socks5_port != 0 && ports.http_port != 0).then_some((name, ports))
+            })
+            .collect();
+        let mut running = self.running.lock().await;
+        let stale: Vec<String> = running
+            .iter()
+            .filter(|(name, (ports, _))| wanted.get(*name) != Some(ports))
+            .map(|(name, _)| name.clone())
+            .collect();
+        for name in stale {
+            let (_, tasks) = running.remove(&name).expect("listed above");
+            // Their ports are free again before anything binds them.
+            for task in tasks {
+                task.abort();
+                let _ = task.await;
+            }
+        }
+        for (name, ports) in wanted {
+            if running.contains_key(&name) {
+                continue;
+            }
+            match bind(ports).await {
+                Ok((socks, http)) => {
+                    self.failed.lock().unwrap().remove(&name);
+                    let tasks = vec![
+                        tokio::spawn(serve(socks, Kind::Socks5, upstream(&name, Kind::Socks5))),
+                        tokio::spawn(serve(http, Kind::Http, upstream(&name, Kind::Http))),
+                    ];
+                    running.insert(name, (ports, tasks));
+                }
+                Err(reason) => {
+                    let previous = self
+                        .failed
+                        .lock()
+                        .unwrap()
+                        .insert(name.clone(), reason.clone());
+                    if previous.as_ref() != Some(&reason) {
+                        tracing::warn!(route = name, %reason, "egress fallback gates did not start");
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl Drop for Fallbacks {
+    fn drop(&mut self) {
+        for (_, tasks) in self.running.get_mut().values() {
+            for task in tasks {
+                task.abort();
+            }
+        }
+    }
+}
+
+async fn bind(ports: Ports) -> Result<(TcpListener, TcpListener), String> {
+    let bind = |port: u16| async move {
+        TcpListener::bind(("127.0.0.1", port))
+            .await
+            .map_err(|error| format!("fallback port {port} is not free: {error}"))
+    };
+    Ok((bind(ports.socks5_port).await?, bind(ports.http_port).await?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
+
+    /// A server that answers each connection with `banner`, then with the request it read
+    /// (up to the end of its head), and closes.
+    async fn banner_server(banner: &'static str) -> u16 {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                tokio::spawn(async move {
+                    stream.write_all(banner.as_bytes()).await.unwrap();
+                    let mut seen = Vec::new();
+                    let mut chunk = [0u8; 1024];
+                    while !seen.windows(4).any(|w| w == b"\r\n\r\n") {
+                        match stream.read(&mut chunk).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => seen.extend_from_slice(&chunk[..n]),
+                        }
+                    }
+                    let _ = stream.write_all(&seen).await;
+                });
+            }
+        });
+        port
+    }
+
+    async fn gate(kind: Kind, upstream: Upstream) -> u16 {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(serve(listener, kind, upstream));
+        port
+    }
+
+    /// Ends the request's head, so the server answers and closes, and reads what it sent.
+    async fn finish(mut stream: TcpStream) -> String {
+        stream.write_all(b"\r\n\r\n").await.unwrap();
+        read_all(stream).await
+    }
+
+    async fn read_all(mut stream: TcpStream) -> String {
+        let mut text = String::new();
+        let _ =
+            tokio::time::timeout(Duration::from_secs(5), stream.read_to_string(&mut text)).await;
+        text
+    }
+
+    /// Sends a SOCKS5 CONNECT for `127.0.0.1:port` by name (`localhost`), resolved by the proxy.
+    async fn socks_connect(gate: u16, port: u16) -> (TcpStream, [u8; 2]) {
+        let mut stream = TcpStream::connect(("127.0.0.1", gate)).await.unwrap();
+        stream.write_all(&[5, 1, 0]).await.unwrap();
+        let mut greeting = [0u8; 2];
+        stream.read_exact(&mut greeting).await.unwrap();
+        let mut request = vec![5, 1, 0, 3, 9];
+        request.extend_from_slice(b"localhost");
+        request.extend_from_slice(&port.to_be_bytes());
+        stream.write_all(&request).await.unwrap();
+        let mut reply = [0u8; 10];
+        stream.read_exact(&mut reply).await.unwrap();
+        (stream, [greeting[1], reply[1]])
+    }
+
+    #[tokio::test]
+    async fn through_the_route_while_it_is_up_and_straight_out_while_it_is_down() {
+        let daemon = banner_server("via-route\r\n\r\n").await;
+        let site = banner_server("direct\r\n").await;
+        let (route_gate, open) = watch::channel(Some(Instant::now() + Duration::from_secs(60)));
+        let upstream: Upstream = Arc::new(move || Some((open.clone(), daemon)));
+        let socks = gate(Kind::Socks5, upstream.clone()).await;
+        let http = gate(Kind::Http, upstream).await;
+
+        // Up: both gates pass the bytes to the daemon's proxy as they are.
+        let mut stream = TcpStream::connect(("127.0.0.1", socks)).await.unwrap();
+        stream.write_all(b"\r\n\r\n").await.unwrap();
+        assert!(read_all(stream).await.starts_with("via-route"));
+        let mut stream = TcpStream::connect(("127.0.0.1", http)).await.unwrap();
+        stream
+            .write_all(b"GET http://example.com/ HTTP/1.1\r\n\r\n")
+            .await
+            .unwrap();
+        assert!(read_all(stream).await.starts_with("via-route"));
+
+        // Down: a direct proxy.
+        route_gate.send_replace(None);
+        let (stream, codes) = socks_connect(socks, site).await;
+        assert_eq!(codes, [0, 0], "no authentication, connected");
+        assert!(finish(stream).await.starts_with("direct"));
+
+        let mut stream = TcpStream::connect(("127.0.0.1", http)).await.unwrap();
+        let connect = format!("CONNECT 127.0.0.1:{site} HTTP/1.1\r\nHost: x\r\n\r\n");
+        stream.write_all(connect.as_bytes()).await.unwrap();
+        let text = finish(stream).await;
+        assert!(text.starts_with("HTTP/1.1 200"), "{text}");
+        assert!(text.contains("direct"), "{text}");
+
+        let mut stream = TcpStream::connect(("127.0.0.1", http)).await.unwrap();
+        let get = format!(
+            "GET http://localhost:{site}/page?q=1 HTTP/1.1\r\nHost: localhost\r\nProxy-Connection: keep-alive\r\n\r\n"
+        );
+        stream.write_all(get.as_bytes()).await.unwrap();
+        let text = read_all(stream).await;
+        assert!(text.contains("GET /page?q=1 HTTP/1.1\r\n"), "{text}");
+        assert!(text.contains("Connection: close\r\n"), "{text}");
+        assert!(!text.contains("Proxy-Connection"), "{text}");
+
+        // A destination that refuses: the SOCKS5 reply says so.
+        let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let refused = closed.local_addr().unwrap().port();
+        drop(closed);
+        let (_, codes) = socks_connect(socks, refused).await;
+        assert_eq!(codes, [0, 5]);
+    }
+
+    #[tokio::test]
+    async fn a_route_without_a_daemon_is_down() {
+        let site = banner_server("direct\r\n").await;
+        let socks = gate(Kind::Socks5, Arc::new(|| None)).await;
+        let (stream, codes) = socks_connect(socks, site).await;
+        assert_eq!(codes, [0, 0]);
+        assert!(finish(stream).await.starts_with("direct"));
+    }
+}

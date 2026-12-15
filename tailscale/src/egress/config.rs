@@ -21,6 +21,13 @@ pub struct EgressConfig {
     pub check_seconds: u64,
     /// A page that answers with the caller's public address, fetched by `egress::verify`.
     pub check_url: String,
+    /// Which route each worker's traffic leaves through, by worker name (its Compose container
+    /// key). A worker started through `tailscale egress-run` reaches only the engine and its
+    /// route's gates; one not listed here starts as it would without the launcher.
+    pub assignments: BTreeMap<String, super::assignments::Assignment>,
+    /// Workers that must never be routed, by name, each with why (one that listens on the host's
+    /// loopback for others, an engine's in-process worker). An assignment for one is refused.
+    pub unroutable: BTreeMap<String, String>,
 }
 
 impl Default for EgressConfig {
@@ -31,6 +38,8 @@ impl Default for EgressConfig {
             state_dir: String::new(),
             check_seconds: 5,
             check_url: "https://api.ipify.org".to_string(),
+            assignments: BTreeMap::new(),
+            unroutable: BTreeMap::new(),
         }
     }
 }
@@ -75,6 +84,12 @@ pub struct RouteConfig {
     pub hostname: String,
     /// Addresses `egress::verify` must see; empty accepts any address the check page reports.
     pub expect_addresses: Vec<String>,
+    /// Loopback port of the route's fallback SOCKS5 gate, for workers assigned to it with
+    /// `on_down: direct`: through the route while it is up, straight out while it is down;
+    /// 0: none.
+    pub direct_socks5_port: u16,
+    /// Loopback port of the route's fallback HTTP proxy gate, like `direct_socks5_port`; 0: none.
+    pub direct_http_port: u16,
 }
 
 impl Default for RouteConfig {
@@ -91,6 +106,19 @@ impl Default for RouteConfig {
             auth_key: String::new(),
             hostname: String::new(),
             expect_addresses: Vec::new(),
+            direct_socks5_port: 0,
+            direct_http_port: 0,
+        }
+    }
+}
+
+impl RouteConfig {
+    /// The route as its daemon and gates see it: a change of its fallback gates restarts nothing.
+    pub fn daemon_view(&self) -> RouteConfig {
+        RouteConfig {
+            direct_socks5_port: 0,
+            direct_http_port: 0,
+            ..self.clone()
         }
     }
 }
@@ -145,6 +173,14 @@ impl EgressConfig {
             if route.http_port != 0 && !ports.insert(route.http_port) {
                 return Err(format!("{at}.http_port is used by another port of a route"));
             }
+            for (field, port) in [
+                ("direct_socks5_port", route.direct_socks5_port),
+                ("direct_http_port", route.direct_http_port),
+            ] {
+                if port != 0 && !ports.insert(port) {
+                    return Err(format!("{at}.{field} is used by another port of a route"));
+                }
+            }
             if route.probe_failures == 0 {
                 return Err(format!("{at}.probe_failures must be at least 1"));
             }
@@ -162,7 +198,7 @@ impl EgressConfig {
                 return Err(format!("{at}.hostname must be a DNS label"));
             }
         }
-        Ok(())
+        super::assignments::validate(self)
     }
 
     pub fn state_root(&self) -> PathBuf {
@@ -243,5 +279,12 @@ mod tests {
         let route: RouteConfig =
             serde_json::from_value(serde_json::json!({"on_down": "fail-over"})).unwrap();
         assert_eq!(route.on_down, OnDown::FailOver);
+    }
+
+    #[test]
+    fn fallback_ports_restart_nothing() {
+        let mut changed = route(1055);
+        changed.direct_socks5_port = 1060;
+        assert_eq!(changed.daemon_view(), route(1055).daemon_view());
     }
 }

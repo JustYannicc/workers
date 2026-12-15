@@ -33,6 +33,12 @@ url = "2"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "socks"] }
 sha2 = "0.10"
 
+# `egress-run`: kill(2) to pass signals on, prctl(2) for a parent-death signal, and the
+# SIOCSIFFLAGS ioctl that brings a namespace's loopback up without an `ip` binary. Already in
+# the tree through tokio.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 serde_json = "1"
 wiremock = "0.6"

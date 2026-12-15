@@ -49,3 +49,6 @@ rules:
   - tailscale::egress::status
   - tailscale::egress::routes::list
   - tailscale::egress::verify
+  # Which worker leaves through which route; assignments::set and ::remove restart a worker
+  # and change where its traffic goes, so they wait for approval.
+  - tailscale::egress::assignments::list
