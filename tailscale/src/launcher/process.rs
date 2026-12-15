@@ -1,32 +1,41 @@
-//! The launcher's child: signals passed on to it, and its end turned into the launcher's own.
+//! The launchers' children: the first SIGTERM or SIGINT passed on, the end of a child turned
+//! into the launcher's own exit, and what a child does between fork and exec.
 
 use std::process::{ExitCode, ExitStatus};
 
-use tokio::process::Child;
-use tokio::signal::unix::{SignalKind, signal};
+/// Passes on the first SIGTERM or SIGINT only. Compose may signal the launcher's whole process
+/// group; the worker, in a group of its own, gets the signal once, from its launcher.
+#[derive(Default)]
+pub struct FirstSignal {
+    sent: bool,
+}
 
-/// Waits for `child`, passing SIGTERM and SIGINT on to the process `target` names (the child
-/// itself, unless it says otherwise) as they arrive.
-pub async fn wait_forwarding(
-    child: &mut Child,
-    target: impl Fn() -> Option<u32>,
-) -> std::io::Result<ExitStatus> {
-    let mut terminate = signal(SignalKind::terminate())?;
-    let mut interrupt = signal(SignalKind::interrupt())?;
-    loop {
-        tokio::select! {
-            status = child.wait() => return status,
-            _ = terminate.recv() => send(target(), libc::SIGTERM),
-            _ = interrupt.recv() => send(target(), libc::SIGINT),
-        }
+impl FirstSignal {
+    /// Whether `signal` is the first to pass on; it is taken either way.
+    pub fn take(&mut self) -> bool {
+        !std::mem::replace(&mut self.sent, true)
     }
 }
 
-fn send(pid: Option<u32>, signal: libc::c_int) {
-    if let Some(pid) = pid.and_then(|pid| libc::pid_t::try_from(pid).ok()) {
-        // SAFETY: kill(2) on a pid of our own child; nothing is shared with Rust state.
-        unsafe { libc::kill(pid, signal) };
+/// Sends `signal` to `pid`, never to a pid below 2 (0 and 1 name a group or init, and a
+/// negative one a group).
+pub fn send(pid: i32, signal: libc::c_int) -> bool {
+    if pid <= 1 {
+        return false;
     }
+    // SAFETY: kill(2) on a positive pid; nothing is shared with Rust state.
+    unsafe { libc::kill(pid, signal) == 0 }
+}
+
+/// Sends `signal` to the process group `group` leads (the worker's own), never to a group below
+/// 2.
+#[cfg(target_os = "linux")]
+pub fn send_group(group: i32, signal: libc::c_int) -> bool {
+    if group <= 1 {
+        return false;
+    }
+    // SAFETY: kill(2) on a negated positive pid, which names that process group.
+    unsafe { libc::kill(-group, signal) == 0 }
 }
 
 /// The launcher exits as its child did: with its code, or 128 plus the signal that ended it.
@@ -39,14 +48,23 @@ pub fn exit_code(status: ExitStatus) -> ExitCode {
     }
 }
 
-/// Makes the child get SIGKILL when the thread that started it ends, so nothing it started
-/// outlives a launcher that was killed. Called between fork and exec.
+/// Between fork and exec: the child gets SIGKILL when the thread that started it ends, so
+/// nothing it starts outlives a launcher that was killed; and it checks its parent is still
+/// `parent`, since a parent that died before the request took effect sends nothing. With
+/// `own_group`, it also starts a process group of its own. Async-signal-safe.
 #[cfg(target_os = "linux")]
-pub fn die_with_parent() -> std::io::Result<()> {
-    // SAFETY: prctl(2) with integer arguments, async-signal-safe.
-    let set = unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) };
-    if set != 0 {
-        return Err(std::io::Error::last_os_error());
+pub fn child_setup(parent: libc::pid_t, own_group: bool) -> std::io::Result<()> {
+    // SAFETY: setpgid(2), prctl(2) and getppid(2) with integer arguments.
+    unsafe {
+        if own_group && libc::setpgid(0, 0) != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        if libc::getppid() != parent {
+            return Err(std::io::Error::other("the launcher is gone"));
+        }
     }
     Ok(())
 }
@@ -63,13 +81,13 @@ mod tests {
         assert_eq!(exit_code(ExitStatus::from_raw(15)), ExitCode::from(143));
     }
 
-    #[tokio::test]
-    async fn the_child_is_waited_for() {
-        let mut child = tokio::process::Command::new("/bin/sh")
-            .args(["-c", "exit 7"])
-            .spawn()
-            .unwrap();
-        let status = wait_forwarding(&mut child, || None).await.unwrap();
-        assert_eq!(status.code(), Some(7));
+    #[test]
+    fn only_the_first_signal_passes_and_never_to_init_or_a_group() {
+        let mut first = FirstSignal::default();
+        assert!(first.take());
+        assert!(!first.take());
+        assert!(!send(1, libc::SIGTERM));
+        assert!(!send(0, libc::SIGTERM));
+        assert!(!send(-5, libc::SIGTERM));
     }
 }

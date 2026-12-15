@@ -30,9 +30,10 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Mode {
-    /// Run a worker's command where its egress assignment says: in place when it has none,
-    /// else inside a network namespace that reaches only the engine and its route's gates.
-    /// `tailscale egress-run -- <command…>`; one argument runs with `/bin/sh -c`.
+    /// Run a worker's run line where its egress assignment says: in place when it has none,
+    /// else inside namespaces that reach only the engine and its proxies.
+    /// `tailscale egress-run --assignments <file> -- '<run line>'` (the run line as ONE
+    /// argument, run with `/bin/sh -c`), or `--self` for the tailscale worker's own run line.
     EgressRun(launcher::RunArgs),
     /// The half of `egress-run` that runs inside the namespace.
     #[command(hide = true)]
@@ -170,15 +171,44 @@ mod tests {
     }
 
     #[test]
-    fn egress_run_takes_the_command_after_the_separator() {
+    fn egress_run_takes_the_run_line_after_the_separator() {
         use clap::Parser;
-        let cli =
-            Cli::try_parse_from(["tailscale", "egress-run", "--", "node", "--inspect", "x.js"])
-                .unwrap();
+        let cli = Cli::try_parse_from([
+            "tailscale",
+            "egress-run",
+            "--assignments",
+            "/x/egress-assignments.json",
+            "--mask",
+            "/home/me/.ssh",
+            "--",
+            "node --inspect x.js && echo done",
+        ])
+        .unwrap();
         let Some(super::Mode::EgressRun(args)) = cli.mode else {
             panic!("egress-run is a subcommand");
         };
-        assert_eq!(args.command, ["node", "--inspect", "x.js"]);
+        assert_eq!(args.command, ["node --inspect x.js && echo done"]);
+        assert_eq!(
+            args.assignments.as_deref(),
+            Some(std::path::Path::new("/x/egress-assignments.json"))
+        );
+        assert_eq!(args.masks, [std::path::PathBuf::from("/home/me/.ssh")]);
+        assert!(!args.own);
+        let own = Cli::try_parse_from(["tailscale", "egress-run", "--self", "--", "./tailscale"])
+            .unwrap();
+        assert!(matches!(own.mode, Some(super::Mode::EgressRun(args)) if args.own));
+        assert!(
+            Cli::try_parse_from([
+                "tailscale",
+                "egress-run",
+                "--self",
+                "--assignments",
+                "f",
+                "--",
+                "x"
+            ])
+            .is_err()
+        );
         assert!(Cli::try_parse_from(["tailscale", "egress-run"]).is_err());
         assert!(Cli::try_parse_from(["tailscale"]).unwrap().mode.is_none());
     }

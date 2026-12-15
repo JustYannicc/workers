@@ -15,12 +15,13 @@ pub mod assignments;
 pub mod config;
 mod daemon;
 pub mod decide;
-mod direct;
+pub mod direct;
 pub mod exit_address;
 mod fallback;
 pub mod functions;
 mod gate;
 pub mod listeners;
+pub mod proxy;
 pub mod routes;
 
 use std::collections::{BTreeMap, HashMap};
@@ -38,7 +39,7 @@ use tokio::task::JoinHandle;
 use self::assignments::sync::LaunchFile;
 use self::config::RouteConfig;
 use self::decide::{OnlineSince, Status, choose, parse_status};
-use self::fallback::{Fallbacks, Kind};
+use self::fallback::{Fallbacks, Kind, Recovery};
 use self::gate::{Gate, Upstream};
 use self::listeners::{Listeners, Listening};
 use crate::api::EngineCall;
@@ -197,6 +198,9 @@ pub struct Egress {
     fallbacks: Fallbacks,
     /// Every defined route's gate ports, held whether or not the route runs.
     listeners: Listeners,
+    /// Each route's count of recoveries, raised when it comes up: the fallback gates cut what
+    /// they sent straight out while it was down.
+    recoveries: Mutex<HashMap<String, tokio::sync::watch::Sender<u64>>>,
     /// Starts a pass now, after the settings changed.
     wake: tokio::sync::Notify,
 }
@@ -230,6 +234,7 @@ impl Egress {
             launch: LaunchFile::new(assignments::file::path()),
             fallbacks: Fallbacks::default(),
             listeners: Listeners::default(),
+            recoveries: Mutex::new(HashMap::new()),
             wake: tokio::sync::Notify::new(),
         }
     }
@@ -243,6 +248,16 @@ impl Egress {
     /// Where the launcher's file is written.
     pub fn assignments_file(&self) -> &Path {
         self.launch.path()
+    }
+
+    /// The workers whose way out changed and whose restart has not happened yet.
+    pub fn pending_restarts(&self) -> Vec<String> {
+        self.launch.pending()
+    }
+
+    /// Waits for the restarts a pass started, if any are under way.
+    pub async fn restarts_settled(&self) {
+        self.launch.settled().await;
     }
 
     /// Starts a pass now: the settings changed.
@@ -263,6 +278,16 @@ impl Egress {
             }?;
             Some((behind.gate.subscribe(), port))
         })
+    }
+
+    /// The route's count of recoveries, for its fallback gates.
+    fn recovery(&self, route: &str) -> Recovery {
+        self.recoveries
+            .lock()
+            .unwrap()
+            .entry(route.to_string())
+            .or_insert_with(|| tokio::sync::watch::channel(0).0)
+            .subscribe()
     }
 
     /// Whether the worker holds the route's ports now, at the ports its settings name.
@@ -334,7 +359,11 @@ impl Egress {
         let settings = self.settings();
         self.launch.sync(&settings.egress, &self.engine).await;
         self.fallbacks
-            .reconcile(&settings.egress, |route, kind| self.upstream(route, kind))
+            .reconcile(
+                &settings.egress,
+                |route, kind| self.upstream(route, kind),
+                |route| self.recovery(route),
+            )
             .await;
         let mut runtimes = self.runtimes.lock().await;
         let restarted: Vec<String> = runtimes
@@ -953,8 +982,12 @@ impl Egress {
         if previous == Some(&next) {
             return;
         }
+        let came_up = up && !previous.is_some_and(|p| p.up);
         states.insert(name.to_string(), next.clone());
         drop(states);
+        if came_up && let Some(recovery) = self.recoveries.lock().unwrap().get(name) {
+            recovery.send_modify(|n| *n += 1);
+        }
         (self.emit)(next);
     }
 

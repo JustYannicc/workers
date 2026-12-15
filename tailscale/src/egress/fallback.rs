@@ -1,7 +1,9 @@
 //! A route's fallback gates, for workers assigned to it with `on_down: direct`: a SOCKS5 and an
 //! HTTP proxy port on loopback (`direct_socks5_port`, `direct_http_port`). While the route is
 //! up they pass each connection to the route's daemon, exactly as its own gates do, and cut it
-//! when the route goes down. While it is down they are a plain direct proxy ([`super::direct`]).
+//! when the route goes down. While it is down they are a plain direct proxy ([`super::direct`])
+//! that reaches public addresses only, and each connection it opened is cut when the route comes
+//! up again ([`Recovery`]), so nothing keeps leaving directly once the route carries traffic.
 //! A route's own gates stay fail-closed whatever its fallback gates do.
 //!
 //! Their ports are bound as soon as the route has both set, whether or not a worker uses the
@@ -14,12 +16,26 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tokio::net::TcpListener;
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 use super::assignments::file::{Ports, direct_routes};
 use super::config::EgressConfig;
 use super::gate::Upstream;
 use super::{direct, gate};
+
+/// A route's recoveries, counted: it goes up by one each time the route comes up. A connection
+/// the direct fallback opened holds the count it started under and is cut when it moves, the
+/// way a cancellation token for that epoch would be.
+pub type Recovery = watch::Receiver<u64>;
+
+/// Resolves when the route comes up after `recovery` was taken; never, once nothing counts.
+pub async fn recovered(mut recovery: Recovery) {
+    recovery.borrow_and_update();
+    if recovery.changed().await.is_err() {
+        std::future::pending::<()>().await;
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -28,8 +44,16 @@ pub enum Kind {
 }
 
 /// Serves a fallback gate: refused while `active` is false (no worker uses the route with
-/// `direct`), else through the route while its gate is open and straight out otherwise.
-pub async fn serve(listener: TcpListener, kind: Kind, upstream: Upstream, active: Arc<AtomicBool>) {
+/// `direct`), else through the route while its gate is open and straight out otherwise, to the
+/// addresses `allowed` takes, until the route comes up.
+pub async fn serve(
+    listener: TcpListener,
+    kind: Kind,
+    upstream: Upstream,
+    active: Arc<AtomicBool>,
+    recovery: Recovery,
+    allowed: direct::Allowed,
+) {
     loop {
         let client = match listener.accept().await {
             Ok((client, _)) => client,
@@ -43,13 +67,25 @@ pub async fn serve(listener: TcpListener, kind: Kind, upstream: Upstream, active
             drop(client);
             continue;
         }
+        // Taken before the gate is read: a recovery after this point cuts what goes straight out.
+        let epoch = recovery.clone();
         let through = upstream().filter(|(open, _)| gate::is_open(&open.borrow()));
         tokio::spawn(async move {
-            match (through, kind) {
-                (Some((open, port)), _) => gate::forward(client, port, open).await,
-                (None, Kind::Socks5) => direct::socks5(client).await,
-                (None, Kind::Http) => direct::http(client).await,
-            }
+            let Some((open, port)) = through else {
+                let direct = async {
+                    match kind {
+                        Kind::Socks5 => direct::socks5(client, allowed).await,
+                        Kind::Http => direct::http(client, allowed).await,
+                    }
+                };
+                tokio::select! {
+                    biased;
+                    _ = recovered(epoch) => {}
+                    _ = direct => {}
+                }
+                return;
+            };
+            gate::forward(client, port, open).await;
         });
     }
 }
@@ -65,14 +101,19 @@ pub struct Fallbacks {
     failed: Mutex<HashMap<String, String>>,
 }
 
+/// What the fallback gates dial while their route is down.
+const ALLOWED: direct::Allowed = direct::PUBLIC;
+
 impl Fallbacks {
     /// Binds the fallback gates of every route that has both their ports, serving those some
     /// worker uses with `on_down: direct` and refusing on the rest, and releases the ports of
-    /// routes that no longer have them. `upstream` gives a route's way through its daemon.
+    /// routes that no longer have them. `upstream` gives a route's way through its daemon, and
+    /// `recovery` its count of recoveries.
     pub async fn reconcile(
         &self,
         settings: &EgressConfig,
         upstream: impl Fn(&str, Kind) -> Upstream,
+        recovery: impl Fn(&str) -> Recovery,
     ) {
         let direct = direct_routes(settings);
         let wanted: BTreeMap<String, Ports> = settings
@@ -116,12 +157,16 @@ impl Fallbacks {
                             Kind::Socks5,
                             upstream(&name, Kind::Socks5),
                             active.clone(),
+                            recovery(&name),
+                            ALLOWED,
                         )),
                         tokio::spawn(serve(
                             http,
                             Kind::Http,
                             upstream(&name, Kind::Http),
                             active.clone(),
+                            recovery(&name),
+                            ALLOWED,
                         )),
                     ];
                     running.insert(name, (ports, active, tasks));
@@ -198,9 +243,20 @@ mod tests {
     }
 
     async fn gate_with(kind: Kind, upstream: Upstream, active: Arc<AtomicBool>) -> u16 {
+        gate_full(kind, upstream, active, watch::channel(0).1, |_| true).await
+    }
+
+    /// A gate that dials what `allowed` takes, cutting its direct connections on `recovery`.
+    async fn gate_full(
+        kind: Kind,
+        upstream: Upstream,
+        active: Arc<AtomicBool>,
+        recovery: Recovery,
+        allowed: direct::Allowed,
+    ) -> u16 {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        tokio::spawn(serve(listener, kind, upstream, active));
+        tokio::spawn(serve(listener, kind, upstream, active, recovery, allowed));
         port
     }
 
@@ -281,6 +337,77 @@ mod tests {
         drop(closed);
         let (_, codes) = socks_connect(socks, refused).await;
         assert_eq!(codes, [0, 5]);
+    }
+
+    #[tokio::test]
+    async fn the_direct_fallback_refuses_what_is_not_public_and_names_it() {
+        let site = banner_server("direct\r\n").await;
+        let active = Arc::new(AtomicBool::new(true));
+        let none: Upstream = Arc::new(|| None);
+        let socks = gate_full(
+            Kind::Socks5,
+            none.clone(),
+            active.clone(),
+            watch::channel(0).1,
+            direct::PUBLIC,
+        )
+        .await;
+        let (_, codes) = socks_connect(socks, site).await;
+        assert_eq!(codes, [0, 2], "connection not allowed by ruleset");
+
+        let http = gate_full(
+            Kind::Http,
+            none,
+            active,
+            watch::channel(0).1,
+            direct::PUBLIC,
+        )
+        .await;
+        let mut stream = TcpStream::connect(("127.0.0.1", http)).await.unwrap();
+        let connect = format!("CONNECT 10.1.2.3:{site} HTTP/1.1\r\n\r\n");
+        stream.write_all(connect.as_bytes()).await.unwrap();
+        let text = read_all(stream).await;
+        assert!(text.starts_with("HTTP/1.1 403"), "{text}");
+        assert!(
+            text.contains(&format!("10.1.2.3:{site} is not a public address")),
+            "{text}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_direct_connection_is_cut_when_the_route_comes_back() {
+        // A destination that answers and then keeps the connection open.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let site = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                tokio::spawn(async move {
+                    stream.write_all(b"hello").await.unwrap();
+                    let mut sink = Vec::new();
+                    let _ = stream.read_to_end(&mut sink).await;
+                });
+            }
+        });
+        let (recoveries, recovery) = watch::channel(0u64);
+        let socks = gate_full(
+            Kind::Socks5,
+            Arc::new(|| None),
+            Arc::new(AtomicBool::new(true)),
+            recovery,
+            |_| true,
+        )
+        .await;
+        let (mut stream, codes) = socks_connect(socks, site).await;
+        assert_eq!(codes, [0, 0]);
+        let mut hello = [0u8; 5];
+        stream.read_exact(&mut hello).await.unwrap();
+        recoveries.send_modify(|n| *n += 1);
+        let mut rest = Vec::new();
+        let read = tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut rest))
+            .await
+            .expect("cut when the route came back");
+        assert!(read.is_ok_and(|n| n == 0) || rest.is_empty());
     }
 
     #[tokio::test]

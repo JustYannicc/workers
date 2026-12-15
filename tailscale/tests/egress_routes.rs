@@ -23,7 +23,7 @@ fn rig() -> Rig {
     config.egress.routes.insert(
         "home".into(),
         RouteConfig {
-            exit_nodes: vec!["sk1".into()],
+            exit_nodes: vec!["exit-1".into()],
             socks5_port: 1055,
             http_port: 1056,
             wireguard_port: 41642,

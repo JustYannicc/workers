@@ -1,39 +1,48 @@
-//! `tailscale egress-run -- <command…>`: starts a worker where its egress assignment says.
+//! `tailscale egress-run`: starts a worker where its egress assignment says.
 //!
-//! Compose starts every worker as `sh -c <run line>`, and the run line is wrapped as
-//! `tailscale egress-run -- <original command>`. The launcher reads the worker's name from
-//! `III_WORKER_NAME` and its assignment from the worker's file
-//! (`egress-assignments.json`, [`crate::egress::assignments::file`]):
+//! Compose starts every worker as `sh -c <run line>`, and the server's definition wraps every run
+//! line ([`wrap`]) as `tailscale egress-run --assignments <file> -- '<run line>'`: the whole run
+//! line as ONE argument, run with `/bin/sh -c` as Compose would. The tailscale worker's own run
+//! line is wrapped with `--self` instead, and runs in place without reading anything. The
+//! launcher reads the worker's name from `III_WORKER_NAME` and its assignment from the file the
+//! tailscale worker writes ([`crate::egress::assignments::file`]):
 //!
-//! - No assignment (no name, no file, the name not in it): the command replaces the launcher
-//!   (`exec`), with the same pid, environment and process tree as without it.
-//! - Assigned, but its route is not in the file, or the file cannot be read: it refuses to start
-//!   (exit 78), and never starts the worker unrouted.
-//! - Assigned: the command runs in a user and network namespace of its own ([`netns`], Linux),
-//!   whose only reachable addresses are the engine's port and the route's gates, on its own
-//!   loopback at the same port numbers, with the proxy variables set ([`proxy_env`]).
-//!
-//! A single argument is a shell command line, run with `/bin/sh -c`, as Compose would; several
-//! are a program and its arguments, run as they are.
+//! - No assignment: the run line replaces the launcher (`exec`), with the same pid, environment
+//!   and process tree as without it.
+//! - No file yet: it waits up to 120 s for the tailscale worker to write one, then exits 75.
+//! - A file it cannot read, an assignment it cannot follow, no `III_WORKER_NAME`: it refuses to
+//!   start (exit 78), and never starts the worker unrouted.
+//! - Assigned: the run line runs in user, network, mount and pid namespaces of its own
+//!   ([`netns`], Linux), whose only reachable addresses are the engine's port and the worker's
+//!   proxy front, which sends each connection to an allowed destination or the route's gate
+//!   ([`front`]).
 
-// The bridges and the process helpers run only on Linux, in the namespace; their tests run on
-// any Unix.
-#[cfg(all(unix, any(target_os = "linux", test)))]
-mod bridge;
+#[cfg(target_os = "linux")]
+mod channel;
+#[cfg(target_os = "linux")]
+mod confine;
+pub mod front;
 #[cfg(target_os = "linux")]
 mod netns;
+// Its tests run on any Unix.
 #[cfg(all(unix, any(target_os = "linux", test)))]
 mod process;
+pub mod wrap;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::{Duration, Instant};
 
-use crate::egress::assignments::file::{self, Ports};
+use crate::egress::assignments::file::{self, AssignmentsFile, WayOut};
 
-/// Refused: the worker's assignment cannot be followed (EX_CONFIG).
-pub const EXIT_REFUSED: u8 = 78;
+/// The wrap line is wrong: no `--assignments`, or the run line in several arguments (EX_USAGE).
+pub const EXIT_USAGE: u8 = 64;
 /// The namespace could not be set up (EX_SOFTWARE).
 pub const EXIT_SETUP: u8 = 70;
+/// The assignments file did not appear in time (EX_TEMPFAIL).
+pub const EXIT_NO_FILE: u8 = 75;
+/// Refused: the worker's assignment cannot be followed (EX_CONFIG).
+pub const EXIT_REFUSED: u8 = 78;
 /// The command could not be run, as a shell answers.
 pub const EXIT_CANNOT_RUN: u8 = 126;
 pub const EXIT_NOT_FOUND: u8 = 127;
@@ -41,13 +50,24 @@ pub const EXIT_NOT_FOUND: u8 = 127;
 /// The engine's address when `III_URL` is not set, as the SDK has it.
 const DEFAULT_ENGINE_URL: &str = "ws://127.0.0.1:49134";
 
+/// How long the launcher waits for the assignments file.
+pub const FILE_WAIT: Duration = Duration::from_secs(120);
+/// For tests only: waits this many seconds instead (at most 120).
+pub const FILE_WAIT_ENV: &str = "III_TAILSCALE_EGRESS_RUN_WAIT_SECONDS";
+
 #[derive(clap::Args, Debug)]
 pub struct RunArgs {
-    /// The assignments file. Default: `$III_TAILSCALE_EGRESS_ASSIGNMENTS`, else
-    /// `egress-assignments.json` in the tailscale worker's state folder.
-    #[arg(long)]
+    /// The assignments file the tailscale worker writes. Required, except with `--self`.
+    #[arg(long, value_name = "FILE", conflicts_with = "own")]
     pub assignments: Option<PathBuf>,
-    /// The command. One argument runs with `/bin/sh -c`; several run as they are.
+    /// The tailscale worker's own run line: run it in place, reading nothing.
+    #[arg(long = "self", id = "own")]
+    pub own: bool,
+    /// A path to hide inside a routed worker's namespace, under an empty folder (or `/dev/null`
+    /// for a file). Repeatable; it must exist.
+    #[arg(long = "mask", value_name = "PATH")]
+    pub masks: Vec<PathBuf>,
+    /// The run line, as ONE argument, run with `/bin/sh -c`.
     #[arg(required = true, num_args = 1.., trailing_var_arg = true, allow_hyphen_values = true)]
     pub command: Vec<String>,
 }
@@ -55,18 +75,24 @@ pub struct RunArgs {
 /// What the outer launcher hands the one inside the namespace.
 #[derive(clap::Args, Debug)]
 pub struct InnerArgs {
-    /// The private folder of the outer launcher's sockets, one `<port>.sock` per port.
+    /// The inherited socket to the outer launcher.
     #[arg(long)]
-    pub sockets: PathBuf,
-    /// The ports to serve on the namespace's loopback.
-    #[arg(long, value_delimiter = ',', required = true)]
-    pub ports: Vec<u16>,
-    /// The SOCKS5 gate's port.
+    pub channel: i32,
+    /// The inherited standard error the worker writes to.
+    #[arg(long)]
+    pub stderr: i32,
+    /// The engine's port, served on the namespace's loopback.
+    #[arg(long)]
+    pub engine: u16,
+    /// The worker's SOCKS5 proxy port, served on the namespace's loopback.
     #[arg(long)]
     pub socks5: u16,
-    /// The HTTP proxy gate's port.
+    /// The worker's HTTP proxy port, served on the namespace's loopback.
     #[arg(long)]
     pub http: u16,
+    /// Paths to hide besides the built-in ones.
+    #[arg(long = "mask")]
+    pub masks: Vec<PathBuf>,
     #[arg(required = true, num_args = 1.., trailing_var_arg = true, allow_hyphen_values = true)]
     pub command: Vec<String>,
 }
@@ -76,39 +102,60 @@ pub struct InnerArgs {
 pub enum Plan {
     /// Not routed: run the command in place.
     Exec,
-    /// Routed through `route`'s gates at `ports`.
-    Route { route: String, ports: Ports },
+    /// Routed this way.
+    Route(WayOut),
     /// Not started, for this reason.
     Refuse(String),
 }
 
-/// Reads the plan for `worker` from the file at `path`.
-pub fn plan(worker: Option<&str>, path: &Path) -> Plan {
-    let Some(worker) = worker.map(str::trim).filter(|w| !w.is_empty()) else {
-        return Plan::Exec;
-    };
-    // The tailscale worker serves the routes and is never routed; it starts even when the file
-    // it writes is damaged.
+/// What the file says for `worker`.
+pub fn plan(worker: &str, file: &AssignmentsFile) -> Plan {
+    // The tailscale worker serves the routes and is never routed.
     if worker == crate::api::WORKER_NAME {
         return Plan::Exec;
     }
-    let file = match file::read(path) {
-        Ok(Some(file)) => file,
-        Ok(None) => return Plan::Exec,
-        Err(error) => {
-            return Plan::Refuse(format!(
-                "{error}; refusing to start {worker} without knowing its way out"
-            ));
-        }
-    };
     match file.way_out(worker) {
         None => Plan::Exec,
         Some(Err(reason)) => Plan::Refuse(reason),
-        Some(Ok((assignment, ports))) => Plan::Route {
-            route: assignment.route.clone(),
-            ports,
-        },
+        Some(Ok(way)) => Plan::Route(way),
     }
+}
+
+/// Why the file could not be read.
+#[derive(Debug, PartialEq, Eq)]
+pub enum NoFile {
+    /// It did not appear within the wait.
+    Missing(String),
+    /// It cannot be read, or is not an assignments file.
+    Damaged(String),
+}
+
+/// Reads the file at `path`, waiting up to `wait` for it to appear.
+pub fn wait_for_file(path: &Path, wait: Duration) -> Result<AssignmentsFile, NoFile> {
+    let deadline = Instant::now() + wait;
+    loop {
+        match file::read(path) {
+            Ok(Some(file)) => return Ok(file),
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            Ok(None) => {
+                return Err(NoFile::Missing(format!(
+                    "{} does not exist after {} s; the tailscale worker writes it",
+                    path.display(),
+                    wait.as_secs()
+                )));
+            }
+            Err(error) => return Err(NoFile::Damaged(error)),
+        }
+    }
+}
+
+fn file_wait() -> Duration {
+    std::env::var(FILE_WAIT_ENV)
+        .ok()
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .map_or(FILE_WAIT, |s| Duration::from_secs(s).min(FILE_WAIT))
 }
 
 /// The engine's port from `III_URL`, which must be on loopback: inside the namespace only
@@ -129,7 +176,7 @@ pub fn engine_port(url: Option<&str>) -> Result<u16, String> {
         .ok_or_else(|| format!("III_URL `{raw}` has no port"))
 }
 
-/// The variables a routed command gets: its proxies are the route's gates, the engine (on
+/// The variables a routed command gets: its proxies are its proxy front, the engine (on
 /// loopback) stays direct.
 pub fn proxy_env(socks5: u16, http: u16) -> Vec<(&'static str, String)> {
     let socks = format!("socks5h://127.0.0.1:{socks5}");
@@ -148,20 +195,22 @@ pub fn proxy_env(socks5: u16, http: u16) -> Vec<(&'static str, String)> {
     ]
 }
 
-/// The command to run: one argument through `/bin/sh -c`, several as they are.
-pub fn command_for(command: &[String]) -> std::process::Command {
+/// The run line through `/bin/sh -c`, as Compose runs it.
+pub fn command_for(line: &str) -> std::process::Command {
+    let mut shell = std::process::Command::new("/bin/sh");
+    shell.arg("-c").arg(line);
+    shell
+}
+
+/// The one argument that is the run line; several are refused with the quoting rule.
+pub fn one_line(command: &[String]) -> Result<&str, String> {
     match command {
-        [line] => {
-            let mut shell = std::process::Command::new("/bin/sh");
-            shell.arg("-c").arg(line);
-            shell
-        }
-        [program, args @ ..] => {
-            let mut direct = std::process::Command::new(program);
-            direct.args(args);
-            direct
-        }
-        [] => std::process::Command::new("/bin/sh"),
+        [line] => Ok(line),
+        _ => Err(format!(
+            "the run line must be ONE argument after `--`, quoted for the shell ({} given): {}",
+            command.len(),
+            wrap::QUOTING_RULE
+        )),
     }
 }
 
@@ -169,39 +218,114 @@ fn say(message: &str) {
     eprintln!("tailscale egress-run: {message}");
 }
 
+/// Everything a routed start needs.
+pub struct Routed {
+    pub worker: String,
+    pub way: WayOut,
+    pub engine: u16,
+    pub assignments: PathBuf,
+    /// The built-in masks aside: the routes' state, the assignments file's folder, `--mask`.
+    pub masks: Vec<PathBuf>,
+    pub line: String,
+}
+
 /// `tailscale egress-run`.
 pub fn run(args: RunArgs) -> ExitCode {
-    let worker = std::env::var("III_WORKER_NAME").ok();
-    let path = args.assignments.unwrap_or_else(file::path);
-    match plan(worker.as_deref(), &path) {
-        Plan::Exec => exec(&args.command),
-        Plan::Refuse(reason) => {
+    let line = match one_line(&args.command) {
+        Ok(line) => line.to_string(),
+        Err(reason) => {
             say(&reason);
-            ExitCode::from(EXIT_REFUSED)
+            return ExitCode::from(EXIT_USAGE);
         }
-        Plan::Route { route, ports } => {
-            let worker = worker.unwrap_or_default();
-            let engine = match engine_port(std::env::var("III_URL").ok().as_deref()) {
-                Ok(port) => port,
-                Err(reason) => {
-                    say(&format!("{reason}; refusing to start {worker} unrouted"));
-                    return ExitCode::from(EXIT_REFUSED);
-                }
-            };
-            routed(&worker, &route, ports, engine, &args.command)
+    };
+    if args.own {
+        return exec(&line);
+    }
+    let Some(path) = args.assignments else {
+        say(
+            "--assignments <file> is required (the file the tailscale worker writes); only the tailscale worker's own run line says --self instead",
+        );
+        return ExitCode::from(EXIT_USAGE);
+    };
+    let refuse = |reason: &str| {
+        say(reason);
+        ExitCode::from(EXIT_REFUSED)
+    };
+    let Some(worker) = std::env::var("III_WORKER_NAME")
+        .ok()
+        .map(|w| w.trim().to_string())
+        .filter(|w| !w.is_empty())
+    else {
+        return refuse(
+            "III_WORKER_NAME is not set, so this worker's assignment cannot be known; refusing to start it",
+        );
+    };
+    let file = match wait_for_file(&path, file_wait()) {
+        Ok(file) => file,
+        Err(NoFile::Missing(reason)) => {
+            say(&format!(
+                "{reason}; refusing to start {worker} without knowing its way out"
+            ));
+            return ExitCode::from(EXIT_NO_FILE);
+        }
+        Err(NoFile::Damaged(reason)) => {
+            return refuse(&format!(
+                "{reason}; refusing to start {worker} without knowing its way out"
+            ));
+        }
+    };
+    let way = match plan(&worker, &file) {
+        Plan::Exec => return exec(&line),
+        Plan::Refuse(reason) => return refuse(&reason),
+        Plan::Route(way) => way,
+    };
+    let engine = match engine_port(std::env::var("III_URL").ok().as_deref()) {
+        Ok(port) => port,
+        Err(reason) => return refuse(&format!("{reason}; refusing to start {worker} unrouted")),
+    };
+    if [way.ports.socks5_port, way.ports.http_port].contains(&engine) {
+        return refuse(&format!(
+            "the engine's port {engine} is one of route `{}`'s gate ports; refusing to start {worker} unrouted",
+            way.route
+        ));
+    }
+    let mut masks = vec![file.state_root.clone()];
+    masks.extend(path.parent().map(Path::to_path_buf));
+    for mask in &args.masks {
+        if mask.parent().is_none() {
+            say("--mask / would hide everything; name the paths to hide");
+            return ExitCode::from(EXIT_USAGE);
         }
     }
+    masks.extend(args.masks);
+    for mask in &masks {
+        if std::fs::symlink_metadata(mask).is_err() {
+            return refuse(&format!(
+                "{} does not exist, so it cannot be hidden from {worker}; refusing to start it unrouted",
+                mask.display()
+            ));
+        }
+    }
+    routed(Routed {
+        worker,
+        way,
+        engine,
+        assignments: path,
+        masks,
+        line,
+    })
 }
 
 #[cfg(target_os = "linux")]
-fn routed(worker: &str, route: &str, ports: Ports, engine: u16, command: &[String]) -> ExitCode {
-    netns::run_outer(worker, route, ports, engine, command)
+fn routed(routed: Routed) -> ExitCode {
+    netns::run_outer(routed)
 }
 
 #[cfg(not(target_os = "linux"))]
-fn routed(worker: &str, route: &str, _: Ports, _: u16, _: &[String]) -> ExitCode {
+fn routed(routed: Routed) -> ExitCode {
     say(&format!(
-        "{worker} is assigned to egress route `{route}`, and routing a worker needs Linux (user and network namespaces); refusing to start it unrouted"
+        "{} is assigned to egress route `{}`, and routing a worker needs Linux (user, network, mount and pid namespaces); refusing to start it unrouted",
+        routed.worker, routed.way.route
     ));
     ExitCode::from(EXIT_REFUSED)
 }
@@ -218,12 +342,12 @@ pub fn run_inner(_: InnerArgs) -> ExitCode {
     ExitCode::from(EXIT_SETUP)
 }
 
-/// Replaces this process with the command.
+/// Replaces this process with the run line.
 #[cfg(unix)]
-fn exec(command: &[String]) -> ExitCode {
+fn exec(line: &str) -> ExitCode {
     use std::os::unix::process::CommandExt;
-    let error = command_for(command).exec();
-    say(&format!("could not run `{}`: {error}", command[0]));
+    let error = command_for(line).exec();
+    say(&format!("could not run /bin/sh: {error}"));
     ExitCode::from(if error.kind() == std::io::ErrorKind::NotFound {
         EXIT_NOT_FOUND
     } else {
@@ -232,11 +356,11 @@ fn exec(command: &[String]) -> ExitCode {
 }
 
 #[cfg(not(unix))]
-fn exec(command: &[String]) -> ExitCode {
-    match command_for(command).status() {
+fn exec(line: &str) -> ExitCode {
+    match command_for(line).status() {
         Ok(status) => ExitCode::from(status.code().unwrap_or(1) as u8),
         Err(error) => {
-            say(&format!("could not run `{}`: {error}", command[0]));
+            say(&format!("could not run /bin/sh: {error}"));
             ExitCode::from(EXIT_NOT_FOUND)
         }
     }

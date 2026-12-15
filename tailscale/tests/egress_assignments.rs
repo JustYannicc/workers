@@ -1,8 +1,10 @@
 //! `tailscale::egress::assignments::*` against a stand-in engine: an assignment is the worker's
 //! own setting, refused for itself, for a worker listed as unroutable and for a route that does
-//! not exist; a pass writes the launcher's file and restarts each worker whose way out changed;
-//! a route used with `on_down: direct` gets fallback gates that go straight out while it is
-//! down. No daemon starts: the route has no auth key.
+//! not exist; a pass writes the launcher's file and restarts each worker whose way out changed,
+//! again on later passes until the restart happens; an assignment whose route went away is kept
+//! and marked, not a failed load; a route used with `on_down: direct` gets fallback gates that
+//! go straight out, to public addresses only, while it is down. No daemon starts: the route has
+//! no auth key.
 
 mod stand_in;
 
@@ -73,7 +75,7 @@ fn rig_with(route: RouteConfig) -> Rig {
 
 fn home(socks5_port: u16, http_port: u16) -> RouteConfig {
     RouteConfig {
-        exit_nodes: vec!["sk1".into()],
+        exit_nodes: vec!["exit-1".into()],
         socks5_port,
         http_port,
         ..RouteConfig::default()
@@ -93,6 +95,12 @@ fn stored(rig: &Rig) -> serde_json::Value {
 
 fn restarted(rig: &Rig) -> Vec<String> {
     std::mem::take(&mut rig.engine.lock().unwrap().restarted)
+}
+
+/// A pass, and the restarts it started.
+async fn pass(rig: &Rig) {
+    rig.egress.tick().await;
+    rig.egress.restarts_settled().await;
 }
 
 fn assign(worker: &str, route: &str, on_down: Option<&str>) -> AssignInput {
@@ -133,7 +141,9 @@ async fn assignments_are_listed_with_their_routes_and_a_route_in_use_stays() {
         .unwrap();
     assert_eq!(
         serde_json::to_value(&made).unwrap(),
-        json!({"worker": "scraper", "route": "home", "on_down": "fail", "route_exists": true, "state": "starting"})
+        json!({"worker": "scraper", "route": "home", "on_down": "fail", "allow_direct": [],
+               "route_exists": true, "state": "starting", "error": null,
+               "restart_pending": false, "traffic": null})
     );
     // Direct: the route gets its fallback gates' ports, past the ones it holds.
     assignments::set(&rig.egress, assign("fetcher", "home", Some("direct")))
@@ -157,14 +167,18 @@ async fn assignments_are_listed_with_their_routes_and_a_route_in_use_stays() {
         listed,
         json!({
             "assignments": [
-                {"worker": "fetcher", "route": "home", "on_down": "direct", "route_exists": true, "state": "starting"},
-                {"worker": "scraper", "route": "home", "on_down": "fail", "route_exists": true, "state": "starting"}
+                {"worker": "fetcher", "route": "home", "on_down": "direct", "allow_direct": [],
+                 "route_exists": true, "state": "starting", "error": null,
+                 "restart_pending": false, "traffic": null},
+                {"worker": "scraper", "route": "home", "on_down": "fail", "allow_direct": [],
+                 "route_exists": true, "state": "starting", "error": null,
+                 "restart_pending": false, "traffic": null}
             ],
             "unroutable": [{"worker": "http", "reason": "serves the host's loopback for others"}]
         })
     );
     // Read once by a pass: down, since the route has no key and starts nothing.
-    rig.egress.tick().await;
+    pass(&rig).await;
     let listed = assignments::list(&rig.egress, ListAssignmentsInput {});
     assert_eq!(
         serde_json::to_value(listed.assignments[0].state).unwrap(),
@@ -214,10 +228,18 @@ async fn assignments_are_listed_with_their_routes_and_a_route_in_use_stays() {
 async fn a_pass_writes_the_launchers_file_and_restarts_each_worker_it_moved() {
     let rig = rig_with(home(1055, 1056));
     let path = rig.egress.assignments_file().to_path_buf();
-    rig.egress.tick().await;
+    pass(&rig).await;
     let written = file::read(&path).unwrap().unwrap();
     assert!(written.written_at > 0);
-    assert!(written.assignments.is_empty());
+    assert!(
+        written.assignments.is_empty(),
+        "written with no assignment too"
+    );
+    assert_eq!(
+        written.state_root,
+        rig.root.join("routes").canonicalize().unwrap(),
+        "the routes' state folder, made and named whole"
+    );
     assert_eq!(written.routes["home"].socks5_port, 1055);
     #[cfg(unix)]
     {
@@ -231,20 +253,20 @@ async fn a_pass_writes_the_launchers_file_and_restarts_each_worker_it_moved() {
         .await
         .unwrap();
     reload(&rig);
-    rig.egress.tick().await;
+    pass(&rig).await;
     assert_eq!(restarted(&rig), ["scraper"]);
     let written = file::read(&path).unwrap().unwrap();
-    let (_, ports) = written.way_out("scraper").unwrap().unwrap();
+    let ports = written.way_out("scraper").unwrap().unwrap().ports;
     assert_eq!((ports.socks5_port, ports.http_port), (1055, 1056));
 
-    rig.egress.tick().await;
+    pass(&rig).await;
     assert!(restarted(&rig).is_empty(), "nothing changed");
 
     assignments::set(&rig.egress, assign("fetcher", "home", Some("direct")))
         .await
         .unwrap();
     reload(&rig);
-    rig.egress.tick().await;
+    pass(&rig).await;
     assert_eq!(restarted(&rig), ["fetcher"]);
     let written = file::read(&path).unwrap().unwrap();
     assert!(written.routes["home"].direct.is_some());
@@ -258,7 +280,7 @@ async fn a_pass_writes_the_launchers_file_and_restarts_each_worker_it_moved() {
     .await
     .unwrap();
     reload(&rig);
-    rig.egress.tick().await;
+    pass(&rig).await;
     assert_eq!(restarted(&rig), ["scraper"]);
 
     // A worker that starts again finds the file it left: nothing to restart.
@@ -269,9 +291,123 @@ async fn a_pass_writes_the_launchers_file_and_restarts_each_worker_it_moved() {
     )
     .with_assignments_file(path.clone());
     again.tick().await;
+    again.restarts_settled().await;
     assert!(restarted(&rig).is_empty());
     let stamped: AssignmentsFile = file::read(&path).unwrap().unwrap();
     assert_eq!(stamped.assignments.len(), 1);
+}
+
+#[tokio::test]
+async fn a_restart_that_fails_stays_pending_and_is_tried_again() {
+    let rig = rig_with(home(1055, 1056));
+    pass(&rig).await;
+    rig.engine.lock().unwrap().restart_fails = true;
+    assignments::set(&rig.egress, assign("scraper", "home", None))
+        .await
+        .unwrap();
+    reload(&rig);
+    pass(&rig).await;
+    assert!(restarted(&rig).is_empty());
+    assert_eq!(rig.egress.pending_restarts(), ["scraper"]);
+    let listed = assignments::list(&rig.egress, ListAssignmentsInput {});
+    assert!(listed.assignments[0].restart_pending);
+
+    // The file is written already: only the restart is left, and the next pass asks again.
+    pass(&rig).await;
+    assert!(restarted(&rig).is_empty());
+    rig.engine.lock().unwrap().restart_fails = false;
+    pass(&rig).await;
+    assert_eq!(restarted(&rig), ["scraper"]);
+    assert!(rig.egress.pending_restarts().is_empty());
+    pass(&rig).await;
+    assert!(restarted(&rig).is_empty(), "restarted once");
+}
+
+#[tokio::test]
+async fn an_assignment_whose_route_went_away_is_kept_marked_and_refused_by_the_launcher() {
+    let rig = rig_with(home(1055, 1056));
+    assignments::set(&rig.egress, assign("scraper", "home", None))
+        .await
+        .unwrap();
+    // The route removed behind the functions' back, as `configuration::set` can.
+    let mut value = stored(&rig);
+    value["egress"]["routes"]
+        .as_object_mut()
+        .unwrap()
+        .remove("home");
+    rig.engine.lock().unwrap().config = Some(value.clone());
+    let loaded = WorkerConfig::from_json(&value).expect("a dangling assignment loads");
+    rig.config.store(Arc::new(loaded));
+    pass(&rig).await;
+
+    let listed =
+        serde_json::to_value(assignments::list(&rig.egress, ListAssignmentsInput {})).unwrap();
+    assert_eq!(listed["assignments"][0]["route_exists"], false);
+    assert_eq!(
+        listed["assignments"][0]["error"],
+        "egress.assignments.scraper: egress route `home` does not exist"
+    );
+    let written = file::read(rig.egress.assignments_file()).unwrap().unwrap();
+    let refused = written.way_out("scraper").unwrap().unwrap_err();
+    assert!(
+        refused.contains("does not exist; refusing to start scraper unrouted"),
+        "{refused}"
+    );
+}
+
+#[tokio::test]
+async fn direct_allowances_are_checked_kept_and_written() {
+    let rig = rig_with(home(1055, 1056));
+    let with = |entries: serde_json::Value| -> AssignInput {
+        serde_json::from_value(
+            json!({"worker": "scraper", "route": "home", "allow_direct": entries}),
+        )
+        .unwrap()
+    };
+    for (entries, says) in [
+        (json!(["*.internal:5432"]), "no wildcards"),
+        (json!(["db.internal"]), "is not host:port"),
+        (json!(["db.internal:0"]), "the port must be 1 or more"),
+        (
+            json!(
+                (0..33)
+                    .map(|n| format!("10.0.0.{n}:80"))
+                    .collect::<Vec<_>>()
+            ),
+            "at most 32",
+        ),
+    ] {
+        let error = assignments::set(&rig.egress, with(entries))
+            .await
+            .unwrap_err();
+        assert!(
+            error.starts_with("invalid_request:") && error.contains(says),
+            "{error}"
+        );
+    }
+    let made = assignments::set(
+        &rig.egress,
+        with(json!(["db.internal:5432", "10.0.0.5:22"])),
+    )
+    .await
+    .unwrap();
+    assert_eq!(made.allow_direct, ["db.internal:5432", "10.0.0.5:22"]);
+    reload(&rig);
+    // Left out: kept.
+    assignments::set(&rig.egress, assign("scraper", "home", Some("direct")))
+        .await
+        .unwrap();
+    assert_eq!(
+        stored(&rig)["egress"]["assignments"]["scraper"]["allow_direct"],
+        json!(["db.internal:5432", "10.0.0.5:22"])
+    );
+    reload(&rig);
+    pass(&rig).await;
+    let written = file::read(rig.egress.assignments_file()).unwrap().unwrap();
+    assert_eq!(
+        written.way_out("scraper").unwrap().unwrap().allow_direct,
+        ["db.internal:5432", "10.0.0.5:22"]
+    );
 }
 
 /// A server that answers each connection with `direct` and closes.
@@ -288,7 +424,7 @@ async fn site() -> u16 {
 }
 
 #[tokio::test]
-async fn a_route_used_with_direct_leaves_straight_out_while_it_is_down_and_its_own_gates_do_not() {
+async fn a_route_used_with_direct_leaves_straight_out_while_it_is_down_but_never_to_this_host() {
     let (socks5, http) = (free_port(), free_port());
     let rig = rig_with(home(socks5, http));
     assignments::set(&rig.egress, assign("fetcher", "home", Some("direct")))
@@ -303,8 +439,9 @@ async fn a_route_used_with_direct_leaves_straight_out_while_it_is_down_and_its_o
     value["egress"]["routes"]["home"]["direct_http_port"] = json!(direct_http);
     rig.engine.lock().unwrap().config = Some(value);
     reload(&rig);
-    rig.egress.tick().await;
+    pass(&rig).await;
 
+    // A service on this host's loopback: the direct fallback dials the internet only.
     let target = site().await;
     let mut stream = TcpStream::connect(("127.0.0.1", direct_socks5))
         .await
@@ -317,20 +454,18 @@ async fn a_route_used_with_direct_leaves_straight_out_while_it_is_down_and_its_o
     stream.write_all(&request).await.unwrap();
     let mut reply = [0u8; 10];
     stream.read_exact(&mut reply).await.unwrap();
-    assert_eq!(reply[1], 0, "connected");
-    let mut answer = String::new();
-    stream.read_to_string(&mut answer).await.unwrap();
-    assert_eq!(answer, "direct");
+    assert_eq!(reply[1], 2, "not allowed");
 
     let mut stream = TcpStream::connect(("127.0.0.1", direct_http))
         .await
         .unwrap();
-    let connect = format!("CONNECT 127.0.0.1:{target} HTTP/1.1\r\n\r\n");
+    let connect = format!("CONNECT 192.168.1.10:{target} HTTP/1.1\r\n\r\n");
     stream.write_all(connect.as_bytes()).await.unwrap();
     let mut answer = String::new();
     stream.read_to_string(&mut answer).await.unwrap();
     assert!(
-        answer.starts_with("HTTP/1.1 200") && answer.ends_with("direct"),
+        answer.starts_with("HTTP/1.1 403")
+            && answer.contains(&format!("192.168.1.10:{target} is not a public address")),
         "{answer}"
     );
 
@@ -348,7 +483,7 @@ async fn a_route_used_with_direct_leaves_straight_out_while_it_is_down_and_its_o
     .await
     .unwrap();
     reload(&rig);
-    rig.egress.tick().await;
+    pass(&rig).await;
     assert!(refused(direct_socks5).await);
     assert!(refused(direct_http).await);
 }

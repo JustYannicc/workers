@@ -1,5 +1,5 @@
 {
-  "description": "Send a worker's traffic out through an egress route: it is restarted inside a network namespace that reaches only the engine and the route's proxies. `on_down`: `fail` (default; nothing leaves while the route is down) or `direct` (straight from the host while it is down). Refused for this worker, for one listed as unroutable, and for a route that does not exist.",
+  "description": "Send a worker's traffic out through an egress route: it is restarted inside a network namespace that reaches only the engine and the route's proxies. `on_down`: `fail` (default; nothing leaves while the route is down) or `direct` (straight from the host, to public addresses only, while it is down). `allow_direct`: up to 32 exact `host:port` destinations the worker reaches straight from the host instead (private addresses allowed). Refused for this worker, for one listed as unroutable, and for a route that does not exist.",
   "function_id": "tailscale::egress::assignments::set",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -25,6 +25,17 @@
       }
     },
     "properties": {
+      "allow_direct": {
+        "default": null,
+        "description": "Exact `host:port` destinations the worker reaches straight from the host, at most 32; left out: the worker's own, else none.",
+        "items": {
+          "type": "string"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
+      },
       "on_down": {
         "anyOf": [
           {
@@ -82,6 +93,44 @@
           }
         ]
       },
+      "Traffic": {
+        "description": "A routed worker's proxy traffic since its launcher started.",
+        "properties": {
+          "connections": {
+            "description": "Connections the worker opened through its proxies (an allowed destination or its route), since `since`. The engine's port is not counted.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "failures": {
+            "description": "Of those, the ones that never carried anything: the destination or the route's gate could not be reached, refused (a gate refuses while its route is down), or answered a tunnel with a failure.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "p95_connect_ms": {
+            "description": "How long the way out took to answer, 95th percentile over the last 512 connections that did, in milliseconds: the TCP connect for an allowed destination, the route's reply to a tunnel, and the first byte of the answer for a plain HTTP request. Null before any did.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "since": {
+            "description": "Unix seconds when the launcher started counting: the worker's last start.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "connections",
+          "failures",
+          "since"
+        ],
+        "type": "object"
+      },
       "WhenDown": {
         "description": "What an assigned worker's traffic does while its route is down.",
         "oneOf": [
@@ -103,6 +152,20 @@
       }
     },
     "properties": {
+      "allow_direct": {
+        "description": "Destinations it reaches straight from the host, each `host:port`.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "error": {
+        "description": "Why the assignment cannot be followed (its route was removed, the worker became unroutable); the launcher refuses to start the worker while it says so. Null when it can.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "on_down": {
         "allOf": [
           {
@@ -110,6 +173,10 @@
           }
         ],
         "description": "What its traffic does while the route is down: `fail` or `direct`."
+      },
+      "restart_pending": {
+        "description": "Its way out changed and Compose has not restarted it yet: it still runs the old way. The restart is tried again on every pass.",
+        "type": "boolean"
       },
       "route": {
         "description": "The egress route its traffic leaves through.",
@@ -130,13 +197,26 @@
         ],
         "description": "The route's state: `up`, `down`, or `starting` before the worker has read it; null when the route does not exist."
       },
+      "traffic": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Traffic"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "What its proxies carried since it last started, as its launcher counted it; null when there is no count (not started since it was assigned, or not routed)."
+      },
       "worker": {
         "description": "Worker name (its Compose container key).",
         "type": "string"
       }
     },
     "required": [
+      "allow_direct",
       "on_down",
+      "restart_pending",
       "route",
       "route_exists",
       "worker"

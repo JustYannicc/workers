@@ -28,6 +28,8 @@ pub struct Engine {
     pub config: Option<Value>,
     /// Containers `compose::restart` was asked to restart, in order.
     pub restarted: Vec<String>,
+    /// `compose::restart` fails while this is set (Compose is unreachable).
+    pub restart_fails: bool,
 }
 
 pub type Shared = Arc<Mutex<Engine>>;
@@ -105,6 +107,9 @@ fn answer(shared: &Shared, function_id: &str, payload: Value) -> Result<Value, S
             Ok(json!({ "id": text("id") }))
         }
         "compose::restart" => {
+            if engine.restart_fails {
+                return Err("remote error (function_not_found): compose::restart".to_string());
+            }
             engine.restarted.push(text("container"));
             Ok(json!({ "container": text("container") }))
         }

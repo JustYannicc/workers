@@ -5,10 +5,15 @@
 //! settings load or change, restarts each worker whose way out changed ([`sync`]), and serves
 //! `tailscale::egress::assignments::*` ([`functions`]). The launcher, `tailscale egress-run`,
 //! reads that file when Compose starts a worker.
+//!
+//! An assignment that cannot be followed (its route was removed through `configuration::set`,
+//! the worker became unroutable) does not fail the settings: it is kept, listed with its
+//! `error`, and written into the file with it, so the launcher refuses that worker alone.
 
 pub mod file;
 pub mod functions;
 pub mod sync;
+pub mod traffic;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -23,7 +28,15 @@ pub struct Assignment {
     /// What the worker's traffic does while the route is down.
     #[serde(default)]
     pub on_down: WhenDown,
+    /// Destinations the worker reaches straight from this host instead of through the route,
+    /// each exactly `host:port` (an IP address or a name, resolved on this host; no wildcards),
+    /// at most 32. Private addresses are allowed: reaching one is what this is for.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allow_direct: Vec<String>,
 }
+
+/// The most `allow_direct` entries an assignment takes.
+pub const MAX_ALLOW_DIRECT: usize = 32;
 
 /// What an assigned worker's traffic does while its route is down.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
@@ -58,7 +71,7 @@ pub fn own_names() -> Vec<String> {
     names
 }
 
-/// Checks `egress.assignments` and `egress.unroutable` against the routes.
+/// Checks `egress.unroutable`, the part of the assignments settings that can fail a load.
 pub fn validate(config: &EgressConfig) -> Result<(), String> {
     for worker in config.unroutable.keys() {
         if !valid_worker_name(worker) {
@@ -67,44 +80,68 @@ pub fn validate(config: &EgressConfig) -> Result<(), String> {
             ));
         }
     }
-    let own = own_names();
-    for (worker, assignment) in &config.assignments {
-        let at = format!("egress.assignments.{worker}");
-        if !valid_worker_name(worker) {
-            return Err(format!("{at}: `{worker}` is not a worker name"));
-        }
-        if own.contains(worker) {
-            return Err(format!(
-                "{at}: `{worker}` is this worker, which serves the routes; it cannot be routed through one"
-            ));
-        }
-        if let Some(reason) = config.unroutable.get(worker) {
-            return Err(format!(
-                "{at}: `{worker}` is listed in egress.unroutable ({reason}); it cannot be routed"
-            ));
-        }
-        let Some(route) = config.routes.get(&assignment.route) else {
-            return Err(format!(
-                "{at}: egress route `{}` does not exist",
-                assignment.route
-            ));
-        };
-        if route.http_port == 0 {
-            return Err(format!(
-                "{at}: egress route `{}` has no http_port; a routed worker needs one, since most runtimes take only an HTTP proxy",
-                assignment.route
-            ));
-        }
-        if assignment.on_down == WhenDown::Direct
-            && (route.direct_socks5_port == 0 || route.direct_http_port == 0)
-        {
-            return Err(format!(
-                "{at}: on_down `direct` needs egress.routes.{}.direct_socks5_port and direct_http_port",
-                assignment.route
-            ));
+    Ok(())
+}
+
+/// Why `worker`'s assignment cannot be followed, if it cannot: checked by
+/// `assignments::set` before anything is saved, and kept beside a stored assignment that went
+/// wrong since, so the launcher refuses that worker alone.
+pub fn problem(config: &EgressConfig, worker: &str, assignment: &Assignment) -> Option<String> {
+    let at = format!("egress.assignments.{worker}");
+    if !valid_worker_name(worker) {
+        return Some(format!("{at}: `{worker}` is not a worker name"));
+    }
+    if own_names().iter().any(|own| own == worker) {
+        return Some(format!(
+            "{at}: `{worker}` is this worker, which serves the routes; it cannot be routed through one"
+        ));
+    }
+    if let Some(reason) = config.unroutable.get(worker) {
+        return Some(format!(
+            "{at}: `{worker}` is listed in egress.unroutable ({reason}); it cannot be routed"
+        ));
+    }
+    let Some(route) = config.routes.get(&assignment.route) else {
+        return Some(format!(
+            "{at}: egress route `{}` does not exist",
+            assignment.route
+        ));
+    };
+    if route.http_port == 0 {
+        return Some(format!(
+            "{at}: egress route `{}` has no http_port; a routed worker needs one, since most runtimes take only an HTTP proxy",
+            assignment.route
+        ));
+    }
+    if assignment.on_down == WhenDown::Direct
+        && (route.direct_socks5_port == 0 || route.direct_http_port == 0)
+    {
+        return Some(format!(
+            "{at}: on_down `direct` needs egress.routes.{}.direct_socks5_port and direct_http_port",
+            assignment.route
+        ));
+    }
+    if assignment.allow_direct.len() > MAX_ALLOW_DIRECT {
+        return Some(format!(
+            "{at}.allow_direct: {} entries, at most {MAX_ALLOW_DIRECT}",
+            assignment.allow_direct.len()
+        ));
+    }
+    for entry in &assignment.allow_direct {
+        if let Err(reason) = crate::egress::proxy::Target::parse(entry) {
+            return Some(format!("{at}.allow_direct: {reason}"));
         }
     }
-    Ok(())
+    None
+}
+
+/// Every assignment that cannot be followed, with why, in worker order.
+pub fn problems(config: &EgressConfig) -> Vec<(String, String)> {
+    config
+        .assignments
+        .iter()
+        .filter_map(|(worker, a)| problem(config, worker, a).map(|why| (worker.clone(), why)))
+        .collect()
 }
 
 #[cfg(test)]
@@ -125,22 +162,30 @@ mod tests {
         let assign = |route: &str, on_down| Assignment {
             route: route.into(),
             on_down,
+            allow_direct: Vec::new(),
+        };
+        // Checked as `assignments::set` checks one; a load keeps it whatever it says.
+        let check = |config: &EgressConfig| -> Result<(), String> {
+            config.validate()?;
+            match problems(config).into_iter().next() {
+                Some((_, why)) => Err(why),
+                None => Ok(()),
+            }
         };
         let mut config = EgressConfig::default();
         config.routes.insert("home".into(), route(1055));
         config
             .assignments
             .insert("scraper".into(), assign("home", WhenDown::Fail));
-        assert!(config.validate().unwrap_err().contains("no http_port"));
+        assert!(check(&config).unwrap_err().contains("no http_port"));
         config.routes.get_mut("home").unwrap().http_port = 1056;
-        config.validate().unwrap();
+        check(&config).unwrap();
 
         config
             .assignments
             .insert("scraper".into(), assign("away", WhenDown::Fail));
         assert!(
-            config
-                .validate()
+            check(&config)
                 .unwrap_err()
                 .contains("egress route `away` does not exist")
         );
@@ -148,34 +193,57 @@ mod tests {
         config
             .assignments
             .insert("scraper".into(), assign("home", WhenDown::Direct));
-        assert!(
-            config
-                .validate()
-                .unwrap_err()
-                .contains("direct_socks5_port")
-        );
+        assert!(check(&config).unwrap_err().contains("direct_socks5_port"));
         let home = config.routes.get_mut("home").unwrap();
         home.direct_socks5_port = 1057;
         home.direct_http_port = 1055;
-        assert!(
-            config
-                .validate()
-                .unwrap_err()
-                .contains("used by another port")
-        );
+        assert!(check(&config).unwrap_err().contains("used by another port"));
         config.routes.get_mut("home").unwrap().direct_http_port = 1058;
-        config.validate().unwrap();
+        check(&config).unwrap();
 
         config
             .unroutable
             .insert("scraper".into(), "serves a port on loopback".into());
-        assert!(config.validate().unwrap_err().contains("egress.unroutable"));
+        assert!(check(&config).unwrap_err().contains("egress.unroutable"));
         config.unroutable.clear();
 
         config
             .assignments
             .insert("tailscale".into(), assign("home", WhenDown::Fail));
-        assert!(config.validate().unwrap_err().contains("serves the routes"));
+        assert!(check(&config).unwrap_err().contains("serves the routes"));
+        config.assignments.remove("tailscale");
+
+        let mut allowed = assign("home", WhenDown::Direct);
+        allowed.allow_direct = vec!["db.internal:5432".into(), "10.0.0.5:22".into()];
+        config.assignments.insert("scraper".into(), allowed.clone());
+        check(&config).unwrap();
+        allowed.allow_direct.push("*.example.com:443".into());
+        config.assignments.insert("scraper".into(), allowed.clone());
+        assert!(check(&config).unwrap_err().contains("no wildcards"));
+        allowed.allow_direct = (0..33).map(|n| format!("10.0.0.{n}:80")).collect();
+        config.assignments.insert("scraper".into(), allowed);
+        assert!(check(&config).unwrap_err().contains("at most 32"));
+    }
+
+    #[test]
+    fn a_dangling_assignment_does_not_fail_the_load() {
+        let mut config = EgressConfig::default();
+        config.assignments.insert(
+            "scraper".into(),
+            Assignment {
+                route: "gone".into(),
+                on_down: WhenDown::Fail,
+                allow_direct: Vec::new(),
+            },
+        );
+        config.validate().unwrap();
+        assert_eq!(
+            problems(&config),
+            vec![(
+                "scraper".to_string(),
+                "egress.assignments.scraper: egress route `gone` does not exist".to_string()
+            )]
+        );
     }
 
     #[test]

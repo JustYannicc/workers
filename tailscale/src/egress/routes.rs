@@ -258,6 +258,15 @@ pub async fn set(egress: &Egress, input: SetInput) -> Result<RouteSummary, Strin
     // Checked as a whole before anything is stored: no key goes in for a route that would not.
     let mut next = settings.clone();
     next.egress.routes.insert(name.clone(), route.clone());
+    // Nor a change that leaves a worker assigned to the route with a way out it cannot follow.
+    if let Some((worker, reason)) = super::assignments::problems(&next.egress)
+        .into_iter()
+        .find(|(worker, _)| next.egress.assignments[worker].route == name)
+    {
+        return Err(format!(
+            "invalid_request: {reason}; change or remove {worker}'s assignment first; nothing was changed"
+        ));
+    }
     if let Some(key) = &input.auth_key {
         route.auth_key = format!("secret://{}", key_secret(&name));
         next.egress.routes.insert(name.clone(), route.clone());

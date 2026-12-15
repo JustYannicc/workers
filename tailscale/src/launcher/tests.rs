@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use super::*;
+use crate::egress::assignments::file::Ports;
 
 fn file_with(json: serde_json::Value) -> (PathBuf, impl Drop) {
     struct Gone(PathBuf);
@@ -21,67 +22,102 @@ fn file_with(json: serde_json::Value) -> (PathBuf, impl Drop) {
 fn assigned() -> serde_json::Value {
     serde_json::json!({
         "written_at": 1,
+        "state_root": "/state",
         "routes": {
             "home": { "socks5_port": 1055, "http_port": 1056,
                       "direct": { "socks5_port": 1057, "http_port": 1058 } }
         },
         "assignments": {
-            "scraper": { "route": "home", "on_down": "fail" },
+            "scraper": { "route": "home", "on_down": "fail", "allow_direct": ["db.internal:5432"] },
             "fetcher": { "route": "home", "on_down": "direct" },
-            "lost": { "route": "gone" }
+            "lost": { "route": "gone" },
+            "dangling": { "route": "home", "error": "egress.assignments.dangling: listed in egress.unroutable" }
         }
     })
+}
+
+fn read(path: &std::path::Path) -> AssignmentsFile {
+    wait_for_file(path, Duration::ZERO).unwrap()
 }
 
 #[test]
 fn an_unassigned_worker_runs_in_place() {
     let (path, _gone) = file_with(assigned());
-    assert_eq!(plan(None, &path), Plan::Exec);
-    assert_eq!(plan(Some(""), &path), Plan::Exec);
-    assert_eq!(plan(Some("other"), &path), Plan::Exec);
-    assert_eq!(
-        plan(Some("scraper"), &path.with_file_name("none.json")),
-        Plan::Exec
-    );
+    assert_eq!(plan("other", &read(&path)), Plan::Exec);
+    assert_eq!(plan("tailscale", &read(&path)), Plan::Exec);
 }
 
 #[test]
-fn an_assigned_worker_gets_its_routes_gates() {
+fn an_assigned_worker_gets_its_routes_gates_and_allowances() {
     let (path, _gone) = file_with(assigned());
+    let file = read(&path);
     let gates = |socks5_port, http_port| Ports {
         socks5_port,
         http_port,
     };
     assert_eq!(
-        plan(Some("scraper"), &path),
-        Plan::Route {
+        plan("scraper", &file),
+        Plan::Route(WayOut {
             route: "home".into(),
-            ports: gates(1055, 1056)
-        }
+            ports: gates(1055, 1056),
+            allow_direct: vec!["db.internal:5432".into()],
+        })
     );
     assert_eq!(
-        plan(Some("fetcher"), &path),
-        Plan::Route {
+        plan("fetcher", &file),
+        Plan::Route(WayOut {
             route: "home".into(),
-            ports: gates(1057, 1058)
-        }
+            ports: gates(1057, 1058),
+            allow_direct: vec![],
+        })
     );
 }
 
 #[test]
-fn a_missing_route_or_a_damaged_file_refuses() {
+fn a_missing_route_a_dangling_assignment_or_a_damaged_file_refuses() {
     let (path, _gone) = file_with(assigned());
+    let file = read(&path);
     assert_eq!(
-        plan(Some("lost"), &path),
+        plan("lost", &file),
         Plan::Refuse("egress route `gone` does not exist; refusing to start lost unrouted".into())
     );
+    assert_eq!(
+        plan("dangling", &file),
+        Plan::Refuse(
+            "egress.assignments.dangling: listed in egress.unroutable; refusing to start dangling unrouted"
+                .into()
+        )
+    );
     std::fs::write(&path, "{ not json").unwrap();
-    let Plan::Refuse(reason) = plan(Some("scraper"), &path) else {
+    let Err(NoFile::Damaged(reason)) = wait_for_file(&path, Duration::ZERO) else {
         panic!("a damaged file must refuse");
     };
-    assert!(reason.contains("refusing to start scraper"), "{reason}");
-    // The worker that writes the file starts whatever it holds.
-    assert_eq!(plan(Some("tailscale"), &path), Plan::Exec);
+    assert!(reason.contains("is not an assignments file"), "{reason}");
+}
+
+#[test]
+fn a_missing_file_is_waited_for_and_then_refused() {
+    let (path, _gone) = file_with(assigned());
+    let absent = path.with_file_name("none.json");
+    let started = Instant::now();
+    let Err(NoFile::Missing(reason)) = wait_for_file(&absent, Duration::from_millis(300)) else {
+        panic!("a missing file must refuse");
+    };
+    assert!(started.elapsed() >= Duration::from_millis(300));
+    assert!(reason.contains("none.json does not exist"), "{reason}");
+
+    // Written while the launcher waits: it reads it.
+    let late = path.with_file_name("late.json");
+    let writer = {
+        let late = late.clone();
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            std::fs::write(&late, text).unwrap();
+        })
+    };
+    assert!(wait_for_file(&late, Duration::from_secs(5)).is_ok());
+    writer.join().unwrap();
 }
 
 #[test]
@@ -94,7 +130,7 @@ fn the_engine_must_be_on_loopback() {
 }
 
 #[test]
-fn the_proxies_are_the_gates_and_the_engine_stays_direct() {
+fn the_proxies_are_the_front_and_the_engine_stays_direct() {
     let env: std::collections::HashMap<_, _> = proxy_env(1055, 1056).into_iter().collect();
     assert_eq!(env["ALL_PROXY"], "socks5h://127.0.0.1:1055");
     assert_eq!(env["all_proxy"], "socks5h://127.0.0.1:1055");
@@ -108,14 +144,16 @@ fn the_proxies_are_the_gates_and_the_engine_stays_direct() {
 }
 
 #[test]
-fn one_argument_is_a_shell_line_several_are_a_program() {
-    let line = command_for(&["node dist/index.js --flag".into()]);
+fn the_run_line_is_one_argument_run_by_the_shell() {
+    let line = command_for("node dist/index.js --flag");
     assert_eq!(line.get_program(), "/bin/sh");
     let args: Vec<_> = line.get_args().collect();
     assert_eq!(args, ["-c", "node dist/index.js --flag"]);
 
-    let argv = command_for(&["node".into(), "dist/index.js".into(), "--flag".into()]);
-    assert_eq!(argv.get_program(), "node");
-    let args: Vec<_> = argv.get_args().collect();
-    assert_eq!(args, ["dist/index.js", "--flag"]);
+    assert_eq!(one_line(&["a && b".into()]), Ok("a && b"));
+    let several = one_line(&["node".into(), "dist/index.js".into()]).unwrap_err();
+    assert!(
+        several.contains("ONE argument") && several.contains("'\\''"),
+        "{several}"
+    );
 }
