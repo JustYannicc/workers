@@ -144,7 +144,7 @@ launcher=$!
 wait $launcher
 [ "$(head -n 1 "$HOME/exec.out")" = "$launcher" ] && ok "unassigned: sh -c in place, pid $launcher kept" \
   || bad "unassigned: pid changed ($(cat "$HOME/exec.out"))"
-case "$(tail -n 1 "$HOME/exec.out")" in "sh -c "*) ok "its cmdline is the shell's, sh from PATH as Compose runs it: $(tail -n 1 "$HOME/exec.out")" ;; *) bad "cmdline: $(tail -n 1 "$HOME/exec.out")" ;; esac
+case "$(tail -n 1 "$HOME/exec.out")" in "sh -c "* | */sh" -c "*) ok "its cmdline is the shell's, sh from PATH as Compose runs it: $(tail -n 1 "$HOME/exec.out")" ;; *) bad "cmdline: $(tail -n 1 "$HOME/exec.out")" ;; esac
 III_WORKER_NAME=tailscale-on-this-box "$bin" egress-run --self -- 'echo "$$"' >"$HOME/self.out" &
 launcher=$!
 wait $launcher
@@ -358,9 +358,13 @@ import os, signal, sys
 signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGUSR1})
 os.execvp(sys.argv[1], sys.argv[1:])
 PY
+# dash, Debian's sh, empties its own mask as it starts, under Compose as here; bash keeps it.
+# The launcher runs `sh` from PATH as Compose does, so a bash named `sh` shows what it handed on.
+mkdir -p "$HOME/bashsh"
+ln -sf /bin/bash "$HOME/bashsh/sh"
 mask='grep SigBlk /proc/self/status'
 for worker in plain scraper; do
-  out=$(III_WORKER_NAME=$worker python3 "$HOME/blocked.py" "$bin" egress-run --assignments "$file" -- "$mask" 2>&1)
+  out=$(PATH=$HOME/bashsh:$PATH III_WORKER_NAME=$worker python3 "$HOME/blocked.py" "$bin" egress-run --assignments "$file" -- "$mask" 2>&1)
   # SIGUSR1 is signal 10: bit 9, 0x200.
   case "$out" in *SigBlk:*[2367abef]??) ok "$worker keeps the blocked SIGUSR1 it was started with: $out" ;; *) bad "$worker mask: $out" ;; esac
 done
