@@ -78,7 +78,9 @@ on navigation; re-snapshot before acting after any page change.
   browser context, no shared logins, nothing saved to disk, no history, and
   inactivity closes it for good — use it when a login must not be kept.
   Add `proxy` (`socks5://host:port` etc.) to send only that private tab's
-  traffic through a proxy the operator listed in `allowed_proxies`.
+  traffic through an upstream proxy listed in `allowed_proxies`; the caller
+  must also appear in `proxy_callers`. The host filter still checks every
+  destination.
 - `browser::sessions::list` — every tab, live or asleep (`active`), with its
   current URL and whether it is incognito.
 - `browser::sessions::stop` — close a tab for good; idempotent. An attached

@@ -32,22 +32,19 @@ pub struct StartInput {
     /// signed out.
     #[serde(default)]
     pub incognito: Option<bool>,
-    /// Incognito only: send this tab's traffic through a proxy,
-    /// `scheme://host:port` with scheme http, https, socks4 or socks5 (no
-    /// credentials: a proxy login is refused, and call inputs are traced).
-    /// Other tabs keep their own network path. Chromium sends WebRTC UDP
-    /// direct, and with socks4 resolves hostnames locally; use socks5 or
-    /// http(s) when DNS must go through the proxy. The operator lists the
-    /// proxies a tab may use in `allowed_proxies`; with that list empty (the
-    /// default) every proxy is refused. Use it to browse from another network
-    /// or region in one tab, or to keep one identity's traffic apart from the
-    /// rest.
+    /// Incognito only: chain this tab's traffic through an upstream proxy,
+    /// `scheme://host:port` with scheme http, https, socks4 or socks5. The
+    /// worker's filter still checks the destination and pins its address.
+    /// Proxies with credentials are refused. The engine-stamped caller must
+    /// appear in `proxy_callers`, and the proxy must appear in
+    /// `allowed_proxies`; both lists are empty by default. Other tabs keep
+    /// their own route.
     #[serde(default)]
     pub proxy: Option<String>,
-    /// With `proxy` only: hosts that skip the proxy, in Chromium's bypass
-    /// list syntax (hosts and patterns separated by `;` or `,`, e.g.
-    /// `*.internal.example;10.0.0.0/8`). Chromium sends loopback and
-    /// link-local addresses direct unless the list has `<-loopback>`.
+    /// With `proxy` only: hosts that skip the upstream proxy, in Chromium's
+    /// bypass-list syntax (hosts and patterns separated by `;` or `,`, e.g.
+    /// `*.internal.example;10.0.0.0/8`). Requests still pass through the
+    /// worker's filter.
     #[serde(default)]
     pub proxy_bypass: Option<String>,
     /// Optional lifetime in milliseconds: the tab closes on its own this
@@ -134,13 +131,15 @@ pub struct StopOutput {
 /// The proxy a `sessions::start` call asked for, checked: only an incognito
 /// tab takes one (a regular tab shares the profile and network path of every
 /// other regular tab), only on Chromium, and only one the operator listed in
-/// `allowed_proxies`. An empty `proxy` is no proxy. Errors never repeat a
+/// `allowed_proxies`; the invocation's engine-stamped caller must also be in
+/// `proxy_callers`. An empty `proxy` is no proxy. Errors never repeat a
 /// refused value, which may carry a password.
 pub fn check_proxy(
     cfg: &WorkerConfig,
     incognito: bool,
     proxy: Option<&str>,
     bypass: Option<&str>,
+    caller: Option<&str>,
 ) -> Result<Option<TabProxy>, String> {
     let proxy = proxy.map(str::trim).filter(|p| !p.is_empty());
     let bypass = bypass.map(str::trim).filter(|b| !b.is_empty());
@@ -154,6 +153,12 @@ pub fn check_proxy(
         return Err(
             "proxy applies only to an incognito tab; pass incognito: true (regular tabs share \
              one profile and one network path)"
+                .to_string(),
+        );
+    }
+    if caller.is_none_or(|caller| !cfg.proxy_callers.iter().any(|entry| entry == caller)) {
+        return Err(
+            "per-tab proxies require the invocation caller to be listed in `proxy_callers`"
                 .to_string(),
         );
     }
@@ -230,30 +235,40 @@ mod tests {
     fn with_proxies(list: &[&str]) -> WorkerConfig {
         WorkerConfig {
             allowed_proxies: list.iter().map(|p| p.to_string()).collect(),
+            proxy_callers: vec!["test-caller".to_string()],
             ..WorkerConfig::default()
         }
+    }
+
+    fn check_as(
+        cfg: &WorkerConfig,
+        incognito: bool,
+        proxy: Option<&str>,
+        bypass: Option<&str>,
+    ) -> Result<Option<TabProxy>, String> {
+        check_proxy(cfg, incognito, proxy, bypass, Some("test-caller"))
     }
 
     #[test]
     fn no_proxy_is_no_proxy() {
         let cfg = WorkerConfig::default();
-        assert_eq!(check_proxy(&cfg, false, None, None), Ok(None));
-        assert_eq!(check_proxy(&cfg, true, None, None), Ok(None));
-        assert_eq!(check_proxy(&cfg, false, Some("  "), None), Ok(None));
+        assert_eq!(check_as(&cfg, false, None, None), Ok(None));
+        assert_eq!(check_as(&cfg, true, None, None), Ok(None));
+        assert_eq!(check_as(&cfg, false, Some("  "), None), Ok(None));
     }
 
     #[test]
     fn a_listed_proxy_opens_an_incognito_tab_through_it() {
         let cfg = with_proxies(&["socks5://127.0.0.1:1080", "http://proxy.example:3128"]);
         assert_eq!(
-            check_proxy(&cfg, true, Some("SOCKS5://127.0.0.1"), None),
+            check_as(&cfg, true, Some("SOCKS5://127.0.0.1"), None),
             Ok(Some(TabProxy {
                 server: "socks5://127.0.0.1:1080".to_string(),
                 bypass: None,
             }))
         );
         assert_eq!(
-            check_proxy(
+            check_as(
                 &cfg,
                 true,
                 Some("http://proxy.example:3128"),
@@ -269,19 +284,18 @@ mod tests {
     #[test]
     fn a_regular_tab_refuses_a_proxy() {
         let cfg = with_proxies(&["socks5://127.0.0.1:1080"]);
-        let error = check_proxy(&cfg, false, Some("socks5://127.0.0.1:1080"), None).unwrap_err();
+        let error = check_as(&cfg, false, Some("socks5://127.0.0.1:1080"), None).unwrap_err();
         assert!(error.contains("incognito: true"), "{error}");
     }
 
     #[test]
     fn proxies_are_refused_until_the_operator_lists_them() {
-        let error = check_proxy(
-            &WorkerConfig::default(),
-            true,
-            Some("socks5://127.0.0.1:1080"),
-            None,
-        )
-        .unwrap_err();
+        let caller_allowed = WorkerConfig {
+            proxy_callers: vec!["test-caller".to_string()],
+            ..WorkerConfig::default()
+        };
+        let error =
+            check_as(&caller_allowed, true, Some("socks5://127.0.0.1:1080"), None).unwrap_err();
         assert!(error.contains("allowed_proxies"), "{error}");
 
         let cfg = with_proxies(&["socks5://127.0.0.1:1080"]);
@@ -291,7 +305,7 @@ mod tests {
             "http://127.0.0.1:1080",
             "socks5://relay.example:1080",
         ] {
-            let error = check_proxy(&cfg, true, Some(other), None).unwrap_err();
+            let error = check_as(&cfg, true, Some(other), None).unwrap_err();
             assert!(
                 error.contains("not in `allowed_proxies`"),
                 "{other}: {error}"
@@ -300,9 +314,29 @@ mod tests {
     }
 
     #[test]
+    fn a_proxy_requires_a_listed_invocation_caller() {
+        let cfg = with_proxies(&["socks5://127.0.0.1:1080"]);
+        for caller in [None, Some("other-worker")] {
+            let error =
+                check_proxy(&cfg, true, Some("socks5://127.0.0.1:1080"), None, caller).unwrap_err();
+            assert!(error.contains("`proxy_callers`"), "{error}");
+        }
+        assert!(
+            check_proxy(
+                &cfg,
+                true,
+                Some("socks5://127.0.0.1:1080"),
+                None,
+                Some("test-caller"),
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
     fn a_proxy_with_credentials_is_refused_without_repeating_them() {
         let cfg = with_proxies(&["http://proxy.example:3128"]);
-        let error = check_proxy(
+        let error = check_as(
             &cfg,
             true,
             Some("http://user:s3cret@proxy.example:3128"),
@@ -316,9 +350,9 @@ mod tests {
     #[test]
     fn bypass_needs_a_proxy_and_plain_text() {
         let cfg = with_proxies(&["socks5://127.0.0.1:1080"]);
-        let error = check_proxy(&cfg, true, None, Some("*.example")).unwrap_err();
+        let error = check_as(&cfg, true, None, Some("*.example")).unwrap_err();
         assert!(error.contains("proxy_bypass"), "{error}");
-        let error = check_proxy(
+        let error = check_as(
             &cfg,
             true,
             Some("socks5://127.0.0.1:1080"),
@@ -334,7 +368,7 @@ mod tests {
             engine: BrowserEngine::Lightpanda,
             ..with_proxies(&["socks5://127.0.0.1:1080"])
         };
-        let error = check_proxy(&cfg, true, Some("socks5://127.0.0.1:1080"), None).unwrap_err();
+        let error = check_as(&cfg, true, Some("socks5://127.0.0.1:1080"), None).unwrap_err();
         assert!(error.contains("chromium engine"), "{error}");
     }
 }

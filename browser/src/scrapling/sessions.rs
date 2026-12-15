@@ -259,6 +259,7 @@ impl Registry {
         payload: &Value,
         compat_only: bool,
         config: Arc<WorkerConfig>,
+        route_client: Option<Arc<iii_sdk::IIIClient>>,
     ) -> Result<Value, String> {
         let constructor = browser_constructor_config(payload);
         let payload = payload.clone();
@@ -266,7 +267,7 @@ impl Registry {
         self.open_with(session_type, compat_only, async move {
             let mut options = RawBrowserOptions::from_payload(&payload)?;
             options.clamp_durations(config.max_timeout_ms);
-            let browser = RawBrowser::start(&config, &options, stealth, true).await?;
+            let browser = RawBrowser::start(&config, &options, stealth, true, route_client).await?;
             Ok(Backend::Browser(Arc::new(BrowserBackend {
                 browser: Arc::new(browser),
                 constructor,
@@ -793,6 +794,7 @@ mod tests {
                 &json!({"headless": true}),
                 false,
                 Arc::new(config),
+                None,
             )
             .await
             .unwrap();

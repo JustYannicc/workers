@@ -123,6 +123,63 @@ fn serve_html(html: &'static str) -> String {
     format!("http://{addr}/")
 }
 
+/// A public-looking stand-in page whose two redirect endpoints lead to the
+/// test listeners. The page's exact host:port is the only configured filter
+/// exception.
+fn serve_filter_page(loopback_target: &str, host_target: &str) -> String {
+    use std::io::{Read, Write};
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind stand-in page");
+    let addr = listener.local_addr().expect("stand-in page address");
+    let loopback_target = loopback_target.to_string();
+    let host_target = host_target.to_string();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut stream = stream;
+            let mut request = Vec::new();
+            let mut chunk = [0u8; 1024];
+            while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                let Ok(read) = stream.read(&mut chunk) else {
+                    break;
+                };
+                if read == 0 {
+                    break;
+                }
+                request.extend_from_slice(&chunk[..read]);
+            }
+            let request = String::from_utf8_lossy(&request);
+            let path = request
+                .lines()
+                .next()
+                .and_then(|line| line.split_whitespace().nth(1))
+                .unwrap_or("/");
+            if path == "/redirect-loopback" || path == "/redirect-host" {
+                let target = if path == "/redirect-loopback" {
+                    &loopback_target
+                } else {
+                    &host_target
+                };
+                let _ = stream.write_all(
+                    format!(
+                        "HTTP/1.1 302 Found\r\nLocation: {target}/redirected\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                    .as_bytes(),
+                );
+            } else {
+                let html = "<!doctype html><title>filter stand-in</title><body>ready</body>";
+                let _ = stream.write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{html}",
+                        html.len()
+                    )
+                    .as_bytes(),
+                );
+            }
+        }
+    });
+    format!("http://{addr}/")
+}
+
 async fn boot() -> Option<Harness> {
     boot_lane(Lane::Chromium).await
 }
@@ -3045,7 +3102,7 @@ async fn incognito_tab_through_its_own_proxy() {
     // Each private tab leaves through the proxy it was opened with.
     let via_http = call(
         "browser::sessions::start",
-        json!({ "incognito": true, "proxy": http_proxy, "url": "http://proxied.test/through-http" }),
+        json!({ "incognito": true, "proxy": http_proxy, "url": "http://203.0.113.7/through-http" }),
     )
     .await;
     assert!(via_http["error"].is_null(), "{via_http}");
@@ -3054,7 +3111,7 @@ async fn incognito_tab_through_its_own_proxy() {
 
     let via_socks = call(
         "browser::sessions::start",
-        json!({ "incognito": true, "proxy": socks_proxy, "url": "http://proxied.test/through-socks" }),
+        json!({ "incognito": true, "proxy": socks_proxy, "url": "http://203.0.113.7/through-socks" }),
     )
     .await;
     assert!(via_socks["error"].is_null(), "{via_socks}");
@@ -3091,7 +3148,7 @@ async fn incognito_tab_through_its_own_proxy() {
     // The first private tab keeps its proxy for later navigations.
     let again = call(
         "browser::navigate",
-        json!({ "session_id": via_http_id, "url": "http://proxied.test/again" }),
+        json!({ "session_id": via_http_id, "url": "http://203.0.113.7/again" }),
     )
     .await;
     assert_eq!(again["ok"], true, "{again}");
@@ -3101,19 +3158,19 @@ async fn incognito_tab_through_its_own_proxy() {
     assert!(
         http_seen
             .iter()
-            .any(|l| l.starts_with("GET http://proxied.test/through-http ")),
+            .any(|l| l.starts_with("GET http://203.0.113.7:80/through-http ")),
         "{http_seen:?}"
     );
     assert!(
         http_seen
             .iter()
-            .any(|l| l.starts_with("GET http://proxied.test/again ")),
+            .any(|l| l.starts_with("GET http://203.0.113.7:80/again ")),
         "{http_seen:?}"
     );
     assert!(
         socks_seen
             .iter()
-            .any(|l| l.starts_with("proxied.test:80 GET /through-socks ")),
+            .any(|l| l.starts_with("203.0.113.7:80 GET /through-socks ")),
         "{socks_seen:?}"
     );
     for line in http_seen.iter().chain(socks_seen.iter()) {
@@ -3162,4 +3219,218 @@ async fn incognito_tab_through_its_own_proxy() {
     assert_eq!(doctor["allowed_proxy_count"], 2, "{doctor}");
 
     client.shutdown_async().await;
+}
+
+#[tokio::test]
+async fn chromium_pages_cannot_reach_loopback_or_the_host_interface() {
+    if which::which("iii").is_err() || !chromium_present() {
+        eprintln!("skipping: an iii executable and the worker's Chromium are required");
+        return;
+    }
+    let Some(host_address) = non_loopback_ipv4() else {
+        eprintln!("skipping: no non-loopback IPv4 interface address is available");
+        return;
+    };
+
+    let target_listener = tokio::net::TcpListener::bind("0.0.0.0:0")
+        .await
+        .expect("bind host reachability listener");
+    let target_port = target_listener.local_addr().unwrap().port();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hit_count = hits.clone();
+    let target_server = tokio::spawn(async move {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        loop {
+            let Ok((mut stream, _)) = target_listener.accept().await else {
+                break;
+            };
+            hit_count.fetch_add(1, Ordering::Relaxed);
+            let mut request = [0u8; 2048];
+            let _ = stream.read(&mut request).await;
+            let _ = stream
+                .write_all(
+                    b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .await;
+        }
+    });
+    let loopback_target = format!("http://127.0.0.1:{target_port}");
+    let host_target = format!("http://{host_address}:{target_port}");
+    let page_url = serve_filter_page(&loopback_target, &host_target);
+    let page_authority = url::Url::parse(&page_url)
+        .unwrap()
+        .host_str()
+        .unwrap()
+        .trim_matches(['[', ']'])
+        .to_string()
+        + ":"
+        + &url::Url::parse(&page_url)
+            .unwrap()
+            .port_or_known_default()
+            .unwrap()
+            .to_string();
+    let seed = format!(
+        "browser:\n  block_host_networks: true\n  allow_host_networks:\n    - {}\n",
+        serde_json::to_string(&page_authority).unwrap()
+    );
+    let Some(h) = boot_seeded(&seed).await else {
+        target_server.abort();
+        eprintln!("skipping: the browser integration harness could not start");
+        return;
+    };
+    let client = register_worker(&h.engine_ws, InitOptions::default());
+    let call = |function_id: &'static str, payload: serde_json::Value, timeout_ms: u64| {
+        let client = &client;
+        async move {
+            timeout(
+                Duration::from_secs(60),
+                client.call(CallRequest {
+                    function_id: function_id.to_string(),
+                    payload,
+                    action: None,
+                    timeout_ms: Some(timeout_ms),
+                }),
+            )
+            .await
+            .expect("browser filter call timed out")
+        }
+    };
+
+    let started = call(
+        "browser::sessions::start",
+        json!({ "url": page_url }),
+        60_000,
+    )
+    .await
+    .expect("stand-in page call failed");
+    assert!(started["error"].is_null(), "{started}");
+    let session_id = started["session_id"]
+        .as_str()
+        .expect("session id")
+        .to_string();
+    let title = call(
+        "browser::evaluate",
+        json!({ "session_id": session_id, "expression": "document.title" }),
+        15_000,
+    )
+    .await
+    .expect("read stand-in page title")["value"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert_eq!(title, "filter stand-in");
+    let refusals_before = call("browser::doctor", json!({}), 10_000)
+        .await
+        .expect("read filter status before attempts")["host_network_filter_refusals"]
+        .as_u64()
+        .unwrap_or(0);
+
+    let expression = format!(
+        r#"(async()=>{{
+          const attempt = async (base, redirect) => {{
+            const fetchResult = fetch(base + '/fetch', {{mode:'no-cors'}}).then(()=>'settled',()=>'failed');
+            const imageResult = new Promise(resolve => {{
+              const image = new Image();
+              image.onload = () => resolve('loaded');
+              image.onerror = () => resolve('failed');
+              image.src = base + '/image';
+            }});
+            const socketResult = new Promise(resolve => {{
+              const socket = new WebSocket(base.replace(/^http/, 'ws') + '/socket');
+              socket.onopen = () => {{ socket.close(); resolve('opened'); }};
+              socket.onerror = () => resolve('failed');
+              socket.onclose = () => resolve('closed');
+            }});
+            const formResult = new Promise(async resolve => {{
+              const frame = document.createElement('iframe');
+              frame.name = 'host-filter-' + Math.random().toString(16).slice(2);
+              await new Promise(ready => {{ frame.onload = ready; document.body.append(frame); }});
+              frame.onload = () => resolve('loaded');
+              const form = document.createElement('form');
+              form.method = 'POST';
+              form.target = frame.name;
+              form.action = base + '/form';
+              const input = document.createElement('input');
+              input.name = 'probe';
+              input.value = 'host-filter';
+              form.append(input);
+              document.body.append(form);
+              form.submit();
+            }});
+            const redirectResult = fetch(redirect, {{mode:'no-cors'}}).then(()=>'settled',()=>'failed');
+            return Promise.all([fetchResult, imageResult, socketResult, formResult, redirectResult]);
+          }};
+          return [
+            ...(await attempt({loopback}, location.origin + '/redirect-loopback')),
+            ...(await attempt({host}, location.origin + '/redirect-host'))
+          ];
+        }})()"#,
+        loopback = serde_json::to_string(&loopback_target).unwrap(),
+        host = serde_json::to_string(&host_target).unwrap(),
+    );
+    let attempts = call(
+        "browser::evaluate",
+        json!({ "session_id": session_id, "expression": expression }),
+        60_000,
+    )
+    .await
+    .expect("page request attempts failed");
+    assert_eq!(attempts["ok"], true, "{attempts}");
+    assert_eq!(
+        attempts["value"].as_array().map(Vec::len),
+        Some(10),
+        "{attempts}"
+    );
+
+    for target in [&loopback_target, &host_target] {
+        let navigation = call(
+            "browser::sessions::start",
+            json!({ "url": format!("{target}/top-navigation") }),
+            60_000,
+        )
+        .await
+        .expect("top-level navigation call failed before reaching Chromium");
+        let id = navigation["session_id"]
+            .as_str()
+            .expect("Chromium should open a tab for the attempted navigation");
+        let _ = call(
+            "browser::sessions::stop",
+            json!({ "session_id": id }),
+            15_000,
+        )
+        .await;
+    }
+
+    assert_eq!(
+        hits.load(Ordering::Relaxed),
+        0,
+        "host listener received a request"
+    );
+    let doctor = call("browser::doctor", json!({}), 10_000)
+        .await
+        .expect("doctor call failed");
+    assert_eq!(doctor["host_network_filter_running"], true, "{doctor}");
+    assert!(
+        doctor["host_network_filter_refusals"].as_u64().unwrap_or(0) >= refusals_before + 12,
+        "expected all twelve loopback and interface-address requests to be refused: {doctor}"
+    );
+    let _ = call(
+        "browser::sessions::stop",
+        json!({ "session_id": session_id }),
+        15_000,
+    )
+    .await;
+    target_server.abort();
+    client.shutdown_async().await;
+}
+
+fn non_loopback_ipv4() -> Option<std::net::Ipv4Addr> {
+    if_addrs::get_if_addrs()
+        .ok()?
+        .into_iter()
+        .filter_map(|interface| match interface.ip() {
+            std::net::IpAddr::V4(address) => Some(address),
+            std::net::IpAddr::V6(_) => None,
+        })
+        .find(|address| !address.is_loopback() && !address.is_unspecified())
 }

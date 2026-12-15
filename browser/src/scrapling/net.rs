@@ -133,7 +133,8 @@ async fn raw_browser_targets(ctx: &Ctx, payload: &Value, stealth: bool) -> Resul
     let body_budget =
         (config.scrapling.security_mode == SecurityMode::Safe).then_some(page::SAFE_BODY_BUDGET);
     if !bulk {
-        let browser = RawBrowser::start(&config, &options, stealth, false).await?;
+        let browser =
+            RawBrowser::start(&config, &options, stealth, false, Some(ctx.iii.clone())).await?;
         let fetched = browser.fetch(&urls[0], &options, stealth).await?;
         return page::serialize_page(&fetched, &request, include_html, body_budget);
     }
@@ -142,9 +143,12 @@ async fn raw_browser_targets(ctx: &Ctx, payload: &Value, stealth: bool) -> Resul
         let config = config.clone();
         let options = options.clone();
         let request = request.clone();
+        let route_client = ctx.iii.clone();
         async move {
             let fetched = async {
-                let browser = RawBrowser::start(&config, &options, stealth, false).await?;
+                let browser =
+                    RawBrowser::start(&config, &options, stealth, false, Some(route_client))
+                        .await?;
                 browser.fetch(&url, &options, stealth).await
             }
             .await;
@@ -212,7 +216,14 @@ pub async fn op_screenshot(ctx: &Ctx, payload: &Value) -> Result<Value, String> 
 
     let mut options = RawBrowserOptions::from_payload(&request)?;
     options.clamp_durations(cfg.max_timeout_ms);
-    let browser = RawBrowser::start(&cfg, &options, fetcher == "stealthy", false).await?;
+    let browser = RawBrowser::start(
+        &cfg,
+        &options,
+        fetcher == "stealthy",
+        false,
+        Some(ctx.iii.clone()),
+    )
+    .await?;
     let (content, mime, final_url) = browser
         .screenshot(url, &options, fetcher == "stealthy", full_page, format)
         .await?;
@@ -235,7 +246,13 @@ pub async fn op_session_open(ctx: &Ctx, payload: &Value) -> Result<Value, String
             .await
     } else {
         ctx.http
-            .open_browser(stype, payload, compat_only, ctx.config.load_full())
+            .open_browser(
+                stype,
+                payload,
+                compat_only,
+                ctx.config.load_full(),
+                Some(ctx.iii.clone()),
+            )
             .await
     }
 }
@@ -361,6 +378,7 @@ pub async fn op_crawl(ctx: &Ctx, payload: &Value) -> Result<Value, String> {
     let http = opts.fetcher == "http";
     let policy = ctx.policy();
     let mode = ctx.config.load().scrapling.security_mode;
+    let route_client = ctx.iii.clone();
     let outcome = crawl::run(
         &opts,
         payload,
@@ -368,6 +386,7 @@ pub async fn op_crawl(ctx: &Ctx, payload: &Value) -> Result<Value, String> {
         |url| {
             let cfg = cfg.clone();
             let policy = &policy;
+            let route_client = route_client.clone();
             let stealth = opts.fetcher == "stealthy";
             let request = one_shot_payload(&cfg, &crawl::fetch_payload(payload, &url), false);
             async move {
@@ -384,7 +403,9 @@ pub async fn op_crawl(ctx: &Ctx, payload: &Value) -> Result<Value, String> {
                     let mut options = RawBrowserOptions::from_payload(&request)?;
                     options.clamp_durations(cfg.max_timeout_ms);
                     options.validate_policy(cfg.scrapling.security_mode)?;
-                    let browser = RawBrowser::start(&cfg, &options, stealth, false).await?;
+                    let browser =
+                        RawBrowser::start(&cfg, &options, stealth, false, Some(route_client))
+                            .await?;
                     browser.fetch(&url, &options, stealth).await
                 }
             }

@@ -45,6 +45,7 @@ use crate::events::{
 };
 use crate::functions::frame::ViewerLease;
 use crate::functions::{doctor, resize};
+use crate::network_filter::{NetworkFilter, ProxyCredentials};
 
 /// Truncation caps for values that end up in ring buffers and event
 /// payloads — a page can log megabytes; the model reads a summary.
@@ -549,7 +550,7 @@ pub struct Tab {
 /// A per-tab proxy: set on the tab's own browser context when its page
 /// opens, so it covers that tab (and popups it opens) and nothing else.
 /// `server` is already checked against `allowed_proxies` and holds no
-/// credentials.
+/// credentials. `bypass` skips only this upstream inside the host filter.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TabProxy {
     /// `scheme://host:port`, as `config::normalize_proxy` writes it.
@@ -812,6 +813,9 @@ pub struct SharedBrowser {
     /// ending this child ourselves (SIGTERM first, so it writes its cookie
     /// jar on the way out).
     child: tokio::sync::Mutex<Option<tokio::process::Child>>,
+    /// Filter inherited by regular tabs and incognito tabs without their own
+    /// upstream proxy.
+    egress_filter: Option<Arc<NetworkFilter>>,
 }
 
 impl SharedBrowser {
@@ -891,6 +895,9 @@ pub struct Session {
     pub incognito: bool,
     /// The throwaway browser context an incognito page runs in.
     context_id: Option<cdp_browser::BrowserContextId>,
+    /// A per-tab filter when this incognito tab chains through an upstream
+    /// proxy; other tabs use the shared browser filter.
+    egress_filter: Option<Arc<NetworkFilter>>,
     backing: Backing,
     /// The live viewport the page renders at. Set at launch, then tracked to
     /// the console pane's size by browser::resize (or overridden by the
@@ -2001,6 +2008,25 @@ impl Sessions {
         self.browser.lock().await.is_some()
     }
 
+    /// Whether any Chromium page filter is live, and the refusal count across
+    /// the shared and per-tab filters without counting shared filters twice.
+    pub async fn host_filter_status(&self) -> (bool, u64) {
+        let mut filters = HashMap::<usize, Arc<NetworkFilter>>::new();
+        if let Some(shared) = self.browser.lock().await.as_ref()
+            && let Some(filter) = &shared.egress_filter
+        {
+            filters.insert(Arc::as_ptr(filter) as usize, filter.clone());
+        }
+        for session in self.live_sessions() {
+            if let Some(filter) = &session.egress_filter {
+                filters.insert(Arc::as_ptr(filter) as usize, filter.clone());
+            }
+        }
+        let running = filters.values().any(|filter| filter.is_running());
+        let refusals = filters.values().map(|filter| filter.refusals()).sum();
+        (running, refusals)
+    }
+
     fn next_id(&self) -> String {
         format!("b{}", self.counter.fetch_add(1, Ordering::Relaxed) + 1)
     }
@@ -2153,6 +2179,23 @@ impl Sessions {
         }
         let cfg = self.config.load_full();
         let origin_gate_enabled = origin_gate_configured(&cfg);
+        let per_tab_filter = if let Some(proxy) = &tab.proxy {
+            Some(
+                NetworkFilter::start_shared(
+                    self.config.clone(),
+                    self.iii.clone(),
+                    Some(&proxy.server),
+                    proxy.bypass.as_deref(),
+                )
+                .await?,
+            )
+        } else {
+            None
+        };
+        let session_filter = per_tab_filter
+            .clone()
+            .or_else(|| shared.egress_filter.clone());
+        let proxy_credentials = session_filter.as_ref().map(|filter| filter.credentials());
 
         let context_id = if tab.incognito {
             // A proxy is a property of the browser context, so it covers
@@ -2160,9 +2203,12 @@ impl Sessions {
             let mut params = cdp_target::CreateBrowserContextParams::builder()
                 .dispose_on_detach(true)
                 .build();
-            if let Some(proxy) = &tab.proxy {
-                params.proxy_server = Some(proxy.server.clone());
-                params.proxy_bypass_list = proxy.bypass.clone();
+            if let Some(filter) = &per_tab_filter {
+                // The caller's bypass list lives inside the filter, where it
+                // can skip only the upstream proxy. Chromium always reaches
+                // the local filter, including requests to loopback.
+                params.proxy_server = Some(filter.proxy_url());
+                params.proxy_bypass_list = Some("<-loopback>".to_string());
             }
             Some(
                 shared
@@ -2226,6 +2272,7 @@ impl Sessions {
             read_only: tab.read_only,
             incognito: tab.incognito,
             context_id,
+            egress_filter: session_filter,
             backing: Backing::Shared(shared.clone()),
             viewport_width: AtomicU32::new(cfg.viewport_width),
             viewport_height: AtomicU32::new(cfg.viewport_height),
@@ -2271,14 +2318,20 @@ impl Sessions {
         // page was live, found no page of its own to sleep, and ended: the
         // tab then never slept again.
         tab.touch();
-        let pumps =
-            match spawn_event_pumps(self.clone(), session.clone(), origin_gate_enabled).await {
-                Ok(pumps) => pumps,
-                Err(error) => {
-                    session.shutdown().await;
-                    return Err(error);
-                }
-            };
+        let pumps = match spawn_event_pumps(
+            self.clone(),
+            session.clone(),
+            origin_gate_enabled,
+            proxy_credentials,
+        )
+        .await
+        {
+            Ok(pumps) => pumps,
+            Err(error) => {
+                session.shutdown().await;
+                return Err(error);
+            }
+        };
         session
             .tasks
             .lock()
@@ -2330,14 +2383,33 @@ impl Sessions {
         self: &Arc<Self>,
         headful: Option<bool>,
     ) -> Result<Arc<SharedBrowser>, String> {
-        // A running browser is reused whatever the config says now.
+        // A running browser is reused only while its launch-time enforcement
+        // matches the current policy. Turning the filter on never adopts a
+        // process that was launched without it.
         if let Some(shared) = self.browser.lock().await.as_ref() {
+            let config = self.config.load();
+            if (config.block_host_networks || config.route_resolver.is_some())
+                && (shared.engine != BrowserEngine::Chromium || shared.egress_filter.is_none())
+            {
+                return Err(
+                    "host network filtering needs a newly launched Chromium; stop the existing browser first"
+                        .to_string(),
+                );
+            }
             return Ok(shared.clone());
         }
         // Nothing configured or on PATH: an Obscura installs itself first
         // (the ~70 MB download), outside the browser slot so nothing else
         // waits on it.
         let cfg = self.config.load_full();
+        if (cfg.block_host_networks || cfg.route_resolver.is_some())
+            && cfg.engine != BrowserEngine::Chromium
+        {
+            return Err(format!(
+                "host network filtering and route resolution require Chromium; engine {} cannot be forced through the filter",
+                cfg.engine.as_str()
+            ));
+        }
         if cfg.engine == BrowserEngine::Obscura
             && cfg.executable.is_empty()
             && doctor::detect_executable(&cfg).is_none()
@@ -2355,23 +2427,27 @@ impl Sessions {
             BrowserEngine::Chromium => cfg.frame_density(),
             BrowserEngine::Lightpanda | BrowserEngine::Obscura => 1.0,
         };
-        let (browser, mut handler, child, headless) = match cfg.engine {
+        let (browser, mut handler, child, headless, egress_filter) = match cfg.engine {
             BrowserEngine::Chromium => {
                 let headless = match headful {
                     Some(headful) => !headful,
                     None => cfg.headless,
                 };
+                let filter =
+                    NetworkFilter::start_shared(self.config.clone(), self.iii.clone(), None, None)
+                        .await?;
                 let (browser, handler) =
-                    launch_chromium(&cfg, headless, &self.profile_dir()).await?;
-                (browser, handler, None, headless)
+                    launch_chromium(&cfg, headless, &self.profile_dir(), &filter.proxy_url())
+                        .await?;
+                (browser, handler, None, headless, Some(filter))
             }
             BrowserEngine::Lightpanda => {
                 let (browser, handler, child) = launch_server(&cfg, &self.lightpanda_dir()).await?;
-                (browser, handler, Some(child), true)
+                (browser, handler, Some(child), true, None)
             }
             BrowserEngine::Obscura => {
                 let (browser, handler, child) = launch_server(&cfg, &self.obscura_dir()).await?;
-                (browser, handler, Some(child), true)
+                (browser, handler, Some(child), true, None)
             }
         };
         let shared = Arc::new(SharedBrowser {
@@ -2382,6 +2458,7 @@ impl Sessions {
             user_agent: Mutex::new(String::new()),
             handler: Mutex::new(None),
             child: tokio::sync::Mutex::new(child),
+            egress_filter,
         });
         // The handler pump ends when the CDP connection drops: a clean
         // close (the slot was already emptied) or Chromium dying underneath
@@ -2565,6 +2642,12 @@ impl Sessions {
         read_only: bool,
     ) -> Result<Arc<Session>, String> {
         let cfg = self.config.load_full();
+        if cfg.block_host_networks || cfg.route_resolver.is_some() {
+            return Err(
+                "browser::sessions::attach cannot enforce the host network filter or route resolver on an external browser; disable both only when attaching is intentional"
+                    .to_string(),
+            );
+        }
         if self.live_count() as u64 >= cfg.max_sessions {
             return Err(format!(
                 "tab limit reached ({}); stop one with browser::sessions::stop",
@@ -2648,6 +2731,7 @@ impl Sessions {
             read_only,
             incognito: false,
             context_id: None,
+            egress_filter: None,
             backing: Backing::Own(Box::new(tokio::sync::Mutex::new(browser))),
             viewport_width: AtomicU32::new(cfg.viewport_width),
             viewport_height: AtomicU32::new(cfg.viewport_height),
@@ -2688,7 +2772,8 @@ impl Sessions {
         });
 
         let pumps =
-            match spawn_event_pumps(self.clone(), session.clone(), origin_gate_enabled).await {
+            match spawn_event_pumps(self.clone(), session.clone(), origin_gate_enabled, None).await
+            {
                 Ok(pumps) => pumps,
                 Err(error) => {
                     self.release_adopted_page(&session);
@@ -3543,6 +3628,7 @@ async fn launch_chromium(
     cfg: &WorkerConfig,
     headless: bool,
     profile: &std::path::Path,
+    proxy_url: &str,
 ) -> Result<(Browser, chromiumoxide::Handler), String> {
     // One resolver for the launcher, browser::doctor and
     // browser::chromium::status, so what they report is what launches. A
@@ -3563,7 +3649,14 @@ async fn launch_chromium(
     tracing::debug!(path = %resolved.path.display(), source = resolved.source.as_str(), "launching chromium");
     std::fs::create_dir_all(profile)
         .map_err(|e| format!("cannot create profile dir {}: {e}", profile.display()))?;
-    let browser_config = build_browser_config(cfg, &resolved.path, no_sandbox, headless, profile)?;
+    let browser_config = build_browser_config(
+        cfg,
+        &resolved.path,
+        no_sandbox,
+        headless,
+        profile,
+        proxy_url,
+    )?;
     match Browser::launch(browser_config).await {
         Ok(launched) => Ok(launched),
         Err(first) if reap_orphan_chromium(profile) => {
@@ -3576,6 +3669,7 @@ async fn launch_chromium(
                 retry_no_sandbox,
                 headless,
                 profile,
+                proxy_url,
             )?)
             .await
             .map_err(|e| format!("failed to launch Chromium: {e}"))
@@ -3595,6 +3689,7 @@ async fn launch_chromium(
                 true,
                 headless,
                 profile,
+                proxy_url,
             )?)
             .await
             .map_err(|e| format!("failed to launch Chromium: {e}"))
@@ -3792,6 +3887,7 @@ fn build_browser_config(
     no_sandbox: bool,
     headless: bool,
     profile_dir: &std::path::Path,
+    proxy_url: &str,
 ) -> Result<BrowserConfig, String> {
     // chromiumoxide 0.9 enables NetworkServiceInProcess and disables
     // Chromium's IPC flooding protection. Its arguments are additive, so
@@ -3855,6 +3951,11 @@ fn build_browser_config(
     if crate::chromium::permit_launch(no_sandbox, cfg.allow_unsandboxed_chromium)? {
         builder = builder.no_sandbox();
     }
+    builder = builder
+        .arg(("proxy-server", proxy_url))
+        .arg(("proxy-bypass-list", "<-loopback>"))
+        .arg("disable-quic")
+        .arg(("force-webrtc-ip-handling-policy", "disable_non_proxied_udp"));
     builder.chrome_executable(executable).build()
 }
 
@@ -4188,6 +4289,7 @@ async fn spawn_event_pumps(
     sessions: Arc<Sessions>,
     session: Arc<Session>,
     origin_gate_enabled: bool,
+    proxy_credentials: Option<ProxyCredentials>,
 ) -> Result<Vec<tokio::task::JoinHandle<()>>, String> {
     let mut tasks = Vec::new();
     let page = &session.page;
@@ -4211,6 +4313,63 @@ async fn spawn_event_pumps(
         .await
         .map_err(|error| format!("failed to read the main frame: {error}"))?;
 
+    let mut auth_events = if proxy_credentials.is_some() {
+        Some(
+            page.event_listener::<cdp_fetch::EventAuthRequired>()
+                .await
+                .map_err(|error| format!("host network filter failed to listen: {error}"))?,
+        )
+    } else {
+        None
+    };
+    if origin_gate_enabled || proxy_credentials.is_some() {
+        let mut enable = cdp_fetch::EnableParams::default();
+        enable.handle_auth_requests = proxy_credentials.as_ref().map(|_| true);
+        if origin_gate_enabled {
+            enable.patterns = Some(vec![
+                cdp_fetch::RequestPattern::builder()
+                    .resource_type(cdp_network::ResourceType::Document)
+                    .build(),
+            ]);
+        } else {
+            // Auth handling alone must not pause every page request.
+            enable.patterns = Some(Vec::new());
+        }
+        page.execute(enable)
+            .await
+            .map_err(|error| format!("browser request policy failed to enable: {error}"))?;
+    }
+
+    if let (Some(mut events), Some(credentials)) = (auth_events.take(), proxy_credentials) {
+        let page = page.clone();
+        tasks.push(tokio::spawn(async move {
+            while let Some(event) = events.next().await {
+                let response =
+                    if event.auth_challenge.source == Some(cdp_fetch::AuthChallengeSource::Proxy) {
+                        cdp_fetch::AuthChallengeResponse::builder()
+                            .response(cdp_fetch::AuthChallengeResponseResponse::ProvideCredentials)
+                            .username(credentials.username.clone())
+                            .password(credentials.password.clone())
+                            .build()
+                            .expect("complete proxy credentials")
+                    } else {
+                        cdp_fetch::AuthChallengeResponse::new(
+                            cdp_fetch::AuthChallengeResponseResponse::Default,
+                        )
+                    };
+                if let Err(error) = page
+                    .execute(cdp_fetch::ContinueWithAuthParams::new(
+                        event.request_id.clone(),
+                        response,
+                    ))
+                    .await
+                {
+                    tracing::debug!(error = %error, "proxy auth challenge response failed");
+                }
+            }
+        }));
+    }
+
     if origin_gate_enabled {
         let main_frame = main_frame
             .clone()
@@ -4219,16 +4378,6 @@ async fn spawn_event_pumps(
             .event_listener::<cdp_fetch::EventRequestPaused>()
             .await
             .map_err(|error| format!("origin policy gate failed to listen: {error}"))?;
-        let document_pattern = cdp_fetch::RequestPattern::builder()
-            .resource_type(cdp_network::ResourceType::Document)
-            .build();
-        page.execute(
-            cdp_fetch::EnableParams::builder()
-                .pattern(document_pattern)
-                .build(),
-        )
-        .await
-        .map_err(|error| format!("origin policy gate failed to enable: {error}"))?;
 
         let s = session.clone();
         let sx = sessions.clone();
@@ -5076,8 +5225,41 @@ mod tests {
     fn a_retry_cannot_disable_the_sandbox_by_default() {
         let cfg = WorkerConfig::default();
         let path = std::path::Path::new("chromium");
-        let error = build_browser_config(&cfg, path, true, true, path).unwrap_err();
+        let error =
+            build_browser_config(&cfg, path, true, true, path, "http://127.0.0.1:9").unwrap_err();
         assert!(error.contains("Chromium sandbox unavailable"));
+    }
+
+    #[test]
+    fn egress_flags_keep_the_operator_selected_sandbox_mode() {
+        let path = std::path::Path::new("chromium");
+        let proxy = "http://127.0.0.1:4567";
+        let sandboxed =
+            build_browser_config(&WorkerConfig::default(), path, false, true, path, proxy).unwrap();
+        let sandboxed = format!("{sandboxed:?}");
+        assert!(sandboxed.contains("sandbox: true"), "{sandboxed}");
+        for flag in [
+            "proxy-server",
+            "proxy-bypass-list",
+            "<-loopback>",
+            "disable-quic",
+            "force-webrtc-ip-handling-policy",
+            "disable_non_proxied_udp",
+        ] {
+            assert!(sandboxed.contains(flag), "{flag}: {sandboxed}");
+        }
+
+        let opted_in = WorkerConfig {
+            allow_unsandboxed_chromium: true,
+            ..WorkerConfig::default()
+        };
+        let unsandboxed = build_browser_config(&opted_in, path, true, true, path, proxy).unwrap();
+        let unsandboxed = format!("{unsandboxed:?}");
+        assert!(unsandboxed.contains("sandbox: false"), "{unsandboxed}");
+        assert!(
+            unsandboxed.contains("proxy-server") && unsandboxed.contains("disable_non_proxied_udp"),
+            "{unsandboxed}"
+        );
     }
 
     #[test]

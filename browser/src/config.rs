@@ -352,17 +352,34 @@ pub struct WorkerConfig {
     pub allow_cookie_import: bool,
     /// Allow `browser::sessions::attach` to connect to an already-running
     /// browser and adopt its tabs. Off by default: attaching reaches the
-    /// user's real profile with its logged-in sessions, so it is opt-in.
+    /// user's real profile with its logged-in sessions, so it is opt-in. The
+    /// function refuses while `block_host_networks` or `route_resolver` is
+    /// enabled because the external process cannot be forced through them.
     pub allow_attach: bool,
     /// Proxies an incognito tab may be opened through
     /// (`browser::sessions::start` with `incognito: true` and `proxy`), as
     /// `scheme://host:port` with scheme `http`, `https`, `socks4` or
     /// `socks5`. A caller-chosen proxy decides where a tab's traffic leaves
     /// from, so the operator lists the ones allowed; empty (the default)
-    /// allows none. Entries carry no credentials: the worker does not
-    /// answer a proxy's login. Read per call; a tab already open keeps its
+    /// allows none. Its caller must also be named by `proxy_callers`. Entries
+    /// carry no credentials. Read per call; a tab already open keeps its
     /// proxy until it closes.
     pub allowed_proxies: Vec<String>,
+    /// Invocation callers allowed to request an incognito per-tab proxy.
+    /// Each entry is an exact `caller.worker_name`; an empty list disables
+    /// per-tab upstream proxies.
+    pub proxy_callers: Vec<String>,
+    /// Optional function that chooses the route for filtered traffic without
+    /// an upstream proxy. It receives `{ host }` and returns an engine, route,
+    /// or refusal decision. Calls fail closed when it errors or times out.
+    pub route_resolver: Option<String>,
+    /// Route every Chromium page through the worker's host network filter.
+    /// When true (the default), loopback, unspecified, link-local, and this
+    /// machine's interface addresses are refused after DNS resolution.
+    pub block_host_networks: bool,
+    /// Exact `host:port` destinations allowed through the host network
+    /// filter, for operator-controlled stand-ins such as a local test page.
+    pub allow_host_networks: Vec<String>,
     /// Native Scrapling compatibility settings. These are isolated from the
     /// interactive browser runtime above.
     pub scrapling: ScraplingConfig,
@@ -405,6 +422,10 @@ impl Default for WorkerConfig {
             allow_cookie_import: true,
             allow_attach: false,
             allowed_proxies: Vec::new(),
+            proxy_callers: Vec::new(),
+            route_resolver: None,
+            block_host_networks: true,
+            allow_host_networks: Vec::new(),
             scrapling: ScraplingConfig::default(),
             allow_loopback: false,
             max_bulk_concurrency: 5,
@@ -452,6 +473,27 @@ impl WorkerConfig {
         }
         for (index, entry) in self.allowed_proxies.iter().enumerate() {
             normalize_proxy(entry).map_err(|e| format!("allowed_proxies[{index}]: {e}"))?;
+        }
+        for (index, entry) in self.proxy_callers.iter().enumerate() {
+            if entry.is_empty() || entry.chars().any(char::is_whitespace) {
+                return Err(format!(
+                    "proxy_callers[{index}] must be a caller name without whitespace"
+                ));
+            }
+        }
+        if let Some(function_id) = &self.route_resolver
+            && (function_id.trim() != function_id
+                || function_id.chars().any(char::is_whitespace)
+                || !function_id.contains("::"))
+        {
+            return Err(
+                "route_resolver must be a function id such as `routes::resolve` or null"
+                    .to_string(),
+            );
+        }
+        for (index, entry) in self.allow_host_networks.iter().enumerate() {
+            crate::network_filter::normalize_host_port(entry)
+                .map_err(|e| format!("allow_host_networks[{index}]: {e}"))?;
         }
         Ok(())
     }
@@ -556,6 +598,10 @@ mod tests {
         assert_eq!(c.screenshot_quality, 60);
         assert_eq!(c.frame_density, 2.0);
         assert_eq!(c.allowed_schemes, vec!["http", "https", "file"]);
+        assert!(c.block_host_networks);
+        assert!(c.allow_host_networks.is_empty());
+        assert!(c.proxy_callers.is_empty());
+        assert!(c.route_resolver.is_none());
         assert_eq!(c.max_snapshot_nodes, 2_000);
         assert!(c.default_origin_policy.is_none());
         assert!(c.origin_policies.is_none());
@@ -601,6 +647,30 @@ mod tests {
         let back = WorkerConfig::from_json(&c.to_json()).unwrap();
         assert!(!back.headless);
         assert_eq!(back.max_sessions, 2);
+    }
+
+    #[test]
+    fn host_filter_routes_and_proxy_callers_parse_and_validate() {
+        let config = WorkerConfig::from_json(&serde_json::json!({
+            "block_host_networks": true,
+            "allow_host_networks": ["127.0.0.1:43123", "[::1]:43124"],
+            "proxy_callers": ["trusted-worker"],
+            "allowed_proxies": ["http://relay.example:3128"],
+            "route_resolver": "routes::resolve"
+        }))
+        .unwrap();
+        assert!(config.block_host_networks);
+        assert_eq!(config.allow_host_networks.len(), 2);
+        assert_eq!(config.proxy_callers, ["trusted-worker"]);
+        assert_eq!(config.route_resolver.as_deref(), Some("routes::resolve"));
+
+        for invalid in [
+            serde_json::json!({"allow_host_networks": ["localhost"]}),
+            serde_json::json!({"proxy_callers": [" "]}),
+            serde_json::json!({"route_resolver": "not-a-function"}),
+        ] {
+            assert!(WorkerConfig::from_json(&invalid).is_err(), "{invalid}");
+        }
     }
 
     #[test]
@@ -934,6 +1004,10 @@ mod tests {
                 .is_some_and(|d| d.contains("set 1"))
         );
         assert!(props.get("allowed_schemes").is_some());
+        assert!(props.get("block_host_networks").is_some());
+        assert!(props.get("allow_host_networks").is_some());
+        assert!(props.get("proxy_callers").is_some());
+        assert!(props.get("route_resolver").is_some());
         assert!(props.get("default_origin_policy").is_some());
         assert!(props.get("origin_policies").is_some());
         assert!(props.get("allow_history_access").is_some());
