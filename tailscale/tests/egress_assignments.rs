@@ -378,6 +378,59 @@ async fn a_slow_restart_is_not_asked_again_while_it_runs_and_has_a_timeout_of_it
     assert!(asked(&rig).is_empty(), "waits after the failure");
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_slow_restart_that_does_happen_is_not_asked_again() {
+    use tailscale::egress::assignments::traffic::{self, Running, Traffic};
+    let rig = rig_with(home(1055, 1056));
+    let mut value = stored(&rig);
+    value["egress"]["restart_timeout_seconds"] = json!(20);
+    rig.engine.lock().unwrap().config = Some(value);
+    reload(&rig);
+    pass(&rig).await;
+    // Compose answers after 30 s, past the restart's 20 s, though the worker did restart.
+    rig.engine.lock().unwrap().restart_takes = Some(Duration::from_secs(30));
+    assignments::set(&rig.egress, assign("scraper", "home", None))
+        .await
+        .unwrap();
+    reload(&rig);
+    rig.egress.tick().await;
+    // Its new launcher, started after the request, wrote the way out it applied.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let counts = Traffic {
+        connections: 0,
+        failures: 0,
+        p95_connect_ms: None,
+        since: now + 5,
+    };
+    let applied = Running {
+        route: "home".into(),
+        on_down: tailscale::egress::assignments::WhenDown::Fail,
+        since: now + 5,
+        ports: vec![1055, 1056],
+        pid: Some(std::process::id()),
+    };
+    traffic::write(
+        rig.egress.assignments_file(),
+        "scraper",
+        &counts,
+        Some(&applied),
+    )
+    .unwrap();
+    rig.egress.restarts_settled().await;
+    assert_eq!(asked(&rig), ["scraper"]);
+    assert!(restarted(&rig).is_empty(), "Compose had not answered");
+    assert!(
+        rig.egress.pending_restarts().is_empty(),
+        "settled by its launcher's entry"
+    );
+    tokio::time::advance(Duration::from_secs(600)).await;
+    pass(&rig).await;
+    assert!(asked(&rig).is_empty(), "not asked again");
+}
+
 #[tokio::test]
 async fn an_assignment_whose_route_went_away_is_kept_marked_and_refused_by_the_launcher() {
     let rig = rig_with(home(1055, 1056));

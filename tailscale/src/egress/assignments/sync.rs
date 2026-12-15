@@ -7,6 +7,9 @@
 //! before starting it again, which can take far longer than an ordinary engine call. While one
 //! is in flight no second one starts for that worker, and after one fails the next waits 10 s,
 //! doubling up to 5 minutes, so a slow Compose is never asked to restart a worker over and over.
+//! A restart that times out or errs may still have happened: before it counts as failed, the
+//! worker's `running` entry is read, and a launcher that started after the request with the way
+//! out the file now gives it settles the restart ([`started_since`]).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::future::Future;
@@ -309,6 +312,15 @@ impl LaunchFile {
             restarts.in_flight.insert(worker.clone());
             let (restart, pending, state) =
                 (restart.clone(), self.pending.clone(), self.restarts.clone());
+            // The way out the worker's next launcher applies, for a restart that does not answer.
+            let expected = self
+                .written
+                .lock()
+                .unwrap()
+                .as_ref()
+                .and_then(|file| file.way_out(&worker))
+                .and_then(Result::ok);
+            let (path, asked_at) = (self.path.clone(), now_unix());
             restarts.tasks.push(tokio::spawn(async move {
                 let answer = match tokio::time::timeout(timeout, restart(worker.clone(), timeout))
                     .await
@@ -319,6 +331,15 @@ impl LaunchFile {
                         timeout.as_secs()
                     )),
                 };
+                let answer = answer.or_else(|error| {
+                    let running = traffic::running(&path, &worker);
+                    if started_since(running.as_ref(), asked_at, expected.as_ref()) {
+                        tracing::info!(worker, %error, "its restart did not answer in time, but its launcher started again with its new way out");
+                        Ok(())
+                    } else {
+                        Err(error)
+                    }
+                });
                 settle(&worker, change, answer, &pending, &state);
             }));
         }
@@ -331,6 +352,25 @@ impl LaunchFile {
             let _ = task.await;
         }
     }
+}
+
+/// Whether `running`, a worker's running entry, shows its launcher started after the restart
+/// asked at `asked_at` (unix seconds) with the way out `expected`: its route, `on_down` and gate
+/// ports, and still there. A worker that is to run unrouted (`expected` none) leaves no such
+/// proof.
+fn started_since(
+    running: Option<&traffic::Running>,
+    asked_at: u64,
+    expected: Option<&file::WayOut>,
+) -> bool {
+    let (Some(running), Some(way)) = (running, expected) else {
+        return false;
+    };
+    running.since > asked_at
+        && !running.stale()
+        && running.route == way.route
+        && running.on_down == way.on_down
+        && running.ports == [way.ports.socks5_port, way.ports.http_port]
 }
 
 /// Records how `worker`'s restart for change `change` ended.
@@ -398,6 +438,50 @@ fn ensure_state_root(root: &Path) -> std::io::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_restart_that_did_not_answer_counts_when_its_launcher_started_after_it() {
+        use super::super::WhenDown;
+        use super::super::file::{Ports, WayOut};
+        let way = WayOut {
+            route: "home".into(),
+            on_down: WhenDown::Fail,
+            ports: Ports {
+                socks5_port: 1055,
+                http_port: 1056,
+            },
+            allow_direct: Vec::new(),
+        };
+        let running = |since, route: &str, on_down| traffic::Running {
+            route: route.into(),
+            on_down,
+            since,
+            ports: vec![1055, 1056],
+            pid: Some(std::process::id()),
+        };
+        let fail = WhenDown::Fail;
+        assert!(started_since(
+            Some(&running(101, "home", fail)),
+            100,
+            Some(&way)
+        ));
+        assert!(
+            !started_since(Some(&running(100, "home", fail)), 100, Some(&way)),
+            "not after"
+        );
+        assert!(!started_since(
+            Some(&running(101, "away", fail)),
+            100,
+            Some(&way)
+        ));
+        assert!(!started_since(
+            Some(&running(101, "home", WhenDown::Direct)),
+            100,
+            Some(&way)
+        ));
+        assert!(!started_since(None, 100, Some(&way)));
+        assert!(!started_since(Some(&running(101, "home", fail)), 100, None));
+    }
 
     #[test]
     fn the_pause_after_failed_restarts_doubles_from_ten_seconds_to_five_minutes() {
