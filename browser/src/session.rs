@@ -45,7 +45,7 @@ use crate::events::{
 };
 use crate::functions::frame::ViewerLease;
 use crate::functions::{doctor, resize};
-use crate::network_filter::{NetworkFilter, ProxyCredentials};
+use crate::network_filter::NetworkFilter;
 
 /// Truncation caps for values that end up in ring buffers and event
 /// payloads — a page can log megabytes; the model reads a summary.
@@ -2195,7 +2195,6 @@ impl Sessions {
         let session_filter = per_tab_filter
             .clone()
             .or_else(|| shared.egress_filter.clone());
-        let proxy_credentials = session_filter.as_ref().map(|filter| filter.credentials());
 
         let context_id = if tab.incognito {
             // A proxy is a property of the browser context, so it covers
@@ -2318,20 +2317,14 @@ impl Sessions {
         // page was live, found no page of its own to sleep, and ended: the
         // tab then never slept again.
         tab.touch();
-        let pumps = match spawn_event_pumps(
-            self.clone(),
-            session.clone(),
-            origin_gate_enabled,
-            proxy_credentials,
-        )
-        .await
-        {
-            Ok(pumps) => pumps,
-            Err(error) => {
-                session.shutdown().await;
-                return Err(error);
-            }
-        };
+        let pumps =
+            match spawn_event_pumps(self.clone(), session.clone(), origin_gate_enabled).await {
+                Ok(pumps) => pumps,
+                Err(error) => {
+                    session.shutdown().await;
+                    return Err(error);
+                }
+            };
         session
             .tasks
             .lock()
@@ -2772,8 +2765,7 @@ impl Sessions {
         });
 
         let pumps =
-            match spawn_event_pumps(self.clone(), session.clone(), origin_gate_enabled, None).await
-            {
+            match spawn_event_pumps(self.clone(), session.clone(), origin_gate_enabled).await {
                 Ok(pumps) => pumps,
                 Err(error) => {
                     self.release_adopted_page(&session);
@@ -4289,7 +4281,6 @@ async fn spawn_event_pumps(
     sessions: Arc<Sessions>,
     session: Arc<Session>,
     origin_gate_enabled: bool,
-    proxy_credentials: Option<ProxyCredentials>,
 ) -> Result<Vec<tokio::task::JoinHandle<()>>, String> {
     let mut tasks = Vec::new();
     let page = &session.page;
@@ -4313,61 +4304,16 @@ async fn spawn_event_pumps(
         .await
         .map_err(|error| format!("failed to read the main frame: {error}"))?;
 
-    let mut auth_events = if proxy_credentials.is_some() {
-        Some(
-            page.event_listener::<cdp_fetch::EventAuthRequired>()
-                .await
-                .map_err(|error| format!("host network filter failed to listen: {error}"))?,
-        )
-    } else {
-        None
-    };
-    if origin_gate_enabled || proxy_credentials.is_some() {
+    if origin_gate_enabled {
         let mut enable = cdp_fetch::EnableParams::default();
-        enable.handle_auth_requests = proxy_credentials.as_ref().map(|_| true);
-        if origin_gate_enabled {
-            enable.patterns = Some(vec![
-                cdp_fetch::RequestPattern::builder()
-                    .resource_type(cdp_network::ResourceType::Document)
-                    .build(),
-            ]);
-        } else {
-            // Auth handling alone must not pause every page request.
-            enable.patterns = Some(Vec::new());
-        }
+        enable.patterns = Some(vec![
+            cdp_fetch::RequestPattern::builder()
+                .resource_type(cdp_network::ResourceType::Document)
+                .build(),
+        ]);
         page.execute(enable)
             .await
             .map_err(|error| format!("browser request policy failed to enable: {error}"))?;
-    }
-
-    if let (Some(mut events), Some(credentials)) = (auth_events.take(), proxy_credentials) {
-        let page = page.clone();
-        tasks.push(tokio::spawn(async move {
-            while let Some(event) = events.next().await {
-                let response =
-                    if event.auth_challenge.source == Some(cdp_fetch::AuthChallengeSource::Proxy) {
-                        cdp_fetch::AuthChallengeResponse::builder()
-                            .response(cdp_fetch::AuthChallengeResponseResponse::ProvideCredentials)
-                            .username(credentials.username.clone())
-                            .password(credentials.password.clone())
-                            .build()
-                            .expect("complete proxy credentials")
-                    } else {
-                        cdp_fetch::AuthChallengeResponse::new(
-                            cdp_fetch::AuthChallengeResponseResponse::Default,
-                        )
-                    };
-                if let Err(error) = page
-                    .execute(cdp_fetch::ContinueWithAuthParams::new(
-                        event.request_id.clone(),
-                        response,
-                    ))
-                    .await
-                {
-                    tracing::debug!(error = %error, "proxy auth challenge response failed");
-                }
-            }
-        }));
     }
 
     if origin_gate_enabled {

@@ -599,10 +599,9 @@ The browser process uses `--proxy-bypass-list=<-loopback>`,
 `--disable-quic`, and `--force-webrtc-ip-handling-policy=disable_non_proxied_udp`
 so Chromium cannot send loopback around the proxy or use QUIC, and cannot send
 non-proxied WebRTC UDP. The HTTP filter does not transport UDP, so direct
-WebRTC UDP is disabled. The filter binds to loopback and requires a fresh
-random Basic-auth token. The token stays in memory and the worker answers
-Chromium's CDP auth challenge; it is absent from the proxy URL, process
-arguments, configuration, and traces.
+WebRTC UDP is disabled. Because a local process can already reach the destinations
+the filter permits directly, it has no token; it binds only to loopback and
+refuses this host's own addresses when `block_host_networks` is enabled.
 
 `block_host_networks` defaults to `true`. `allow_host_networks` is an exact
 `host:port` exception list for an operator-controlled stand-in page, such as

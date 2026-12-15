@@ -15,7 +15,7 @@ use image::{GenericImageView, ImageEncoder};
 use serde_json::{Map, Value, json};
 
 use crate::config::{SecurityMode, WorkerConfig};
-use crate::network_filter::{NetworkFilter, ProxyCredentials};
+use crate::network_filter::NetworkFilter;
 use crate::scrapling::cdp::{CdpClient, CdpEvent, CdpSession, EventReceiver};
 use crate::scrapling::page::PageData;
 use crate::ssrf::SsrfPolicy;
@@ -651,7 +651,6 @@ pub struct RawBrowser {
     child_router: tokio::task::JoinHandle<()>,
     _profile: Option<TempProfile>,
     _gate: Option<Arc<NetworkFilter>>,
-    filter_credentials: Option<ProxyCredentials>,
 }
 
 impl RawBrowser {
@@ -698,8 +697,6 @@ impl RawBrowser {
         } else {
             None
         };
-        let filter_credentials = gate.as_ref().map(|filter| filter.credentials());
-
         let (client, profile, remote) = if let Some(url) = &options.cdp_url {
             (
                 CdpClient::connect_websocket_url(url)
@@ -767,7 +764,6 @@ impl RawBrowser {
             child_router,
             _profile: profile,
             _gate: gate,
-            filter_credentials,
         })
     }
 
@@ -831,14 +827,7 @@ impl RawBrowser {
         stealth: bool,
         context_id: Option<&str>,
     ) -> Result<PageData, String> {
-        let mut page = RawPage::open(
-            &self.client,
-            context_id,
-            options,
-            stealth,
-            self.filter_credentials.clone(),
-        )
-        .await?;
+        let mut page = RawPage::open(&self.client, context_id, options, stealth).await?;
         let result = page.navigate(url, options).await;
         page.close().await;
         result
@@ -852,14 +841,8 @@ impl RawBrowser {
         full_page: bool,
         format: &str,
     ) -> Result<(Vec<Value>, String, String), String> {
-        let mut page = RawPage::open(
-            &self.client,
-            self.context_id.as_deref(),
-            options,
-            stealth,
-            self.filter_credentials.clone(),
-        )
-        .await?;
+        let mut page =
+            RawPage::open(&self.client, self.context_id.as_deref(), options, stealth).await?;
         // Close the page on every path — an early `?` here would leak the tab.
         let shot = async {
             let final_url = page.navigate(url, options).await?.url;
@@ -1003,7 +986,6 @@ struct RawPage {
     session: CdpSession,
     target_id: String,
     events: EventReceiver,
-    filter_credentials: Option<ProxyCredentials>,
 }
 
 impl RawPage {
@@ -1012,7 +994,6 @@ impl RawPage {
         context_id: Option<&str>,
         options: &RawBrowserOptions,
         stealth: bool,
-        filter_credentials: Option<ProxyCredentials>,
     ) -> Result<Self, String> {
         let mut root_events = client.subscribe();
         let mut params = json!({"url": "about:blank", "newWindow": false});
@@ -1058,7 +1039,7 @@ impl RawPage {
             };
             let session = client.session(session_id);
             let events = session.subscribe();
-            initialize_page(&session, options, stealth, filter_credentials.is_some()).await?;
+            initialize_page(&session, options, stealth).await?;
             Ok((session, events))
         }
         .await;
@@ -1068,7 +1049,6 @@ impl RawPage {
                 session,
                 target_id,
                 events,
-                filter_credentials,
             }),
             Err(error) => {
                 if let Ok(close) = client.send("Target.closeTarget", json!({"targetId": target_id}))
@@ -1318,7 +1298,6 @@ impl RawPage {
         &self,
         event: &CdpEvent,
         options: &RawBrowserOptions,
-        filter_credentials: Option<&ProxyCredentials>,
     ) -> Result<(), String> {
         let request_id = event
             .params
@@ -1330,13 +1309,7 @@ impl RawPage {
             .pointer("/authChallenge/source")
             .and_then(Value::as_str)
             == Some("Proxy");
-        let response = if let (true, Some(credentials)) = (is_proxy, filter_credentials) {
-            json!({
-                "response": "ProvideCredentials",
-                "username": credentials.username,
-                "password": credentials.password
-            })
-        } else if let (true, Some((username, password))) = (is_proxy, &options.proxy_auth) {
+        let response = if let (true, Some((username, password))) = (is_proxy, &options.proxy_auth) {
             json!({
                 "response": "ProvideCredentials",
                 "username": username,
@@ -1407,8 +1380,7 @@ impl RawPage {
                 return Ok(());
             }
             "Fetch.authRequired" => {
-                self.authenticate(&event, options, self.filter_credentials.as_ref())
-                    .await?;
+                self.authenticate(&event, options).await?;
                 return Ok(());
             }
             _ => {}
@@ -1991,7 +1963,6 @@ async fn initialize_page(
     page: &CdpSession,
     options: &RawBrowserOptions,
     stealth: bool,
-    filter_auth: bool,
 ) -> Result<(), String> {
     for (method, params) in [
         ("Page.enable", json!({})),
@@ -2047,13 +2018,12 @@ async fn initialize_page(
         || options.block_ads
         || !options.blocked_domains.is_empty()
         || options.proxy_auth.is_some()
-        || filter_auth
     {
         page.send(
             "Fetch.enable",
             json!({
                 "patterns": [{"urlPattern": "*", "requestStage": "Request"}],
-                "handleAuthRequests": options.proxy_auth.is_some() || filter_auth
+                "handleAuthRequests": options.proxy_auth.is_some()
             }),
         )
         .map_err(|e| e.to_string())?

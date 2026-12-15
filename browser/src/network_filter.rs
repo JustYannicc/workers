@@ -11,8 +11,6 @@ use std::time::Duration;
 
 use arc_swap::ArcSwap;
 use async_trait::async_trait;
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD as BASE64;
 use serde::Deserialize;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -28,7 +26,6 @@ use iii_sdk::protocol::CallRequest;
 
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 const REFRESH_INTERVAL: Duration = Duration::from_secs(60);
-const AUTH_USERNAME: &str = "iii-browser-filter";
 const ROUTE_CACHE_TTL: Duration = Duration::from_secs(5);
 const ROUTE_CALL_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -255,12 +252,6 @@ impl Resolver for SystemResolver {
     }
 }
 
-#[derive(Debug, Clone)]
-pub(crate) struct ProxyCredentials {
-    pub username: String,
-    pub password: String,
-}
-
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "via", rename_all = "lowercase", deny_unknown_fields)]
 enum RouteDecision {
@@ -339,12 +330,9 @@ struct RouteSelection {
     cache_key: Option<String>,
 }
 
-/// A loopback-only filtering proxy. Its random basic-auth secret is handed
-/// to Chromium through CDP's auth challenge response, never in argv, config,
-/// traces, or the proxy URL.
+/// A loopback-only filtering proxy that rejects protected destinations.
 pub struct NetworkFilter {
     address: SocketAddr,
-    token: String,
     refusals: Arc<AtomicU64>,
     stop: Option<oneshot::Sender<()>>,
     task: JoinHandle<()>,
@@ -413,7 +401,6 @@ impl NetworkFilter {
             &mut initial_addresses,
         )));
         let upstream = upstream.map(UpstreamProxy::parse).transpose()?;
-        let token = uuid::Uuid::new_v4().simple().to_string();
         let refusals = Arc::new(AtomicU64::new(0));
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
             .await
@@ -431,7 +418,6 @@ impl NetworkFilter {
             routes: tokio::sync::Mutex::new(std::collections::HashMap::new()),
             resolver,
             addresses: addresses.clone(),
-            token: token.clone(),
             refusals: refusals.clone(),
         });
         let task = tokio::spawn(async move {
@@ -461,7 +447,6 @@ impl NetworkFilter {
         });
         Ok(Arc::new(Self {
             address,
-            token,
             refusals,
             stop: Some(stop),
             task,
@@ -471,15 +456,6 @@ impl NetworkFilter {
 
     pub fn proxy_url(&self) -> String {
         format!("http://{}", self.address)
-    }
-
-    pub(crate) fn credentials(&self) -> ProxyCredentials {
-        // Chromium's Fetch.authRequired handler needs an owned value. Keep
-        // the random token in this filter and return no token to logs.
-        ProxyCredentials {
-            username: AUTH_USERNAME.to_string(),
-            password: self.token.clone(),
-        }
     }
 
     pub fn refusals(&self) -> u64 {
@@ -510,7 +486,6 @@ struct FilterRuntime {
     routes: tokio::sync::Mutex<std::collections::HashMap<String, CachedRoute>>,
     resolver: Arc<dyn Resolver>,
     addresses: Arc<ArcSwap<HashSet<IpAddr>>>,
-    token: String,
     refusals: Arc<AtomicU64>,
 }
 
@@ -657,17 +632,12 @@ impl ProxyError {
 
 async fn handle(mut client: TcpStream, runtime: Arc<FilterRuntime>) {
     if let Err(error) = proxy(&mut client, &runtime).await {
-        if error.status.starts_with("403") || error.status.starts_with("407") {
+        if error.status.starts_with("403") {
             runtime.refusals.fetch_add(1, Ordering::Relaxed);
         }
         let body = format!("browser host network filter: {}\n", error.reason);
-        let auth = if error.status.starts_with("407") {
-            "Proxy-Authenticate: Basic realm=\"iii browser filter\"\r\n"
-        } else {
-            ""
-        };
         let _ = client.write_all(format!(
-            "HTTP/1.1 {}\r\n{auth}Content-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            "HTTP/1.1 {}\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             error.status,
             body.len(),
         ).as_bytes()).await;
@@ -683,12 +653,6 @@ async fn proxy(client: &mut TcpStream, runtime: &FilterRuntime) -> Result<(), Pr
         .ok_or_else(|| ProxyError::new("400 Bad Request", "incomplete request headers"))?;
     let head = std::str::from_utf8(&request[..split])
         .map_err(|_| ProxyError::new("400 Bad Request", "request headers are not UTF-8"))?;
-    if !authorized(head, &runtime.token) {
-        return Err(ProxyError::new(
-            "407 Proxy Authentication Required",
-            "proxy authentication required",
-        ));
-    }
     let first_end = head
         .find("\r\n")
         .ok_or_else(|| ProxyError::new("400 Bad Request", "missing request line"))?;
@@ -860,23 +824,6 @@ fn blocked_address(address: IpAddr, host_addresses: &HashSet<IpAddr>) -> Option<
         IpAddr::V6(v6) if in_v6(&v6, "fe80::/10") => Some("link-local address is blocked"),
         _ => None,
     }
-}
-
-fn authorized(head: &str, token: &str) -> bool {
-    let expected = BASE64.encode(format!("{AUTH_USERNAME}:{token}"));
-    head.lines().skip(1).any(|line| {
-        line.split_once(':').is_some_and(|(name, value)| {
-            if !name.trim().eq_ignore_ascii_case("Proxy-Authorization") {
-                return false;
-            }
-            let mut parts = value.split_whitespace();
-            parts
-                .next()
-                .is_some_and(|scheme| scheme.eq_ignore_ascii_case("Basic"))
-                && parts.next() == Some(expected.as_str())
-                && parts.next().is_none()
-        })
-    })
 }
 
 async fn read_head(stream: &mut TcpStream) -> Result<Vec<u8>, ProxyError> {
@@ -1510,19 +1457,11 @@ mod tests {
         response
     }
 
-    async fn proxy_get(filter: &NetworkFilter, target: &str, include_token: bool) -> String {
+    async fn proxy_get(filter: &NetworkFilter, target: &str) -> String {
         let mut client = TcpStream::connect(filter.address).await.unwrap();
-        let auth = if include_token {
-            format!(
-                "Proxy-Authorization: Basic {}\r\n",
-                BASE64.encode(format!("{AUTH_USERNAME}:{}", filter.token))
-            )
-        } else {
-            String::new()
-        };
         client
             .write_all(
-                format!("GET {target} HTTP/1.1\r\nHost: test\r\n{auth}Connection: close\r\n\r\n")
+                format!("GET {target} HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n")
                     .as_bytes(),
             )
             .await
@@ -1623,7 +1562,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn proxy_requires_the_random_auth_token() {
+    async fn proxy_binds_only_to_loopback() {
         let filter = filter(
             settings(Vec::new(), Vec::new(), None),
             None,
@@ -1632,11 +1571,7 @@ mod tests {
             Arc::new(TestResolver::new()),
         )
         .await;
-        let status = proxy_get(&filter, "http://127.0.0.1:9/", false).await;
-        assert!(status.starts_with("HTTP/1.1 407"), "{status}");
-        assert_eq!(filter.refusals(), 1);
-        let status = proxy_get(&filter, "http://127.0.0.1:9/", true).await;
-        assert!(status.starts_with("HTTP/1.1 403"), "{status}");
+        assert!(filter.address.ip().is_loopback(), "{}", filter.address);
     }
 
     #[tokio::test]
@@ -1677,10 +1612,10 @@ mod tests {
             targets.push(format!("http://{host}:9/"));
         }
         for target in &targets {
-            let status = proxy_get(&filter, target, true).await;
+            let status = proxy_get(&filter, target).await;
             assert!(status.starts_with("HTTP/1.1 403"), "{status}");
         }
-        let mixed = proxy_get(&filter, "http://mixed.test:9/", true).await;
+        let mixed = proxy_get(&filter, "http://mixed.test:9/").await;
         assert!(mixed.starts_with("HTTP/1.1 403"), "{mixed}");
         assert_eq!(filter.refusals() as usize, targets.len() + 1);
     }
@@ -1705,7 +1640,6 @@ mod tests {
         let status = proxy_get(
             &filter,
             &format!("http://pin.test:{}/pinned?q=1", origin.port()),
-            true,
         )
         .await;
         assert!(status.starts_with("HTTP/1.1 200"), "{status}");
@@ -1735,11 +1669,11 @@ mod tests {
             resolver.clone(),
         )
         .await;
-        let first = proxy_get(&filter, "http://rebind.test/first", true).await;
+        let first = proxy_get(&filter, "http://rebind.test/first").await;
         assert!(first.starts_with("HTTP/1.1 200"), "{first}");
         let sent = upstream_request.await.unwrap();
         assert!(sent.starts_with("GET http://203.0.113.9:80/first HTTP/1.1\r\n"));
-        let second = proxy_get(&filter, "http://rebind.test/second", true).await;
+        let second = proxy_get(&filter, "http://rebind.test/second").await;
         assert!(second.starts_with("HTTP/1.1 403"), "{second}");
         assert_eq!(resolver.calls("rebind.test"), 2);
     }
@@ -1775,7 +1709,6 @@ mod tests {
             routes: tokio::sync::Mutex::new(HashMap::new()),
             resolver: Arc::new(TestResolver::new()),
             addresses: Arc::new(ArcSwap::from_pointee(interface_addresses().unwrap())),
-            token: "test-token".to_string(),
             refusals: Arc::new(AtomicU64::new(0)),
         };
         assert!(
@@ -1821,7 +1754,6 @@ mod tests {
             routes: tokio::sync::Mutex::new(HashMap::new()),
             resolver: Arc::new(TestResolver::new()),
             addresses: Arc::new(ArcSwap::from_pointee(interface_addresses().unwrap())),
-            token: "test-token".to_string(),
             refusals: Arc::new(AtomicU64::new(0)),
         };
         assert!(error_runtime.route_for("error.test").await.is_err());
@@ -1839,7 +1771,6 @@ mod tests {
             routes: tokio::sync::Mutex::new(HashMap::new()),
             resolver: Arc::new(TestResolver::new()),
             addresses: Arc::new(ArcSwap::from_pointee(interface_addresses().unwrap())),
-            token: "test-token".to_string(),
             refusals: Arc::new(AtomicU64::new(0)),
         };
         let error = timeout_runtime.route_for("timeout.test").await.unwrap_err();
@@ -1866,7 +1797,6 @@ mod tests {
             routes: tokio::sync::Mutex::new(HashMap::new()),
             resolver: Arc::new(TestResolver::new()),
             addresses: Arc::new(ArcSwap::from_pointee(interface_addresses().unwrap())),
-            token: "test-token".to_string(),
             refusals: Arc::new(AtomicU64::new(0)),
         };
         runtime.route_for("cached.test").await.unwrap();
@@ -1909,10 +1839,10 @@ mod tests {
         )
         .await;
         let target = format!("http://route-failure.test:{}/first", origin.port());
-        let first = proxy_get(&filter, &target, true).await;
+        let first = proxy_get(&filter, &target).await;
         assert!(first.starts_with("HTTP/1.1 502"), "{first}");
         assert_eq!(lookup.calls(), 1);
-        let second = proxy_get(&filter, &target, true).await;
+        let second = proxy_get(&filter, &target).await;
         assert!(second.starts_with("HTTP/1.1 200"), "{second}");
         assert_eq!(lookup.calls(), 2);
         let origin_request = response.await.unwrap();
@@ -1962,7 +1892,7 @@ mod tests {
             resolver,
         )
         .await;
-        let manual_status = proxy_get(&manual, "http://per-tab.test/path", true).await;
+        let manual_status = proxy_get(&manual, "http://per-tab.test/path").await;
         assert!(manual_status.starts_with("HTTP/1.1 200"), "{manual_status}");
         let manual_request = manual_proxy_request.await.unwrap();
         assert!(
@@ -1970,7 +1900,7 @@ mod tests {
             "{manual_request}"
         );
 
-        let routed_status = proxy_get(&dynamic, "http://routed.test/path", true).await;
+        let routed_status = proxy_get(&dynamic, "http://routed.test/path").await;
         assert!(routed_status.starts_with("HTTP/1.1 200"), "{routed_status}");
         let route_request = route_proxy_request.await.unwrap();
         assert!(
@@ -1980,8 +1910,8 @@ mod tests {
         assert_eq!(lookup.calls(), 1, "manual tab skips the route resolver");
 
         let loopback = "http://127.0.0.1:9/";
-        let manual_status = proxy_get(&manual, loopback, true).await;
-        let routed_status = proxy_get(&dynamic, loopback, true).await;
+        let manual_status = proxy_get(&manual, loopback).await;
+        let routed_status = proxy_get(&dynamic, loopback).await;
         assert!(manual_status.starts_with("HTTP/1.1 403"), "{manual_status}");
         assert!(routed_status.starts_with("HTTP/1.1 403"), "{routed_status}");
         assert_eq!(
