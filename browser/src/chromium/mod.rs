@@ -567,7 +567,7 @@ fn userns_creatable() -> bool {
     })
 }
 
-/// Whether a Chromium from `source` must run with `--no-sandbox` when
+/// Whether a Chromium from `source` needs permission to fall back when
 /// `userns_blocked`: the copies in user caches (the download, Playwright,
 /// Puppeteer) have no AppArmor profile or SUID helper, so with the
 /// namespaces blocked they abort with "No usable sandbox!" — the same reason
@@ -598,7 +598,16 @@ pub fn is_no_usable_sandbox(error: &str) -> bool {
 
 /// [`runs_without_sandbox`] for this machine.
 pub fn needs_no_sandbox(resolved: &Resolved) -> bool {
-    runs_without_sandbox(resolved.source, sandbox_blocked())
+    source_needs_fallback(resolved.source)
+}
+
+pub fn source_needs_fallback(source: Source) -> bool {
+    #[cfg(target_os = "linux")]
+    // SAFETY: geteuid reads the effective uid and has no preconditions.
+    if unsafe { libc::geteuid() } == 0 {
+        return true;
+    }
+    runs_without_sandbox(source, sandbox_blocked())
 }
 
 /// The sysctls and the probe, plus a launch that already aborted on the sandbox.
@@ -606,10 +615,29 @@ pub fn sandbox_blocked() -> bool {
     userns_sandbox_blocked() || SANDBOX_FAILED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// What `browser::doctor` says when sessions run unsandboxed.
+/// A cached Chromium may need a fallback. Check permission both before the
+/// first launch and when Chromium itself reports that the sandbox failed.
+pub fn permit_launch(required: bool, allowed: bool) -> Result<bool, String> {
+    if required && !allowed {
+        return Err(format!(
+            "Chromium sandbox unavailable. Refusing to launch without it. {NO_SANDBOX_HOW}"
+        ));
+    }
+    Ok(required)
+}
+
+/// None means a launch was refused, not a sandboxed process.
+pub fn launch_status(required: bool, allowed: bool) -> Option<bool> {
+    permit_launch(required, allowed)
+        .ok()
+        .map(|disabled| !disabled)
+}
+
+/// What `browser::doctor` says when the sandbox is unavailable.
 pub const NO_SANDBOX_HOW: &str = "install Chromium or Google Chrome from your distribution (its \
      package ships the AppArmor profile the sandbox needs), or allow unprivileged user \
-     namespaces (in a container, allow `CLONE_NEWUSER` in its seccomp profile); until then the downloaded Chromium runs with --no-sandbox";
+     namespaces and use a non-root account. Only in an isolated environment, \
+     allow_unsandboxed_chromium permits running without the sandbox";
 
 // ---------------------------------------------------------------------------
 // The "not found" story
@@ -699,6 +727,17 @@ mod tests {
         )
         .unwrap();
         exe
+    }
+
+    #[test]
+    fn sandbox_fallback_requires_operator_consent() {
+        assert_eq!(launch_status(true, false), None);
+        assert_eq!(launch_status(true, true), Some(false));
+        assert_eq!(launch_status(false, true), Some(true));
+        assert!(permit_launch(true, false).unwrap_err().contains("Refusing"));
+        assert!(permit_launch(true, true).unwrap());
+        assert!(!permit_launch(false, false).unwrap());
+        assert!(!permit_launch(false, true).unwrap());
     }
 
     #[test]

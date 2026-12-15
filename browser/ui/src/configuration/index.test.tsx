@@ -188,6 +188,7 @@ describe('BrowserConfigEditor schema parity', () => {
       'executable',
       'data_dir',
       'headless',
+      'allow_unsandboxed_chromium',
       'max_sessions',
       'console_buffer',
       'network_buffer',
