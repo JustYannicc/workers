@@ -100,7 +100,7 @@ fn policy_schema(_gen: &mut schemars::r#gen::SchemaGenerator) -> schemars::schem
 pub const FLOOR_PATTERN_REFUSED: &str =
     r"^(!|/|[^/:]*[*?\[{][^/:]*/|[^/:]+//|[^/:]+/$|([^/:]+/)?(hub|peer)::)";
 
-/// JSON Schema for a floor list (`never`, `always_ask`): function patterns in
+/// JSON Schema for a floor list (`never`, `always_ask`, `ask_each_time`): function patterns in
 /// the rule grammar, with no action.
 fn floor_schema(description: &str) -> schemars::schema::Schema {
     serde_json::from_value(json!({
@@ -125,7 +125,7 @@ fn floor_schema(description: &str) -> schemars::schema::Schema {
 
 fn never_schema(_gen: &mut schemars::r#gen::SchemaGenerator) -> schemars::schema::Schema {
     floor_schema(
-        "Functions an agent may never call on this deployment: denied in every mode (manual, auto and full), and no grant lifts it. Checked right after the human-only defense, before mode, grants, `rules` and `policy`. Wins over `always_ask`. While this list or `always_ask` is non-empty, configuration writes (`configuration::set`, `ensure`, `register`, `migrate`) are denied to agents in every mode too, so no agent rewrites this entry through them; keep anything else that can change the stored entry (its files, a shell) away from agents.\n\nA list with an invalid pattern, with more than 4096 entries, or with an entry longer than 512 characters, is refused as a whole: the worker does not boot with it, and a hot reload keeps the last good configuration.",
+        "Functions an agent may never call on this deployment: denied in every mode (manual, auto and full), and no grant lifts it. Checked right after the human-only defense, before mode, grants, `rules` and `policy`. Wins over `always_ask` and `ask_each_time`. While any floor list is non-empty, configuration writes (`configuration::set`, `ensure`, `register`, `migrate`) are denied to agents in every mode too, so no agent rewrites this entry through them; keep anything else that can change the stored entry (its files, a shell) away from agents.\n\nA list with an invalid pattern, with more than 4096 entries, or with an entry longer than 512 characters, is refused as a whole: the worker does not boot with it, and a hot reload keeps the last good configuration.",
     )
 }
 
@@ -144,6 +144,12 @@ Default: [\"iii-cli:call\"], so a decision is made with `iii call approval::reso
 fn always_ask_schema(_gen: &mut schemars::r#gen::SchemaGenerator) -> schemars::schema::Schema {
     floor_schema(
         "Functions a person must approve every time: held in every mode (manual, auto and full), even when a rule or the auto-mode trust list allows them. Only an `approved_always` grant for that exact function in the session lets a call through, whenever it was made (`approval::approve-always`, which a console calls when a person picks \"approve always\" on a prompt).\n\nA list with an invalid pattern, with more than 4096 entries, or with an entry longer than 512 characters, is refused as a whole: the worker does not boot with it, and a hot reload keeps the last good configuration.",
+    )
+}
+
+fn ask_each_time_schema(_gen: &mut schemars::r#gen::SchemaGenerator) -> schemars::schema::Schema {
+    floor_schema(
+        "Functions that always require a one-off human approval: held in every mode, even when a rule or the auto-mode trust list allows them. An `approved_always` grant cannot lift these holds, and `approval::approve-always` refuses to create one for a matching function.\n\nA list with an invalid pattern, with more than 4096 entries, or with an entry longer than 512 characters, is refused as a whole: the worker does not boot with it, and a hot reload keeps the last good configuration.",
     )
 }
 
@@ -255,6 +261,11 @@ pub struct WorkerConfig {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(schema_with = "always_ask_schema")]
     pub always_ask: Vec<String>,
+    /// Function patterns that always require one-off approval: a stored or
+    /// new `approved_always` grant never lifts them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(schema_with = "ask_each_time_schema")]
+    pub ask_each_time: Vec<String>,
     /// Callers (`caller.worker_name`, as the engine stamps it) whose
     /// decisions the gate accepts: `approval::resolve` and the functions that
     /// change a session's trust. An entry ending in `:` admits every name
@@ -316,7 +327,11 @@ impl WorkerConfig {
     fn validated(self) -> Result<Self, String> {
         // Bounded before anything compiles: the floor is compiled for every
         // new snapshot, inside the pre-call hook's budget.
-        for (name, list) in [("never", &self.never), ("always_ask", &self.always_ask)] {
+        for (name, list) in [
+            ("never", &self.never),
+            ("always_ask", &self.always_ask),
+            ("ask_each_time", &self.ask_each_time),
+        ] {
             crate::floor::check_list(name, list)?;
         }
         self.never_patterns().map_err(|e| format!("never: {e}"))?;
@@ -324,6 +339,8 @@ impl WorkerConfig {
         crate::signed::check_keys(&self.decider_keys).map_err(|e| format!("decider_keys: {e}"))?;
         self.always_ask_patterns()
             .map_err(|e| format!("always_ask: {e}"))?;
+        self.ask_each_time_patterns()
+            .map_err(|e| format!("ask_each_time: {e}"))?;
         if let Some(policy) = &self.policy {
             if policy.function_id.trim().is_empty() {
                 return Err("policy.function_id must be a non-empty function id".into());
@@ -436,6 +453,13 @@ impl WorkerConfig {
         PatternList::compile(&self.always_ask)
     }
 
+    /// The compiled `ask_each_time` list.
+    pub fn ask_each_time_patterns(&self) -> Result<PatternList, String> {
+        #[cfg(test)]
+        crate::floor::COMPILES_ON_THIS_THREAD.with(|n| n.set(n.get() + 1));
+        PatternList::compile(&self.ask_each_time)
+    }
+
     /// Rule specs parsed from the configured `rules` array.
     pub fn rule_specs(&self) -> Vec<RuleSpec> {
         parse_rules_from_config(&Value::Array(self.rules.clone()))
@@ -479,6 +503,7 @@ impl Default for WorkerConfig {
             policy: None,
             never: Vec::new(),
             always_ask: Vec::new(),
+            ask_each_time: Vec::new(),
             deciders: crate::deciders::default_deciders(),
             decider_keys: Vec::new(),
         }
@@ -765,28 +790,33 @@ mod tests {
         let stored = WorkerConfig::default().to_json();
         assert!(stored.get("never").is_none(), "{stored}");
         assert!(stored.get("always_ask").is_none(), "{stored}");
+        assert!(stored.get("ask_each_time").is_none(), "{stored}");
         let floored = WorkerConfig {
             never: vec!["secrets::*".into()],
             always_ask: vec!["shell::*".into()],
+            ask_each_time: vec!["browser::navigate".into()],
             ..WorkerConfig::default()
         };
         let stored = floored.to_json();
         assert_eq!(stored["never"], json!(["secrets::*"]));
         assert_eq!(stored["always_ask"], json!(["shell::*"]));
+        assert_eq!(stored["ask_each_time"], json!(["browser::navigate"]));
         assert_eq!(WorkerConfig::from_json(&stored).unwrap(), floored);
     }
 
     #[test]
     fn the_floor_lists_default_to_empty_and_parse() {
         let cfg = WorkerConfig::from_json(&json!({})).unwrap();
-        assert!(cfg.never.is_empty() && cfg.always_ask.is_empty());
+        assert!(cfg.never.is_empty() && cfg.always_ask.is_empty() && cfg.ask_each_time.is_empty());
         let cfg = WorkerConfig::from_yaml(
-            "never:\n  - secrets::*\n  - laptop/configuration::*\nalways_ask:\n  - shell::*\n",
+            "never:\n  - secrets::*\n  - laptop/configuration::*\nalways_ask:\n  - shell::*\nask_each_time:\n  - browser::navigate\n",
         )
         .unwrap();
         assert_eq!(cfg.never, vec!["secrets::*", "laptop/configuration::*"]);
         assert_eq!(cfg.always_ask, vec!["shell::*"]);
+        assert_eq!(cfg.ask_each_time, vec!["browser::navigate"]);
         assert!(cfg.never_patterns().is_ok());
+        assert!(cfg.ask_each_time_patterns().is_ok());
     }
 
     /// Dropping a bad floor list would lift the floor, so it is refused:
@@ -798,6 +828,8 @@ mod tests {
             ("never", json!(["!shell::*"])),
             ("always_ask", json!(["shell::*", ""])),
             ("always_ask", json!(["peer::laptop::shell::exec"])),
+            ("ask_each_time", json!(["browser::*", "*/shell::exec"])),
+            ("ask_each_time", json!(["!browser::navigate"])),
         ] {
             let err = WorkerConfig::from_json(&json!({ field: bad })).unwrap_err();
             assert!(err.starts_with(&format!("{field}: ")), "{err}");
@@ -817,7 +849,7 @@ mod tests {
     #[test]
     fn floor_schemas_are_string_arrays() {
         let schema = WorkerConfig::json_schema();
-        for field in ["never", "always_ask"] {
+        for field in ["never", "always_ask", "ask_each_time"] {
             let list = &schema["properties"][field];
             assert_eq!(list["type"], json!("array"), "{field}");
             assert_eq!(list["items"]["type"], json!("string"), "{field}");
@@ -842,7 +874,7 @@ mod tests {
         // Exact ids: a glob compiles to a regular expression, which the cap
         // bounds too but which makes a debug test slow.
         let ids = |n: usize| (0..n).map(|i| format!("ns{i}::x")).collect::<Vec<_>>();
-        for field in ["never", "always_ask"] {
+        for field in ["never", "always_ask", "ask_each_time"] {
             let at =
                 WorkerConfig::from_json(&json!({ field: ids(crate::floor::MAX_FLOOR_ENTRIES) }));
             assert!(at.is_ok(), "{field}: {at:?}");

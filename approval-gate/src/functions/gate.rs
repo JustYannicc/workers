@@ -926,6 +926,27 @@ mod tests {
         .await;
     }
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_one_off_approval_still_releases_an_ask_each_time_call() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            let record = approved_call();
+            seed_held(&stack.iii, &record).await;
+            *stack.config.write().await = std::sync::Arc::new(crate::config::WorkerConfig {
+                ask_each_time: vec!["shell::run".into()],
+                ..crate::config::WorkerConfig::default()
+            });
+            // This process mark is what approval::resolve records before the
+            // resumed function reaches approval::gate again.
+            stack.deps.held.mark(&record);
+
+            assert_eq!(
+                handle(&stack.deps, hook_input("shell::run")).await.unwrap(),
+                HookOutput::Continue
+            );
+        })
+        .await;
+    }
+
     /// A stored `approved: true` this gate process did not set (a write to
     /// the state worker) lets nothing through: the call is held again.
     #[tokio::test(flavor = "multi_thread")]

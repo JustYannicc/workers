@@ -1200,6 +1200,32 @@ mod tests {
         .await;
     }
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn ask_each_time_keeps_the_one_off_resolve_allow() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            hold_through_the_gate(&stack).await;
+            *stack.config.write().await = std::sync::Arc::new(crate::config::WorkerConfig {
+                ask_each_time: vec!["shell::run".into()],
+                ..crate::config::WorkerConfig::default()
+            });
+
+            let res = handle(&stack.deps, req(ResolveDecision::Allow, None))
+                .await
+                .unwrap();
+            assert!(res.resolved);
+            assert_eq!(res.floor_refusal, None);
+            let harness = log_snapshot(&stack.harness_calls);
+            assert_eq!(harness.len(), 1);
+            assert_eq!(harness[0]["action"], json!("execute"));
+            assert!(
+                state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1")
+                    .await
+                    .is_null()
+            );
+        })
+        .await;
+    }
+
     /// An allow the floor refuses, whose delivery the harness finds already
     /// settled, reports `resolved: false` and still removes the record of that
     /// hold, emitting once with outcome `aborted`: the call ended some other

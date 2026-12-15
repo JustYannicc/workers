@@ -73,7 +73,7 @@ stored, as on a restart, and boot goes on with that entry. On a first boot,
 with nothing stored, boot fails instead: registering would seed the
 built-in defaults, not what the file was for (under `--pinned` the gate
 starts on its pin instead, registering nothing; see "Signed decisions"). On a restart the stored entry
-wins over a seed that loads, too; when the seed's `never`, `always_ask` or
+wins over a seed that loads, too; when the seed's `never`, `always_ask`, `ask_each_time` or
 `policy` differ from it, the gate logs that they were not applied. Change a
 running gate's floor with `configuration::set`, not with its seed; under
 `--pinned` (see "Signed decisions") a stored entry only adds to the pinned
@@ -104,21 +104,23 @@ implementation):
    `full` — self-escalation defense). `configuration::*` is not human-only:
    see step 2 and [Agent exposure](#agent-exposure)
 2. **`never`** match → **deny**, in every mode; no grant lifts it. While
-   `never` or `always_ask` lists anything, a configuration write → **deny**
+   any floor list has entries, a configuration write → **deny**
    too, in every mode (`floor_protects_itself`, below)
-3. **`always_ask`** match → **hold**, in every mode, unless the first
+3. **`ask_each_time`** match → **hold**, in every mode; no standing grant
+   lifts it, but `approval::resolve` can still approve the current call
+4. **`always_ask`** match → **hold**, in every mode, unless the first
    inline rule to match the call is a `deny`, or no inline rule matches and
    the `policy` denies it or cannot answer (it stays denied, over any grant:
    the floor only ever makes the gate stricter), or an `approved_always`
    grant covers that exact function (see below for who can make one) and
    the `rules` list is valid as a whole;
    `always_allow`, `allow` rules and a policy `allow` do not lift it
-4. mode `full` → allow
-5. `approved_always` hit → allow (**every** mode — remembered human decisions)
-6. mode `auto` **and** `always_allow` hit → allow (dormant under `manual`)
-7. fall through to configuration **`rules`** (first match wins):
+5. mode `full` → allow
+6. `approved_always` hit → allow (**every** mode — remembered human decisions)
+7. mode `auto` **and** `always_allow` hit → allow (dormant under `manual`)
+8. fall through to configuration **`rules`** (first match wins):
    `allow` → allow · `deny` → deny
-8. no rule matched: ask the configured **`policy`** function —
+9. no rule matched: ask the configured **`policy`** function —
    `allow` → allow · `deny` → deny · `needs_approval` → **hold**; a
    reply without a valid `decision` → **hold**; a failed or timed-out call →
    **deny** (`gate_unavailable`). With no `policy` configured → **hold**.
@@ -213,9 +215,10 @@ a person allows a held call through `approval::resolve`, which then delivers
 the floor's denial instead of running it. Without a policy, a redelivered step
 walks the ladder again, as it always has.
 
-Steps 2 and 3 are for functions a deployment keeps away from agents in every
+Steps 2-4 are for functions a deployment keeps away from agents in every
 mode (secrets, settings, raw state) or wants a person to approve every time
-(a shell, a browser). `never` wins over `always_ask` when both match, and a
+(a shell, a browser). `never` wins over both approval lists when they match,
+and `ask_each_time` takes precedence over `always_ask` when both match. A
 call `always_ask` covers is still denied when the first inline rule to match
 it is a `deny` (a `deny` an earlier `allow` shadows does not count), or, when
 no inline rule matches it, when the `policy` denies it or cannot answer: a
@@ -241,7 +244,8 @@ refuses the common mistakes too (`!shell::*`, `*/x`, `peer::…`, a list past
 
 The floor protects itself. The human-only check covers only `approval::*`,
 so without more an agent in mode `full` could call `configuration::set` on
-the gate's own entry and drop `never` and `always_ask`. While either list is
+the gate's own entry and drop its floor lists. While any of `never`,
+`always_ask` or `ask_each_time` is
 non-empty, the gate denies `configuration::set`, `configuration::ensure`,
 `configuration::register` and `configuration::migrate` in every mode and
 every namespace, whatever the grants, `rules` or `policy` (rule
@@ -253,7 +257,7 @@ or in `never`, as with `state::*` writes below. A person changes the floor
 with `configuration::set`, whose
 calls do not pass through the gate; the console's form for this entry has
 fields for `default_mode`, `grant_reask_limit` and `rules`, not yet for
-`never`, `always_ask` or `policy`, and saving it keeps them as they are. With both lists empty the gate does not guard
+`never`, `always_ask`, `ask_each_time` or `policy`, and saving it keeps them as they are. With all floor lists empty the gate does not guard
 configuration writes at all.
 
 What lifts `always_ask` is an `approved_always` grant for that exact function
@@ -270,11 +274,11 @@ call was held, so a console cannot tell an `always_ask` hold from any other.
 To make a function ask every time again in a session that has a grant for
 it, clear the session's settings (`approval::clear-settings`).
 
-| Mode | `never` | `always_ask` | `always_ask` + `approved_always` | `rules` `allow` | `approved_always` | `always_allow` | `rules` `deny` | otherwise (`policy`, else hold) |
-|---|---|---|---|---|---|---|---|---|
-| `manual` | deny | hold | allow¹ | allow | allow | dormant | deny | policy / hold |
-| `auto` | deny | hold | allow¹ | allow | allow | allow | deny | policy / hold |
-| `full` | deny | hold | allow¹ | allow | allow | allow | allow | allow |
+| Mode | `never` | `ask_each_time` | `always_ask` | `always_ask` + `approved_always` | `rules` `allow` | `approved_always` | `always_allow` | `rules` `deny` | otherwise (`policy`, else hold) |
+|---|---|---|---|---|---|---|---|---|---|
+| `manual` | deny | hold | hold | allow¹ | allow | allow | dormant | deny | policy / hold |
+| `auto` | deny | hold | hold | allow¹ | allow | allow | allow | deny | policy / hold |
+| `full` | deny | hold | hold | allow¹ | allow | allow | allow | allow | allow |
 
 ¹ Unless the `policy` denies it, or the `rules` list is not valid as a whole
 (below), which holds the call. An `approval::evaluate` probe of such a call
@@ -487,7 +491,7 @@ on the device that holds the key.
 The keys are read only from a file the gate pins at start, `--pinned <file>`
 (it may be the `--config` seed): anything that can `configuration::set` the
 gate's entry could otherwise remove them. From that file the gate also pins
-the base of its floor: `never` and `always_ask` are the file's lists plus
+the base of its floor: `never`, `always_ask` and `ask_each_time` are the file's lists plus
 whatever the stored entry adds, so a stored entry can tighten the floor and
 never loosen it, and a `decider_keys` it names is ignored. The `policy`
 is pinned the same way, the file's or none, since a policy function is sent
@@ -529,12 +533,14 @@ registering nothing (that could seed the defaults) until an entry is seen
 stored; `stored_entry_refused` says which (`at start: not read (<kind>)`,
 `at start: the seed did not load and nothing is stored (<kind>)`). Without
 `--pinned` either stops the start. `approval::pinned` reports what it pinned (the
-public keys without their comment, the two lists and the policy), for a deployment to check against its file.
+public keys without their comment, the floor lists and the policy), for a deployment to check against its file.
 Without `--pinned` there are no keys and the floor is the stored entry's.
 
 ```yaml
-# the pinned file (for example the seed): its keys, never, always_ask and policy are pinned,
+# the pinned file (for example the seed): its keys, never, always_ask, ask_each_time and policy are pinned,
 # its other keys are left to the stored entry
+ask_each_time:
+  - browser::navigate
 decider_keys:
   - id: laptop
     public_key: "ecdsa-sha2-nistp256 AAAA… laptop"   # a Secure Enclave key
@@ -596,9 +602,9 @@ What the keys do not cover, and whether the gate could:
   (releasing only for the worker that held the call) or the engine (who may
   call it) can.
 - **The settings state.** "Approve always" grants, which lift an
-  `always_ask` hold for one function, and session modes live in the state
+  `always_ask` hold for one function (but never `ask_each_time`), and session modes live in the state
   worker, and the gate trusts what it reads there, so a worker that writes
-  that scope can grant itself past `always_ask` (never past `never`, and a
+  that scope can grant itself past `always_ask` (never past `ask_each_time` or `never`, and a
   spend or send still needs a receipt). The gate could close it only by
   authenticating each record with a key that outlives its process; the
   engine can, by who may write the scope.
@@ -968,10 +974,13 @@ stored values are never overwritten except to add a missing `rules` field.
   },
   "never": ["secrets::*"],         // denied in every mode; no grant lifts it (default [], at most 4096, each at most 512 characters)
   "always_ask": ["shell::*"],      // held in every mode unless "approve always" (default [], at most 4096, each at most 512 characters)
+  "ask_each_time": ["browser::navigate"], // held in every mode; "approve always" cannot lift it
   "deciders": ["iii-cli:call"],    // who may decide (default); see "Who decides"
   "decider_keys": []               // read only from the --pinned file; a stored value is ignored. See "Signed decisions"
 }
 ```
+
+Put `ask_each_time` in the file passed to `--pinned` to require a separate human approval for every matching call, even when a rule allows it or the session is in `full` mode. A pinned list stays in force if `configuration::set` drops it. `approval::approve-always` refuses a match with a message to approve this call instead; the Console shows that error in the card, leaves it pending, and waits for a separate one-off approval through `approval::resolve`.
 
 `policy.timeout_ms` counts against the gate hook's own 5 s budget
 (`harness::hook::on-pre-call`, `fail_closed`): after the policy answers

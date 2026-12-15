@@ -8,7 +8,8 @@
 //!
 //! then the deployment's floor (an addition to the prior art), which no mode
 //! lifts (`never` → deny, a sub-agent in another harness → hold,
-//! `always_ask` → hold unless an approved_always grant covers the call), then
+//! `ask_each_time` → hold, `always_ask` → hold unless an approved_always
+//! grant covers the call), then
 //!
 //!   2. mode full → allow
 //!   3. approved_always hit → allow (every mode; exact id, never a glob)
@@ -109,13 +110,21 @@ fn list_matches(
     })
 }
 
-/// An "approve always" grant for exactly this call (every mode).
+/// Whether an "approve always" grant covers this call in every mode, unless
+/// its function belongs to the one-off approval floor.
 pub fn approved_always_hit(
     settings: &ApprovalSettings,
+    ask_each_time: &crate::permissions::PatternList,
     namespace: Option<&str>,
     implicit_namespace: Option<&str>,
     function_id: &str,
 ) -> bool {
+    if ask_each_time
+        .matching(namespace, implicit_namespace, function_id)
+        .is_some()
+    {
+        return false;
+    }
     // Exact, because the prompt stores the held call's id as it arrived: a
     // `*` the model put in it must not widen what the human approved.
     list_matches(
@@ -131,16 +140,29 @@ pub fn approved_always_hit(
 /// `false` = no short-circuit — fall through to configuration rules.
 pub fn pre_policy_allow(
     settings: &ApprovalSettings,
+    ask_each_time: &crate::permissions::PatternList,
     namespace: Option<&str>,
     implicit_namespace: Option<&str>,
     function_id: &str,
 ) -> bool {
+    if ask_each_time
+        .matching(namespace, implicit_namespace, function_id)
+        .is_some()
+    {
+        return false;
+    }
     if settings.mode == PermissionMode::Full {
         return true;
     }
     // Per-session "approve always" grants apply in every mode — they are
     // remembered human decisions, not an auto-policy.
-    if approved_always_hit(settings, namespace, implicit_namespace, function_id) {
+    if approved_always_hit(
+        settings,
+        ask_each_time,
+        namespace,
+        implicit_namespace,
+        function_id,
+    ) {
         return true;
     }
     if settings.mode == PermissionMode::Auto
@@ -161,6 +183,21 @@ pub fn pre_policy_allow(
 mod tests {
     use super::*;
     use crate::types::GrantedBy;
+
+    fn pre_policy_allow(
+        settings: &ApprovalSettings,
+        namespace: Option<&str>,
+        implicit_namespace: Option<&str>,
+        function_id: &str,
+    ) -> bool {
+        super::pre_policy_allow(
+            settings,
+            &crate::permissions::PatternList::compile(&[]).unwrap(),
+            namespace,
+            implicit_namespace,
+            function_id,
+        )
+    }
 
     #[test]
     fn a_spawn_into_another_harness_is_foreign() {
@@ -333,6 +370,37 @@ mod tests {
                 None,
                 "shell::run"
             ));
+        }
+    }
+
+    #[test]
+    fn ask_each_time_cannot_be_bypassed_by_a_grant_or_full_mode() {
+        let ask_each_time =
+            crate::permissions::PatternList::compile(&["browser::navigate".into()]).unwrap();
+        for mode in [
+            PermissionMode::Manual,
+            PermissionMode::Auto,
+            PermissionMode::Full,
+        ] {
+            let s = settings(mode, &[], &["browser::navigate"]);
+            assert!(!approved_always_hit(
+                &s,
+                &ask_each_time,
+                None,
+                None,
+                "browser::navigate"
+            ));
+            assert!(!super::pre_policy_allow(
+                &s,
+                &ask_each_time,
+                None,
+                None,
+                "browser::navigate"
+            ));
+            assert!(
+                super::pre_policy_allow(&s, &ask_each_time, None, None, "browser::other")
+                    == (mode == PermissionMode::Full)
+            );
         }
     }
 

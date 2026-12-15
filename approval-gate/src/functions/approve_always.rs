@@ -19,6 +19,30 @@ pub async fn handle(
         ));
     }
     let cfg = deps.config().await;
+    let floor = deps.floor(&cfg).await;
+    let ask_each_time = floor.ask_each_time.as_ref().map_err(|error| {
+        ApprovalError::InvalidPayload(format!(
+            "approval-gate cannot read its ask_each_time list: {error}"
+        ))
+    })?;
+    let matched = ask_each_time.matching(req.namespace.as_deref(), None, &req.function_id);
+    let matched = matched.or_else(|| {
+        // This request predates explicit namespaces and cannot carry the
+        // engine's implicit namespace. If one is omitted, conservatively
+        // check every namespace-qualified ask_each_time pattern for the id.
+        req.namespace.is_none().then(|| {
+            cfg.ask_each_time.iter().find_map(|pattern| {
+                let (namespace, _) = pattern.split_once('/')?;
+                ask_each_time.matching(Some(namespace), None, &req.function_id)
+            })
+        })?
+    });
+    if matched.is_some() {
+        return Err(ApprovalError::InvalidPayload(format!(
+            "{} is asked every time: approve this call instead",
+            req.function_id
+        )));
+    }
     let settings =
         settings::materialize_and(deps.iii.as_ref(), &req.session_id, &cfg, |base, now| {
             ApprovalSettings {
@@ -42,6 +66,7 @@ mod tests {
     use super::*;
     use crate::functions::{evaluate, gate};
     use crate::pending::PENDING_SCOPE;
+    use crate::settings::SETTINGS_SCOPE;
     use crate::testkit::{BootOpts, hook_input, state_get, with_stack};
     use crate::types::{EvaluateRequest, EvaluateVerdict, GrantedBy, HookInput, HookOutput};
 
@@ -136,6 +161,79 @@ mod tests {
                 res.settings.approved_always[0].granted_by,
                 GrantedBy::UserClick
             );
+        })
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn ask_each_time_refuses_a_grant_without_writing_settings() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            *stack.config.write().await = std::sync::Arc::new(crate::config::WorkerConfig {
+                ask_each_time: vec!["browser::navigate".into()],
+                ..crate::config::WorkerConfig::default()
+            });
+
+            let err = handle(&stack.deps, grant(None, "browser::navigate"))
+                .await
+                .unwrap_err();
+            assert!(matches!(err, ApprovalError::InvalidPayload(_)));
+            assert!(
+                err.to_string()
+                    .contains("browser::navigate is asked every time: approve this call instead")
+            );
+            assert!(state_get(&stack.iii, SETTINGS_SCOPE, "s_1").await.is_null());
+        })
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn ask_each_time_ignores_a_grant_stored_before_it_was_configured() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            handle(&stack.deps, grant(None, "browser::navigate"))
+                .await
+                .unwrap();
+            *stack.config.write().await = std::sync::Arc::new(crate::config::WorkerConfig {
+                ask_each_time: vec!["browser::navigate".into()],
+                ..crate::config::WorkerConfig::default()
+            });
+
+            let out = gate::handle(&stack.deps, call("c_1", "browser::navigate", None))
+                .await
+                .unwrap();
+            assert_eq!(out, HookOutput::Hold);
+
+            let probe = evaluate::handle(
+                &stack.deps,
+                EvaluateRequest {
+                    session_id: "s_1".into(),
+                    function_id: "browser::navigate".into(),
+                    namespace: None,
+                    implicit_namespace: None,
+                    arguments: None,
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(probe.verdict, EvaluateVerdict::NeedsApproval);
+        })
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn ask_each_time_does_not_block_a_non_matching_grant() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            *stack.config.write().await = std::sync::Arc::new(crate::config::WorkerConfig {
+                ask_each_time: vec!["browser::navigate".into()],
+                ..crate::config::WorkerConfig::default()
+            });
+            handle(&stack.deps, grant(None, "shell::run"))
+                .await
+                .unwrap();
+
+            let out = gate::handle(&stack.deps, call("c_1", "shell::run", None))
+                .await
+                .unwrap();
+            assert_eq!(out, HookOutput::Continue);
         })
         .await;
     }

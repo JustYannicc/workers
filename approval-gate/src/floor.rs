@@ -1,5 +1,5 @@
-//! The floor (`never`, `always_ask`) compiled once per configuration
-//! snapshot, not once per call.
+//! The floor (`never`, `always_ask`, `ask_each_time`) compiled once per
+//! configuration snapshot, not once per call.
 //!
 //! Every agent call walks the floor inside the pre-call hook's 5 s budget.
 //! Compiling a few thousand globs on each call would eat that budget, and a
@@ -22,7 +22,7 @@ use std::sync::{Arc, Weak};
 use crate::config::WorkerConfig;
 use crate::permissions::PatternList;
 
-/// The most entries `never` or `always_ask` may hold. A configuration with
+/// The most entries a floor list may hold. A configuration with
 /// more fails validation: a stored entry with more is refused (a reload
 /// keeps the last good snapshot, a start under `--pinned` runs on the pin).
 /// The deployment's own seed holds a few hundred in each. Under `--pinned` a
@@ -31,7 +31,7 @@ use crate::permissions::PatternList;
 /// 1.2 s, once per snapshot.
 pub const MAX_FLOOR_ENTRIES: usize = 4096;
 
-/// The most characters one `never` or `always_ask` entry may hold. A longer
+/// The most characters one floor entry may hold. A longer
 /// one fails validation: a glob compiles to a regular expression, and an
 /// unbounded one would make a compile unbounded.
 pub const MAX_FLOOR_ENTRY_CHARS: usize = 512;
@@ -58,12 +58,13 @@ pub fn check_list(name: &str, list: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// A snapshot's `never` and `always_ask`, compiled; a list that does not
+/// A snapshot's floor lists, compiled; a list that does not
 /// compile carries why (by place, never content), and the floor then denies.
 #[derive(Debug)]
 pub struct CompiledFloor {
     pub never: Result<PatternList, String>,
     pub always_ask: Result<PatternList, String>,
+    pub ask_each_time: Result<PatternList, String>,
 }
 
 impl CompiledFloor {
@@ -72,6 +73,7 @@ impl CompiledFloor {
         Self {
             never: cfg.never_patterns(),
             always_ask: cfg.always_ask_patterns(),
+            ask_each_time: cfg.ask_each_time_patterns(),
         }
     }
 }
@@ -118,6 +120,7 @@ impl FloorCache {
                 return Arc::new(CompiledFloor {
                     never: failed(),
                     always_ask: failed(),
+                    ask_each_time: failed(),
                 });
             }
         };
@@ -256,7 +259,7 @@ mod tests {
         // Characters, not bytes: 512 two-byte characters are within it.
         assert!(check_list("never", &["é".repeat(MAX_FLOOR_ENTRY_CHARS)]).is_ok());
         assert!(check_list("never", &["é".repeat(MAX_FLOOR_ENTRY_CHARS + 1)]).is_err());
-        for field in ["never", "always_ask"] {
+        for field in ["never", "always_ask", "ask_each_time"] {
             assert!(WorkerConfig::from_json(&serde_json::json!({ field: [at.clone()] })).is_ok());
             let err =
                 WorkerConfig::from_json(&serde_json::json!({ field: [past.clone()] })).unwrap_err();
@@ -274,7 +277,7 @@ mod tests {
             "a pinned list is held to it too"
         );
         let schema = WorkerConfig::json_schema();
-        for field in ["never", "always_ask"] {
+        for field in ["never", "always_ask", "ask_each_time"] {
             assert_eq!(
                 schema["properties"][field]["items"]["maxLength"],
                 serde_json::json!(MAX_FLOOR_ENTRY_CHARS),

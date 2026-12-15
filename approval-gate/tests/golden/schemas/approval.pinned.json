@@ -64,6 +64,13 @@
         },
         "type": "array"
       },
+      "ask_each_time": {
+        "description": "The base of `ask_each_time`, which no stored entry removes from.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
       "decider_keys": {
         "description": "The keys every decision must be signed with (public keys only).",
         "items": {
@@ -110,6 +117,7 @@
     },
     "required": [
       "always_ask",
+      "ask_each_time",
       "decider_keys",
       "never",
       "pinned"

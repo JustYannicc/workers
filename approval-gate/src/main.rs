@@ -58,10 +58,10 @@ struct Cli {
     #[arg(long)]
     config: Option<String>,
 
-    /// A file whose `decider_keys`, `never` and `always_ask` the gate pins
-    /// at start (it may be the seed): the keys come from it alone and no
-    /// stored entry removes from its floor. One that does not load stops
-    /// the gate. See the README's "Signed decisions".
+    /// A file that sets the `decider_keys`, `never`, `always_ask` and
+    /// `ask_each_time` lists the gate pins at start (it may be the seed): the
+    /// keys come from it alone and no stored entry removes from its floor.
+    /// One that does not load stops the gate. See the README's "Signed decisions".
     #[arg(long)]
     pinned: Option<String>,
 
@@ -163,6 +163,7 @@ async fn run() -> Result<()> {
             keys = pinned.pinned.decider_keys.len(),
             never = pinned.pinned.never.len(),
             always_ask = pinned.pinned.always_ask.len(),
+            ask_each_time = pinned.pinned.ask_each_time.len(),
             policy = pinned
                 .pinned
                 .policy
@@ -202,10 +203,11 @@ async fn run() -> Result<()> {
         && !pinned.pinned.pinned
         && (seed.never != cfg.never
             || seed.always_ask != cfg.always_ask
+            || seed.ask_each_time != cfg.ask_each_time
             || seed.policy != cfg.policy)
     {
         tracing::warn!(
-            "the stored configuration entry is authoritative: the seed's never, always_ask or policy differ from it and were not applied; change them with configuration::set, or, under --pinned, with a new file and a restart (a stored entry only adds to the pinned floor)"
+            "the stored configuration entry is authoritative: the seed's never, always_ask, ask_each_time or policy differ from it and were not applied; change them with configuration::set, or, under --pinned, with a new file and a restart (a stored entry only adds to the pinned floor)"
         );
     }
 

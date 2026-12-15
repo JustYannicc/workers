@@ -3,13 +3,15 @@
 //!
 //! Anything that can call `configuration::set` on the gate's entry (any
 //! worker, a console page, a shell) could otherwise remove `decider_keys`,
-//! and with them every signature, or empty `never` and `always_ask`. So with
+//! and with them every signature, or empty `never`, `always_ask` and
+//! `ask_each_time`. So with
 //! a pinned file:
 //!
 //! - `decider_keys` come from the file alone; a stored value is ignored,
 //!   whether it names no keys, other keys or more keys;
-//! - `never` and `always_ask` are the file's lists plus whatever the stored
-//!   entry adds: a stored entry can tighten the floor, never loosen it;
+//! - `never`, `always_ask` and `ask_each_time` are the file's lists plus
+//!   whatever the stored entry adds: a stored entry can tighten the floor,
+//!   never loosen it;
 //! - `policy` is the file's, or none when it names none: a policy is sent
 //!   every call's arguments, so a stored entry may not point it elsewhere.
 //!
@@ -37,6 +39,8 @@ struct PinnedFile {
     #[serde(default)]
     always_ask: Vec<String>,
     #[serde(default)]
+    ask_each_time: Vec<String>,
+    #[serde(default)]
     decider_keys: Vec<DeciderKey>,
     #[serde(default)]
     policy: Option<PolicyConfig>,
@@ -54,6 +58,8 @@ pub struct Pinned {
     pub never: Vec<String>,
     /// The base of `always_ask`, which no stored entry removes from.
     pub always_ask: Vec<String>,
+    /// The base of `ask_each_time`, which no stored entry removes from.
+    pub ask_each_time: Vec<String>,
     /// The policy function every call no rule matched goes to, or none.
     pub policy: Option<PolicyConfig>,
 }
@@ -198,15 +204,21 @@ impl Pinned {
         // Before the lists are joined (which compares every pair): a pinned
         // list past the cap, or with an entry past its length, is refused as
         // a stored one is.
-        for (name, list) in [("never", &file.never), ("always_ask", &file.always_ask)] {
+        for (name, list) in [
+            ("never", &file.never),
+            ("always_ask", &file.always_ask),
+            ("ask_each_time", &file.ask_each_time),
+        ] {
             crate::floor::check_list(name, list)?;
         }
         file.never = joined(&file.never, &[]);
         file.always_ask = joined(&file.always_ask, &[]);
+        file.ask_each_time = joined(&file.ask_each_time, &[]);
         let pinned_text = file
             .never
             .iter()
             .chain(&file.always_ask)
+            .chain(&file.ask_each_time)
             .chain(
                 file.decider_keys
                     .iter()
@@ -218,9 +230,14 @@ impl Pinned {
                 "the pinned file holds {raw:?}: a pinned file is read as written, not env-expanded as a seed is"
             ));
         }
-        if file.never.is_empty() && file.always_ask.is_empty() && file.decider_keys.is_empty() {
+        if file.never.is_empty()
+            && file.always_ask.is_empty()
+            && file.ask_each_time.is_empty()
+            && file.decider_keys.is_empty()
+        {
             return Err(
-                "the pinned file pins nothing: no decider_keys, never or always_ask".into(),
+                "the pinned file pins nothing: no decider_keys, never, always_ask or ask_each_time"
+                    .into(),
             );
         }
         // The same checks a configuration gets, so a pinned list with one bad
@@ -228,6 +245,7 @@ impl Pinned {
         WorkerConfig {
             never: file.never.clone(),
             always_ask: file.always_ask.clone(),
+            ask_each_time: file.ask_each_time.clone(),
             decider_keys: file.decider_keys.clone(),
             policy: file.policy.clone(),
             ..WorkerConfig::default()
@@ -238,6 +256,7 @@ impl Pinned {
             decider_keys: file.decider_keys,
             never: file.never,
             always_ask: file.always_ask,
+            ask_each_time: file.ask_each_time,
             policy: file.policy,
         })
     }
@@ -254,14 +273,16 @@ impl Pinned {
         let dropped = |pinned: &[String], stored: &[String]| {
             pinned.iter().filter(|g| !stored.contains(g)).count()
         };
-        let (never_dropped, ask_dropped) = (
+        let (never_dropped, ask_dropped, each_time_dropped) = (
             dropped(&self.never, &cfg.never),
             dropped(&self.always_ask, &cfg.always_ask),
+            dropped(&self.ask_each_time, &cfg.ask_each_time),
         );
-        if never_dropped + ask_dropped > 0 {
+        if never_dropped + ask_dropped + each_time_dropped > 0 {
             tracing::warn!(
                 never_dropped,
                 ask_dropped,
+                each_time_dropped,
                 "the stored configuration entry leaves out pinned floor globs; they stay: a stored entry only adds to the floor"
             );
         }
@@ -276,6 +297,7 @@ impl Pinned {
         cfg.decider_keys = self.decider_keys.clone();
         cfg.never = joined(&self.never, &cfg.never);
         cfg.always_ask = joined(&self.always_ask, &cfg.always_ask);
+        cfg.ask_each_time = joined(&self.ask_each_time, &cfg.ask_each_time);
         cfg
     }
 }
@@ -295,7 +317,7 @@ mod tests {
 
     fn pinned() -> Pinned {
         Pinned::from_yaml(&format!(
-            "default_mode: full\nnever:\n  - \"secrets::*\"\nalways_ask:\n  - \"shell::*\"\ndecider_keys:\n  - id: laptop\n    public_key: \"{}\"\n",
+            "default_mode: full\nnever:\n  - \"secrets::*\"\nalways_ask:\n  - \"shell::*\"\nask_each_time:\n  - \"browser::navigate\"\ndecider_keys:\n  - id: laptop\n    public_key: \"{}\"\n",
             line([7; 32])
         ))
         .unwrap()
@@ -336,6 +358,7 @@ mod tests {
     #[test]
     fn a_pinned_file_is_checked_as_a_configuration_is() {
         assert!(Pinned::from_yaml("never:\n  - \"\"\n").is_err());
+        assert!(Pinned::from_yaml("ask_each_time:\n  - \"\"\n").is_err());
         assert!(
             Pinned::from_yaml("decider_keys:\n  - id: x\n    public_key: \"not a key\"\n")
                 .unwrap_err()
@@ -344,7 +367,15 @@ mod tests {
         let p = pinned();
         assert!(p.pinned);
         assert_eq!(p.never, vec!["secrets::*".to_string()]);
+        assert_eq!(p.ask_each_time, vec!["browser::navigate".to_string()]);
         assert_eq!(p.decider_keys[0].id, "laptop");
+    }
+
+    #[test]
+    fn ask_each_time_alone_is_a_valid_pinned_floor() {
+        let p = Pinned::from_yaml("ask_each_time:\n  - browser::navigate\n").unwrap();
+        assert!(p.pinned);
+        assert_eq!(p.ask_each_time, vec!["browser::navigate"]);
     }
 
     #[test]
@@ -372,10 +403,12 @@ mod tests {
         let cfg = pinned().apply(WorkerConfig {
             never: vec![],
             always_ask: vec![],
+            ask_each_time: vec![],
             ..WorkerConfig::default()
         });
         assert_eq!(cfg.never, vec!["secrets::*".to_string()]);
         assert_eq!(cfg.always_ask, vec!["shell::*".to_string()]);
+        assert_eq!(cfg.ask_each_time, vec!["browser::navigate".to_string()]);
     }
 
     #[test]
@@ -383,6 +416,7 @@ mod tests {
         let cfg = pinned().apply(WorkerConfig {
             never: vec!["secrets::*".into(), "kanban::*".into()],
             always_ask: vec!["browser::*".into()],
+            ask_each_time: vec!["shell::*".into()],
             ..WorkerConfig::default()
         });
         assert_eq!(
@@ -392,6 +426,10 @@ mod tests {
         assert_eq!(
             cfg.always_ask,
             vec!["shell::*".to_string(), "browser::*".to_string()]
+        );
+        assert_eq!(
+            cfg.ask_each_time,
+            vec!["browser::navigate".to_string(), "shell::*".to_string()]
         );
     }
 
@@ -443,7 +481,7 @@ mod tests {
                     (8, json!({ "grant_reask_limit": 8, "decider_keys": other })),
                     (
                         9,
-                        json!({ "grant_reask_limit": 9, "never": [], "always_ask": [] }),
+                        json!({ "grant_reask_limit": 9, "never": [], "always_ask": [], "ask_each_time": [] }),
                     ),
                     (
                         10,
@@ -475,6 +513,11 @@ mod tests {
                         now.always_ask.contains(&"shell::*".to_string()),
                         "after {limit}"
                     );
+                    assert!(
+                        now.ask_each_time
+                            .contains(&"browser::navigate".to_string()),
+                        "after {limit}"
+                    );
                     assert_eq!(now.policy, None, "after {limit}");
                 }
                 let report = call(&stack.iii, "approval::pinned", json!({}))
@@ -492,6 +535,7 @@ mod tests {
                     "the report leaves out the key's comment"
                 );
                 assert_eq!(report["never"], json!(["secrets::*"]));
+                assert_eq!(report["ask_each_time"], json!(["browser::navigate"]));
             },
         )
         .await;

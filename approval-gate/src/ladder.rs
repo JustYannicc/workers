@@ -5,7 +5,7 @@
 //!   1. human-only target → deny (the handlers check this first, before the
 //!      snapshot; repeated here so the policy is never asked about one)
 //!   2. `never` match → deny, in every mode; no grant lifts it. While
-//!      `never` or `always_ask` lists anything, a configuration write
+//!      any floor list has entries, a configuration write
 //!      ([`CONFIGURATION_WRITES`]) → deny too, in every mode: the floor
 //!      protects itself from an agent that would rewrite the gate's entry.
 //!      Then a sub-agent in another harness ([`decision::is_foreign_spawn`])
@@ -14,7 +14,9 @@
 //!      or cannot answer (it stays denied). No grant, no `always_allow`, no
 //!      allow rule and no policy allow lifts it: its agent runs with the
 //!      person's own permissions in that harness (chat-harnesses H32)
-//!   3. `always_ask` match → hold, in every mode, unless the first inline
+//!   3. `ask_each_time` match → hold, in every mode; no standing grant lifts
+//!      it, but a one-off approval of this call still releases it.
+//!   4. `always_ask` match → hold, in every mode, unless the first inline
 //!      rule to match the call is a `deny`, or no inline rule matches and the
 //!      policy denies it or cannot answer (it stays denied: the floor only
 //!      ever makes the gate stricter), or an approved_always grant covers this
@@ -22,19 +24,19 @@
 //!      was made) while the `rules` list is valid as a whole; a probe of such
 //!      a call holds while a policy applies;
 //!      `always_allow`, allow rules and the policy do not lift it
-//!   4. mode full → allow
-//!   5. approved_always hit → allow
-//!   6. mode auto AND always_allow hit → allow
-//!   7. configuration `rules`, first match: allow → allow, deny → deny; a
+//!   5. mode full → allow
+//!   6. approved_always hit → allow
+//!   7. mode auto AND always_allow hit → allow
+//!   8. configuration `rules`, first match: allow → allow, deny → deny; a
 //!      list not valid as a whole runs only its deny lines
-//!   8. no rule matched: the configured policy function decides
+//!   9. no rule matched: the configured policy function decides
 //!      (allow / deny / needs_approval → hold; unparseable → hold;
 //!      failure or timeout → deny, `gate_unavailable`); without one → hold.
 //!      For `approval::evaluate` a policy `allow` is a hold: a probe's
 //!      arguments are not the call's, which the policy may judge
 //!
 //! Inline rules are the operator's explicit lines; the policy decides the
-//! rest. `never` and `always_ask` are the deployment's floor under both, and
+//! rest. `never`, `always_ask` and `ask_each_time` are the deployment's floor under both, and
 //! under every mode. No writes happen here: holding is the gate's job.
 
 use serde_json::Value;
@@ -114,6 +116,8 @@ pub enum HoldCause {
     PolicyUnparseable { policy: String, error: String },
     /// An `always_ask` pattern covers the call.
     AlwaysAsk { pattern: String },
+    /// An `ask_each_time` pattern covers the call; no standing grant lifts it.
+    AskEachTime { pattern: String },
     /// The policy allowed a probe. Its arguments are placeholders or a
     /// binding's, not those of the call that will run, so it allows nothing
     /// unattended (the gate without a policy answers an unmatched probe this
@@ -142,6 +146,10 @@ pub async fn decide(
     }
     if decision::pre_policy_allow(
         settings,
+        compiled
+            .ask_each_time
+            .as_ref()
+            .expect("floor_denial checked the ask_each_time list"),
         call.namespace,
         call.implicit_namespace,
         call.function_id,
@@ -230,7 +238,7 @@ async fn ask_policy(
 }
 
 /// The `configuration` worker's writes. Any of them could replace the gate's
-/// own entry and drop `never` / `always_ask`, so while either lists anything
+/// own entry and drop the floor, so while any floor list has entries
 /// they are denied in every mode, whatever the grants, rules or policy. The
 /// human-only check covers only `approval::*`.
 pub const CONFIGURATION_WRITES: [&str; 4] = [
@@ -244,16 +252,20 @@ pub const CONFIGURATION_WRITES: [&str; 4] = [
 /// nor its pending record: a `never` match, the configuration-write guard,
 /// or lists that do not compile. `approval::gate` runs this before it holds
 /// a redelivered step again, so a call added to `never` after it was held is
-/// denied, not held. `None` with both lists empty. `compiled` is `cfg`'s
+/// denied, not held. `None` with all floor lists empty. `compiled` is `cfg`'s
 /// floor, compiled once per snapshot ([`crate::floor`]).
 pub fn floor_denial(
     cfg: &WorkerConfig,
     compiled: &CompiledFloor,
     call: &CallView<'_>,
 ) -> Option<Denial> {
-    let never = match (&compiled.never, &compiled.always_ask) {
-        (Ok(never), Ok(_)) => never,
-        (Err(error), _) | (_, Err(error)) => {
+    let never = match (
+        &compiled.never,
+        &compiled.always_ask,
+        &compiled.ask_each_time,
+    ) {
+        (Ok(never), Ok(_), Ok(_)) => never,
+        (Err(error), _, _) | (_, Err(error), _) | (_, _, Err(error)) => {
             return Some(Denial::FloorInvalid {
                 error: error.clone(),
             });
@@ -265,7 +277,9 @@ pub fn floor_denial(
     }
     // In every namespace: a write to any configuration worker is refused
     // rather than guessing which one holds the gate's entry.
-    if !(cfg.never.is_empty() && cfg.always_ask.is_empty()) && CONFIGURATION_WRITES.contains(&id) {
+    if !(cfg.never.is_empty() && cfg.always_ask.is_empty() && cfg.ask_each_time.is_empty())
+        && CONFIGURATION_WRITES.contains(&id)
+    {
         return Some(Denial::FloorGuard);
     }
     None
@@ -329,16 +343,31 @@ async fn floor(
     if decision::is_foreign_spawn(call.function_id, call.arguments) {
         return Some(foreign_spawn(cfg, settings, call, policy_client, asker).await);
     }
-    let always_ask = match &compiled.always_ask {
-        Ok(always_ask) => always_ask,
-        Err(error) => {
-            return Some(Outcome::Deny(Denial::FloorInvalid {
-                error: error.clone(),
-            }));
+    let ask_each_time = compiled
+        .ask_each_time
+        .as_ref()
+        .expect("floor_denial checked the ask_each_time list");
+    let always_ask = compiled
+        .always_ask
+        .as_ref()
+        .expect("floor_denial checked the always_ask list");
+    let (ns, implicit, id) = (call.namespace, call.implicit_namespace, call.function_id);
+    let ask_each_time_pattern = ask_each_time.matching(ns, implicit, id);
+    let pattern = ask_each_time_pattern
+        .clone()
+        .or_else(|| always_ask.matching(ns, implicit, id))?;
+    let ask_each_time_match = ask_each_time_pattern.is_some();
+    let hold_cause = || {
+        if ask_each_time_match {
+            HoldCause::AskEachTime {
+                pattern: pattern.clone(),
+            }
+        } else {
+            HoldCause::AlwaysAsk {
+                pattern: pattern.clone(),
+            }
         }
     };
-    let (ns, implicit, id) = (call.namespace, call.implicit_namespace, call.function_id);
-    let pattern = always_ask.matching(ns, implicit, id)?;
     // `always_ask` only ever makes the gate stricter: when the first inline
     // rule to match the call is a `deny`, it stays denied, so a person
     // cannot approve what the operator's own rules refuse. A `deny` that an
@@ -387,19 +416,17 @@ async fn floor(
             .as_ref()
             .is_some_and(|rules| rules.turns_on_arguments(ns, implicit, id, settings.mode))
     {
-        probe_hold.get_or_insert(HoldCause::AlwaysAsk {
-            pattern: pattern.clone(),
-        });
+        probe_hold.get_or_insert_with(|| hold_cause());
     }
     if rules.is_none() {
-        return Some(Outcome::Hold(HoldCause::AlwaysAsk { pattern }));
+        return Some(Outcome::Hold(hold_cause()));
     }
-    if decision::approved_always_hit(settings, ns, implicit, id) {
+    if decision::approved_always_hit(settings, ask_each_time, ns, implicit, id) {
         // A probe's arguments are not the call's: the policy has not judged
         // the real ones, so a grant does not turn the probe into an allow.
         return Some(probe_hold.map_or(Outcome::Allow, Outcome::Hold));
     }
-    Some(Outcome::Hold(HoldCause::AlwaysAsk { pattern }))
+    Some(Outcome::Hold(hold_cause()))
 }
 
 #[cfg(test)]
@@ -968,6 +995,24 @@ pub(crate) mod tests {
             run(&allowed, &manual(), "shell::exec", &deny).await,
             Outcome::Hold(HoldCause::AlwaysAsk { .. })
         ));
+    }
+
+    #[tokio::test]
+    async fn ask_each_time_holds_over_rules_full_mode_and_stored_grants() {
+        let mut cfg = config(vec![json!("*")], Some("p::check"));
+        cfg.ask_each_time = vec!["browser::navigate".into()];
+        let allow = FakePolicy::replying(json!({ "decision": "allow" }));
+        for mode in MODES {
+            for s in [settings(mode, &[]), settings(mode, &["browser::navigate"])] {
+                assert_eq!(
+                    run(&cfg, &s, "browser::navigate", &allow).await,
+                    Outcome::Hold(HoldCause::AskEachTime {
+                        pattern: "browser::navigate".into()
+                    }),
+                    "{mode:?}"
+                );
+            }
+        }
     }
 
     /// A `rules` list that does not compile runs only its readable deny

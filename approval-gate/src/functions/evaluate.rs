@@ -123,10 +123,10 @@ fn deny_reason(function_id: &str, denial: Denial) -> String {
             "{function_id} is never callable by an agent on this deployment (never: {pattern})"
         ),
         Denial::FloorGuard => format!(
-            "{function_id} writes configuration, which no agent may do while this deployment keeps a never / always_ask floor"
+            "{function_id} writes configuration, which no agent may do while this deployment keeps a floor"
         ),
         Denial::FloorInvalid { error } => format!(
-            "approval-gate cannot read its never / always_ask lists ({error}), so {function_id} is denied"
+            "approval-gate cannot read its floor lists ({error}), so {function_id} is denied"
         ),
     }
 }
@@ -149,6 +149,9 @@ fn hold_reason(function_id: &str, cause: HoldCause) -> String {
         ),
         HoldCause::AlwaysAsk { pattern } => format!(
             "{function_id} requires human approval every time on this deployment (always_ask: {pattern})"
+        ),
+        HoldCause::AskEachTime { pattern } => format!(
+            "{function_id} requires one-off human approval every time on this deployment (ask_each_time: {pattern})"
         ),
         HoldCause::PolicyAllowedProbe => format!(
             "{function_id} is allowed by this deployment's policy only for the arguments it judges, and a probe's are not the call's, so it requires human approval"
@@ -214,6 +217,9 @@ mod tests {
             },
             HoldCause::AlwaysAsk {
                 pattern: "mail::*".into(),
+            },
+            HoldCause::AskEachTime {
+                pattern: "browser::*".into(),
             },
             HoldCause::PolicyAllowedProbe,
             HoldCause::ForeignSpawn,
