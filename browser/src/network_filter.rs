@@ -785,10 +785,9 @@ async fn proxy(client: &mut TcpStream, runtime: &FilterRuntime) -> Result<(), Pr
             invalidate_cached_route(runtime, &route).await;
             return Err(error);
         }
-        if let Err(error) = upstream.shutdown().await {
-            invalidate_cached_route(runtime, &route).await;
-            return Err(ProxyError::new("502 Bad Gateway", error.to_string()));
-        }
+        // HTTP body framing and `Connection: close` already delimit this
+        // request. Keep the write side open while reading the response:
+        // some upstream proxies treat an early FIN as an aborted request.
         if let Err(error) = tokio::io::copy(&mut upstream, client).await {
             invalidate_cached_route(runtime, &route).await;
             return Err(ProxyError::new("502 Bad Gateway", error.to_string()));
@@ -2240,6 +2239,8 @@ mod tests {
     async fn a_plain_http_connection_carries_only_its_checked_request() {
         let origin = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let origin_address = origin.local_addr().unwrap();
+        let (request_seen_sender, request_seen_receiver) = tokio::sync::oneshot::channel();
+        let (response_sender, response_receiver) = tokio::sync::oneshot::channel();
         let origin_task = tokio::spawn(async move {
             let (mut stream, _) = origin.accept().await.unwrap();
             let first = read_head(&mut stream).await.unwrap();
@@ -2256,14 +2257,17 @@ mod tests {
             }
             body.truncate(4);
             let first = String::from_utf8(first[..split].to_vec()).unwrap();
+            request_seen_sender.send(()).unwrap();
+            response_receiver.await.unwrap();
+            let mut next = [0u8; 1];
+            let second_request_reached_origin =
+                tokio::time::timeout(Duration::from_millis(100), stream.read(&mut next))
+                    .await
+                    .is_ok_and(|read| matches!(read, Ok(size) if size != 0));
             stream
-                .write_all(
-                    b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n",
-                )
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
                 .await
                 .unwrap();
-            let mut next = [0u8; 1];
-            let second_request_reached_origin = stream.read(&mut next).await.unwrap() != 0;
             (first, body, second_request_reached_origin)
         });
         let filter = filter(
@@ -2288,14 +2292,16 @@ mod tests {
             )
             .await
             .unwrap();
-        let response = read_headers(&mut client).await;
-        assert!(String::from_utf8_lossy(&response).starts_with("HTTP/1.1 200"));
+        request_seen_receiver.await.unwrap();
         client
             .write_all(b"GET http://127.0.0.1:9/blocked HTTP/1.1\r\nHost: 127.0.0.1:9\r\n\r\n")
             .await
             .unwrap();
+        response_sender.send(()).unwrap();
+        let response = read_headers(&mut client).await;
+        assert!(String::from_utf8_lossy(&response).starts_with("HTTP/1.1 200"));
         let mut tail = Vec::new();
-        client.read_to_end(&mut tail).await.unwrap();
+        let _ = client.read_to_end(&mut tail).await;
 
         let (first_request, body, second_request_reached_origin) = origin_task.await.unwrap();
         assert!(
@@ -2311,5 +2317,52 @@ mod tests {
             !second_request_reached_origin,
             "an unchecked second request reached the first destination"
         );
+    }
+
+    #[tokio::test]
+    async fn a_plain_http_proxy_can_reply_without_a_client_half_close() {
+        let proxy_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let proxy_address = proxy_listener.local_addr().unwrap();
+        let proxy_task = tokio::spawn(async move {
+            let (mut stream, _) = proxy_listener.accept().await.unwrap();
+            let request = read_head(&mut stream).await.unwrap();
+            let mut extra = [0u8; 1];
+            let half_closed =
+                tokio::time::timeout(Duration::from_millis(100), stream.read(&mut extra))
+                    .await
+                    .is_ok_and(|read| matches!(read, Ok(0)));
+            let response = if half_closed {
+                b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    .as_slice()
+            } else {
+                b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".as_slice()
+            };
+            stream.write_all(response).await.unwrap();
+            String::from_utf8(request).unwrap()
+        });
+        let proxy = format!("http://{proxy_address}");
+        let resolver = Arc::new(TestResolver::new());
+        resolver.set(
+            "origin.test",
+            vec![SocketAddr::new("203.0.113.9".parse().unwrap(), 80)],
+        );
+        let filter = filter(
+            settings(Vec::new(), vec![proxy.clone()], None),
+            Some(&proxy),
+            None,
+            None,
+            resolver,
+        )
+        .await;
+
+        let status = proxy_get(&filter, "http://origin.test/path").await;
+        let request = proxy_task.await.unwrap();
+
+        assert!(status.starts_with("HTTP/1.1 200"), "{status}");
+        assert!(
+            request.starts_with("GET http://203.0.113.9:80/path HTTP/1.1\r\n"),
+            "{request}"
+        );
+        assert!(request.contains("\r\nConnection: close\r\n"), "{request}");
     }
 }
