@@ -23,7 +23,7 @@ pub const VERIFY_ID: &str = "tailscale::egress::verify";
 pub const ON_CHANGED_ID: &str = "tailscale::egress::on-changed";
 pub const USE_ID: &str = "tailscale::egress::use";
 
-const STATUS_DESC: &str = "Whether an egress route is up: its own userspace node runs, its exit node is in use and online. Returns the route's proxy (socks5h on loopback), which forwards only while the route is up and refuses otherwise, so traffic never leaves directly. Call it before sending through the route; when `up` is false, `reason` says why.";
+const STATUS_DESC: &str = "Whether an egress route is up: its own userspace node runs, its exit node is in use and online. Returns the route's proxy (socks5h on loopback), which forwards only while the route is up and refuses otherwise, so traffic never leaves directly. `listening` says the worker holds the route's ports, bound as soon as the route is defined, so nothing else on the host answers there. Call it before sending through the route; when `up` is false, `reason` says why.";
 const VERIFY_DESC: &str = "Fetch the check page through an egress route and report the public address it saw, so a caller knows its traffic leaves at the exit node. `ok` is false when the route is down, the fetch fails, or the address is not one the route's settings expect.";
 const USE_DESC: &str = "Send an egress route through one of its exit nodes by hand, whatever its order says, for hold_minutes (default 60); exit_node null hands the route back to its settings. The address the route's traffic leaves from changes; while that node is down the route stays down.";
 const ON_CHANGED_DESC: &str = "Called with an egress route's state whenever it changes (up or down, exit node, reason). Observe it; only this worker calls it.";

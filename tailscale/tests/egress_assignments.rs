@@ -334,10 +334,11 @@ async fn a_route_used_with_direct_leaves_straight_out_while_it_is_down_and_its_o
         "{answer}"
     );
 
-    // The route's own gate is closed: its port carries nothing while the route is down.
-    assert!(TcpStream::connect(("127.0.0.1", socks5)).await.is_err());
+    // The route's own gate is closed: its port is held and carries nothing while the route is
+    // down.
+    assert!(refused(socks5).await);
 
-    // No worker uses it with direct any more: the fallback gates stop.
+    // No worker uses it with direct any more: the fallback gates keep their ports and refuse.
     assignments::remove(
         &rig.egress,
         UnassignInput {
@@ -348,9 +349,19 @@ async fn a_route_used_with_direct_leaves_straight_out_while_it_is_down_and_its_o
     .unwrap();
     reload(&rig);
     rig.egress.tick().await;
-    assert!(
-        TcpStream::connect(("127.0.0.1", direct_socks5))
-            .await
-            .is_err()
-    );
+    assert!(refused(direct_socks5).await);
+    assert!(refused(direct_http).await);
+}
+
+/// Whether a connection to `port` is closed without a byte, the way a closed gate refuses it.
+async fn refused(port: u16) -> bool {
+    let Ok(mut stream) = TcpStream::connect(("127.0.0.1", port)).await else {
+        return true;
+    };
+    let _ = stream.write_all(&[5, 1, 0]).await;
+    let mut byte = [0u8; 1];
+    matches!(
+        tokio::time::timeout(std::time::Duration::from_secs(2), stream.read(&mut byte)).await,
+        Ok(Ok(0) | Err(_))
+    )
 }

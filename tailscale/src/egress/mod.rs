@@ -8,7 +8,8 @@
 //! own SOCKS5 listener only while the route is up (its daemon runs, its exit
 //! node is in use and online) and refuses it otherwise. A daemon that has just
 //! started, before its exit node takes effect, is never reachable through the
-//! gate, so nothing a caller sends leaves directly.
+//! gate, so nothing a caller sends leaves directly. The gate's ports are the worker's from the
+//! moment the route is defined ([`listeners`]), so no other local process can take them first.
 
 pub mod assignments;
 pub mod config;
@@ -18,6 +19,7 @@ mod direct;
 mod fallback;
 pub mod functions;
 mod gate;
+pub mod listeners;
 pub mod routes;
 
 use std::collections::{BTreeMap, HashMap};
@@ -29,15 +31,15 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::Value;
-use tokio::net::TcpListener;
 use tokio::process::{Child, Command};
 use tokio::task::JoinHandle;
 
 use self::assignments::sync::LaunchFile;
 use self::config::RouteConfig;
 use self::decide::{OnlineSince, Status, choose, parse_status};
-use self::fallback::{Fallbacks, Kind, Upstream};
-use self::gate::Gate;
+use self::fallback::{Fallbacks, Kind};
+use self::gate::{Gate, Upstream};
+use self::listeners::{Listeners, Listening};
 use crate::api::EngineCall;
 use crate::config::{SharedConfig, WorkerConfig};
 
@@ -58,6 +60,10 @@ pub struct RouteState {
     pub proxy: String,
     /// The route's HTTP proxy, when it has one.
     pub http_proxy: Option<String>,
+    /// Whether the worker holds the route's ports and accepts on them now. It binds them as soon
+    /// as the route is defined, so a program pointed at `proxy` reaches this worker's gate and
+    /// nothing else; `reason` says why when it could not.
+    pub listening: Listening,
     /// The exit node the route uses or is waiting for.
     pub exit_node: ExitNodeState,
     /// What caused the last change.
@@ -129,7 +135,7 @@ struct Runtime {
     dir: PathBuf,
     binary: String,
     gate: Arc<Gate>,
-    /// The gate's listeners and the watch on the daemon's bus.
+    /// The watch on the daemon's bus.
     tasks: Vec<JoinHandle<()>>,
     /// An exit node chosen with `tailscale::egress::use`, and until when.
     by_hand: Option<(String, Instant)>,
@@ -143,8 +149,8 @@ struct Runtime {
 }
 
 impl Runtime {
-    /// Closes the gate (cutting what it forwards) and stops its listeners, waiting until their
-    /// ports are free again. `kill_on_drop` stops the daemon with the child handle.
+    /// Closes the gate (cutting what it forwards) and stops the bus watch. The gate's ports stay
+    /// with [`Listeners`]. `kill_on_drop` stops the daemon with the child handle.
     async fn stop(mut self) {
         self.gate.close();
         for task in std::mem::take(&mut self.tasks) {
@@ -188,6 +194,8 @@ pub struct Egress {
     launch: LaunchFile,
     /// The fallback gates of routes used with `on_down: direct`.
     fallbacks: Fallbacks,
+    /// Every defined route's gate ports, held whether or not the route runs.
+    listeners: Listeners,
     /// Starts a pass now, after the settings changed.
     wake: tokio::sync::Notify,
 }
@@ -220,6 +228,7 @@ impl Egress {
             daemons: Mutex::new(std::collections::HashSet::new()),
             launch: LaunchFile::new(assignments::file::path()),
             fallbacks: Fallbacks::default(),
+            listeners: Listeners::default(),
             wake: tokio::sync::Notify::new(),
         }
     }
@@ -240,7 +249,7 @@ impl Egress {
         self.wake.notify_one();
     }
 
-    /// A route's way through its daemon, for its fallback gates.
+    /// A route's way through its daemon, for its own gates and its fallback gates.
     fn upstream(&self, route: &str, kind: Kind) -> Upstream {
         let gates = self.gates.clone();
         let route = route.to_string();
@@ -255,8 +264,21 @@ impl Egress {
         })
     }
 
+    /// Whether the worker holds the route's ports now, at the ports its settings name.
+    fn listening(&self, name: &str, route: &RouteConfig) -> Listening {
+        self.listeners
+            .listening(name, route.socks5_port, route.http_port)
+    }
+
     pub fn state(&self, route: &str) -> Option<RouteState> {
         let mut state = self.states.read().unwrap().get(route).cloned()?;
+        if let Some(config) = self.settings().egress.routes.get(route) {
+            state.listening = self.listening(route, config);
+        }
+        if state.up && !state.listening.socks {
+            state.up = false;
+            state.reason = Some("the worker does not hold the route's port now".to_string());
+        }
         // Up with its gate closed: the bus closed it since the last pass, or passes stopped
         // renewing its lease. Either way nothing goes through it.
         if state.up
@@ -329,13 +351,18 @@ impl Egress {
             .map(|(name, _)| name.clone())
             .collect();
         for name in &restarted {
-            // Its gate closes and its ports are free before a new runtime binds them.
+            // Its gate closes before a new runtime opens another; its ports stay held.
             self.gates.lock().unwrap().remove(name);
             self.daemons.lock().unwrap().remove(name);
             if let Some(runtime) = runtimes.remove(name) {
                 runtime.stop().await;
             }
         }
+        // Every defined route's ports, before any route starts: held from now on, closed until
+        // its gate opens. Ports of removed routes, or old ports of changed ones, go.
+        self.listeners
+            .reconcile(&settings.egress, |route, kind| self.upstream(route, kind))
+            .await;
         {
             let mut states = self.states.write().unwrap();
             states.retain(|name, _| settings.egress.routes.contains_key(name));
@@ -357,8 +384,14 @@ impl Egress {
         }
         for (name, route) in &settings.egress.routes {
             if !runtimes.contains_key(name) {
-                // A route whose node has never joined starts nothing (no daemon, no ports) until
-                // its auth key is there.
+                // A route whose ports are not all the worker's never opens; a later pass binds
+                // them again.
+                if let Some(reason) = self.listeners.failure(name) {
+                    self.publish(name, route, None, false, Some(reason), Hint::default());
+                    continue;
+                }
+                // A route whose node has never joined starts no daemon until its auth key is
+                // there; its ports are held all the same.
                 let joined = settings
                     .egress
                     .state_root()
@@ -433,21 +466,11 @@ impl Egress {
         name: &str,
         route: &RouteConfig,
     ) -> Result<Runtime, String> {
-        let bind = |port: u16| async move {
-            TcpListener::bind(("127.0.0.1", port))
-                .await
-                .map_err(|error| format!("the route's port {port} is not free: {error}"))
-        };
-        let listener = bind(route.socks5_port).await?;
-        let http_listener = match route.http_port {
-            0 => None,
-            port => Some(bind(port).await?),
-        };
         let no_port = |error: std::io::Error| format!("no port for the route's daemon: {error}");
         let inner_port = free_port().map_err(no_port)?;
-        let inner_http_port = match http_listener {
-            Some(_) => Some(free_port().map_err(no_port)?),
-            None => None,
+        let inner_http_port = match route.http_port {
+            0 => None,
+            _ => Some(free_port().map_err(no_port)?),
         };
         // Closed until a pass finds the route up and its bus says the node runs.
         let dir = settings.egress.state_root().join(name);
@@ -460,13 +483,10 @@ impl Egress {
                 http: inner_http_port,
             },
         );
-        let mut tasks = vec![
-            tokio::spawn(gate::serve(listener, inner_port, gate.clone())),
-            tokio::spawn(gate::watch_bus(dir.join("tailscaled.sock"), gate.clone())),
-        ];
-        if let (Some(listener), Some(inner)) = (http_listener, inner_http_port) {
-            tasks.push(tokio::spawn(gate::serve(listener, inner, gate.clone())));
-        }
+        let tasks = vec![tokio::spawn(gate::watch_bus(
+            dir.join("tailscaled.sock"),
+            gate.clone(),
+        ))];
         Ok(Runtime {
             config: route.clone(),
             child: None,
@@ -924,6 +944,7 @@ impl Egress {
             proxy: proxy_url(route.socks5_port),
             http_proxy: (route.http_port != 0)
                 .then(|| format!("http://127.0.0.1:{}", route.http_port)),
+            listening: self.listening(name, route),
             exit_node,
             cause,
             since,

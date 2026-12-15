@@ -497,10 +497,14 @@ async fn a_route_without_its_key_starts_nothing_and_asks_once_a_minute() {
         !rig.dir.join("tailscaled.args").exists(),
         "no daemon was started"
     );
+    // Its port is the worker's already, and refuses.
+    assert!(state.listening.socks, "{state:?}");
+    assert_eq!(state.listening.http, None, "the route has no HTTP gate");
     assert!(
-        std::net::TcpStream::connect(("127.0.0.1", rig.port)).is_err(),
-        "the route's port is not even open"
+        std::net::TcpListener::bind(("127.0.0.1", rig.port)).is_err(),
+        "no other process can take the route's port"
     );
+    assert!(!gate_forwards(rig.port).await, "refused");
     let asked = rig
         .engine
         .lock()
@@ -747,4 +751,59 @@ async fn a_route_daemon_takes_the_wireguard_port_it_was_given_and_says_it_runs()
     assert!(args.contains("--port=41642"), "{args}");
     rig.egress.tick().await;
     assert!(status(&rig).daemon, "the route's daemon runs");
+}
+
+#[tokio::test]
+async fn a_route_whose_port_another_process_holds_never_opens_until_it_is_freed() {
+    let http_port = route_port();
+    let rig = rig_with(OnDown::FailClosed, &["home"], |r| r.http_port = http_port).await;
+    let squatter = std::net::TcpListener::bind(("127.0.0.1", http_port)).unwrap();
+    rig.egress.tick().await;
+    let state = status(&rig);
+    assert!(!state.up && !state.daemon, "{state:?}");
+    assert_eq!(
+        state.reason,
+        Some(format!("port {http_port} is held by another process"))
+    );
+    assert!(state.listening.socks, "the free port is held all the same");
+    assert_eq!(state.listening.http, Some(false));
+    assert!(!rig.dir.join("tailscaled.args").exists(), "no daemon");
+
+    // Freed: a later pass takes it, and the route starts.
+    drop(squatter);
+    start(&rig).await;
+    write_status(&rig.dir, &[("home", true, true)]).await;
+    rig.egress.tick().await;
+    let state = status(&rig);
+    assert!(state.up, "{state:?}");
+    assert_eq!(state.listening.http, Some(true));
+    assert!(gate_forwards(http_port).await);
+}
+
+#[tokio::test]
+async fn a_route_whose_port_changes_lets_go_of_the_old_one() {
+    let rig = rig(OnDown::FailClosed, &["home"]).await;
+    bring_up(&rig, &[("home", true, true)]).await;
+    assert!(status(&rig).up);
+    let old = rig.port;
+    let moved = route_port();
+    let mut next = (*rig.config.load_full()).clone();
+    next.egress.routes.get_mut("home").unwrap().socks5_port = moved;
+    rig.config.store(Arc::new(next));
+    rig.egress.tick().await;
+    let state = status(&rig);
+    assert!(!state.up, "down until the new daemon is up");
+    assert!(state.listening.socks, "the new port is held");
+    assert_eq!(state.proxy, format!("socks5h://127.0.0.1:{moved}"));
+    // As in `a_changed_state_folder_restarts_the_route_there`: a process another test starts
+    // at that moment can inherit the old listener for a while.
+    let mut free = false;
+    for _ in 0..100 {
+        if std::net::TcpListener::bind(("127.0.0.1", old)).is_ok() {
+            free = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(free, "the old port is free");
 }

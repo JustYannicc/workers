@@ -136,9 +136,15 @@ async fn closed(mut open: watch::Receiver<Option<Instant>>) {
     }
 }
 
-/// Forwards each connection to the daemon's own proxy while the gate is open; refuses it
-/// otherwise, and cuts it when the gate closes.
-pub async fn serve(listener: TcpListener, inner_port: u16, gate: Arc<Gate>) {
+/// Where a connection to a route's port goes: whether the route's gate is open, and the daemon's
+/// own proxy port behind it. `None` while the route has no daemon.
+pub type Upstream = Arc<dyn Fn() -> Option<(watch::Receiver<Option<Instant>>, u16)> + Send + Sync>;
+
+/// Forwards each connection to the daemon's own proxy while the route's gate is open; refuses
+/// it otherwise (no daemon yet, or the route down), and cuts it when the gate closes. The
+/// listener is bound as soon as the route is defined, so the port is the worker's before the
+/// route ever comes up.
+pub async fn serve(listener: TcpListener, upstream: Upstream) {
     loop {
         let client = match listener.accept().await {
             Ok((client, _)) => client,
@@ -149,11 +155,11 @@ pub async fn serve(listener: TcpListener, inner_port: u16, gate: Arc<Gate>) {
                 continue;
             }
         };
-        let open = gate.subscribe();
-        if !is_open(&open.borrow()) {
+        let Some((open, inner_port)) = upstream().filter(|(open, _)| is_open(&open.borrow()))
+        else {
             drop(client);
             continue;
-        }
+        };
         tokio::spawn(forward(client, inner_port, open));
     }
 }

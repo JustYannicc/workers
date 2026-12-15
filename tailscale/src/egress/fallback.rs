@@ -3,18 +3,22 @@
 //! up they pass each connection to the route's daemon, exactly as its own gates do, and cut it
 //! when the route goes down. While it is down they are a plain direct proxy ([`super::direct`]).
 //! A route's own gates stay fail-closed whatever its fallback gates do.
+//!
+//! Their ports are bound as soon as the route has both set, whether or not a worker uses the
+//! route with `direct` yet, so no other local process can take them first; while none does, they
+//! refuse every connection.
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tokio::net::TcpListener;
-use tokio::sync::watch;
 use tokio::task::JoinHandle;
-use tokio::time::Instant;
 
 use super::assignments::file::{Ports, direct_routes};
 use super::config::EgressConfig;
+use super::gate::Upstream;
 use super::{direct, gate};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,12 +27,9 @@ pub enum Kind {
     Http,
 }
 
-/// Where a fallback gate sends a connection while its route is up: whether the route's gate is
-/// open, and the daemon's own proxy port. `None` while the route has no daemon.
-pub type Upstream = Arc<dyn Fn() -> Option<(watch::Receiver<Option<Instant>>, u16)> + Send + Sync>;
-
-/// Serves a fallback gate: through the route while its gate is open, straight out otherwise.
-pub async fn serve(listener: TcpListener, kind: Kind, upstream: Upstream) {
+/// Serves a fallback gate: refused while `active` is false (no worker uses the route with
+/// `direct`), else through the route while its gate is open and straight out otherwise.
+pub async fn serve(listener: TcpListener, kind: Kind, upstream: Upstream, active: Arc<AtomicBool>) {
     loop {
         let client = match listener.accept().await {
             Ok((client, _)) => client,
@@ -38,6 +39,10 @@ pub async fn serve(listener: TcpListener, kind: Kind, upstream: Upstream) {
                 continue;
             }
         };
+        if !active.load(Ordering::SeqCst) {
+            drop(client);
+            continue;
+        }
         let through = upstream().filter(|(open, _)| gate::is_open(&open.borrow()));
         tokio::spawn(async move {
             match (through, kind) {
@@ -49,8 +54,8 @@ pub async fn serve(listener: TcpListener, kind: Kind, upstream: Upstream) {
     }
 }
 
-/// A route's running fallback gates: their ports and their listeners.
-type Running = (Ports, Vec<JoinHandle<()>>);
+/// A route's bound fallback gates: their ports, whether they serve, and their listeners.
+type Running = (Ports, Arc<AtomicBool>, Vec<JoinHandle<()>>);
 
 /// The fallback gates that run, by route.
 #[derive(Default)]
@@ -61,32 +66,34 @@ pub struct Fallbacks {
 }
 
 impl Fallbacks {
-    /// Runs the fallback gates of every route some worker uses with `on_down: direct`, and
-    /// stops the rest. `upstream` gives a route's way through its daemon.
+    /// Binds the fallback gates of every route that has both their ports, serving those some
+    /// worker uses with `on_down: direct` and refusing on the rest, and releases the ports of
+    /// routes that no longer have them. `upstream` gives a route's way through its daemon.
     pub async fn reconcile(
         &self,
         settings: &EgressConfig,
         upstream: impl Fn(&str, Kind) -> Upstream,
     ) {
-        let wanted: BTreeMap<String, Ports> = direct_routes(settings)
-            .into_iter()
-            .filter_map(|name| {
-                let route = settings.routes.get(&name)?;
+        let direct = direct_routes(settings);
+        let wanted: BTreeMap<String, Ports> = settings
+            .routes
+            .iter()
+            .filter_map(|(name, route)| {
                 let ports = Ports {
                     socks5_port: route.direct_socks5_port,
                     http_port: route.direct_http_port,
                 };
-                (ports.socks5_port != 0 && ports.http_port != 0).then_some((name, ports))
+                (ports.socks5_port != 0 && ports.http_port != 0).then(|| (name.clone(), ports))
             })
             .collect();
         let mut running = self.running.lock().await;
         let stale: Vec<String> = running
             .iter()
-            .filter(|(name, (ports, _))| wanted.get(*name) != Some(ports))
+            .filter(|(name, (ports, _, _))| wanted.get(*name) != Some(ports))
             .map(|(name, _)| name.clone())
             .collect();
         for name in stale {
-            let (_, tasks) = running.remove(&name).expect("listed above");
+            let (_, _, tasks) = running.remove(&name).expect("listed above");
             // Their ports are free again before anything binds them.
             for task in tasks {
                 task.abort();
@@ -94,17 +101,30 @@ impl Fallbacks {
             }
         }
         for (name, ports) in wanted {
-            if running.contains_key(&name) {
+            let serves = direct.contains(&name);
+            if let Some((_, active, _)) = running.get(&name) {
+                active.store(serves, Ordering::SeqCst);
                 continue;
             }
             match bind(ports).await {
                 Ok((socks, http)) => {
                     self.failed.lock().unwrap().remove(&name);
+                    let active = Arc::new(AtomicBool::new(serves));
                     let tasks = vec![
-                        tokio::spawn(serve(socks, Kind::Socks5, upstream(&name, Kind::Socks5))),
-                        tokio::spawn(serve(http, Kind::Http, upstream(&name, Kind::Http))),
+                        tokio::spawn(serve(
+                            socks,
+                            Kind::Socks5,
+                            upstream(&name, Kind::Socks5),
+                            active.clone(),
+                        )),
+                        tokio::spawn(serve(
+                            http,
+                            Kind::Http,
+                            upstream(&name, Kind::Http),
+                            active.clone(),
+                        )),
                     ];
-                    running.insert(name, (ports, tasks));
+                    running.insert(name, (ports, active, tasks));
                 }
                 Err(reason) => {
                     let previous = self
@@ -123,7 +143,7 @@ impl Fallbacks {
 
 impl Drop for Fallbacks {
     fn drop(&mut self) {
-        for (_, tasks) in self.running.get_mut().values() {
+        for (_, _, tasks) in self.running.get_mut().values() {
             for task in tasks {
                 task.abort();
             }
@@ -145,6 +165,8 @@ mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpStream;
+    use tokio::sync::watch;
+    use tokio::time::Instant;
 
     /// A server that answers each connection with `banner`, then with the request it read
     /// (up to the end of its head), and closes.
@@ -172,9 +194,13 @@ mod tests {
     }
 
     async fn gate(kind: Kind, upstream: Upstream) -> u16 {
+        gate_with(kind, upstream, Arc::new(AtomicBool::new(true))).await
+    }
+
+    async fn gate_with(kind: Kind, upstream: Upstream, active: Arc<AtomicBool>) -> u16 {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        tokio::spawn(serve(listener, kind, upstream));
+        tokio::spawn(serve(listener, kind, upstream, active));
         port
     }
 
@@ -261,6 +287,25 @@ mod tests {
     async fn a_route_without_a_daemon_is_down() {
         let site = banner_server("direct\r\n").await;
         let socks = gate(Kind::Socks5, Arc::new(|| None)).await;
+        let (stream, codes) = socks_connect(socks, site).await;
+        assert_eq!(codes, [0, 0]);
+        assert!(finish(stream).await.starts_with("direct"));
+    }
+
+    #[tokio::test]
+    async fn a_bound_gate_no_worker_uses_with_direct_refuses() {
+        let site = banner_server("direct\r\n").await;
+        let active = Arc::new(AtomicBool::new(false));
+        let socks = gate_with(Kind::Socks5, Arc::new(|| None), active.clone()).await;
+        let mut stream = TcpStream::connect(("127.0.0.1", socks)).await.unwrap();
+        let _ = stream.write_all(&[5, 1, 0]).await;
+        assert_eq!(
+            read_all(stream).await,
+            "",
+            "refused: closed without a reply"
+        );
+
+        active.store(true, Ordering::SeqCst);
         let (stream, codes) = socks_connect(socks, site).await;
         assert_eq!(codes, [0, 0]);
         assert!(finish(stream).await.starts_with("direct"));
