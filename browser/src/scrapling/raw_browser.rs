@@ -57,7 +57,7 @@ const PLAYWRIGHT_ARGS: &[&str] = &[
     "--no-default-browser-check",
     "--disable-dev-shm-usage",
     "--disable-edgeupdater",
-    "--disable-features=AvoidUnnecessaryBeforeUnloadCheckSync,BoundaryEventDispatchTracksNodeRemoval,DestroyProfileOnBrowserClose,DialMediaRouteProvider,GlobalMediaControls,HttpsUpgrades,LensOverlay,MediaRouter,PaintHolding,ThirdPartyStoragePartitioning,Translate,AutoDeElevate,RenderDocument,OptimizationHints,msForceBrowserSignIn,msEdgeUpdateLaunchServicesPreferredVersion",
+    "--disable-features=AvoidUnnecessaryBeforeUnloadCheckSync,BoundaryEventDispatchTracksNodeRemoval,DestroyProfileOnBrowserClose,DialMediaRouteProvider,GlobalMediaControls,HttpsUpgrades,LensOverlay,MediaRouter,PaintHolding,Translate,AutoDeElevate,RenderDocument,OptimizationHints,msForceBrowserSignIn,msEdgeUpdateLaunchServicesPreferredVersion",
     "--enable-features=CDPScreenshotNewSurface",
     "--allow-pre-commit-input",
     "--disable-hang-monitor",
@@ -88,7 +88,7 @@ const PATCHRIGHT_ARGS: &[&str] = &[
     "--no-default-browser-check",
     "--disable-dev-shm-usage",
     "--disable-edgeupdater",
-    "--disable-features=AvoidUnnecessaryBeforeUnloadCheckSync,BoundaryEventDispatchTracksNodeRemoval,DestroyProfileOnBrowserClose,DialMediaRouteProvider,GlobalMediaControls,HttpsUpgrades,LensOverlay,MediaRouter,PaintHolding,ThirdPartyStoragePartitioning,Translate,AutoDeElevate,RenderDocument,OptimizationHints,msForceBrowserSignIn,msEdgeUpdateLaunchServicesPreferredVersion",
+    "--disable-features=AvoidUnnecessaryBeforeUnloadCheckSync,BoundaryEventDispatchTracksNodeRemoval,DestroyProfileOnBrowserClose,DialMediaRouteProvider,GlobalMediaControls,HttpsUpgrades,LensOverlay,MediaRouter,PaintHolding,Translate,AutoDeElevate,RenderDocument,OptimizationHints,msForceBrowserSignIn,msEdgeUpdateLaunchServicesPreferredVersion",
     "--enable-features=CDPScreenshotNewSurface",
     "--disable-hang-monitor",
     "--disable-prompt-on-repost",
@@ -160,13 +160,14 @@ const STEALTH_ARGS: &[&str] = &[
     "--disable-offer-store-unmasked-wallet-cards",
     "--disable-blink-features=AutomationControlled",
     "--disable-component-extensions-with-background-pages",
-    "--enable-features=NetworkService,NetworkServiceInProcess,TrustTokens,TrustTokensAlwaysAllowIssuance",
+    "--enable-features=NetworkService,TrustTokens,TrustTokensAlwaysAllowIssuance",
     "--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4",
-    "--disable-features=AudioServiceOutOfProcess,TranslateUI,BlinkGenPropertyTrees",
+    "--disable-features=TranslateUI,BlinkGenPropertyTrees",
 ];
 
 // CPython 3.12 set order with PYTHONHASHSEED=0, retained as an independent
-// frozen transcript assertion for the default stealth launch.
+// transcript assertion for the default stealth launch. The isolation
+// defaults are intentionally left to Chromium for both launch profiles.
 #[cfg(test)]
 const STEALTH_DEFAULT_ARGS: &[&str] = &[
     "--homepage=about:blank",
@@ -184,7 +185,6 @@ const STEALTH_DEFAULT_ARGS: &[&str] = &[
     "--disable-offer-upload-credit-cards",
     "--run-all-compositor-stages-before-draw",
     "--autoplay-policy=user-gesture-required",
-    "--enable-features=NetworkService,NetworkServiceInProcess,TrustTokens,TrustTokensAlwaysAllowIssuance",
     "--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4",
     "--accept-lang=en-US",
     "--use-mock-keychain",
@@ -198,16 +198,17 @@ const STEALTH_DEFAULT_ARGS: &[&str] = &[
     "--disable-client-side-phishing-detection",
     "--hide-scrollbars",
     "--enable-simple-cache-backend",
-    "--disable-features=AudioServiceOutOfProcess,TranslateUI,BlinkGenPropertyTrees",
     "--prerender-from-omnibox=disabled",
     "--test-type",
     "--disable-dev-shm-usage",
     "--metrics-recording-only",
+    "--disable-features=TranslateUI,BlinkGenPropertyTrees",
     "--disable-session-crashed-bubble",
     "--mute-audio",
     "--aggressive-cache-discard",
     "--lang=en-US",
     "--disable-voice-input",
+    "--enable-features=NetworkService,TrustTokens,TrustTokensAlwaysAllowIssuance",
     "--disable-blink-features=AutomationControlled",
     "--disable-breakpad",
     "--disable-cookie-encryption",
@@ -2886,7 +2887,26 @@ mod tests {
     }
 
     #[test]
-    fn stealth_launch_order_matches_the_frozen_worker() {
+    fn local_launch_profiles_keep_chromium_isolation_defaults() {
+        let options = RawBrowserOptions::from_payload(&json!({})).unwrap();
+        let path = Path::new("chromium");
+        for stealth in [false, true] {
+            let command = launch_command(path, path, &options, stealth, None, false).unwrap();
+            for flag in command.get_args() {
+                let value = flag.to_string_lossy();
+                for feature in [
+                    "ThirdPartyStoragePartitioning",
+                    "AudioServiceOutOfProcess",
+                    "NetworkServiceInProcess",
+                ] {
+                    assert!(!value.contains(feature), "{value}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn stealth_launch_preserves_order_with_chromium_isolation_defaults() {
         let options = RawBrowserOptions::from_payload(&json!({})).unwrap();
         let command = launch_command(
             Path::new("/bin/true"),
