@@ -209,8 +209,12 @@ pub fn accepting_uid(table: &str, gate: u16, ours: u16) -> Option<u32> {
     }
     table.lines().skip(1).find_map(|line| {
         let fields: Vec<&str> = line.split_whitespace().collect();
-        let (local, remote, state, uid) =
-            (fields.get(1)?, fields.get(2)?, fields.get(3)?, fields.get(7)?);
+        let (local, remote, state, uid) = (
+            fields.get(1)?,
+            fields.get(2)?,
+            fields.get(3)?,
+            fields.get(7)?,
+        );
         if *state == LISTEN || endpoint(local)? != gate || endpoint(remote)? != ours {
             return None;
         }
@@ -282,14 +286,30 @@ mod tests {
 
     #[test]
     fn the_gate_side_of_the_fronts_connection_is_found_with_its_uid() {
-        assert_eq!(accepting_uid(TCP, 1055, 54321), Some(1001), "not our own end");
+        assert_eq!(
+            accepting_uid(TCP, 1055, 54321),
+            Some(1001),
+            "not our own end"
+        );
         assert_eq!(accepting_uid(TCP, 1055, 54322), Some(0), "not accepted yet");
-        assert_eq!(accepting_uid(TCP, 1055, 54323), None, "127.0.0.2 is not the gate");
+        assert_eq!(
+            accepting_uid(TCP, 1055, 54323),
+            None,
+            "127.0.0.2 is not the gate"
+        );
         assert_eq!(accepting_uid(TCP, 1056, 54321), None, "another gate port");
-        assert_eq!(accepting_uid(TCP, 1055, 1055), None, "a connection to itself");
+        assert_eq!(
+            accepting_uid(TCP, 1055, 1055),
+            None,
+            "a connection to itself"
+        );
         assert_eq!(accepting_uid(TCP6, 1055, 54324), Some(1000), "mapped IPv4");
         assert_eq!(accepting_uid(TCP6, 1055, 54325), Some(0), "closed: uid 0");
-        assert_eq!(accepting_uid(TCP6, 1055, 0), None, "a listener is no connection");
+        assert_eq!(
+            accepting_uid(TCP6, 1055, 0),
+            None,
+            "a listener is no connection"
+        );
     }
 
     #[test]

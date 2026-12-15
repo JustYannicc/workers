@@ -24,7 +24,11 @@ pub fn ignored() -> u64 {
             libc::sigaction(signal, std::ptr::null(), &raw mut old) == 0
                 && old.sa_sigaction == libc::SIG_IGN
         };
-        if ignoring { bits | 1 << (signal - 1) } else { bits }
+        if ignoring {
+            bits | 1 << (signal - 1)
+        } else {
+            bits
+        }
     })
 }
 
@@ -34,7 +38,9 @@ pub fn ignored() -> u64 {
 pub fn ignore(bits: u64) -> std::io::Result<()> {
     for signal in HANDLED {
         // SAFETY: signal(2) setting SIG_IGN, which is async-signal-safe.
-        if bits & 1 << (signal - 1) != 0 && unsafe { libc::signal(signal, libc::SIG_IGN) } == libc::SIG_ERR {
+        if bits & 1 << (signal - 1) != 0
+            && unsafe { libc::signal(signal, libc::SIG_IGN) } == libc::SIG_ERR
+        {
             return Err(std::io::Error::last_os_error());
         }
     }
