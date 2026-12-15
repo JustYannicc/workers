@@ -13,6 +13,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::assignments::retired::Role;
 use super::config::{OnDown, RouteConfig};
 use super::{Egress, RouteState};
 use crate::configuration::config_id;
@@ -163,9 +164,9 @@ pub(super) fn proxy_ports_of(route: &RouteConfig) -> [u16; 4] {
 }
 
 /// The first port from `first` up that `taken` does not hold. Callers put in `taken` every port
-/// a route holds and [`Egress::reserved_ports`]: those the last assignments file still names
-/// for another route, or retired from one less than ten minutes ago or before its workers
-/// restarted.
+/// a route holds and [`Egress::reserved_ports`] for the route and gate being given one: those the
+/// assignments file names for another route or gate, those retired from one and still kept,
+/// and those a running launcher relays to for another.
 pub(super) fn free_from(first: u16, taken: &HashSet<u16>) -> u16 {
     (first..=u16::MAX)
         .find(|p| !taken.contains(p))
@@ -246,19 +247,28 @@ pub async fn set(egress: &Egress, input: SetInput) -> Result<RouteSummary, Strin
     }
     proxy_ports.insert(route.direct_socks5_port);
     proxy_ports.insert(route.direct_http_port);
-    // Ports a launcher started from the last file written may still relay to, for another route.
-    let reserved = egress.reserved_ports(&name);
-    for (field, port) in [
-        ("socks5_port", input.socks5_port),
-        ("http_port", input.http_port),
+    // A port the route does not have yet, asked for or picked, must not be one a launcher may
+    // still relay to for another route or gate ([`Egress::reserved_ports`]); a port it keeps is
+    // not looked up, so a change of anything else never waits on that.
+    let unavailable = |error: String| format!("unavailable: {error}; nothing was changed");
+    for (role, asked, current) in [
+        (Role::Socks5, input.socks5_port, route.socks5_port),
+        (Role::Http, input.http_port, route.http_port),
     ] {
-        if let Some(port) = port.filter(|p| *p != 0 && reserved.contains(p)) {
+        let Some(port) = asked.filter(|p| *p != 0 && *p != current) else {
+            continue;
+        };
+        if egress
+            .reserved_ports(&name, role)
+            .map_err(unavailable)?
+            .contains(&port)
+        {
             return Err(format!(
-                "invalid_request: {field} {port} belongs to another route, or did until recently and a worker started from then may still use it; pick another; nothing was changed"
+                "invalid_request: {} {port} belongs to another route or gate, or did until recently and a worker started from then may still use it; pick another; nothing was changed",
+                role.field()
             ));
         }
     }
-    proxy_ports.extend(&reserved);
     route.exit_nodes = exit_nodes;
     if let Some(on_down) = input.on_down {
         route.on_down = on_down;
@@ -270,7 +280,14 @@ pub async fn set(egress: &Egress, input: SetInput) -> Result<RouteSummary, Strin
     route.socks5_port = match input.socks5_port {
         Some(port) => port,
         None if route.socks5_port != 0 => route.socks5_port,
-        None => free_from(FIRST_PROXY_PORT, &proxy_ports),
+        None => {
+            proxy_ports.extend(
+                egress
+                    .reserved_ports(&name, Role::Socks5)
+                    .map_err(unavailable)?,
+            );
+            free_from(FIRST_PROXY_PORT, &proxy_ports)
+        }
     };
     route.wireguard_port = match input.wireguard_port {
         Some(port) => port,

@@ -2,7 +2,9 @@
 //! launcher writes them as a small file of its own, `egress-traffic/<worker>.json` beside the
 //! assignments file, readable by this user only, in a folder every routed worker's namespace
 //! masks, and `assignments::list` reads it. `running` is written as the launcher starts the
-//! worker and set to null as it exits.
+//! worker and set to null as it exits normally; a launcher that is killed outright (SIGKILL, a
+//! host that stops) leaves it, which [`Running::stale`] tells by its launcher's pid being gone.
+//! The gate ports a running launcher relays to stay reserved for its route while it runs.
 //!
 //! A file rather than a call over the engine: the launcher would otherwise have to connect to
 //! the engine as a worker of its own, for every routed worker, to report four numbers. A file
@@ -45,6 +47,41 @@ pub struct Running {
     pub on_down: super::WhenDown,
     /// Unix seconds when its launcher started it.
     pub since: u64,
+    /// The gate ports its proxy front relays to: the SOCKS5 one, then the HTTP one (its route's
+    /// own gates with `on_down: fail`, its fallback gates with `direct`).
+    #[serde(default)]
+    pub ports: Vec<u16>,
+    /// The pid of its launcher on the host, outside the namespace.
+    #[serde(default)]
+    pub pid: Option<u32>,
+}
+
+impl Running {
+    /// Its launcher is gone without saying so: the pid it recorded runs nothing now.
+    pub fn stale(&self) -> bool {
+        self.pid.is_some_and(|pid| !alive(pid))
+    }
+}
+
+/// Whether a process `pid` exists (of any user).
+pub fn alive(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        let Ok(pid) = libc::pid_t::try_from(pid) else {
+            return false;
+        };
+        if pid <= 0 {
+            return false;
+        }
+        // SAFETY: kill(2) with signal 0 only checks that the process exists.
+        let sent = unsafe { libc::kill(pid, 0) } == 0;
+        sent || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        true
+    }
 }
 
 /// The file: the counts, and what the launcher applied while the worker runs.
@@ -80,6 +117,29 @@ pub fn read(assignments: &Path, worker: &str) -> Option<Traffic> {
 /// running it routed (or wrote nothing that can be read).
 pub fn running(assignments: &Path, worker: &str) -> Option<Running> {
     read_file(assignments, worker).and_then(|w| w.running)
+}
+
+/// Every worker whose launcher says it runs it routed and is still there (not [`Running::stale`]),
+/// in name order.
+pub fn all_running(assignments: &Path) -> Vec<(String, Running)> {
+    let dir = assignments
+        .parent()
+        .unwrap_or(Path::new("."))
+        .join(DIR_NAME);
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut found: Vec<(String, Running)> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let worker = name.strip_suffix(".json")?.to_string();
+            let running = read_file(assignments, &worker)?.running?;
+            (!running.stale()).then_some((worker, running))
+        })
+        .collect();
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+    found
 }
 
 /// Says, in an existing file, that no launcher runs `worker` routed: for a launcher that starts
@@ -135,11 +195,18 @@ mod tests {
             route: "home".into(),
             on_down: super::super::WhenDown::Fail,
             since: 7,
+            ports: vec![1055, 1056],
+            pid: Some(std::process::id()),
         };
         write(&assignments, "scraper", &traffic, Some(&started)).unwrap();
         assert_eq!(read(&assignments, "scraper"), Some(traffic.clone()));
-        assert_eq!(running(&assignments, "scraper"), Some(started));
+        assert_eq!(running(&assignments, "scraper"), Some(started.clone()));
+        assert_eq!(
+            all_running(&assignments),
+            [("scraper".to_string(), started)]
+        );
         write(&assignments, "scraper", &traffic, None).unwrap();
+        assert!(all_running(&assignments).is_empty());
         assert_eq!(running(&assignments, "scraper"), None, "stopped");
         assert_eq!(read(&assignments, "scraper"), Some(traffic));
         #[cfg(unix)]
@@ -151,5 +218,25 @@ mod tests {
             assert_eq!(mode(file.parent().unwrap()), 0o700);
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_running_entry_whose_launcher_is_gone_is_stale() {
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let gone = child.id();
+        child.wait().unwrap();
+        let applied = |pid| Running {
+            route: "home".into(),
+            on_down: super::super::WhenDown::Fail,
+            since: 7,
+            ports: vec![1055, 1056],
+            pid,
+        };
+        assert!(applied(Some(gone)).stale());
+        assert!(!applied(Some(std::process::id())).stale());
+        assert!(
+            !applied(None).stale(),
+            "a launcher that did not say cannot be judged"
+        );
     }
 }

@@ -291,12 +291,15 @@ pub fn run_outer(routed: Routed) -> ExitCode {
             }
         });
 
-        // What this launcher applied, written with the counts from the first tick on, so
-        // `assignments::list` can set it beside the assignment.
+        // What this launcher applied, the gate ports it relays to and its own pid, written with
+        // the counts from the first tick on: `assignments::list` sets it beside the assignment,
+        // and the tailscale worker gives those ports to no other route or gate while it runs.
         let applied = Running {
             route: way.route.clone(),
             on_down: way.on_down,
             since: outside.front.stats.snapshot().since,
+            ports: vec![way.ports.socks5_port, way.ports.http_port],
+            pid: Some(std::process::id()),
         };
         let counts = {
             let (outside, assignments, worker, applied) = (

@@ -9,6 +9,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use super::retired::Role;
 use super::traffic::{self, Running, Traffic};
 use super::{Assignment, WhenDown, problem, refuse_routed_caller};
 use crate::egress::Egress;
@@ -57,11 +58,23 @@ pub struct AssignmentEntry {
     /// What its proxies carried since it last started, as its launcher counted it; null when
     /// there is no count (not started since it was assigned, or not routed).
     pub traffic: Option<Traffic>,
-    /// The way out its running launcher actually applied (`route`, `on_down`, and `since`, when
-    /// it started), as the launcher wrote it; null while no launcher runs it routed. When it
-    /// differs from `route` and `on_down` above, the worker still runs the old way: a restart is
-    /// pending, or the worker was started otherwise. This worker only reports it.
-    pub running: Option<Running>,
+    /// The way out its running launcher actually applied (`route`, `on_down`, `since` when it
+    /// started, the gate `ports` it relays to and its launcher's host `pid`), as the launcher
+    /// wrote it; null while no launcher runs it routed. When it differs from `route` and
+    /// `on_down` above, the worker still runs the old way: a restart is pending, or the worker
+    /// was started otherwise. `stale` is true when the launcher's pid is gone: it was killed
+    /// outright (or the host stopped) and never cleared this. This worker only reports it.
+    pub running: Option<RunningEntry>,
+}
+
+/// What a worker's launcher applied, and whether that launcher is still there.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct RunningEntry {
+    #[serde(flatten)]
+    pub applied: Running,
+    /// Its launcher's pid runs nothing now: it was killed without clearing this, and the worker
+    /// is not running routed this way.
+    pub stale: bool,
 }
 
 /// A route's state, in a word.
@@ -128,10 +141,20 @@ fn entry(egress: &Egress, worker: &str, assignment: &Assignment) -> AssignmentEn
         allow_direct: assignment.allow_direct.clone(),
         route_exists: exists,
         state,
-        error: problem(&settings.egress, worker, assignment),
+        error: problem(&settings.egress, worker, assignment).or_else(|| {
+            egress.held_back(&assignment.route).map(|why| {
+                format!(
+                    "egress.assignments.{worker}: egress route `{}` is held back: {why}",
+                    assignment.route
+                )
+            })
+        }),
         restart_pending: egress.pending_restarts().iter().any(|w| w == worker),
         traffic: traffic::read(egress.assignments_file(), worker),
-        running: traffic::running(egress.assignments_file(), worker),
+        running: traffic::running(egress.assignments_file(), worker).map(|applied| RunningEntry {
+            stale: applied.stale(),
+            applied,
+        }),
     }
 }
 
@@ -189,16 +212,23 @@ pub async fn set(egress: &Egress, input: AssignInput) -> Result<AssignmentEntry,
             .values()
             .flat_map(proxy_ports_of)
             .collect();
-        taken.extend(egress.reserved_ports(&assignment.route));
-        let mut pick = |current: u16| {
+        // Each fallback gate is given a port no launcher may still relay to for another route
+        // or gate, this route's own gates included.
+        let mut pick = |current: u16, role: Role| -> Result<u16, String> {
             if current != 0 {
-                return current;
+                return Ok(current);
             }
-            let port = free_from(FIRST_PROXY_PORT, &taken);
+            let reserved = egress
+                .reserved_ports(&assignment.route, role)
+                .map_err(|error| format!("unavailable: {error}; nothing was changed"))?;
+            let port = free_from(FIRST_PROXY_PORT, &taken.union(&reserved).copied().collect());
             taken.insert(port);
-            port
+            Ok(port)
         };
-        let ports = (pick(route.direct_socks5_port), pick(route.direct_http_port));
+        let ports = (
+            pick(route.direct_socks5_port, Role::DirectSocks5)?,
+            pick(route.direct_http_port, Role::DirectHttp)?,
+        );
         let route = next
             .egress
             .routes

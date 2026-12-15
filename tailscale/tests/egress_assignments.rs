@@ -615,6 +615,113 @@ async fn a_port_a_route_let_go_of_is_not_handed_to_another_while_a_launcher_may_
 }
 
 #[tokio::test]
+async fn a_moved_gate_port_does_not_come_back_as_the_same_routes_fallback_gate() {
+    let rig = rig_with(home(1055, 1056));
+    assignments::set(&rig.egress, assign("scraper", "home", None))
+        .await
+        .unwrap();
+    reload(&rig);
+    pass(&rig).await;
+    // `home` moves; scraper's launcher (`on_down: fail`) still relays to 1055 and 1056.
+    let moved: routes::SetInput = serde_json::from_value(json!({
+        "route": "home", "exit_nodes": ["exit-1"], "socks5_port": 2055, "http_port": 2056
+    }))
+    .unwrap();
+    routes::set(&rig.egress, moved).await.unwrap();
+    reload(&rig);
+    pass(&rig).await;
+    // Its first `direct` worker gives it fallback gates: not 1055 or 1056, which would carry
+    // that launcher's traffic straight out while the route is down.
+    assignments::set(&rig.egress, assign("fetcher", "home", Some("direct")))
+        .await
+        .unwrap();
+    let saved = stored(&rig);
+    let fallback = (
+        saved["egress"]["routes"]["home"]["direct_socks5_port"].clone(),
+        saved["egress"]["routes"]["home"]["direct_http_port"].clone(),
+    );
+    assert_eq!(fallback, (json!(1057), json!(1058)));
+}
+
+#[tokio::test]
+async fn a_route_whose_port_is_still_kept_for_another_gate_is_held_back() {
+    let rig = rig_with(home(1055, 1056));
+    assignments::set(&rig.egress, assign("scraper", "home", None))
+        .await
+        .unwrap();
+    reload(&rig);
+    pass(&rig).await;
+    // By hand, around the functions: the route's SOCKS5 port moves and its old one becomes its
+    // fallback gate's.
+    let mut value = stored(&rig);
+    value["egress"]["routes"]["home"]["socks5_port"] = json!(2055);
+    value["egress"]["routes"]["home"]["direct_socks5_port"] = json!(1055);
+    value["egress"]["routes"]["home"]["direct_http_port"] = json!(1058);
+    rig.engine.lock().unwrap().config = Some(value);
+    reload(&rig);
+    pass(&rig).await;
+    let state = tailscale::egress::functions::status(
+        &rig.egress,
+        serde_json::from_value(json!({"route": "home"})).unwrap(),
+    )
+    .unwrap();
+    assert!(!state.up);
+    let why = state.reason.unwrap();
+    assert!(
+        why.starts_with("egress.routes.home.direct_socks5_port 1055 is still kept"),
+        "{why}"
+    );
+    let listed = assignments::list(&rig.egress, ListAssignmentsInput {});
+    let error = listed.assignments[0].error.clone().unwrap();
+    assert!(
+        error.contains("egress route `home` is held back"),
+        "{error}"
+    );
+    let written = file::read(rig.egress.assignments_file()).unwrap().unwrap();
+    assert!(
+        written
+            .way_out("scraper")
+            .unwrap()
+            .unwrap_err()
+            .contains("is held back"),
+        "the launcher refuses it"
+    );
+}
+
+#[tokio::test]
+async fn no_port_is_handed_out_while_the_file_cannot_be_read() {
+    let rig = rig_with(home(1055, 1056));
+    std::fs::create_dir_all(&rig.root).unwrap();
+    std::fs::write(rig.egress.assignments_file(), "{").unwrap();
+    let away: routes::SetInput = serde_json::from_value(json!({
+        "route": "away", "exit_nodes": ["exit-2"], "http_port": 0
+    }))
+    .unwrap();
+    let error = routes::set(&rig.egress, away).await.unwrap_err();
+    assert!(
+        error.starts_with("unavailable:") && error.contains("is not an assignments file"),
+        "{error}"
+    );
+    // A change that hands out no port goes through.
+    let same: routes::SetInput = serde_json::from_value(json!({
+        "route": "home", "exit_nodes": ["exit-3"]
+    }))
+    .unwrap();
+    routes::set(&rig.egress, same).await.unwrap();
+    // The worker replaces the damaged file, saying for ten minutes that the one before is
+    // unknown, and hands out nothing meanwhile.
+    pass(&rig).await;
+    let written = file::read(rig.egress.assignments_file()).unwrap().unwrap();
+    assert!(written.previous_unknown_since.is_some());
+    let again: routes::SetInput = serde_json::from_value(json!({
+        "route": "away", "exit_nodes": ["exit-2"], "http_port": 0
+    }))
+    .unwrap();
+    let error = routes::set(&rig.egress, again).await.unwrap_err();
+    assert!(error.contains("could not be read"), "{error}");
+}
+
+#[tokio::test]
 async fn the_way_out_a_running_launcher_applied_is_listed_beside_the_assignment() {
     use tailscale::egress::assignments::traffic::{self, Running, Traffic};
     let rig = rig_with(home(1055, 1056));
@@ -634,6 +741,8 @@ async fn the_way_out_a_running_launcher_applied_is_listed_beside_the_assignment(
         route: "home".into(),
         on_down: tailscale::egress::assignments::WhenDown::Fail,
         since: 42,
+        ports: vec![1055, 1056],
+        pid: Some(std::process::id()),
     };
     traffic::write(
         rig.egress.assignments_file(),
@@ -646,8 +755,27 @@ async fn the_way_out_a_running_launcher_applied_is_listed_beside_the_assignment(
         serde_json::to_value(assignments::list(&rig.egress, ListAssignmentsInput {})).unwrap();
     assert_eq!(
         listed["assignments"][0]["running"],
-        json!({"route": "home", "on_down": "fail", "since": 42})
+        json!({"route": "home", "on_down": "fail", "since": 42, "ports": [1055, 1056],
+               "pid": std::process::id(), "stale": false})
     );
+    // Its launcher killed outright, leaving the entry: listed as stale.
+    let mut gone = std::process::Command::new("true").spawn().unwrap();
+    let pid = gone.id();
+    gone.wait().unwrap();
+    let killed = Running {
+        pid: Some(pid),
+        ..applied.clone()
+    };
+    traffic::write(
+        rig.egress.assignments_file(),
+        "scraper",
+        &counts,
+        Some(&killed),
+    )
+    .unwrap();
+    let listed =
+        serde_json::to_value(assignments::list(&rig.egress, ListAssignmentsInput {})).unwrap();
+    assert_eq!(listed["assignments"][0]["running"]["stale"], true);
     // Stopped: nothing runs it routed.
     traffic::write(rig.egress.assignments_file(), "scraper", &counts, None).unwrap();
     let listed =

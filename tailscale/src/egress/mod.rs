@@ -194,6 +194,9 @@ pub struct Egress {
     daemons: Mutex<std::collections::HashSet<String>>,
     /// The launcher's file of assignments, kept in step with the settings.
     launch: LaunchFile,
+    /// Routes held back by the last pass, with why: a port of theirs is still kept for another
+    /// route or gate.
+    held: Mutex<BTreeMap<String, String>>,
     /// The fallback gates of routes used with `on_down: direct`.
     fallbacks: Fallbacks,
     /// Every defined route's gate ports, held whether or not the route runs.
@@ -232,6 +235,7 @@ impl Egress {
             gates: Arc::new(Mutex::new(HashMap::new())),
             daemons: Mutex::new(std::collections::HashSet::new()),
             launch: LaunchFile::new(assignments::file::path()),
+            held: Mutex::new(BTreeMap::new()),
             fallbacks: Fallbacks::default(),
             listeners: Listeners::default(),
             recoveries: Mutex::new(HashMap::new()),
@@ -274,16 +278,24 @@ impl Egress {
         self.launch.pending()
     }
 
-    /// The gate ports no route but `route` may be given now: those the assignments file last
-    /// written gives another route, and those it lists as retired from another route
-    /// ([`assignments::file::RetiredPort`]). Empty while there is no file to read.
-    pub fn reserved_ports(&self, route: &str) -> std::collections::HashSet<u16> {
-        let Ok(Some(file)) = assignments::file::read(self.assignments_file()) else {
-            return std::collections::HashSet::new();
-        };
-        file.reserved_ports(route, now_unix(), &self.pending_restarts())
-            .into_iter()
-            .collect()
+    /// The gate ports `route` may not be given in `role` now: those the assignments file gives
+    /// another route or role, those retired from another route or role, and those running
+    /// launchers relay to for another ([`assignments::retired`]). `Err`, naming why, while that
+    /// cannot be known: then no port is handed out.
+    pub fn reserved_ports(
+        &self,
+        route: &str,
+        role: assignments::retired::Role,
+    ) -> Result<std::collections::HashSet<u16>, String> {
+        self.launch
+            .reserved_ports(route, role)
+            .map(|ports| ports.into_iter().collect())
+    }
+
+    /// Why `route` is held back from running, if it is ([`LaunchFile::held_back`]), as the last
+    /// pass found.
+    pub fn held_back(&self, route: &str) -> Option<String> {
+        self.held.lock().unwrap().get(route).cloned()
     }
 
     /// Waits for the restarts a pass started, if any are under way.
@@ -393,8 +405,21 @@ impl Egress {
     /// One pass over every route: start what should run, stop what should not,
     /// read each daemon, steer its exit node, and publish what changed.
     pub async fn tick(&self) {
-        let settings = self.settings();
-        self.launch.sync(&settings.egress, &self.engine).await;
+        let mut settings = self.settings();
+        // A route one of whose ports is still kept for another route or gate does not run this
+        // pass, as if it were not in the settings, and says why.
+        let held = self.launch.held_back(&settings.egress);
+        let held_routes: Vec<(String, RouteConfig)> = held
+            .keys()
+            .filter_map(|name| settings.egress.routes.remove_entry(name))
+            .collect();
+        if !held.is_empty() {
+            tracing::warn!(?held, "egress routes held back");
+        }
+        *self.held.lock().unwrap() = held.clone();
+        self.launch
+            .sync(&settings.egress, &held, &self.engine)
+            .await;
         self.fallbacks
             .reconcile(
                 &settings.egress,
@@ -432,7 +457,9 @@ impl Egress {
             .await;
         {
             let mut states = self.states.write().unwrap();
-            states.retain(|name, _| settings.egress.routes.contains_key(name));
+            states.retain(|name, _| {
+                settings.egress.routes.contains_key(name) || held.contains_key(name)
+            });
             // A route whose settings changed starts over: down until its new daemon has its exit
             // node, so the new gate never forwards on the old daemon's word.
             for name in &restarted {
@@ -448,6 +475,16 @@ impl Egress {
                     (self.emit)(state.clone());
                 }
             }
+        }
+        for (name, route) in &held_routes {
+            self.publish(
+                name,
+                route,
+                None,
+                false,
+                held.get(name).cloned(),
+                Hint::default(),
+            );
         }
         for (name, route) in &settings.egress.routes {
             if !runtimes.contains_key(name) {

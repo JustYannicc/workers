@@ -8,7 +8,7 @@
 //! is in flight no second one starts for that worker, and after one fails the next waits 10 s,
 //! doubling up to 5 minutes, so a slow Compose is never asked to restart a worker over and over.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -21,6 +21,8 @@ use tokio::time::Instant;
 
 use super::file::{self, AssignmentsFile};
 use super::loosened::{self, Callers};
+use super::retired::{self, Holders, Role};
+use super::traffic;
 use crate::api::EngineCall;
 use crate::egress::config::EgressConfig;
 
@@ -79,6 +81,9 @@ pub struct LaunchFile {
     path: PathBuf,
     /// What this process last wrote, `written_at` left out; `None` until the first write.
     written: Mutex<Option<AssignmentsFile>>,
+    /// The file this process last wrote, whole: what a write replaces when the file on disk
+    /// cannot be read.
+    last: Mutex<Option<AssignmentsFile>>,
     /// Why the last write failed, logged once until it changes.
     failed: Mutex<Option<String>>,
     pending: Pending,
@@ -98,6 +103,7 @@ impl LaunchFile {
         Self {
             path,
             written: Mutex::new(None),
+            last: Mutex::new(None),
             failed: Mutex::new(None),
             pending: Arc::default(),
             changes: Mutex::new(0),
@@ -132,12 +138,69 @@ impl LaunchFile {
         self.pending.lock().unwrap().keys().cloned().collect()
     }
 
+    /// The file as it stands, or the one this process last wrote when it cannot be read; `Err`
+    /// when it cannot be read and this process wrote none.
+    fn current(&self) -> Result<Option<AssignmentsFile>, String> {
+        match file::read(&self.path) {
+            Ok(file) => Ok(file),
+            Err(error) => self.last.lock().unwrap().clone().map(Some).ok_or(error),
+        }
+    }
+
+    /// What keeps ports besides the file: pending restarts, and the ports running launchers
+    /// relay to.
+    fn with_holders<T>(&self, then: impl FnOnce(Holders) -> T) -> T {
+        let pending = self.pending();
+        let in_use = retired::in_use(&traffic::all_running(&self.path));
+        then(Holders {
+            pending: &pending,
+            in_use: &in_use,
+        })
+    }
+
+    /// The ports `route` may not be given in `role` now ([`AssignmentsFile::reserved_ports`]).
+    /// `Err`, naming why, while that cannot be known: the file cannot be read, or the one it
+    /// replaced could not be, less than ten minutes ago.
+    pub fn reserved_ports(&self, route: &str, role: Role) -> Result<BTreeSet<u16>, String> {
+        let now = now_unix();
+        let file = self.current().map_err(|error| {
+            format!("{error}; which gate ports launchers may still use is not known, so no port is handed out until it can be read")
+        })?;
+        let Some(file) = file else {
+            // Nothing was ever started from a file: only running launchers keep ports.
+            return Ok(self.with_holders(|holders| {
+                AssignmentsFile::default().reserved_ports(route, role, now, holders)
+            }));
+        };
+        if let Some(why) = file.unknown_previous(now) {
+            return Err(why);
+        }
+        Ok(self.with_holders(|holders| file.reserved_ports(route, role, now, holders)))
+    }
+
+    /// The routes in `settings` that may not run yet, with why ([`AssignmentsFile::held_back`]).
+    pub fn held_back(&self, settings: &EgressConfig) -> BTreeMap<String, String> {
+        match self.current() {
+            Ok(Some(file)) => {
+                self.with_holders(|holders| file.held_back(settings, now_unix(), holders))
+            }
+            _ => BTreeMap::new(),
+        }
+    }
+
     /// Writes the file when the settings differ from what this process last wrote (and once at
     /// start), marks every worker whose way out differs from the file it replaced as pending,
     /// and starts the pending restarts beside the pass when none are under way. A write that
-    /// fails is tried again on the next pass.
-    pub async fn sync(&self, settings: &EgressConfig, engine: &EngineCall) {
-        self.write(settings);
+    /// fails is tried again on the next pass. `settings` leaves out the routes held back
+    /// ([`LaunchFile::held_back`]), which `held` names with why: their workers' assignments are
+    /// written with that error.
+    pub async fn sync(
+        &self,
+        settings: &EgressConfig,
+        held: &BTreeMap<String, String>,
+        engine: &EngineCall,
+    ) {
+        self.write(settings, held);
         let restart = self
             .restart
             .clone()
@@ -146,37 +209,58 @@ impl LaunchFile {
         self.restart_pending(&restart, timeout);
     }
 
-    fn write(&self, settings: &EgressConfig) {
+    fn write(&self, settings: &EgressConfig, held: &BTreeMap<String, String>) {
         let state_root = match ensure_state_root(&settings.state_root()) {
             Ok(root) => root,
             Err(error) => return self.write_failed(format!("the routes' state folder: {error}")),
         };
-        let next = AssignmentsFile::from_settings(settings, state_root);
+        let mut next = AssignmentsFile::from_settings(settings, state_root);
+        for (worker, assignment) in &mut next.assignments {
+            if let Some(why) = held.get(&assignment.route) {
+                assignment.error = Some(format!(
+                    "egress.assignments.{worker}: egress route `{}` is held back: {why}",
+                    assignment.route
+                ));
+            }
+        }
         if self.written.lock().unwrap().as_ref() == Some(&next) {
             return;
         }
-        let before = match file::read(&self.path) {
-            Ok(before) => before,
-            Err(error) => {
-                tracing::warn!(%error, "replacing an unreadable egress assignments file");
-                None
-            }
+        let now = now_unix();
+        // The file being replaced, or this process's own last one when it cannot be read; when
+        // neither is there, which ports launchers may still use is not known for ten minutes.
+        let (before, unknown) = match file::read(&self.path) {
+            Ok(before) => (before, None),
+            Err(error) => match self.last.lock().unwrap().clone() {
+                Some(last) => {
+                    tracing::warn!(%error, "replacing an unreadable egress assignments file with what this worker last wrote");
+                    (Some(last), None)
+                }
+                None => {
+                    tracing::error!(%error, "replacing an unreadable egress assignments file: its retired ports are lost, so no gate port is handed out for ten minutes");
+                    (None, Some(now))
+                }
+            },
         };
         let mut stamped = next.clone();
-        stamped.written_at = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
+        stamped.written_at = now;
+        stamped.previous_unknown_since = unknown.or_else(|| {
+            before
+                .as_ref()
+                .and_then(|b| b.previous_unknown_since)
+                .filter(|since| now.saturating_sub(*since) < retired::RETIRE_SECONDS)
+        });
         // Ports launchers started from the file being replaced may still use.
         if let Some(before) = &before {
             stamped.retired_ports =
-                stamped.retire_from(before, stamped.written_at, &self.pending());
+                self.with_holders(|holders| stamped.retire_from(before, now, holders));
         }
         if let Err(error) = file::write(&self.path, &stamped) {
             return self.write_failed(error.to_string());
         }
         self.failed.lock().unwrap().take();
         *self.written.lock().unwrap() = Some(next);
+        *self.last.lock().unwrap() = Some(stamped.clone());
         if let (Some(before), Some(emit)) = (&before, &self.loosened) {
             loosened::raise(before, &stamped, stamped.written_at, &self.callers, emit);
         }
@@ -290,6 +374,13 @@ fn settle(
             }
         }
     }
+}
+
+fn now_unix() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 /// Creates the routes' state folder, readable by this user only, and gives its absolute path:
