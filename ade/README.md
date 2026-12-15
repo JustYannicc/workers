@@ -468,6 +468,25 @@ Renders are fenced by an ErrorBoundary and scoped under
 loadable assets. The `state` worker's `ui/` directory is the broad delivery
 reference; `cron/ui/` is the observer-activity renderer reference.
 
+## Optional registry update notes
+
+When a worker named `package-updates` is connected, the Workers page can show a
+reason beside Update. Implement the read-only function `package-updates::status`
+with an empty object as input. Return a report like this one.
+
+```json
+{
+  "checkedAt": "2026-06-05T08:00:00Z",
+  "packages": [
+    { "name": "sample", "current": "1.0.0", "latest": "1.1.0", "reason": "Waiting for compatibility review." }
+  ]
+}
+```
+
+The page checks once a minute while there are updates. It shows a dated note
+only for a unique match on container name, running version and update target.
+The report is optional. It never selects versions or prevents an update.
+
 ## Tech stack
 
 | Layer | Choice |
