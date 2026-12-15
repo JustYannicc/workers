@@ -605,9 +605,12 @@ refuses this host's own addresses when `block_host_networks` is enabled.
 
 `block_host_networks` defaults to `true`. `allow_host_networks` is an exact
 `host:port` exception list for an operator-controlled stand-in page, such as
-`127.0.0.1:43123`; it does not allow another port on the same host. The
-exception permits the named destination even when it is a protected address,
-so keep it narrow. `allowed_schemes` remains an independent navigation gate.
+`127.0.0.1:43123`; it does not allow another port on the same host. It permits
+the named protected address only on a direct filter route; the filter refuses
+to send it through an upstream proxy. Scrapling safe mode also checks its own
+destinations independently, so this interactive exception does not widen its
+policy. Keep exceptions narrow. `allowed_schemes` remains an independent
+navigation gate.
 
 The other interactive engines cannot be forced through this Chromium filter.
 With host filtering enabled, Lightpanda and Obscura sessions are refused, and

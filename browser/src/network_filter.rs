@@ -668,11 +668,20 @@ async fn proxy(client: &mut TcpStream, runtime: &FilterRuntime) -> Result<(), Pr
     let settings = runtime.settings();
     let allowlisted = settings.allows(&parsed);
     let resolved = resolve_target(&parsed, runtime, &settings, allowlisted).await?;
-    // Reject protected destinations before asking another worker to choose a
-    // route for them. The decision still happens before any socket is dialed.
+    // Ordinary protected destinations are refused before route lookup. Exact
+    // host exceptions can continue only to the direct-route decision; the
+    // upstream check below still prevents them from reaching another proxy.
     let route = runtime.route_for(&parsed.host).await?;
     let use_upstream = route.upstream.is_some()
         && !bypass_matches(runtime.bypass.as_deref(), &parsed.host, parsed.port);
+    if use_upstream
+        && let Some(reason) = blocked_address(resolved, runtime.addresses.load().as_ref())
+    {
+        return Err(ProxyError::new(
+            "403 Forbidden",
+            format!("protected destination cannot be sent to an upstream proxy: {reason}"),
+        ));
+    }
 
     if parsed.connect {
         let mut upstream = if use_upstream {
@@ -793,7 +802,7 @@ async fn resolve_target(
             }
         }
     }
-    if !allowlisted && let Some(policy) = runtime.strict_ssrf {
+    if let Some(policy) = runtime.strict_ssrf {
         for address in &resolved {
             if let Some(reason) = crate::ssrf::check_ip(address.ip(), &policy) {
                 return Err(ProxyError::new(
@@ -1434,11 +1443,22 @@ mod tests {
         route_lookup: Option<Arc<dyn RouteLookup>>,
         resolver: Arc<dyn Resolver>,
     ) -> Arc<NetworkFilter> {
+        filter_with_ssrf(settings, upstream, bypass, route_lookup, resolver, None).await
+    }
+
+    async fn filter_with_ssrf(
+        settings: FilterSettings,
+        upstream: Option<&str>,
+        bypass: Option<&str>,
+        route_lookup: Option<Arc<dyn RouteLookup>>,
+        resolver: Arc<dyn Resolver>,
+        strict_ssrf: Option<crate::ssrf::SsrfPolicy>,
+    ) -> Arc<NetworkFilter> {
         NetworkFilter::start(
             SettingsSource::Fixed(settings),
             upstream,
             bypass,
-            None,
+            strict_ssrf,
             route_lookup,
             resolver,
         )
@@ -1618,6 +1638,71 @@ mod tests {
         let mixed = proxy_get(&filter, "http://mixed.test:9/").await;
         assert!(mixed.starts_with("HTTP/1.1 403"), "{mixed}");
         assert_eq!(filter.refusals() as usize, targets.len() + 1);
+    }
+
+    #[tokio::test]
+    async fn allowlisted_loopback_is_never_sent_to_an_upstream_proxy() {
+        let (route_proxy_address, route_proxy_request) = local_response_server("200 OK").await;
+        let route_proxy = format!("http://{route_proxy_address}");
+        let lookup = Arc::new(QueueRouteLookup::new(vec![Ok(RouteDecision::Route {
+            _route: "private-network".to_string(),
+            proxy: route_proxy.clone(),
+        })]));
+        let resolver = Arc::new(TestResolver::new());
+        let route_filter = filter(
+            settings(
+                vec!["127.0.0.1:80".to_string()],
+                vec![route_proxy],
+                Some("route::resolve"),
+            ),
+            None,
+            None,
+            Some(lookup),
+            resolver,
+        )
+        .await;
+
+        let status = proxy_get(&route_filter, "http://127.0.0.1:80/allowlisted-local").await;
+        assert!(status.starts_with("HTTP/1.1 403"), "{status}");
+        assert!(!route_proxy_request.is_finished(), "proxy was reached");
+        route_proxy_request.abort();
+
+        let (manual_proxy_address, manual_proxy_request) = local_response_server("200 OK").await;
+        let manual_proxy = format!("http://{manual_proxy_address}");
+        let manual = filter(
+            settings(
+                vec!["127.0.0.1:80".to_string()],
+                vec![manual_proxy.clone()],
+                None,
+            ),
+            Some(&manual_proxy),
+            None,
+            None,
+            Arc::new(TestResolver::new()),
+        )
+        .await;
+        let status = proxy_get(&manual, "http://127.0.0.1:80/allowlisted-local").await;
+        assert!(status.starts_with("HTTP/1.1 403"), "{status}");
+        assert!(!manual_proxy_request.is_finished(), "proxy was reached");
+        manual_proxy_request.abort();
+    }
+
+    #[tokio::test]
+    async fn scrapling_safe_mode_does_not_inherit_the_interactive_host_allowlist() {
+        let filter = filter_with_ssrf(
+            settings(vec!["127.0.0.1:9".to_string()], Vec::new(), None),
+            None,
+            None,
+            None,
+            Arc::new(TestResolver::new()),
+            Some(crate::ssrf::SsrfPolicy {
+                allow_loopback: false,
+            }),
+        )
+        .await;
+
+        let status = proxy_get(&filter, "http://127.0.0.1:9/safe-mode").await;
+        assert!(status.starts_with("HTTP/1.1 403"), "{status}");
     }
 
     #[tokio::test]
@@ -1825,7 +1910,16 @@ mod tests {
             Ok(RouteDecision::Engine),
         ]));
         let resolver = Arc::new(TestResolver::new());
-        resolver.set("route-failure.test", vec![origin]);
+        resolver.sequence(
+            "route-failure.test",
+            vec![
+                vec![SocketAddr::new(
+                    "203.0.113.10".parse().unwrap(),
+                    origin.port(),
+                )],
+                vec![origin],
+            ],
+        );
         let filter = filter(
             settings(
                 vec![format!("route-failure.test:{}", origin.port())],
