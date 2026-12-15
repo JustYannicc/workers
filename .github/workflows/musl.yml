@@ -33,11 +33,13 @@ jobs:
         run: |
           python3 -B -m unittest discover -s .github/scripts -p test_musl.py
           python3 -I -c 'import runpy, os; runpy.run_path(".github/scripts/musl.py")["validate"](os.environ["WORKER"], os.environ["SOURCE"])'
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
-        with:
-          ref: ${{ inputs.source }}
-          path: source
-          persist-credentials: false
+      - name: Fetch only this repository's branch histories
+        run: |
+          git init --bare -q source
+          git -C source remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
+          git -C source config remote.origin.promisor true
+          git -C source config remote.origin.partialclonefilter blob:none
+          git -C source fetch --quiet --no-tags --filter=blob:none origin '+refs/heads/*:refs/remotes/origin/*'
       - name: Build isolated source tree
         run: |
           echo "::stop-commands::$(openssl rand -hex 32)"
@@ -103,6 +105,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          gh --version
           digest=$(sha256sum out/worker.bin | cut -d' ' -f1)
           tag="musl-$WORKER-$SOURCE-$REVISION-$digest"
           gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$REVISION" --prerelease --latest=false \

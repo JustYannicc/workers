@@ -2,7 +2,9 @@
 import argparse
 import hashlib
 from pathlib import Path
+import platform
 import re
+import struct
 import subprocess
 import tempfile
 import uuid
@@ -26,18 +28,67 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def check_source(git, source):
+    if subprocess.check_output([*git, "rev-parse", "--verify", source + "^{commit}"], text=True).strip() != source:
+        raise ValueError("expected a commit")
+    # Only refs fetched from refs/heads/* qualify, never tags or pull requests.
+    branches = subprocess.check_output([*git, "for-each-ref", "--contains", source, "--format=%(refname)",
+                                        "refs/remotes/origin/"], text=True)
+    if not branches.strip():
+        raise ValueError("source must belong to a branch of this repository")
+
+
+def check_binary(binary):
+    # Parse ELF64 headers as data, without loading the build output. Static
+    # PIE can have PT_DYNAMIC but must have neither PT_INTERP nor DT_NEEDED.
+    with binary.open("rb") as file:
+        size = binary.stat().st_size
+
+        def read(offset, count):
+            if offset + count > size:
+                raise ValueError("truncated ELF")
+            file.seek(offset)
+            return file.read(count)
+
+        head = read(0, 64)
+        kind, machine = struct.unpack_from("<HH", head, 16)
+        if head[:7] != b"\x7fELF\x02\x01\x01" or machine != 62 or kind not in (2, 3):
+            raise ValueError("expected an x86-64 Linux executable")
+        offset, = struct.unpack_from("<Q", head, 32)
+        width, count = struct.unpack_from("<HH", head, 54)
+        if width != 56 or not 0 < count <= 256:
+            raise ValueError("invalid program header table")
+        executable = False
+        for i in range(count):
+            typ, flags, start, _, _, length, _, _ = struct.unpack("<IIQQQQQQ", read(offset + width*i, width))
+            if start + length > size:
+                raise ValueError("invalid segment")
+            if typ == 1 and flags & 1 and length:
+                executable = True
+            if typ == 3:
+                raise ValueError("unexpected dynamic interpreter")
+            if typ == 2:
+                if length > 65536 or length % 16:
+                    raise ValueError("invalid dynamic section")
+                if any(tag == 1 for tag, _ in struct.iter_unpack("<QQ", read(start, length))):
+                    raise ValueError("unexpected dynamic dependency")
+        if not executable:
+            raise ValueError("missing executable segment")
+
+
 def manifest(worker, source, revision, binary):
     validate(worker, source)
     validate(worker, revision)
-    return dict(worker=worker, source=source, workflow=revision, target=TARGET,
+    check_binary(binary)
+    gh = subprocess.check_output(["gh", "--version"], text=True).splitlines()[0].split()[2]
+    return dict(tools={"python": platform.python_version(), "gh": gh}, worker=worker, source=source, workflow=revision, target=TARGET,
                 recipe=digest(Path(__file__)), sha256=digest(binary))
 
 
 def build(repo, worker, source, output):
     validate(worker, source)
     git = ["git", "-C", str(repo)]
-    if subprocess.check_output([*git, "rev-parse", "--verify", source + "^{commit}"], text=True).strip() != source:
-        raise ValueError("expected a commit")
+    check_source(git, source)
     epoch = subprocess.check_output([*git, "show", "-s", "--format=%ct", source], text=True).strip()
     volume = "worker-" + uuid.uuid4().hex
     run = ["docker", "run", "--rm", "--platform", "linux/amd64", "-v", volume + ":/src",
@@ -82,9 +133,7 @@ def build(repo, worker, source, output):
                 } >&2
                 cat "/target/$TARGET/release/$WORKER"
             """], stdout=result, check=True)
-        with output.open("rb") as built:
-            if built.read(4) != b"\x7fELF":
-                raise ValueError("expected a Linux executable")
+        check_binary(output)
     finally:
         subprocess.run(["docker", "volume", "rm", volume], check=False)
 
