@@ -4,7 +4,7 @@
 //! Each test boots its own engine on its own port and its own data dir, so
 //! they can run in parallel and never share a Chromium profile.
 
-use std::net::TcpListener;
+use std::net::{Ipv4Addr, Ipv6Addr, TcpListener};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
@@ -105,8 +105,22 @@ fn lightpanda_binary() -> Option<PathBuf> {
 /// A loopback HTTP server answering every request with `html`, for engines
 /// that refuse `file://` (Lightpanda). Lives as long as the test process.
 fn serve_html(html: &'static str) -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind loopback");
     let addr = listener.local_addr().expect("local addr");
+    serve_html_listener(listener, html);
+    format!("http://{addr}/")
+}
+
+fn serve_html_on_localhost(html: &'static str) -> String {
+    let ipv4 = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind IPv4 localhost");
+    let port = ipv4.local_addr().expect("IPv4 local addr").port();
+    let ipv6 = TcpListener::bind((Ipv6Addr::LOCALHOST, port)).expect("bind IPv6 localhost");
+    serve_html_listener(ipv4, html);
+    serve_html_listener(ipv6, html);
+    format!("http://localhost:{port}/")
+}
+
+fn serve_html_listener(listener: TcpListener, html: &'static str) {
     std::thread::spawn(move || {
         use std::io::{Read, Write};
         for stream in listener.incoming().flatten() {
@@ -120,7 +134,6 @@ fn serve_html(html: &'static str) -> String {
             let _ = stream.write_all(response.as_bytes());
         }
     });
-    format!("http://{addr}/")
 }
 
 /// A public-looking stand-in page whose two redirect endpoints lead to the
@@ -180,13 +193,16 @@ fn serve_filter_page(loopback_target: &str, host_target: &str) -> String {
     format!("http://{addr}/")
 }
 
-async fn boot() -> Option<Harness> {
-    boot_lane(Lane::Chromium).await
-}
-
 /// A Chromium lane whose worker starts from `seed` (YAML under `browser:`).
 async fn boot_seeded(seed: &str) -> Option<Harness> {
     boot_with(Lane::Chromium, Some(seed.to_string())).await
+}
+
+/// The older UI lanes navigate operator-owned loopback fixtures. Opt those
+/// tests out explicitly; production-default filter coverage uses seeded
+/// lanes below.
+async fn boot_with_fixture_access() -> Option<Harness> {
+    boot_seeded("browser:\n  block_host_networks: false\n").await
 }
 
 async fn boot_lane(lane: Lane) -> Option<Harness> {
@@ -208,18 +224,18 @@ async fn boot_with(lane: Lane, chromium_seed: Option<String>) -> Option<Harness>
         Lane::Lightpanda => {
             let bin = lightpanda_binary()?;
             Some(format!(
-                "browser:\n  engine: lightpanda\n  executable: {}\n",
+                "browser:\n  engine: lightpanda\n  executable: {}\n  block_host_networks: false\n",
                 serde_json::to_string(&bin.to_string_lossy()).ok()?
             ))
         }
         Lane::ObscuraInstall => {
             std::env::var_os("BROWSER_TEST_OBSCURA_INSTALL")?;
-            Some("browser:\n  engine: obscura\n".to_string())
+            Some("browser:\n  engine: obscura\n  block_host_networks: false\n".to_string())
         }
         Lane::Obscura => {
             let bin = obscura_binary()?;
             Some(format!(
-                "browser:\n  engine: obscura\n  executable: {}\n",
+                "browser:\n  engine: obscura\n  executable: {}\n  block_host_networks: false\n",
                 serde_json::to_string(&bin.to_string_lossy()).ok()?
             ))
         }
@@ -336,7 +352,7 @@ async fn boot_with(lane: Lane, chromium_seed: Option<String>) -> Option<Harness>
 
 #[tokio::test]
 async fn session_lifecycle_console_and_snapshot() {
-    let Some(h) = boot().await else {
+    let Some(h) = boot_with_fixture_access().await else {
         eprintln!("skipping: `iii` or Chromium not available");
         return;
     };
@@ -536,7 +552,7 @@ async fn session_lifecycle_console_and_snapshot() {
 /// back across that, and clearing all browser data puts the profile away.
 #[tokio::test]
 async fn tabs_incognito_soft_errors_and_clear_browser_data() {
-    let Some(h) = boot().await else {
+    let Some(h) = boot_with_fixture_access().await else {
         eprintln!("skipping: `iii` or Chromium not available");
         return;
     };
@@ -754,7 +770,7 @@ async fn tabs_incognito_soft_errors_and_clear_browser_data() {
 /// shared headless window caused, where only the newest tab still rendered.
 #[tokio::test]
 async fn live_frames_keep_flowing_across_tabs() {
-    let Some(h) = boot().await else {
+    let Some(h) = boot_with_fixture_access().await else {
         eprintln!("skipping: `iii` or Chromium not available");
         return;
     };
@@ -1369,7 +1385,7 @@ fn element<'a>(table: &'a serde_json::Value, label: &str) -> &'a serde_json::Val
 
 #[tokio::test]
 async fn elements_table_guards_select_and_replace() {
-    let Some(h) = boot().await else {
+    let Some(h) = boot_with_fixture_access().await else {
         eprintln!("skipping: `iii` or Chromium not available");
         return;
     };
@@ -1570,7 +1586,7 @@ async fn elements_table_guards_select_and_replace() {
 /// used to sit out its whole 30 s timeout).
 #[tokio::test]
 async fn history_moves_return_promptly_even_from_the_back_forward_cache() {
-    let Some(h) = boot().await else {
+    let Some(h) = boot_with_fixture_access().await else {
         eprintln!("skipping: `iii` or Chromium not available");
         return;
     };
@@ -1658,7 +1674,7 @@ async fn history_moves_return_promptly_even_from_the_back_forward_cache() {
 /// them let a ref from the old page name an unrelated node on the new one.
 #[tokio::test]
 async fn dom_refs_never_name_a_node_on_another_page() {
-    let Some(h) = boot().await else {
+    let Some(h) = boot_with_fixture_access().await else {
         eprintln!("skipping: `iii` or Chromium not available");
         return;
     };
@@ -1709,13 +1725,15 @@ async fn dom_refs_never_name_a_node_on_another_page() {
         r#"<!doctype html><title>a</title><p>Alpha page</p><button onclick="document.title='alpha'">Alpha</button>"#,
     );
     let many: String = (0..60).map(|i| format!("<li>item {i}</li>")).collect();
-    // localhost vs 127.0.0.1: another site, so another renderer process
-    let b = serve_html(Box::leak(
+    // localhost vs 127.0.0.1: another site, so another renderer process.
+    // Serve both loopback families because `localhost` may resolve to either.
+    let b = serve_html_on_localhost(
+        Box::leak(
         format!(
         r#"<!doctype html><title>b</title><ul>{many}</ul><button onclick="document.title='bravo'">Bravo</button>"#
     ).into_boxed_str(),
-    ))
-    .replace("127.0.0.1", "localhost");
+        ),
+    );
     let started = call("browser::sessions::start", json!({ "url": a })).await;
     let sid = started["session_id"]
         .as_str()
@@ -1831,7 +1849,7 @@ fn scripted_judge(request: &serde_json::Value) -> serde_json::Value {
 
 #[tokio::test]
 async fn run_drives_a_form_with_the_judge_and_asks_for_missing_text() {
-    let Some(h) = boot().await else {
+    let Some(h) = boot_with_fixture_access().await else {
         eprintln!("skipping: `iii` or Chromium not available");
         return;
     };
@@ -1943,7 +1961,7 @@ async fn run_drives_a_form_with_the_judge_and_asks_for_missing_text() {
 
 #[tokio::test]
 async fn run_without_a_judge_returns_the_page_and_touches_nothing() {
-    let Some(h) = boot().await else {
+    let Some(h) = boot_with_fixture_access().await else {
         eprintln!("skipping: `iii` or Chromium not available");
         return;
     };
@@ -2105,7 +2123,7 @@ fn eager_login_judge(request: &serde_json::Value) -> serde_json::Value {
 
 #[tokio::test]
 async fn run_waits_for_the_submit_it_triggered_and_matches_inputs_by_field() {
-    let Some(h) = boot().await else {
+    let Some(h) = boot_with_fixture_access().await else {
         eprintln!("skipping: `iii` or Chromium not available");
         return;
     };
@@ -2225,7 +2243,7 @@ fn serve_stalled() -> String {
 /// installing. The worker must start unpaused.
 #[tokio::test]
 async fn navigation_through_a_registered_service_worker_loads_promptly() {
-    let Some(h) = boot().await else {
+    let Some(h) = boot_with_fixture_access().await else {
         eprintln!("skipping: `iii` or Chromium not available");
         return;
     };
@@ -2324,7 +2342,7 @@ async fn navigation_through_a_registered_service_worker_loads_promptly() {
 /// tab open, and `sessions::start` keeps such a tab instead of closing it.
 #[tokio::test]
 async fn a_stalled_load_times_out_on_budget_and_keeps_the_tab() {
-    let Some(h) = boot().await else {
+    let Some(h) = boot_with_fixture_access().await else {
         eprintln!("skipping: `iii` or Chromium not available");
         return;
     };
@@ -2447,7 +2465,7 @@ fn serve_page_and_attachment() -> String {
 /// leave the tab on its page, and leave the tab free for the next address.
 #[tokio::test]
 async fn navigating_to_a_file_downloads_it_and_frees_the_tab_at_once() {
-    let Some(h) = boot().await else {
+    let Some(h) = boot_with_fixture_access().await else {
         eprintln!("skipping: `iii` or Chromium not available");
         return;
     };
@@ -2568,7 +2586,7 @@ fn serve_recording() -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
 /// let go of the abandoned one.
 #[tokio::test]
 async fn a_navigation_that_timed_out_never_reaches_the_tab_later() {
-    let Some(h) = boot().await else {
+    let Some(h) = boot_with_fixture_access().await else {
         eprintln!("skipping: `iii` or Chromium not available");
         return;
     };
@@ -2652,7 +2670,7 @@ async fn a_navigation_that_timed_out_never_reaches_the_tab_later() {
 /// path).
 #[tokio::test]
 async fn late_titles_and_handoff_clicks_arrive_as_events() {
-    let Some(h) = boot().await else {
+    let Some(h) = boot_with_fixture_access().await else {
         eprintln!("skipping: `iii` or Chromium not available");
         return;
     };
@@ -3290,7 +3308,7 @@ async fn chromium_pages_cannot_reach_loopback_or_the_host_interface() {
             .unwrap()
             .to_string();
     let seed = format!(
-        "browser:\n  block_host_networks: true\n  allow_host_networks:\n    - {}\n",
+        "browser:\n  allow_host_networks:\n    - {}\n",
         serde_json::to_string(&page_authority).unwrap()
     );
     let Some(h) = boot_seeded(&seed).await else {
@@ -3430,6 +3448,7 @@ async fn chromium_pages_cannot_reach_loopback_or_the_host_interface() {
         .await
         .expect("doctor call failed");
     assert_eq!(doctor["host_network_filter_running"], true, "{doctor}");
+    assert_eq!(doctor["block_host_networks"], true, "{doctor}");
     assert!(
         doctor["host_network_filter_refusals"].as_u64().unwrap_or(0) >= refusals_before + 12,
         "expected all twelve loopback and interface-address requests to be refused: {doctor}"
