@@ -1,37 +1,54 @@
-//! Whose listener a route's gate port is, checked before the proxy front relays to it.
+//! Whose socket took the proxy front's connection to a route's gate port, checked after the
+//! connect and before a byte goes through it.
 //!
 //! The gate ports (1055 and up by default) are the tailscale worker's while it runs. While it is
 //! down or restarting they are free, and any local process could bind one and receive what a
-//! routed worker sends through its route. So before relaying, the front looks the port's
-//! listener up in `/proc/net/tcp` and `/proc/net/tcp6` (Linux) and relays only when every
-//! listener a connection to `127.0.0.1:<port>` could reach belongs to the launcher's own uid.
-//! Otherwise it refuses the connection, says why, and counts it as a failure.
+//! routed worker sends through its route. So once the front's connection to `127.0.0.1:<gate>`
+//! is open, it looks up the socket at the other end in `/proc/net/tcp` and `/proc/net/tcp6`
+//! (Linux): the established entry whose local address is `127.0.0.1:<gate>` (or
+//! `::ffff:127.0.0.1:<gate>`, for a listener on `::`) and whose remote address is the front's own
+//! end of the connection. That entry is the very socket the connection reached, with the uid of
+//! whoever holds it, so there is no gap between a check and a connect for another process to
+//! take the port in. The front relays only when that uid is the launcher's own; otherwise it
+//! closes the connection, says why, and counts it as a failure.
+//!
+//! On kernels that read a socket's uid from its file, a connection the other side has not
+//! accepted yet shows uid 0, and so does one the other side has already closed (a gate that
+//! refuses accepts and closes at once). The front looks again for up to [`CONFIRM_WAIT`]; a
+//! side that has closed is let through, since nothing can read what is sent to it, and one
+//! still neither the launcher's nor closed is refused.
 //!
 //! A process of the same uid is trusted: every worker runs as that user, and one that could
 //! bind the port could equally rewrite the worker's binary or its state. The check keeps out
 //! other users, not other programs of the same one.
 //!
-//! An answer holds for [`FRESH`]; a failed connect forgets it, so the next connection looks
-//! again. Elsewhere than Linux there is no table to read and the check always passes, which is
-//! moot: a routed worker refuses to start there.
+//! Elsewhere than Linux there is no table to read and the check always passes, which is moot: a
+//! routed worker refuses to start there.
 
-use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-/// How long a verified listener is trusted without looking again.
-pub const FRESH: Duration = Duration::from_secs(2);
+use tokio::net::TcpStream;
 
-/// `TCP_LISTEN` in the `st` column.
+/// How long the front waits for the gate's side of its connection to show its owner.
+pub const CONFIRM_WAIT: Duration = Duration::from_secs(1);
+
+/// `TCP_LISTEN` in the `st` column: a listener, never one side of a connection.
 const LISTEN: &str = "0A";
 
-/// Checks gate ports against the launcher's own uid, caching what it verified.
+/// Confirms gate connections against the launcher's own uid.
 pub struct GateOwner {
     uid: u32,
-    verified: Mutex<HashMap<u16, Instant>>,
     /// The last refusal said, so each new reason is said once.
     said: Mutex<Option<String>>,
+}
+
+/// Why nothing answered on a gate port.
+pub fn nothing_listens(port: u16) -> String {
+    format!(
+        "nothing listens on gate port {port}: the tailscale worker is not running there; refusing to relay"
+    )
 }
 
 impl GateOwner {
@@ -48,104 +65,170 @@ impl GateOwner {
     pub fn new(uid: u32) -> Self {
         Self {
             uid,
-            verified: Mutex::new(HashMap::new()),
             said: Mutex::new(None),
         }
     }
 
-    /// Whether the listener on `127.0.0.1:<port>` is the launcher's uid's; `Err` says why not.
-    pub fn check(&self, port: u16) -> Result<(), String> {
+    /// Whether the socket that took `stream`, the front's connection to `127.0.0.1:<gate>`, is
+    /// the launcher's uid's; `Err` says why not, and the caller drops the connection.
+    pub async fn confirm(&self, stream: &TcpStream, gate: u16) -> Result<(), String> {
         if !cfg!(target_os = "linux") {
             return Ok(());
         }
-        if self
-            .verified
-            .lock()
-            .unwrap()
-            .get(&port)
-            .is_some_and(|at| at.elapsed() < FRESH)
-        {
-            return Ok(());
-        }
-        let mut uids = Vec::new();
-        for table in ["/proc/net/tcp", "/proc/net/tcp6"] {
-            match std::fs::read_to_string(table) {
-                Ok(text) => uids.extend(listener_uids(&text, port)),
-                // No IPv6 on this host: nothing listens there.
-                Err(_) if table.ends_with('6') => {}
-                Err(error) => {
-                    return self.refused(format!(
-                        "{table} cannot be read ({error}), so the owner of gate port {port} is unknown; refusing to relay"
-                    ));
+        let ours = match stream.local_addr() {
+            Ok(address) => address.port(),
+            Err(error) => {
+                return Err(self.refuse(format!(
+                    "the front's own end of its connection to gate port {gate} is unknown ({error}); refusing to relay"
+                )));
+            }
+        };
+        let deadline = Instant::now() + CONFIRM_WAIT;
+        loop {
+            let found = tokio::task::spawn_blocking(move || read_accepting_uid(gate, ours))
+                .await
+                .map_err(|error| error.to_string())
+                .and_then(|found| found);
+            let uid = match found {
+                Ok(uid) => uid,
+                Err(error) => return Err(self.refuse(error)),
+            };
+            match verdict(uid, self.uid, gate) {
+                Verdict::Ours => return Ok(()),
+                Verdict::NotOurs(why) => return Err(self.refuse(why)),
+                // Closed by the other side, whoever it was: what is sent goes nowhere, and the
+                // relay sees the gate refuse.
+                Verdict::Unsure(_) if peer_closed(stream) => return Ok(()),
+                Verdict::Unsure(why) if Instant::now() >= deadline => {
+                    return Err(self.refuse(why));
                 }
+                Verdict::Unsure(_) => tokio::time::sleep(Duration::from_millis(10)).await,
             }
-        }
-        match verdict(&uids, self.uid, port) {
-            Ok(()) => {
-                self.verified.lock().unwrap().insert(port, Instant::now());
-                Ok(())
-            }
-            Err(why) => self.refused(why),
         }
     }
 
-    /// A connect to `port` failed: look again next time.
-    pub fn forget(&self, port: u16) {
-        self.verified.lock().unwrap().remove(&port);
-    }
-
-    fn refused(&self, why: String) -> Result<(), String> {
+    /// Says `why` on standard error, once per reason, and gives it back.
+    pub fn refuse(&self, why: String) -> String {
         let mut said = self.said.lock().unwrap();
         if said.as_ref() != Some(&why) {
             eprintln!("tailscale egress-run: {why}");
             *said = Some(why.clone());
         }
-        Err(why)
+        why
     }
 }
 
-/// Whether listeners of `uids` on `port` may receive a routed worker's traffic.
-pub fn verdict(uids: &[u32], own: u32, port: u16) -> Result<(), String> {
-    if uids.is_empty() {
-        return Err(format!(
-            "nothing listens on gate port {port}: the tailscale worker is not running there; refusing to relay"
-        ));
+/// Whether the other side of `stream` has closed it: a read would end at once.
+fn peer_closed(stream: &TcpStream) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        let mut byte = 0u8;
+        // SAFETY: recv(2) peeks at most one byte into `byte`, without blocking or consuming.
+        let read = unsafe {
+            libc::recv(
+                stream.as_raw_fd(),
+                (&raw mut byte).cast(),
+                1,
+                libc::MSG_PEEK | libc::MSG_DONTWAIT,
+            )
+        };
+        let error = std::io::Error::last_os_error().kind();
+        read == 0
+            || (read < 0
+                && matches!(
+                    error,
+                    std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::BrokenPipe
+                ))
     }
-    if let Some(other) = uids.iter().find(|uid| **uid != own) {
-        return Err(format!(
-            "gate port {port} is held by uid {other}, not this launcher's uid {own}: the tailscale worker does not hold it; refusing to relay"
-        ));
+    #[cfg(not(unix))]
+    {
+        let _ = stream;
+        false
     }
-    Ok(())
 }
 
-/// The uids of every listening socket in a `/proc/net/tcp` or `/proc/net/tcp6` table that a
-/// connection to `127.0.0.1:<port>` could reach: one bound to `127.0.0.1`, to every address
-/// (`0.0.0.0`, `::`), or to `::ffff:127.0.0.1`. A `::` socket that takes IPv6 only is counted
-/// too, since the table does not say: a stricter answer, never a looser one.
-pub fn listener_uids(table: &str, port: u16) -> Vec<u32> {
-    table
-        .lines()
-        .skip(1)
-        .filter_map(|line| {
-            let fields: Vec<&str> = line.split_whitespace().collect();
-            let (local, state, uid) = (fields.get(1)?, fields.get(3)?, fields.get(7)?);
-            if *state != LISTEN {
-                return None;
+/// What the uid found for the gate's side of a connection means.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Verdict {
+    /// The launcher's own uid.
+    Ours,
+    /// Another uid: refused.
+    NotOurs(String),
+    /// Not there, or uid 0 (not accepted yet, or closed): look again until the wait ends, unless
+    /// the other side has closed.
+    Unsure(String),
+}
+
+/// What `uid`, the gate side's owner if it was found, means for a launcher of uid `own`.
+pub fn verdict(uid: Option<u32>, own: u32, port: u16) -> Verdict {
+    let held = |uid: u32| {
+        format!(
+            "gate port {port} is held by uid {uid}, not this launcher's uid {own}: the tailscale worker does not hold it; refusing to relay"
+        )
+    };
+    match uid {
+        Some(uid) if uid == own => Verdict::Ours,
+        Some(0) => Verdict::Unsure(held(0)),
+        Some(uid) => Verdict::NotOurs(held(uid)),
+        None => Verdict::Unsure(format!(
+            "the socket that took the connection to gate port {port} is not in /proc/net/tcp, so its owner is unknown; refusing to relay"
+        )),
+    }
+}
+
+/// Reads both tables for the gate's side of the connection from the front's port `ours`.
+fn read_accepting_uid(gate: u16, ours: u16) -> Result<Option<u32>, String> {
+    for table in ["/proc/net/tcp", "/proc/net/tcp6"] {
+        match std::fs::read_to_string(table) {
+            Ok(text) => {
+                if let Some(uid) = accepting_uid(&text, gate, ours) {
+                    return Ok(Some(uid));
+                }
             }
-            let (address, at) = local.split_once(':')?;
-            if u16::from_str_radix(at, 16).ok()? != port {
-                return None;
+            // No IPv6 on this host: nothing is there.
+            Err(_) if table.ends_with('6') => {}
+            Err(error) => {
+                return Err(format!(
+                    "{table} cannot be read ({error}), so the owner of gate port {gate} is unknown; refusing to relay"
+                ));
             }
-            reaches_loopback(decode(address)?).then(|| uid.parse().ok())?
-        })
-        .collect()
+        }
+    }
+    Ok(None)
 }
 
-fn reaches_loopback(address: IpAddr) -> bool {
+/// The uid of the socket in a `/proc/net/tcp` or `/proc/net/tcp6` table that holds the gate's
+/// side of a connection from `127.0.0.1:<ours>` to `127.0.0.1:<gate>`: not a listener, local
+/// `127.0.0.1:<gate>` (or its IPv4-mapped form), remote `127.0.0.1:<ours>`, in whatever state
+/// (established, or closing once its holder closed it). The front's own end of it, local
+/// `<ours>` and remote `<gate>`, never matches.
+pub fn accepting_uid(table: &str, gate: u16, ours: u16) -> Option<u32> {
+    if gate == ours {
+        return None;
+    }
+    table.lines().skip(1).find_map(|line| {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        let (local, remote, state, uid) =
+            (fields.get(1)?, fields.get(2)?, fields.get(3)?, fields.get(7)?);
+        if *state == LISTEN || endpoint(local)? != gate || endpoint(remote)? != ours {
+            return None;
+        }
+        uid.parse().ok()
+    })
+}
+
+/// The port of a loopback endpoint as the kernel prints it (`0100007F:041F`), `None` for any
+/// other address.
+fn endpoint(text: &str) -> Option<u16> {
+    let (address, port) = text.split_once(':')?;
+    is_loopback_v4(decode(address)?).then(|| u16::from_str_radix(port, 16).ok())?
+}
+
+fn is_loopback_v4(address: IpAddr) -> bool {
     match address {
-        IpAddr::V4(v4) => v4 == Ipv4Addr::LOCALHOST || v4.is_unspecified(),
-        IpAddr::V6(v6) => v6.is_unspecified() || v6.to_ipv4_mapped() == Some(Ipv4Addr::LOCALHOST),
+        IpAddr::V4(v4) => v4 == Ipv4Addr::LOCALHOST,
+        IpAddr::V6(v6) => v6.to_ipv4_mapped() == Some(Ipv4Addr::LOCALHOST),
     }
 }
 
@@ -175,73 +258,54 @@ fn decode(hex: &str) -> Option<IpAddr> {
 mod tests {
     use super::*;
 
-    /// A `/proc/net/tcp` as a little-endian Linux prints it: uid 1000's listener on
-    /// 127.0.0.1:1055 (0x041F), uid 1001's on 0.0.0.0:1056, uid 1000's on 127.0.0.2:1057 (not
-    /// reached at 127.0.0.1), an established connection on 1055 of uid 1001, and uid 1000's
-    /// listener on 1058 beside uid 1001's on 0.0.0.0:1058.
+    /// A `/proc/net/tcp` as a little-endian Linux prints it, gate port 1055 (0x041F): uid 1000's
+    /// listener; the front's end of its connection from 54321 (0xD431), uid 1000; the gate's
+    /// side of it, uid 1001 (another user took the port); the gate's side of a connection from
+    /// 54322 (0xD432) still in the accept queue, uid 0; and the gate's side of a connection from
+    /// 54323 (0xD433) of uid 1000 on 127.0.0.2, which is not the gate.
     const TCP: &str = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
    0: 0100007F:041F 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 40001 1 0000000000000000 100 0 0 10 0
-   1: 00000000:0420 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1001        0 40002 1 0000000000000000 100 0 0 10 0
-   2: 0200007F:0421 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 40003 1 0000000000000000 100 0 0 10 0
-   3: 0100007F:041F 0100007F:D431 01 00000000:00000000 00:00000000 00000000  1001        0 40004 1 0000000000000000 20 4 30 10 -1
-   4: 0100007F:0422 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 40005 1 0000000000000000 100 0 0 10 0
-   5: 00000000:0422 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1001        0 40006 1 0000000000000000 100 0 0 10 0
+   1: 0100007F:D431 0100007F:041F 01 00000000:00000000 00:00000000 00000000  1000        0 40002 1 0000000000000000 20 4 30 10 -1
+   2: 0100007F:041F 0100007F:D431 01 00000000:00000000 00:00000000 00000000  1001        0 40003 1 0000000000000000 20 4 30 10 -1
+   3: 0100007F:041F 0100007F:D432 01 00000000:00000000 00:00000000 00000000     0        0 40004 1 0000000000000000 20 4 30 10 -1
+   4: 0200007F:041F 0100007F:D433 01 00000000:00000000 00:00000000 00000000  1000        0 40005 1 0000000000000000 20 4 30 10 -1
 ";
 
-    /// `/proc/net/tcp6`: uid 1002 on `[::]:1059`, uid 1000 on `[::ffff:127.0.0.1]:1060`, uid
-    /// 1002 on `[::1]:1061` (an IPv6 address, which 127.0.0.1 never reaches).
+    /// `/proc/net/tcp6`: the gate's side, on a `::` listener, of a connection from 54324
+    /// (0xD434), uid 1000, as an IPv4-mapped address; one in TIME_WAIT (06) from 54325, which
+    /// the kernel prints with uid 0; and the `::` listener itself.
     const TCP6: &str = "  sl  local_address                         remote_address                        st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
-   0: 00000000000000000000000000000000:0423 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000  1002        0 50001 1 0000000000000000 100 0 0 10 0
-   1: 0000000000000000FFFF00000100007F:0424 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 50002 1 0000000000000000 100 0 0 10 0
-   2: 00000000000000000000000001000000:0425 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000  1002        0 50003 1 0000000000000000 100 0 0 10 0
+   0: 0000000000000000FFFF00000100007F:041F 0000000000000000FFFF00000100007F:D434 01 00000000:00000000 00:00000000 00000000  1000        0 50001 1 0000000000000000 100 0 0 10 0
+   1: 0000000000000000FFFF00000100007F:041F 0000000000000000FFFF00000100007F:D435 06 00000000:00000000 00:00000000 00000000     0        0 0 3 0000000000000000
+   2: 00000000000000000000000000000000:041F 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000  1002        0 50003 1 0000000000000000 100 0 0 10 0
 ";
 
     #[test]
-    fn the_listeners_a_loopback_connection_reaches_are_read_with_their_uids() {
-        assert_eq!(
-            listener_uids(TCP, 1055),
-            [1000],
-            "the connection is not a listener"
-        );
-        assert_eq!(
-            listener_uids(TCP, 1056),
-            [1001],
-            "0.0.0.0 takes 127.0.0.1 too"
-        );
-        assert!(
-            listener_uids(TCP, 1057).is_empty(),
-            "127.0.0.2 is not 127.0.0.1"
-        );
-        assert_eq!(listener_uids(TCP, 1058), [1000, 1001]);
-        assert!(listener_uids(TCP, 9999).is_empty());
-        assert_eq!(listener_uids(TCP6, 1059), [1002], ":: takes mapped IPv4");
-        assert_eq!(listener_uids(TCP6, 1060), [1000]);
-        assert!(listener_uids(TCP6, 1061).is_empty(), "::1 is not 127.0.0.1");
+    fn the_gate_side_of_the_fronts_connection_is_found_with_its_uid() {
+        assert_eq!(accepting_uid(TCP, 1055, 54321), Some(1001), "not our own end");
+        assert_eq!(accepting_uid(TCP, 1055, 54322), Some(0), "not accepted yet");
+        assert_eq!(accepting_uid(TCP, 1055, 54323), None, "127.0.0.2 is not the gate");
+        assert_eq!(accepting_uid(TCP, 1056, 54321), None, "another gate port");
+        assert_eq!(accepting_uid(TCP, 1055, 1055), None, "a connection to itself");
+        assert_eq!(accepting_uid(TCP6, 1055, 54324), Some(1000), "mapped IPv4");
+        assert_eq!(accepting_uid(TCP6, 1055, 54325), Some(0), "closed: uid 0");
+        assert_eq!(accepting_uid(TCP6, 1055, 0), None, "a listener is no connection");
     }
 
     #[test]
-    fn only_listeners_of_the_launchers_own_uid_pass() {
-        assert!(verdict(&listener_uids(TCP, 1055), 1000, 1055).is_ok());
-        let other = verdict(&listener_uids(TCP, 1056), 1000, 1056).unwrap_err();
+    fn only_the_launchers_own_uid_passes() {
+        assert_eq!(verdict(Some(1000), 1000, 1055), Verdict::Ours);
         assert_eq!(
-            other,
-            "gate port 1056 is held by uid 1001, not this launcher's uid 1000: the tailscale worker does not hold it; refusing to relay"
+            verdict(Some(1001), 1000, 1055),
+            Verdict::NotOurs(
+                "gate port 1055 is held by uid 1001, not this launcher's uid 1000: the tailscale worker does not hold it; refusing to relay"
+                    .into()
+            )
         );
-        // Ours on 127.0.0.1 and another uid's on every address: refused, both could answer.
-        assert!(verdict(&listener_uids(TCP, 1058), 1000, 1058).is_err());
-        let none = verdict(&listener_uids(TCP, 1057), 1000, 1057).unwrap_err();
-        assert!(
-            none.starts_with("nothing listens on gate port 1057"),
-            "{none}"
-        );
-    }
-
-    #[test]
-    fn a_verified_port_is_trusted_briefly_and_forgotten_after_a_failed_connect() {
-        let owner = GateOwner::new(1000);
-        owner.verified.lock().unwrap().insert(1055, Instant::now());
-        assert!(owner.check(1055).is_ok(), "cached");
-        owner.forget(1055);
-        assert!(owner.verified.lock().unwrap().get(&1055).is_none());
+        // Not accepted yet, or not listed yet: looked at again, refused when the wait ends.
+        assert!(matches!(verdict(Some(0), 1000, 1055), Verdict::Unsure(_)));
+        assert!(matches!(verdict(None, 1000, 1055), Verdict::Unsure(_)));
+        // A launcher run as root holds uid 0 itself.
+        assert_eq!(verdict(Some(0), 0, 1055), Verdict::Ours);
     }
 }

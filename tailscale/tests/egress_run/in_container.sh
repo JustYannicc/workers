@@ -42,6 +42,17 @@ setpriv --reuid=1001 --regid=1001 --init-groups --reset-env \
   python3 /opt/egress/servers.py socks:intruder-socks5=127.0.0.1:41065 http:intruder-http=127.0.0.1:41066 \
   >/tmp/intruder.log 2>&1 &
 for _ in $(seq 50); do grep -q ready /tmp/intruder.log 2>/dev/null && break; sleep 0.1; done
+# The tailscale worker's gates of route `racing`, as the runner, and another user lying in wait to
+# take their ports the moment they are let go; the scenario stops the gates (by the pid here).
+setpriv --reuid=1000 --regid=1000 --init-groups --reset-env \
+  python3 /opt/egress/servers.py socks:racing-socks5=127.0.0.1:41085 http:racing-http=127.0.0.1:41086 \
+  >/tmp/racing.log 2>&1 &
+echo $! >/tmp/racing.pid
+for _ in $(seq 50); do grep -q ready /tmp/racing.log 2>/dev/null && break; sleep 0.1; done
+setpriv --reuid=1001 --regid=1001 --init-groups --reset-env \
+  python3 /opt/egress/servers.py wait-socks:intruder-racing-socks5=127.0.0.1:41085 wait-http:intruder-racing-http=127.0.0.1:41086 \
+  >/tmp/lying-in-wait.log 2>&1 &
+chmod 644 /tmp/racing.pid
 echo "== scenario, as $(id -un 1000) (uid 1000)"
 exec setpriv --reuid=1000 --regid=1000 --init-groups --reset-env \
   env PATH=/usr/local/bin:/usr/bin:/bin HOME=/home/runner bash /opt/egress/scenario.sh

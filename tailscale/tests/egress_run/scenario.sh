@@ -57,12 +57,14 @@ cat >"$file" <<JSON
     "home": { "socks5_port": 41055, "http_port": 41056,
               "direct": { "socks5_port": 41057, "http_port": 41058 } },
     "stolen": { "socks5_port": 41065, "http_port": 41066 },
-    "stopped": { "socks5_port": 41075, "http_port": 41076 }
+    "stopped": { "socks5_port": 41075, "http_port": 41076 },
+    "racing": { "socks5_port": 41085, "http_port": 41086 }
   },
   "assignments": {
     "scraper": { "route": "home", "on_down": "fail", "allow_direct": ["$host_ip:41097", "allowed.test:41097"] },
     "victim": { "route": "stolen", "on_down": "fail" },
     "orphan": { "route": "stopped", "on_down": "fail" },
+    "racer": { "route": "racing", "on_down": "fail" },
     "fetcher": { "route": "home", "on_down": "direct" },
     "lost": { "route": "gone", "on_down": "fail" },
     "dangling": { "route": "home", "on_down": "fail",
@@ -320,6 +322,27 @@ grep -q '"failures": 1' "$state/egress-traffic/victim.json" && ok "counted as a 
 out=$(run orphan 'curl -sS --max-time 5 http://example.com/' 2>&1)
 row "a gate port nobody holds (the tailscale worker stopped)" "curl http://example.com/ (route stopped)" "$out"
 case "$out" in *"nothing listens on gate port 41076"*) ok "refused: $out" ;; *) bad "orphan: $out" ;; esac
+
+# The tailscale worker's gate stops between two requests of a routed worker, and a process of
+# another user that was waiting takes its port at once: the second request reaches that process
+# within milliseconds, far inside any time a check of the port made before connecting could be
+# trusted for.
+race=$HOME/race
+rm -rf "$race"
+mkdir -p "$race"
+run racer "curl -sS --max-time 5 http://example.com/; touch $race/first; i=0; while [ ! -e $race/go ] && [ \$i -lt 200 ]; do sleep 0.05; i=\$((i+1)); done; curl -sS --max-time 5 http://example.com/" \
+  >"$race/out" 2>&1 &
+racer=$!
+for _ in $(seq 100); do [ -e "$race/first" ] && break; sleep 0.1; done
+stopped=$(date +%s%N)
+kill "$(cat /tmp/racing.pid)"
+for _ in $(seq 500); do grep -q 'bound intruder-racing-http' /tmp/lying-in-wait.log 2>/dev/null && break; sleep 0.005; done
+taken=$((($(date +%s%N) - stopped) / 1000000))
+touch "$race/go"
+wait $racer
+out=$(cat "$race/out")
+row "a gate port another uid takes the moment the tailscale gate stops" "curl http://example.com/; (gate stops, uid 1001 binds 41086); curl http://example.com/ (route racing)" "$out (port taken ${taken} ms after the gate stopped, asked again at once)"
+case "$out" in "racing-http GET http://example.com/ HTTP/1.1"*"gate port 41086 is held by uid 1001"*) ok "the gate's own answer, then refused once another uid took the port (${taken} ms): $(echo $out)" ;; *) bad "race: $out" ;; esac
 
 echo "== IPC, syslog and the working folder"
 ipcmk -M 4096 >/dev/null && out=$(ipcs -m | awk '$1 ~ /^0x/' | wc -l)

@@ -7,7 +7,8 @@
 //!   entries (names resolve on the host; private addresses are allowed, which is their point);
 //! - otherwise relays it to the route's gate (or its fallback gate under `on_down: direct`),
 //!   handing on what it read, so the gate decides as it does for any client, once it has
-//!   checked that the gate port's listener is the launcher's own uid's ([`GateOwner`]).
+//!   checked that the socket its connection to the gate reached is the launcher's own uid's
+//!   ([`GateOwner`]).
 //!
 //! It counts what it carries ([`Stats`]), for `assignments::list`.
 
@@ -18,7 +19,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
-use super::gate_owner::GateOwner;
+use super::gate_owner::{self, GateOwner};
 use crate::egress::assignments::traffic::Traffic;
 use crate::egress::proxy::{self, Form, Target};
 
@@ -128,14 +129,23 @@ impl Front {
         self.allow.iter().find(|allowed| allowed.same(target))
     }
 
-    /// Opens a connection to the gate at `gate` once its listener is known to be the
-    /// launcher's uid's; a failed connect makes the next one look again.
+    /// Opens a connection to the gate at `gate`, kept only once the socket that took it is
+    /// known to be the launcher's uid's; nothing is sent through it before.
     async fn to_gate(&self, gate: u16) -> Result<TcpStream, GateRefused> {
-        self.gates.check(gate).map_err(GateRefused::NotOurs)?;
-        TcpStream::connect(("127.0.0.1", gate)).await.map_err(|_| {
-            self.gates.forget(gate);
-            GateRefused::Unreachable
-        })
+        let stream = match TcpStream::connect(("127.0.0.1", gate)).await {
+            Ok(stream) => stream,
+            Err(error) if error.kind() == std::io::ErrorKind::ConnectionRefused => {
+                return Err(GateRefused::NotOurs(
+                    self.gates.refuse(gate_owner::nothing_listens(gate)),
+                ));
+            }
+            Err(_) => return Err(GateRefused::Unreachable),
+        };
+        self.gates
+            .confirm(&stream, gate)
+            .await
+            .map_err(GateRefused::NotOurs)?;
+        Ok(stream)
     }
 
     /// Serves one connection to the worker's SOCKS5 proxy; `gate` is the route's SOCKS5 gate.
@@ -252,7 +262,7 @@ impl Front {
 
 /// Why a connection was not relayed to the gate.
 enum GateRefused {
-    /// The port's listener is not the launcher's uid's, or there is none.
+    /// The socket that took the connection is not the launcher's uid's, or nothing listens.
     NotOurs(String),
     /// The connect failed.
     Unreachable,
@@ -425,9 +435,9 @@ mod tests {
         let (front, socks) = front_on(&[format!("127.0.0.1:{site}")], closed_port(), true).await;
         let text = exchange(socks, &socks_connect("127.0.0.1", site)).await;
         assert!(text.contains("site"), "{text}");
-        // The gate refuses (nothing listens): a general failure, counted.
+        // Nothing listens on the gate port: not allowed (reply 2), counted.
         let text = exchange(socks, &socks_connect("example.com", 443)).await;
-        assert_eq!(text.as_bytes()[..4], [5, 0, 5, 1]);
+        assert_eq!(text.as_bytes()[..4], [5, 0, 5, 2]);
         let traffic = front.stats.snapshot();
         assert_eq!((traffic.connections, traffic.failures), (2, 1));
     }
