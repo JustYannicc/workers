@@ -198,9 +198,9 @@ pub struct Egress {
     fallbacks: Fallbacks,
     /// Every defined route's gate ports, held whether or not the route runs.
     listeners: Listeners,
-    /// Each route's count of recoveries, raised when it comes up: the fallback gates cut what
-    /// they sent straight out while it was down.
-    recoveries: Mutex<HashMap<String, tokio::sync::watch::Sender<u64>>>,
+    /// Each route's count of recoveries, raised by its gate each time it goes from closed to
+    /// open: the fallback gates cut what they sent straight out while it was closed.
+    recoveries: Mutex<HashMap<String, Arc<tokio::sync::watch::Sender<u64>>>>,
     /// Starts a pass now, after the settings changed.
     wake: tokio::sync::Notify,
 }
@@ -280,14 +280,19 @@ impl Egress {
         })
     }
 
-    /// The route's count of recoveries, for its fallback gates.
-    fn recovery(&self, route: &str) -> Recovery {
+    /// The route's count of recoveries, which its gate raises.
+    fn recoveries(&self, route: &str) -> Arc<tokio::sync::watch::Sender<u64>> {
         self.recoveries
             .lock()
             .unwrap()
             .entry(route.to_string())
-            .or_insert_with(|| tokio::sync::watch::channel(0).0)
-            .subscribe()
+            .or_insert_with(|| Arc::new(tokio::sync::watch::channel(0).0))
+            .clone()
+    }
+
+    /// The route's count of recoveries, for its fallback gates.
+    fn recovery(&self, route: &str) -> Recovery {
+        self.recoveries(route).subscribe()
     }
 
     /// Whether the worker holds the route's ports now, at the ports its settings name.
@@ -504,7 +509,7 @@ impl Egress {
         };
         // Closed until a pass finds the route up and its bus says the node runs.
         let dir = settings.egress.state_root().join(name);
-        let gate = Gate::new();
+        let gate = Gate::counting(self.recoveries(name));
         self.gates.lock().unwrap().insert(
             name.to_string(),
             Behind {
@@ -982,12 +987,8 @@ impl Egress {
         if previous == Some(&next) {
             return;
         }
-        let came_up = up && !previous.is_some_and(|p| p.up);
         states.insert(name.to_string(), next.clone());
         drop(states);
-        if came_up && let Some(recovery) = self.recoveries.lock().unwrap().get(name) {
-            recovery.send_modify(|n| *n += 1);
-        }
         (self.emit)(next);
     }
 

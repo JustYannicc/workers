@@ -2,8 +2,10 @@
 //! HTTP proxy port on loopback (`direct_socks5_port`, `direct_http_port`). While the route is
 //! up they pass each connection to the route's daemon, exactly as its own gates do, and cut it
 //! when the route goes down. While it is down they are a plain direct proxy ([`super::direct`])
-//! that reaches public addresses only, and each connection it opened is cut when the route comes
-//! up again ([`Recovery`]), so nothing keeps leaving directly once the route carries traffic.
+//! that reaches public addresses only, and each connection it opened is cut when the route's gate
+//! opens again ([`Recovery`]), so nothing keeps leaving directly once the route carries traffic.
+//! Stopping a fallback gate (its route removed, its ports changed) ends every connection it
+//! serves.
 //! A route's own gates stay fail-closed whatever its fallback gates do.
 //!
 //! Their ports are bound as soon as the route has both set, whether or not a worker uses the
@@ -24,14 +26,14 @@ use super::config::EgressConfig;
 use super::gate::Upstream;
 use super::{direct, gate};
 
-/// A route's recoveries, counted: it goes up by one each time the route comes up. A connection
-/// the direct fallback opened holds the count it started under and is cut when it moves, the
-/// way a cancellation token for that epoch would be.
+/// A route's recoveries, counted: it goes up by one each time the route's gate goes from closed
+/// to open ([`gate::Gate::open_if`]). A connection the direct fallback opened holds the count it
+/// started under and is cut when it moves, the way a cancellation token for that epoch would be.
 pub type Recovery = watch::Receiver<u64>;
 
-/// Resolves when the route comes up after `recovery` was taken; never, once nothing counts.
+/// Resolves when the count moves past what `recovery` has seen, which the accept loop marks
+/// before it decides where a connection goes; never, once nothing counts.
 pub async fn recovered(mut recovery: Recovery) {
-    recovery.borrow_and_update();
     if recovery.changed().await.is_err() {
         std::future::pending::<()>().await;
     }
@@ -54,7 +56,11 @@ pub async fn serve(
     recovery: Recovery,
     allowed: direct::Allowed,
 ) {
+    // Every connection it serves is its own task's: when this one is stopped (its route removed,
+    // its ports changed), they all end with it, the direct ones included.
+    let mut connections = tokio::task::JoinSet::new();
     loop {
+        while connections.try_join_next().is_some() {}
         let client = match listener.accept().await {
             Ok((client, _)) => client,
             Err(error) => {
@@ -67,10 +73,12 @@ pub async fn serve(
             drop(client);
             continue;
         }
-        // Taken before the gate is read: a recovery after this point cuts what goes straight out.
-        let epoch = recovery.clone();
+        // Marked seen before the gate is read: a recovery after this point, even one before the
+        // connection's task first runs, cuts what goes straight out.
+        let mut epoch = recovery.clone();
+        epoch.borrow_and_update();
         let through = upstream().filter(|(open, _)| gate::is_open(&open.borrow()));
-        tokio::spawn(async move {
+        connections.spawn(async move {
             let Some((open, port)) = through else {
                 let direct = async {
                     match kind {
@@ -408,6 +416,76 @@ mod tests {
             .await
             .expect("cut when the route came back");
         assert!(read.is_ok_and(|n| n == 0) || rest.is_empty());
+    }
+
+    /// A destination that answers `hello` and keeps the connection open.
+    async fn holding_site() -> u16 {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let site = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                tokio::spawn(async move {
+                    stream.write_all(b"hello").await.unwrap();
+                    let mut sink = Vec::new();
+                    let _ = stream.read_to_end(&mut sink).await;
+                });
+            }
+        });
+        site
+    }
+
+    /// Whether `stream` is cut within five seconds: the site never closes it, so only the gate
+    /// can.
+    async fn cut(mut stream: TcpStream) -> bool {
+        let mut rest = Vec::new();
+        tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut rest))
+            .await
+            .is_ok()
+    }
+
+    #[tokio::test]
+    async fn a_recovery_between_the_decision_and_the_connections_task_still_cuts_it() {
+        let (recoveries, recovery) = watch::channel(0u64);
+        let recoveries = Arc::new(recoveries);
+        // The route comes up just as the gate reads it down: after the decision, before the
+        // connection's task has run.
+        let raise = recoveries.clone();
+        let upstream: Upstream = Arc::new(move || {
+            raise.send_modify(|n| *n += 1);
+            None
+        });
+        let socks = gate_full(
+            Kind::Socks5,
+            upstream,
+            Arc::new(AtomicBool::new(true)),
+            recovery,
+            |_| true,
+        )
+        .await;
+        let mut stream = TcpStream::connect(("127.0.0.1", socks)).await.unwrap();
+        let _ = stream.write_all(&[5, 1, 0]).await;
+        assert!(cut(stream).await, "cut by the recovery it raced");
+    }
+
+    #[tokio::test]
+    async fn stopping_a_fallback_gate_cuts_every_connection_it_serves() {
+        let site = holding_site().await;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let socks = listener.local_addr().unwrap().port();
+        let serving = tokio::spawn(serve(
+            listener,
+            Kind::Socks5,
+            Arc::new(|| None),
+            Arc::new(AtomicBool::new(true)),
+            watch::channel(0).1,
+            |_| true,
+        ));
+        let (stream, codes) = socks_connect(socks, site).await;
+        assert_eq!(codes, [0, 0]);
+        // Its route is removed: the reconcile stops the gate's task.
+        serving.abort();
+        assert!(cut(stream).await, "the direct connection ended with its gate");
     }
 
     #[tokio::test]

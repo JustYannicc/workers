@@ -59,14 +59,25 @@ pub struct Gate {
     closes: AtomicU64,
     /// The bus watch is connected and the node is running.
     running: AtomicBool,
+    /// The route's count of recoveries, raised each time this gate goes from closed (shut, or its
+    /// lease run out) to open: the route's fallback gates cut what they sent straight out
+    /// while it was closed.
+    recoveries: Arc<watch::Sender<u64>>,
 }
 
 impl Gate {
+    #[cfg(test)]
     pub fn new() -> Arc<Self> {
+        Self::counting(Arc::new(watch::channel(0).0))
+    }
+
+    /// A gate that raises `recoveries` each time it opens.
+    pub fn counting(recoveries: Arc<watch::Sender<u64>>) -> Arc<Self> {
         Arc::new(Self {
             open: watch::channel(None).0,
             closes: AtomicU64::new(0),
             running: AtomicBool::new(false),
+            recoveries,
         })
     }
 
@@ -83,9 +94,14 @@ impl Gate {
     /// Opens the gate for `lease` for a pass that took `epoch` before reading the daemon, if
     /// the bus watch says the node runs and has closed nothing since. The check and the opening
     /// happen under the gate's lock, which [`Gate::close`] takes too.
+    /// A gate that was closed, whether shut, closed by the bus watch or past its lease, counts
+    /// a recovery as it opens; a renewal does not.
     pub fn open_if(&self, epoch: u64, lease: Duration) -> bool {
         self.open.send_if_modified(|open| {
             if self.running.load(Ordering::SeqCst) && self.epoch() == epoch {
+                if !is_open(open) {
+                    self.recoveries.send_modify(|n| *n += 1);
+                }
                 *open = Some(Instant::now() + lease);
                 true
             } else {
@@ -145,7 +161,11 @@ pub type Upstream = Arc<dyn Fn() -> Option<(watch::Receiver<Option<Instant>>, u1
 /// listener is bound as soon as the route is defined, so the port is the worker's before the
 /// route ever comes up.
 pub async fn serve(listener: TcpListener, upstream: Upstream) {
+    // Every connection it passes on is its own task's: when this one is stopped (its route
+    // removed, its port changed), they all end with it.
+    let mut connections = tokio::task::JoinSet::new();
     loop {
+        while connections.try_join_next().is_some() {}
         let client = match listener.accept().await {
             Ok((client, _)) => client,
             Err(error) => {
@@ -160,7 +180,7 @@ pub async fn serve(listener: TcpListener, upstream: Upstream) {
             drop(client);
             continue;
         };
-        tokio::spawn(forward(client, inner_port, open));
+        connections.spawn(forward(client, inner_port, open));
     }
 }
 
@@ -291,6 +311,33 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(2), closed(open))
             .await
             .expect("closed when the lease ran out");
+    }
+
+    #[tokio::test]
+    async fn each_opening_of_a_closed_gate_counts_a_recovery_and_a_renewal_does_not() {
+        let recoveries = Arc::new(watch::channel(0u64).0);
+        let count = recoveries.subscribe();
+        let gate = Gate::counting(recoveries);
+        gate.running.store(true, Ordering::SeqCst);
+        let lease = Duration::from_secs(60);
+        assert!(gate.open_if(gate.epoch(), lease));
+        assert_eq!(*count.borrow(), 1, "closed to open");
+        assert!(gate.open_if(gate.epoch(), lease));
+        assert_eq!(*count.borrow(), 1, "a renewal");
+        // Closed by the bus watch, then opened by a pass.
+        gate.close();
+        assert!(gate.open_if(gate.epoch(), lease));
+        assert_eq!(*count.borrow(), 2);
+        // Shut by a pass that found the route down.
+        gate.shut();
+        assert!(gate.open_if(gate.epoch(), lease));
+        assert_eq!(*count.borrow(), 3);
+        // Its lease ran out while nothing renewed it, so it was closed meanwhile.
+        assert!(gate.open_if(gate.epoch(), Duration::from_millis(1)));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(!gate.is_open());
+        assert!(gate.open_if(gate.epoch(), lease));
+        assert_eq!(*count.borrow(), 4, "past its lease, then open");
     }
 
     #[tokio::test]
