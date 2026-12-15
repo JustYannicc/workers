@@ -12,7 +12,9 @@ use std::time::Duration;
 use arc_swap::ArcSwap;
 use async_trait::async_trait;
 use serde::Deserialize;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{
+    AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt,
+};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
@@ -665,6 +667,14 @@ async fn proxy(client: &mut TcpStream, runtime: &FilterRuntime) -> Result<(), Pr
     }
     let parsed = RequestTarget::parse(method, raw_target)
         .map_err(|reason| ProxyError::new("400 Bad Request", reason))?;
+    let body = request_body(head, first_end)?;
+    let websocket = parsed.websocket
+        || head[first_end + 2..].split("\r\n").any(|line| {
+            line.split_once(':').is_some_and(|(name, value)| {
+                name.eq_ignore_ascii_case("upgrade")
+                    && value.trim().eq_ignore_ascii_case("websocket")
+            })
+        });
     let settings = runtime.settings();
     let allowlisted = settings.allows(&parsed);
     let resolved = resolve_target(&parsed, runtime, &settings, allowlisted).await?;
@@ -757,14 +767,33 @@ async fn proxy(client: &mut TcpStream, runtime: &FilterRuntime) -> Result<(), Pr
         return Err(ProxyError::new("502 Bad Gateway", error.to_string()));
     }
     if request.len() > split {
-        if let Err(error) = upstream.write_all(&request[split..]).await {
+        if websocket {
+            if let Err(error) = upstream.write_all(&request[split..]).await {
+                invalidate_cached_route(runtime, &route).await;
+                return Err(ProxyError::new("502 Bad Gateway", error.to_string()));
+            }
+        }
+    }
+    if websocket {
+        if let Err(error) = tokio::io::copy_bidirectional(client, &mut upstream).await {
             invalidate_cached_route(runtime, &route).await;
             return Err(ProxyError::new("502 Bad Gateway", error.to_string()));
         }
-    }
-    if let Err(error) = tokio::io::copy_bidirectional(client, &mut upstream).await {
-        invalidate_cached_route(runtime, &route).await;
-        return Err(ProxyError::new("502 Bad Gateway", error.to_string()));
+    } else {
+        if let Err(error) =
+            forward_request_body(client, &mut upstream, &request[split..], body).await
+        {
+            invalidate_cached_route(runtime, &route).await;
+            return Err(error);
+        }
+        if let Err(error) = upstream.shutdown().await {
+            invalidate_cached_route(runtime, &route).await;
+            return Err(ProxyError::new("502 Bad Gateway", error.to_string()));
+        }
+        if let Err(error) = tokio::io::copy(&mut upstream, client).await {
+            invalidate_cached_route(runtime, &route).await;
+            return Err(ProxyError::new("502 Bad Gateway", error.to_string()));
+        }
     }
     Ok(())
 }
@@ -813,6 +842,199 @@ async fn resolve_target(
         }
     }
     Ok(resolved[0].ip())
+}
+
+#[derive(Debug, Clone, Copy)]
+enum RequestBody {
+    None,
+    Length(u64),
+    Chunked,
+}
+
+fn request_body(head: &str, first_end: usize) -> Result<RequestBody, ProxyError> {
+    let mut content_length = None;
+    let mut transfer_encoding = None;
+    for line in head[first_end + 2..].split("\r\n") {
+        if line.is_empty() {
+            continue;
+        }
+        let (name, value) = line
+            .split_once(':')
+            .ok_or_else(|| ProxyError::new("400 Bad Request", "malformed request header"))?;
+        if name.eq_ignore_ascii_case("content-length") {
+            if content_length.is_some() {
+                return Err(ProxyError::new(
+                    "400 Bad Request",
+                    "duplicate Content-Length headers are refused",
+                ));
+            }
+            content_length = Some(value.trim().parse::<u64>().map_err(|_| {
+                ProxyError::new("400 Bad Request", "invalid Content-Length header")
+            })?);
+        } else if name.eq_ignore_ascii_case("transfer-encoding") {
+            if transfer_encoding.is_some() {
+                return Err(ProxyError::new(
+                    "400 Bad Request",
+                    "duplicate Transfer-Encoding headers are refused",
+                ));
+            }
+            transfer_encoding = Some(value.trim().to_ascii_lowercase());
+        }
+    }
+    match (content_length, transfer_encoding.as_deref()) {
+        (Some(_), Some(_)) => Err(ProxyError::new(
+            "400 Bad Request",
+            "Content-Length and Transfer-Encoding cannot appear together",
+        )),
+        (_, Some("chunked")) => Ok(RequestBody::Chunked),
+        (_, Some(_)) => Err(ProxyError::new(
+            "400 Bad Request",
+            "only chunked Transfer-Encoding is supported",
+        )),
+        (Some(length), None) => Ok(if length == 0 {
+            RequestBody::None
+        } else {
+            RequestBody::Length(length)
+        }),
+        (None, None) => Ok(RequestBody::None),
+    }
+}
+
+async fn forward_request_body(
+    client: &mut TcpStream,
+    upstream: &mut ProxyStream,
+    prefix: &[u8],
+    body: RequestBody,
+) -> Result<(), ProxyError> {
+    match body {
+        RequestBody::None => Ok(()),
+        RequestBody::Length(length) => {
+            let mut reader = std::io::Cursor::new(prefix).chain(client);
+            copy_exact(&mut reader, upstream, length).await
+        }
+        RequestBody::Chunked => {
+            let reader = std::io::Cursor::new(prefix).chain(client);
+            let mut reader = tokio::io::BufReader::new(reader);
+            let mut total = 0usize;
+            loop {
+                let line = read_chunk_line(&mut reader, &mut total).await?;
+                let line_text = std::str::from_utf8(&line)
+                    .map_err(|_| ProxyError::new("400 Bad Request", "chunk size is not ASCII"))?;
+                if !line_text.ends_with("\r\n") {
+                    return Err(ProxyError::new(
+                        "400 Bad Request",
+                        "invalid chunk size line",
+                    ));
+                }
+                let size = line_text[..line_text.len() - 2]
+                    .split(';')
+                    .next()
+                    .unwrap_or_default()
+                    .trim();
+                let size = u64::from_str_radix(size, 16)
+                    .map_err(|_| ProxyError::new("400 Bad Request", "invalid chunk size"))?;
+                upstream
+                    .write_all(&line)
+                    .await
+                    .map_err(|error| ProxyError::new("502 Bad Gateway", error.to_string()))?;
+                if size == 0 {
+                    loop {
+                        let trailer = read_chunk_line(&mut reader, &mut total).await?;
+                        if !trailer.ends_with(b"\r\n") {
+                            return Err(ProxyError::new(
+                                "400 Bad Request",
+                                "invalid chunk trailer line",
+                            ));
+                        }
+                        upstream.write_all(&trailer).await.map_err(|error| {
+                            ProxyError::new("502 Bad Gateway", error.to_string())
+                        })?;
+                        if trailer == b"\r\n" {
+                            return Ok(());
+                        }
+                    }
+                }
+                copy_exact(&mut reader, upstream, size).await?;
+                let mut terminator = [0u8; 2];
+                reader.read_exact(&mut terminator).await.map_err(|error| {
+                    ProxyError::new("400 Bad Request", format!("incomplete chunk: {error}"))
+                })?;
+                if terminator != *b"\r\n" {
+                    return Err(ProxyError::new(
+                        "400 Bad Request",
+                        "invalid chunk terminator",
+                    ));
+                }
+                upstream
+                    .write_all(&terminator)
+                    .await
+                    .map_err(|error| ProxyError::new("502 Bad Gateway", error.to_string()))?;
+                total = total.saturating_add(2);
+            }
+        }
+    }
+}
+
+async fn copy_exact<R, W>(reader: &mut R, writer: &mut W, mut bytes: u64) -> Result<(), ProxyError>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    let mut buffer = [0u8; 16 * 1024];
+    while bytes > 0 {
+        let length = usize::try_from(bytes.min(buffer.len() as u64)).unwrap_or(buffer.len());
+        let read = reader.read(&mut buffer[..length]).await.map_err(|error| {
+            ProxyError::new("400 Bad Request", format!("reading request body: {error}"))
+        })?;
+        if read == 0 {
+            return Err(ProxyError::new(
+                "400 Bad Request",
+                "incomplete request body",
+            ));
+        }
+        writer
+            .write_all(&buffer[..read])
+            .await
+            .map_err(|error| ProxyError::new("502 Bad Gateway", error.to_string()))?;
+        bytes -= read as u64;
+    }
+    Ok(())
+}
+
+async fn read_chunk_line<R>(reader: &mut R, total: &mut usize) -> Result<Vec<u8>, ProxyError>
+where
+    R: AsyncBufRead + Unpin,
+{
+    let mut line = Vec::new();
+    loop {
+        let available = reader
+            .fill_buf()
+            .await
+            .map_err(|error| ProxyError::new("400 Bad Request", error.to_string()))?;
+        if available.is_empty() {
+            return Err(ProxyError::new(
+                "400 Bad Request",
+                "incomplete chunked body",
+            ));
+        }
+        let length = available
+            .iter()
+            .position(|byte| *byte == b'\n')
+            .map_or(available.len(), |position| position + 1);
+        if total.saturating_add(line.len()).saturating_add(length) > MAX_HEADER_BYTES {
+            return Err(ProxyError::new(
+                "400 Bad Request",
+                "chunk framing exceeds 64 KiB",
+            ));
+        }
+        line.extend_from_slice(&available[..length]);
+        let finished = line.last() == Some(&b'\n');
+        reader.consume(length);
+        if finished {
+            *total = total.saturating_add(line.len());
+            return Ok(line);
+        }
+    }
 }
 
 fn blocked_address(address: IpAddr, host_addresses: &HashSet<IpAddr>) -> Option<&'static str> {
@@ -2012,6 +2234,83 @@ mod tests {
             lookup.calls(),
             1,
             "protected hosts are blocked before route lookup"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_plain_http_connection_carries_only_its_checked_request() {
+        let origin = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let origin_address = origin.local_addr().unwrap();
+        let origin_task = tokio::spawn(async move {
+            let (mut stream, _) = origin.accept().await.unwrap();
+            let first = read_head(&mut stream).await.unwrap();
+            let split = first
+                .windows(4)
+                .position(|window| window == b"\r\n\r\n")
+                .unwrap()
+                + 4;
+            let mut body = first[split..].to_vec();
+            if body.len() < 4 {
+                let start = body.len();
+                body.resize(4, 0);
+                stream.read_exact(&mut body[start..]).await.unwrap();
+            }
+            body.truncate(4);
+            let first = String::from_utf8(first[..split].to_vec()).unwrap();
+            stream
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n",
+                )
+                .await
+                .unwrap();
+            let mut next = [0u8; 1];
+            let second_request_reached_origin = stream.read(&mut next).await.unwrap() != 0;
+            (first, body, second_request_reached_origin)
+        });
+        let filter = filter(
+            settings(
+                vec![format!("127.0.0.1:{}", origin_address.port())],
+                Vec::new(),
+                None,
+            ),
+            None,
+            None,
+            None,
+            Arc::new(TestResolver::new()),
+        )
+        .await;
+        let mut client = TcpStream::connect(filter.address).await.unwrap();
+        client
+            .write_all(
+                format!(
+                    "POST http://{origin_address}/first HTTP/1.1\r\nHost: {origin_address}\r\nContent-Length: 4\r\n\r\ndata"
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        let response = read_headers(&mut client).await;
+        assert!(String::from_utf8_lossy(&response).starts_with("HTTP/1.1 200"));
+        client
+            .write_all(b"GET http://127.0.0.1:9/blocked HTTP/1.1\r\nHost: 127.0.0.1:9\r\n\r\n")
+            .await
+            .unwrap();
+        let mut tail = Vec::new();
+        client.read_to_end(&mut tail).await.unwrap();
+
+        let (first_request, body, second_request_reached_origin) = origin_task.await.unwrap();
+        assert!(
+            first_request.starts_with("POST /first HTTP/1.1\r\n"),
+            "{first_request}"
+        );
+        assert_eq!(body, b"data");
+        assert!(
+            first_request.contains("\r\nConnection: close\r\n"),
+            "{first_request}"
+        );
+        assert!(
+            !second_request_reached_origin,
+            "an unchecked second request reached the first destination"
         );
     }
 }
