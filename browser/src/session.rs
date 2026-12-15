@@ -2385,7 +2385,7 @@ impl Sessions {
                 && (shared.engine != BrowserEngine::Chromium || shared.egress_filter.is_none())
             {
                 return Err(
-                    "host network filtering needs a newly launched Chromium; stop the existing browser first"
+                    "host network filtering and route resolution need a newly launched Chromium with the filter; stop the existing browser first. Use `engine: chromium`, or set `block_host_networks: false` and `route_resolver: null` only when direct networking is intended"
                         .to_string(),
                 );
             }
@@ -2399,8 +2399,8 @@ impl Sessions {
             && cfg.engine != BrowserEngine::Chromium
         {
             return Err(format!(
-                "host network filtering and route resolution require Chromium; engine {} cannot be forced through the filter",
-                cfg.engine.as_str()
+                "host network filtering and route resolution require Chromium; engine `{}` cannot use the filter. Set `engine: chromium`, or set `block_host_networks: false` and `route_resolver: null` only when direct networking is intended",
+                cfg.engine.as_str(),
             ));
         }
         if cfg.engine == BrowserEngine::Obscura
@@ -2637,7 +2637,7 @@ impl Sessions {
         let cfg = self.config.load_full();
         if cfg.block_host_networks || cfg.route_resolver.is_some() {
             return Err(
-                "browser::sessions::attach cannot enforce the host network filter or route resolver on an external browser; disable both only when attaching is intentional"
+                "browser::sessions::attach cannot enforce the host network filter or route resolver on an external browser; set `block_host_networks: false` and `route_resolver: null` only when attaching with direct networking is intentional"
                     .to_string(),
             );
         }

@@ -400,6 +400,17 @@ impl RawBrowserOptions {
         }
         Ok(())
     }
+
+    pub fn validate_host_filter(&self, config: &WorkerConfig) -> Result<(), String> {
+        if (config.block_host_networks || config.route_resolver.is_some()) && self.cdp_url.is_some()
+        {
+            return Err(
+                "remote Scrapling CDP cannot enforce `block_host_networks` or `route_resolver`; set `block_host_networks: false` and `route_resolver: null` only when connecting to that browser is intentional. Safe mode also refuses `cdp_url`; set `scrapling.security_mode: compat` on a supported build"
+                    .to_string(),
+            );
+        }
+        Ok(())
+    }
 }
 
 fn present<'a>(payload: &'a Value, key: &str) -> Option<&'a Value> {
@@ -661,16 +672,9 @@ impl RawBrowser {
         persistent: bool,
         route_client: Option<Arc<iii_sdk::IIIClient>>,
     ) -> Result<Self, String> {
-        crate::scrapling::browserforge::initialize_browser_defaults()?;
+        options.validate_host_filter(config)?;
         options.validate_policy(config.scrapling.security_mode)?;
-        if (config.block_host_networks || config.route_resolver.is_some())
-            && options.cdp_url.is_some()
-        {
-            return Err(
-                "remote Scrapling CDP cannot enforce block_host_networks; set block_host_networks=false only when connecting to that browser is intentional"
-                    .to_string(),
-            );
-        }
+        crate::scrapling::browserforge::initialize_browser_defaults()?;
         let strict_ssrf =
             (config.scrapling.security_mode == SecurityMode::Safe).then_some(SsrfPolicy {
                 allow_loopback: config.scrapling.allow_loopback,

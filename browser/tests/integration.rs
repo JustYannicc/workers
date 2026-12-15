@@ -3444,6 +3444,89 @@ async fn chromium_pages_cannot_reach_loopback_or_the_host_interface() {
     client.shutdown_async().await;
 }
 
+#[tokio::test]
+async fn host_filter_refuses_lightpanda_and_external_browser_paths() {
+    refuse_unsupported_engine("lightpanda", true).await;
+}
+
+#[tokio::test]
+async fn host_filter_refuses_obscura() {
+    refuse_unsupported_engine("obscura", false).await;
+}
+
+async fn refuse_unsupported_engine(engine: &str, check_external_paths: bool) {
+    if which::which("iii").is_err() || !chromium_present() {
+        eprintln!("skipping: an iii executable and the worker's Chromium are required");
+        return;
+    }
+
+    let seed = format!(
+        "browser:\n  engine: {engine}\n  block_host_networks: true\n  allow_attach: true\n"
+    );
+    let Some(h) = boot_seeded(&seed).await else {
+        eprintln!("skipping: the browser integration harness could not start");
+        return;
+    };
+    let client = register_worker(&h.engine_ws, InitOptions::default());
+    sleep(Duration::from_millis(500)).await;
+
+    let start = timeout(
+        Duration::from_secs(20),
+        client.call(CallRequest {
+            function_id: "browser::sessions::start".to_string(),
+            payload: json!({ "url": "https://example.test/" }),
+            action: None,
+            timeout_ms: Some(20_000),
+        }),
+    )
+    .await
+    .expect("unsupported engine refusal timed out");
+    let error = format!("{start:?}");
+    assert!(error.contains("Chromium"), "{engine}: {error}");
+    assert!(
+        error.contains("block_host_networks: false"),
+        "{engine}: {error}"
+    );
+    assert!(error.contains("route_resolver: null"), "{engine}: {error}");
+
+    if check_external_paths {
+        let attach = timeout(
+            Duration::from_secs(20),
+            client.call(CallRequest {
+                function_id: "browser::sessions::attach".to_string(),
+                payload: json!({ "cdp_url": "ws://127.0.0.1:1" }),
+                action: None,
+                timeout_ms: Some(20_000),
+            }),
+        )
+        .await
+        .expect("attach refusal timed out");
+        let error = format!("{attach:?}");
+        assert!(error.contains("block_host_networks: false"), "{error}");
+        assert!(error.contains("route_resolver: null"), "{error}");
+
+        let remote_cdp = timeout(
+            Duration::from_secs(20),
+            client.call(CallRequest {
+                function_id: "browser::dynamic-fetch".to_string(),
+                payload: json!({
+                    "url": "https://example.test/",
+                    "cdp_url": "ws://127.0.0.1:1"
+                }),
+                action: None,
+                timeout_ms: Some(20_000),
+            }),
+        )
+        .await
+        .expect("raw cdp_url refusal timed out");
+        let error = format!("{remote_cdp:?}");
+        assert!(error.contains("block_host_networks: false"), "{error}");
+        assert!(error.contains("route_resolver: null"), "{error}");
+    }
+
+    client.shutdown_async().await;
+}
+
 fn non_loopback_ipv4() -> Option<std::net::Ipv4Addr> {
     if_addrs::get_if_addrs()
         .ok()?

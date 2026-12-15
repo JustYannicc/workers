@@ -124,6 +124,7 @@ async fn raw_browser_targets(ctx: &Ctx, payload: &Value, stealth: bool) -> Resul
     let request = one_shot_payload(&config, payload, true);
     let mut options = RawBrowserOptions::from_payload(&request)?;
     options.clamp_durations(config.max_timeout_ms);
+    options.validate_host_filter(&config)?;
     options.validate_policy(config.scrapling.security_mode)?;
     let concurrency = usize::try_from(config.scrapling.max_bulk_concurrency)
         .unwrap_or(usize::MAX)
@@ -402,6 +403,7 @@ pub async fn op_crawl(ctx: &Ctx, payload: &Value) -> Result<Value, String> {
                 } else {
                     let mut options = RawBrowserOptions::from_payload(&request)?;
                     options.clamp_durations(cfg.max_timeout_ms);
+                    options.validate_host_filter(&cfg)?;
                     options.validate_policy(cfg.scrapling.security_mode)?;
                     let browser =
                         RawBrowser::start(&cfg, &options, stealth, false, Some(route_client))

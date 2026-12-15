@@ -2455,7 +2455,7 @@ fn register_doctor(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                             "host network filtering or route resolution is enabled but {} cannot use the Chromium filter",
                             cfg.engine.as_str()
                         ),
-                        enable_how: "set engine to chromium, or set block_host_networks=false and route_resolver=null"
+                        enable_how: "set `engine: chromium`, or set `block_host_networks: false` and `route_resolver: null` only when direct networking is intended"
                             .to_string(),
                     });
                 }

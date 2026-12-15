@@ -618,13 +618,16 @@ policy. Keep exceptions narrow. `allowed_schemes` remains an independent
 navigation gate.
 
 The other interactive engines cannot be forced through this Chromium filter.
-With host filtering enabled, Lightpanda and Obscura sessions are refused, and
-`browser::sessions::attach` cannot adopt an external browser. Set
-`block_host_networks: false` only when direct browser networking is intended.
-Scrapling's local raw Chromium also uses the filter (and keeps its existing
-safe-mode address checks); remote CDP is refused while host filtering or a
-route resolver is enabled. An authenticated Scrapling proxy cannot be chained
-through the filter.
+With the default host filter enabled, Lightpanda and Obscura sessions are
+refused, and `browser::sessions::attach` cannot adopt an external browser. To
+use those paths, set `block_host_networks: false` and `route_resolver: null`
+only when direct browser networking is intentional; use Chromium when the
+filter is required. `browser::sessions::attach` still requires
+`allow_attach: true`. Scrapling's local raw Chromium also uses the filter (and
+keeps its separate safe-mode address checks); raw `cdp_url` is refused while
+host filtering or a route resolver is enabled. Remote CDP also requires
+`scrapling.security_mode: compat` on a supported build. An authenticated
+Scrapling proxy cannot be chained through the filter.
 
 `route_resolver` optionally chooses the filter's route for each host without
 an upstream proxy. It is called with `{ "host": "…" }` and must return
@@ -684,7 +687,7 @@ browser:
       scripting: deny
   allow_history_access: true
   allow_cookie_import: true
-  allow_attach: false       # external CDP also requires block_host_networks=false and route_resolver=null
+  allow_attach: false       # external CDP also requires block_host_networks: false and route_resolver: null
   block_host_networks: true # loopback, link-local, unspecified, and this machine's interface addresses
   allow_host_networks: []   # exact host:port exceptions, e.g. ['127.0.0.1:43123'] for a stand-in page
   allowed_proxies: []       # upstream proxies an incognito tab or route resolver may use; empty = none
