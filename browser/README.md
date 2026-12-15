@@ -397,6 +397,10 @@ viewport shows the page exactly as it draws itself.
 `browser::doctor` reports whether ffmpeg (recording) and attach mode are
 available.
 
+When the approval gate holds an agent call, its card shows a one-line summary
+of the destination or control. Summaries omit cookie values, passwords, typed
+values for sensitive fields, and proxy credentials.
+
 ## Scraping and HTML parsing (`browser::*`)
 
 The worker also ships a native Rust port of the [Scrapling](https://github.com/D4Vinci/Scrapling)

@@ -122,6 +122,8 @@ pub fn register_all(iii: &Arc<iii_sdk::IIIClient>, ctx: &Arc<net::Ctx>) {
     let mut registered: Vec<&str> = Vec::new();
     for spec in crate::scrapling::schemas::catalog() {
         registered.push(spec.function_id);
+        let approval_metadata = crate::functions::approval::function_metadata(spec.function_id)
+            .expect("every scraping catalog function has an approval describer");
         match op_for(spec.function_id) {
             Some(op) => {
                 iii.register_function(
@@ -143,7 +145,8 @@ pub fn register_all(iii: &Arc<iii_sdk::IIIClient>, ctx: &Arc<net::Ctx>) {
                     )
                     .description(spec.description)
                     .request_format(spec.request.clone())
-                    .response_format(spec.response.clone()),
+                    .response_format(spec.response.clone())
+                    .metadata(approval_metadata.clone()),
                 );
             }
             None => {
@@ -161,7 +164,8 @@ pub fn register_all(iii: &Arc<iii_sdk::IIIClient>, ctx: &Arc<net::Ctx>) {
                     })
                     .description(spec.description)
                     .request_format(spec.request.clone())
-                    .response_format(spec.response.clone()),
+                    .response_format(spec.response.clone())
+                    .metadata(approval_metadata),
                 );
             }
         }
