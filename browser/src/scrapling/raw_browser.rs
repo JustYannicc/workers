@@ -61,7 +61,6 @@ const PLAYWRIGHT_ARGS: &[&str] = &[
     "--enable-features=CDPScreenshotNewSurface",
     "--allow-pre-commit-input",
     "--disable-hang-monitor",
-    "--disable-ipc-flooding-protection",
     "--disable-prompt-on-repost",
     "--disable-renderer-backgrounding",
     "--force-color-profile=srgb",
@@ -146,7 +145,6 @@ const STEALTH_ARGS: &[&str] = &[
     "--enable-surface-synchronization",
     "--disable-image-animation-resync",
     "--disable-renderer-backgrounding",
-    "--disable-ipc-flooding-protection",
     "--prerender-from-omnibox=disabled",
     "--safebrowsing-disable-auto-update",
     "--disable-offer-upload-credit-cards",
@@ -188,7 +186,6 @@ const STEALTH_DEFAULT_ARGS: &[&str] = &[
     "--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4",
     "--accept-lang=en-US",
     "--use-mock-keychain",
-    "--disable-ipc-flooding-protection",
     "--no-first-run",
     "--disable-threaded-scrolling",
     "--safebrowsing-disable-auto-update",
@@ -2898,6 +2895,7 @@ mod tests {
                     "ThirdPartyStoragePartitioning",
                     "AudioServiceOutOfProcess",
                     "NetworkServiceInProcess",
+                    "disable-ipc-flooding-protection",
                 ] {
                     assert!(!value.contains(feature), "{value}");
                 }

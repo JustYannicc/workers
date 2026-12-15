@@ -3793,10 +3793,40 @@ fn build_browser_config(
     headless: bool,
     profile_dir: &std::path::Path,
 ) -> Result<BrowserConfig, String> {
-    // Every page opens with an explicit device scale factor of 1, so
-    // screenshots, PDFs, picks and `act` coordinates stay in CSS pixels even
-    // when `frame_density` makes the whole browser paint at a higher one.
+    // chromiumoxide 0.9 enables NetworkServiceInProcess and disables
+    // Chromium's IPC flooding protection. Its arguments are additive, so
+    // overriding one feature would still leave those defaults in effect.
+    // Keep the automation settings explicit and let Chromium isolate its
+    // network service, enforce IPC limits and choose its phishing checks.
     let mut builder = BrowserConfig::builder()
+        .disable_default_args()
+        .args([
+            "disable-background-networking",
+            "disable-background-timer-throttling",
+            "disable-backgrounding-occluded-windows",
+            "disable-breakpad",
+            "disable-component-extensions-with-background-pages",
+            "disable-default-apps",
+            // Use temporary files for shared memory in small containers.
+            "disable-dev-shm-usage",
+            "disable-hang-monitor",
+            "disable-popup-blocking",
+            "disable-prompt-on-repost",
+            "disable-renderer-backgrounding",
+            "disable-sync",
+            "metrics-recording-only",
+            "no-first-run",
+            "enable-automation",
+            "use-mock-keychain",
+        ])
+        .arg(("force-color-profile", "srgb"))
+        .arg(("password-store", "basic"))
+        .arg(("enable-blink-features", "IdleDetection"))
+        .arg(("lang", "en_US"))
+        .arg(("disable-features", "TranslateUI"))
+        // Every page opens with an explicit device scale factor of 1, so
+        // screenshots, PDFs, picks and `act` coordinates stay in CSS pixels even
+        // when `frame_density` makes the whole browser paint at a higher one.
         .window_size(cfg.viewport_width, cfg.viewport_height)
         .viewport(chromiumoxide::handler::viewport::Viewport {
             width: cfg.viewport_width,
@@ -5018,6 +5048,29 @@ fn log_level(l: &cdp_log::LogEntryLevel) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interactive_launch_leaves_network_and_ipc_isolation_to_chromium() {
+        let path = std::path::Path::new("chromium");
+        for headless in [false, true] {
+            let config =
+                build_browser_config(&WorkerConfig::default(), path, false, headless, path)
+                    .unwrap();
+            let launch = format!("{config:?}");
+            assert!(launch.contains("disable_default_args: true"));
+            for arg in [
+                "enable-automation",
+                "disable-popup-blocking",
+                "disable-hang-monitor",
+                "IdleDetection",
+            ] {
+                assert!(launch.contains(arg), "{arg}");
+            }
+            assert!(!launch.contains("disable-client-side-phishing-detection"));
+            assert!(!launch.contains("NetworkServiceInProcess"));
+            assert!(!launch.contains("disable-ipc-flooding-protection"));
+        }
+    }
 
     #[test]
     fn a_retry_cannot_disable_the_sandbox_by_default() {
