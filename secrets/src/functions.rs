@@ -15,10 +15,10 @@ use serde_json::Value;
 
 use crate::access::{CallerDirectory, sole_consumer};
 use crate::api::{
-    AccessRequest, CompareAndSetRequest, CompareAndSetResponse, DeleteResponse, DetectRequest,
-    DetectResponse, EmptyRequest, ImportRequest, ListResponse, MoveRequest, MoveResponse,
-    NameRequest, ResolveRequest, ResolveResponse, SecretMeta, SetRequest, StatusResponse,
-    StoreKind, ids,
+    AccessRequest, BackendReferencesRequest, BackendReferencesResponse, CompareAndSetRequest,
+    CompareAndSetResponse, DeleteResponse, DetectRequest, DetectResponse, EmptyRequest,
+    ImportRequest, ListResponse, MoveRequest, MoveResponse, NameRequest, ResolveRequest,
+    ResolveResponse, SecretMeta, SetRequest, StatusResponse, StoreKind, ids,
 };
 use crate::detect::{Detector, SourceKind};
 use crate::envwatch::EnvWatch;
@@ -146,6 +146,12 @@ pub fn register(ctx: &Arc<Ctx>) {
         "Managers only. Without name, or with dry_run, list the vault secrets whose value is still in vault.json. With name, move that secret's value to the configured backend worker: it is put there, read back and compared, and only then does the record point at it, with the same name and readers; the copy in vault.json goes. One secret per call; one the backend already keeps is skipped. Never a value.",
         move_to_backend,
     );
+    register_fn::<BackendReferencesRequest, BackendReferencesResponse, _, _>(
+        ctx,
+        ids::BACKEND_REFERENCES,
+        "Only the configured backend worker may list the references this vault holds for it. No secret names, consumers or values.",
+        backend_references,
+    );
     register_fn::<NameRequest, Option<SecretMeta>, _, _>(
         ctx,
         ids::GET,
@@ -217,6 +223,11 @@ fn register_fn<Req, Resp, F, Fut>(
     // An observer gets a copy of the input and output: a value, or a key
     // pasted into any other field. Changes are announced by secrets::on-changed.
     .observable(false);
+    let registration = if id == ids::BACKEND_REFERENCES {
+        registration.metadata(serde_json::json!({"internal": true}))
+    } else {
+        registration
+    };
     ctx.iii.register_function(id, registration);
 }
 
@@ -407,6 +418,18 @@ async fn get(ctx: Arc<Ctx>, request: NameRequest) -> Result<Option<SecretMeta>, 
         StoreKind::Vault => ctx.store.get(&request.name).await,
         StoreKind::Env => ctx.store.get_env(&request.name).await,
     }
+}
+
+async fn backend_references(
+    ctx: Arc<Ctx>,
+    request: BackendReferencesRequest,
+) -> Result<BackendReferencesResponse, SecretsError> {
+    let caller = ctx
+        .callers
+        .name_of(request.caller_worker_id.as_deref())
+        .await?;
+    let references = ctx.store.backend_references(caller.as_deref()).await?;
+    Ok(BackendReferencesResponse { references })
 }
 
 async fn list(ctx: Arc<Ctx>, _: EmptyRequest) -> Result<ListResponse, SecretsError> {
