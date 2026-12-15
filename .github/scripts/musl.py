@@ -76,12 +76,16 @@ def check_binary(binary):
             raise ValueError("missing executable segment")
 
 
-def manifest(worker, source, revision, binary):
+def manifest(worker, source, revision, binary, builder_python):
     validate(worker, source)
     validate(worker, revision)
     check_binary(binary)
     gh = subprocess.check_output(["gh", "--version"], text=True).splitlines()[0].split()[2]
-    return dict(tools={"python": platform.python_version(), "gh": gh}, worker=worker, source=source, workflow=revision, target=TARGET,
+    # The publish job checks its own gh against this value before release.
+    tools = dict(build_python=builder_python, attest_python=platform.python_version(), publish_gh=gh)
+    if not all(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", v) for v in tools.values()):
+        raise ValueError("expected stable runner tool versions")
+    return dict(tools=tools, worker=worker, source=source, workflow=revision, target=TARGET,
                 recipe=digest(Path(__file__)), sha256=digest(binary))
 
 
@@ -110,6 +114,8 @@ def build(repo, worker, source, output):
                       p.packageManager=process.env.PNPM;
                       require("fs").writeFileSync("package.json", JSON.stringify(p))'
                     corepack enable
+                    node --version >&2
+                    pnpm --version >&2
                     pnpm --filter "./$WORKER/ui..." --filter "./$WORKER/native-ui..." --filter "./$WORKER/web..." install --frozen-lockfile
                     if [ -d "$WORKER/ui" ]; then pnpm --dir "$WORKER/ui" build; fi
                     if [ "$WORKER" = ade ]; then pnpm --dir ade/web build; fi
@@ -128,6 +134,9 @@ def build(repo, worker, source, output):
                     apt-get update -qq
                     apt-get install -y -qq --allow-downgrades "musl-tools=$TOOLS"
                     rustup target add "$TARGET"
+                    rustc -vV
+                    cargo -V
+                    dpkg-query -W musl-tools
                     cd "$WORKER"
                     CARGO_TARGET_DIR=/target cargo build --release --locked --target "$TARGET" --bin "$WORKER"
                 } >&2

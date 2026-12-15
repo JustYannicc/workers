@@ -64,9 +64,9 @@ class Recipe(unittest.TestCase):
             binary = Path(folder, "worker.bin")
             binary.write_bytes(elf())
             with patch("subprocess.check_output", return_value="gh version 2.107.0 (test)"):
-                row = musl.manifest("demo", "a" * 40, "b" * 40, binary)
+                row = musl.manifest("demo", "a" * 40, "b" * 40, binary, "3.13.1")
             self.assertEqual(row, {
-                "tools": {"python": platform.python_version(), "gh": "2.107.0"},
+                "tools": {"build_python": "3.13.1", "attest_python": platform.python_version(), "publish_gh": "2.107.0"},
                 "worker": "demo", "source": "a" * 40, "workflow": "b" * 40,
                 "target": "x86_64-unknown-linux-musl",
                 "recipe": hashlib.sha256(Path(musl.__file__).read_bytes()).hexdigest(),

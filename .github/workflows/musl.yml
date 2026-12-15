@@ -22,6 +22,8 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    outputs:
+      python: ${{ steps.tools.outputs.python }}
     permissions:
       contents: read
     steps:
@@ -29,6 +31,8 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ github.workflow_sha }}
+      - id: tools
+        run: echo "python=$(python3 -I -c 'import platform; print(platform.python_version())')" >> "$GITHUB_OUTPUT"
       - name: Validate inputs
         run: |
           python3 -B -m unittest discover -s .github/scripts -p test_musl.py
@@ -68,13 +72,15 @@ jobs:
           name: binary
           path: out
       - name: Bind the binary to the requested source and recipe
+        env:
+          BUILDER_PYTHON: ${{ needs.build.outputs.python }}
         run: |
           python3 -I - <<'PY'
           import json, os, runpy
           from pathlib import Path
           recipe = runpy.run_path(".github/scripts/musl.py")
           row = recipe["manifest"](os.environ["WORKER"], os.environ["SOURCE"],
-                                   os.environ["REVISION"], Path("out/worker.bin"))
+                                   os.environ["REVISION"], Path("out/worker.bin"), os.environ["BUILDER_PYTHON"])
           Path("out/manifest.json").write_text(json.dumps(row, sort_keys=True) + "\n")
           PY
       - id: sign
@@ -105,7 +111,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh --version
+          test "$(gh --version | awk 'NR == 1 {print $3}')" = "$(jq -er .tools.publish_gh out/manifest.json)"
           digest=$(sha256sum out/worker.bin | cut -d' ' -f1)
           tag="musl-$WORKER-$SOURCE-$REVISION-$digest"
           gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$REVISION" --prerelease --latest=false \
