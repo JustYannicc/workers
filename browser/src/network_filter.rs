@@ -90,7 +90,7 @@ fn classify_ip(address: IpAddr, host_addresses: &HashSet<IpAddr>) -> AddressClas
     }
     let v4 = match address {
         IpAddr::V4(v4) => Some(v4),
-        IpAddr::V6(v6) => v6.to_ipv4_mapped(),
+        IpAddr::V6(v6) => embedded_v4(v6),
     };
     if let Some(v4) = v4 {
         if address.is_ipv6() {
@@ -117,6 +117,27 @@ fn in_v6(address: &Ipv6Addr, network: &str) -> bool {
     network
         .parse::<ipnet::Ipv6Net>()
         .is_ok_and(|net| net.contains(address))
+}
+
+fn embedded_v4(address: Ipv6Addr) -> Option<Ipv4Addr> {
+    if let Some(address) = address.to_ipv4_mapped() {
+        return Some(address);
+    }
+    let octets = address.octets();
+    let compatible = octets[..12] == [0; 12]
+        && address != Ipv6Addr::UNSPECIFIED
+        && address != Ipv6Addr::LOCALHOST;
+    let nat64 = octets[..12] == [0x00, 0x64, 0xff, 0x9b, 0, 0, 0, 0, 0, 0, 0, 0];
+    (compatible || nat64).then(|| Ipv4Addr::new(octets[12], octets[13], octets[14], octets[15]))
+}
+
+pub(crate) fn is_loopback_address(address: IpAddr) -> bool {
+    match address {
+        IpAddr::V4(address) => address.is_loopback(),
+        IpAddr::V6(address) => {
+            address.is_loopback() || embedded_v4(address).is_some_and(|v4| v4.is_loopback())
+        }
+    }
 }
 
 fn normalized_host(raw: &str) -> String {
@@ -340,6 +361,8 @@ pub struct NetworkFilter {
     address: SocketAddr,
     refusals: Arc<AtomicU64>,
     host_exception_seen: Option<Arc<AtomicBool>>,
+    resolver: Arc<dyn Resolver>,
+    addresses: Arc<ArcSwap<HashSet<IpAddr>>>,
     stop: Option<oneshot::Sender<()>>,
     task: JoinHandle<()>,
     refresh_task: JoinHandle<()>,
@@ -427,6 +450,7 @@ impl NetworkFilter {
             .local_addr()
             .map_err(|error| format!("reading browser host network filter address: {error}"))?;
         let (stop, mut stopped) = oneshot::channel();
+        let filter_resolver = resolver.clone();
         let runtime = Arc::new(FilterRuntime {
             settings,
             upstream,
@@ -452,6 +476,7 @@ impl NetworkFilter {
                 }
             }
         });
+        let refresh_addresses = addresses.clone();
         let refresh_task = tokio::spawn(async move {
             let mut interval = tokio::time::interval(REFRESH_INTERVAL);
             loop {
@@ -459,7 +484,7 @@ impl NetworkFilter {
                 if let Ok(current) = interface_addresses()
                     && !current.is_empty()
                 {
-                    addresses.store(Arc::new(current));
+                    refresh_addresses.store(Arc::new(current));
                 }
             }
         });
@@ -467,6 +492,8 @@ impl NetworkFilter {
             address,
             refusals,
             host_exception_seen,
+            resolver: filter_resolver,
+            addresses,
             stop: Some(stop),
             task,
             refresh_task,
@@ -479,6 +506,38 @@ impl NetworkFilter {
 
     pub fn refusals(&self) -> u64 {
         self.refusals.load(Ordering::Relaxed)
+    }
+
+    /// Resolve a host exception through the same resolver and interface
+    /// snapshot used by the page filter. Only a host interface address is
+    /// accepted; loopback is accepted only for a literal loopback origin.
+    pub(crate) async fn resolve_hub_address(
+        &self,
+        host: &str,
+        port: u16,
+        allow_loopback: bool,
+    ) -> Result<IpAddr, ()> {
+        let resolved = self.resolver.resolve(host, port).await.map_err(|_| ())?;
+        let Some(first) = resolved.first() else {
+            return Err(());
+        };
+        let host_addresses = self.addresses.load();
+        for address in &resolved {
+            let ip = address.ip();
+            let loopback = is_loopback_address(ip);
+            if loopback {
+                if !allow_loopback {
+                    return Err(());
+                }
+                continue;
+            }
+            let is_interface = host_addresses.contains(&ip)
+                || matches!(ip, IpAddr::V6(v6) if embedded_v4(v6).is_some_and(|v4| host_addresses.contains(&IpAddr::V4(v4))));
+            if !is_interface {
+                return Err(());
+            }
+        }
+        Ok(first.ip())
     }
 
     /// Keep host destinations blocked for this browser process after an
@@ -1073,7 +1132,7 @@ fn blocked_address(address: IpAddr, host_addresses: &HashSet<IpAddr>) -> Option<
         return Some("host interface address is blocked");
     }
     if let IpAddr::V6(v6) = address
-        && let Some(v4) = v6.to_ipv4_mapped()
+        && let Some(v4) = embedded_v4(v6)
     {
         return blocked_address(IpAddr::V4(v4), host_addresses);
     }
@@ -1081,9 +1140,13 @@ fn blocked_address(address: IpAddr, host_addresses: &HashSet<IpAddr>) -> Option<
         IpAddr::V4(v4) if v4.is_loopback() => Some("loopback address is blocked"),
         IpAddr::V4(v4) if v4.is_unspecified() => Some("unspecified address is blocked"),
         IpAddr::V4(v4) if v4.is_link_local() => Some("link-local address is blocked"),
+        IpAddr::V4(v4) if v4.is_private() || in_v4(&v4, "100.64.0.0/10") => {
+            Some("private network address is blocked")
+        }
         IpAddr::V6(v6) if v6.is_loopback() => Some("loopback address is blocked"),
         IpAddr::V6(v6) if v6.is_unspecified() => Some("unspecified address is blocked"),
         IpAddr::V6(v6) if in_v6(&v6, "fe80::/10") => Some("link-local address is blocked"),
+        IpAddr::V6(v6) if in_v6(&v6, "fc00::/7") => Some("private network address is blocked"),
         _ => None,
     }
 }
@@ -1731,6 +1794,15 @@ mod tests {
     }
 
     async fn proxy_get(filter: &NetworkFilter, target: &str) -> String {
+        proxy_response(filter, target)
+            .await
+            .lines()
+            .next()
+            .unwrap()
+            .to_string()
+    }
+
+    async fn proxy_response(filter: &NetworkFilter, target: &str) -> String {
         let mut client = TcpStream::connect(filter.address).await.unwrap();
         client
             .write_all(
@@ -1739,13 +1811,9 @@ mod tests {
             )
             .await
             .unwrap();
-        let response = read_headers(&mut client).await;
-        String::from_utf8(response)
-            .unwrap()
-            .lines()
-            .next()
-            .unwrap()
-            .to_string()
+        let mut response = Vec::new();
+        client.read_to_end(&mut response).await.unwrap();
+        String::from_utf8(response).unwrap()
     }
 
     async fn local_response_server(
@@ -1769,6 +1837,26 @@ mod tests {
                 .await
                 .unwrap();
             text
+        });
+        (address, task)
+    }
+
+    async fn local_redirect_server(location: &'static str) -> (SocketAddr, JoinHandle<String>) {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let request = read_head(&mut stream).await.unwrap();
+            stream
+                .write_all(
+                    format!(
+                        "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+            String::from_utf8(request).unwrap()
         });
         (address, task)
     }
@@ -1797,8 +1885,19 @@ mod tests {
         assert_eq!(address_class("http://127.0.0.1:80"), AddressClass::Host);
         assert_eq!(address_class("http://0.0.0.0:80"), AddressClass::Host);
         assert_eq!(address_class("http://10.4.5.6"), AddressClass::Private);
+        assert_eq!(address_class("http://172.16.0.1"), AddressClass::Private);
+        assert_eq!(address_class("http://192.168.0.1"), AddressClass::Private);
         assert_eq!(address_class("http://100.64.0.1"), AddressClass::Private);
         assert_eq!(address_class("http://[fc00::1]"), AddressClass::Private);
+        assert_eq!(
+            address_class("http://[::ffff:a04:506]"),
+            AddressClass::Private
+        );
+        assert_eq!(address_class("http://[::a04:506]"), AddressClass::Private);
+        assert_eq!(
+            address_class("http://[64:ff9b::a04:506]"),
+            AddressClass::Private
+        );
         assert_eq!(address_class("http://[fe80::1]"), AddressClass::Private);
         assert_eq!(address_class("http://device.local"), AddressClass::Private);
         assert_eq!(address_class("http://203.0.113.4"), AddressClass::Public);
@@ -1891,6 +1990,109 @@ mod tests {
         let mixed = proxy_get(&filter, "http://mixed.test:9/").await;
         assert!(mixed.starts_with("HTTP/1.1 403"), "{mixed}");
         assert_eq!(filter.refusals() as usize, targets.len() + 1);
+    }
+
+    #[tokio::test]
+    async fn refuses_private_ranges_and_all_embedded_ipv4_forms() {
+        let filter = filter(
+            settings(Vec::new(), Vec::new(), None),
+            None,
+            None,
+            None,
+            Arc::new(TestResolver::new()),
+        )
+        .await;
+        let private_v4 = ["10.4.5.6", "172.16.5.6", "192.168.5.6", "100.64.5.6"];
+        let mut targets = Vec::new();
+        for address in private_v4 {
+            let v4 = address.parse::<Ipv4Addr>().unwrap();
+            let octets = v4.octets();
+            let halves = format!(
+                "{:x}:{:x}",
+                u16::from_be_bytes([octets[0], octets[1]]),
+                u16::from_be_bytes([octets[2], octets[3]])
+            );
+            targets.extend([
+                format!("http://{address}:80/"),
+                format!("http://[::ffff:{halves}]:80/"),
+                format!("http://[::{halves}]:80/"),
+                format!("http://[64:ff9b::{halves}]:80/"),
+            ]);
+        }
+        targets.push("http://[fc00::1]:80/".to_string());
+
+        for target in &targets {
+            let response = proxy_response(&filter, target).await;
+            assert!(response.starts_with("HTTP/1.1 403"), "{target}: {response}");
+            assert!(
+                response.contains("private network address is blocked"),
+                "{target}: {response}"
+            );
+            assert!(
+                !response.contains(target.trim_start_matches("http://")),
+                "refusal exposed the destination: {response}"
+            );
+        }
+        assert_eq!(filter.refusals() as usize, targets.len());
+    }
+
+    #[tokio::test]
+    async fn a_redirect_from_an_allowed_origin_to_a_private_range_is_refused() {
+        let (origin, origin_request) = local_redirect_server("http://10.4.5.6:80/redirected").await;
+        let filter = filter(
+            settings(
+                vec![format!("127.0.0.1:{}", origin.port())],
+                Vec::new(),
+                None,
+            ),
+            None,
+            None,
+            None,
+            Arc::new(TestResolver::new()),
+        )
+        .await;
+
+        let response = proxy_response(&filter, &format!("http://{origin}/start")).await;
+        assert!(response.starts_with("HTTP/1.1 302"), "{response}");
+        assert!(
+            response.contains("Location: http://10.4.5.6:80/redirected"),
+            "{response}"
+        );
+        assert!(
+            origin_request
+                .await
+                .unwrap()
+                .starts_with("GET /start HTTP/1.1\r\n")
+        );
+        let redirected = proxy_get(&filter, "http://10.4.5.6:80/redirected").await;
+        assert!(redirected.starts_with("HTTP/1.1 403"), "{redirected}");
+        assert_eq!(filter.refusals(), 1);
+    }
+
+    #[test]
+    fn wrapped_addresses_keep_existing_host_loopback_unspecified_and_link_local_blocks() {
+        let host = Ipv4Addr::new(203, 0, 113, 77);
+        let host_addresses = HashSet::from([IpAddr::V4(host)]);
+        let cases = [
+            ("::ffff:7f00:1", "loopback address is blocked"),
+            ("::7f00:1", "loopback address is blocked"),
+            ("64:ff9b::7f00:1", "loopback address is blocked"),
+            ("::ffff:0:0", "unspecified address is blocked"),
+            ("64:ff9b::0:0", "unspecified address is blocked"),
+            ("::ffff:a9fe:102", "link-local address is blocked"),
+            ("::a9fe:102", "link-local address is blocked"),
+            ("64:ff9b::a9fe:102", "link-local address is blocked"),
+            ("::ffff:cb00:714d", "host interface address is blocked"),
+            ("::cb00:714d", "host interface address is blocked"),
+            ("64:ff9b::cb00:714d", "host interface address is blocked"),
+        ];
+        for (address, expected) in cases {
+            assert_eq!(
+                blocked_address(address.parse().unwrap(), &host_addresses),
+                Some(expected),
+                "{address}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -2014,6 +2216,73 @@ mod tests {
         let second = proxy_get(&filter, "http://rebind.test/second").await;
         assert!(second.starts_with("HTTP/1.1 403"), "{second}");
         assert_eq!(resolver.calls("rebind.test"), 2);
+    }
+
+    #[tokio::test]
+    async fn a_public_dns_answer_that_rebinds_into_a_private_range_is_refused() {
+        let (proxy_address, upstream_request) = local_response_server("200 OK").await;
+        let resolver = Arc::new(TestResolver::new());
+        resolver.sequence(
+            "private-rebind.test",
+            vec![
+                vec![SocketAddr::new("203.0.113.9".parse().unwrap(), 80)],
+                vec![SocketAddr::new("192.168.1.25".parse().unwrap(), 80)],
+            ],
+        );
+        let upstream = format!("http://{proxy_address}");
+        let filter = filter(
+            settings(Vec::new(), Vec::new(), None),
+            Some(&upstream),
+            None,
+            None,
+            resolver.clone(),
+        )
+        .await;
+
+        let first = proxy_get(&filter, "http://private-rebind.test/first").await;
+        assert!(first.starts_with("HTTP/1.1 200"), "{first}");
+        let sent = upstream_request.await.unwrap();
+        assert!(sent.starts_with("GET http://203.0.113.9:80/first HTTP/1.1\r\n"));
+        let second = proxy_get(&filter, "http://private-rebind.test/second").await;
+        assert!(second.starts_with("HTTP/1.1 403"), "{second}");
+        assert_eq!(resolver.calls("private-rebind.test"), 2);
+    }
+
+    #[tokio::test]
+    async fn host_exception_resolution_refuses_rebinding_and_limits_loopback() {
+        let resolver = Arc::new(TestResolver::new());
+        resolver.set(
+            "hub-rebind.test",
+            vec![SocketAddr::new("203.0.113.9".parse().unwrap(), 443)],
+        );
+        let filter = filter(
+            settings(Vec::new(), Vec::new(), None),
+            None,
+            None,
+            None,
+            resolver,
+        )
+        .await;
+
+        assert!(
+            filter
+                .resolve_hub_address("hub-rebind.test", 443, false)
+                .await
+                .is_err()
+        );
+        assert!(
+            filter
+                .resolve_hub_address("127.0.0.1", 443, false)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            filter
+                .resolve_hub_address("127.0.0.1", 443, true)
+                .await
+                .unwrap(),
+            IpAddr::V4(Ipv4Addr::LOCALHOST)
+        );
     }
 
     #[tokio::test]

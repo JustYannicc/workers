@@ -388,12 +388,14 @@ fn summarize(
             line
         }
         "browser::sessions::stop" => format!("Close tab {tab}"),
-        "browser::sessions::list" => "List open browser tabs".to_string(),
+        "browser::sessions::list" => "List every open browser tab, yours included".to_string(),
         "browser::sessions::attach" => match string(arguments, "url_contains").and_then(safe_url) {
             Some(url) => format!("Attach to a browser tab matching {url}"),
             None => "Attach to a tab in the running browser".to_string(),
         },
-        "browser::tabs::list" => "List tabs in the running browser".to_string(),
+        "browser::tabs::list" => {
+            "List every tab in the running browser, yours included".to_string()
+        }
         "browser::navigate" => {
             let url = string(arguments, "url").and_then(safe_url)?;
             let current = page
@@ -1581,7 +1583,11 @@ mod tests {
         }
         assert_eq!(
             summary("browser::sessions::list", json!({}), None),
-            "List open browser tabs"
+            "List every open browser tab, yours included"
+        );
+        assert_eq!(
+            summary("browser::tabs::list", json!({}), None),
+            "List every tab in the running browser, yours included"
         );
         assert_eq!(
             summary("browser::session-list", json!({}), None),

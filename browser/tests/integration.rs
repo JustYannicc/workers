@@ -170,16 +170,17 @@ fn serve_html_listener(listener: TcpListener, html: &'static str) {
     });
 }
 
-/// A public-looking stand-in page whose two redirect endpoints lead to the
+/// A public-looking stand-in page whose redirect endpoints lead to the
 /// test listeners. The page's exact host:port is the only configured filter
 /// exception.
-fn serve_filter_page(loopback_target: &str, host_target: &str) -> String {
+fn serve_filter_page(loopback_target: &str, host_target: &str, private_target: &str) -> String {
     use std::io::{Read, Write};
 
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind stand-in page");
     let addr = listener.local_addr().expect("stand-in page address");
     let loopback_target = loopback_target.to_string();
     let host_target = host_target.to_string();
+    let private_target = private_target.to_string();
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
             let mut stream = stream;
@@ -200,11 +201,14 @@ fn serve_filter_page(loopback_target: &str, host_target: &str) -> String {
                 .next()
                 .and_then(|line| line.split_whitespace().nth(1))
                 .unwrap_or("/");
-            if path == "/redirect-loopback" || path == "/redirect-host" {
-                let target = if path == "/redirect-loopback" {
-                    &loopback_target
-                } else {
-                    &host_target
+            if path == "/redirect-loopback"
+                || path == "/redirect-host"
+                || path == "/redirect-private"
+            {
+                let target = match path {
+                    "/redirect-loopback" => &loopback_target,
+                    "/redirect-host" => &host_target,
+                    _ => &private_target,
                 };
                 let _ = stream.write_all(
                     format!(
@@ -3333,6 +3337,18 @@ async fn incognito_tab_through_its_own_proxy() {
     .await;
     assert_eq!(again["ok"], true, "{again}");
 
+    let private = call(
+        "browser::sessions::start",
+        json!({
+            "incognito": true,
+            "proxy": http_proxy,
+            "url": "http://10.4.5.6/private-range"
+        }),
+    )
+    .await;
+    let private_id = private["session_id"].as_str().expect("private tab id");
+    stop(private_id.to_string()).await;
+
     let http_seen = http_seen.lock().unwrap().clone();
     let socks_seen = socks_seen.lock().unwrap().clone();
     assert!(
@@ -3362,6 +3378,10 @@ async fn incognito_tab_through_its_own_proxy() {
     assert!(
         !http_seen.iter().any(|l| l.contains("through-socks")),
         "{http_seen:?}"
+    );
+    assert!(
+        !http_seen.iter().any(|l| l.contains("private-range")),
+        "private destination reached the upstream proxy: {http_seen:?}"
     );
     assert!(
         !socks_seen
@@ -3436,7 +3456,8 @@ async fn chromium_pages_cannot_reach_loopback_or_the_host_interface() {
     });
     let loopback_target = format!("http://127.0.0.1:{target_port}");
     let host_target = format!("http://{host_address}:{target_port}");
-    let page_url = serve_filter_page(&loopback_target, &host_target);
+    let private_target = "http://10.4.5.6:80".to_string();
+    let page_url = serve_filter_page(&loopback_target, &host_target, &private_target);
     let page_authority = url::Url::parse(&page_url)
         .unwrap()
         .host_str()
@@ -3542,11 +3563,13 @@ async fn chromium_pages_cannot_reach_loopback_or_the_host_interface() {
           }};
           return [
             ...(await attempt({loopback}, location.origin + '/redirect-loopback')),
-            ...(await attempt({host}, location.origin + '/redirect-host'))
+            ...(await attempt({host}, location.origin + '/redirect-host')),
+            ...(await attempt({private_target}, location.origin + '/redirect-private'))
           ];
         }})()"#,
         loopback = serde_json::to_string(&loopback_target).unwrap(),
         host = serde_json::to_string(&host_target).unwrap(),
+        private_target = serde_json::to_string(&private_target).unwrap(),
     );
     let attempts = call(
         "browser::evaluate",
@@ -3558,11 +3581,11 @@ async fn chromium_pages_cannot_reach_loopback_or_the_host_interface() {
     assert_eq!(attempts["ok"], true, "{attempts}");
     assert_eq!(
         attempts["value"].as_array().map(Vec::len),
-        Some(10),
+        Some(15),
         "{attempts}"
     );
 
-    for target in [&loopback_target, &host_target] {
+    for target in [&loopback_target, &host_target, &private_target] {
         let navigation = call(
             "browser::sessions::start",
             json!({ "url": format!("{target}/top-navigation") }),
@@ -3592,8 +3615,8 @@ async fn chromium_pages_cannot_reach_loopback_or_the_host_interface() {
     assert_eq!(doctor["host_network_filter_running"], true, "{doctor}");
     assert_eq!(doctor["block_host_networks"], true, "{doctor}");
     assert!(
-        doctor["host_network_filter_refusals"].as_u64().unwrap_or(0) >= refusals_before + 12,
-        "expected all twelve loopback and interface-address requests to be refused: {doctor}"
+        doctor["host_network_filter_refusals"].as_u64().unwrap_or(0) >= refusals_before + 18,
+        "expected loopback, interface-address, private-range and redirect requests to be refused: {doctor}"
     );
     let _ = call(
         "browser::sessions::stop",

@@ -328,6 +328,8 @@ impl HostExceptionRule {
         if !matches!(url.scheme(), "http" | "https")
             || url.username() != ""
             || url.password().is_some()
+            || url.host_str().is_some_and(|host| host.ends_with('.'))
+            || raw_path_has_dot_segment(raw_url)
             || url.path().contains('%')
             || url.path().contains('\\')
         {
@@ -351,6 +353,26 @@ impl HostExceptionRule {
     pub fn as_config_value(&self) -> String {
         format!("{}{}", self.origin, self.path_prefix)
     }
+}
+
+fn raw_path_has_dot_segment(raw_url: &str) -> bool {
+    let Some((_, authority_and_path)) = raw_url.split_once("://") else {
+        return false;
+    };
+    let Some(path_start) = authority_and_path.find(['/', '?', '#']) else {
+        return false;
+    };
+    if authority_and_path.as_bytes()[path_start] != b'/' {
+        return false;
+    }
+    let raw_path = authority_and_path[path_start..]
+        .split(['?', '#'])
+        .next()
+        .unwrap_or_default();
+    raw_path.split('/').any(|segment| {
+        let decoded_dots = segment.to_ascii_lowercase().replace("%2e", ".");
+        decoded_dots == "." || decoded_dots == ".."
+    })
 }
 
 fn serialize_url_origin(url: &url::Url) -> String {
@@ -873,6 +895,11 @@ mod tests {
             "https://hub.example.test:3111/mcp",
             "https://hub.example.test:3112/connect/start",
             "https://other.example.test:3111/connect/start",
+            "https://hub.example.test:3111/connect/../admin",
+            "https://hub.example.test:3111/connect/./x",
+            "https://hub.example.test:3111/connect/%2e%2e/admin",
+            "https://user@hub.example.test:3111/connect/start",
+            "https://hub.example.test.:3111/connect/start",
             "https://hub.example.test:3111/connect%2f..%2fmcp",
         ] {
             assert!(!rule.allows(refused), "{refused}");

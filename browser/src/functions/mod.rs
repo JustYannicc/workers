@@ -4180,6 +4180,7 @@ fn register_recording_stop(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         RegisterFunction::new_async(move |req: recording::RecordingStopInput| {
             let sx = sx.clone();
             async move {
+                ensure_session_owner(&sx, &req.session_id)?;
                 let output = match sx.stop_recording(&req.session_id).await {
                     Some((path, duration_ms, frames)) => recording::RecordingStopOutput {
                         ok: true,

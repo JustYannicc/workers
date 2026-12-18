@@ -4451,11 +4451,42 @@ async fn fulfill_exception_request(
     {
         return false;
     }
+    let Some(filter) = session
+        .egress_filter
+        .as_deref()
+        .or_else(|| match &session.backing {
+            Backing::Shared(shared) => shared.egress_filter.as_deref(),
+            Backing::Own(_) => None,
+        })
+    else {
+        let response = crate::host_exception::failure_response();
+        let fulfilled = cdp_fetch::FulfillRequestParams::builder()
+            .request_id(event.request_id.clone())
+            .response_code(i64::from(response.status))
+            .response_headers(response.headers)
+            .body(STANDARD.encode(response.body))
+            .build();
+        if let Ok(fulfilled) = fulfilled {
+            let _ = page.execute(fulfilled).await;
+        }
+        return true;
+    };
+    let Ok((host, port, allow_loopback)) = crate::host_exception::destination(&event.request.url)
+    else {
+        return true;
+    };
+    let pinned = filter
+        .resolve_hub_address(&host, port, allow_loopback)
+        .await
+        .map(|address| std::net::SocketAddr::new(address, port));
     let body = request_body(page, event).await;
-    let response = match body {
-        Some(body) => crate::host_exception::fetch(&event.request, Some(body)).await,
-        None if event.request.has_post_data == Some(true) => Err(()),
-        None => crate::host_exception::fetch(&event.request, None).await,
+    let response = match (pinned, body) {
+        (Ok(pinned), Some(body)) => {
+            crate::host_exception::fetch(&event.request, Some(body), pinned).await
+        }
+        (Ok(_pinned), None) if event.request.has_post_data == Some(true) => Err(()),
+        (Ok(pinned), None) => crate::host_exception::fetch(&event.request, None, pinned).await,
+        (Err(()), _) => Err(()),
     }
     .unwrap_or_else(|_| crate::host_exception::failure_response());
     let fulfilled = cdp_fetch::FulfillRequestParams::builder()

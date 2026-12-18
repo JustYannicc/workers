@@ -151,13 +151,15 @@ same configured entry in browser::sessions::start:
 }
 ~~~
 
-The browser pauses requests in that tab, fetches only a listed origin and
-path itself, and gives the response back to Chromium. Redirects return to
-Chromium, where each next path is checked again. Requests outside the listed
-prefix, other ports, and WebSockets are not fulfilled by the worker; the
-existing host filter still refuses them when they target a protected hub
-address. Request bodies are capped at 1 MiB, response bodies at 2 MiB, and
-each fetch at 8 seconds.
+The browser pauses requests in that tab, resolves the listed host with the
+filter's resolver, accepts only an address assigned to this machine (or
+loopback when the exception itself names `localhost` or a loopback IP), and
+dials that checked address. A DNS answer elsewhere is refused. Redirects
+return to Chromium, where each next path is checked and resolved again.
+Requests outside the listed prefix, other ports, and WebSockets are not
+fulfilled by the worker; the existing host filter still refuses them when
+they target a protected hub address. Request bodies are capped at 1 MiB,
+response bodies at 2 MiB, and each fetch at 8 seconds.
 
 An exception tab is owned by the worker that started it and cannot be
 attached to. It can use the regular shared profile, which is the default, so
@@ -180,7 +182,8 @@ The refused-call errors are:
 ### Migration from earlier browser versions
 
 `block_host_networks` now defaults to `true`, so interactive Chromium refuses
-loopback, link-local, unspecified, and this machine's interface addresses.
+private networks, loopback, link-local, unspecified, and this machine's
+interface addresses.
 `allow_host_networks` is the exact `host:port` exception for an
 operator-controlled stand-in. Per-tab proxies now require both the caller's
 exact worker name in `proxy_callers` and the proxy in `allowed_proxies`; both
@@ -203,19 +206,24 @@ along with `block_host_networks: false` and `route_resolver: null`.
 ### What the filter does
 
 Every interactive Chromium page uses a loopback-only HTTP/CONNECT filter,
-including regular tabs, incognito tabs without their own proxy, and incognito
-tabs routed through an operator-approved proxy. The filter resolves each
-destination itself, checks every answer against the active policy before
-opening a socket, then connects to the checked IP. It refuses loopback,
-unspecified, link-local, and addresses assigned to any interface on this
-machine; interface addresses refresh once a minute. This local DNS check and
-IP pinning also apply when traffic chains to
-an upstream proxy: HTTPS uses an IP-based CONNECT target, SOCKS receives the
-checked IP, and a plain HTTP proxy gets an IP authority while the original
-`Host` header is preserved. The upstream never resolves the destination name
-again, which prevents DNS rebinding but can affect upstream rules that match
-hostnames. The tab's `proxy_bypass` only selects direct versus upstream routing
-inside the filter.
+including tabs the person opens from the iii console, regular tabs, incognito
+tabs without their own proxy, and incognito tabs routed through an
+operator-approved proxy. With `block_host_networks: true`, the filter refuses
+RFC1918 IPv4 (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`), carrier-grade
+NAT (`100.64.0.0/10`), IPv6 unique-local (`fc00::/7`), loopback, unspecified,
+link-local, and addresses assigned to any interface on this machine. The same
+checks apply to IPv4 embedded in IPv6-mapped, IPv4-compatible, and well-known
+NAT64 addresses. Interface addresses refresh once a minute.
+
+The filter resolves the destination itself and checks every answer before it
+selects a direct route or chains to an upstream proxy. It then connects to the
+checked IP. HTTPS uses an IP-based CONNECT target, SOCKS receives the checked
+IP, and a plain HTTP proxy gets an IP authority while the original `Host`
+header is preserved. The upstream proxy does not resolve the destination
+again, which prevents DNS rebinding and can affect upstream rules that match
+hostnames. The proxy's own address is a separate hop and can be loopback, such
+as the local proxy Chromium uses. The tab's `proxy_bypass` only selects direct
+versus upstream routing inside the filter.
 
 The browser process uses `--proxy-bypass-list=<-loopback>`,
 `--disable-quic`, and `--force-webrtc-ip-handling-policy=disable_non_proxied_udp`
@@ -230,14 +238,16 @@ WebRTC UDP would bypass that route and any selected upstream proxy. Turning off
 address blocking relaxes the filter's destination checks; it does not change
 the route used for HTTP traffic.
 
-`block_host_networks` defaults to `true`. `allow_host_networks` is an exact
-`host:port` exception list for an operator-controlled stand-in page, such as
-`127.0.0.1:43123`; it does not allow another port on the same host. It permits
-the named protected address only on a direct filter route; the filter refuses
-to send it through an upstream proxy. Scrapling safe mode also checks its own
-destinations independently, so this interactive exception does not widen its
-policy. Keep exceptions narrow. `allowed_schemes` remains an independent
-navigation gate.
+`block_host_networks` defaults to `true`. To open a LAN or tailnet destination
+on purpose, add its exact `host:port` to `allow_host_networks`; it does not
+allow another port on that host. For example, the documentation-only
+addresses `192.0.2.25:8080` and `[2001:db8::25]:8080` show the IPv4 and IPv6
+forms. Replace them with the destination you intend to allow. An exception
+permits that exact destination only on a direct filter route; the filter
+refuses to send it through an upstream proxy. Scrapling safe mode also checks
+its own destinations independently, so this interactive exception does not
+widen its policy. Keep exceptions narrow. `allowed_schemes` remains an
+independent navigation gate.
 
 The other interactive engines cannot be forced through this Chromium filter.
 With the default host filter enabled, Lightpanda and Obscura sessions are
@@ -768,7 +778,7 @@ browser:
   allow_history_access: true
   allow_cookie_import: true
   allow_attach: false       # external CDP also requires block_host_networks: false and route_resolver: null
-  block_host_networks: true # loopback, link-local, unspecified, and this machine's interface addresses
+  block_host_networks: true # private networks, loopback, link-local, unspecified, and this machine's interface addresses
   allow_host_networks: []   # exact host:port exceptions, e.g. ['127.0.0.1:43123'] for a stand-in page
   allowed_proxies: []       # upstream proxies an incognito tab or route resolver may use; empty = none
   proxy_callers: []         # exact caller.worker_name values allowed to request a per-tab proxy
