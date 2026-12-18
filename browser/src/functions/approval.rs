@@ -113,17 +113,13 @@ impl PageContext {
         self.tab_id.as_deref().unwrap_or("unknown tab")
     }
 
+    /// Where a card's action happens, inside its sentence. For a tab the site and the profile are
+    /// the card's suffix instead (`profile_suffix`), which the length limit never cuts.
     fn location(&self) -> String {
-        let location = match (self.tab_id.as_deref(), self.host()) {
-            (Some(_), Some(host)) => format!("on {host}"),
-            (Some(id), None) => format!("in tab {id}"),
+        match (self.tab_id.as_deref(), self.host()) {
+            (Some(_), _) => String::new(),
             (None, Some(host)) => format!("on {host}"),
             (None, None) => "in the browser".to_string(),
-        };
-        match self.incognito {
-            Some(true) => format!("{location}, in a private tab"),
-            Some(false) => format!("{location}, in your signed-in browser"),
-            None => location,
         }
     }
 }
@@ -577,36 +573,33 @@ fn summarize(
         "browser::recording::stop" => format!("Stop recording the viewport of tab {tab}"),
         _ => return None,
     };
-    Some(finish(with_profile(function_id, line, page, arguments)))
+    Some(finish(line, &profile_suffix(function_id, arguments, page)))
 }
 
-/// Every card about a tab says whose browser it acts in: a private tab, or his signed-in one with
-/// the site it is on, so an approval is given knowing it acts as him. A new regular tab opens in
-/// his signed-in profile and says so too.
-fn with_profile(function_id: &str, line: String, page: &PageContext, arguments: &Value) -> String {
-    if line.contains(", in a private tab") || line.contains("in your signed-in browser") {
-        return line;
-    }
+/// The end of every card about a tab, from the tab's own metadata: the site it is on and whose
+/// browser it acts in (a private tab, or his signed-in one), so an approval is given knowing it
+/// acts as him. A new regular tab opens in his signed-in profile and says so. Empty for a call
+/// that names no tab.
+fn profile_suffix(function_id: &str, arguments: &Value, page: &PageContext) -> String {
     if function_id == "browser::sessions::start" {
         let private = arguments.get("incognito").and_then(Value::as_bool) == Some(true);
         return if private {
-            line
+            String::new()
         } else {
-            format!("{line}, in your signed-in browser")
+            ", in your signed-in browser".to_string()
         };
     }
-    if page.tab_id.is_none() {
-        return line;
+    if page.tab_id.is_none() || NOT_ON_A_TAB.contains(&function_id) {
+        return String::new();
     }
+    let place = page
+        .host()
+        .map(|host| format!(" on {host}"))
+        .unwrap_or_default();
     match page.incognito {
-        Some(true) => format!("{line}, in a private tab"),
-        Some(false) => match page.host() {
-            Some(host) if !line.contains(&format!("on {host}")) => {
-                format!("{line}, on {host} in your signed-in browser")
-            }
-            _ => format!("{line}, in your signed-in browser"),
-        },
-        None => line,
+        Some(true) => format!("{place}, in a private tab"),
+        Some(false) => format!("{place}, in your signed-in browser"),
+        None => place,
     }
 }
 
@@ -869,8 +862,53 @@ fn redact_query_values(text: &str) -> String {
     pattern.replace_all(text, "$1[redacted]").into_owned()
 }
 
-fn finish(summary: String) -> String {
-    safe_text(&summary).chars().take(190).collect()
+/// The agent functions that do not act in a tab: they list, install, or fetch on their own.
+const NOT_ON_A_TAB: &[&str] = &[
+    "browser::clear-browser-data",
+    "browser::sessions::list",
+    "browser::sessions::attach",
+    "browser::tabs::list",
+    "browser::doctor",
+    "browser::chromium::status",
+    "browser::chromium::install",
+    "browser::obscura::install",
+    "browser::fetch",
+    "browser::stealthy-fetch",
+    "browser::dynamic-fetch",
+    "browser::screenshot-url",
+    "browser::extract",
+    "browser::css",
+    "browser::xpath",
+    "browser::regex",
+    "browser::find-similar",
+    "browser::find",
+    "browser::find-by-text",
+    "browser::find-by-regex",
+    "browser::describe",
+    "browser::to-markdown",
+    "browser::session-open",
+    "browser::session-fetch",
+    "browser::session-close",
+    "browser::session-list",
+    "browser::crawl",
+    "browser::crawl::items",
+];
+
+/// The longest card line.
+const MAX_SUMMARY: usize = 190;
+
+/// One clean line within `MAX_SUMMARY`: the sentence is cut, never the suffix naming the site and
+/// the profile.
+fn finish(summary: String, suffix: &str) -> String {
+    // The suffix is built from fixed words and a host `safe_host` already cleaned.
+    let body = safe_text(&summary)
+        .replace(" :", ":")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let room = MAX_SUMMARY.saturating_sub(suffix.chars().count());
+    let body: String = body.chars().take(room).collect();
+    format!("{}{suffix}", body.trim_end())
 }
 
 #[cfg(test)]
@@ -964,7 +1002,7 @@ mod tests {
             )
             .unwrap();
             assert!(
-                navigation.ends_with(" (a device on your own network)"),
+                navigation.contains(" (a device on your own network)"),
                 "{navigation}"
             );
         }
@@ -1009,7 +1047,7 @@ mod tests {
                 None,
             )
             .unwrap(),
-            "Go to https://example.org/orders in tab 12345678 (currently Shopping cart)"
+            "Go to https://example.org/orders in tab 12345678 (currently Shopping cart) on www.example.com"
         );
         let unknown = PageContext {
             tab_id: Some("missing-".to_string()),
@@ -1037,7 +1075,7 @@ mod tests {
                 None,
             )
             .unwrap(),
-            "Go to https://example.org/orders in tab 12345678 (currently https://www.example.com/cart)"
+            "Go to https://example.org/orders in tab 12345678 (currently https://www.example.com/cart) on www.example.com"
         );
     }
 
@@ -1105,50 +1143,66 @@ mod tests {
         );
     }
 
+    /// Arguments that let every tab card render: each function reads only the keys it needs.
+    fn tab_arguments() -> Value {
+        json!({
+            "session_id": "12345678",
+            "url": "https://shop.example.org/cart",
+            "action": "click",
+            "ref": "e3",
+            "goal": "check the cart",
+            "key": "Enter",
+            "direction": "back",
+            "level": 1.5,
+            "width": 800,
+            "height": 600,
+            "expression": "document.title",
+            "script": "return 1",
+            "query": "total",
+            "path": "/tmp/report.pdf",
+            "files": ["/tmp/a.txt"],
+            "download_id": "d1",
+            "selector": "#total",
+            "text": "Send"
+        })
+    }
+
     #[test]
-    fn every_tab_card_names_the_profile_kind() {
-        let signed_in = PageContext {
-            incognito: Some(false),
-            ..page()
-        };
-        let private = PageContext {
-            incognito: Some(true),
-            ..page()
-        };
-        for (function_id, arguments) in [
+    fn every_tab_card_names_the_site_and_the_profile() {
+        for (profile, incognito, ending) in [
             (
-                "browser::navigate",
-                json!({ "session_id": "12345678", "url": "https://shop.example.org/cart" }),
+                "signed-in",
+                false,
+                " on www.example.com, in your signed-in browser",
             ),
-            (
-                "browser::sessions::stop",
-                json!({ "session_id": "12345678" }),
-            ),
-            (
-                "browser::run",
-                json!({ "session_id": "12345678", "goal": "check the cart" }),
-            ),
-            ("browser::handoff", json!({ "session_id": "12345678" })),
-            (
-                "browser::zoom",
-                json!({ "session_id": "12345678", "level": 1.5 }),
-            ),
-            ("browser::resize", json!({ "session_id": "12345678" })),
-            (
-                "browser::recording::start",
-                json!({ "session_id": "12345678" }),
-            ),
+            ("private", true, " on www.example.com, in a private tab"),
         ] {
-            let line = summarize(function_id, &arguments, &signed_in, None).unwrap();
+            let page = PageContext {
+                incognito: Some(incognito),
+                ..page()
+            };
+            let mut rendered = 0;
+            for function_id in AGENT_FUNCTION_IDS {
+                if *function_id == "browser::sessions::start" {
+                    continue;
+                }
+                let Some(line) = summarize(function_id, &tab_arguments(), &page, None) else {
+                    continue;
+                };
+                if NOT_ON_A_TAB.contains(function_id) {
+                    assert!(
+                        !line.contains(ending),
+                        "{function_id} acts on no tab: {line}"
+                    );
+                    continue;
+                }
+                assert!(line.ends_with(ending), "{profile} {function_id}: {line}");
+                assert!(line.chars().count() <= MAX_SUMMARY, "{function_id}: {line}");
+                rendered += 1;
+            }
             assert!(
-                line.ends_with("on www.example.com in your signed-in browser")
-                    || line.ends_with("on www.example.com, in your signed-in browser"),
-                "{function_id}: {line}"
-            );
-            let line = summarize(function_id, &arguments, &private, None).unwrap();
-            assert!(
-                line.ends_with(", in a private tab"),
-                "{function_id}: {line}"
+                rendered >= 25,
+                "{profile}: only {rendered} tab cards rendered"
             );
         }
         let opened = summarize(
@@ -1167,6 +1221,46 @@ mod tests {
         )
         .unwrap();
         assert!(!private_open.contains("signed-in"), "{private_open}");
+    }
+
+    #[test]
+    fn a_long_card_is_cut_before_its_site_and_profile_never_after() {
+        let long = "x".repeat(400);
+        for (incognito, ending) in [
+            (false, " on www.example.com, in your signed-in browser"),
+            (true, " on www.example.com, in a private tab"),
+        ] {
+            let page = PageContext {
+                incognito: Some(incognito),
+                title: Some(format!("A very long page title {long}")),
+                ..page()
+            };
+            for (function_id, arguments, target) in [
+                (
+                    "browser::navigate",
+                    json!({ "session_id": "12345678", "url": format!("https://shop.example.org/{long}") }),
+                    None,
+                ),
+                (
+                    "browser::run",
+                    json!({ "session_id": "12345678", "goal": format!("check {long}") }),
+                    None,
+                ),
+                (
+                    "browser::act",
+                    json!({ "session_id": "12345678", "action": "click", "ref": "e3" }),
+                    Some(target("button", &format!("Send {long}"), false)),
+                ),
+            ] {
+                let line = summarize(function_id, &arguments, &page, target.as_ref()).unwrap();
+                assert!(line.ends_with(ending), "{function_id}: {line}");
+                assert!(
+                    line.chars().count() <= MAX_SUMMARY,
+                    "{function_id}: {}",
+                    line.chars().count()
+                );
+            }
+        }
     }
 
     #[test]
@@ -1217,7 +1311,7 @@ mod tests {
         );
         assert_eq!(
             line,
-            "Run in tab 12345678: Sign in and show the dashboard (inputs: password, username)"
+            "Run in tab 12345678: Sign in and show the dashboard (inputs: password, username) on www.example.com"
         );
         assert!(!line.contains("person@example.com"));
         assert!(!line.contains("do-not-show"));
@@ -1231,7 +1325,7 @@ mod tests {
                 json!({ "session_id": "12345678", "expression": "document.title.slice(0, 80)" }),
                 None,
             ),
-            "Run a script in tab 12345678 on www.example.com: document.title.slice(0, 80)"
+            "Run a script in tab 12345678: document.title.slice(0, 80) on www.example.com"
         );
         let line = summary(
             "browser::execute",
@@ -1320,7 +1414,7 @@ mod tests {
             (
                 "browser::sessions::stop",
                 json!({ "session_id": "12345678" }),
-                "Close tab 12345678",
+                "Close tab 12345678 on www.example.com",
             ),
             (
                 "browser::upload",
