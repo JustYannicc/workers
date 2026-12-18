@@ -149,6 +149,17 @@ fn normalized_host(raw: &str) -> String {
         .unwrap_or_else(|_| host.trim_end_matches('.').to_ascii_lowercase())
 }
 
+/// This machine's interface addresses as they are now, stored for the
+/// background refresh to build on. `None` when they cannot be read or the
+/// list is empty: the caller then refuses, since a missing list would let a
+/// host address pass as an ordinary one.
+fn fresh_host_addresses(snapshot: &ArcSwap<HashSet<IpAddr>>) -> Option<Arc<HashSet<IpAddr>>> {
+    let current = interface_addresses().ok().filter(|set| !set.is_empty())?;
+    let current = Arc::new(current);
+    snapshot.store(current.clone());
+    Some(current)
+}
+
 fn current_host_addresses() -> HashSet<IpAddr> {
     interface_addresses().unwrap_or_default()
 }
@@ -521,7 +532,7 @@ impl NetworkFilter {
         let Some(first) = resolved.first() else {
             return Err(());
         };
-        let host_addresses = self.addresses.load();
+        let host_addresses = fresh_host_addresses(&self.addresses).ok_or(())?;
         for address in &resolved {
             let ip = address.ip();
             let loopback = is_loopback_address(ip);
@@ -738,6 +749,17 @@ async fn handle(mut client: TcpStream, runtime: Arc<FilterRuntime>) {
     }
 }
 
+/// The host's interface addresses read for this request, or a refusal when
+/// they cannot be read.
+fn host_addresses_or_refuse(runtime: &FilterRuntime) -> Result<Arc<HashSet<IpAddr>>, ProxyError> {
+    fresh_host_addresses(&runtime.addresses).ok_or_else(|| {
+        ProxyError::new(
+            "503 Service Unavailable",
+            "host interface addresses could not be read",
+        )
+    })
+}
+
 async fn proxy(client: &mut TcpStream, runtime: &FilterRuntime) -> Result<(), ProxyError> {
     let request = read_head(client).await?;
     let split = request
@@ -777,7 +799,7 @@ async fn proxy(client: &mut TcpStream, runtime: &FilterRuntime) -> Result<(), Pr
     let use_upstream = route.upstream.is_some()
         && !bypass_matches(runtime.bypass.as_deref(), &parsed.host, parsed.port);
     if use_upstream
-        && let Some(reason) = blocked_address(resolved, runtime.addresses.load().as_ref())
+        && let Some(reason) = blocked_address(resolved, host_addresses_or_refuse(runtime)?.as_ref())
     {
         return Err(ProxyError::new(
             "403 Forbidden",
@@ -914,7 +936,7 @@ async fn resolve_target(
         ));
     }
     if !allowlisted && settings.block_host_networks {
-        let host_addresses = runtime.addresses.load();
+        let host_addresses = host_addresses_or_refuse(runtime)?;
         for address in &resolved {
             if let Some(reason) = blocked_address(address.ip(), &host_addresses) {
                 return Err(ProxyError::new("403 Forbidden", reason));
@@ -2224,10 +2246,11 @@ mod tests {
     }
 
     /// One address in every range the filter refuses, in every form that
-    /// reaches it: plain v4 and v6, IPv4-mapped, IPv4-compatible and NAT64,
-    /// plus a wrapped form of this machine's own address when it has one.
+    /// reaches it: each IPv4 range plain, IPv4-mapped, IPv4-compatible and
+    /// NAT64, each IPv6 range plain, and this machine's own addresses in the
+    /// same forms.
     fn protected_addresses() -> Vec<IpAddr> {
-        let mut addresses: Vec<IpAddr> = [
+        let mut v4: Vec<Ipv4Addr> = [
             "10.4.5.6",
             "172.16.5.6",
             "192.168.5.6",
@@ -2235,31 +2258,68 @@ mod tests {
             "127.0.0.2",
             "0.0.0.2",
             "169.254.1.2",
-            "fc00::1",
-            "fd7a:115c:a1e0::1",
-            "::1",
-            "fe80::1",
-            "::ffff:a04:506",
-            "::a04:506",
-            "64:ff9b::a04:506",
-            "64:ff9b::6440:506",
-            "::ffff:ac10:506",
-            "64:ff9b::c0a8:506",
-            "::ffff:7f00:2",
-            "64:ff9b::a9fe:102",
-            "::2",
         ]
         .iter()
         .map(|address| address.parse().unwrap())
         .collect();
-        if let Some(IpAddr::V4(own)) = interface_addresses()
-            .unwrap()
-            .into_iter()
-            .find(|address| address.is_ipv4() && !address.is_loopback())
-        {
-            addresses.push(IpAddr::V6(own.to_ipv6_mapped()));
+        let mut v6: Vec<Ipv6Addr> = ["fc00::1", "fd7a:115c:a1e0::1", "::1", "fe80::1"]
+            .iter()
+            .map(|address| address.parse().unwrap())
+            .collect();
+        for own in interface_addresses().unwrap() {
+            match own {
+                IpAddr::V4(address) if !address.is_loopback() => v4.push(address),
+                IpAddr::V6(address) if !address.is_loopback() && !in_v6(&address, "fe80::/10") => {
+                    v6.push(address);
+                }
+                _ => {}
+            }
         }
+        let mut addresses = Vec::new();
+        for address in v4 {
+            let [a, b, c, d] = address.octets();
+            let nat64 = Ipv6Addr::from([0, 0x64, 0xff, 0x9b, 0, 0, 0, 0, 0, 0, 0, 0, a, b, c, d]);
+            let compatible = Ipv6Addr::from([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, a, b, c, d]);
+            addresses.extend([
+                IpAddr::V4(address),
+                IpAddr::V6(address.to_ipv6_mapped()),
+                IpAddr::V6(compatible),
+                IpAddr::V6(nat64),
+            ]);
+        }
+        addresses.extend(v6.into_iter().map(IpAddr::V6));
         addresses
+    }
+
+    #[test]
+    fn the_protected_matrix_covers_every_range_and_form() {
+        let addresses = protected_addresses();
+        // 7 IPv4 ranges in 4 forms and 4 IPv6 ranges, before own addresses.
+        assert!(addresses.len() >= 7 * 4 + 4, "{}", addresses.len());
+        for address in &addresses {
+            assert!(
+                blocked_address(*address, &interface_addresses().unwrap()).is_some(),
+                "{address} is in the matrix but not refused"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_direct_request_to_any_protected_address_is_refused() {
+        for address in protected_addresses() {
+            let filter = filter(
+                settings(Vec::new(), Vec::new(), None),
+                None,
+                None,
+                None,
+                Arc::new(TestResolver::new()),
+            )
+            .await;
+            let target = format!("http://{}:80/", url_host(address));
+            let status = proxy_get(&filter, &target).await;
+            assert!(status.starts_with("HTTP/1.1 403"), "{address}: {status}");
+            assert_eq!(filter.refusals(), 1, "{address}");
+        }
     }
 
     fn url_host(address: IpAddr) -> String {
