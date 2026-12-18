@@ -346,3 +346,27 @@ async fn route_daemons_that_ignore_sigterm_are_killed_and_reaped_within_the_boun
         assert_daemon_ports_free(dir, port);
     }
 }
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_worker_killed_outright_takes_a_daemon_that_ignores_sigterm_with_it() {
+    let (mut worker, pid) = worker_with(
+        "sigkill-ignores-term",
+        Knobs {
+            env: vec![("FAKE_TAILSCALED_IGNORE_TERM", "1")],
+            ..Knobs::default()
+        },
+    )
+    .await;
+
+    signal(&worker.child, libc::SIGKILL);
+    exits_within(&mut worker.child, Duration::from_secs(5))
+        .await
+        .expect("the worker is killed");
+
+    assert!(
+        daemon_gone::gone_within(pid, Duration::from_secs(2)).await,
+        "the route's daemon {pid}, which ignores SIGTERM, outlived the killed worker"
+    );
+    assert_daemon_ports_free(&worker.dir, worker.route_port);
+}

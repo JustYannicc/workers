@@ -3,7 +3,7 @@
 //!
 //! The worker stops a route's daemon when it stops the route or shuts down ([`stop_all`]). A worker
 //! killed outright (SIGKILL, a crash) gets no say: on Linux each daemon is started with a
-//! parent-death signal ([`Spawner`]), so the kernel stops it with the worker. Elsewhere, and as
+//! parent-death SIGKILL ([`Spawner`]), so the kernel stops it with the worker. Elsewhere, and as
 //! a last resort, each daemon's pid is kept in its state folder; before a route starts, a daemon
 //! still running under that pid for that same folder is stopped ([`stop_stale`]).
 
@@ -145,7 +145,7 @@ const POLL: Duration = Duration::from_millis(20);
 
 /// Starts route daemons so they cannot outlive the worker.
 ///
-/// On Linux each daemon asks, between fork and exec, for SIGTERM when its parent goes
+/// On Linux each daemon asks, between fork and exec, for SIGKILL when its parent goes
 /// (`PR_SET_PDEATHSIG`). The kernel sends that when the *thread* that forked it ends, not the
 /// process, so the fork happens on a thread of the spawner's own that lives as long as the
 /// spawner (the [`super::Egress`] that owns it, the life of the worker): never on a runtime
@@ -178,7 +178,7 @@ impl Spawner {
 #[cfg(target_os = "linux")]
 mod linux {
     use std::sync::Mutex;
-    use std::sync::mpsc::Sender;
+    use std::sync::mpsc::{SendError, Sender};
 
     use tokio::process::{Child, Command};
     use tokio::sync::oneshot;
@@ -187,23 +187,36 @@ mod linux {
 
     /// The spawner's thread, started on first use with the caller's runtime, which reaps what
     /// it starts. It ends when the spawner is dropped.
-    fn thread(slot: &Mutex<Option<Sender<Request>>>) -> std::io::Result<Sender<Request>> {
-        let mut slot = slot.lock().unwrap();
-        if let Some(sender) = slot.as_ref() {
-            return Ok(sender.clone());
+    fn thread(slot: &mut Option<Sender<Request>>) -> std::io::Result<&Sender<Request>> {
+        if slot.is_none() {
+            let runtime = tokio::runtime::Handle::current();
+            let (sender, requests) = std::sync::mpsc::channel::<Request>();
+            std::thread::Builder::new()
+                .name("egress-daemons".to_string())
+                .spawn(move || {
+                    let _runtime = runtime.enter();
+                    while let Ok((mut command, answer)) = requests.recv() {
+                        let _ = answer.send(command.spawn());
+                    }
+                })?;
+            *slot = Some(sender);
         }
-        let runtime = tokio::runtime::Handle::current();
-        let (sender, requests) = std::sync::mpsc::channel::<Request>();
-        std::thread::Builder::new()
-            .name("egress-daemons".to_string())
-            .spawn(move || {
-                let _runtime = runtime.enter();
-                while let Ok((mut command, answer)) = requests.recv() {
-                    let _ = answer.send(command.spawn());
-                }
-            })?;
-        *slot = Some(sender.clone());
-        Ok(sender)
+        Ok(slot.as_ref().expect("set above"))
+    }
+
+    /// Hands `request` to the spawner's thread. A thread that has died (its end of the channel
+    /// gone) is started again and given the request once more, so one lost thread does not
+    /// stop every later route from starting.
+    fn send(slot: &Mutex<Option<Sender<Request>>>, request: Request) -> std::io::Result<()> {
+        let mut slot = slot.lock().unwrap();
+        let Err(SendError(request)) = thread(&mut slot)?.send(request) else {
+            return Ok(());
+        };
+        tracing::warn!("the route daemons' spawner thread had stopped; starting it again");
+        *slot = None;
+        thread(&mut slot)?
+            .send(request)
+            .map_err(|_| std::io::Error::other("the daemon spawner stopped"))
     }
 
     pub async fn spawn(
@@ -212,25 +225,50 @@ mod linux {
     ) -> std::io::Result<Child> {
         // SAFETY: getpid(2) takes nothing.
         let parent = unsafe { libc::getpid() };
-        // SAFETY: the hook calls only prctl(2) and getppid(2), which are async-signal-safe.
+        // SAFETY: the hook runs in the forked child before exec. It calls only signal(2),
+        // prctl(2) and getppid(2), which are async-signal-safe, reads errno, and builds its
+        // errors from raw OS codes, so it allocates nothing and takes no lock.
         unsafe {
             command.pre_exec(move || {
-                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM, 0, 0, 0) != 0 {
+                // The child keeps the worker's SIGTERM handler (tokio's, which writes to the
+                // worker's own signal pipe) until exec: a SIGTERM before then must end it, not
+                // tell the worker it was signalled.
+                if libc::signal(libc::SIGTERM, libc::SIG_DFL) == libc::SIG_ERR {
+                    return Err(std::io::Error::last_os_error());
+                }
+                // SIGKILL, which nothing can catch or ignore, when the worker goes.
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) != 0 {
                     return Err(std::io::Error::last_os_error());
                 }
                 // A worker that died before the request took effect sends nothing.
                 if libc::getppid() != parent {
-                    return Err(std::io::Error::other("the worker is gone"));
+                    return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
                 }
                 Ok(())
             });
         }
         let (answer, answered) = oneshot::channel();
-        thread(slot)?
-            .send((command, answer))
-            .map_err(|_| std::io::Error::other("the daemon spawner stopped"))?;
+        send(slot, (command, answer))?;
         answered
             .await
             .map_err(|_| std::io::Error::other("the daemon spawner stopped"))?
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[tokio::test]
+        async fn a_spawner_whose_thread_died_starts_another_and_still_spawns() {
+            // A sender whose receiving thread is gone, as a thread that died leaves it.
+            let (dead, gone) = std::sync::mpsc::channel::<Request>();
+            drop(gone);
+            let slot = Mutex::new(Some(dead));
+            let mut child = spawn(&slot, Command::new("true")).await.unwrap();
+            assert!(child.wait().await.unwrap().success());
+            // The slot now holds the new thread, which keeps working.
+            let mut again = spawn(&slot, Command::new("true")).await.unwrap();
+            assert!(again.wait().await.unwrap().success());
+        }
     }
 }
