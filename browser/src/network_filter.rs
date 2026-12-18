@@ -1138,7 +1138,9 @@ fn blocked_address(address: IpAddr, host_addresses: &HashSet<IpAddr>) -> Option<
     }
     match address {
         IpAddr::V4(v4) if v4.is_loopback() => Some("loopback address is blocked"),
-        IpAddr::V4(v4) if v4.is_unspecified() => Some("unspecified address is blocked"),
+        // All of 0.0.0.0/8 ("this network"), not only 0.0.0.0: some stacks
+        // route the rest of it to the local host.
+        IpAddr::V4(v4) if in_v4(&v4, "0.0.0.0/8") => Some("unspecified address is blocked"),
         IpAddr::V4(v4) if v4.is_link_local() => Some("link-local address is blocked"),
         IpAddr::V4(v4) if v4.is_private() || in_v4(&v4, "100.64.0.0/10") => {
             Some("private network address is blocked")
@@ -1841,7 +1843,10 @@ mod tests {
         (address, task)
     }
 
-    async fn local_redirect_server(location: &'static str) -> (SocketAddr, JoinHandle<String>) {
+    async fn local_redirect_server(
+        location: impl Into<String>,
+    ) -> (SocketAddr, JoinHandle<String>) {
+        let location = location.into();
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let address = listener.local_addr().unwrap();
         let task = tokio::spawn(async move {
@@ -2218,34 +2223,141 @@ mod tests {
         assert_eq!(resolver.calls("rebind.test"), 2);
     }
 
-    #[tokio::test]
-    async fn a_public_dns_answer_that_rebinds_into_a_private_range_is_refused() {
-        let (proxy_address, upstream_request) = local_response_server("200 OK").await;
-        let resolver = Arc::new(TestResolver::new());
-        resolver.sequence(
-            "private-rebind.test",
-            vec![
-                vec![SocketAddr::new("203.0.113.9".parse().unwrap(), 80)],
-                vec![SocketAddr::new("192.168.1.25".parse().unwrap(), 80)],
-            ],
-        );
-        let upstream = format!("http://{proxy_address}");
-        let filter = filter(
-            settings(Vec::new(), Vec::new(), None),
-            Some(&upstream),
-            None,
-            None,
-            resolver.clone(),
-        )
-        .await;
+    /// One address in every range the filter refuses, in every form that
+    /// reaches it: plain v4 and v6, IPv4-mapped, IPv4-compatible and NAT64,
+    /// plus a wrapped form of this machine's own address when it has one.
+    fn protected_addresses() -> Vec<IpAddr> {
+        let mut addresses: Vec<IpAddr> = [
+            "10.4.5.6",
+            "172.16.5.6",
+            "192.168.5.6",
+            "100.64.5.6",
+            "127.0.0.2",
+            "0.0.0.2",
+            "169.254.1.2",
+            "fc00::1",
+            "fd7a:115c:a1e0::1",
+            "::1",
+            "fe80::1",
+            "::ffff:a04:506",
+            "::a04:506",
+            "64:ff9b::a04:506",
+            "64:ff9b::6440:506",
+            "::ffff:ac10:506",
+            "64:ff9b::c0a8:506",
+            "::ffff:7f00:2",
+            "64:ff9b::a9fe:102",
+            "::2",
+        ]
+        .iter()
+        .map(|address| address.parse().unwrap())
+        .collect();
+        if let Some(IpAddr::V4(own)) = interface_addresses()
+            .unwrap()
+            .into_iter()
+            .find(|address| address.is_ipv4() && !address.is_loopback())
+        {
+            addresses.push(IpAddr::V6(own.to_ipv6_mapped()));
+        }
+        addresses
+    }
 
-        let first = proxy_get(&filter, "http://private-rebind.test/first").await;
-        assert!(first.starts_with("HTTP/1.1 200"), "{first}");
-        let sent = upstream_request.await.unwrap();
-        assert!(sent.starts_with("GET http://203.0.113.9:80/first HTTP/1.1\r\n"));
-        let second = proxy_get(&filter, "http://private-rebind.test/second").await;
-        assert!(second.starts_with("HTTP/1.1 403"), "{second}");
-        assert_eq!(resolver.calls("private-rebind.test"), 2);
+    fn url_host(address: IpAddr) -> String {
+        match address {
+            IpAddr::V4(v4) => v4.to_string(),
+            IpAddr::V6(v6) => format!("[{v6}]"),
+        }
+    }
+
+    #[test]
+    fn all_of_this_network_is_refused_not_only_its_first_address() {
+        let none = HashSet::new();
+        for address in [
+            "0.0.0.0",
+            "0.0.0.2",
+            "0.255.255.255",
+            "::2",
+            "::ffff:0:2",
+            "64:ff9b::2",
+        ] {
+            assert_eq!(
+                blocked_address(address.parse().unwrap(), &none),
+                Some("unspecified address is blocked"),
+                "{address}"
+            );
+        }
+        assert_eq!(blocked_address("1.0.0.1".parse().unwrap(), &none), None);
+    }
+
+    #[tokio::test]
+    async fn a_public_dns_answer_that_rebinds_into_any_protected_range_is_refused() {
+        for (index, address) in protected_addresses().into_iter().enumerate() {
+            let (proxy_address, upstream_request) = local_response_server("200 OK").await;
+            let host = format!("rebind-{index}.test");
+            let resolver = Arc::new(TestResolver::new());
+            resolver.sequence(
+                &host,
+                vec![
+                    vec![SocketAddr::new("203.0.113.9".parse().unwrap(), 80)],
+                    vec![SocketAddr::new(address, 80)],
+                ],
+            );
+            let upstream = format!("http://{proxy_address}");
+            let filter = filter(
+                settings(Vec::new(), Vec::new(), None),
+                Some(&upstream),
+                None,
+                None,
+                resolver.clone(),
+            )
+            .await;
+
+            let first = proxy_get(&filter, &format!("http://{host}/first")).await;
+            assert!(first.starts_with("HTTP/1.1 200"), "{address}: {first}");
+            let sent = upstream_request.await.unwrap();
+            assert!(sent.starts_with("GET http://203.0.113.9:80/first HTTP/1.1\r\n"));
+            let second = proxy_get(&filter, &format!("http://{host}/second")).await;
+            assert!(second.starts_with("HTTP/1.1 403"), "{address}: {second}");
+            assert_eq!(resolver.calls(&host), 2, "{address}");
+            assert_eq!(filter.refusals(), 1, "{address}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_redirect_into_any_protected_range_is_refused() {
+        for address in protected_addresses() {
+            let location = format!("http://{}:80/redirected", url_host(address));
+            let (origin, origin_request) = local_redirect_server(location.clone()).await;
+            let filter = filter(
+                settings(
+                    vec![format!("127.0.0.1:{}", origin.port())],
+                    Vec::new(),
+                    None,
+                ),
+                None,
+                None,
+                None,
+                Arc::new(TestResolver::new()),
+            )
+            .await;
+
+            let response = proxy_response(&filter, &format!("http://{origin}/start")).await;
+            assert!(
+                response.starts_with("HTTP/1.1 302"),
+                "{address}: {response}"
+            );
+            assert!(
+                response.contains(&format!("Location: {location}")),
+                "{address}: {response}"
+            );
+            origin_request.await.unwrap();
+            let redirected = proxy_get(&filter, &location).await;
+            assert!(
+                redirected.starts_with("HTTP/1.1 403"),
+                "{address}: {redirected}"
+            );
+            assert_eq!(filter.refusals(), 1, "{address}");
+        }
     }
 
     #[tokio::test]

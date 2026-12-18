@@ -290,6 +290,7 @@ impl HostExceptionRule {
         if !matches!(url.scheme(), "http" | "https")
             || !url.username().is_empty()
             || url.password().is_some()
+            || raw_authority_has_userinfo(raw)
             || url.query().is_some()
             || url.fragment().is_some()
             || raw.contains('*')
@@ -328,6 +329,7 @@ impl HostExceptionRule {
         if !matches!(url.scheme(), "http" | "https")
             || url.username() != ""
             || url.password().is_some()
+            || raw_authority_has_userinfo(raw_url)
             || url.host_str().is_some_and(|host| host.ends_with('.'))
             || raw_path_has_dot_segment(raw_url)
             || url.path().contains('%')
@@ -353,6 +355,17 @@ impl HostExceptionRule {
     pub fn as_config_value(&self) -> String {
         format!("{}{}", self.origin, self.path_prefix)
     }
+}
+
+/// Whether the URL's authority carries a userinfo delimiter at all. The URL
+/// parser drops an empty one (`https://@hub.example/`), so this reads the raw
+/// text: any `@` before the path, query or fragment is refused.
+pub(crate) fn raw_authority_has_userinfo(raw_url: &str) -> bool {
+    let Some((_, rest)) = raw_url.split_once("://") else {
+        return false;
+    };
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    rest[..authority_end].contains('@')
 }
 
 fn raw_path_has_dot_segment(raw_url: &str) -> bool {
@@ -885,6 +898,8 @@ mod tests {
         assert_eq!(rule.origin(), "https://hub.example.test:3111");
         assert_eq!(rule.path_prefix(), "/connect/");
         assert!(rule.allows("https://hub.example.test:3111/connect/start"));
+        // An `@` in the path is not userinfo.
+        assert!(rule.allows("https://hub.example.test:3111/connect/a@b"));
         assert!(
             rule.allows(
                 "https://hub.example.test:3111/connect/callback?code=private&state=private"
@@ -899,6 +914,8 @@ mod tests {
             "https://hub.example.test:3111/connect/./x",
             "https://hub.example.test:3111/connect/%2e%2e/admin",
             "https://user@hub.example.test:3111/connect/start",
+            "https://@hub.example.test:3111/connect/start",
+            "https://:@hub.example.test:3111/connect/start",
             "https://hub.example.test.:3111/connect/start",
             "https://hub.example.test:3111/connect%2f..%2fmcp",
         ] {
@@ -912,6 +929,7 @@ mod tests {
             "https://hub.example.test:3111",
             "https://hub.example.test:3111/",
             "https://user:secret@hub.example.test:3111/connect/",
+            "https://@hub.example.test:3111/connect/",
             "https://hub.example.test:3111/connect/?query=yes",
             "https://hub.example.test:3111/connect/#fragment",
         ] {

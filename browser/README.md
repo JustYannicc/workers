@@ -779,7 +779,7 @@ browser:
   allow_cookie_import: true
   allow_attach: false       # external CDP also requires block_host_networks: false and route_resolver: null
   block_host_networks: true # private networks, loopback, link-local, unspecified, and this machine's interface addresses
-  allow_host_networks: []   # exact host:port exceptions, e.g. ['127.0.0.1:43123'] for a stand-in page
+  allow_host_networks: []   # exact host:port exceptions, e.g. ['192.0.2.10:8080'] (placeholder) for a LAN page
   allowed_proxies: []       # upstream proxies an incognito tab or route resolver may use; empty = none
   proxy_callers: []         # exact caller.worker_name values allowed to request a per-tab proxy
   route_resolver: null      # optional function id returning engine, route, or refused for each host

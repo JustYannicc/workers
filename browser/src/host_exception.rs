@@ -24,7 +24,10 @@ pub struct HubResponse {
 
 pub(crate) fn destination(raw_url: &str) -> Result<(String, u16, bool), ()> {
     let url = reqwest::Url::parse(raw_url).map_err(|_| ())?;
-    if !url.username().is_empty() || url.password().is_some() {
+    if !url.username().is_empty()
+        || url.password().is_some()
+        || crate::config::raw_authority_has_userinfo(raw_url)
+    {
         return Err(());
     }
     let host = url.host_str().ok_or(())?.to_string();
@@ -69,7 +72,10 @@ pub async fn fetch(
         return Err(());
     }
     let url = reqwest::Url::parse(&request.url).map_err(|_| ())?;
-    if !url.username().is_empty() || url.password().is_some() {
+    if !url.username().is_empty()
+        || url.password().is_some()
+        || crate::config::raw_authority_has_userinfo(&request.url)
+    {
         return Err(());
     }
     let host = url.host_str().ok_or(())?;
@@ -182,6 +188,21 @@ fn hop_by_hop(name: &str) -> bool {
 mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    fn a_destination_with_any_userinfo_delimiter_is_refused() {
+        for refused in [
+            "https://@hub.example.test:3111/connect/start",
+            "https://:@hub.example.test:3111/connect/start",
+            "https://user@hub.example.test:3111/connect/start",
+        ] {
+            assert!(destination(refused).is_err(), "{refused}");
+        }
+        assert_eq!(
+            destination("https://hub.example.test:3111/connect/a@b"),
+            Ok(("hub.example.test".to_string(), 3111, false))
+        );
+    }
 
     #[test]
     fn failure_response_is_generic_and_bounded() {
