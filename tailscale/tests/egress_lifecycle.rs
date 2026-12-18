@@ -3,6 +3,10 @@
 //! sent SIGTERM (to its process alone, as a supervisor without process groups would) stops its
 //! route's daemon before it exits, within [`BOUND`] whatever it was doing; on Linux, a worker
 //! killed outright takes its daemon with it.
+//!
+//! Every process a test started (the worker, its daemons, the CLI calls they make) has the
+//! test's own folder in its arguments or is in the worker's process group, and is killed when
+//! the test ends, passed or failed.
 
 mod daemon_gone;
 mod stand_in;
@@ -27,9 +31,9 @@ fn free_port() -> u16 {
         .port()
 }
 
-/// How long a worker sent SIGTERM may take to exit: its own bound is about five seconds, inside
-/// a supervisor's ten; the rest is room for a loaded machine.
-const BOUND: Duration = Duration::from_secs(7);
+/// How long a worker sent SIGTERM may take to exit: its own bound ([`tailscale::STOP_BOUND`]),
+/// and room for a loaded machine.
+const BOUND: Duration = tailscale::STOP_BOUND.saturating_add(Duration::from_secs(2));
 
 /// A running worker binary, its state folder, and its route's.
 struct Worker {
@@ -55,19 +59,76 @@ struct Knobs {
     ignore_hangup: bool,
     /// A second route, `office`, on this port, beside `home`.
     office: Option<u16>,
+    /// How often the worker reads its routes, instead of the default.
+    check_seconds: Option<u64>,
 }
 
 impl Drop for Worker {
     fn drop(&mut self) {
-        // A failed test leaves no worker, and (through the pidfile) no daemon, behind.
+        // A failed test leaves nothing it started behind: not the worker's process group (its
+        // own, so the worker's pid names it), and not a process whose arguments name this test's
+        // folder (every route's daemon and CLI call, in whatever group), which names this test
+        // process and this test alone.
+        let group = self.child.id() as libc::pid_t;
+        if group > 0 && self.child.try_wait().ok().flatten().is_none() {
+            // SAFETY: killpg(2) on the group the unreaped worker leads.
+            unsafe { libc::killpg(group, libc::SIGKILL) };
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
-        if let Some(pid) = daemon_gone::pid(&self.dir) {
-            // SAFETY: kill(2) on a pid the worker recorded for its daemon.
-            unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+        for pid in started_in(&self.root) {
+            // SAFETY: kill(2) on a positive pid, never this process, whose arguments name this
+            // test's folder.
+            unsafe { libc::kill(pid, libc::SIGKILL) };
         }
         let _ = std::fs::remove_dir_all(&self.root);
     }
+}
+
+/// The processes, other than this one, with an argument that is `root` or names something in it.
+fn started_in(root: &Path) -> Vec<libc::pid_t> {
+    let root = root.display().to_string();
+    let inside = format!("{root}/");
+    let names = |arg: &str| arg == root || arg.contains(&inside);
+    let own = std::process::id() as libc::pid_t;
+    let mut found = Vec::new();
+    #[cfg(target_os = "linux")]
+    for entry in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|n| n.parse::<libc::pid_t>().ok())
+        else {
+            continue;
+        };
+        let Ok(bytes) = std::fs::read(entry.path().join("cmdline")) else {
+            continue;
+        };
+        if bytes
+            .split(|b| *b == 0)
+            .any(|arg| names(&String::from_utf8_lossy(arg)))
+        {
+            found.push(pid);
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        // `ps` joins the arguments with spaces; the test's folder has none in its name.
+        let out = Command::new("/bin/ps")
+            .args(["-ax", "-o", "pid=,command="])
+            .output()
+            .expect("ps runs");
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            let (pid, command) = line.trim_start().split_once(' ').unwrap_or((line, ""));
+            if let Ok(pid) = pid.parse::<libc::pid_t>()
+                && command.split(' ').any(names)
+            {
+                found.push(pid);
+            }
+        }
+    }
+    found.retain(|pid| *pid > 0 && *pid != own);
+    found
 }
 
 /// Starts the worker binary against a stand-in engine with route `home`, and waits until the
@@ -119,6 +180,9 @@ async fn launch(name: &str, knobs: Knobs) -> Worker {
             ..RouteConfig::default()
         },
     );
+    if let Some(seconds) = knobs.check_seconds {
+        config.egress.check_seconds = seconds;
+    }
     if let Some(port) = knobs.office {
         config.egress.routes.insert(
             "office".into(),
@@ -153,8 +217,10 @@ async fn launch(name: &str, knobs: Knobs) -> Worker {
         .stdin(Stdio::null())
         .stdout(log.try_clone().unwrap())
         .stderr(log);
+    use std::os::unix::process::CommandExt;
+    // A group of its own, which the test kills whole once it is done with it.
+    command.process_group(0);
     if knobs.ignore_hangup {
-        use std::os::unix::process::CommandExt;
         // SAFETY: signal(2) is async-signal-safe, and the hook calls nothing else.
         unsafe {
             command.pre_exec(|| {
@@ -240,12 +306,14 @@ async fn a_worker_killed_outright_takes_its_route_daemon_with_it() {
 async fn stopped(worker: &mut Worker) -> (std::process::ExitStatus, Duration) {
     let sent = Instant::now();
     signal(&worker.child, libc::SIGTERM);
-    let status = exits_within(&mut worker.child, BOUND).await.unwrap_or_else(|| {
-        panic!(
-            "the worker did not exit within {BOUND:?} of SIGTERM:\n{}",
-            worker.log()
-        )
-    });
+    let status = exits_within(&mut worker.child, BOUND)
+        .await
+        .unwrap_or_else(|| {
+            panic!(
+                "the worker did not exit within {BOUND:?} of SIGTERM:\n{}",
+                worker.log()
+            )
+        });
     (status, sent.elapsed())
 }
 
@@ -330,15 +398,16 @@ async fn route_daemons_that_ignore_sigterm_are_killed_and_reaped_within_the_boun
     assert!(status.success(), "the worker exits cleanly: {status}");
     let log = worker.log();
     assert!(
-        took >= Duration::from_millis(2_500),
+        took >= tailscale::egress::DAEMON_GRACE,
         "the daemons had their grace before they were killed: {took:?}"
     );
     assert!(
-        took < Duration::from_secs(5),
+        took < tailscale::egress::DAEMON_GRACE * 2,
         "one grace for both daemons, not one after the other: {took:?}"
     );
     assert_eq!(
-        log.matches("a route daemon ignored SIGTERM; killing it").count(),
+        log.matches("a route daemon ignored SIGTERM; killing it")
+            .count(),
         2,
         "{log}"
     );
@@ -360,30 +429,143 @@ async fn route_daemons_that_ignore_sigterm_are_killed_and_reaped_within_the_boun
     }
 }
 
-#[tokio::test]
-async fn a_second_sigterm_during_shutdown_ends_the_worker_at_once() {
-    // The daemon ignores SIGTERM, so the orderly stop takes its whole grace.
-    let (mut worker, _pid) = worker_with(
-        "second-term",
+/// Sends `first`, then `second` once the worker is stopping, while a daemon that ignores
+/// SIGTERM holds the orderly stop; the worker must end at once with `code`, its daemon killed.
+async fn a_second_signal_ends_the_worker_at_once(
+    name: &str,
+    first: libc::c_int,
+    second: libc::c_int,
+    code: i32,
+) {
+    let (mut worker, pid) = worker_with(
+        name,
         Knobs {
             env: vec![("FAKE_TAILSCALED_IGNORE_TERM", "1")],
             ..Knobs::default()
         },
     )
     .await;
-    signal(&worker.child, libc::SIGTERM);
+    signal(&worker.child, first);
     until("the worker began to shut down", || {
-        worker.log().contains("tailscale worker shutting down").then_some(())
+        worker
+            .log()
+            .contains("tailscale worker shutting down")
+            .then_some(())
     })
     .await;
     let sent = Instant::now();
-    signal(&worker.child, libc::SIGTERM);
+    signal(&worker.child, second);
     let status = exits_within(&mut worker.child, Duration::from_secs(2))
         .await
         .expect("the worker exits at once");
     assert!(sent.elapsed() < Duration::from_secs(2));
-    assert_eq!(status.code(), Some(143), "{status}");
-    assert!(worker.log().contains("a second stop signal: exiting now"));
+    assert_eq!(status.code(), Some(code), "{status}");
+    let log = worker.log();
+    assert!(
+        log.contains("a second stop signal: killing the route daemons and exiting now"),
+        "{log}"
+    );
+    assert!(
+        daemon_gone::gone_within(pid, Duration::from_secs(1)).await,
+        "the route's daemon {pid}, which ignores SIGTERM, outlived the worker"
+    );
+    assert_daemon_ports_free(&worker.dir, worker.route_port);
+}
+
+#[tokio::test]
+async fn a_second_sigterm_during_shutdown_ends_the_worker_at_once() {
+    a_second_signal_ends_the_worker_at_once("second-term", libc::SIGTERM, libc::SIGTERM, 143).await;
+}
+
+#[tokio::test]
+async fn a_second_sigint_during_shutdown_ends_the_worker_at_once_with_130() {
+    a_second_signal_ends_the_worker_at_once("second-int", libc::SIGINT, libc::SIGINT, 130).await;
+}
+
+#[tokio::test]
+async fn sigint_stops_the_worker_in_order() {
+    let (mut worker, pid) = worker("sigint").await;
+    signal(&worker.child, libc::SIGINT);
+    let status = exits_within(&mut worker.child, BOUND)
+        .await
+        .expect("the worker exits");
+    assert!(status.success(), "the worker exits cleanly: {status}");
+    assert!(
+        worker.log().contains("signal=\"SIGINT\""),
+        "{}",
+        worker.log()
+    );
+    assert!(daemon_gone::gone_within(pid, Duration::from_secs(1)).await);
+    assert!(!worker.dir.join("tailscaled.pid").exists());
+    assert_daemon_ports_free(&worker.dir, worker.route_port);
+}
+
+#[tokio::test]
+async fn a_sighup_not_ignored_stops_the_worker_in_order() {
+    let (mut worker, pid) = worker("sighup").await;
+    signal(&worker.child, libc::SIGHUP);
+    let status = exits_within(&mut worker.child, BOUND)
+        .await
+        .expect("the worker exits");
+    assert!(status.success(), "the worker exits cleanly: {status}");
+    assert!(
+        worker.log().contains("signal=\"SIGHUP\""),
+        "{}",
+        worker.log()
+    );
+    assert!(daemon_gone::gone_within(pid, Duration::from_secs(1)).await);
+    assert!(!worker.dir.join("tailscaled.pid").exists());
+    assert_daemon_ports_free(&worker.dir, worker.route_port);
+}
+
+#[tokio::test]
+async fn a_shutdown_while_a_pass_is_stuck_in_a_blocking_read_stops_the_daemon_by_its_pid() {
+    // The daemon ignores SIGTERM, so the stop by pid takes its grace and then kills it.
+    let (mut worker, pid) = worker_with(
+        "stuck-pass",
+        Knobs {
+            env: vec![("FAKE_TAILSCALED_IGNORE_TERM", "1")],
+            check_seconds: Some(1),
+            ..Knobs::default()
+        },
+    )
+    .await;
+    // The assignments file becomes a FIFO: the next pass's read of it blocks its thread (not an
+    // await) for as long as the FIFO has a writer and no data, as a read from a hung filesystem
+    // would.
+    let file = worker.root.join("worker").join("egress-assignments.json");
+    std::fs::remove_file(&file).unwrap();
+    let path = std::ffi::CString::new(file.to_str().unwrap()).unwrap();
+    // SAFETY: mkfifo(3) on a path the test owns.
+    assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+    // Opening the write end without blocking succeeds only once the pass opened the read end;
+    // kept open, the pass's read waits on it.
+    let writer = until("a pass is reading the FIFO", || {
+        // SAFETY: open(2) on the FIFO's path.
+        let fd = unsafe { libc::open(path.as_ptr(), libc::O_WRONLY | libc::O_NONBLOCK) };
+        (fd >= 0).then_some(fd)
+    })
+    .await;
+
+    let (status, took) = stopped(&mut worker).await;
+    assert!(status.success(), "the worker exits cleanly: {status}");
+    assert!(took < BOUND, "{took:?}");
+    let log = worker.log();
+    assert!(
+        log.contains("an egress pass did not end in time; stopping every route daemon by its pid"),
+        "{log}"
+    );
+    assert!(
+        log.contains("a route daemon ignored SIGTERM; killing it"),
+        "it had its grace first: {log}"
+    );
+    assert!(
+        daemon_gone::gone_within(pid, Duration::from_secs(1)).await,
+        "the route's daemon {pid} outlived the worker"
+    );
+    assert_daemon_ports_free(&worker.dir, worker.route_port);
+    // SAFETY: close(2) on the descriptor opened above.
+    unsafe { libc::close(writer) };
 }
 
 #[tokio::test]
