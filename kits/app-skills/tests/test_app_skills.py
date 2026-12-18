@@ -225,6 +225,70 @@ class SkillFileTests(unittest.TestCase):
         self.assertEqual(len({re.sub(r"^# .*\n", "", body) for body in found}), 1)
 
 
+class AgentProfileTests(unittest.TestCase):
+    """`iii base`, the kit's agent profile: what iii-directory loads from `agents/iii-base.md`."""
+
+    PROFILE = KIT / "agents" / "iii-base.md"
+
+    def setUp(self):
+        self.text = self.PROFILE.read_text()
+        self.meta = frontmatter(self.text)
+        self.body = self.text.split("\n---\n", 1)[1]
+
+    def test_agents_holds_only_the_profile(self):
+        # agents/ is flat: one profile per file, its id the file name.
+        self.assertEqual(sorted(p.name for p in (KIT / "agents").iterdir()), ["iii-base.md"])
+
+    def test_identity(self):
+        self.assertEqual(self.meta["name"], "iii base")
+        self.assertEqual(self.meta["extends"], "default")
+        self.assertTrue(20 < len(json.loads(self.meta["description"])) <= 1024)
+        self.assertTrue(self.body.startswith("# iii base\n"))
+        self.assertIn("[`iii base`](agents/iii-base.md) (`iii-base`)", (KIT / "README.md").read_text())
+
+    def test_preloads_the_functions_it_coordinates_with(self):
+        functions = json.loads(self.meta["functions"])
+        self.assertEqual(len(functions), len(set(functions)))
+        for function in functions:
+            with self.subTest(function=function):
+                self.assertRegex(function, r"^[a-z0-9-]+(::[a-z0-9_-]+)+$")
+        for needed in ("harness::harnesses::list", "harness::harnesses::models", "harness::spawn", "harness::status",
+                       "directory::kits::list", "directory::skills::list", "directory::skills::get", "coder::read-file"):
+            self.assertIn(needed, functions)
+
+    def test_the_skills_index_names_every_kit_skill_and_nothing_else(self):
+        named = re.findall(r"`iii/app-skills/claude-code/([a-z0-9-]+)`", self.body)
+        self.assertEqual(sorted(set(named)), sorted(SKILL_NAMES))
+        for skill in SKILL_NAMES:
+            with self.subTest(skill=skill):
+                self.assertIn(f"| `iii/app-skills/claude-code/{skill}` | `{skill}` |", self.body)
+
+    def test_an_external_harness_gets_only_the_fields_it_takes(self):
+        # What harness::spawn accepts for an external harness (harness 1.21.0): everything else goes in the task.
+        self.assertIn("takes only `task`, `display`, `model`, `provider`", self.body)
+        self.assertIn("No `agent`,\n  `options.system_prompt` or `functions`", self.body)
+
+    def test_iii_runs_a_sub_agent_whatever_its_delegation_flag_says(self):
+        # harness::harnesses::list reports `delegation: false` for iii; 0.2.2 let an agent read that as "cannot spawn".
+        first = " ".join(self.body.split("\n## First move\n", 1)[1].split("\n## ", 1)[0].split())
+        self.assertIn("`iii` always runs one, although it lists `delegation: false`: omit `harness`", first)
+
+    def test_a_tool_the_user_names_is_never_swapped_without_asking(self):
+        # 0.2.1: the agent once tried its own browser and asked to install one instead of handing the job to a ready
+        # Claude Code child, which runs with the person's own integrations. Delegation comes first.
+        # An empty function search also once led the agent to replace the tool the user named with a substitute
+        # of its own choosing, recorded as an assumption. The rule, the ask and the refusal must stay.
+        self.assertIn("\n## A tool the user names\n", self.body)
+        section = " ".join(self.body.split("\n## A tool the user names\n", 1)[1].split("\n## ", 1)[0].split())
+        for needed in ("Delegate first", "Do not open a browser, install anything or ask the person before that child has tried",
+                       "directory::search_functions", "browser::sessions::start", "browser::handoff", "harness::ask",
+                       "An empty search is not proof", "do not record it as an assumption"):
+            with self.subTest(needed=needed):
+                self.assertIn(needed, section)
+        refuse = self.body.split("\n## Refuse\n", 1)[1].split("\n## ", 1)[0]
+        self.assertIn("Replacing a tool, product or service the user named", refuse)
+
+
 class AgnosticTests(unittest.TestCase):
     """Nothing in what the kit ships may belong to one machine, person or setup (decision D3)."""
 
@@ -234,7 +298,8 @@ class AgnosticTests(unittest.TestCase):
                  "envio", "enviar", "conferência", "você", "não"]
 
     def shipped(self):
-        return [KIT / "iii.kit.yaml", KIT / "README.md", KIT / "CHANGELOG.md", *sorted((KIT / "skills").rglob("*.md"))]
+        return [KIT / "iii.kit.yaml", KIT / "README.md", KIT / "CHANGELOG.md", *sorted((KIT / "agents").glob("*.md")),
+                *sorted((KIT / "skills").rglob("*.md"))]
 
     def test_no_environment_specific_words(self):
         for path in self.shipped():

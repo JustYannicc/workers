@@ -1058,10 +1058,25 @@ async fn a_nameless_connection_serving_the_backend_gets_nothing() {
     .await
     .unwrap_err();
     assert_eq!(remote_code(refused), "SECRET_BACKEND_UNAVAILABLE");
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert!(
-        received.try_recv().is_err(),
-        "the nameless connection was sent nothing"
+    // A probe sent to the same function after the refusal: the connection
+    // receives its calls in order, so the probe arriving first shows that
+    // secrets sent it nothing.
+    let first = tokio::time::timeout(Duration::from_secs(15), async {
+        tokio::select! {
+            first = received.recv() => first,
+            _ = invoke(
+                &console,
+                "vault-keeper::secrets::put",
+                json!({"name": "PROBE", "value": "probe"}),
+            ) => None,
+        }
+    })
+    .await
+    .expect("the probe reached the nameless connection")
+    .expect("the nameless connection received a call");
+    assert_eq!(
+        first["data"]["name"], "PROBE",
+        "the nameless connection was sent nothing before the probe: {first}"
     );
     let stored = invoke(&console, ids::GET, json!({"name": "OPENAI_API_KEY"}))
         .await

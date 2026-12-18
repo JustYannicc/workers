@@ -505,7 +505,27 @@ snapshot. Absence alone is never permission to delete an item.
 
 **`keep_in_vault`** lists name patterns (`*` matches any run of characters, as in `managers`) whose values are always sealed in vault.json, whatever `backend` says: a new secret, a rotation of one a worker kept until then (whose old item is dropped), and `move-to-backend`, which skips it and lists it in `kept_local`, not `in_file`. A `compare-and-set` of one a worker keeps still compares against the worker's value. Use it for the backend's own credentials, such as the 1Password service account token's key (`ONEPASSWORD_*_KEY`), which cannot live in the store it unlocks, and for any secret you would rather keep local. It is applied with `backend`, on a reload too; a write that was out at the worker when it changed starts over. One that is not a list of name patterns does not stop the worker: every value is then kept in vault.json, and a warning says so, until it is fixed.
 
-Before every call, `secrets` checks who would receive it: `engine::functions::info` must name the worker `backend` names, and `engine::workers::info` must list a connected worker registered under exactly that name, in `secrets`' own namespace, with the function among its own; otherwise nothing is sent, no record is written, and the call is `SECRET_BACKEND_UNAVAILABLE`. The lookups count against the call's `timeout_ms`. This stops a connection that registered the backend's function ids without that worker's name (on iii 0.27.1 the engine otherwise names the id's first segment as its worker); it does not stop a process that registers under the backend worker's own name while the real one is down, nor a change of host in the milliseconds between the check and the call, which includes the moment the real worker disconnects: the engine still lists it then while another connection may already have taken its function ids. A backend worker named `iii-cli:…` is refused, since the engine lets any number of connections use such a name.
+Before every call, `secrets` checks who would receive it:
+`engine::functions::info` must name the worker `backend` names, and
+`engine::workers::info` must list a connected worker registered under exactly
+that name, in `secrets`' own namespace, with the function among its own;
+otherwise nothing is sent. A put or get then fails with
+`SECRET_BACKEND_UNAVAILABLE` and writes no record; a delete, whose record is
+already removed, leaves the item in the backend and logs it. This stops a
+connection that registered the
+backend's function ids without that worker's name (on iii 0.27.1 the engine
+otherwise names the id's first segment as its worker); it does not stop a
+process that registers under the backend worker's own name while the real one
+is down, nor a change of host in the milliseconds between the check and the
+call, which includes the moment the real worker disconnects: the engine still
+lists it then while another connection may already have taken its function
+ids. A backend worker named `iii-cli:…` is refused, since the engine lets any
+number of connections use such a name.
+
+The lookups count against the call's `timeout_ms`. A put or get is not sent
+once they took half of it or more, since it could time out and still land. A
+delete is sent with whatever is left, since its record is already removed;
+only when nothing is left is it not sent, and the item is left and logged.
 
 A failure is the reply `{"error": {"code", "message"}}`. `BACKEND_AUTH_FAILED`
 passes through as itself; any other code becomes `BACKEND_ERROR`. Its
