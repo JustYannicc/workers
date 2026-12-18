@@ -1,4 +1,4 @@
-//! Wire-schema snapshots for the forty-seven `browser::*` functions.
+//! Wire-schema snapshots for the forty-eight `browser::*` functions.
 //!
 //! `browser::functions::catalog()` is the single source of truth for each
 //! function's id, registration description, and schemars-derived
@@ -32,7 +32,7 @@ fn spec_to_pretty_json(spec: &FunctionSpec) -> String {
     pretty
 }
 
-/// The catalog must cover exactly the forty-seven registered functions, in
+/// The catalog must cover exactly the forty-eight registered functions, in
 /// registration order (kept in lockstep with `register_all`).
 #[test]
 fn catalog_lists_all_functions_in_registration_order() {
@@ -41,6 +41,7 @@ fn catalog_lists_all_functions_in_registration_order() {
         ids,
         vec![
             "browser::sessions::start",
+            "browser::sessions::can-start",
             "browser::sessions::list",
             "browser::sessions::stop",
             "browser::sessions::attach",

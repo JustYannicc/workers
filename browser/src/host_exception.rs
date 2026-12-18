@@ -14,6 +14,7 @@ use reqwest::header::{HeaderName, HeaderValue};
 const REQUEST_BODY_LIMIT: usize = 1024 * 1024;
 const RESPONSE_BODY_LIMIT: usize = 2 * 1024 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(8);
+const SESSION_HEADER: &str = "iii-browser-session";
 
 #[derive(Debug)]
 pub struct HubResponse {
@@ -43,8 +44,13 @@ fn client() -> Result<&'static reqwest::Client, ()> {
 
 /// Fetch one paused Chromium request. Redirects are returned to Chromium so
 /// the next hop is checked against the same path list. All sizes and the
-/// complete request are time-bounded.
-pub async fn fetch(request: &Request, body: Option<Vec<u8>>) -> Result<HubResponse, ()> {
+/// complete request are time-bounded. The worker-owned session header
+/// replaces any copy supplied by the page.
+pub async fn fetch(
+    request: &Request,
+    body: Option<Vec<u8>>,
+    session_id: &str,
+) -> Result<HubResponse, ()> {
     let body_present = body.is_some();
     let body = body.unwrap_or_default();
     if body.len() > REQUEST_BODY_LIMIT {
@@ -63,6 +69,7 @@ pub async fn fetch(request: &Request, body: Option<Vec<u8>>) -> Result<HubRespon
             if hop_by_hop(name)
                 || name.eq_ignore_ascii_case("host")
                 || name.eq_ignore_ascii_case("content-length")
+                || name.eq_ignore_ascii_case(SESSION_HEADER)
             {
                 continue;
             }
@@ -83,6 +90,10 @@ pub async fn fetch(request: &Request, body: Option<Vec<u8>>) -> Result<HubRespon
             }
         }
     }
+    headers.insert(
+        HeaderName::from_static(SESSION_HEADER),
+        HeaderValue::from_str(session_id).map_err(|_| ())?,
+    );
     outgoing = outgoing.headers(headers);
     if request.has_post_data == Some(true) && !body_present {
         return Err(());

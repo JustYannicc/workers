@@ -1,0 +1,44 @@
+{
+  "function_id": "browser::sessions::can-start",
+  "description": "Worker-only, read-only preflight for `browser::sessions::start`; not for agents. Reports whether the engine-stamped caller is configured for every exact `allow` entry. Opens no tab.",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "CanStartInput",
+    "description": "A worker-only, read-only preflight for a host exception. Agents should use `browser::sessions::start`; this function opens no tab.",
+    "type": "object",
+    "required": [
+      "allow"
+    ],
+    "properties": {
+      "allow": {
+        "description": "Worker-only: the exact host exception prefixes the worker plans to pass to `browser::sessions::start`; this is not for agents.",
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "CanStartOutput",
+    "type": "object",
+    "required": [
+      "exception_tabs",
+      "granted"
+    ],
+    "properties": {
+      "exception_tabs": {
+        "description": "The number of exception tabs a successful start can open.",
+        "type": "integer",
+        "format": "uint8",
+        "maximum": 1.0,
+        "minimum": 1.0
+      },
+      "granted": {
+        "description": "Whether the invocation caller is configured for every exact entry.",
+        "type": "boolean"
+      }
+    }
+  }
+}

@@ -4453,9 +4453,9 @@ async fn fulfill_exception_request(
     }
     let body = request_body(page, event).await;
     let response = match body {
-        Some(body) => crate::host_exception::fetch(&event.request, Some(body)).await,
+        Some(body) => crate::host_exception::fetch(&event.request, Some(body), &session.id).await,
         None if event.request.has_post_data == Some(true) => Err(()),
-        None => crate::host_exception::fetch(&event.request, None).await,
+        None => crate::host_exception::fetch(&event.request, None, &session.id).await,
     }
     .unwrap_or_else(|_| crate::host_exception::failure_response());
     let fulfilled = cdp_fetch::FulfillRequestParams::builder()

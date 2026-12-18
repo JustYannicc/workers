@@ -14,15 +14,19 @@
       "active_sessions",
       "allow_cookie_import",
       "allow_history_access",
+      "allow_host_network_count",
       "allowed_proxy_count",
       "allowed_schemes",
       "attach_enabled",
+      "block_host_networks",
       "browser_running",
       "configured_origin_policies",
       "data_dir",
       "default_origin_policy_set",
       "engine",
       "headless_default",
+      "host_network_filter_refusals",
+      "host_network_filter_running",
       "issues",
       "max_sessions",
       "ok",
@@ -42,6 +46,11 @@
       "allow_history_access": {
         "type": "boolean"
       },
+      "allow_host_network_count": {
+        "type": "integer",
+        "format": "uint64",
+        "minimum": 0.0
+      },
       "allowed_proxy_count": {
         "description": "How many proxies an incognito tab may be opened through (`allowed_proxies`); 0 = per-tab proxies are off.",
         "type": "integer",
@@ -56,6 +65,9 @@
       },
       "attach_enabled": {
         "description": "Whether attach mode is enabled (allow_attach).",
+        "type": "boolean"
+      },
+      "block_host_networks": {
         "type": "boolean"
       },
       "browser_running": {
@@ -104,6 +116,16 @@
         "type": "string"
       },
       "headless_default": {
+        "type": "boolean"
+      },
+      "host_network_filter_refusals": {
+        "description": "Refused proxy requests across the active shared and per-tab filters.",
+        "type": "integer",
+        "format": "uint64",
+        "minimum": 0.0
+      },
+      "host_network_filter_running": {
+        "description": "Whether at least one page is currently using the loopback filter.",
         "type": "boolean"
       },
       "issues": {

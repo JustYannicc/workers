@@ -170,12 +170,27 @@ errors and logs expose only scheme://host:port; paths, queries and
 fragments are removed. Invocation traces omit payloads so the URL passed to
 sessions::start does not put a callback code in the trace.
 
+Every request the worker fulfils for an exception tab carries
+`iii-browser-session: <session_id>`. Before forwarding it, the worker removes
+any page-supplied header with that name, regardless of case, and adds the tab's
+actual session id. It adds this header only to requests it fulfils on the
+exception path. A receiver must still check that id with
+`browser::sessions::list`: the session must be open (`active: true`), have
+`host_exception: true`, and have `host_exception_starter` set to the expected
+worker. Any other network client could send the same header.
+
 When allow is present, the invocation caller must be listed in
 host_exceptions, and every entry must exactly match that caller's list.
 The refused-call errors are:
 
 - per-tab host exceptions require the invocation caller to be listed in `host_exceptions`
 - allow entry is not listed for the invocation caller in `host_exceptions`
+
+Worker integrations can preflight the same grant with
+`browser::sessions::can-start`, passing the exact `allow` array planned for
+`browser::sessions::start`. It returns `granted` and `exception_tabs: 1`
+without opening a session. Refusals return `granted: false`; agents should
+use `browser::sessions::start` directly.
 
 ### Migration from earlier browser versions
 

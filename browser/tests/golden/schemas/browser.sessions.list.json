@@ -29,6 +29,7 @@
           "console_entries",
           "created_ms",
           "headless",
+          "host_exception",
           "incognito",
           "last_used_ms",
           "read_only",
@@ -59,6 +60,17 @@
           },
           "headless": {
             "type": "boolean"
+          },
+          "host_exception": {
+            "description": "True when this tab has a caller-scoped host-network exception.",
+            "type": "boolean"
+          },
+          "host_exception_starter": {
+            "description": "The only worker allowed to use a tab with a host exception.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "incognito": {
             "description": "Private tab: nothing persisted, closes instead of sleeping.",
