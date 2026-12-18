@@ -282,6 +282,10 @@ impl HostExceptionRule {
             "expected an exact http(s) origin plus a non-root slash-terminated path prefix"
                 .to_string()
         };
+        // Controls are refused before trimming, which would drop a trailing one.
+        if raw.chars().any(|c| c.is_ascii_control()) {
+            return Err(shape());
+        }
         let raw = raw.trim();
         if raw.is_empty() {
             return Err(shape());
@@ -949,6 +953,8 @@ mod tests {
             "https://@hub.example.test:3111/connect/",
             "https:@hub.example.test:3111/connect/",
             "https://hub.example.test.:3111/connect/",
+            "https://hub.example.test:3111/connect/\n",
+            "\thttps://hub.example.test:3111/connect/",
             "https://hub.example.test:3111/connect/../admin/",
             "https://hub.example.test:3111/connect/%2e%2e/admin/",
             "https://hub.example.test:3111/connect/?query=yes",

@@ -30,12 +30,20 @@ pub(crate) fn destination(raw_url: &str) -> Result<(String, u16, bool), ()> {
     {
         return Err(());
     }
-    let host = url.host_str().ok_or(())?.to_string();
     let port = url.port_or_known_default().ok_or(())?;
-    let allow_loopback = host == "localhost"
-        || host
-            .parse::<IpAddr>()
-            .is_ok_and(crate::network_filter::is_loopback_address);
+    // `host_str` brackets an IPv6 literal (`[::1]`), which neither parses as
+    // an address nor resolves; take the address itself from `host`.
+    let (host, allow_loopback) = match url.host().ok_or(())? {
+        url::Host::Domain(name) => (name.to_string(), name == "localhost"),
+        url::Host::Ipv4(address) => (
+            address.to_string(),
+            crate::network_filter::is_loopback_address(IpAddr::V4(address)),
+        ),
+        url::Host::Ipv6(address) => (
+            address.to_string(),
+            crate::network_filter::is_loopback_address(IpAddr::V6(address)),
+        ),
+    };
     Ok((host, port, allow_loopback))
 }
 
@@ -201,6 +209,22 @@ mod tests {
         assert_eq!(
             destination("https://hub.example.test:3111/connect/a@b"),
             Ok(("hub.example.test".to_string(), 3111, false))
+        );
+    }
+
+    #[test]
+    fn a_literal_loopback_destination_is_unbracketed_and_marked_loopback() {
+        assert_eq!(
+            destination("http://[::1]:3111/connect/start"),
+            Ok(("::1".to_string(), 3111, true))
+        );
+        assert_eq!(
+            destination("http://127.0.0.1:3111/connect/start"),
+            Ok(("127.0.0.1".to_string(), 3111, true))
+        );
+        assert_eq!(
+            destination("https://[2001:db8::1]:3111/connect/start"),
+            Ok(("2001:db8::1".to_string(), 3111, false))
         );
     }
 
