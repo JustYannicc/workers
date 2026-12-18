@@ -47,6 +47,10 @@ pub(crate) fn destination(raw_url: &str) -> Result<(String, u16, bool), ()> {
     Ok((host, port, allow_loopback))
 }
 
+pub(crate) fn destination_or_failure(raw_url: &str) -> Result<(String, u16, bool), HubResponse> {
+    destination(raw_url).map_err(|_| failure_response())
+}
+
 fn client(host: &str, pinned: SocketAddr) -> Result<reqwest::Client, ()> {
     let mut builder = reqwest::Client::builder()
         .no_proxy()
@@ -239,6 +243,19 @@ mod tests {
                 .iter()
                 .any(|header| header.name.eq_ignore_ascii_case("cache-control")
                     && header.value == "no-store")
+        );
+    }
+
+    #[test]
+    fn a_destination_failure_has_a_generic_response_ready_for_fulfillment() {
+        let response = destination_or_failure("not a URL").unwrap_err();
+        assert_eq!(response.status, 502);
+        assert_eq!(response.body, b"Hub request failed.");
+        assert!(
+            response.headers.iter().any(|header| {
+                header.name.eq_ignore_ascii_case("cache-control") && header.value == "no-store"
+            }),
+            "{response:?}"
         );
     }
 

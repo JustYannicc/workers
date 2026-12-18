@@ -2,16 +2,14 @@
 //! every target itself, rejects protected addresses, and dials the checked
 //! address directly or asks an approved upstream proxy to dial that IP.
 
+use async_trait::async_trait;
+use serde::Deserialize;
 use std::collections::HashSet;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
-
-use arc_swap::ArcSwap;
-use async_trait::async_trait;
-use serde::Deserialize;
 use tokio::io::{
     AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt,
 };
@@ -27,7 +25,6 @@ use iii_sdk::IIIClient;
 use iii_sdk::protocol::CallRequest;
 
 const MAX_HEADER_BYTES: usize = 64 * 1024;
-const REFRESH_INTERVAL: Duration = Duration::from_secs(60);
 const ROUTE_CACHE_TTL: Duration = Duration::from_secs(5);
 const ROUTE_CALL_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -40,71 +37,105 @@ pub enum AddressClass {
     Host,
     Private,
     Public,
+    Unavailable,
 }
 
-/// Classify a URL for an approval description. Host includes loopback,
-/// unspecified addresses, and every address currently assigned to this
-/// machine. Private includes RFC1918, CGNAT, ULA, link-local, and `.local`.
-/// DNS names are resolved synchronously; an unresolvable name is Public.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct AddressClassification {
+    class: AddressClass,
+    reason: Option<&'static str>,
+}
+
+impl AddressClassification {
+    const fn allowed() -> Self {
+        Self {
+            class: AddressClass::Public,
+            reason: None,
+        }
+    }
+
+    const fn refused(class: AddressClass, reason: &'static str) -> Self {
+        Self {
+            class,
+            reason: Some(reason),
+        }
+    }
+
+    const fn unavailable() -> Self {
+        Self::refused(
+            AddressClass::Unavailable,
+            "host interface addresses could not be read",
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct InterfaceAddress {
+    address: IpAddr,
+    netmask: IpAddr,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct InterfaceSnapshot {
+    addresses: HashSet<IpAddr>,
+    connected_networks: Vec<ipnet::IpNet>,
+}
+
+/// Classify a URL with the same address rules as the page filter. A failed
+/// interface read or failed DNS lookup is Unavailable, never Public.
 pub fn address_class(raw_url: &str) -> AddressClass {
+    address_class_with_networks(raw_url, &[])
+}
+
+pub(crate) fn address_class_with_networks(
+    raw_url: &str,
+    block_networks: &[ipnet::IpNet],
+) -> AddressClass {
     let Ok(url) = url::Url::parse(raw_url) else {
-        return AddressClass::Public;
+        return AddressClass::Unavailable;
     };
     let Some(raw_host) = url.host_str() else {
-        return AddressClass::Public;
+        return AddressClass::Unavailable;
     };
     let host = normalized_host(raw_host);
+    if host == "localhost" || host.ends_with(".localhost") {
+        return AddressClass::Host;
+    }
     if host.ends_with(".local") {
         return AddressClass::Private;
     }
-    if let Ok(ip) = host.parse::<IpAddr>() {
-        return classify_ip(ip, &current_host_addresses());
-    }
-    let Some(port) = url.port_or_known_default() else {
-        return AddressClass::Public;
+    let addresses = if let Ok(address) = host.parse::<IpAddr>() {
+        vec![address]
+    } else {
+        let Some(port) = url.port_or_known_default() else {
+            return AddressClass::Unavailable;
+        };
+        match (host.as_str(), port).to_socket_addrs() {
+            Ok(addresses) => addresses.map(|address| address.ip()).collect(),
+            Err(_) => return AddressClass::Unavailable,
+        }
     };
-    match (host.as_str(), port).to_socket_addrs() {
-        Ok(addresses) => {
-            let hosts = current_host_addresses();
-            let mut saw_private = false;
-            for address in addresses {
-                match classify_ip(address.ip(), &hosts) {
-                    AddressClass::Host => return AddressClass::Host,
-                    AddressClass::Private => saw_private = true,
-                    AddressClass::Public => {}
-                }
-            }
-            if saw_private {
-                AddressClass::Private
-            } else {
-                AddressClass::Public
-            }
-        }
-        Err(_) => AddressClass::Public,
+    if addresses.is_empty() {
+        return AddressClass::Unavailable;
     }
-}
-
-fn classify_ip(address: IpAddr, host_addresses: &HashSet<IpAddr>) -> AddressClass {
-    if host_addresses.contains(&address) || address.is_loopback() || address.is_unspecified() {
-        return AddressClass::Host;
-    }
-    let v4 = match address {
-        IpAddr::V4(v4) => Some(v4),
-        IpAddr::V6(v6) => embedded_v4(v6),
-    };
-    if let Some(v4) = v4 {
-        if address.is_ipv6() {
-            return classify_ip(IpAddr::V4(v4), host_addresses);
+    let interfaces = system_interface_snapshot().ok();
+    let mut saw_private = false;
+    let mut saw_unavailable = false;
+    for address in addresses {
+        match classify_ip(address, interfaces.as_ref(), block_networks, true, false).class {
+            AddressClass::Host => return AddressClass::Host,
+            AddressClass::Private => saw_private = true,
+            AddressClass::Unavailable => saw_unavailable = true,
+            AddressClass::Public => {}
         }
-        if v4.is_private() || v4.is_link_local() || in_v4(&v4, "100.64.0.0/10") {
-            return AddressClass::Private;
-        }
-    } else if let IpAddr::V6(v6) = address
-        && (in_v6(&v6, "fc00::/7") || in_v6(&v6, "fe80::/10"))
-    {
-        return AddressClass::Private;
     }
-    AddressClass::Public
+    if saw_private {
+        AddressClass::Private
+    } else if saw_unavailable {
+        AddressClass::Unavailable
+    } else {
+        AddressClass::Public
+    }
 }
 
 fn in_v4(address: &Ipv4Addr, network: &str) -> bool {
@@ -149,27 +180,164 @@ fn normalized_host(raw: &str) -> String {
         .unwrap_or_else(|_| host.trim_end_matches('.').to_ascii_lowercase())
 }
 
-/// This machine's interface addresses as they are now, stored for the
-/// background refresh to build on. `None` when they cannot be read or the
-/// list is empty: the caller then refuses, since a missing list would let a
-/// host address pass as an ordinary one.
-fn fresh_host_addresses(snapshot: &ArcSwap<HashSet<IpAddr>>) -> Option<Arc<HashSet<IpAddr>>> {
-    let current = interface_addresses().ok().filter(|set| !set.is_empty())?;
-    let current = Arc::new(current);
-    snapshot.store(current.clone());
-    Some(current)
+/// Build exact interface addresses and directly connected prefixes from a
+/// table. A `/0` mask is ignored as a default route, while `/32` and `/128`
+/// remain exact-address prefixes.
+fn interface_snapshot_from(table: &[InterfaceAddress]) -> Result<InterfaceSnapshot, String> {
+    let mut addresses = HashSet::new();
+    let mut connected_networks = Vec::new();
+    for interface in table {
+        addresses.insert(interface.address);
+        let network = ipnet::IpNet::with_netmask(interface.address, interface.netmask)
+            .map_err(|error| format!("invalid interface netmask: {error}"))?;
+        if network.prefix_len() != 0 {
+            connected_networks.push(network);
+        }
+    }
+    Ok(InterfaceSnapshot {
+        addresses,
+        connected_networks,
+    })
 }
 
-fn current_host_addresses() -> HashSet<IpAddr> {
-    interface_addresses().unwrap_or_default()
-}
-
-fn interface_addresses() -> io::Result<HashSet<IpAddr>> {
-    let interfaces = if_addrs::get_if_addrs()?;
-    Ok(interfaces
+fn system_interface_snapshot() -> io::Result<InterfaceSnapshot> {
+    let table = if_addrs::get_if_addrs()?
         .into_iter()
-        .map(|interface| interface.ip())
-        .collect())
+        .map(|interface| match interface.addr {
+            if_addrs::IfAddr::V4(address) => InterfaceAddress {
+                address: IpAddr::V4(address.ip),
+                netmask: IpAddr::V4(address.netmask),
+            },
+            if_addrs::IfAddr::V6(address) => InterfaceAddress {
+                address: IpAddr::V6(address.ip),
+                netmask: IpAddr::V6(address.netmask),
+            },
+        })
+        .collect::<Vec<_>>();
+    if table.is_empty() {
+        return Err(io::Error::other("no interface addresses were found"));
+    }
+    interface_snapshot_from(&table)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+}
+
+fn classify_ip(
+    address: IpAddr,
+    interfaces: Option<&InterfaceSnapshot>,
+    block_networks: &[ipnet::IpNet],
+    check_host_networks: bool,
+    allowlisted: bool,
+) -> AddressClassification {
+    if let IpAddr::V6(v6) = address
+        && in_v6(&v6, "64:ff9b:1::/48")
+    {
+        return AddressClassification::refused(
+            AddressClass::Private,
+            "local-use NAT64 address is blocked",
+        );
+    }
+
+    if block_networks
+        .iter()
+        .any(|network| network.contains(&address))
+    {
+        return AddressClassification::refused(
+            AddressClass::Private,
+            "operator-blocked network is blocked",
+        );
+    }
+
+    if let IpAddr::V6(v6) = address
+        && let Some(v4) = embedded_v4(v6)
+    {
+        return classify_ip(
+            IpAddr::V4(v4),
+            interfaces,
+            block_networks,
+            check_host_networks,
+            allowlisted,
+        );
+    }
+
+    if matches!(address, IpAddr::V4(v4) if in_v4(&v4, "192.0.0.0/24")) {
+        return AddressClassification::refused(
+            AddressClass::Private,
+            "protocol-assignment address is blocked",
+        );
+    }
+
+    if check_host_networks
+        && !allowlisted
+        && interfaces.is_some_and(|interfaces| interfaces.addresses.contains(&address))
+    {
+        return AddressClassification::refused(
+            AddressClass::Host,
+            "host interface address is blocked",
+        );
+    }
+
+    if check_host_networks && !allowlisted {
+        let static_classification = match address {
+            IpAddr::V4(v4) if v4.is_loopback() => Some(AddressClassification::refused(
+                AddressClass::Host,
+                "loopback address is blocked",
+            )),
+            IpAddr::V4(v4) if in_v4(&v4, "0.0.0.0/8") => Some(AddressClassification::refused(
+                AddressClass::Host,
+                "unspecified address is blocked",
+            )),
+            IpAddr::V4(v4) if v4.is_link_local() => Some(AddressClassification::refused(
+                AddressClass::Private,
+                "link-local address is blocked",
+            )),
+            IpAddr::V4(v4) if v4.is_private() || in_v4(&v4, "100.64.0.0/10") => {
+                Some(AddressClassification::refused(
+                    AddressClass::Private,
+                    "private network address is blocked",
+                ))
+            }
+            IpAddr::V6(v6) if v6.is_loopback() => Some(AddressClassification::refused(
+                AddressClass::Host,
+                "loopback address is blocked",
+            )),
+            IpAddr::V6(v6) if v6.is_unspecified() => Some(AddressClassification::refused(
+                AddressClass::Host,
+                "unspecified address is blocked",
+            )),
+            IpAddr::V6(v6) if in_v6(&v6, "fe80::/10") => Some(AddressClassification::refused(
+                AddressClass::Private,
+                "link-local address is blocked",
+            )),
+            IpAddr::V6(v6) if in_v6(&v6, "fc00::/7") => Some(AddressClassification::refused(
+                AddressClass::Private,
+                "private network address is blocked",
+            )),
+            IpAddr::V6(v6) if in_v6(&v6, "2002::/16") || in_v6(&v6, "2001::/32") => {
+                Some(AddressClassification::refused(
+                    AddressClass::Private,
+                    "IPv6 transition address is blocked",
+                ))
+            }
+            _ => None,
+        };
+        if let Some(classification) = static_classification {
+            return classification;
+        }
+        let Some(interfaces) = interfaces else {
+            return AddressClassification::unavailable();
+        };
+        if interfaces
+            .connected_networks
+            .iter()
+            .any(|network| network.contains(&address))
+        {
+            return AddressClassification::refused(
+                AddressClass::Private,
+                "directly connected network address is blocked",
+            );
+        }
+    }
+    AddressClassification::allowed()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -239,6 +407,7 @@ enum SettingsSource {
 #[derive(Debug, Clone)]
 struct FilterSettings {
     block_host_networks: bool,
+    block_networks: Vec<ipnet::IpNet>,
     allow_host_networks: Vec<HostPort>,
     allowed_proxies: Vec<String>,
     route_resolver: Option<String>,
@@ -248,6 +417,11 @@ impl FilterSettings {
     fn from_config(config: &WorkerConfig) -> Self {
         Self {
             block_host_networks: config.block_host_networks,
+            block_networks: config
+                .block_networks
+                .iter()
+                .filter_map(|entry| entry.parse().ok())
+                .collect(),
             allow_host_networks: config
                 .allow_host_networks
                 .iter()
@@ -373,10 +547,8 @@ pub struct NetworkFilter {
     refusals: Arc<AtomicU64>,
     host_exception_seen: Option<Arc<AtomicBool>>,
     resolver: Arc<dyn Resolver>,
-    addresses: Arc<ArcSwap<HashSet<IpAddr>>>,
     stop: Option<oneshot::Sender<()>>,
     task: JoinHandle<()>,
-    refresh_task: JoinHandle<()>,
 }
 
 impl NetworkFilter {
@@ -437,14 +609,8 @@ impl NetworkFilter {
         route_lookup: Option<Arc<dyn RouteLookup>>,
         resolver: Arc<dyn Resolver>,
     ) -> Result<Arc<Self>, String> {
-        let mut initial_addresses = interface_addresses()
+        let _ = system_interface_snapshot()
             .map_err(|error| format!("reading local interface addresses: {error}"))?;
-        if initial_addresses.is_empty() {
-            return Err("no local interface addresses were found".to_string());
-        }
-        let addresses = Arc::new(ArcSwap::from_pointee(std::mem::take(
-            &mut initial_addresses,
-        )));
         let upstream = upstream.map(UpstreamProxy::parse).transpose()?;
         let refusals = Arc::new(AtomicU64::new(0));
         let host_exception_seen = match &settings {
@@ -470,7 +636,6 @@ impl NetworkFilter {
             route_lookup,
             routes: tokio::sync::Mutex::new(std::collections::HashMap::new()),
             resolver,
-            addresses: addresses.clone(),
             refusals: refusals.clone(),
         });
         let task = tokio::spawn(async move {
@@ -487,27 +652,13 @@ impl NetworkFilter {
                 }
             }
         });
-        let refresh_addresses = addresses.clone();
-        let refresh_task = tokio::spawn(async move {
-            let mut interval = tokio::time::interval(REFRESH_INTERVAL);
-            loop {
-                interval.tick().await;
-                if let Ok(current) = interface_addresses()
-                    && !current.is_empty()
-                {
-                    refresh_addresses.store(Arc::new(current));
-                }
-            }
-        });
         Ok(Arc::new(Self {
             address,
             refusals,
             host_exception_seen,
             resolver: filter_resolver,
-            addresses,
             stop: Some(stop),
             task,
-            refresh_task,
         }))
     }
 
@@ -532,7 +683,7 @@ impl NetworkFilter {
         let Some(first) = resolved.first() else {
             return Err(());
         };
-        let host_addresses = fresh_host_addresses(&self.addresses).ok_or(())?;
+        let interfaces = system_interface_snapshot().map_err(|_| ())?;
         for address in &resolved {
             let ip = address.ip();
             let loopback = is_loopback_address(ip);
@@ -542,8 +693,8 @@ impl NetworkFilter {
                 }
                 continue;
             }
-            let is_interface = host_addresses.contains(&ip)
-                || matches!(ip, IpAddr::V6(v6) if embedded_v4(v6).is_some_and(|v4| host_addresses.contains(&IpAddr::V4(v4))));
+            let is_interface = interfaces.addresses.contains(&ip)
+                || matches!(ip, IpAddr::V6(v6) if embedded_v4(v6).is_some_and(|v4| interfaces.addresses.contains(&IpAddr::V4(v4))));
             if !is_interface {
                 return Err(());
             }
@@ -570,7 +721,6 @@ impl Drop for NetworkFilter {
             let _ = stop.send(());
         }
         self.task.abort();
-        self.refresh_task.abort();
     }
 }
 
@@ -582,7 +732,6 @@ struct FilterRuntime {
     route_lookup: Option<Arc<dyn RouteLookup>>,
     routes: tokio::sync::Mutex<std::collections::HashMap<String, CachedRoute>>,
     resolver: Arc<dyn Resolver>,
-    addresses: Arc<ArcSwap<HashSet<IpAddr>>>,
     refusals: Arc<AtomicU64>,
 }
 
@@ -751,10 +900,10 @@ async fn handle(mut client: TcpStream, runtime: Arc<FilterRuntime>) {
     }
 }
 
-/// The host's interface addresses read for this request, or a refusal when
-/// they cannot be read.
-fn host_addresses_or_refuse(runtime: &FilterRuntime) -> Result<Arc<HashSet<IpAddr>>, ProxyError> {
-    fresh_host_addresses(&runtime.addresses).ok_or_else(|| {
+/// The host's interface addresses and connected prefixes read for this
+/// request, or a refusal when they cannot be read.
+fn host_interfaces_or_refuse() -> Result<InterfaceSnapshot, ProxyError> {
+    system_interface_snapshot().map_err(|_| {
         ProxyError::new(
             "503 Service Unavailable",
             "host interface addresses could not be read",
@@ -800,20 +949,31 @@ async fn proxy(client: &mut TcpStream, runtime: &FilterRuntime) -> Result<(), Pr
     let route = runtime.route_for(&parsed.host).await?;
     let use_upstream = route.upstream.is_some()
         && !bypass_matches(runtime.bypass.as_deref(), &parsed.host, parsed.port);
-    if use_upstream
-        && let Some(reason) = blocked_address(resolved, host_addresses_or_refuse(runtime)?.as_ref())
-    {
-        return Err(ProxyError::new(
-            "403 Forbidden",
-            format!("protected destination cannot be sent to an upstream proxy: {reason}"),
-        ));
+    if use_upstream {
+        let interfaces = host_interfaces_or_refuse()?;
+        for address in &resolved {
+            if let Some(reason) = classify_ip(
+                *address,
+                Some(&interfaces),
+                &settings.block_networks,
+                true,
+                false,
+            )
+            .reason
+            {
+                return Err(ProxyError::new(
+                    "403 Forbidden",
+                    format!("protected destination cannot be sent to an upstream proxy: {reason}"),
+                ));
+            }
+        }
     }
 
     if parsed.connect {
         let mut upstream = if use_upstream {
             match connect_upstream_tunnel(
                 route.upstream.as_ref().expect("upstream selected"),
-                resolved,
+                resolved[0],
                 parsed.port,
                 runtime.resolver.as_ref(),
             )
@@ -826,13 +986,7 @@ async fn proxy(client: &mut TcpStream, runtime: &FilterRuntime) -> Result<(), Pr
                 }
             }
         } else {
-            Box::new(
-                TcpStream::connect(SocketAddr::new(resolved, parsed.port))
-                    .await
-                    .map_err(|_| {
-                        ProxyError::new("502 Bad Gateway", "destination connection failed")
-                    })?,
-            ) as ProxyStream
+            Box::new(connect_direct(&resolved, parsed.port).await?) as ProxyStream
         };
         client
             .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
@@ -855,7 +1009,7 @@ async fn proxy(client: &mut TcpStream, runtime: &FilterRuntime) -> Result<(), Pr
         match connect_upstream_request(
             route.upstream.as_ref().expect("upstream selected"),
             &parsed,
-            resolved,
+            resolved[0],
             runtime.resolver.as_ref(),
         )
         .await
@@ -867,17 +1021,13 @@ async fn proxy(client: &mut TcpStream, runtime: &FilterRuntime) -> Result<(), Pr
             }
         }
     } else {
-        Box::new(
-            TcpStream::connect(SocketAddr::new(resolved, parsed.port))
-                .await
-                .map_err(|_| ProxyError::new("502 Bad Gateway", "destination connection failed"))?,
-        ) as ProxyStream
+        Box::new(connect_direct(&resolved, parsed.port).await?) as ProxyStream
     };
     let via_http_proxy = route
         .upstream
         .as_ref()
         .is_some_and(|proxy| use_upstream && matches!(proxy.scheme.as_str(), "http" | "https"));
-    let forwarded = forwarded_request(head, first_end, &parsed, resolved, via_http_proxy)?;
+    let forwarded = forwarded_request(head, first_end, &parsed, resolved[0], via_http_proxy)?;
     if let Err(error) = upstream.write_all(forwarded.as_bytes()).await {
         invalidate_cached_route(runtime, &route).await;
         return Err(ProxyError::new("502 Bad Gateway", error.to_string()));
@@ -923,14 +1073,15 @@ async fn resolve_target(
     runtime: &FilterRuntime,
     settings: &FilterSettings,
     allowlisted: bool,
-) -> Result<IpAddr, ProxyError> {
+) -> Result<Vec<IpAddr>, ProxyError> {
     let resolved = runtime
         .resolver
         .resolve(&target.host, target.port)
         .await
-        .map_err(|_| {
-            ProxyError::new("502 Bad Gateway", "destination name could not be resolved")
-        })?;
+        .map_err(|_| ProxyError::new("502 Bad Gateway", "destination name could not be resolved"))?
+        .into_iter()
+        .map(|address| address.ip())
+        .collect::<Vec<_>>();
     if resolved.is_empty() {
         return Err(ProxyError::new(
             "502 Bad Gateway",
@@ -939,21 +1090,29 @@ async fn resolve_target(
     }
     // Read the host's addresses for every request while blocking is on, even
     // an allowlisted one: a filter that cannot see them refuses everything.
-    let host_addresses = if settings.block_host_networks {
-        Some(host_addresses_or_refuse(runtime)?)
+    let interfaces = if settings.block_host_networks {
+        Some(host_interfaces_or_refuse()?)
     } else {
         None
     };
-    if let (false, Some(host_addresses)) = (allowlisted, host_addresses) {
+    if settings.block_host_networks || !settings.block_networks.is_empty() {
         for address in &resolved {
-            if let Some(reason) = blocked_address(address.ip(), &host_addresses) {
+            if let Some(reason) = classify_ip(
+                *address,
+                interfaces.as_ref(),
+                &settings.block_networks,
+                settings.block_host_networks,
+                allowlisted,
+            )
+            .reason
+            {
                 return Err(ProxyError::new("403 Forbidden", reason));
             }
         }
     }
     if let Some(policy) = runtime.strict_ssrf {
         for address in &resolved {
-            if let Some(reason) = crate::ssrf::check_ip(address.ip(), &policy) {
+            if let Some(reason) = crate::ssrf::check_ip(*address, &policy) {
                 return Err(ProxyError::new(
                     "403 Forbidden",
                     format!("blocked {reason}"),
@@ -961,7 +1120,19 @@ async fn resolve_target(
             }
         }
     }
-    Ok(resolved[0].ip())
+    Ok(resolved)
+}
+
+async fn connect_direct(addresses: &[IpAddr], port: u16) -> Result<TcpStream, ProxyError> {
+    for address in addresses {
+        if let Ok(stream) = TcpStream::connect(SocketAddr::new(*address, port)).await {
+            return Ok(stream);
+        }
+    }
+    Err(ProxyError::new(
+        "502 Bad Gateway",
+        "destination connection failed",
+    ))
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1157,35 +1328,22 @@ where
     }
 }
 
-fn blocked_address(address: IpAddr, host_addresses: &HashSet<IpAddr>) -> Option<&'static str> {
-    if host_addresses.contains(&address) {
-        return Some("host interface address is blocked");
-    }
-    if let IpAddr::V6(v6) = address
-        && let Some(v4) = embedded_v4(v6)
-    {
-        return blocked_address(IpAddr::V4(v4), host_addresses);
-    }
-    match address {
-        IpAddr::V4(v4) if v4.is_loopback() => Some("loopback address is blocked"),
-        // All of 0.0.0.0/8 ("this network"), not only 0.0.0.0: some stacks
-        // route the rest of it to the local host.
-        IpAddr::V4(v4) if in_v4(&v4, "0.0.0.0/8") => Some("unspecified address is blocked"),
-        IpAddr::V4(v4) if v4.is_link_local() => Some("link-local address is blocked"),
-        IpAddr::V4(v4) if v4.is_private() || in_v4(&v4, "100.64.0.0/10") => {
-            Some("private network address is blocked")
-        }
-        IpAddr::V6(v6) if v6.is_loopback() => Some("loopback address is blocked"),
-        IpAddr::V6(v6) if v6.is_unspecified() => Some("unspecified address is blocked"),
-        IpAddr::V6(v6) if in_v6(&v6, "fe80::/10") => Some("link-local address is blocked"),
-        IpAddr::V6(v6) if in_v6(&v6, "fc00::/7") => Some("private network address is blocked"),
-        // 6to4 and Teredo embed an IPv4 address a relay may reach; nothing a
-        // page needs lives there, so both are refused whole.
-        IpAddr::V6(v6) if in_v6(&v6, "2002::/16") || in_v6(&v6, "2001::/32") => {
-            Some("IPv6 transition address is blocked")
-        }
-        _ => None,
-    }
+#[cfg(test)]
+fn blocked_address(
+    address: IpAddr,
+    interfaces: Option<&InterfaceSnapshot>,
+    block_networks: &[ipnet::IpNet],
+    check_host_networks: bool,
+    allowlisted: bool,
+) -> Option<&'static str> {
+    classify_ip(
+        address,
+        interfaces,
+        block_networks,
+        check_host_networks,
+        allowlisted,
+    )
+    .reason
 }
 
 async fn read_head(stream: &mut TcpStream) -> Result<Vec<u8>, ProxyError> {
@@ -1777,6 +1935,7 @@ mod tests {
     ) -> FilterSettings {
         FilterSettings {
             block_host_networks: true,
+            block_networks: Vec::new(),
             allow_host_networks: allow_hosts
                 .iter()
                 .map(|entry| parse_host_port(entry).unwrap())
@@ -1786,6 +1945,20 @@ mod tests {
                 .map(|entry| normalize_proxy(entry).unwrap())
                 .collect(),
             route_resolver: route_resolver.map(str::to_string),
+        }
+    }
+
+    fn empty_interface_snapshot() -> InterfaceSnapshot {
+        InterfaceSnapshot {
+            addresses: HashSet::new(),
+            connected_networks: Vec::new(),
+        }
+    }
+
+    fn interface(address: &str, netmask: &str) -> InterfaceAddress {
+        InterfaceAddress {
+            address: address.parse().unwrap(),
+            netmask: netmask.parse().unwrap(),
         }
     }
 
@@ -1941,8 +2114,10 @@ mod tests {
         assert_eq!(address_class("http://[fe80::1]"), AddressClass::Private);
         assert_eq!(address_class("http://device.local"), AddressClass::Private);
         assert_eq!(address_class("http://203.0.113.4"), AddressClass::Public);
-        assert_eq!(address_class("not a url"), AddressClass::Public);
-        if let Some(address) = current_host_addresses()
+        assert_eq!(address_class("not a url"), AddressClass::Unavailable);
+        if let Some(address) = system_interface_snapshot()
+            .unwrap()
+            .addresses
             .into_iter()
             .find(|address| !address.is_loopback() && !address.is_unspecified())
         {
@@ -1987,6 +2162,86 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn direct_dial_tries_each_checked_address_in_resolver_order() {
+        let (origin, origin_request) = local_response_server("200 OK").await;
+        let resolver = Arc::new(TestResolver::new());
+        resolver.set(
+            "fallback.test",
+            vec![
+                SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), origin.port()),
+                SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), origin.port()),
+            ],
+        );
+        let filter = filter(
+            settings(
+                vec![format!("fallback.test:{}", origin.port())],
+                Vec::new(),
+                None,
+            ),
+            None,
+            None,
+            None,
+            resolver,
+        )
+        .await;
+
+        let response = proxy_get(
+            &filter,
+            &format!("http://fallback.test:{}/checked-fallback", origin.port()),
+        )
+        .await;
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+        assert!(
+            origin_request
+                .await
+                .unwrap()
+                .starts_with("GET /checked-fallback HTTP/1.1\r\n")
+        );
+    }
+
+    #[tokio::test]
+    async fn direct_route_dns_rebinding_to_a_non_loopback_interface_is_refused() {
+        let interfaces = system_interface_snapshot().unwrap();
+        let host = interfaces
+            .addresses
+            .iter()
+            .copied()
+            .find(|address| !address.is_loopback() && !address.is_unspecified())
+            .expect("a non-loopback interface address is available");
+        let resolver = Arc::new(TestResolver::new());
+        resolver.sequence(
+            "direct-rebind.test",
+            vec![
+                vec![SocketAddr::new("203.0.113.9".parse().unwrap(), 80)],
+                vec![SocketAddr::new(host, 80)],
+            ],
+        );
+        let runtime = FilterRuntime {
+            settings: SettingsSource::Fixed(settings(Vec::new(), Vec::new(), None)),
+            upstream: None,
+            bypass: None,
+            strict_ssrf: None,
+            route_lookup: None,
+            routes: tokio::sync::Mutex::new(HashMap::new()),
+            resolver,
+            refusals: Arc::new(AtomicU64::new(0)),
+        };
+        let target = RequestTarget::parse("GET", "http://direct-rebind.test:80/").unwrap();
+        let settings = runtime.settings();
+        assert_eq!(
+            resolve_target(&target, &runtime, &settings, false)
+                .await
+                .unwrap(),
+            ["203.0.113.9".parse::<IpAddr>().unwrap()]
+        );
+        let error = resolve_target(&target, &runtime, &settings, false)
+            .await
+            .unwrap_err();
+        assert_eq!(error.status, "403 Forbidden");
+        assert!(error.reason.contains("blocked"), "{error:?}");
+    }
+
+    #[tokio::test]
     async fn refuses_loopback_unspecified_link_local_and_interface_addresses() {
         let resolver = Arc::new(TestResolver::new());
         resolver.set(
@@ -2012,8 +2267,9 @@ mod tests {
             "http://[::]:9/".to_string(),
             "http://[fe80::1]:9/".to_string(),
         ];
-        if let Some(address) = interface_addresses()
+        if let Some(address) = system_interface_snapshot()
             .unwrap()
+            .addresses
             .into_iter()
             .find(|address| !address.is_loopback() && !address.is_unspecified())
         {
@@ -2112,7 +2368,10 @@ mod tests {
     #[test]
     fn wrapped_addresses_keep_existing_host_loopback_unspecified_and_link_local_blocks() {
         let host = Ipv4Addr::new(203, 0, 113, 77);
-        let host_addresses = HashSet::from([IpAddr::V4(host)]);
+        let host_interfaces = InterfaceSnapshot {
+            addresses: HashSet::from([IpAddr::V4(host)]),
+            connected_networks: Vec::new(),
+        };
         let cases = [
             ("::ffff:7f00:1", "loopback address is blocked"),
             ("::7f00:1", "loopback address is blocked"),
@@ -2128,8 +2387,137 @@ mod tests {
         ];
         for (address, expected) in cases {
             assert_eq!(
-                blocked_address(address.parse().unwrap(), &host_addresses),
+                blocked_address(
+                    address.parse().unwrap(),
+                    Some(&host_interfaces),
+                    &[],
+                    true,
+                    false
+                ),
                 Some(expected),
+                "{address}"
+            );
+        }
+    }
+
+    #[test]
+    fn connected_prefixes_cover_interface_masks_without_blocking_the_world() {
+        let table = [
+            interface("2001:db8:1::1", "ffff:ffff:ffff:ffff::"),
+            interface("2001:db8:ab01:1::1", "ffff:ffff:ffff:ff00::"),
+            interface("203.0.113.10", "255.255.255.0"),
+            interface(
+                "2001:db8:ffff::10",
+                "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+            ),
+            interface("198.51.100.25", "255.255.255.255"),
+            // Some route tables expose a default route as an all-zero mask;
+            // it must not turn the interface into a world-wide block.
+            interface("198.51.100.1", "0.0.0.0"),
+        ];
+        let interfaces = interface_snapshot_from(&table).unwrap();
+        assert_eq!(interfaces.connected_networks.len(), 5);
+
+        for address in [
+            "2001:db8:1::beef",       // v6 /64
+            "2001:db8:ab01:ff::beef", // v6 /56
+            "203.0.113.200",          // public v4 /24
+            "2001:db8:ffff::10",      // v6 /128 point-to-point address
+            "198.51.100.25",          // v4 /32 point-to-point address
+            "198.51.100.1",           // default-route interface's own address
+        ] {
+            let classification = classify_ip(
+                address.parse().unwrap(),
+                Some(&interfaces),
+                &[],
+                true,
+                false,
+            );
+            assert!(
+                matches!(
+                    classification.class,
+                    AddressClass::Host | AddressClass::Private
+                ),
+                "{address}: {classification:?}"
+            );
+        }
+        for address in [
+            "2001:db8:2::1",        // outside the v6 /64
+            "2001:db8:ab01:100::1", // outside the v6 /56
+            "203.0.112.9",          // outside the public v4 /24
+            "2001:db8:ffff::11",    // beside the v6 /128
+            "198.51.100.26",        // beside the v4 /32
+            "192.0.2.1",            // not captured by the /0 route mask
+        ] {
+            assert_eq!(
+                classify_ip(
+                    address.parse().unwrap(),
+                    Some(&interfaces),
+                    &[],
+                    true,
+                    false,
+                )
+                .class,
+                AddressClass::Public,
+                "{address}"
+            );
+        }
+    }
+
+    #[test]
+    fn additional_blocked_networks_apply_even_without_the_host_network_switch() {
+        let none = empty_interface_snapshot();
+        let block_networks = ["198.51.100.0/24".parse().unwrap()];
+        assert_eq!(
+            classify_ip(
+                "198.51.100.99".parse().unwrap(),
+                Some(&none),
+                &block_networks,
+                false,
+                false,
+            )
+            .class,
+            AddressClass::Private
+        );
+        assert_eq!(
+            classify_ip(
+                "203.0.113.99".parse().unwrap(),
+                Some(&none),
+                &block_networks,
+                false,
+                false,
+            )
+            .class,
+            AddressClass::Public
+        );
+    }
+
+    #[test]
+    fn a_missing_interface_table_never_classifies_a_public_address_as_public() {
+        assert_eq!(
+            classify_ip("203.0.113.7".parse().unwrap(), None, &[], true, false).class,
+            AddressClass::Unavailable
+        );
+        assert_eq!(
+            classify_ip(IpAddr::V4(Ipv4Addr::LOCALHOST), None, &[], true, false,).class,
+            AddressClass::Host
+        );
+    }
+
+    #[test]
+    fn protocol_assignment_and_local_nat64_ranges_are_refused_outright() {
+        let none = empty_interface_snapshot();
+        for address in ["192.0.0.0", "192.0.0.9", "192.0.0.255"] {
+            assert_eq!(
+                blocked_address(address.parse().unwrap(), Some(&none), &[], false, true,),
+                Some("protocol-assignment address is blocked"),
+                "{address}"
+            );
+        }
+        for address in ["64:ff9b:1::", "64:ff9b:1::1", "64:ff9b:1:ffff:ffff::1"] {
+            assert_eq!(
+                blocked_address(address.parse().unwrap(), Some(&none), &[], false, true,),
+                Some("local-use NAT64 address is blocked"),
                 "{address}"
             );
         }
@@ -2271,6 +2659,7 @@ mod tests {
             "127.0.0.2",
             "0.0.0.2",
             "169.254.1.2",
+            "192.0.0.9",
         ]
         .iter()
         .map(|address| address.parse().unwrap())
@@ -2282,12 +2671,13 @@ mod tests {
             "fe80::1",
             "2002:a04:506::1",
             "2001:0:4136:e378:8000:63bf:f5fb:f9f9",
+            "64:ff9b:1::1",
         ]
         .iter()
         .map(|address| address.parse().unwrap())
         .collect();
         // Every address this machine reports, loopback and link-local included.
-        for own in interface_addresses().unwrap() {
+        for own in system_interface_snapshot().unwrap().addresses {
             match own {
                 IpAddr::V4(address) if !v4.contains(&address) => v4.push(address),
                 IpAddr::V6(address) if !v6.contains(&address) => v6.push(address),
@@ -2316,11 +2706,18 @@ mod tests {
     #[test]
     fn the_protected_matrix_covers_every_range_and_form() {
         let addresses = protected_addresses();
-        // 7 IPv4 ranges in 4 forms and 6 IPv6 addresses, before own addresses.
-        assert!(addresses.len() >= 7 * 4 + 6, "{}", addresses.len());
+        // 8 IPv4 ranges in 4 forms and 7 IPv6 addresses, before own addresses.
+        assert!(addresses.len() >= 8 * 4 + 7, "{}", addresses.len());
         for address in &addresses {
             assert!(
-                blocked_address(*address, &interface_addresses().unwrap()).is_some(),
+                blocked_address(
+                    *address,
+                    Some(&system_interface_snapshot().unwrap()),
+                    &[],
+                    true,
+                    false,
+                )
+                .is_some(),
                 "{address} is in the matrix but not refused"
             );
         }
@@ -2353,7 +2750,7 @@ mod tests {
 
     #[test]
     fn all_of_this_network_is_refused_not_only_its_first_address() {
-        let none = HashSet::new();
+        let none = empty_interface_snapshot();
         for address in [
             "0.0.0.0",
             "0.0.0.2",
@@ -2363,27 +2760,30 @@ mod tests {
             "64:ff9b::2",
         ] {
             assert_eq!(
-                blocked_address(address.parse().unwrap(), &none),
+                blocked_address(address.parse().unwrap(), Some(&none), &[], true, false),
                 Some("unspecified address is blocked"),
                 "{address}"
             );
         }
-        assert_eq!(blocked_address("1.0.0.1".parse().unwrap(), &none), None);
+        assert_eq!(
+            blocked_address("1.0.0.1".parse().unwrap(), Some(&none), &[], true, false),
+            None
+        );
     }
 
     #[test]
     fn six_to_four_and_teredo_are_refused_but_neighbouring_global_ranges_are_not() {
-        let none = HashSet::new();
+        let none = empty_interface_snapshot();
         for address in ["2002::1", "2002:a04:506::1", "2001::1", "2001:0:ffff::1"] {
             assert_eq!(
-                blocked_address(address.parse().unwrap(), &none),
+                blocked_address(address.parse().unwrap(), Some(&none), &[], true, false),
                 Some("IPv6 transition address is blocked"),
                 "{address}"
             );
         }
         for address in ["2001:1::1", "2001:4860::8888", "2003::1", "2a00:1450::1"] {
             assert_eq!(
-                blocked_address(address.parse().unwrap(), &none),
+                blocked_address(address.parse().unwrap(), Some(&none), &[], true, false),
                 None,
                 "{address}"
             );
@@ -2464,9 +2864,26 @@ mod tests {
     #[tokio::test]
     async fn host_exception_resolution_refuses_rebinding_and_limits_loopback() {
         let resolver = Arc::new(TestResolver::new());
+        let host_address = system_interface_snapshot()
+            .unwrap()
+            .addresses
+            .into_iter()
+            .find(|address| !address.is_loopback() && !address.is_unspecified())
+            .expect("a non-loopback interface address is available");
         resolver.set(
             "hub-rebind.test",
             vec![SocketAddr::new("203.0.113.9".parse().unwrap(), 443)],
+        );
+        resolver.set(
+            "hub-interface.test",
+            vec![SocketAddr::new(host_address, 443)],
+        );
+        resolver.set(
+            "hub-mixed.test",
+            vec![
+                SocketAddr::new(host_address, 443),
+                SocketAddr::new("203.0.113.10".parse().unwrap(), 443),
+            ],
         );
         let filter = filter(
             settings(Vec::new(), Vec::new(), None),
@@ -2483,6 +2900,20 @@ mod tests {
                 .await
                 .is_err()
         );
+        assert_eq!(
+            filter
+                .resolve_hub_address("hub-interface.test", 443, false)
+                .await
+                .unwrap(),
+            host_address
+        );
+        assert!(
+            filter
+                .resolve_hub_address("hub-mixed.test", 443, false)
+                .await
+                .is_err(),
+            "one non-interface answer must refuse the mixed DNS result"
+        );
         assert!(
             filter
                 .resolve_hub_address("127.0.0.1", 443, false)
@@ -2495,6 +2926,10 @@ mod tests {
                 .await
                 .unwrap(),
             IpAddr::V4(Ipv4Addr::LOCALHOST)
+        );
+        assert_eq!(
+            filter.resolve_hub_address("::1", 443, true).await.unwrap(),
+            IpAddr::V6(Ipv6Addr::LOCALHOST)
         );
     }
 
@@ -2528,7 +2963,6 @@ mod tests {
             route_lookup: Some(lookup.clone()),
             routes: tokio::sync::Mutex::new(HashMap::new()),
             resolver: Arc::new(TestResolver::new()),
-            addresses: Arc::new(ArcSwap::from_pointee(interface_addresses().unwrap())),
             refusals: Arc::new(AtomicU64::new(0)),
         };
         assert!(
@@ -2573,7 +3007,6 @@ mod tests {
             route_lookup: Some(error_lookup),
             routes: tokio::sync::Mutex::new(HashMap::new()),
             resolver: Arc::new(TestResolver::new()),
-            addresses: Arc::new(ArcSwap::from_pointee(interface_addresses().unwrap())),
             refusals: Arc::new(AtomicU64::new(0)),
         };
         assert!(error_runtime.route_for("error.test").await.is_err());
@@ -2590,7 +3023,6 @@ mod tests {
             route_lookup: Some(Arc::new(SlowRouteLookup)),
             routes: tokio::sync::Mutex::new(HashMap::new()),
             resolver: Arc::new(TestResolver::new()),
-            addresses: Arc::new(ArcSwap::from_pointee(interface_addresses().unwrap())),
             refusals: Arc::new(AtomicU64::new(0)),
         };
         let error = timeout_runtime.route_for("timeout.test").await.unwrap_err();
@@ -2616,7 +3048,6 @@ mod tests {
             route_lookup: Some(lookup.clone()),
             routes: tokio::sync::Mutex::new(HashMap::new()),
             resolver: Arc::new(TestResolver::new()),
-            addresses: Arc::new(ArcSwap::from_pointee(interface_addresses().unwrap())),
             refusals: Arc::new(AtomicU64::new(0)),
         };
         runtime.route_for("cached.test").await.unwrap();

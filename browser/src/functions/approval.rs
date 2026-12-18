@@ -163,6 +163,13 @@ pub fn register_all(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 async move {
                     let arguments = &input.arguments;
                     let page = page_context(&sessions, arguments);
+                    let block_networks = sessions
+                        .config
+                        .load()
+                        .block_networks
+                        .iter()
+                        .filter_map(|entry| entry.parse::<ipnet::IpNet>().ok())
+                        .collect::<Vec<_>>();
                     let target = if function_id == "browser::act" {
                         match (
                             arguments.get("session_id").and_then(Value::as_str),
@@ -180,7 +187,13 @@ pub fn register_all(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                         None
                     };
                     Ok::<_, Error>(DescribeOutput {
-                        summary: summarize(&function_id, arguments, &page, target.as_ref()),
+                        summary: summarize_with_block_networks(
+                            &function_id,
+                            arguments,
+                            &page,
+                            target.as_ref(),
+                            &block_networks,
+                        ),
                     })
                 }
             })
@@ -361,11 +374,22 @@ fn contains_sensitive_hint(text: &str) -> bool {
     .any(|hint| folded.contains(hint))
 }
 
+#[cfg(test)]
 fn summarize(
     function_id: &str,
     arguments: &Value,
     page: &PageContext,
     target: Option<&Target>,
+) -> Option<String> {
+    summarize_with_block_networks(function_id, arguments, page, target, &[])
+}
+
+fn summarize_with_block_networks(
+    function_id: &str,
+    arguments: &Value,
+    page: &PageContext,
+    target: Option<&Target>,
+    block_networks: &[ipnet::IpNet],
 ) -> Option<String> {
     let tab = page.tab();
     let line = match function_id {
@@ -379,7 +403,9 @@ fn summarize(
                 (true, None) => "Open a new incognito blank tab".to_string(),
                 (false, None) => "Open a new blank tab".to_string(),
             };
-            if let Some(note) = requested_url.and_then(address_note) {
+            if let Some(note) =
+                requested_url.and_then(|url| address_note_with_networks(url, block_networks))
+            {
                 line.push_str(&format!(" ({note})"));
             }
             if let Some(proxy_host) = string(arguments, "proxy").and_then(safe_proxy_host) {
@@ -408,7 +434,9 @@ fn summarize(
                 Some(current) => format!("Go to {url} in tab {tab} (currently {current})"),
                 None => format!("Go to {url} in tab {tab}"),
             };
-            if let Some(note) = string(arguments, "url").and_then(address_note) {
+            if let Some(note) = string(arguments, "url")
+                .and_then(|url| address_note_with_networks(url, block_networks))
+            {
                 line.push_str(&format!(" ({note})"));
             }
             line
@@ -761,44 +789,23 @@ fn safe_proxy_host(raw: &str) -> Option<String> {
 }
 
 /// Local boundary for the browser's address classification.
+#[cfg(test)]
 fn address_note(raw_url: &str) -> Option<&'static str> {
-    let url = url::Url::parse(raw_url).ok()?;
-    let host = url.host()?;
-    match host {
-        url::Host::Domain(domain) => {
-            let domain = domain.trim_end_matches('.').to_ascii_lowercase();
-            if domain == "localhost" || domain.ends_with(".localhost") {
-                Some("this machine")
-            } else if domain.ends_with(".local") {
-                Some("a device on your own network")
-            } else {
-                None
-            }
-        }
-        url::Host::Ipv4(address) if address.is_loopback() || address.is_unspecified() => {
-            Some("this machine")
-        }
-        url::Host::Ipv4(address) if address.is_link_local() => Some("a link-local address"),
-        url::Host::Ipv4(address) if address.is_private() || is_carrier_grade_nat(address) => {
-            Some("a device on your own network")
-        }
-        url::Host::Ipv6(address) if address.is_loopback() || address.is_unspecified() => {
-            Some("this machine")
-        }
-        url::Host::Ipv6(address) if address.segments()[0] & 0xffc0 == 0xfe80 => {
-            Some("a link-local address")
-        }
-        url::Host::Ipv6(address) if address.segments()[0] & 0xfe00 == 0xfc00 => {
-            Some("a device on your own network")
-        }
-        _ => None,
-    }
+    address_note_with_networks(raw_url, &[])
 }
 
-/// RFC 6598 shared address space, 100.64.0.0/10.
-fn is_carrier_grade_nat(address: std::net::Ipv4Addr) -> bool {
-    let octets = address.octets();
-    octets[0] == 100 && (64..=127).contains(&octets[1])
+fn address_note_with_networks(
+    raw_url: &str,
+    block_networks: &[ipnet::IpNet],
+) -> Option<&'static str> {
+    match crate::network_filter::address_class_with_networks(raw_url, block_networks) {
+        crate::network_filter::AddressClass::Host => Some("this machine"),
+        crate::network_filter::AddressClass::Private => Some("a protected network address"),
+        crate::network_filter::AddressClass::Unavailable => {
+            Some("the destination's network could not be checked")
+        }
+        crate::network_filter::AddressClass::Public => None,
+    }
 }
 
 fn sensitive_parameter(key: &str) -> bool {
@@ -1006,7 +1013,7 @@ mod tests {
         ] {
             assert_eq!(
                 address_note(url),
-                Some("a device on your own network"),
+                Some("a protected network address"),
                 "{url}"
             );
             let start = summarize(
@@ -1016,7 +1023,7 @@ mod tests {
                 None,
             )
             .unwrap();
-            assert!(start.contains(" (a device on your own network)"), "{start}");
+            assert!(start.contains(" (a protected network address)"), "{start}");
             let navigation = summarize(
                 "browser::navigate",
                 &json!({ "session_id": "12345678", "url": url }),
@@ -1025,18 +1032,21 @@ mod tests {
             )
             .unwrap();
             assert!(
-                navigation.contains(" (a device on your own network)"),
+                navigation.contains(" (a protected network address)"),
                 "{navigation}"
             );
         }
         for url in [
-            "https://example.com/",
+            "http://203.0.113.4/",
             "http://100.63.255.254/",
             "http://100.128.0.1/",
-            "http://printer.local.example/",
         ] {
             assert_eq!(address_note(url), None, "{url}");
         }
+        assert_eq!(
+            address_note("http://printer.local.example/"),
+            Some("the destination's network could not be checked")
+        );
     }
 
     #[test]
@@ -1044,8 +1054,8 @@ mod tests {
         for (url, note) in [
             ("http://127.0.0.1:43123/", "this machine"),
             ("http://[::1]:43123/", "this machine"),
-            ("http://169.254.169.254/", "a link-local address"),
-            ("http://[fe80::1]/", "a link-local address"),
+            ("http://169.254.169.254/", "a protected network address"),
+            ("http://[fe80::1]/", "a protected network address"),
             ("http://console.localhost/", "this machine"),
         ] {
             assert_eq!(address_note(url), Some(note), "{url}");

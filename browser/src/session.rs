@@ -4459,22 +4459,23 @@ async fn fulfill_exception_request(
             Backing::Own(_) => None,
         })
     else {
-        let response = crate::host_exception::failure_response();
-        let fulfilled = cdp_fetch::FulfillRequestParams::builder()
-            .request_id(event.request_id.clone())
-            .response_code(i64::from(response.status))
-            .response_headers(response.headers)
-            .body(STANDARD.encode(response.body))
-            .build();
-        if let Ok(fulfilled) = fulfilled {
-            let _ = page.execute(fulfilled).await;
-        }
+        fulfill_host_exception_response(
+            session,
+            page,
+            event,
+            crate::host_exception::failure_response(),
+        )
+        .await;
         return true;
     };
-    let Ok((host, port, allow_loopback)) = crate::host_exception::destination(&event.request.url)
-    else {
-        return true;
-    };
+    let (host, port, allow_loopback) =
+        match crate::host_exception::destination_or_failure(&event.request.url) {
+            Ok(destination) => destination,
+            Err(response) => {
+                fulfill_host_exception_response(session, page, event, response).await;
+                return true;
+            }
+        };
     let pinned = filter
         .resolve_hub_address(&host, port, allow_loopback)
         .await
@@ -4489,6 +4490,16 @@ async fn fulfill_exception_request(
         (Err(()), _) => Err(()),
     }
     .unwrap_or_else(|_| crate::host_exception::failure_response());
+    fulfill_host_exception_response(session, page, event, response).await;
+    true
+}
+
+async fn fulfill_host_exception_response(
+    session: &Session,
+    page: &Page,
+    event: &cdp_fetch::EventRequestPaused,
+    response: crate::host_exception::HubResponse,
+) {
     let fulfilled = cdp_fetch::FulfillRequestParams::builder()
         .request_id(event.request_id.clone())
         .response_code(i64::from(response.status))
@@ -4503,7 +4514,6 @@ async fn fulfill_exception_request(
             "hub path response could not be fulfilled"
         );
     }
-    true
 }
 
 async fn page_for_child_target(session: &Session, target_id: cdp_target::TargetId) -> Option<Page> {

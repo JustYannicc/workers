@@ -75,6 +75,7 @@ const BROWSER_OWNED_TOP_LEVEL_FIELDS = [
   'proxy_callers',
   'route_resolver',
   'block_host_networks',
+  'block_networks',
   'allow_host_networks',
   'scrapling',
   // Legacy projection fields remain accepted by the Rust parser.
@@ -98,7 +99,7 @@ const DEFAULTS = {
   screenshot_quality: 60,
   frame_density: 2,
   live_view_quality: 70,
-  allowed_schemes: ['http', 'https', 'file'],
+  allowed_schemes: ['http', 'https'],
   max_snapshot_nodes: 2_000,
   allow_history_access: true,
   allow_cookie_import: true,
@@ -106,6 +107,7 @@ const DEFAULTS = {
   allowed_proxies: [] as string[],
   proxy_callers: [] as string[],
   block_host_networks: true,
+  block_networks: [] as string[],
   allow_host_networks: [] as string[],
   scrapling: {
     security_mode: 'safe',
@@ -166,6 +168,7 @@ const FIELD_SECTION: Record<string, SectionId> = {
   allowed_proxies: 'access',
   proxy_callers: 'access',
   block_host_networks: 'access',
+  block_networks: 'access',
   allow_host_networks: 'access',
   scrapling: 'scraping',
 }
@@ -537,7 +540,12 @@ function CommaListField({
   error,
   onChange,
 }: {
-  field: 'allowed_schemes' | 'allowed_proxies' | 'proxy_callers' | 'allow_host_networks'
+  field:
+    | 'allowed_schemes'
+    | 'allowed_proxies'
+    | 'proxy_callers'
+    | 'allow_host_networks'
+    | 'block_networks'
   label: string
   hint: string
   placeholder: string
@@ -1328,7 +1336,7 @@ export function BrowserConfigEditor({
                 <CommaListField
                   field="allowed_schemes"
                   label="Allowed URL schemes"
-                  hint="Enter a comma-separated list without ://. Keep this list as narrow as your workflows allow."
+                  hint="Defaults to http and https. Add file explicitly only when callers may open any path this process can read."
                   placeholder="http, https"
                   value={stringList(value.allowed_schemes, DEFAULTS.allowed_schemes)}
                   error={fieldError(errors, 'allowed_schemes')}
@@ -1349,11 +1357,20 @@ export function BrowserConfigEditor({
                 <CheckField
                   field="block_host_networks"
                   label="Block local network addresses"
-                  hint="Blocks loopback, unspecified, link-local, and this machine's interface addresses. Turn off only when direct access to those destinations is intentional."
+                  hint="Blocks protected addresses and directly connected network prefixes. Routed prefixes beyond those require an entry below. Turn off only when direct access to those destinations is intentional."
                   value={value.block_host_networks}
                   fallback={DEFAULTS.block_host_networks}
                   error={fieldError(errors, 'block_host_networks')}
                   onChange={(next) => setBoolean('block_host_networks', next)}
+                />
+                <CommaListField
+                  field="block_networks"
+                  label="Additional blocked CIDR networks"
+                  hint="IPv4 or IPv6 prefixes to refuse beyond this machine's directly connected networks. These stay blocked even when the local network filter is off."
+                  placeholder="203.0.113.0/24"
+                  value={stringList(value.block_networks, DEFAULTS.block_networks)}
+                  error={fieldError(errors, 'block_networks')}
+                  onChange={(networks) => onChange({ ...value, block_networks: networks })}
                 />
                 <CommaListField
                   field="allow_host_networks"

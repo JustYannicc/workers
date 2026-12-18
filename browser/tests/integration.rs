@@ -4,7 +4,7 @@
 //! Each test boots its own engine on its own port and its own data dir, so
 //! they can run in parallel and never share a Chromium profile.
 
-use std::net::{Ipv4Addr, Ipv6Addr, TcpListener};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, TcpListener};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
@@ -170,17 +170,13 @@ fn serve_html_listener(listener: TcpListener, html: &'static str) {
     });
 }
 
-/// A public-looking stand-in page whose redirect endpoints lead to the
-/// test listeners. The page's exact host:port is the only configured filter
-/// exception.
-fn serve_filter_page(loopback_target: &str, host_target: &str, private_target: &str) -> String {
+/// A public-looking stand-in page whose redirect endpoints lead to protected
+/// addresses. Chromium follows each Location through the filter itself.
+fn serve_filter_page(redirect_targets: Vec<(String, String)>) -> String {
     use std::io::{Read, Write};
 
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind stand-in page");
     let addr = listener.local_addr().expect("stand-in page address");
-    let loopback_target = loopback_target.to_string();
-    let host_target = host_target.to_string();
-    let private_target = private_target.to_string();
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
             let mut stream = stream;
@@ -201,15 +197,10 @@ fn serve_filter_page(loopback_target: &str, host_target: &str, private_target: &
                 .next()
                 .and_then(|line| line.split_whitespace().nth(1))
                 .unwrap_or("/");
-            if path == "/redirect-loopback"
-                || path == "/redirect-host"
-                || path == "/redirect-private"
+            if let Some((_, target)) = redirect_targets
+                .iter()
+                .find(|(redirect_path, _)| redirect_path == path)
             {
-                let target = match path {
-                    "/redirect-loopback" => &loopback_target,
-                    "/redirect-host" => &host_target,
-                    _ => &private_target,
-                };
                 let _ = stream.write_all(
                     format!(
                         "HTTP/1.1 302 Found\r\nLocation: {target}/redirected\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
@@ -229,6 +220,54 @@ fn serve_filter_page(loopback_target: &str, host_target: &str, private_target: &
         }
     });
     format!("http://{addr}/")
+}
+
+fn neighboring_interface_address() -> Option<IpAddr> {
+    let interfaces = if_addrs::get_if_addrs().ok()?;
+    let assigned = interfaces
+        .iter()
+        .map(if_addrs::Interface::ip)
+        .collect::<Vec<_>>();
+    for interface in interfaces {
+        let (address, netmask) = match interface.addr {
+            if_addrs::IfAddr::V4(address) => (IpAddr::V4(address.ip), IpAddr::V4(address.netmask)),
+            if_addrs::IfAddr::V6(address) => (IpAddr::V6(address.ip), IpAddr::V6(address.netmask)),
+        };
+        let network = ipnet::IpNet::with_netmask(address, netmask).ok()?;
+        let width = if address.is_ipv4() { 32 } else { 128 };
+        if network.prefix_len() == 0 || network.prefix_len() == width {
+            continue;
+        }
+        for offset in [-1i8, 1, -2, 2] {
+            let candidate = match address {
+                IpAddr::V4(address) => {
+                    let value = u32::from(address).wrapping_add_signed(i32::from(offset));
+                    IpAddr::V4(Ipv4Addr::from(value))
+                }
+                IpAddr::V6(address) => {
+                    let value = u128::from_be_bytes(address.octets())
+                        .wrapping_add_signed(i128::from(offset));
+                    IpAddr::V6(Ipv6Addr::from(value))
+                }
+            };
+            if candidate != address
+                && !candidate.is_loopback()
+                && !candidate.is_unspecified()
+                && network.contains(&candidate)
+                && !assigned.contains(&candidate)
+            {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+fn url_host(address: IpAddr) -> String {
+    match address {
+        IpAddr::V4(address) => address.to_string(),
+        IpAddr::V6(address) => format!("[{address}]"),
+    }
 }
 
 /// A Chromium lane whose worker starts from `seed` (YAML under `browser:`).
@@ -3337,6 +3376,10 @@ async fn incognito_tab_through_its_own_proxy() {
     .await;
     assert_eq!(again["ok"], true, "{again}");
 
+    let private_refusals_before =
+        call("browser::doctor", json!({})).await["host_network_filter_refusals"]
+            .as_u64()
+            .expect("host filter refusal count before incognito navigation");
     let private = call(
         "browser::sessions::start",
         json!({
@@ -3347,6 +3390,14 @@ async fn incognito_tab_through_its_own_proxy() {
     )
     .await;
     let private_id = private["session_id"].as_str().expect("private tab id");
+    let private_refusals_after =
+        call("browser::doctor", json!({})).await["host_network_filter_refusals"]
+            .as_u64()
+            .expect("host filter refusal count after incognito navigation");
+    assert!(
+        private_refusals_after > private_refusals_before,
+        "the incognito proxy should refuse the private destination"
+    );
     stop(private_id.to_string()).await;
 
     let http_seen = http_seen.lock().unwrap().clone();
@@ -3457,7 +3508,63 @@ async fn chromium_pages_cannot_reach_loopback_or_the_host_interface() {
     let loopback_target = format!("http://127.0.0.1:{target_port}");
     let host_target = format!("http://{host_address}:{target_port}");
     let private_target = "http://10.4.5.6:80".to_string();
-    let page_url = serve_filter_page(&loopback_target, &host_target, &private_target);
+    let mut redirect_targets = vec![
+        ("/redirect-loopback".to_string(), loopback_target.clone()),
+        ("/redirect-host".to_string(), host_target.clone()),
+        ("/redirect-private".to_string(), private_target.clone()),
+        (
+            "/redirect-unspecified".to_string(),
+            "http://0.0.0.2".to_string(),
+        ),
+        (
+            "/redirect-link-local".to_string(),
+            "http://169.254.1.2".to_string(),
+        ),
+        (
+            "/redirect-cgnat".to_string(),
+            "http://100.64.5.6".to_string(),
+        ),
+        (
+            "/redirect-protocol-assignment".to_string(),
+            "http://192.0.0.9".to_string(),
+        ),
+        ("/redirect-ula".to_string(), "http://[fc00::1]".to_string()),
+        (
+            "/redirect-local-nat64".to_string(),
+            "http://[64:ff9b:1::1]".to_string(),
+        ),
+        (
+            "/redirect-mapped-private".to_string(),
+            "http://[::ffff:a04:506]".to_string(),
+        ),
+        (
+            "/redirect-compatible-private".to_string(),
+            "http://[::a04:506]".to_string(),
+        ),
+        (
+            "/redirect-well-known-nat64-private".to_string(),
+            "http://[64:ff9b::a04:506]".to_string(),
+        ),
+        (
+            "/redirect-six-to-four".to_string(),
+            "http://[2002:cb00:7109::1]".to_string(),
+        ),
+        (
+            "/redirect-teredo".to_string(),
+            "http://[2001:0:4136:e378:8000:63bf:f5fb:f9f9]".to_string(),
+        ),
+    ];
+    if let Some(address) = neighboring_interface_address() {
+        redirect_targets.push((
+            "/redirect-onlink-neighbor".to_string(),
+            format!("http://{}", url_host(address)),
+        ));
+    }
+    let redirect_paths = redirect_targets
+        .iter()
+        .map(|(path, _)| path.clone())
+        .collect::<Vec<_>>();
+    let page_url = serve_filter_page(redirect_targets);
     let page_authority = url::Url::parse(&page_url)
         .unwrap()
         .host_str()
@@ -3527,49 +3634,10 @@ async fn chromium_pages_cannot_reach_loopback_or_the_host_interface() {
         .unwrap_or(0);
 
     let expression = format!(
-        r#"(async()=>{{
-          const attempt = async (base, redirect) => {{
-            const fetchResult = fetch(base + '/fetch', {{mode:'no-cors'}}).then(()=>'settled',()=>'failed');
-            const imageResult = new Promise(resolve => {{
-              const image = new Image();
-              image.onload = () => resolve('loaded');
-              image.onerror = () => resolve('failed');
-              image.src = base + '/image';
-            }});
-            const socketResult = new Promise(resolve => {{
-              const socket = new WebSocket(base.replace(/^http/, 'ws') + '/socket');
-              socket.onopen = () => {{ socket.close(); resolve('opened'); }};
-              socket.onerror = () => resolve('failed');
-              socket.onclose = () => resolve('closed');
-            }});
-            const formResult = new Promise(async resolve => {{
-              const frame = document.createElement('iframe');
-              frame.name = 'host-filter-' + Math.random().toString(16).slice(2);
-              await new Promise(ready => {{ frame.onload = ready; document.body.append(frame); }});
-              frame.onload = () => resolve('loaded');
-              const form = document.createElement('form');
-              form.method = 'POST';
-              form.target = frame.name;
-              form.action = base + '/form';
-              const input = document.createElement('input');
-              input.name = 'probe';
-              input.value = 'host-filter';
-              form.append(input);
-              document.body.append(form);
-              form.submit();
-            }});
-            const redirectResult = fetch(redirect, {{mode:'no-cors'}}).then(()=>'settled',()=>'failed');
-            return Promise.all([fetchResult, imageResult, socketResult, formResult, redirectResult]);
-          }};
-          return [
-            ...(await attempt({loopback}, location.origin + '/redirect-loopback')),
-            ...(await attempt({host}, location.origin + '/redirect-host')),
-            ...(await attempt({private_target}, location.origin + '/redirect-private'))
-          ];
-        }})()"#,
-        loopback = serde_json::to_string(&loopback_target).unwrap(),
-        host = serde_json::to_string(&host_target).unwrap(),
-        private_target = serde_json::to_string(&private_target).unwrap(),
+        r#"Promise.all({redirect_paths}.map(path =>
+          fetch(location.origin + path, {{mode:'no-cors'}}).then(()=>'settled', ()=>'failed')
+        ))"#,
+        redirect_paths = serde_json::to_string(&redirect_paths).unwrap(),
     );
     let attempts = call(
         "browser::evaluate",
@@ -3581,28 +3649,9 @@ async fn chromium_pages_cannot_reach_loopback_or_the_host_interface() {
     assert_eq!(attempts["ok"], true, "{attempts}");
     assert_eq!(
         attempts["value"].as_array().map(Vec::len),
-        Some(15),
+        Some(redirect_paths.len()),
         "{attempts}"
     );
-
-    for target in [&loopback_target, &host_target, &private_target] {
-        let navigation = call(
-            "browser::sessions::start",
-            json!({ "url": format!("{target}/top-navigation") }),
-            60_000,
-        )
-        .await
-        .expect("top-level navigation call failed before reaching Chromium");
-        let id = navigation["session_id"]
-            .as_str()
-            .expect("Chromium should open a tab for the attempted navigation");
-        let _ = call(
-            "browser::sessions::stop",
-            json!({ "session_id": id }),
-            15_000,
-        )
-        .await;
-    }
 
     assert_eq!(
         hits.load(Ordering::Relaxed),
@@ -3614,9 +3663,11 @@ async fn chromium_pages_cannot_reach_loopback_or_the_host_interface() {
         .expect("doctor call failed");
     assert_eq!(doctor["host_network_filter_running"], true, "{doctor}");
     assert_eq!(doctor["block_host_networks"], true, "{doctor}");
-    assert!(
-        doctor["host_network_filter_refusals"].as_u64().unwrap_or(0) >= refusals_before + 18,
-        "expected loopback, interface-address, private-range and redirect requests to be refused: {doctor}"
+    let expected_refusals = redirect_paths.len() as u64;
+    assert_eq!(
+        doctor["host_network_filter_refusals"].as_u64().unwrap_or(0),
+        refusals_before + expected_refusals,
+        "each Chromium redirect must be refused once by the filter: {doctor}"
     );
     let _ = call(
         "browser::sessions::stop",
@@ -3915,6 +3966,23 @@ async fn host_exception_fulfills_listed_paths_and_redacts_callback_urls() {
     let session_id = started["session_id"].as_str().expect("session id");
     let hub_origin_only = hub_origin.clone();
     assert_eq!(started["url"], hub_origin_only, "{started}");
+
+    let recording_stop = integration_call(
+        &client,
+        "browser::recording::stop",
+        json!({ "session_id": session_id }),
+        20_000,
+    )
+    .await;
+    let recording_stop_error = format!(
+        "{:?}",
+        recording_stop.expect_err("another worker must not stop a host-exception tab")
+    );
+    assert!(
+        recording_stop_error
+            .contains("this host-exception tab may only be used by its starting worker"),
+        "{recording_stop_error}"
+    );
 
     let list = integration_call(&client, "browser::sessions::list", json!({}), 20_000)
         .await

@@ -127,7 +127,7 @@ const value = {
   inactive_after_ms: 1_800_000,
   screenshot_quality: 60,
   frame_density: 2,
-  allowed_schemes: ['http', 'https', 'file'],
+  allowed_schemes: ['http', 'https'],
   max_snapshot_nodes: 2_000,
   default_origin_policy: { access: 'deny' },
   origin_policies: {
@@ -209,6 +209,7 @@ describe('BrowserConfigEditor schema parity', () => {
       'allowed_proxies',
       'proxy_callers',
       'block_host_networks',
+      'block_networks',
       'allow_host_networks',
       'scrapling',
     ]) {
@@ -239,7 +240,12 @@ describe('BrowserConfigEditor schema parity', () => {
     const html = renderToStaticMarkup(
       <BrowserConfigEditor selection="access" value={value} errors={new Map()} onChange={() => {}} />,
     )
-    for (const field of ['proxy_callers', 'block_host_networks', 'allow_host_networks']) {
+    for (const field of [
+      'proxy_callers',
+      'block_host_networks',
+      'block_networks',
+      'allow_host_networks',
+    ]) {
       expect(html).toContain(`data-field="${field}`)
     }
     expect(html).toContain('proxy_callers')

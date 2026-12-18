@@ -494,15 +494,10 @@ pub struct WorkerConfig {
     /// `screenshot_quality`: agents' screenshots stay small, the view people
     /// watch stays sharp.
     pub live_view_quality: u64,
-    /// URL schemes `browser::navigate` accepts.
+    /// URL schemes `browser::navigate` accepts. Defaults to `http` and
+    /// `https`; `file` must be listed explicitly because it grants access to
+    /// every path this process can read.
     ///
-    /// `file` ships enabled so a local document can be opened and rendered —
-    /// the path `document::ocr` takes to read a scanned PDF, which has nowhere
-    /// else to get pixels from. Note what that permits: unlike the workers that
-    /// read files directly, navigation is not checked against a session's
-    /// filesystem scope, so any caller that reaches `browser::navigate` can
-    /// open any file this process can read. Narrow the list on a shared or
-    /// multi-tenant machine.
     pub allowed_schemes: Vec<String>,
     /// Maximum nodes serialized by `browser::snapshot` before truncation.
     pub max_snapshot_nodes: u64,
@@ -545,9 +540,19 @@ pub struct WorkerConfig {
     /// or refusal decision. Calls fail closed when it errors or times out.
     pub route_resolver: Option<String>,
     /// Route every Chromium page through the worker's host network filter.
-    /// When true (the default), loopback, unspecified, link-local, and this
-    /// machine's interface addresses are refused after DNS resolution.
+    /// When true (the default), this refuses loopback, all of `0.0.0.0/8`,
+    /// link-local, RFC1918, CGNAT, `192.0.0.0/24`, IPv6 ULA, 6to4, Teredo,
+    /// local-use NAT64, exact interface addresses, and each directly
+    /// connected IPv4 or IPv6 prefix. IPv4 rules also apply to mapped,
+    /// compatible, and well-known NAT64 forms. A routed prefix beyond those
+    /// on-link prefixes is not covered unless it is listed in `block_networks`.
+    /// The protocol-assignment and local-use NAT64 ranges stay blocked when
+    /// this switch is off.
     pub block_host_networks: bool,
+    /// Additional IPv4 or IPv6 CIDR prefixes to refuse, even when
+    /// `block_host_networks` is off. Use this for routed networks beyond the
+    /// host's directly connected prefixes; empty by default.
+    pub block_networks: Vec<String>,
     /// Exact `host:port` destinations allowed through the host network
     /// filter, for operator-controlled stand-ins such as a local test page.
     pub allow_host_networks: Vec<String>,
@@ -585,7 +590,7 @@ impl Default for WorkerConfig {
             screenshot_quality: 60,
             frame_density: DEFAULT_FRAME_DENSITY,
             live_view_quality: 70,
-            allowed_schemes: vec!["http".to_string(), "https".to_string(), "file".to_string()],
+            allowed_schemes: vec!["http".to_string(), "https".to_string()],
             max_snapshot_nodes: 2_000,
             default_origin_policy: None,
             origin_policies: None,
@@ -597,6 +602,7 @@ impl Default for WorkerConfig {
             host_exceptions: BTreeMap::new(),
             route_resolver: None,
             block_host_networks: true,
+            block_networks: Vec::new(),
             allow_host_networks: Vec::new(),
             scrapling: ScraplingConfig::default(),
             allow_loopback: false,
@@ -699,6 +705,18 @@ impl WorkerConfig {
         for (index, entry) in self.allow_host_networks.iter().enumerate() {
             crate::network_filter::normalize_host_port(entry)
                 .map_err(|e| format!("allow_host_networks[{index}]: {e}"))?;
+        }
+        let mut block_networks = std::collections::BTreeSet::new();
+        for (index, entry) in self.block_networks.iter().enumerate() {
+            let network = entry
+                .parse::<ipnet::IpNet>()
+                .map_err(|_| format!("block_networks[{index}] must be a valid IPv4 or IPv6 CIDR"))?
+                .trunc();
+            if !block_networks.insert(network) {
+                return Err(format!(
+                    "block_networks contains duplicate prefix `{entry}`"
+                ));
+            }
         }
         Ok(())
     }
@@ -824,8 +842,9 @@ mod tests {
         assert_eq!(c.inactive_after_ms, 1_800_000);
         assert_eq!(c.screenshot_quality, 60);
         assert_eq!(c.frame_density, 2.0);
-        assert_eq!(c.allowed_schemes, vec!["http", "https", "file"]);
+        assert_eq!(c.allowed_schemes, vec!["http", "https"]);
         assert!(c.block_host_networks);
+        assert!(c.block_networks.is_empty());
         assert!(c.allow_host_networks.is_empty());
         assert!(c.proxy_callers.is_empty());
         assert!(c.host_exceptions.is_empty());
@@ -881,6 +900,7 @@ mod tests {
     fn host_filter_routes_and_proxy_callers_parse_and_validate() {
         let config = WorkerConfig::from_json(&serde_json::json!({
             "block_host_networks": true,
+            "block_networks": ["203.0.113.0/24", "2001:db8:1::/64"],
             "allow_host_networks": ["127.0.0.1:43123", "[::1]:43124"],
             "proxy_callers": ["trusted-worker"],
             "allowed_proxies": ["http://relay.example:3128"],
@@ -888,12 +908,16 @@ mod tests {
         }))
         .unwrap();
         assert!(config.block_host_networks);
+        assert_eq!(config.block_networks, ["203.0.113.0/24", "2001:db8:1::/64"]);
         assert_eq!(config.allow_host_networks.len(), 2);
         assert_eq!(config.proxy_callers, ["trusted-worker"]);
         assert_eq!(config.route_resolver.as_deref(), Some("routes::resolve"));
 
         for invalid in [
             serde_json::json!({"allow_host_networks": ["localhost"]}),
+            serde_json::json!({"block_networks": ["203.0.113.1"]}),
+            serde_json::json!({"block_networks": ["2001:db8::/129"]}),
+            serde_json::json!({"block_networks": ["192.0.2.0/24", "192.0.2.1/24"]}),
             serde_json::json!({"proxy_callers": [" "]}),
             serde_json::json!({"route_resolver": "not-a-function"}),
         ] {
@@ -1316,7 +1340,16 @@ mod tests {
                 .is_some_and(|d| d.contains("set 1"))
         );
         assert!(props.get("allowed_schemes").is_some());
+        assert!(
+            props["allowed_schemes"]["description"]
+                .as_str()
+                .is_some_and(
+                    |description| description.contains("Defaults to `http` and `https`")
+                        && description.contains("`file` must be listed explicitly")
+                )
+        );
         assert!(props.get("block_host_networks").is_some());
+        assert!(props.get("block_networks").is_some());
         assert!(props.get("allow_host_networks").is_some());
         assert!(props.get("proxy_callers").is_some());
         assert!(props.get("host_exceptions").is_some());

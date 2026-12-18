@@ -182,7 +182,7 @@ The refused-call errors are:
 ### Migration from earlier browser versions
 
 `block_host_networks` now defaults to `true`, so interactive Chromium refuses
-private networks, loopback, link-local, unspecified, and this machine's
+protected address ranges, directly connected networks, and this machine's
 interface addresses.
 `allow_host_networks` is the exact `host:port` exception for an
 operator-controlled stand-in. Per-tab proxies now require both the caller's
@@ -209,45 +209,94 @@ Every interactive Chromium page uses a loopback-only HTTP/CONNECT filter,
 including tabs the person opens from the iii console, regular tabs, incognito
 tabs without their own proxy, and incognito tabs routed through an
 operator-approved proxy. With `block_host_networks: true`, the filter refuses
-RFC1918 IPv4 (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`), carrier-grade
-NAT (`100.64.0.0/10`), IPv6 unique-local (`fc00::/7`), loopback, unspecified
-(all of `0.0.0.0/8`), link-local, and addresses assigned to any interface on
-this machine. The same checks apply to IPv4 embedded in IPv6-mapped,
-IPv4-compatible, and well-known NAT64 (`64:ff9b::/96`) addresses. Interface
-addresses are read again for every request; when they cannot be read, the
-request is refused.
+RFC1918 IPv4, carrier-grade NAT (`100.64.0.0/10`), IPv6 unique-local
+(`fc00::/7`), loopback, all of `0.0.0.0/8`, link-local, IETF protocol
+assignments (`192.0.0.0/24`), 6to4 (`2002::/16`), Teredo (`2001::/32`), and
+local-use NAT64 (`64:ff9b:1::/48`). The same IPv4 checks apply to IPv4 embedded
+in IPv6-mapped, IPv4-compatible, and well-known NAT64 (`64:ff9b::/96`)
+addresses. The IETF protocol-assignment and local-use NAT64 ranges remain
+blocked when `block_host_networks` is off.
+
+The filter also refuses every directly connected prefix derived from each
+interface's address and netmask. A router or NAS in a global IPv6 `/64` is
+therefore refused too. Point-to-point `/32` and `/128` masks cover only the
+interface address; an all-zero `/0` mask is treated as a default route and is
+not used as an on-link prefix. Interface addresses and prefixes are read
+again for every request. When that read fails, the request is refused and an
+approval card marks the destination as unchecked.
+
+An on-link prefix does not include a routed network behind the router. Add
+those prefixes to `block_networks`, for example `2001:db8:ab00::/56` when the
+router delegates a `/56` containing additional `/64` networks. `block_networks`
+accepts IPv4 and IPv6 CIDRs and is empty by default. Its entries remain blocked
+even when `block_host_networks` is off.
 
 The IPv6 transition ranges 6to4 (`2002::/16`) and Teredo (`2001::/32`) are
 refused whole, since they embed an IPv4 address a relay may reach.
 
-Not covered: a network-specific NAT64 prefix (RFC 6052) cannot be known in
+Not covered: an operator-specific NAT64 prefix (RFC 6052) cannot be known in
 advance and is not decoded. It matters on a host whose network routes such a
 prefix to a NAT64 gateway: a page can then name a private IPv4 address inside
 that prefix as a literal IPv6 address, with or without DNS64. On such a host,
-refuse that prefix in the host's firewall or keep the browser off it.
+add that prefix to `block_networks` or refuse it in the host firewall.
 
 The filter resolves the destination itself and checks every answer before it
-selects a direct route or chains to an upstream proxy. It then connects to the
-checked IP. HTTPS uses an IP-based CONNECT target, SOCKS receives the checked
-IP, and a plain HTTP proxy gets an IP authority while the original `Host`
-header is preserved. The upstream proxy does not resolve the destination
-again, which prevents DNS rebinding and can affect upstream rules that match
-hostnames. The proxy's own address is a separate hop and can be loopback, such
-as the local proxy Chromium uses. The tab's `proxy_bypass` only selects direct
-versus upstream routing inside the filter.
+selects a direct route or chains to an upstream proxy. A direct connection
+tries the checked addresses in resolver order, so an unreachable IPv6 answer
+can fall through to a reachable IPv4 answer. An upstream receives only the
+first checked address: the worker cannot test a remote proxy's route to each
+answer, so it sends one deterministic checked IP rather than retrying a remote
+destination. HTTPS uses an IP-based CONNECT target, SOCKS receives that IP,
+and a plain HTTP proxy gets an IP authority while the original `Host` header
+is preserved. The proxy never resolves the destination again. The
+proxy's own address is a separate hop and can be loopback, such as the local
+proxy Chromium uses. The tab's `proxy_bypass` only selects direct versus
+upstream routing inside the filter.
 
-The browser process uses `--proxy-bypass-list=<-loopback>`,
-`--disable-quic`, and `--force-webrtc-ip-handling-policy=disable_non_proxied_udp`
-so Chromium cannot send loopback around the proxy or use QUIC, and cannot send
-non-proxied WebRTC UDP. The HTTP filter does not transport UDP, so direct
-WebRTC UDP is disabled. Because a local process can already reach the destinations
-the filter permits directly, it has no token; it binds only to loopback and
-refuses this host's own addresses when `block_host_networks` is enabled.
-These Chromium transport restrictions stay on when `block_host_networks` is
-false: Chromium still sends page traffic through the local filter, and QUIC or
-WebRTC UDP would bypass that route and any selected upstream proxy. Turning off
-address blocking relaxes the filter's destination checks; it does not change
-the route used for HTTP traffic.
+An `allow_host_networks` entry written as a name trusts DNS for that name; an
+entry written as an IP literal pins that IP. A fake-IP TUN can map an
+allowed-looking answer to a private destination after the address check; list
+the translated prefix in `block_networks` when the host uses such a TUN. A
+router's public IPv4 address can also hairpin through NAT to the router itself,
+which an address-only check cannot detect. `localhost` in a `host_exceptions`
+rule is a name, and the exception may resolve it to loopback.
+
+The browser process passes `--proxy-bypass-list=<-loopback>`, `--disable-quic`,
+and `--force-webrtc-ip-handling-policy=disable_non_proxied_udp`. The HTTP
+filter does not transport UDP. These switches are passed even when
+`block_host_networks` is false; turning off address blocking does not change
+the HTTP route. The flags are passed in `browser/src/session.rs` by
+`build_browser_config`. The worker accepts a discovered system Chromium or
+the Stable Chrome for Testing build selected by the live manifest in
+`browser/src/chromium/install.rs`; it does not pin an exact Chromium version.
+Version-specific behavior that `--disable-quic` prevents
+WebTransport/HTTP/3 to every destination, or that `<-loopback>` removes
+Chromium's implicit link-local proxy bypass, is **not established** for a
+pinned Chromium build because this worker does not pin a Chromium version.
+The Chromium integration test follows redirects to loopback, a host interface,
+private, unspecified, link-local and other protected ranges through the
+installed browser, but it does not establish those behaviors for other
+Chromium versions.
+
+For Linux interface enumeration, `if-addrs 0.13.4` (the version in
+`Cargo.lock`) uses `getifaddrs_posix::get_if_addrs` in
+`if-addrs/src/lib.rs`; it walks the returned entries and does not filter
+`IFF_UP` or temporary IPv6 flags. It therefore reports down-interface and
+temporary IPv6 addresses when the operating system returns them. Whether
+Linux exposes a particular address in that call depends on the machine's
+current interface state.
+
+Hub requests pin their resolved address with `reqwest 0.12.28`
+(`Cargo.lock`), using `ClientBuilder::resolve_to_addrs` in
+`reqwest/src/async_impl/client.rs`. That method stores the supplied addresses
+as a DNS override for the name, so the request keeps the original host while
+dialing the checked address. The checked-address fallback for direct routes
+and the first-checked-address choice for upstream proxies are implemented in
+`browser/src/network_filter.rs`.
+
+Because a local process can already reach the destinations the filter permits
+directly, the filter has no token; it binds only to loopback. Its Chromium
+transport flags do not replace the address checks or the host firewall.
 
 `block_host_networks` defaults to `true`. To open a LAN or tailnet destination
 on purpose, add its exact `host:port` to `allow_host_networks`; it does not
@@ -258,7 +307,9 @@ permits that exact destination only on a direct filter route; the filter
 refuses to send it through an upstream proxy. Scrapling safe mode also checks
 its own destinations independently, so this interactive exception does not
 widen its policy. Keep exceptions narrow. `allowed_schemes` remains an
-independent navigation gate.
+independent navigation gate. It defaults to `http` and `https`; add `file`
+explicitly only when callers should be able to open any path this process can
+read.
 
 The other interactive engines cannot be forced through this Chromium filter.
 With the default host filter enabled, Lightpanda and Obscura sessions are
@@ -774,7 +825,7 @@ browser:
   screenshot_quality: 60    # JPEG quality 1-100 (screenshots)
   frame_density: 2          # 1-3: device pixels per CSS pixel the live view can stream; see below
   live_view_quality: 70     # JPEG quality 1-100 of live-view frames
-  allowed_schemes: [http, https, file]  # `file` lets a local document be rendered; see below
+  allowed_schemes: [http, https] # add `file` explicitly to permit local files
   max_snapshot_nodes: 2000  # a11y outline size cap
   default_origin_policy:    # omitted fields default to allow
     access: allow
@@ -789,7 +840,8 @@ browser:
   allow_history_access: true
   allow_cookie_import: true
   allow_attach: false       # external CDP also requires block_host_networks: false and route_resolver: null
-  block_host_networks: true # private networks, loopback, link-local, unspecified, and this machine's interface addresses
+  block_host_networks: true # protected ranges and directly connected prefixes
+  block_networks: []        # extra IPv4/IPv6 CIDRs to refuse, even when block_host_networks is false
   allow_host_networks: []   # exact host:port exceptions, e.g. ['192.0.2.10:8080'] (placeholder) for a LAN page
   allowed_proxies: []       # upstream proxies an incognito tab or route resolver may use; empty = none
   proxy_callers: []         # exact caller.worker_name values allowed to request a per-tab proxy
@@ -832,12 +884,11 @@ Screenshots, PDFs, picks and `browser::act` coordinates stay in CSS pixels
 whatever the setting, since every tab keeps an explicit device scale factor
 of 1, and the console keeps getting CSS-sized frames.
 
-`file` is on the default scheme list so a local document can be opened and
-rendered, which is how `document::ocr` gets pixels out of a scanned PDF. It is
-worth knowing what that permits: navigation is not checked against a session's
+`allowed_schemes` defaults to `http` and `https`. Add `file` explicitly when a
+local document must be opened and rendered, which is how `document::ocr` gets
+pixels out of a scanned PDF. Navigation is not checked against a session's
 filesystem scope the way the workers that read files directly are, so anything
 that can reach `browser::navigate` can open any file this process can read.
-Narrow the list on a shared machine.
 
 Origin policy keys do not accept wildcards. An exact origin, including its
 scheme and non-default port, wins over a bare host; a bare host matches any

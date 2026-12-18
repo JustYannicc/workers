@@ -279,14 +279,19 @@ mod tests {
         let cfg = WorkerConfig::default();
         assert!(check_scheme(&cfg, "http://localhost:3000").is_ok());
         assert!(check_scheme(&cfg, "https://example.com/a?b=c").is_ok());
-        // `file` ships enabled so a local document can be rendered.
-        assert!(check_scheme(&cfg, "file:///tmp/report.pdf").is_ok());
+        assert!(check_scheme(&cfg, "file:///tmp/report.pdf").is_err());
         assert!(check_scheme(&cfg, "chrome://settings").is_err());
         assert!(check_scheme(&cfg, "not a url").is_err());
+
+        let local_documents = WorkerConfig {
+            allowed_schemes: vec!["http".to_string(), "https".to_string(), "file".to_string()],
+            ..WorkerConfig::default()
+        };
+        assert!(check_scheme(&local_documents, "file:///tmp/report.pdf").is_ok());
     }
 
     /// The list is what gates navigation, so an operator narrowing it has to
-    /// actually close the door — including on the scheme that now ships open.
+    /// actually close the door — including the opt-in local-file scheme.
     #[test]
     fn a_narrowed_list_still_refuses_what_it_drops() {
         let cfg = WorkerConfig {
