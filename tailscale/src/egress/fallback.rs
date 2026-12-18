@@ -195,9 +195,18 @@ impl Fallbacks {
 }
 
 impl Fallbacks {
-    /// Stops every fallback gate, cutting what it forwards, and lets go of its ports.
+    /// Stops every fallback gate, cutting what it forwards, and lets go of its ports. It never
+    /// waits for the gates: a reconcile stuck outside an await, which holds them, leaves them to
+    /// go with the process.
     pub async fn shutdown(&self) {
-        let running = std::mem::take(&mut *self.running.lock().await);
+        let Ok(mut held) = self.running.try_lock() else {
+            tracing::warn!(
+                "the egress fallback gates are held by a pass that did not end; leaving them"
+            );
+            return;
+        };
+        let running = std::mem::take(&mut *held);
+        drop(held);
         for (_, (_, active, tasks)) in running {
             active.store(false, Ordering::SeqCst);
             for task in tasks {

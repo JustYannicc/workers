@@ -1,6 +1,7 @@
 //! The signals that stop the worker: SIGTERM, SIGINT, and SIGHUP unless the worker was started
 //! with SIGHUP ignored (as `nohup` starts it), each of which stops it in order; and a second
-//! SIGTERM or SIGINT during that stop, which ends it at once. Ctrl-C elsewhere.
+//! SIGTERM or SIGINT during that stop, which kills every route daemon and ends it at once.
+//! Ctrl-C elsewhere.
 
 use anyhow::Result;
 
@@ -64,7 +65,9 @@ impl Signals {
     }
 
     /// From now on a second SIGTERM or SIGINT ends the worker at once, with the shell's code for
-    /// it (143 or 130), without waiting for the orderly stop under way.
+    /// it (143 or 130), without waiting for the orderly stop under way. Every route daemon still
+    /// running is SIGKILLed first: on Linux they would die with the worker anyway, elsewhere
+    /// they would be left running.
     pub fn exit_on_second(self) {
         #[cfg(unix)]
         {
@@ -76,16 +79,19 @@ impl Signals {
                     _ = term.recv() => ("SIGTERM", 143),
                     _ = int.recv() => ("SIGINT", 130),
                 };
-                tracing::warn!(signal, "a second stop signal: exiting now");
-                std::process::exit(code);
+                tracing::warn!(
+                    signal,
+                    "a second stop signal: killing the route daemons and exiting now"
+                );
+                tailscale::egress::kill_daemons_and_exit(code);
             });
         }
         #[cfg(not(unix))]
         {
             tokio::spawn(async {
                 let _ = tokio::signal::ctrl_c().await;
-                tracing::warn!("a second Ctrl-C: exiting now");
-                std::process::exit(130);
+                tracing::warn!("a second Ctrl-C: killing the route daemons and exiting now");
+                tailscale::egress::kill_daemons_and_exit(130);
             });
         }
     }

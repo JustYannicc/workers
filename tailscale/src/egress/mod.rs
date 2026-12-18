@@ -33,7 +33,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::Value;
-use tokio::process::{Child, Command};
+use tokio::process::Command;
 use tokio::task::JoinHandle;
 
 use self::assignments::sync::LaunchFile;
@@ -128,7 +128,7 @@ pub type Emit = Arc<dyn Fn(RouteState) + Send + Sync>;
 
 struct Runtime {
     config: RouteConfig,
-    child: Option<Child>,
+    child: Option<daemon::Daemon>,
     /// The daemon's own SOCKS5 port, behind the gate.
     inner_port: u16,
     /// The daemon's own HTTP proxy port, behind the HTTP gate.
@@ -151,23 +151,16 @@ struct Runtime {
 }
 
 impl Runtime {
-    /// Closes the gate (cutting what it forwards), stops the bus watch, and stops the daemon
-    /// ([`daemon::stop_all`]: SIGTERM, then SIGKILL, reaped, its pidfile gone). The gate's ports
-    /// stay with [`Listeners`].
-    async fn stop(self) {
-        daemon::stop_all(self.close().await.into_iter().collect()).await;
-    }
-
-    /// Closes the gate and stops the bus watch, and hands over the daemon, with its state
-    /// folder, for the caller to stop.
-    async fn close(mut self) -> Option<(PathBuf, Child)> {
+    /// Closes the gate (cutting what it forwards) and stops the bus watch, and hands over the
+    /// daemon for the caller to stop ([`daemon::stop_all`]). The gate's ports stay with
+    /// [`Listeners`].
+    async fn close(mut self) -> Option<daemon::Daemon> {
         self.gate.close();
         for task in std::mem::take(&mut self.tasks) {
             task.abort();
             let _ = task.await;
         }
-        let child = self.child.take()?;
-        Some((self.dir.clone(), child))
+        self.child.take()
     }
 }
 
@@ -228,9 +221,27 @@ pub struct Egress {
 }
 
 /// How long [`Egress::shutdown`] waits for a cancelled pass to let go of the routes before it
-/// kills their daemons by their pidfiles instead. With [`daemon::GRACE`] and [`daemon::REAP`]
-/// it bounds a shutdown at about five seconds, inside a supervisor's stop timeout.
+/// stops every daemon the worker started by its pid instead ([`daemon::stop_listed`]). Then come
+/// [`daemon::GRACE`] and [`daemon::REAP`] for the daemons, either way, so a shutdown takes at
+/// most [`SHUTDOWN_BOUND`]: five seconds. The worker then gives its engine connection up to
+/// [`crate::ENGINE_GOODBYE`] to close, so it exits within [`crate::STOP_BOUND`] of a stop
+/// signal, six seconds, inside a supervisor's usual ten.
 const PASS_END: Duration = Duration::from_secs(1);
+
+/// The longest [`Egress::shutdown`] takes: [`PASS_END`] for the passes to end, then
+/// [`daemon::GRACE`] and [`daemon::REAP`] for the daemons.
+pub const SHUTDOWN_BOUND: Duration = PASS_END
+    .saturating_add(daemon::GRACE)
+    .saturating_add(daemon::REAP);
+
+/// How long the route daemons being stopped have, together, after SIGTERM before they are killed.
+pub const DAEMON_GRACE: Duration = daemon::GRACE;
+
+/// SIGKILLs every route daemon this worker started and has not reaped, and ends the process with
+/// `code` at once: for a second stop signal, which does not wait for the orderly stop.
+pub fn kill_daemons_and_exit(code: i32) -> ! {
+    daemon::kill_listed_and_exit(code)
+}
 
 /// How often a route that cannot start yet looks for its auth key again.
 const KEY_RECHECK: Duration = Duration::from_secs(60);
@@ -460,11 +471,15 @@ impl Egress {
     /// way (whoever started it, cut at its next wait: a probe, a CLI call, an engine call), every
     /// route's gate and fallback gates (cutting what they forward), every bus watch, and every
     /// daemon (SIGTERM to all at once, SIGKILL to those still running after [`daemon::GRACE`],
-    /// reaped, their pidfiles gone), and lets go of the gates' ports. It takes about five
-    /// seconds at most, whatever is running. No pass runs and no daemon starts after it. A
+    /// reaped, their pidfiles gone), and lets go of the gates' ports. It takes at most
+    /// [`SHUTDOWN_BOUND`], whatever is running, a pass stuck outside an await included: then
+    /// the daemons are stopped by their pids. No pass runs and no daemon starts after it. A
     /// second call does nothing.
     pub async fn shutdown(&self) {
-        if !self.stopping.send_if_modified(|stopping| !std::mem::replace(stopping, true)) {
+        if !self
+            .stopping
+            .send_if_modified(|stopping| !std::mem::replace(stopping, true))
+        {
             return;
         }
         let looping = self.looping.lock().unwrap().take();
@@ -489,19 +504,18 @@ impl Egress {
                     self.daemons.lock().unwrap().remove(&name);
                     daemons.extend(runtime.close().await);
                 }
+                daemon::stop_all(daemons).await;
             }
             Err(_) => {
                 tracing::error!(
-                    "an egress pass did not end in time; killing the routes' daemons by their pidfiles"
+                    "an egress pass did not end in time; stopping every route daemon by its pid"
                 );
                 self.gates.lock().unwrap().clear();
-                let settings = self.settings();
-                for name in settings.egress.routes.keys() {
-                    daemon::kill_recorded(&settings.egress.state_root().join(name));
-                }
+                daemon::stop_listed().await;
             }
         }
-        daemon::stop_all(daemons).await;
+        // A pass stuck outside an await may hold the fallback gates' lock: they are then left
+        // to go with the process, not waited for.
         self.fallbacks.shutdown().await;
         self.listeners.shutdown().await;
         tracing::info!("egress routes stopped");
@@ -561,14 +575,17 @@ impl Egress {
             })
             .map(|(name, _)| name.clone())
             .collect();
+        let mut stopped = Vec::new();
         for name in &restarted {
             // Its gate closes before a new runtime opens another; its ports stay held.
             self.gates.lock().unwrap().remove(name);
             self.daemons.lock().unwrap().remove(name);
             if let Some(runtime) = runtimes.remove(name) {
-                runtime.stop().await;
+                stopped.extend(runtime.close().await);
             }
         }
+        // All at once: one grace for them all, not one each.
+        daemon::stop_all(stopped).await;
         // Every defined route's ports, before any route starts: held from now on, closed until
         // its gate opens. Ports of removed routes, or old ports of changed ones, go.
         self.listeners
@@ -1042,14 +1059,11 @@ impl Egress {
             .stdout(Stdio::null())
             .stderr(log)
             .kill_on_drop(true);
-        let child = self.spawner.spawn(command).await.map_err(|error| {
+        let child = self.spawner.spawn(dir, command).await.map_err(|error| {
             runtime.failures += 1;
             runtime.next_start = Instant::now() + backoff(runtime.failures);
             format!("could not start `{}`: {error}", runtime.binary)
         })?;
-        if let Some(pid) = child.id() {
-            daemon::remember(dir, pid);
-        }
         runtime.child = Some(child);
         self.daemons.lock().unwrap().insert(name.to_string());
         // A new daemon has passed no probe yet.

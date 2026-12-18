@@ -56,10 +56,18 @@ fn main() -> Result<std::process::ExitCode> {
     // the runtime starts, while this is the only thread.
     // SAFETY: nothing else runs yet, so no other thread reads the environment.
     unsafe { std::env::set_var("III_DISABLE_TRACE_PAYLOADS", "1") };
-    tokio::runtime::Builder::new_multi_thread()
+    // At least two threads: a pass stuck in a call that never returns holds one, and the stop
+    // signals and the shutdown still need another.
+    let threads = std::thread::available_parallelism().map_or(2, |n| n.get().max(2));
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(threads)
         .enable_all()
-        .build()?
-        .block_on(run(cli))?;
+        .build()?;
+    let outcome = runtime.block_on(run(cli));
+    // Not waited for: a pass stuck in such a call would otherwise hold the exit forever, after
+    // the routes have stopped.
+    runtime.shutdown_background();
+    outcome?;
     Ok(std::process::ExitCode::SUCCESS)
 }
 
@@ -141,7 +149,7 @@ async fn run(cli: Cli) -> Result<()> {
     // The routes' daemons go first: a worker that only dropped its connection would leave them
     // running, holding their ports and state folders, for whatever starts next on this host.
     egress.shutdown().await;
-    if tokio::time::timeout(ENGINE_GOODBYE, iii.shutdown_async())
+    if tokio::time::timeout(tailscale::ENGINE_GOODBYE, iii.shutdown_async())
         .await
         .is_err()
     {
@@ -149,9 +157,6 @@ async fn run(cli: Cli) -> Result<()> {
     }
     Ok(())
 }
-
-/// How long the worker waits for its engine connection to close once its routes are stopped.
-const ENGINE_GOODBYE: std::time::Duration = std::time::Duration::from_secs(1);
 
 #[cfg(test)]
 mod tests {
