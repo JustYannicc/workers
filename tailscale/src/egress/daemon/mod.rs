@@ -201,10 +201,20 @@ impl Daemon {
 impl Drop for Daemon {
     fn drop(&mut self) {
         // Killed before it is unlisted, so a worker exiting now cannot miss it.
-        let mut listed = listed();
-        if let Some(pid) = self.pid.take() {
-            let _ = lock(&self.child).start_kill();
-            listed.remove(&pid);
+        let killed = {
+            let mut listed = listed();
+            self.pid.take().inspect(|pid| {
+                let _ = lock(&self.child).start_kill();
+                listed.remove(pid);
+            })
+        };
+        // Its pidfile goes too, with the list unlocked, unless a later daemon of the route has
+        // written its own by now: a daemon dropped as its start was cut short is gone.
+        if let Some(pid) = killed {
+            let file = pidfile(&self.dir);
+            if std::fs::read_to_string(&file).is_ok_and(|text| text.trim() == pid.to_string()) {
+                let _ = std::fs::remove_file(file);
+            }
         }
     }
 }
@@ -530,8 +540,10 @@ mod tests {
         let daemon = start(&dir, &mut stand_in(&dir, true)).unwrap();
         let pid = daemon.pid.unwrap();
         assert!(is_ours(pid, &dir));
+        assert!(pidfile(&dir).exists());
         drop(daemon);
         assert!(!listed().contains_key(&pid));
+        assert!(!pidfile(&dir).exists(), "its pidfile went with it");
         let mut gone = false;
         for _ in 0..200 {
             if !is_ours(pid, &dir) {
