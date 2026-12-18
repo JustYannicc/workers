@@ -231,12 +231,47 @@ fn serve_filter_page(loopback_target: &str, host_target: &str, private_target: &
     format!("http://{addr}/")
 }
 
+#[derive(Debug, Clone)]
+struct RecordedRequest {
+    method: String,
+    target: String,
+    session_headers: Vec<String>,
+}
+
+fn parse_recorded_request(request: &str) -> RecordedRequest {
+    let mut lines = request.lines();
+    let mut parts = lines.next().unwrap_or_default().split_whitespace();
+    let method = parts.next().unwrap_or("GET").to_string();
+    let raw_target = parts.next().unwrap_or("/");
+    let target = url::Url::parse(raw_target)
+        .map(|url| {
+            format!(
+                "{}{}",
+                url.path(),
+                url.query()
+                    .map_or(String::new(), |query| format!("?{query}"))
+            )
+        })
+        .unwrap_or_else(|_| raw_target.to_string());
+    let session_headers = lines
+        .take_while(|line| !line.is_empty())
+        .filter_map(|line| line.split_once(':'))
+        .filter(|(name, _)| name.eq_ignore_ascii_case("iii-browser-session"))
+        .map(|(_, value)| value.trim().to_string())
+        .collect();
+    RecordedRequest {
+        method,
+        target,
+        session_headers,
+    }
+}
+
 /// A Chromium lane whose worker starts from `seed` (YAML under `browser:`).
 /// A recording loopback stand-in for a protected hub. It serves the sign-in
-/// page only below /connect/ and records every path and method that arrives.
+/// page only below /connect/ and records the path, method, and session header.
 fn spawn_host_exception_hub(
     listener: tokio::net::TcpListener,
-    hits: Arc<std::sync::Mutex<Vec<String>>>,
+    hits: Arc<std::sync::Mutex<Vec<RecordedRequest>>>,
     sign_in_html: String,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
@@ -275,28 +310,16 @@ fn spawn_host_exception_hub(
                 }
 
                 let request = String::from_utf8_lossy(&request);
-                let mut parts = request
-                    .lines()
-                    .next()
-                    .unwrap_or_default()
-                    .split_whitespace();
-                let method = parts.next().unwrap_or("GET");
-                let target = parts.next().unwrap_or("/");
-                let target = url::Url::parse(target)
-                    .map(|url| {
-                        format!(
-                            "{}{}",
-                            url.path(),
-                            url.query()
-                                .map_or(String::new(), |query| format!("?{query}"))
-                        )
-                    })
-                    .unwrap_or_else(|_| target.to_string());
+                let recorded = parse_recorded_request(&request);
                 hits.lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .push(format!("{method} {target}"));
+                    .push(recorded.clone());
 
-                let path = target.split('?').next().unwrap_or(&target);
+                let path = recorded
+                    .target
+                    .split('?')
+                    .next()
+                    .unwrap_or(&recorded.target);
                 let (status, body) = if path == "/connect/child" {
                     (
                         "200 OK",
@@ -315,6 +338,42 @@ fn spawn_host_exception_hub(
             });
         }
     })
+}
+
+fn serve_recording_html(html: String) -> (String, Arc<std::sync::Mutex<Vec<RecordedRequest>>>) {
+    use std::io::{Read, Write};
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind recording stand-in");
+    let address = listener.local_addr().expect("recording stand-in address");
+    let hits = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let recorded_hits = hits.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut stream = stream;
+            let mut request = Vec::new();
+            let mut chunk = [0u8; 4096];
+            while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                let Ok(read) = stream.read(&mut chunk) else {
+                    break;
+                };
+                if read == 0 {
+                    break;
+                }
+                request.extend_from_slice(&chunk[..read]);
+            }
+            let request = String::from_utf8_lossy(&request);
+            recorded_hits
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push(parse_recorded_request(&request));
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{html}",
+                html.len()
+            );
+            let _ = stream.write_all(response.as_bytes());
+        }
+    });
+    (format!("http://{address}/"), hits)
 }
 
 async fn boot_seeded(seed: &str) -> Option<Harness> {
@@ -3692,7 +3751,10 @@ async fn host_exception_fulfills_listed_paths_and_redacts_callback_urls() {
             form.submit();
           });
         })();
-        return Promise.all([fetchProbe, imageProbe, socketProbe, formProbe]);
+        const forgedHeaderProbe = fetch('/connect/header-forge', {
+          headers: { 'iii-browser-session': 'forged' }
+        }).then((response) => response.status >= 400 ? 'blocked' : 'loaded', () => 'blocked');
+        return Promise.all([fetchProbe, imageProbe, socketProbe, formProbe, forgedHeaderProbe]);
       })();
     "#;
     let page_script = page_script.replace("__PORT__", &hub_port.to_string());
@@ -3713,7 +3775,9 @@ async fn host_exception_fulfills_listed_paths_and_redacts_callback_urls() {
         ));
     }
 
-    let sibling_url = serve_html("<!doctype html><title>shared profile tab</title>");
+    let (sibling_url, sibling_hits) = serve_recording_html(
+        "<!doctype html><title>shared profile tab</title><script>window.normalProbe = fetch('/ordinary-request').then(() => true)</script>".to_string(),
+    );
     let sibling_parsed = url::Url::parse(&sibling_url).unwrap();
     let sibling_authority = format!(
         "{}:{}",
@@ -3820,6 +3884,117 @@ async fn host_exception_fulfills_listed_paths_and_redacts_callback_urls() {
     );
     await_active(&connect_ready).await;
 
+    let can_start_listed = browser_as_connect(
+        &client,
+        "browser::sessions::can-start",
+        json!({ "allow": [connect_prefix] }),
+    )
+    .await;
+    assert_eq!(can_start_listed["ok"], true, "{can_start_listed}");
+    assert_eq!(
+        can_start_listed["output"]["granted"], true,
+        "{can_start_listed}"
+    );
+    assert_eq!(
+        can_start_listed["output"]["exception_tabs"], 1,
+        "{can_start_listed}"
+    );
+
+    let can_start_unlisted = integration_call(
+        &client,
+        "browser::sessions::can-start",
+        json!({ "allow": [connect_prefix] }),
+        20_000,
+    )
+    .await
+    .expect("unlisted can-start is a refusal result, not a failed call");
+    assert_eq!(can_start_unlisted["granted"], false, "{can_start_unlisted}");
+    assert_eq!(
+        can_start_unlisted["exception_tabs"], 1,
+        "{can_start_unlisted}"
+    );
+
+    let outside_allow = format!("{hub_origin}/mcp/");
+    let can_start_outside = browser_as_connect(
+        &client,
+        "browser::sessions::can-start",
+        json!({ "allow": [outside_allow] }),
+    )
+    .await;
+    assert_eq!(can_start_outside["ok"], true, "{can_start_outside}");
+    assert_eq!(
+        can_start_outside["output"]["granted"], false,
+        "{can_start_outside}"
+    );
+
+    let can_start_empty = browser_as_connect(
+        &client,
+        "browser::sessions::can-start",
+        json!({ "allow": [] }),
+    )
+    .await;
+    assert_eq!(can_start_empty["ok"], true, "{can_start_empty}");
+    assert_eq!(
+        can_start_empty["output"]["granted"], false,
+        "{can_start_empty}"
+    );
+
+    let after_preflight = integration_call(&client, "browser::sessions::list", json!({}), 20_000)
+        .await
+        .expect("list sessions after preflight calls");
+    assert_eq!(
+        after_preflight["sessions"].as_array().map(Vec::len),
+        Some(0)
+    );
+
+    let start_unlisted = integration_call(
+        &client,
+        "browser::sessions::start",
+        json!({ "allow": [connect_prefix] }),
+        20_000,
+    )
+    .await;
+    assert_eq!(can_start_unlisted["granted"], start_unlisted.is_ok());
+
+    let start_outside = browser_as_connect(
+        &client,
+        "browser::sessions::start",
+        json!({ "allow": [outside_allow] }),
+    )
+    .await;
+    assert_eq!(
+        can_start_outside["output"]["granted"], start_outside["ok"],
+        "{start_outside}"
+    );
+
+    let start_empty =
+        browser_as_connect(&client, "browser::sessions::start", json!({ "allow": [] })).await;
+    assert_eq!(
+        can_start_empty["output"]["granted"], start_empty["ok"],
+        "{start_empty}"
+    );
+
+    let start_listed = browser_as_connect(
+        &client,
+        "browser::sessions::start",
+        json!({ "allow": [connect_prefix] }),
+    )
+    .await;
+    assert_eq!(
+        can_start_listed["output"]["granted"], start_listed["ok"],
+        "{start_listed}"
+    );
+    let preflight_session = start_listed["output"]["session_id"]
+        .as_str()
+        .expect("valid start opens one exception tab");
+    let preflight_stop = browser_as_connect(
+        &client,
+        "browser::sessions::stop",
+        json!({ "session_id": preflight_session }),
+    )
+    .await;
+    assert_eq!(preflight_stop["ok"], true, "{preflight_stop}");
+
     let (event_tx, mut event_rx) =
         tokio::sync::mpsc::unbounded_channel::<(String, serde_json::Value)>();
     let mut event_observers = Vec::new();
@@ -3898,6 +4073,27 @@ async fn host_exception_fulfills_listed_paths_and_redacts_callback_urls() {
     .expect("shared-profile sibling tab did not load");
     assert!(sibling["error"].is_null(), "{sibling}");
     let sibling_id = sibling["session_id"].as_str().expect("sibling id");
+    let normal_probe = integration_call(
+        &client,
+        "browser::evaluate",
+        json!({
+            "session_id": sibling_id,
+            "expression": "window.normalProbe.then(() => true)"
+        }),
+        20_000,
+    )
+    .await
+    .expect("normal tab's stand-in fetch completed");
+    assert_eq!(normal_probe["value"], true, "{normal_probe}");
+    let normal_requests = sibling_hits
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
+    let normal_fetch = normal_requests
+        .iter()
+        .find(|request| request.target == "/ordinary-request")
+        .expect("normal tab request reached its non-excepted stand-in");
+    assert!(normal_fetch.session_headers.is_empty(), "{normal_fetch:?}");
 
     let started = browser_as_connect(
         &client,
@@ -4048,7 +4244,7 @@ async fn host_exception_fulfills_listed_paths_and_redacts_callback_urls() {
     assert_eq!(probes["output"]["value"][0], true, "{probes}");
     assert_eq!(
         probes["output"]["value"][1].as_array().map(Vec::len),
-        Some(4),
+        Some(5),
         "{probes}"
     );
     let probe_results = probes["output"]["value"][1]
@@ -4058,6 +4254,7 @@ async fn host_exception_fulfills_listed_paths_and_redacts_callback_urls() {
     assert_eq!(probe_results[1], "blocked", "{probe_results:?}");
     assert_ne!(probe_results[2], "opened", "{probe_results:?}");
     assert_eq!(probe_results[3], "settled", "{probe_results:?}");
+    assert_eq!(probe_results[4], "loaded", "{probe_results:?}");
 
     for (function_id, payload) in [
         ("browser::snapshot", json!({ "session_id": session_id })),
@@ -4141,24 +4338,42 @@ async fn host_exception_fulfills_listed_paths_and_redacts_callback_urls() {
     assert!(
         recorded
             .iter()
-            .any(|request| request.starts_with("GET /connect/")),
+            .any(|request| { request.method == "GET" && request.target.starts_with("/connect/") }),
         "the worker did not fetch the listed hub path: {recorded:?}"
     );
     assert!(
         recorded
             .iter()
-            .any(|request| request == "GET /connect/child"),
+            .any(|request| { request.method == "GET" && request.target == "/connect/child" }),
         "the allowed child-frame request was not fulfilled: {recorded:?}"
     );
     assert!(
-        !recorded.iter().any(|request| request.contains("/mcp/")),
+        !recorded
+            .iter()
+            .any(|request| request.target.contains("/mcp/")),
         "a forbidden hub path reached the stand-in: {recorded:?}"
     );
     assert!(
         !recorded
             .iter()
-            .any(|request| request == "GET /connect/no-allow"),
+            .any(|request| request.target == "/connect/no-allow"),
         "a tab without allow reached the stand-in: {recorded:?}"
+    );
+    assert!(
+        recorded
+            .iter()
+            .filter(|request| request.target.starts_with("/connect/"))
+            .all(|request| request.session_headers == vec![session_id.to_string()]),
+        "every fulfilled exception request must carry this tab's session id: {recorded:?}"
+    );
+    let forged_header_request = recorded
+        .iter()
+        .find(|request| request.target == "/connect/header-forge")
+        .expect("page fetch with a forged session header reached the hub");
+    assert_eq!(
+        forged_header_request.session_headers,
+        vec![session_id.to_string()],
+        "the page-supplied value must be replaced with the real session id"
     );
 
     let required_events = [

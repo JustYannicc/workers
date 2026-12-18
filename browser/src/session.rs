@@ -4482,10 +4482,12 @@ async fn fulfill_exception_request(
     let body = request_body(page, event).await;
     let response = match (pinned, body) {
         (Ok(pinned), Some(body)) => {
-            crate::host_exception::fetch(&event.request, Some(body), pinned).await
+            crate::host_exception::fetch(&event.request, Some(body), pinned, &session.id).await
         }
         (Ok(_pinned), None) if event.request.has_post_data == Some(true) => Err(()),
-        (Ok(pinned), None) => crate::host_exception::fetch(&event.request, None, pinned).await,
+        (Ok(pinned), None) => {
+            crate::host_exception::fetch(&event.request, None, pinned, &session.id).await
+        }
         (Err(()), _) => Err(()),
     }
     .unwrap_or_else(|_| crate::host_exception::failure_response());

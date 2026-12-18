@@ -50,7 +50,7 @@
         ]
       },
       "proxy_bypass": {
-        "description": "With `proxy` only: hosts that skip the upstream proxy, in Chromium's bypass-list syntax (hosts and patterns separated by `;` or `,`, e.g. `*.internal.example;10.0.0.0/8`). Requests still pass through the worker's filter.",
+        "description": "With `proxy` only: hosts that skip the upstream proxy, in Chromium's bypass-list syntax (hosts and patterns separated by `;` or `,`, e.g. `*.internal.example;192.0.2.0/24`). Requests still pass through the worker's filter.",
         "default": null,
         "type": [
           "string",

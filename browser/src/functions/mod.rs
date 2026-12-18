@@ -69,6 +69,10 @@ pub const SESSIONS_START_DESC: &str = "Open a browser tab (a session) and return
      it does is saved, and inactivity closes it for good; with `proxy` (one the operator \
      allowed, and a caller listed in `proxy_callers`) its traffic chains through the filter to \
      that proxy while other tabs are unaffected.";
+pub const SESSIONS_CAN_START_ID: &str = "browser::sessions::can-start";
+pub const SESSIONS_CAN_START_DESC: &str = "Worker-only, read-only preflight for `browser::sessions::start`; not for agents. \
+     Reports whether the engine-stamped caller is configured for every exact `allow` entry. \
+     Opens no tab.";
 pub const SESSIONS_LIST_ID: &str = "browser::sessions::list";
 pub const SESSIONS_LIST_DESC: &str =
     "List every browser tab, live or asleep, with its current URL, title, and activity.";
@@ -305,6 +309,7 @@ pub const COOKIES_CLEAR_DESC: &str = "Delete the cookies the tab's current page 
      theirs; browser::clear-browser-data removes everything.";
 
 const INTERNAL_FUNCTION_IDS: &[&str] = &[
+    SESSIONS_CAN_START_ID,
     "browser::pick::hint",
     "browser::pick::start",
     "browser::pick::resolve",
@@ -359,6 +364,10 @@ where
 pub fn catalog() -> Vec<FunctionSpec> {
     vec![
         spec::<sessions::StartInput, sessions::StartOutput>(SESSIONS_START_ID, SESSIONS_START_DESC),
+        spec::<sessions::CanStartInput, sessions::CanStartOutput>(
+            SESSIONS_CAN_START_ID,
+            SESSIONS_CAN_START_DESC,
+        ),
         spec::<sessions::ListInput, sessions::ListOutput>(SESSIONS_LIST_ID, SESSIONS_LIST_DESC),
         spec::<sessions::StopInput, sessions::StopOutput>(SESSIONS_STOP_ID, SESSIONS_STOP_DESC),
         spec::<attach::AttachInput, attach::AttachOutput>(SESSIONS_ATTACH_ID, SESSIONS_ATTACH_DESC),
@@ -475,6 +484,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
 pub fn register_all(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     approval::register_all(iii, sessions);
     register_sessions_start(iii, sessions);
+    register_sessions_can_start(iii, sessions);
     register_sessions_list(iii, sessions);
     register_sessions_stop(iii, sessions);
     register_sessions_attach(iii, sessions);
@@ -811,6 +821,33 @@ fn register_sessions_start(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
             }
         })
         .description(SESSIONS_START_DESC),
+    );
+}
+
+fn register_sessions_can_start(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
+    let sx = sessions.clone();
+    register_browser_function(
+        iii,
+        SESSIONS_CAN_START_ID,
+        RegisterFunction::new_async(move |req: sessions::CanStartInput| {
+            let sx = sx.clone();
+            async move {
+                let caller = iii_sdk::current_invocation()
+                    .and_then(|invocation| invocation.caller)
+                    .and_then(|caller| caller.worker_name);
+                let granted = {
+                    let config = sx.config.load();
+                    sessions::check_host_exception(&config, Some(&req.allow), caller.as_deref())
+                        .is_ok_and(|exception| exception.is_some())
+                };
+                Ok::<_, Error>(sessions::CanStartOutput {
+                    granted,
+                    exception_tabs: 1,
+                })
+            }
+        })
+        .description(SESSIONS_CAN_START_DESC)
+        .metadata(json!({ "internal": true })),
     );
 }
 
@@ -4270,6 +4307,20 @@ fn register_frame(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
 mod tests {
     use super::*;
     use crate::config::{OriginPolicy, OriginPolicyDecision};
+
+    #[test]
+    fn every_catalog_function_is_agent_facing_or_internal() {
+        for function in catalog() {
+            assert!(
+                approval::AGENT_FUNCTION_IDS.contains(&function.function_id)
+                    || INTERNAL_FUNCTION_IDS.contains(&function.function_id),
+                "{} has no agent-facing or internal classification",
+                function.function_id
+            );
+        }
+        assert!(!approval::AGENT_FUNCTION_IDS.contains(&SESSIONS_CAN_START_ID));
+        assert!(INTERNAL_FUNCTION_IDS.contains(&SESSIONS_CAN_START_ID));
+    }
 
     #[test]
     fn origin_denial_names_the_origin_source_and_permission() {

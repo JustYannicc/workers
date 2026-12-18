@@ -43,7 +43,7 @@ pub struct StartInput {
     pub proxy: Option<String>,
     /// With `proxy` only: hosts that skip the upstream proxy, in Chromium's
     /// bypass-list syntax (hosts and patterns separated by `;` or `,`, e.g.
-    /// `*.internal.example;10.0.0.0/8`). Requests still pass through the
+    /// `*.internal.example;192.0.2.0/24`). Requests still pass through the
     /// worker's filter.
     #[serde(default)]
     pub proxy_bypass: Option<String>,
@@ -61,6 +61,24 @@ pub struct StartInput {
     /// the tab already shows it, in every console window. Agents leave it.
     #[serde(default)]
     pub preview: Option<bool>,
+}
+
+/// A worker-only, read-only preflight for a host exception. Agents should
+/// use `browser::sessions::start`; this function opens no tab.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CanStartInput {
+    /// Worker-only: the exact host exception prefixes the worker plans to
+    /// pass to `browser::sessions::start`; this is not for agents.
+    pub allow: Vec<String>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct CanStartOutput {
+    /// Whether the invocation caller is configured for every exact entry.
+    pub granted: bool,
+    /// The number of exception tabs a successful start can open.
+    #[schemars(range(min = 1, max = 1))]
+    pub exception_tabs: u8,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -349,11 +367,11 @@ mod tests {
                 &cfg,
                 true,
                 Some("http://proxy.example:3128"),
-                Some("*.internal.example;10.0.0.0/8")
+                Some("*.internal.example;192.0.2.0/24")
             ),
             Ok(Some(TabProxy {
                 server: "http://proxy.example:3128".to_string(),
-                bypass: Some("*.internal.example;10.0.0.0/8".to_string()),
+                bypass: Some("*.internal.example;192.0.2.0/24".to_string()),
             }))
         );
     }
