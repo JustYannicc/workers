@@ -1,7 +1,7 @@
 //! The worker binary's own end: started against the stand-in engine over its WebSocket, with
 //! one egress route whose `tailscaled` is the stand-in daemon (`tests/egress_fakes`). A worker
 //! sent SIGTERM (to its process alone, as a supervisor without process groups would) stops its
-//! route's daemon before it exits.
+//! route's daemon before it exits; on Linux, a worker killed outright takes its daemon with it.
 
 mod daemon_gone;
 mod stand_in;
@@ -149,6 +149,23 @@ async fn a_worker_sent_sigterm_stops_its_route_daemon_before_it_exits() {
     assert!(
         !worker.dir.join("tailscaled.pid").exists(),
         "the worker stopped the daemon itself and removed its pidfile"
+    );
+    assert_daemon_ports_free(&worker.dir, worker.route_port);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_worker_killed_outright_takes_its_route_daemon_with_it() {
+    let (mut worker, pid) = worker("sigkill").await;
+
+    signal(&worker.child, libc::SIGKILL);
+    exits_within(&mut worker.child, Duration::from_secs(5))
+        .await
+        .expect("the worker is killed");
+
+    assert!(
+        daemon_gone::gone_within(pid, Duration::from_secs(2)).await,
+        "the route's daemon {pid} outlived the killed worker"
     );
     assert_daemon_ports_free(&worker.dir, worker.route_port);
 }

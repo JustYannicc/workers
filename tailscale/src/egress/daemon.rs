@@ -1,10 +1,11 @@
-//! A route's `tailscaled`: stopped in order, and one left running by a worker that was killed.
+//! A route's `tailscaled`: started so it cannot outlive the worker, stopped in order, and one
+//! left running by a worker that was killed.
 //!
 //! The worker stops a route's daemon when it stops the route or shuts down ([`stop`]). A worker
-//! killed outright (SIGKILL, a crash) leaves it running, holding the route's socket and proxy
-//! ports, so the next daemon cannot start. Each daemon's pid is kept in its state folder; before
-//! a route starts, a daemon still running under that pid for that same folder is stopped
-//! ([`stop_stale`]).
+//! killed outright (SIGKILL, a crash) gets no say: on Linux each daemon is started with a
+//! parent-death signal ([`Spawner`]), so the kernel stops it with the worker. Elsewhere, and as
+//! a last resort, each daemon's pid is kept in its state folder; before a route starts, a daemon
+//! still running under that pid for that same folder is stopped ([`stop_stale`]).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -87,4 +88,96 @@ pub async fn stop(dir: &Path, mut child: tokio::process::Child) {
         let _ = child.wait().await;
     }
     let _ = std::fs::remove_file(pidfile(dir));
+}
+
+/// Starts route daemons so they cannot outlive the worker.
+///
+/// On Linux each daemon asks, between fork and exec, for SIGTERM when its parent goes
+/// (`PR_SET_PDEATHSIG`). The kernel sends that when the *thread* that forked it ends, not the
+/// process, so the fork happens on a thread of the spawner's own that lives as long as the
+/// spawner (the [`super::Egress`] that owns it, the life of the worker): never on a runtime
+/// thread, which a `block_in_place` anywhere in the process can retire early. Elsewhere it
+/// starts the daemon in place.
+#[derive(Default)]
+pub struct Spawner {
+    #[cfg(target_os = "linux")]
+    thread: std::sync::Mutex<Option<std::sync::mpsc::Sender<linux::Request>>>,
+}
+
+impl Spawner {
+    /// Starts `command`, which runs as long as the worker and no longer.
+    pub async fn spawn(
+        &self,
+        command: tokio::process::Command,
+    ) -> std::io::Result<tokio::process::Child> {
+        #[cfg(target_os = "linux")]
+        {
+            linux::spawn(&self.thread, command).await
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let mut command = command;
+            command.spawn()
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod linux {
+    use std::sync::Mutex;
+    use std::sync::mpsc::Sender;
+
+    use tokio::process::{Child, Command};
+    use tokio::sync::oneshot;
+
+    pub type Request = (Command, oneshot::Sender<std::io::Result<Child>>);
+
+    /// The spawner's thread, started on first use with the caller's runtime, which reaps what
+    /// it starts. It ends when the spawner is dropped.
+    fn thread(slot: &Mutex<Option<Sender<Request>>>) -> std::io::Result<Sender<Request>> {
+        let mut slot = slot.lock().unwrap();
+        if let Some(sender) = slot.as_ref() {
+            return Ok(sender.clone());
+        }
+        let runtime = tokio::runtime::Handle::current();
+        let (sender, requests) = std::sync::mpsc::channel::<Request>();
+        std::thread::Builder::new()
+            .name("egress-daemons".to_string())
+            .spawn(move || {
+                let _runtime = runtime.enter();
+                while let Ok((mut command, answer)) = requests.recv() {
+                    let _ = answer.send(command.spawn());
+                }
+            })?;
+        *slot = Some(sender.clone());
+        Ok(sender)
+    }
+
+    pub async fn spawn(
+        slot: &Mutex<Option<Sender<Request>>>,
+        mut command: Command,
+    ) -> std::io::Result<Child> {
+        // SAFETY: getpid(2) takes nothing.
+        let parent = unsafe { libc::getpid() };
+        // SAFETY: the hook calls only prctl(2) and getppid(2), which are async-signal-safe.
+        unsafe {
+            command.pre_exec(move || {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM, 0, 0, 0) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                // A worker that died before the request took effect sends nothing.
+                if libc::getppid() != parent {
+                    return Err(std::io::Error::other("the worker is gone"));
+                }
+                Ok(())
+            });
+        }
+        let (answer, answered) = oneshot::channel();
+        thread(slot)?
+            .send((command, answer))
+            .map_err(|_| std::io::Error::other("the daemon spawner stopped"))?;
+        answered
+            .await
+            .map_err(|_| std::io::Error::other("the daemon spawner stopped"))?
+    }
 }

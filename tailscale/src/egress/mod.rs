@@ -218,6 +218,8 @@ pub struct Egress {
     /// The loop [`Egress::spawn`] started, and the pass it runs now.
     looping: Mutex<Option<JoinHandle<()>>>,
     pass: Mutex<Option<tokio::task::AbortHandle>>,
+    /// Starts the routes' daemons so they do not outlive the worker.
+    spawner: daemon::Spawner,
 }
 
 /// How often a route that cannot start yet looks for its auth key again.
@@ -256,6 +258,7 @@ impl Egress {
             stopping: AtomicBool::new(false),
             looping: Mutex::new(None),
             pass: Mutex::new(None),
+            spawner: daemon::Spawner::default(),
         }
     }
 
@@ -998,7 +1001,7 @@ impl Egress {
             .stdout(Stdio::null())
             .stderr(log)
             .kill_on_drop(true);
-        let child = command.spawn().map_err(|error| {
+        let child = self.spawner.spawn(command).await.map_err(|error| {
             runtime.failures += 1;
             runtime.next_start = Instant::now() + backoff(runtime.failures);
             format!("could not start `{}`: {error}", runtime.binary)
