@@ -1041,6 +1041,9 @@ impl Egress {
         if self.stopping() {
             return Err("the worker is stopping".to_string());
         }
+        if !cfg!(unix) {
+            return Err("egress routes need a Unix host: the gate follows the route's daemon over a Unix socket, so no daemon is started here".to_string());
+        }
         create_private_dir(dir).map_err(|error| format!("the route's state folder: {error}"))?;
         let log = std::fs::OpenOptions::new()
             .create(true)

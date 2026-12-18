@@ -4,7 +4,10 @@
 //! The worker stops a route's daemon when it stops the route or shuts down ([`stop_all`]). Every
 //! daemon it started and has not reaped is also kept in one process-wide list ([`Daemon`]), so a
 //! shutdown that cannot reach the daemons' handles in time ([`stop_listed`]) and a worker ending at
-//! once on a second stop signal ([`kill_listed_and_exit`]) still stop them. A worker killed
+//! once on a second stop signal ([`kill_listed_and_exit`]) still stop them. Two narrow cases are
+//! left to the next start ([`stop_stale`]) or, on Linux, to the parent-death signal: a daemon whose
+//! spawn returns just as the list is snapshotted or taken for that exit, and every daemon when the
+//! exit cannot take the list within its 200 ms. A worker killed
 //! outright (SIGKILL, a crash) gets no say: on Linux each daemon is started with a parent-death
 //! SIGKILL ([`Spawner`]), so the kernel stops it with the worker, unless the daemon's binary is
 //! set-user-ID, set-group-ID or has file capabilities, for which the kernel drops that signal.
@@ -12,8 +15,9 @@
 //! starts, a daemon still running under that pid for that same folder is stopped
 //! ([`stop_stale`]).
 //!
-//! On Unix a daemon is stopped with SIGTERM and then SIGKILL. Windows has no SIGTERM: there both
-//! end it at once, through its handle ([`tokio::process::Child::start_kill`]).
+//! On Unix a daemon is stopped with SIGTERM and then SIGKILL. Egress routes start no daemon off
+//! Unix (their gate needs a Unix socket to follow the daemon), so the Windows paths here only
+//! keep the build whole.
 
 mod spawner;
 
@@ -148,14 +152,17 @@ pub struct Daemon {
     child: Handle,
 }
 
-/// Starts `command` as the daemon of the route in `dir`: listed as soon as its spawn returns, and
-/// its pid then kept in `dir`'s pidfile. The list is not locked while it spawns or while the
-/// file is written, so nothing that stops the listed daemons waits on either.
+/// Starts `command` as the daemon of the route in `dir`: its pid kept in `dir`'s pidfile as soon
+/// as its spawn returns, then listed. The list is not locked while it spawns or while the file is
+/// written, so nothing that stops the listed daemons waits on either. The pidfile comes first: a
+/// daemon whose spawn returns while the worker is already ending on a second stop signal, and is
+/// therefore never listed, can still be found and stopped by the next start ([`stop_stale`]).
 fn start(dir: &Path, command: &mut tokio::process::Command) -> std::io::Result<Daemon> {
     let child = command.spawn()?;
     let pid = child.id();
     let child: Handle = Arc::new(Mutex::new(child));
     if let Some(pid) = pid {
+        let _ = std::fs::write(pidfile(dir), pid.to_string());
         listed().insert(
             pid,
             Entry {
@@ -164,7 +171,6 @@ fn start(dir: &Path, command: &mut tokio::process::Command) -> std::io::Result<D
                 child: child.clone(),
             },
         );
-        let _ = std::fs::write(pidfile(dir), pid.to_string());
     }
     Ok(Daemon {
         dir: dir.to_path_buf(),
