@@ -53,8 +53,16 @@ async fn wait_for_shutdown_signal() -> Result<()> {
     }
 }
 
+fn main() -> Result<()> {
+    // Browser inputs and outputs can contain a person's signed-in content,
+    // including one-time codes in callback URLs. Set this before Tokio starts
+    // its worker threads and before the SDK registers the browser worker.
+    unsafe { std::env::set_var("III_DISABLE_TRACE_PAYLOADS", "1") };
+    run()
+}
+
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn run() -> Result<()> {
     let rust_log = std::env::var("RUST_LOG").ok();
     tracing_subscriber::fmt()
         .with_env_filter(browser::logging::env_filter(rust_log.as_deref()))

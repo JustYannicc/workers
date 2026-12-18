@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use iii_sdk::{
     CallRequest, Capture, InitOptions, ObserverHandle, ObserverOptions, RegisterFunction, Source,
-    register_worker, runtime::WorkerMetadata,
+    WorkerIdentityMode, register_worker, runtime::WorkerMetadata,
 };
 use serde_json::json;
 use tokio::time::{sleep, timeout};
@@ -63,6 +63,40 @@ async fn await_active(observer: &ObserverHandle) {
         .await
         .expect("observer not active in time")
         .expect("observer refused");
+}
+
+async fn integration_call(
+    client: &iii_sdk::IIIClient,
+    function_id: &str,
+    payload: serde_json::Value,
+    timeout_ms: u64,
+) -> Result<serde_json::Value, iii_sdk::errors::Error> {
+    timeout(
+        Duration::from_millis(timeout_ms.saturating_add(10_000)),
+        client.call(CallRequest {
+            function_id: function_id.to_string(),
+            payload,
+            action: None,
+            timeout_ms: Some(timeout_ms),
+        }),
+    )
+    .await
+    .expect("integration function call timed out")
+}
+
+async fn browser_as_connect(
+    client: &iii_sdk::IIIClient,
+    function_id: &str,
+    payload: serde_json::Value,
+) -> serde_json::Value {
+    integration_call(
+        client,
+        "connect::browser-call",
+        json!({ "function_id": function_id, "payload": payload }),
+        60_000,
+    )
+    .await
+    .expect("call through the connect stand-in")
 }
 
 /// Whether the worker would find a Chromium to launch. Its own resolver
@@ -194,8 +228,103 @@ fn serve_filter_page(loopback_target: &str, host_target: &str) -> String {
 }
 
 /// A Chromium lane whose worker starts from `seed` (YAML under `browser:`).
+/// A recording loopback stand-in for a protected hub. It serves the sign-in
+/// page only below /connect/ and records every path and method that arrives.
+fn spawn_host_exception_hub(
+    listener: tokio::net::TcpListener,
+    hits: Arc<std::sync::Mutex<Vec<String>>>,
+    sign_in_html: String,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let hits = hits.clone();
+            let sign_in_html = sign_in_html.clone();
+            tokio::spawn(async move {
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+                let mut request = Vec::new();
+                let mut chunk = [0u8; 4096];
+                loop {
+                    let Ok(read) = stream.read(&mut chunk).await else {
+                        return;
+                    };
+                    if read == 0 {
+                        return;
+                    }
+                    request.extend_from_slice(&chunk[..read]);
+                    let Some(header_end) = request.windows(4).position(|w| w == b"\r\n\r\n") else {
+                        continue;
+                    };
+                    let headers = String::from_utf8_lossy(&request[..header_end]);
+                    let content_length = headers
+                        .lines()
+                        .filter_map(|line| line.split_once(':'))
+                        .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+                        .and_then(|(_, value)| value.trim().parse::<usize>().ok())
+                        .unwrap_or(0);
+                    if request.len() >= header_end + 4 + content_length {
+                        break;
+                    }
+                }
+
+                let request = String::from_utf8_lossy(&request);
+                let mut parts = request
+                    .lines()
+                    .next()
+                    .unwrap_or_default()
+                    .split_whitespace();
+                let method = parts.next().unwrap_or("GET");
+                let target = parts.next().unwrap_or("/");
+                let target = url::Url::parse(target)
+                    .map(|url| {
+                        format!(
+                            "{}{}",
+                            url.path(),
+                            url.query()
+                                .map_or(String::new(), |query| format!("?{query}"))
+                        )
+                    })
+                    .unwrap_or_else(|_| target.to_string());
+                hits.lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .push(format!("{method} {target}"));
+
+                let path = target.split('?').next().unwrap_or(&target);
+                let (status, body) = if path == "/connect/child" {
+                    (
+                        "200 OK",
+                        "<!doctype html><title>child loaded</title>".to_string(),
+                    )
+                } else if path.starts_with("/connect/") {
+                    ("200 OK", sign_in_html)
+                } else {
+                    ("403 Forbidden", String::new())
+                };
+                let response = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nSet-Cookie: shared=kept; Path=/; SameSite=Lax\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(response.as_bytes()).await;
+            });
+        }
+    })
+}
+
 async fn boot_seeded(seed: &str) -> Option<Harness> {
     boot_with(Lane::Chromium, Some(seed.to_string())).await
+}
+
+/// Captures the worker's stdout and stderr in its scratch data directory.
+async fn boot_seeded_with_worker_log(seed: &str, file_name: &str) -> Option<Harness> {
+    boot_with_log(
+        Lane::Chromium,
+        Some(seed.to_string()),
+        Some(file_name.to_string()),
+    )
+    .await
 }
 
 /// The older UI lanes navigate operator-owned loopback fixtures. Opt those
@@ -210,6 +339,14 @@ async fn boot_lane(lane: Lane) -> Option<Harness> {
 }
 
 async fn boot_with(lane: Lane, chromium_seed: Option<String>) -> Option<Harness> {
+    boot_with_log(lane, chromium_seed, None).await
+}
+
+async fn boot_with_log(
+    lane: Lane,
+    chromium_seed: Option<String>,
+    worker_log_name: Option<String>,
+) -> Option<Harness> {
     let iii_bin = which::which("iii").ok()?;
     // The worker seeds its configuration from `--config` when no
     // configuration worker is around (the case here): the Lightpanda lane
@@ -297,8 +434,13 @@ async fn boot_with(lane: Lane, chromium_seed: Option<String>) -> Option<Harness>
     sleep(Duration::from_millis(800)).await;
     // `BROWSER_TEST_WORKER_LOG=<file>` captures the worker's debug log for
     // a failing run; by default it stays quiet.
-    let worker_log = std::env::var_os("BROWSER_TEST_WORKER_LOG")
-        .and_then(|path| std::fs::File::create(path).ok());
+    let worker_log = worker_log_name
+        .map(|name| data_dir.join(name))
+        .and_then(|path| std::fs::File::create(path).ok())
+        .or_else(|| {
+            std::env::var_os("BROWSER_TEST_WORKER_LOG")
+                .and_then(|path| std::fs::File::create(path).ok())
+        });
     let mut worker_cmd = Command::new(env!("CARGO_BIN_EXE_browser"));
     worker_cmd
         .arg("--url")
@@ -3461,6 +3603,622 @@ async fn chromium_pages_cannot_reach_loopback_or_the_host_interface() {
     .await;
     target_server.abort();
     client.shutdown_async().await;
+}
+
+#[tokio::test]
+async fn host_exception_fulfills_listed_paths_and_redacts_callback_urls() {
+    if which::which("iii").is_err() || !chromium_present() {
+        eprintln!("skipping: an iii executable and the worker's Chromium are required");
+        return;
+    }
+
+    let hub_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind IPv4 hub stand-in");
+    let hub_port = hub_listener.local_addr().unwrap().port();
+    let hub_v6_listener = tokio::net::TcpListener::bind((Ipv6Addr::LOCALHOST, hub_port))
+        .await
+        .ok();
+    let hub_origin = format!("http://127.0.0.1:{hub_port}");
+    let localhost_origin = format!("http://localhost:{hub_port}");
+    let path_marker = "callback-private-segment";
+    let code_marker = "oauth-code-redaction-marker";
+    let callback_url =
+        format!("{hub_origin}/connect/{path_marker}?code={code_marker}#callback-fragment-marker");
+    let page_script = r#"
+      window.childLoaded = new Promise((resolve) => {
+        const child = document.createElement('iframe');
+        child.onload = () => resolve(true);
+        child.src = 'http://localhost:__PORT__/connect/child';
+        document.body.append(child);
+      });
+      window.probes = (async () => {
+        const path = '/mcp/request-private-segment';
+        const fetchProbe = fetch(path)
+          .then((response) => response.status >= 400 ? 'blocked' : 'loaded', () => 'blocked');
+        const imageProbe = new Promise((resolve) => {
+          const image = new Image();
+          image.onload = () => resolve('loaded');
+          image.onerror = () => resolve('blocked');
+          image.src = path + '/image';
+        });
+        const socketProbe = new Promise((resolve) => {
+          const socket = new WebSocket(location.origin.replace(/^http/, 'ws') + path + '/socket');
+          socket.onopen = () => { socket.close(); resolve('opened'); };
+          socket.onerror = () => resolve('blocked');
+          socket.onclose = () => resolve('closed');
+        });
+        const formProbe = (async () => {
+          const frame = document.createElement('iframe');
+          frame.name = 'blocked-form';
+          await new Promise((resolve) => {
+            frame.onload = resolve;
+            document.body.append(frame);
+          });
+          return new Promise((resolve) => {
+            frame.onload = () => resolve('settled');
+            const form = document.createElement('form');
+            form.method = 'POST';
+            form.target = frame.name;
+            form.action = path + '/form';
+            const input = document.createElement('input');
+            input.name = 'probe';
+            input.value = 'host-exception-form';
+            form.append(input);
+            document.body.append(form);
+            form.submit();
+          });
+        })();
+        return Promise.all([fetchProbe, imageProbe, socketProbe, formProbe]);
+      })();
+    "#;
+    let page_script = page_script.replace("__PORT__", &hub_port.to_string());
+    let sign_in_html = format!(
+        "<!doctype html><title>{callback_url}</title><body><script>{page_script}</script></body>"
+    );
+    let hub_hits = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut hub_servers = vec![spawn_host_exception_hub(
+        hub_listener,
+        hub_hits.clone(),
+        sign_in_html.clone(),
+    )];
+    if let Some(listener) = hub_v6_listener {
+        hub_servers.push(spawn_host_exception_hub(
+            listener,
+            hub_hits.clone(),
+            sign_in_html,
+        ));
+    }
+
+    let sibling_url = serve_html("<!doctype html><title>shared profile tab</title>");
+    let sibling_parsed = url::Url::parse(&sibling_url).unwrap();
+    let sibling_authority = format!(
+        "{}:{}",
+        sibling_parsed.host_str().unwrap(),
+        sibling_parsed.port_or_known_default().unwrap()
+    );
+    let connect_prefix = format!("{hub_origin}/connect/");
+    let localhost_prefix = format!("{localhost_origin}/connect/");
+    let seed = format!(
+        "browser:\n  host_exceptions:\n    connect:\n      - {}\n      - {}\n  allow_host_networks:\n    - {}\n",
+        serde_json::to_string(&connect_prefix).unwrap(),
+        serde_json::to_string(&localhost_prefix).unwrap(),
+        serde_json::to_string(&sibling_authority).unwrap()
+    );
+    let Some(h) = boot_seeded_with_worker_log(&seed, "hub-exception-worker.log").await else {
+        for server in hub_servers {
+            server.abort();
+        }
+        eprintln!("skipping: the browser integration harness could not start");
+        return;
+    };
+
+    let client = register_worker(
+        &h.engine_ws,
+        InitOptions {
+            metadata: Some(WorkerMetadata {
+                name: "browser-test".to_string(),
+                ..WorkerMetadata::default()
+            }),
+            identity: WorkerIdentityMode::Explicit,
+            ..InitOptions::default()
+        },
+    );
+    client
+        .wait_until_registered(Duration::from_secs(30))
+        .await
+        .expect("browser-test worker did not register");
+
+    let connector = register_worker(
+        &h.engine_ws,
+        InitOptions {
+            metadata: Some(WorkerMetadata {
+                name: "connect".to_string(),
+                ..WorkerMetadata::default()
+            }),
+            identity: WorkerIdentityMode::Explicit,
+            ..InitOptions::default()
+        },
+    );
+    let forwarding_client = connector.clone();
+    connector.register_function(
+        "connect::browser-call",
+        RegisterFunction::new_async(move |request: serde_json::Value| {
+            let forwarding_client = forwarding_client.clone();
+            async move {
+                let function_id = request["function_id"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string();
+                let mut payload = request["payload"].clone();
+                if payload["synthesize_callback"] == true {
+                    let origin = payload["hub_origin"].as_str().unwrap_or_default();
+                    let callback = format!(
+                        "{origin}/connect/{path_marker}?code={code_marker}#callback-fragment-marker",
+                        path_marker = "callback-private-segment",
+                        code_marker = "oauth-code-redaction-marker"
+                    );
+                    let object = payload
+                        .as_object_mut()
+                        .expect("test connector payload is an object");
+                    object.remove("synthesize_callback");
+                    object.remove("hub_origin");
+                    object.insert("url".to_string(), json!(callback));
+                }
+                let result = forwarding_client
+                    .call(CallRequest {
+                        function_id,
+                        payload,
+                        action: None,
+                        timeout_ms: Some(50_000),
+                    })
+                    .await;
+                Ok::<_, iii_sdk::errors::Error>(match result {
+                    Ok(output) => json!({ "ok": true, "output": output }),
+                    Err(error) => json!({ "ok": false, "error": error.to_string() }),
+                })
+            }
+        }),
+    );
+    connector
+        .wait_until_registered(Duration::from_secs(30))
+        .await
+        .expect("connect stand-in did not register");
+
+    client.register_function(
+        "iii::browser-test::connect-ready",
+        RegisterFunction::new_async(|_: serde_json::Value| async {
+            Ok::<_, iii_sdk::errors::Error>(json!({ "ok": true }))
+        }),
+    );
+    let connect_ready = client.observe(
+        Source::function("connect::browser-call"),
+        "iii::browser-test::connect-ready",
+    );
+    await_active(&connect_ready).await;
+
+    let (event_tx, mut event_rx) =
+        tokio::sync::mpsc::unbounded_channel::<(String, serde_json::Value)>();
+    let mut event_observers = Vec::new();
+    for function_id in [
+        "browser::on-session-started",
+        "browser::on-navigated",
+        "browser::on-session-updated",
+        "browser::on-network-event",
+    ] {
+        let event_name = function_id.to_string();
+        let target_id = format!(
+            "iii::browser-test::{}",
+            function_id.strip_prefix("browser::").unwrap_or(function_id)
+        );
+        let sender = event_tx.clone();
+        let captured_name = event_name.clone();
+        client.register_function(
+            target_id.clone(),
+            RegisterFunction::new_async(move |event: serde_json::Value| {
+                let sender = sender.clone();
+                let event_name = captured_name.clone();
+                async move {
+                    let _ = sender.send((event_name, event["output"].clone()));
+                    Ok::<_, iii_sdk::errors::Error>(json!({ "ok": true }))
+                }
+            }),
+        );
+        let observer = client.observe(
+            Source::function(function_id).capture([Capture::Output]),
+            target_id,
+        );
+        await_active(&observer).await;
+        event_observers.push(observer);
+    }
+
+    let unlisted = integration_call(
+        &client,
+        "browser::sessions::start",
+        json!({ "allow": [connect_prefix] }),
+        20_000,
+    )
+    .await;
+    let unlisted_error = match unlisted {
+        Ok(value) => value.to_string(),
+        Err(error) => error.to_string(),
+    };
+    assert!(
+        unlisted_error.contains(
+            "per-tab host exceptions require the invocation caller to be listed in `host_exceptions`"
+        ),
+        "{unlisted_error}"
+    );
+
+    let mismatched = browser_as_connect(
+        &client,
+        "browser::sessions::start",
+        json!({ "allow": [format!("{hub_origin}/mcp/")] }),
+    )
+    .await;
+    assert_eq!(mismatched["ok"], false, "{mismatched}");
+    assert!(
+        mismatched["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("allow entry is not listed for the invocation caller in `host_exceptions`"),
+        "{mismatched}"
+    );
+
+    let sibling = integration_call(
+        &client,
+        "browser::sessions::start",
+        json!({ "url": sibling_url }),
+        60_000,
+    )
+    .await
+    .expect("shared-profile sibling tab did not load");
+    assert!(sibling["error"].is_null(), "{sibling}");
+    let sibling_id = sibling["session_id"].as_str().expect("sibling id");
+
+    let started = browser_as_connect(
+        &client,
+        "browser::sessions::start",
+        json!({
+            "hub_origin": hub_origin,
+            "synthesize_callback": true,
+            "allow": [connect_prefix, localhost_prefix]
+        }),
+    )
+    .await;
+    assert_eq!(started["ok"], true, "{started}");
+    let started = started["output"].clone();
+    assert!(started["error"].is_null(), "{started}");
+    let session_id = started["session_id"].as_str().expect("session id");
+    let hub_origin_only = hub_origin.clone();
+    assert_eq!(started["url"], hub_origin_only, "{started}");
+
+    let list = integration_call(&client, "browser::sessions::list", json!({}), 20_000)
+        .await
+        .expect("list sessions");
+    let exception_row = list["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["session_id"] == session_id)
+        .expect("exception session row");
+    assert_eq!(exception_row["host_exception"], true, "{exception_row}");
+    assert_eq!(
+        exception_row["host_exception_starter"], "connect",
+        "{exception_row}"
+    );
+    assert_eq!(exception_row["url"], hub_origin_only, "{exception_row}");
+    assert_eq!(exception_row["title"], hub_origin_only, "{exception_row}");
+    assert!(!list.to_string().contains(path_marker), "{list}");
+    assert!(!list.to_string().contains(code_marker), "{list}");
+
+    let elements = browser_as_connect(
+        &client,
+        "browser::elements",
+        json!({ "session_id": session_id }),
+    )
+    .await;
+    assert_eq!(elements["ok"], true, "{elements}");
+    assert_eq!(elements["output"]["url"], hub_origin_only, "{elements}");
+    assert_eq!(elements["output"]["title"], hub_origin_only, "{elements}");
+    assert!(!elements.to_string().contains(path_marker), "{elements}");
+    assert!(!elements.to_string().contains(code_marker), "{elements}");
+
+    let snapshot = browser_as_connect(
+        &client,
+        "browser::snapshot",
+        json!({ "session_id": session_id }),
+    )
+    .await;
+    assert_eq!(snapshot["ok"], true, "{snapshot}");
+    assert_eq!(snapshot["output"]["url"], hub_origin_only, "{snapshot}");
+    assert_eq!(snapshot["output"]["title"], hub_origin_only, "{snapshot}");
+    assert!(!snapshot.to_string().contains(path_marker), "{snapshot}");
+    assert!(!snapshot.to_string().contains(code_marker), "{snapshot}");
+
+    let dom = browser_as_connect(
+        &client,
+        "browser::dom::read",
+        json!({ "session_id": session_id, "depth": 10 }),
+    )
+    .await;
+    assert_eq!(dom["ok"], true, "{dom}");
+    assert!(!dom.to_string().contains(path_marker), "{dom}");
+    assert!(!dom.to_string().contains(code_marker), "{dom}");
+
+    let evaluated = browser_as_connect(
+        &client,
+        "browser::evaluate",
+        json!({
+            "session_id": session_id,
+            "expression": "({ url: location.href, title: document.title })"
+        }),
+    )
+    .await;
+    assert_eq!(evaluated["ok"], true, "{evaluated}");
+    assert_eq!(evaluated["output"]["value"]["url"], hub_origin_only);
+    assert_eq!(evaluated["output"]["value"]["title"], hub_origin_only);
+    assert!(!evaluated.to_string().contains(path_marker), "{evaluated}");
+    assert!(!evaluated.to_string().contains(code_marker), "{evaluated}");
+
+    let executed = browser_as_connect(
+        &client,
+        "browser::execute",
+        json!({
+            "session_id": session_id,
+            "code": "log(location.href); state.callback = location.href; return { url: location.href, title: document.title };"
+        }),
+    )
+    .await;
+    assert_eq!(executed["ok"], true, "{executed}");
+    assert_eq!(executed["output"]["result"]["url"], hub_origin_only);
+    assert_eq!(executed["output"]["result"]["title"], hub_origin_only);
+    assert_eq!(executed["output"]["logs"][0], hub_origin_only);
+    assert_eq!(executed["output"]["state"]["callback"], hub_origin_only);
+    assert!(!executed.to_string().contains(path_marker), "{executed}");
+    assert!(!executed.to_string().contains(code_marker), "{executed}");
+
+    let run = browser_as_connect(
+        &client,
+        "browser::run",
+        json!({
+            "session_id": session_id,
+            "goal": "Read the current page",
+            "max_steps": 1,
+            "timeout_ms": 5_000
+        }),
+    )
+    .await;
+    assert_eq!(run["ok"], true, "{run}");
+    assert_eq!(run["output"]["page"]["url"], hub_origin_only);
+    assert_eq!(run["output"]["page"]["title"], hub_origin_only);
+    assert!(!run.to_string().contains(path_marker), "{run}");
+    assert!(!run.to_string().contains(code_marker), "{run}");
+
+    let tabs = integration_call(
+        &client,
+        "browser::tabs::list",
+        json!({ "cdp_url": "ws://127.0.0.1:1" }),
+        20_000,
+    )
+    .await;
+    let tabs_error = match tabs {
+        Ok(value) => value.to_string(),
+        Err(error) => error.to_string(),
+    };
+    assert!(tabs_error.contains("unavailable while a host-exception tab is open"));
+    assert!(!tabs_error.contains(path_marker));
+    assert!(!tabs_error.contains(code_marker));
+
+    let probes = browser_as_connect(
+        &client,
+        "browser::evaluate",
+        json!({
+            "session_id": session_id,
+            "expression": "(async()=>[await window.childLoaded,await window.probes])()",
+            "timeout_ms": 30_000
+        }),
+    )
+    .await;
+    assert_eq!(probes["ok"], true, "{probes}");
+    assert_eq!(probes["output"]["ok"], true, "{probes}");
+    assert_eq!(probes["output"]["value"][0], true, "{probes}");
+    assert_eq!(
+        probes["output"]["value"][1].as_array().map(Vec::len),
+        Some(4),
+        "{probes}"
+    );
+    let probe_results = probes["output"]["value"][1]
+        .as_array()
+        .expect("probe results");
+    assert_eq!(probe_results[0], "blocked", "{probe_results:?}");
+    assert_eq!(probe_results[1], "blocked", "{probe_results:?}");
+    assert_ne!(probe_results[2], "opened", "{probe_results:?}");
+    assert_eq!(probe_results[3], "settled", "{probe_results:?}");
+
+    for (function_id, payload) in [
+        ("browser::snapshot", json!({ "session_id": session_id })),
+        ("browser::elements", json!({ "session_id": session_id })),
+        ("browser::screenshot", json!({ "session_id": session_id })),
+        (
+            "browser::act",
+            json!({ "session_id": session_id, "action": "click", "ref": "e1" }),
+        ),
+        (
+            "browser::navigate",
+            json!({
+                "session_id": session_id,
+                "url": format!("{hub_origin}/connect/owner-check")
+            }),
+        ),
+        (
+            "browser::evaluate",
+            json!({ "session_id": session_id, "expression": "true" }),
+        ),
+        (
+            "browser::sessions::stop",
+            json!({ "session_id": session_id }),
+        ),
+    ] {
+        let refused = integration_call(&client, function_id, payload, 20_000).await;
+        let error = match refused {
+            Ok(value) => value.to_string(),
+            Err(error) => error.to_string(),
+        };
+        assert!(
+            error.contains("this host-exception tab may only be used by its starting worker"),
+            "{function_id}: {error}"
+        );
+    }
+
+    let history = browser_as_connect(
+        &client,
+        "browser::history::list",
+        json!({ "session_id": session_id }),
+    )
+    .await;
+    assert_eq!(history["ok"], true, "{history}");
+    assert_eq!(
+        history["output"]["visits"][0]["url"], hub_origin_only,
+        "{history}"
+    );
+    assert!(!history.to_string().contains(path_marker), "{history}");
+    assert!(!history.to_string().contains(code_marker), "{history}");
+
+    let blocked_navigation = browser_as_connect(
+        &client,
+        "browser::navigate",
+        json!({
+            "session_id": session_id,
+            "url": format!("{hub_origin}/mcp/navigation-private-segment")
+        }),
+    )
+    .await;
+    assert_eq!(blocked_navigation["ok"], true, "{blocked_navigation}");
+    assert_eq!(
+        blocked_navigation["output"]["url"], hub_origin_only,
+        "{blocked_navigation}"
+    );
+    assert!(!blocked_navigation.to_string().contains(path_marker));
+    assert!(!blocked_navigation.to_string().contains(code_marker));
+
+    let unexcepted_tab = integration_call(
+        &client,
+        "browser::sessions::start",
+        json!({ "url": format!("{hub_origin}/connect/no-allow") }),
+        60_000,
+    )
+    .await
+    .expect("ordinary tab request failed before reaching Chromium");
+
+    let recorded = hub_hits
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
+    assert!(
+        recorded
+            .iter()
+            .any(|request| request.starts_with("GET /connect/")),
+        "the worker did not fetch the listed hub path: {recorded:?}"
+    );
+    assert!(
+        recorded
+            .iter()
+            .any(|request| request == "GET /connect/child"),
+        "the allowed child-frame request was not fulfilled: {recorded:?}"
+    );
+    assert!(
+        !recorded.iter().any(|request| request.contains("/mcp/")),
+        "a forbidden hub path reached the stand-in: {recorded:?}"
+    );
+    assert!(
+        !recorded
+            .iter()
+            .any(|request| request == "GET /connect/no-allow"),
+        "a tab without allow reached the stand-in: {recorded:?}"
+    );
+
+    let required_events = [
+        "browser::on-session-started",
+        "browser::on-navigated",
+        "browser::on-session-updated",
+        "browser::on-network-event",
+    ];
+    let observed_events = timeout(Duration::from_secs(15), async {
+        let mut outputs = Vec::new();
+        let mut observed = std::collections::HashSet::new();
+        while observed.len() < required_events.len() {
+            let (function_id, output) = event_rx.recv().await.expect("event observer closed");
+            if output["session_id"] == session_id {
+                observed.insert(function_id.clone());
+                outputs.push((function_id, output));
+            }
+        }
+        outputs
+    })
+    .await
+    .expect("not all host-exception events were observed");
+    for (_, output) in &observed_events {
+        let text = output.to_string();
+        assert!(!text.contains(path_marker), "{text}");
+        assert!(!text.contains(code_marker), "{text}");
+    }
+
+    let log_path = h.data_dir.join("hub-exception-worker.log");
+    let logs = std::fs::read_to_string(log_path).expect("read captured worker logs");
+    assert!(!logs.contains(path_marker), "{logs}");
+    assert!(!logs.contains(code_marker), "{logs}");
+
+    let stopped = browser_as_connect(
+        &client,
+        "browser::sessions::stop",
+        json!({ "session_id": session_id }),
+    )
+    .await;
+    assert_eq!(stopped["ok"], true, "{stopped}");
+    assert_eq!(stopped["output"]["ok"], true, "{stopped}");
+    let after_stop = integration_call(&client, "browser::sessions::list", json!({}), 20_000)
+        .await
+        .expect("list remaining tabs");
+    let sibling_row = after_stop["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["session_id"] == sibling_id)
+        .expect("regular sibling tab remains open");
+    assert_eq!(sibling_row["active"], true, "{sibling_row}");
+    let cookie = integration_call(
+        &client,
+        "browser::evaluate",
+        json!({ "session_id": sibling_id, "expression": "document.cookie" }),
+        20_000,
+    )
+    .await
+    .expect("read the shared profile cookie");
+    assert!(
+        cookie["value"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("shared=kept"),
+        "{cookie}"
+    );
+
+    for row in [unexcepted_tab, sibling] {
+        let _ = integration_call(
+            &client,
+            "browser::sessions::stop",
+            json!({ "session_id": row["session_id"] }),
+            20_000,
+        )
+        .await;
+    }
+    client.shutdown_async().await;
+    connector.shutdown_async().await;
+    drop(event_observers);
+    drop(connect_ready);
+    for server in hub_servers {
+        server.abort();
+    }
 }
 
 #[tokio::test]

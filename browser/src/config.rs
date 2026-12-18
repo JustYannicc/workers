@@ -264,6 +264,122 @@ pub fn origin_label(raw_url: &str) -> String {
 /// Chromium memory).
 pub const DEFAULT_FRAME_DENSITY: f64 = 2.0;
 
+/// One operator-listed exception to the browser's host-network block. The
+/// origin includes an effective port and the path prefix is slash-terminated
+/// so its boundary is unambiguous.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostExceptionRule {
+    origin: String,
+    path_prefix: String,
+    host_port: String,
+}
+
+impl HostExceptionRule {
+    /// Parse an exact HTTP(S) origin and a narrow, slash-terminated path
+    /// prefix. Error text deliberately does not repeat the configured value.
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        let shape = || {
+            "expected an exact http(s) origin plus a non-root slash-terminated path prefix"
+                .to_string()
+        };
+        let raw = raw.trim();
+        if raw.is_empty() {
+            return Err(shape());
+        }
+        let url = url::Url::parse(raw).map_err(|_| shape())?;
+        if !matches!(url.scheme(), "http" | "https")
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.query().is_some()
+            || url.fragment().is_some()
+            || raw.contains('*')
+            || raw.contains(['\\', '\n', '\r', '\t'])
+        {
+            return Err(shape());
+        }
+        let path_prefix = url.path();
+        if path_prefix == "/"
+            || !path_prefix.starts_with('/')
+            || !path_prefix.ends_with('/')
+            // Encoded separators and dot segments are server-dependent and
+            // can turn a prefix-looking path into another route after decode.
+            || path_prefix.contains('%')
+        {
+            return Err(shape());
+        }
+        let host = url.host().ok_or_else(shape)?;
+        let host = match host {
+            url::Host::Domain(host) => host.to_string(),
+            url::Host::Ipv4(host) => host.to_string(),
+            url::Host::Ipv6(host) => format!("[{host}]"),
+        };
+        let port = url.port_or_known_default().ok_or_else(shape)?;
+        Ok(Self {
+            origin: serialize_url_origin(&url),
+            path_prefix: path_prefix.to_string(),
+            host_port: format!("{host}:{port}"),
+        })
+    }
+
+    pub fn allows(&self, raw_url: &str) -> bool {
+        let Ok(url) = url::Url::parse(raw_url) else {
+            return false;
+        };
+        if !matches!(url.scheme(), "http" | "https")
+            || url.username() != ""
+            || url.password().is_some()
+            || url.path().contains('%')
+            || url.path().contains('\\')
+        {
+            return false;
+        }
+        serialize_url_origin(&url) == self.origin && url.path().starts_with(&self.path_prefix)
+    }
+
+    pub fn origin(&self) -> &str {
+        &self.origin
+    }
+
+    pub fn path_prefix(&self) -> &str {
+        &self.path_prefix
+    }
+
+    pub fn host_port(&self) -> &str {
+        &self.host_port
+    }
+
+    pub fn as_config_value(&self) -> String {
+        format!("{}{}", self.origin, self.path_prefix)
+    }
+}
+
+fn serialize_url_origin(url: &url::Url) -> String {
+    let Some(host) = url.host() else {
+        return String::new();
+    };
+    let host = match host {
+        url::Host::Domain(host) => host.to_string(),
+        url::Host::Ipv4(host) => host.to_string(),
+        url::Host::Ipv6(host) => format!("[{host}]"),
+    };
+    let Some(port) = url.port_or_known_default() else {
+        return String::new();
+    };
+    format!("{}://{host}:{port}", url.scheme())
+}
+
+/// Return only an HTTP(S) or WebSocket(S) URL's scheme, host, and effective
+/// port. An opaque or malformed URL becomes an empty string rather than
+/// echoing its input.
+pub fn origin_only_url(raw_url: &str) -> String {
+    url::Url::parse(raw_url)
+        .ok()
+        .filter(|url| matches!(url.scheme(), "http" | "https" | "ws" | "wss"))
+        .map(|url| serialize_url_origin(&url))
+        .filter(|origin| !origin.is_empty())
+        .unwrap_or_default()
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct WorkerConfig {
@@ -370,6 +486,10 @@ pub struct WorkerConfig {
     /// Each entry is an exact `caller.worker_name`; an empty list disables
     /// per-tab upstream proxies.
     pub proxy_callers: Vec<String>,
+    /// Exact origin plus path prefixes the named callers may request for a
+    /// single browser tab. This never changes the host filter's host:port
+    /// block; allowed requests are fetched inside the worker and fulfilled.
+    pub host_exceptions: BTreeMap<String, Vec<String>>,
     /// Optional function that chooses the route for filtered traffic without
     /// an upstream proxy. It receives `{ host }` and returns an engine, route,
     /// or refusal decision. Calls fail closed when it errors or times out.
@@ -424,6 +544,7 @@ impl Default for WorkerConfig {
             allow_attach: false,
             allowed_proxies: Vec::new(),
             proxy_callers: Vec::new(),
+            host_exceptions: BTreeMap::new(),
             route_resolver: None,
             block_host_networks: true,
             allow_host_networks: Vec::new(),
@@ -481,6 +602,39 @@ impl WorkerConfig {
                     "proxy_callers[{index}] must be a caller name without whitespace"
                 ));
             }
+        }
+        for (caller, entries) in &self.host_exceptions {
+            if caller.is_empty() || caller.chars().any(char::is_whitespace) {
+                return Err(
+                    "host_exceptions caller keys must be worker names without whitespace"
+                        .to_string(),
+                );
+            }
+            if entries.is_empty() {
+                return Err("host_exceptions entries must not be empty".to_string());
+            }
+            let mut normalized = std::collections::BTreeSet::new();
+            for entry in entries {
+                let rule = HostExceptionRule::parse(entry)
+                    .map_err(|e| format!("host_exceptions[{caller}]: {e}"))?;
+                if !normalized.insert(rule.as_config_value()) {
+                    return Err(format!(
+                        "host_exceptions[{caller}] contains a duplicate entry"
+                    ));
+                }
+                if self.allow_host_networks.iter().any(|allowed| {
+                    crate::network_filter::normalize_host_port(allowed)
+                        .is_ok_and(|allowed| allowed == rule.host_port())
+                }) {
+                    return Err(
+                        "host_exceptions cannot share a destination with allow_host_networks"
+                            .to_string(),
+                    );
+                }
+            }
+        }
+        if !self.host_exceptions.is_empty() && !self.block_host_networks {
+            return Err("host_exceptions require block_host_networks: true".to_string());
         }
         if let Some(function_id) = &self.route_resolver
             && (function_id.trim() != function_id
@@ -624,6 +778,7 @@ mod tests {
         assert!(c.block_host_networks);
         assert!(c.allow_host_networks.is_empty());
         assert!(c.proxy_callers.is_empty());
+        assert!(c.host_exceptions.is_empty());
         assert!(c.route_resolver.is_none());
         assert_eq!(c.max_snapshot_nodes, 2_000);
         assert!(c.default_origin_policy.is_none());
@@ -691,6 +846,68 @@ mod tests {
             serde_json::json!({"allow_host_networks": ["localhost"]}),
             serde_json::json!({"proxy_callers": [" "]}),
             serde_json::json!({"route_resolver": "not-a-function"}),
+        ] {
+            assert!(WorkerConfig::from_json(&invalid).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn host_exceptions_are_exact_origin_path_prefixes() {
+        let config = WorkerConfig::from_json(&serde_json::json!({
+            "host_exceptions": {
+                "connect": ["https://hub.example.test:3111/connect/"]
+            }
+        }))
+        .unwrap();
+        let rule = HostExceptionRule::parse(&config.host_exceptions["connect"][0]).unwrap();
+        assert_eq!(rule.origin(), "https://hub.example.test:3111");
+        assert_eq!(rule.path_prefix(), "/connect/");
+        assert!(rule.allows("https://hub.example.test:3111/connect/start"));
+        assert!(
+            rule.allows(
+                "https://hub.example.test:3111/connect/callback?code=private&state=private"
+            )
+        );
+        for refused in [
+            "https://hub.example.test:3111/connect",
+            "https://hub.example.test:3111/mcp",
+            "https://hub.example.test:3112/connect/start",
+            "https://other.example.test:3111/connect/start",
+            "https://hub.example.test:3111/connect%2f..%2fmcp",
+        ] {
+            assert!(!rule.allows(refused), "{refused}");
+        }
+
+        for invalid in [
+            "hub.example.test:3111",
+            "3111",
+            "https://*.example.test/connect/",
+            "https://hub.example.test:3111",
+            "https://hub.example.test:3111/",
+            "https://user:secret@hub.example.test:3111/connect/",
+            "https://hub.example.test:3111/connect/?query=yes",
+            "https://hub.example.test:3111/connect/#fragment",
+        ] {
+            let error = HostExceptionRule::parse(invalid).unwrap_err();
+            assert!(!error.contains("secret"), "{error}");
+            assert!(error.contains("exact http(s) origin"), "{error}");
+        }
+    }
+
+    #[test]
+    fn host_exception_config_rejects_filter_bypasses_and_malformed_entries() {
+        for invalid in [
+            serde_json::json!({
+                "host_exceptions": {"connect": ["https://hub.example.test:3111/connect/"]},
+                "block_host_networks": false
+            }),
+            serde_json::json!({
+                "host_exceptions": {"connect": ["https://hub.example.test:3111/connect/"]},
+                "allow_host_networks": ["hub.example.test:3111"]
+            }),
+            serde_json::json!({"host_exceptions": {"connect": []}}),
+            serde_json::json!({"host_exceptions": {"bad caller": ["https://hub.example.test/connect/"]}}),
+            serde_json::json!({"host_exceptions": {"connect": ["http://hub.example.test/connect/", "http://HUB.example.test:80/connect/"]}}),
         ] {
             assert!(WorkerConfig::from_json(&invalid).is_err(), "{invalid}");
         }
@@ -1030,6 +1247,7 @@ mod tests {
         assert!(props.get("block_host_networks").is_some());
         assert!(props.get("allow_host_networks").is_some());
         assert!(props.get("proxy_callers").is_some());
+        assert!(props.get("host_exceptions").is_some());
         assert!(props.get("route_resolver").is_some());
         assert!(props.get("default_origin_policy").is_some());
         assert!(props.get("origin_policies").is_some());

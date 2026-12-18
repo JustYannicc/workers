@@ -6,8 +6,8 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::config::{WorkerConfig, normalize_proxy};
-use crate::session::{TabProxy, proxy_engine_check};
+use crate::config::{HostExceptionRule, WorkerConfig, normalize_proxy};
+use crate::session::{HostException, TabProxy, proxy_engine_check};
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct StartInput {
@@ -52,6 +52,10 @@ pub struct StartInput {
     /// until stopped (what the console does).
     #[serde(default)]
     pub ttl_ms: Option<u64>,
+    /// Per-tab exception to the host-network block. Every entry must match
+    /// this caller's operator-configured `host_exceptions` list.
+    #[serde(default)]
+    pub allow: Option<Vec<String>>,
     /// Whether consoles pop a live preview of the new tab (default true).
     /// The console's own tab controls pass `false`: the page that opened
     /// the tab already shows it, in every console window. Agents leave it.
@@ -98,6 +102,11 @@ pub struct SessionInfo {
     pub read_only: bool,
     /// Private tab: nothing persisted, closes instead of sleeping.
     pub incognito: bool,
+    /// True when this tab has a caller-scoped host-network exception.
+    pub host_exception: bool,
+    /// The only worker allowed to use a tab with a host exception.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host_exception_starter: Option<String>,
     /// True while the tab has its page open. A sleeping tab (false) is
     /// listed and usable; the next call on it reopens the page at `url`.
     pub active: bool,
@@ -210,6 +219,54 @@ pub fn check_scheme(cfg: &WorkerConfig, raw_url: &str) -> Result<(), String> {
             cfg.allowed_schemes.join(", ")
         ))
     }
+}
+
+pub const HOST_EXCEPTION_CALLER_ERROR: &str =
+    "per-tab host exceptions require the invocation caller to be listed in `host_exceptions`";
+pub const HOST_EXCEPTION_ALLOW_ERROR: &str =
+    "allow entry is not listed for the invocation caller in `host_exceptions`";
+
+/// Check the invocation's per-tab grant against the operator's caller list.
+/// All errors are generic: refused values can contain credentials.
+pub fn check_host_exception(
+    cfg: &WorkerConfig,
+    allow: Option<&[String]>,
+    caller: Option<&str>,
+) -> Result<Option<HostException>, String> {
+    let Some(entries) = allow else {
+        return Ok(None);
+    };
+    let Some(caller) = caller.filter(|caller| cfg.host_exceptions.contains_key(*caller)) else {
+        return Err(HOST_EXCEPTION_CALLER_ERROR.to_string());
+    };
+    if entries.is_empty() {
+        return Err("allow must contain at least one host exception path prefix".to_string());
+    }
+
+    let configured = cfg
+        .host_exceptions
+        .get(caller)
+        .expect("caller checked against host_exceptions")
+        .iter()
+        .map(|entry| HostExceptionRule::parse(entry))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| "browser host_exceptions config is invalid".to_string())?;
+    let mut rules = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let rule = HostExceptionRule::parse(entry).map_err(|_| {
+            "allow entries must be exact origin plus slash-terminated path prefixes".to_string()
+        })?;
+        if !configured.iter().any(|allowed| allowed == &rule) {
+            return Err(HOST_EXCEPTION_ALLOW_ERROR.to_string());
+        }
+        if !rules.contains(&rule) {
+            rules.push(rule);
+        }
+    }
+    Ok(Some(HostException {
+        starter: caller.to_string(),
+        rules,
+    }))
 }
 
 #[cfg(test)]
@@ -365,6 +422,42 @@ mod tests {
         .unwrap_err();
         assert!(error.contains("credentials"), "{error}");
         assert!(!error.contains("s3cret"), "{error}");
+    }
+
+    #[test]
+    fn a_host_exception_needs_an_operator_listed_caller_and_exact_entry() {
+        let allow = vec!["https://hub.example.test:3111/connect/".to_string()];
+        let cfg = WorkerConfig {
+            host_exceptions: std::collections::BTreeMap::from([(
+                "connect".to_string(),
+                allow.clone(),
+            )]),
+            ..WorkerConfig::default()
+        };
+        assert_eq!(
+            check_host_exception(&cfg, Some(&allow), None).unwrap_err(),
+            HOST_EXCEPTION_CALLER_ERROR
+        );
+        assert_eq!(
+            check_host_exception(&cfg, Some(&allow), Some("agent")).unwrap_err(),
+            HOST_EXCEPTION_CALLER_ERROR
+        );
+        assert_eq!(
+            check_host_exception(
+                &cfg,
+                Some(&["https://hub.example.test:3111/mcp/".to_string()]),
+                Some("connect"),
+            )
+            .unwrap_err(),
+            HOST_EXCEPTION_ALLOW_ERROR
+        );
+        assert!(
+            check_host_exception(&cfg, None, Some("agent"))
+                .unwrap()
+                .is_none()
+        );
+        let exception = check_host_exception(&cfg, Some(&allow), Some("connect")).unwrap();
+        assert_eq!(exception.unwrap().starter, "connect");
     }
 
     #[test]

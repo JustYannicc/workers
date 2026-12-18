@@ -129,6 +129,54 @@ visited pages, back/forward stack) and come back after a worker restart.
 
 ## Host network filtering
 
+### Connect sign-in exception
+
+**host_exceptions** grants a named worker a narrow path on a protected hub
+origin. For example:
+
+~~~yaml
+host_exceptions:
+  connect:
+    - "https://hub.example.test:3111/connect/"
+~~~
+
+An entry names one exact scheme, host, port and non-root path prefix ending
+in /. Hosts, ports and wildcards alone are refused. **connect** must pass the
+same configured entry in browser::sessions::start:
+
+~~~json
+{
+  "url": "https://hub.example.test:3111/connect/start",
+  "allow": ["https://hub.example.test:3111/connect/"]
+}
+~~~
+
+The browser pauses requests in that tab, fetches only a listed origin and
+path itself, and gives the response back to Chromium. Redirects return to
+Chromium, where each next path is checked again. Requests outside the listed
+prefix, other ports, and WebSockets are not fulfilled by the worker; the
+existing host filter still refuses them when they target a protected hub
+address. Request bodies are capped at 1 MiB, response bodies at 2 MiB, and
+each fetch at 8 seconds.
+
+An exception tab is owned by the worker that started it and cannot be
+attached to. It can use the regular shared profile, which is the default, so
+the person's existing sign-ins work; incognito: true remains available.
+The tab itself is kept in memory only. Stopping it closes that tab and keeps
+the shared profile and its cookies.
+
+An exception tab's session and tab lists, events, network history, titles,
+errors and logs expose only scheme://host:port; paths, queries and
+fragments are removed. Invocation traces omit payloads so the URL passed to
+sessions::start does not put a callback code in the trace.
+
+When allow is present, the invocation caller must be listed in
+host_exceptions, and every entry must exactly match that caller's list.
+The refused-call errors are:
+
+- per-tab host exceptions require the invocation caller to be listed in `host_exceptions`
+- allow entry is not listed for the invocation caller in `host_exceptions`
+
 ### Migration from earlier browser versions
 
 `block_host_networks` now defaults to `true`, so interactive Chromium refuses

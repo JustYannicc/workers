@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use arc_swap::ArcSwap;
@@ -197,7 +197,10 @@ fn parse_host_port(raw: &str) -> Result<HostPort, String> {
 
 #[derive(Clone)]
 enum SettingsSource {
-    Shared(SharedConfig),
+    Shared {
+        config: SharedConfig,
+        host_exception_seen: Arc<std::sync::atomic::AtomicBool>,
+    },
     Fixed(FilterSettings),
 }
 
@@ -336,6 +339,7 @@ struct RouteSelection {
 pub struct NetworkFilter {
     address: SocketAddr,
     refusals: Arc<AtomicU64>,
+    host_exception_seen: Option<Arc<AtomicBool>>,
     stop: Option<oneshot::Sender<()>>,
     task: JoinHandle<()>,
     refresh_task: JoinHandle<()>,
@@ -348,8 +352,13 @@ impl NetworkFilter {
         upstream: Option<&str>,
         bypass: Option<&str>,
     ) -> Result<Arc<Self>, String> {
+        let host_exception_seen =
+            Arc::new(AtomicBool::new(!config.load().host_exceptions.is_empty()));
         Self::start(
-            SettingsSource::Shared(config),
+            SettingsSource::Shared {
+                config,
+                host_exception_seen,
+            },
             upstream,
             bypass,
             None,
@@ -404,6 +413,13 @@ impl NetworkFilter {
         )));
         let upstream = upstream.map(UpstreamProxy::parse).transpose()?;
         let refusals = Arc::new(AtomicU64::new(0));
+        let host_exception_seen = match &settings {
+            SettingsSource::Shared {
+                host_exception_seen,
+                ..
+            } => Some(host_exception_seen.clone()),
+            SettingsSource::Fixed(_) => None,
+        };
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
             .await
             .map_err(|error| format!("starting browser host network filter: {error}"))?;
@@ -450,6 +466,7 @@ impl NetworkFilter {
         Ok(Arc::new(Self {
             address,
             refusals,
+            host_exception_seen,
             stop: Some(stop),
             task,
             refresh_task,
@@ -462,6 +479,14 @@ impl NetworkFilter {
 
     pub fn refusals(&self) -> u64 {
         self.refusals.load(Ordering::Relaxed)
+    }
+
+    /// Keep host destinations blocked for this browser process after an
+    /// exception tab has been granted, even if its config entry is removed.
+    pub(crate) fn retain_host_block(&self) {
+        if let Some(host_exception_seen) = &self.host_exception_seen {
+            host_exception_seen.store(true, Ordering::Relaxed);
+        }
     }
 
     pub fn is_running(&self) -> bool {
@@ -494,9 +519,17 @@ struct FilterRuntime {
 impl FilterRuntime {
     fn settings(&self) -> FilterSettings {
         match &self.settings {
-            SettingsSource::Shared(config) => {
+            SettingsSource::Shared {
+                config,
+                host_exception_seen,
+            } => {
                 let config = config.load();
-                FilterSettings::from_config(&config)
+                if !config.host_exceptions.is_empty() {
+                    host_exception_seen.store(true, Ordering::Relaxed);
+                }
+                let mut settings = FilterSettings::from_config(&config);
+                settings.block_host_networks |= host_exception_seen.load(Ordering::Relaxed);
+                settings
             }
             SettingsSource::Fixed(settings) => settings.clone(),
         }

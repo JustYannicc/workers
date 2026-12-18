@@ -555,11 +555,101 @@ fn origin_of(url: &str) -> Option<String> {
 
 /// The tab's live session, waking it if it sleeps: any call is a selection.
 async fn get_session(sessions: &Arc<Sessions>, id: &str) -> Result<Arc<Session>, Error> {
+    ensure_session_owner(sessions, id)?;
     sessions.activate(id).await.map_err(handler_err)
+}
+
+fn ensure_session_owner(sessions: &Sessions, id: &str) -> Result<(), Error> {
+    let Some(tab) = sessions.tab(id) else {
+        return Ok(());
+    };
+    let Some(exception) = &tab.host_exception else {
+        return Ok(());
+    };
+    let caller = iii_sdk::current_invocation()
+        .and_then(|invocation| invocation.caller)
+        .and_then(|caller| caller.worker_name);
+    if caller.as_deref() == Some(exception.starter.as_str()) {
+        Ok(())
+    } else {
+        Err(handler_err(
+            "this host-exception tab may only be used by its starting worker",
+        ))
+    }
+}
+
+fn redact_optional_text(tab: &Tab, value: &mut Option<String>) {
+    if let Some(value) = value {
+        *value = tab.reported_text(value);
+    }
+}
+
+fn redact_elements(tab: &Tab, page: &mut elements::ElementsOutput) {
+    page.url = tab.reported_url(&page.url);
+    page.title = tab.reported_text(&page.title);
+    page.text = tab.reported_text(&page.text);
+    for element in &mut page.elements {
+        element.label = tab.reported_text(&element.label);
+        redact_optional_text(tab, &mut element.value);
+        redact_optional_text(tab, &mut element.checked);
+        redact_optional_text(tab, &mut element.selected);
+        redact_optional_text(tab, &mut element.expanded);
+        redact_optional_text(tab, &mut element.name);
+        redact_optional_text(tab, &mut element.autocomplete);
+        element.options = element
+            .options
+            .iter()
+            .map(|value| tab.reported_text(value))
+            .collect();
+    }
+}
+
+fn redact_dom(tab: &Tab, node: &mut dom::DomNode) {
+    node.tag = tab.reported_text(&node.tag);
+    redact_optional_text(tab, &mut node.id);
+    redact_optional_text(tab, &mut node.classes);
+    redact_optional_text(tab, &mut node.text);
+    for child in &mut node.children {
+        redact_dom(tab, child);
+    }
+}
+
+fn redact_execute(tab: &Tab, output: &mut execute::ExecuteOutput) {
+    output.result = output.result.as_ref().map(|value| tab.reported_json(value));
+    output.error = output
+        .error
+        .as_deref()
+        .map(|error| tab.reported_text(error));
+    output.logs = output
+        .logs
+        .iter()
+        .map(|line| tab.reported_text(line))
+        .collect();
+    output.state = tab.reported_json(&output.state);
+}
+
+fn redact_run(tab: &Tab, output: &mut run::RunOutput) {
+    redact_optional_text(tab, &mut output.reason);
+    for step in &mut output.steps {
+        step.operation = tab.reported_text(&step.operation);
+        redact_optional_text(tab, &mut step.label);
+        redact_optional_text(tab, &mut step.option);
+        redact_optional_text(tab, &mut step.error);
+    }
+    if let Some(needs_text) = &mut output.needs_text {
+        needs_text.label = tab.reported_text(&needs_text.label);
+        needs_text.input_keys = needs_text
+            .input_keys
+            .iter()
+            .map(|key| tab.reported_text(key))
+            .collect();
+    }
+    redact_elements(tab, &mut output.page);
 }
 
 /// The tab record, live or asleep.
 fn get_tab(sessions: &Sessions, id: &str) -> Result<Arc<Tab>, Error> {
+    ensure_session_owner(sessions, id)?;
     sessions.tab(id).ok_or_else(|| {
         handler_err(format!(
             "unknown session '{id}'; list tabs with browser::sessions::list"
@@ -651,23 +741,30 @@ fn register_sessions_start(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
             let sx = sx.clone();
             async move {
                 let incognito = req.incognito.unwrap_or(false);
-                let proxy = {
+                let caller = iii_sdk::current_invocation()
+                    .and_then(|invocation| invocation.caller)
+                    .and_then(|caller| caller.worker_name);
+                let (proxy, host_exception) = {
                     let config = sx.config.load();
                     if let Some(url) = &req.url {
                         sessions::check_scheme(&config, url).map_err(handler_err)?;
                         ensure_origin_permission(&config, url, OriginPermission::Access)?;
                     }
-                    sessions::check_proxy(
+                    let host_exception = sessions::check_host_exception(
+                        &config,
+                        req.allow.as_deref(),
+                        caller.as_deref(),
+                    )
+                    .map_err(handler_err)?;
+                    let proxy = sessions::check_proxy(
                         &config,
                         incognito,
                         req.proxy.as_deref(),
                         req.proxy_bypass.as_deref(),
-                        iii_sdk::current_invocation()
-                            .and_then(|invocation| invocation.caller)
-                            .and_then(|caller| caller.worker_name)
-                            .as_deref(),
+                        caller.as_deref(),
                     )
-                    .map_err(handler_err)?
+                    .map_err(handler_err)?;
+                    (proxy, host_exception)
                 };
                 let (session, error, timed_out) = sx
                     .open(OpenRequest {
@@ -677,6 +774,7 @@ fn register_sessions_start(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                         incognito,
                         ttl_ms: req.ttl_ms,
                         proxy,
+                        host_exception,
                     })
                     .await
                     .map_err(handler_err)?;
@@ -687,6 +785,7 @@ fn register_sessions_start(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     .ok()
                     .flatten()
                     .unwrap_or_else(|| "about:blank".to_string());
+                let url = session.tab.reported_url(&url);
                 sx.emitter
                     .emit(
                         EventKind::SessionStarted,
@@ -767,6 +866,11 @@ fn register_sessions_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                             headless,
                             read_only: tab.read_only,
                             incognito: tab.incognito,
+                            host_exception: tab.host_exception.is_some(),
+                            host_exception_starter: tab
+                                .host_exception
+                                .as_ref()
+                                .map(|exception| exception.starter.clone()),
                             active: live.is_some(),
                             ttl_ms: tab.ttl_ms,
                             created_ms: tab.created_ms,
@@ -791,6 +895,7 @@ fn register_sessions_stop(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         RegisterFunction::new_async(move |req: sessions::StopInput| {
             let sx = sx.clone();
             async move {
+                ensure_session_owner(&sx, &req.session_id)?;
                 let was_running = sx.stop(&req.session_id, "stopped").await;
                 Ok::<_, Error>(sessions::StopOutput {
                     ok: true,
@@ -841,6 +946,7 @@ fn register_sessions_attach(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     .ok()
                     .flatten()
                     .unwrap_or_else(|| "about:blank".to_string());
+                let url = session.tab.reported_url(&url);
                 sx.emitter
                     .emit(
                         EventKind::SessionStarted,
@@ -874,10 +980,26 @@ fn register_tabs_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         RegisterFunction::new_async(move |req: attach::TabsListInput| {
             let sx = sx.clone();
             async move {
-                if !sx.config.load().allow_attach {
+                if sx
+                    .list_tabs()
+                    .iter()
+                    .any(|tab| tab.host_exception.is_some())
+                {
+                    return Err(handler_err(
+                        "browser::tabs::list is unavailable while a host-exception tab is open",
+                    ));
+                }
+                let config = sx.config.load_full();
+                if !config.allow_attach {
                     return Err(handler_err(
                         "attach mode is disabled; set `allow_attach: true` in the browser worker \
                          config to inspect a running browser's tabs.",
+                    ));
+                }
+                if config.block_host_networks || config.route_resolver.is_some() {
+                    return Err(handler_err(
+                        "browser::tabs::list cannot inspect an external browser while the host \
+                         network filter or route resolver is enabled",
                     ));
                 }
                 let tabs = sx.remote_tabs(&req.cdp_url).await.map_err(handler_err)?;
@@ -912,10 +1034,15 @@ fn register_navigate(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 if let Some(policy_error) = session.take_navigation_error() {
                     return Err(handler_err(policy_error));
                 }
-                let outcome = navigation.map_err(handler_err)?;
-                let (error, timed_out) = (outcome.error, outcome.timed_out);
+                let outcome =
+                    navigation.map_err(|error| handler_err(session.tab.reported_text(&error)))?;
+                let (error, timed_out) = (
+                    outcome.error.map(|error| session.tab.reported_text(&error)),
+                    outcome.timed_out,
+                );
 
                 let url = session.page.url().await.ok().flatten().unwrap_or(req.url);
+                let url = session.tab.reported_url(&url);
                 // A url that was a file left the tab on its page: nothing to
                 // commit, and no title to read (the page is reloading, see
                 // `release_after_download`).
@@ -925,7 +1052,13 @@ fn register_navigate(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let title = if timed_out || downloaded {
                     None
                 } else {
-                    session.page.get_title().await.ok().flatten()
+                    session
+                        .page
+                        .get_title()
+                        .await
+                        .ok()
+                        .flatten()
+                        .map(|title| session.tab.reported_text(&title))
                 };
                 if !downloaded {
                     session.tab.commit_location(&url, title.as_deref());
@@ -965,13 +1098,30 @@ fn register_snapshot(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     .page
                     .execute(cdp_ax::GetFullAxTreeParams::default())
                     .await
-                    .map_err(|e| handler_err(format!("accessibility tree failed: {e}")))?;
+                    .map_err(|e| {
+                        handler_err(
+                            session
+                                .tab
+                                .reported_text(&format!("accessibility tree failed: {e}")),
+                        )
+                    })?;
 
-                let result = crate::snapshot::serialize(
+                let mut result = crate::snapshot::serialize(
                     &tree.nodes,
                     cfg.max_snapshot_nodes as usize,
                     &session.tab.ref_counter,
                 );
+                result.tree = session.tab.reported_text(&result.tree);
+                result.keys = result
+                    .keys
+                    .iter()
+                    .map(|line| session.tab.reported_text(line))
+                    .collect();
+                result.lines = result
+                    .lines
+                    .iter()
+                    .map(|line| session.tab.reported_text(line))
+                    .collect();
                 session.append_refs(result.refs);
 
                 // Swap in this snapshot's keys as the next diff baseline,
@@ -1001,7 +1151,14 @@ fn register_snapshot(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 };
 
                 let url = session.page.url().await.ok().flatten().unwrap_or_default();
-                let title = session.page.get_title().await.ok().flatten();
+                let url = session.tab.reported_url(&url);
+                let title = session
+                    .page
+                    .get_title()
+                    .await
+                    .ok()
+                    .flatten()
+                    .map(|title| session.tab.reported_text(&title));
                 Ok::<_, Error>(snapshot::SnapshotOutput {
                     url,
                     title,
@@ -1085,9 +1242,16 @@ fn register_screenshot(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     let _ = session.page.execute(session.device_metrics()).await;
                 }
                 drop(emulation);
-                let bytes = shot.map_err(|e| handler_err(format!("screenshot failed: {e}")))?;
+                let bytes = shot.map_err(|e| {
+                    handler_err(
+                        session
+                            .tab
+                            .reported_text(&format!("screenshot failed: {e}")),
+                    )
+                })?;
 
                 let url = session.page.url().await.ok().flatten().unwrap_or_default();
+                let url = session.tab.reported_url(&url);
                 let size = bytes.len();
                 Ok::<_, Error>(screenshot::ScreenshotOutput {
                     content: vec![
@@ -1283,6 +1447,7 @@ async fn observe(session: &Session) -> Result<elements::ElementsOutput, Error> {
     let mut out: elements::ElementsOutput = serde_json::from_value(value)
         .map_err(|e| handler_err(format!("elements returned an unexpected shape: {e}")))?;
     out.generation = session.generation();
+    redact_elements(&session.tab, &mut out);
     Ok(out)
 }
 
@@ -1728,7 +1893,9 @@ fn register_run(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let provider = crate::judge::session_provider();
                 let out = drive(&bus, &session, &req, budget, provider.as_deref()).await;
                 session.touch();
-                out
+                let mut out = out?;
+                redact_run(&session.tab, &mut out);
+                Ok(out)
             }
         })
         .description(RUN_DESC),
@@ -1993,11 +2160,11 @@ fn register_evaluate(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     Ok(Err(e)) => evaluate::EvaluateOutput {
                         ok: false,
                         value: None,
-                        error: Some(e.to_string()),
+                        error: Some(session.tab.reported_text(&e.to_string())),
                     },
                     Ok(Ok(result)) => evaluate::EvaluateOutput {
                         ok: true,
-                        value: result.value().cloned(),
+                        value: result.value().map(|value| session.tab.reported_json(value)),
                         error: None,
                     },
                 };
@@ -2054,7 +2221,7 @@ fn register_execute(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 };
                 let response = match evaluated {
                     Err(_) => {
-                        return Ok::<_, Error>(execute::ExecuteOutput {
+                        let mut output = execute::ExecuteOutput {
                             ok: false,
                             result: None,
                             error: Some(format!(
@@ -2063,7 +2230,9 @@ fn register_execute(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                             )),
                             logs: Vec::new(),
                             state: current_state(),
-                        });
+                        };
+                        redact_execute(&session.tab, &mut output);
+                        return Ok(output);
                     }
                     Ok(Err(e)) => {
                         let text = e.to_string();
@@ -2073,25 +2242,29 @@ fn register_execute(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                         } else {
                             ""
                         };
-                        return Ok(execute::ExecuteOutput {
+                        let mut output = execute::ExecuteOutput {
                             ok: false,
                             result: None,
                             error: Some(format!("script failed: {text}{hint}")),
                             logs: Vec::new(),
                             state: current_state(),
-                        });
+                        };
+                        redact_execute(&session.tab, &mut output);
+                        return Ok(output);
                     }
                     Ok(Ok(r)) => r,
                 };
 
                 if let Some(details) = &response.exception_details {
-                    return Ok(execute::ExecuteOutput {
+                    let mut output = execute::ExecuteOutput {
                         ok: false,
                         result: None,
                         error: Some(format!("script threw: {}", details.text)),
                         logs: Vec::new(),
                         state: current_state(),
-                    });
+                    };
+                    redact_execute(&session.tab, &mut output);
+                    return Ok(output);
                 }
                 let raw = response
                     .result
@@ -2101,7 +2274,7 @@ fn register_execute(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     .and_then(|v| v.as_str())
                     .ok_or_else(|| handler_err("script returned no envelope"))?;
                 if raw.len() > execute::MAX_ENVELOPE_BYTES {
-                    return Ok(execute::ExecuteOutput {
+                    let mut output = execute::ExecuteOutput {
                         ok: false,
                         result: None,
                         error: Some(format!(
@@ -2111,22 +2284,26 @@ fn register_execute(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                         )),
                         logs: Vec::new(),
                         state: current_state(),
-                    });
+                    };
+                    redact_execute(&session.tab, &mut output);
+                    return Ok(output);
                 }
                 let envelope: execute::Envelope = serde_json::from_str(raw)
                     .map_err(|e| handler_err(format!("script envelope did not parse: {e}")))?;
+                let state = session.tab.reported_json(&envelope.state);
 
-                if envelope.state.is_object() {
-                    *session.exec_state.lock().unwrap_or_else(|p| p.into_inner()) =
-                        envelope.state.clone();
+                if state.is_object() {
+                    *session.exec_state.lock().unwrap_or_else(|p| p.into_inner()) = state.clone();
                 }
-                Ok(execute::ExecuteOutput {
+                let mut output = execute::ExecuteOutput {
                     ok: envelope.ok,
                     result: envelope.result,
                     error: envelope.error,
                     logs: envelope.logs,
-                    state: envelope.state,
-                })
+                    state,
+                };
+                redact_execute(&session.tab, &mut output);
+                Ok(output)
             }
         })
         .description(EXECUTE_DESC),
@@ -2225,6 +2402,7 @@ fn register_handoff(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     .await;
                 session.touch();
                 let url = session.page.url().await.ok().flatten().unwrap_or_default();
+                let url = session.tab.reported_url(&url);
                 Ok::<_, Error>(handoff::HandoffOutput {
                     confirmed: via == "confirm_call" || via == "in_page",
                     handoff_id,
@@ -2660,6 +2838,7 @@ fn register_pick_stop(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         RegisterFunction::new_async(move |req: pick::PickStopInput| {
             let sx = sx.clone();
             async move {
+                ensure_session_owner(&sx, &req.session_id)?;
                 if let Some(session) = sx.get(&req.session_id) {
                     session.touch();
                     let _ = session
@@ -2691,11 +2870,12 @@ async fn evaluate_json(
         .page
         .evaluate(script)
         .await
-        .map_err(|e| handler_err(format!("{what} failed: {e}")))?;
-    evaluated
+        .map_err(|e| handler_err(session.tab.reported_text(&format!("{what} failed: {e}"))))?;
+    let value = evaluated
         .value()
         .cloned()
-        .ok_or_else(|| handler_err(format!("{what} returned nothing")))
+        .ok_or_else(|| handler_err(format!("{what} returned nothing")))?;
+    Ok(session.tab.reported_json(&value))
 }
 
 fn register_find_in_page(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
@@ -2824,6 +3004,7 @@ fn register_pdf(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     )));
                 }
                 let url = session.page.url().await.ok().flatten().unwrap_or_default();
+                let url = session.tab.reported_url(&url);
                 let title = session
                     .page
                     .get_title()
@@ -2831,6 +3012,7 @@ fn register_pdf(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     .ok()
                     .flatten()
                     .unwrap_or_default();
+                let title = session.tab.reported_text(&title);
                 Ok::<_, Error>(pdf::PdfOutput {
                     ok: true,
                     size_bytes: bytes.len() as u64,
@@ -3538,6 +3720,7 @@ fn register_history(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     (false, _) => {}
                 }
                 let url = session.page.url().await.ok().flatten().unwrap_or_default();
+                let url = session.tab.reported_url(&url);
                 if moved {
                     let title = session.page.get_title().await.ok().flatten();
                     session.tab.commit_location(&url, title.as_deref());
@@ -3647,8 +3830,9 @@ fn register_dom_read(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 };
 
                 let mut budget = dom::MAX_DOM_NODES;
-                let root = convert_dom_node(&session, &node, &mut budget)
+                let mut root = convert_dom_node(&session, &node, &mut budget)
                     .ok_or_else(|| handler_err("document root is empty"))?;
+                redact_dom(&session.tab, &mut root);
                 Ok::<_, Error>(dom::DomReadOutput {
                     root,
                     truncated: budget == 0,
@@ -3940,6 +4124,7 @@ fn register_screencast_stop(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         RegisterFunction::new_async(move |req: frame::ScreencastStopInput| {
             let sx = sx.clone();
             async move {
+                ensure_session_owner(&sx, &req.session_id)?;
                 if let Some(session) = sx.get(&req.session_id) {
                     // Release this viewer; the CDP screencast stops only if
                     // no other consumer (e.g. a recording) remains.

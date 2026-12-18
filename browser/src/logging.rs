@@ -6,8 +6,10 @@
 //! its handler WARN-spams "WS Invalid message" on every such frame — dozens
 //! per page load. The frames are dropped either way (`ignore_invalid_messages`
 //! defaults on; command responses can't fail this way, only events), so the
-//! WARN carries no signal an operator can act on. Demote that module to
-//! `error` unless the operator's RUST_LOG addresses chromiumoxide explicitly.
+//! WARN carries no signal an operator can act on. Also, chromiumoxide logs raw
+//! CDP frames at TRACE and unparsed frames at DEBUG; these can include callback
+//! URLs with one-time codes, so its connection targets stay disabled regardless
+//! of RUST_LOG.
 //!
 //! ponytail: known ceiling — a Network.loadingFailed carrying one of the
 //! Chrome-151 corsError values is still silently dropped before our listener;
@@ -16,9 +18,10 @@
 
 use tracing_subscriber::EnvFilter;
 
-/// The worker's env filter: RUST_LOG (default `info`), with
-/// `chromiumoxide::handler` demoted to `error` unless RUST_LOG mentions
-/// chromiumoxide — an explicit operator directive always wins.
+/// The worker's env filter: RUST_LOG (default `info`), with raw chromiumoxide
+/// connection frames always filtered because CDP messages can carry URLs and
+/// credentials. `chromiumoxide::handler` is demoted to `error` unless RUST_LOG
+/// mentions chromiumoxide.
 pub fn env_filter(rust_log: Option<&str>) -> EnvFilter {
     let mut filter = match rust_log {
         Some(directives) => EnvFilter::new(directives),
@@ -31,7 +34,16 @@ pub fn env_filter(rust_log: Option<&str>) -> EnvFilter {
                 .expect("static directive parses"),
         );
     }
-    filter
+    filter = filter.add_directive(
+        "chromiumoxide::conn=error"
+            .parse()
+            .expect("static directive parses"),
+    );
+    filter.add_directive(
+        "chromiumoxide::conn::raw_ws::parse_errors=error"
+            .parse()
+            .expect("static directive parses"),
+    )
 }
 
 #[cfg(test)]
@@ -66,6 +78,16 @@ mod tests {
             tracing::warn!(target: "chromiumoxide::handler", "WS Invalid message");
             tracing::error!(target: "chromiumoxide::handler", "WS Connection error");
             tracing::warn!(target: "browser::session", "worker warn passes");
+            tracing::debug!(
+                target: "chromiumoxide::conn::raw_ws::parse_errors",
+                msg = "https://hub.test/connect/callback?code=raw-cdp-secret-marker",
+                "Failed to parse raw WS message"
+            );
+            tracing::trace!(
+                target: "chromiumoxide::conn",
+                "Received {:?}",
+                "https://hub.test/connect/callback?code=raw-cdp-secret-marker"
+            );
         });
         let bytes = buffer.0.lock().unwrap().clone();
         String::from_utf8(bytes).unwrap()
@@ -94,6 +116,17 @@ mod tests {
         assert!(
             out.contains("WS Invalid message"),
             "operator's explicit directive was overridden:\n{out}"
+        );
+    }
+
+    #[test]
+    fn raw_cdp_frames_never_reach_logs_even_with_trace_enabled() {
+        let out = captured(env_filter(Some(
+            "trace,chromiumoxide::conn=trace,chromiumoxide::conn::raw_ws::parse_errors=trace",
+        )));
+        assert!(
+            !out.contains("raw-cdp-secret-marker"),
+            "raw CDP payload reached logs:\n{out}"
         );
     }
 }

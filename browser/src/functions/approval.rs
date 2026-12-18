@@ -173,8 +173,10 @@ pub fn register_all(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                             arguments.get("ref").and_then(Value::as_str),
                         ) {
                             (Some(session_id), Some(reference)) => match sessions.get(session_id) {
-                                Some(session) => resolve_target(&session, reference).await,
-                                None => None,
+                                Some(session) if session.tab.host_exception.is_none() => {
+                                    resolve_target(&session, reference).await
+                                }
+                                _ => None,
                             },
                             _ => None,
                         }
@@ -207,7 +209,7 @@ fn page_context(sessions: &Sessions, arguments: &Value) -> PageContext {
     PageContext {
         tab_id: Some(short_id(session_id)),
         url: (!url.is_empty()).then_some(url),
-        title: (!title.trim().is_empty()).then_some(title),
+        title: (tab.host_exception.is_none() && !title.trim().is_empty()).then_some(title),
         incognito: Some(tab.incognito),
     }
 }

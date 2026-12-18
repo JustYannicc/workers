@@ -9,6 +9,7 @@ pub mod configuration;
 pub mod deadline;
 pub mod events;
 pub mod functions;
+pub(crate) mod host_exception;
 pub mod judge;
 pub mod logging;
 pub mod manifest;

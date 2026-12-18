@@ -14,7 +14,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
@@ -31,13 +31,14 @@ use chromiumoxide::cdp::browser_protocol::page as cdp_page;
 use chromiumoxide::cdp::browser_protocol::target as cdp_target;
 use chromiumoxide::cdp::js_protocol::runtime;
 use chromiumoxide::error::CdpError;
+use chromiumoxide::listeners::EventStream;
 use futures::StreamExt;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::config::{
-    BrowserEngine, SharedConfig, WorkerConfig, origin_label, origin_policy_config_key_for,
-    origin_policy_for,
+    BrowserEngine, HostExceptionRule, SharedConfig, WorkerConfig, origin_label, origin_only_url,
+    origin_policy_config_key_for, origin_policy_for,
 };
 use crate::events::{
     Bounds, ConsoleEventPayload, DownloadChangedEvent, Emitter, EventKind, FrameEventPayload,
@@ -54,6 +55,32 @@ const MAX_ARG_LEN: usize = 300;
 const MAX_OUTER_HTML_LEN: usize = 2_000;
 const MAX_PICK_TEXT_LEN: usize = 400;
 const RECENT_ERRORS_IN_PICK: usize = 3;
+
+fn scrub_urls(text: &str) -> String {
+    static URL: OnceLock<regex::Regex> = OnceLock::new();
+    let pattern = URL.get_or_init(|| {
+        regex::Regex::new(r#"(?i)(?:https?|wss?)://[^\s\"'<>]+"#).expect("valid URL pattern")
+    });
+    pattern
+        .replace_all(text, |captures: &regex::Captures<'_>| {
+            let matched = captures.get(0).map_or("", |value| value.as_str());
+            let mut end = matched.len();
+            while end > 0
+                && matches!(
+                    matched.as_bytes()[end - 1],
+                    b'.' | b',' | b';' | b')' | b']' | b'}'
+                )
+            {
+                end -= 1;
+            }
+            format!(
+                "{}{punctuation}",
+                origin_only_url(&matched[..end]),
+                punctuation = &matched[end..]
+            )
+        })
+        .into_owned()
+}
 /// Minimum wall-clock gap between pushed screencast frames (~30fps ceiling).
 /// Chromium emits up to 60; the console cannot show more than this, and each
 /// frame crosses the bus as base64 JSON.
@@ -495,6 +522,9 @@ pub struct Tab {
     /// Bound into an external browser (`sessions::attach`); never persisted
     /// and never put to sleep — inactivity closes it.
     pub attached: bool,
+    /// Per-tab exception to the worker's host-network block. It is never
+    /// persisted; the shared profile remains on disk for regular tabs.
+    pub host_exception: Option<HostException>,
     pub created_ms: i64,
     /// Optional lifetime; the tab closes once this much time passed since
     /// `created_ms`. None = lives until closed.
@@ -560,6 +590,13 @@ pub struct TabProxy {
     pub bypass: Option<String>,
 }
 
+/// The operator-authorized paths and owning worker for one special tab.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostException {
+    pub starter: String,
+    pub rules: Vec<HostExceptionRule>,
+}
+
 /// What `tabs.json` holds per regular tab.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct TabRecord {
@@ -605,6 +642,51 @@ impl Tab {
         self.url.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
+    /// URL fields exposed outside the browser process. Exception tabs expose
+    /// only the effective HTTP(S) or WebSocket(S) origin; OAuth paths and
+    /// queries stay in Chromium and are never kept in the tab record/history.
+    pub fn reported_url(&self, raw_url: &str) -> String {
+        if self.host_exception.is_none() || raw_url == "about:blank" {
+            raw_url.to_string()
+        } else {
+            origin_only_url(raw_url)
+        }
+    }
+
+    /// Remove URL paths and query strings from text captured from Chromium
+    /// or an error path. The exception tab's URL may contain a one-time code.
+    pub fn reported_text(&self, raw_text: &str) -> String {
+        if self.host_exception.is_none() {
+            return raw_text.to_string();
+        }
+        scrub_urls(raw_text)
+    }
+
+    /// Remove full URLs from JSON returned by page scripts. Scripts are
+    /// caller supplied, so an exception tab must not expose its callback URL
+    /// simply because the caller evaluated `location.href`.
+    pub fn reported_json(&self, value: &serde_json::Value) -> serde_json::Value {
+        if self.host_exception.is_none() {
+            return value.clone();
+        }
+        match value {
+            serde_json::Value::String(text) => serde_json::Value::String(self.reported_text(text)),
+            serde_json::Value::Array(values) => serde_json::Value::Array(
+                values
+                    .iter()
+                    .map(|value| self.reported_json(value))
+                    .collect(),
+            ),
+            serde_json::Value::Object(values) => serde_json::Value::Object(
+                values
+                    .iter()
+                    .map(|(key, value)| (self.reported_text(key), self.reported_json(value)))
+                    .collect(),
+            ),
+            _ => value.clone(),
+        }
+    }
+
     pub fn title(&self) -> String {
         self.title.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
@@ -620,7 +702,11 @@ impl Tab {
     /// showed, or not something an `<img>` should load (an oversized or
     /// non-image `data:` URL, a non-http scheme) — that clears the icon.
     pub fn set_favicon(&self, icon: &str) -> bool {
-        let icon = if favicon_ok(icon) { icon } else { "" };
+        let icon = if self.host_exception.is_some() || !favicon_ok(icon) {
+            ""
+        } else {
+            icon
+        };
         let mut current = self.favicon.lock().unwrap_or_else(|p| p.into_inner());
         if *current == icon {
             return false;
@@ -631,10 +717,10 @@ impl Tab {
 
     pub fn set_location(&self, url: &str, title: Option<&str>) {
         if !url.is_empty() {
-            *self.url.lock().unwrap_or_else(|p| p.into_inner()) = url.to_string();
+            *self.url.lock().unwrap_or_else(|p| p.into_inner()) = self.reported_url(url);
         }
         if let Some(title) = title {
-            *self.title.lock().unwrap_or_else(|p| p.into_inner()) = title.to_string();
+            *self.title.lock().unwrap_or_else(|p| p.into_inner()) = self.reported_text(title);
         }
     }
 
@@ -642,17 +728,18 @@ impl Tab {
     /// visit with it when that visit is the current page. False when the
     /// title is what the tab already had.
     pub fn retitle(&self, title: &str) -> bool {
+        let title = self.reported_text(title);
         {
             let mut current = self.title.lock().unwrap_or_else(|p| p.into_inner());
             if *current == title {
                 return false;
             }
-            *current = title.to_string();
+            *current = title.clone();
         }
         let url = self.url();
         let mut history = self.history.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(last) = history.last_mut().filter(|last| last.url == url) {
-            last.title = title.to_string();
+            last.title = title;
         }
         true
     }
@@ -664,22 +751,26 @@ impl Tab {
     /// pump that dies before it gets there (the tab put to sleep right after)
     /// loses nothing.
     pub fn commit_location(&self, url: &str, title: Option<&str>) {
-        self.set_location(url, title);
-        self.record_visit(url, title.unwrap_or_default());
+        let url = self.reported_url(url);
+        let title = title.map(|title| self.reported_text(title));
+        self.set_location(&url, title.as_deref());
+        self.record_visit(&url, title.as_deref().unwrap_or_default());
         self.nav
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .commit(url);
+            .commit(&url);
     }
 
     /// Whether this tab is written to `tabs.json`.
     pub fn persists(&self) -> bool {
-        !self.incognito && !self.attached
+        !self.incognito && !self.attached && self.host_exception.is_none()
     }
 
     /// Record a committed navigation. Consecutive visits to the same URL
     /// collapse (a reload is not a new entry); the buffer is capped.
     pub fn record_visit(&self, url: &str, title: &str) {
+        let url = self.reported_url(url);
+        let title = self.reported_text(title);
         if url.is_empty() || url == "about:blank" {
             return;
         }
@@ -687,15 +778,15 @@ impl Tab {
         if history.last().is_some_and(|last| last.url == url) {
             if let Some(last) = history.last_mut() {
                 if !title.is_empty() {
-                    last.title = title.to_string();
+                    last.title = title.clone();
                 }
                 last.timestamp = now_ms();
             }
             return;
         }
         history.push(HistoryVisit {
-            url: url.to_string(),
-            title: title.to_string(),
+            url,
+            title,
             timestamp: now_ms(),
         });
         let len = history.len();
@@ -713,7 +804,7 @@ impl Tab {
         downloads.push(DownloadRecord {
             guid: guid.to_string(),
             file_name: file_name.to_string(),
-            url: url.to_string(),
+            url: self.reported_url(url),
             state: "in_progress".to_string(),
             received_bytes: 0,
             total_bytes: 0,
@@ -1034,7 +1125,7 @@ impl Session {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if slot.is_none() {
-            *slot = Some(error);
+            *slot = Some(self.tab.reported_text(&error));
         }
     }
 
@@ -1064,7 +1155,7 @@ impl Session {
     pub async fn navigate(&self, url: &str) -> Result<Option<String>, String> {
         self.navigate_page(url)
             .await
-            .map_err(|e| format!("navigation failed: {e}"))
+            .map_err(|e| self.tab.reported_text(&format!("navigation failed: {e}")))
     }
 
     /// `Page.navigate`, handed to chromiumoxide only once it has let go of
@@ -1755,6 +1846,8 @@ pub struct OpenRequest {
     pub ttl_ms: Option<u64>,
     /// Incognito tabs only; checked by `sessions::check_proxy`.
     pub proxy: Option<TabProxy>,
+    /// A narrow, caller-owned exception to the worker's host-network block.
+    pub host_exception: Option<HostException>,
 }
 
 /// The browser: the tab list, the live pages, the shared Chromium process,
@@ -1913,6 +2006,7 @@ impl Sessions {
                 incognito: false,
                 read_only: record.read_only,
                 attached: false,
+                host_exception: None,
                 created_ms: record.created_ms,
                 ttl_ms: record.ttl_ms,
                 last_used_ms: AtomicU64::new(now_ms() as u64),
@@ -2058,6 +2152,7 @@ impl Sessions {
             incognito: request.incognito,
             read_only: request.read_only,
             attached: false,
+            host_exception: request.host_exception,
             created_ms: now_ms(),
             ttl_ms: request.ttl_ms,
             last_used_ms: AtomicU64::new(now_ms() as u64),
@@ -2107,13 +2202,13 @@ impl Sessions {
             }
             match navigation {
                 Ok(outcome) => {
-                    open_error = outcome.error;
+                    open_error = outcome.error.map(|error| tab.reported_text(&error));
                     timed_out = outcome.timed_out;
                     tab.set_location(&outcome.loaded, None);
                 }
                 Err(error) => {
                     self.stop(&id, "stopped").await;
-                    return Err(error);
+                    return Err(tab.reported_text(&error));
                 }
             }
         }
@@ -2195,6 +2290,11 @@ impl Sessions {
         let session_filter = per_tab_filter
             .clone()
             .or_else(|| shared.egress_filter.clone());
+        if tab.host_exception.is_some()
+            && let Some(filter) = &session_filter
+        {
+            filter.retain_host_block();
+        }
 
         let context_id = if tab.incognito {
             // A proxy is a property of the browser context, so it covers
@@ -2635,6 +2735,18 @@ impl Sessions {
         read_only: bool,
     ) -> Result<Arc<Session>, String> {
         let cfg = self.config.load_full();
+        if self
+            .tabs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .any(|tab| tab.host_exception.is_some())
+        {
+            return Err(
+                "browser::sessions::attach is unavailable while a host-exception tab is open"
+                    .to_string(),
+            );
+        }
         if cfg.block_host_networks || cfg.route_resolver.is_some() {
             return Err(
                 "browser::sessions::attach cannot enforce the host network filter or route resolver on an external browser; set `block_host_networks: false` and `route_resolver: null` only when attaching with direct networking is intentional"
@@ -2697,6 +2809,7 @@ impl Sessions {
             incognito: false,
             read_only,
             attached: true,
+            host_exception: None,
             created_ms: now,
             ttl_ms: None,
             last_used_ms: AtomicU64::new(now as u64),
@@ -4064,7 +4177,7 @@ async fn note_navigation(sessions: &Arc<Sessions>, session: &Arc<Session>, url: 
             &session.id,
             &NavigatedEvent {
                 session_id: session.id.clone(),
-                url: url.to_string(),
+                url: session.tab.reported_url(url),
                 timestamp: now_ms(),
             },
         )
@@ -4274,6 +4387,161 @@ async fn arm_title_watch(page: &Page) -> bool {
     page.execute(binding).await.is_ok() && page.execute(script).await.is_ok()
 }
 
+fn host_exception_allows(sessions: &Sessions, session: &Session, url: &str) -> bool {
+    let Some(exception) = session.tab.host_exception.as_ref() else {
+        return false;
+    };
+    let config = sessions.config.load();
+    let Some(configured) = config.host_exceptions.get(&exception.starter) else {
+        return false;
+    };
+    exception.rules.iter().any(|rule| {
+        rule.allows(url)
+            && configured
+                .iter()
+                .any(|entry| HostExceptionRule::parse(entry).is_ok_and(|current| current == *rule))
+    })
+}
+
+async fn request_body(page: &Page, event: &cdp_fetch::EventRequestPaused) -> Option<Vec<u8>> {
+    if event.request.has_post_data != Some(true) {
+        return None;
+    }
+    if let Some(entries) = event.request.post_data_entries.as_ref()
+        && !entries.is_empty()
+    {
+        let mut body = Vec::new();
+        for entry in entries {
+            let Some(bytes) = entry.bytes.as_ref() else {
+                body.clear();
+                break;
+            };
+            let encoded = <chromiumoxide::types::Binary as AsRef<str>>::as_ref(bytes);
+            let decoded = STANDARD.decode(encoded).ok()?;
+            if body.len().saturating_add(decoded.len()) > 1024 * 1024 {
+                return None;
+            }
+            body.extend_from_slice(&decoded);
+        }
+        if !body.is_empty() {
+            return Some(body);
+        }
+    }
+    let request_id = event.network_id.as_ref()?;
+    let result = page
+        .execute(cdp_network::GetRequestPostDataParams::new(
+            request_id.clone(),
+        ))
+        .await
+        .ok()?;
+    if result.result.post_data.len() > 1024 * 1024 {
+        return None;
+    }
+    Some(result.result.post_data.into_bytes())
+}
+
+async fn fulfill_exception_request(
+    sessions: &Sessions,
+    session: &Session,
+    page: &Page,
+    event: &cdp_fetch::EventRequestPaused,
+) -> bool {
+    if event.resource_type == cdp_network::ResourceType::WebSocket
+        || !host_exception_allows(sessions, session, &event.request.url)
+    {
+        return false;
+    }
+    let body = request_body(page, event).await;
+    let response = match body {
+        Some(body) => crate::host_exception::fetch(&event.request, Some(body)).await,
+        None if event.request.has_post_data == Some(true) => Err(()),
+        None => crate::host_exception::fetch(&event.request, None).await,
+    }
+    .unwrap_or_else(|_| crate::host_exception::failure_response());
+    let fulfilled = cdp_fetch::FulfillRequestParams::builder()
+        .request_id(event.request_id.clone())
+        .response_code(i64::from(response.status))
+        .response_headers(response.headers)
+        .body(STANDARD.encode(response.body))
+        .build();
+    if let Ok(fulfilled) = fulfilled
+        && page.execute(fulfilled).await.is_err()
+    {
+        tracing::warn!(
+            session_id = %session.id,
+            "hub path response could not be fulfilled"
+        );
+    }
+    true
+}
+
+async fn page_for_child_target(session: &Session, target_id: cdp_target::TargetId) -> Option<Page> {
+    match &session.backing {
+        Backing::Shared(shared) => shared.browser.lock().await.get_page(target_id).await.ok(),
+        Backing::Own(browser) => browser.lock().await.get_page(target_id).await.ok(),
+    }
+}
+
+/// Chromium gives an out-of-process iframe its own target and CDP session.
+/// Fetch on the top page cannot see that target, so attach the same path gate
+/// to each out-of-process iframe target created under this tab.
+async fn watch_exception_children(
+    sessions: Arc<Sessions>,
+    session: Arc<Session>,
+    mut attached: EventStream<cdp_target::EventAttachedToTarget>,
+) {
+    let mut children = tokio::task::JoinSet::new();
+    loop {
+        tokio::select! {
+            event = attached.next() => {
+                let Some(event) = event else { break };
+                if event.target_info.r#type != "iframe" {
+                    continue;
+                }
+                if let Some(page) = page_for_child_target(
+                    &session,
+                    event.target_info.target_id.clone(),
+                ).await {
+                    children.spawn(watch_exception_child(
+                        sessions.clone(),
+                        session.clone(),
+                        page,
+                    ));
+                }
+            }
+            _ = children.join_next(), if !children.is_empty() => {}
+            else => break,
+        }
+    }
+    children.abort_all();
+}
+
+async fn watch_exception_child(sessions: Arc<Sessions>, session: Arc<Session>, page: Page) {
+    let Ok(mut requests) = page.event_listener::<cdp_fetch::EventRequestPaused>().await else {
+        return;
+    };
+    let enable = cdp_fetch::EnableParams {
+        patterns: Some(vec![
+            cdp_fetch::RequestPattern::builder()
+                .request_stage(cdp_fetch::RequestStage::Request)
+                .build(),
+        ]),
+        ..Default::default()
+    };
+    if page.execute(enable).await.is_err() {
+        return;
+    }
+    while let Some(event) = requests.next().await {
+        if !fulfill_exception_request(&sessions, &session, &page, &event).await {
+            let _ = page
+                .execute(cdp_fetch::ContinueRequestParams::new(
+                    event.request_id.clone(),
+                ))
+                .await;
+        }
+    }
+}
+
 /// Arm the per-session CDP event listeners. Each pump owns one event stream,
 /// pushes into the ring buffer, and (console + pick) calls the matching
 /// `browser::on-*` event function.
@@ -4284,6 +4552,18 @@ async fn spawn_event_pumps(
 ) -> Result<Vec<tokio::task::JoinHandle<()>>, String> {
     let mut tasks = Vec::new();
     let page = &session.page;
+    let exception_intercept_enabled = session.tab.host_exception.is_some();
+    // Subscribe before enabling auto-attach so no out-of-process iframe is
+    // missed between Chromium creating the target and the worker listening.
+    let attached_targets = if exception_intercept_enabled {
+        Some(
+            page.event_listener::<cdp_target::EventAttachedToTarget>()
+                .await
+                .map_err(|error| format!("browser child-frame policy failed to listen: {error}"))?,
+        )
+    } else {
+        None
+    };
     // chromiumoxide auto-attaches child targets (service workers, workers,
     // OOPIFs) with waitForDebuggerOnStart, then resumes a service worker and
     // detaches from it back to back: the resume is lost and the worker stays
@@ -4304,22 +4584,32 @@ async fn spawn_event_pumps(
         .await
         .map_err(|error| format!("failed to read the main frame: {error}"))?;
 
-    if origin_gate_enabled {
-        let main_frame = main_frame
-            .clone()
-            .ok_or_else(|| "origin policy gate found no main frame".to_string())?;
+    if origin_gate_enabled && main_frame.is_none() {
+        return Err("origin policy gate found no main frame".to_string());
+    }
+
+    if origin_gate_enabled || exception_intercept_enabled {
         let mut events = page
             .event_listener::<cdp_fetch::EventRequestPaused>()
             .await
-            .map_err(|error| format!("origin policy gate failed to listen: {error}"))?;
-        // Interception starts only once the main frame's listener is in place, so the first
-        // paused request is never missed and nothing waits on a listener that is not there.
+            .map_err(|error| format!("browser request policy failed to listen: {error}"))?;
+        // The exception tab pauses every request at the request stage so the
+        // worker can fulfill only listed paths. The existing origin gate
+        // keeps its narrower document pattern on ordinary tabs.
         let enable = cdp_fetch::EnableParams {
-            patterns: Some(vec![
-                cdp_fetch::RequestPattern::builder()
-                    .resource_type(cdp_network::ResourceType::Document)
-                    .build(),
-            ]),
+            patterns: Some(if exception_intercept_enabled {
+                vec![
+                    cdp_fetch::RequestPattern::builder()
+                        .request_stage(cdp_fetch::RequestStage::Request)
+                        .build(),
+                ]
+            } else {
+                vec![
+                    cdp_fetch::RequestPattern::builder()
+                        .resource_type(cdp_network::ResourceType::Document)
+                        .build(),
+                ]
+            }),
             ..Default::default()
         };
         page.execute(enable)
@@ -4328,41 +4618,39 @@ async fn spawn_event_pumps(
 
         let s = session.clone();
         let sx = sessions.clone();
+        let origin_gate_main_frame = main_frame.clone();
         tasks.push(tokio::spawn(async move {
             while let Some(event) = events.next().await {
-                let is_top_document = event.resource_type == cdp_network::ResourceType::Document
-                    && event.frame_id == main_frame;
-                if !is_top_document {
-                    let _ = s
-                        .page
-                        .execute(cdp_fetch::ContinueRequestParams::new(
-                            event.request_id.clone(),
-                        ))
-                        .await;
+                let is_top_document = origin_gate_main_frame.as_ref().is_some_and(|main| {
+                    event.resource_type == cdp_network::ResourceType::Document
+                        && &event.frame_id == main
+                });
+
+                if is_top_document && origin_gate_enabled {
+                    let denial = {
+                        let config = sx.config.load();
+                        origin_access_denial(&config, &event.request.url)
+                    };
+                    if let Some(error) = denial {
+                        s.record_navigation_error(error);
+                        let _ = s
+                            .page
+                            .execute(cdp_fetch::FailRequestParams::new(
+                                event.request_id.clone(),
+                                cdp_network::ErrorReason::BlockedByClient,
+                            ))
+                            .await;
+                        continue;
+                    }
+                }
+
+                if exception_intercept_enabled
+                    && fulfill_exception_request(&sx, &s, &s.page, &event).await
+                {
                     continue;
                 }
 
-                let denial = {
-                    let config = sx.config.load();
-                    origin_access_denial(&config, &event.request.url)
-                };
-                if let Some(error) = denial {
-                    s.record_navigation_error(error);
-                    if let Err(command_error) = s
-                        .page
-                        .execute(cdp_fetch::FailRequestParams::new(
-                            event.request_id.clone(),
-                            cdp_network::ErrorReason::BlockedByClient,
-                        ))
-                        .await
-                    {
-                        tracing::warn!(
-                            session_id = %s.id,
-                            error = %command_error,
-                            "origin policy request failure command failed"
-                        );
-                    }
-                } else if let Err(command_error) = s
+                if let Err(command_error) = s
                     .page
                     .execute(cdp_fetch::ContinueRequestParams::new(
                         event.request_id.clone(),
@@ -4377,6 +4665,14 @@ async fn spawn_event_pumps(
                 }
             }
         }));
+    }
+
+    if let Some(attached_targets) = attached_targets {
+        tasks.push(tokio::spawn(watch_exception_children(
+            sessions.clone(),
+            session.clone(),
+            attached_targets,
+        )));
     }
 
     tasks.push(spawn_idle_timer(sessions.clone(), session.clone()));
@@ -4906,7 +5202,12 @@ async fn emit_download_changed(sessions: &Arc<Sessions>, session: &Arc<Session>)
         .await;
 }
 
-async fn push_and_emit(sessions: &Arc<Sessions>, session: &Arc<Session>, entry: ConsoleEntry) {
+async fn push_and_emit(sessions: &Arc<Sessions>, session: &Arc<Session>, mut entry: ConsoleEntry) {
+    entry.text = session.tab.reported_text(&entry.text);
+    entry.source = entry
+        .source
+        .as_deref()
+        .map(|source| session.tab.reported_text(source));
     session.push_console(entry.clone());
     sessions
         .emitter
@@ -4924,8 +5225,13 @@ async fn push_and_emit(sessions: &Arc<Sessions>, session: &Arc<Session>, entry: 
 async fn push_network_and_emit(
     sessions: &Arc<Sessions>,
     session: &Arc<Session>,
-    entry: NetworkEntry,
+    mut entry: NetworkEntry,
 ) {
+    entry.url = session.tab.reported_url(&entry.url);
+    entry.error = entry
+        .error
+        .as_deref()
+        .map(|error| session.tab.reported_text(error));
     session
         .network
         .lock()
@@ -4994,7 +5300,8 @@ async fn handle_pick(
     if let Some(attrs) = &node.attributes {
         for pair in attrs.chunks(2) {
             if let [k, v] = pair {
-                attributes.insert(k.clone(), truncate(v, MAX_ARG_LEN));
+                let value = session.tab.reported_text(v);
+                attributes.insert(k.clone(), truncate(&value, MAX_ARG_LEN));
             }
         }
     }
@@ -5006,7 +5313,10 @@ async fn handle_pick(
                 .build(),
         )
         .await
-        .map(|r| truncate(&r.outer_html, MAX_OUTER_HTML_LEN))
+        .map(|r| {
+            let html = session.tab.reported_text(&r.outer_html);
+            truncate(&html, MAX_OUTER_HTML_LEN)
+        })
         .unwrap_or_default();
 
     let bounds = page
@@ -5025,9 +5335,10 @@ async fn handle_pick(
             height: 0.0,
         });
 
-    let text = element_inner_text(&outer_html);
+    let text = session.tab.reported_text(&element_inner_text(&outer_html));
 
     let url = page.url().await.ok().flatten().unwrap_or_default();
+    let url = session.tab.reported_url(&url);
 
     let r#ref = session.next_pick_ref();
     session.add_ref(r#ref.clone(), backend_node_id);
@@ -5365,6 +5676,7 @@ mod tests {
             incognito: false,
             read_only: false,
             attached: false,
+            host_exception: None,
             created_ms: 1,
             ttl_ms: None,
             last_used_ms: AtomicU64::new(1),
@@ -5384,6 +5696,39 @@ mod tests {
             downloads_dir: None,
             proxy: None,
         }
+    }
+
+    #[test]
+    fn host_exception_urls_are_origin_only_in_tab_state_and_text() {
+        let callback = "http://127.0.0.1:3111/connect/callback-private-segment?code=oauth-code-marker&state=state-marker#fragment-marker";
+        let origin = "http://127.0.0.1:3111";
+        let mut tab = tab("about:blank", "");
+        tab.host_exception = Some(HostException {
+            starter: "connect".to_string(),
+            rules: vec![HostExceptionRule::parse("http://127.0.0.1:3111/connect/").unwrap()],
+        });
+
+        tab.commit_location(callback, Some(callback));
+
+        assert_eq!(tab.url(), origin);
+        assert_eq!(tab.title(), origin);
+        assert_eq!(
+            tab.reported_text(&format!("callback was {callback}.")),
+            format!("callback was {origin}.")
+        );
+        assert_eq!(
+            tab.reported_text(
+                "socket wss://127.0.0.1:3111/connect/socket-path?code=socket-code-marker"
+            ),
+            "socket wss://127.0.0.1:3111"
+        );
+        let history = tab.history.lock().unwrap();
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].url, origin);
+        assert_eq!(history[0].title, origin);
+        drop(history);
+        assert_eq!(tab.nav.lock().unwrap().urls, [origin.to_string()]);
+        assert!(!tab.persists());
     }
 
     #[test]
