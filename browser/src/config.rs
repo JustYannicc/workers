@@ -310,6 +310,9 @@ impl HostExceptionRule {
             return Err(shape());
         }
         let host = url.host().ok_or_else(shape)?;
+        if url.host_str().is_some_and(|host| host.ends_with('.')) {
+            return Err(shape());
+        }
         let host = match host {
             url::Host::Domain(host) => host.to_string(),
             url::Host::Ipv4(host) => host.to_string(),
@@ -331,8 +334,10 @@ impl HostExceptionRule {
             || url.username() != ""
             || url.password().is_some()
             || raw_authority_has_userinfo(raw_url)
-            // The parser turns a backslash into `/`, so look at the raw text.
+            // The parser turns a backslash into `/` and strips tabs and
+            // newlines, so look at the raw text.
             || raw_url.contains('\\')
+            || raw_url.chars().any(|c| c.is_ascii_control())
             || url.host_str().is_some_and(|host| host.ends_with('.'))
             || raw_path_has_dot_segment(raw_url)
             || url.path().contains('%')
@@ -923,6 +928,8 @@ mod tests {
             "https://@hub.example.test:3111/connect/start",
             "https://:@hub.example.test:3111/connect/start",
             "https:@hub.example.test:3111/connect/start",
+            "https\n://hub.example.test:3111/connect/start",
+            "https://hub.example.test:3111/con\tnect/start",
             "https:/hub.example.test:3111/connect/start",
             "https://hub.example.test:3111/connect\\..\\connect/start",
             "https://hub.example.test:3111/connect/a\\b",
@@ -941,6 +948,7 @@ mod tests {
             "https://user:secret@hub.example.test:3111/connect/",
             "https://@hub.example.test:3111/connect/",
             "https:@hub.example.test:3111/connect/",
+            "https://hub.example.test.:3111/connect/",
             "https://hub.example.test:3111/connect/../admin/",
             "https://hub.example.test:3111/connect/%2e%2e/admin/",
             "https://hub.example.test:3111/connect/?query=yes",

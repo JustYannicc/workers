@@ -737,7 +737,9 @@ impl ProxyError {
 
 async fn handle(mut client: TcpStream, runtime: Arc<FilterRuntime>) {
     if let Err(error) = proxy(&mut client, &runtime).await {
-        if error.status.starts_with("403") {
+        // A 503 here is the fail-closed refusal when host addresses cannot be
+        // read; it is a refusal like a 403 and counts the same.
+        if error.status.starts_with("403") || error.status.starts_with("503") {
             runtime.refusals.fetch_add(1, Ordering::Relaxed);
         }
         let body = format!("browser host network filter: {}\n", error.reason);
@@ -935,8 +937,14 @@ async fn resolve_target(
             "destination name has no addresses",
         ));
     }
-    if !allowlisted && settings.block_host_networks {
-        let host_addresses = host_addresses_or_refuse(runtime)?;
+    // Read the host's addresses for every request while blocking is on, even
+    // an allowlisted one: a filter that cannot see them refuses everything.
+    let host_addresses = if settings.block_host_networks {
+        Some(host_addresses_or_refuse(runtime)?)
+    } else {
+        None
+    };
+    if let (false, Some(host_addresses)) = (allowlisted, host_addresses) {
         for address in &resolved {
             if let Some(reason) = blocked_address(address.ip(), &host_addresses) {
                 return Err(ProxyError::new("403 Forbidden", reason));
