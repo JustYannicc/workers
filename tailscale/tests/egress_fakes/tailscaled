@@ -2,7 +2,13 @@
 # Stand-in for a userspace `tailscaled`: records its arguments, serves a SOCKS5 proxy on
 # --socks5-server that connects straight to the target (the test plays the exit node), and
 # answers the LocalAPI's watch-ipn-bus on --socket from status.json beside it.
-import json, os, socket, struct, sys, threading, time
+# FAKE_TAILSCALED_IGNORE_TERM=1: ignores SIGTERM, as a daemon that hangs on its way out would.
+# FAKE_TAILSCALED_START_DELAY=<seconds>: waits that long before it does anything, as a daemon
+# slow to come up would.
+import json, os, signal, socket, struct, sys, threading, time
+if os.environ.get("FAKE_TAILSCALED_IGNORE_TERM") == "1":
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+time.sleep(float(os.environ.get("FAKE_TAILSCALED_START_DELAY", "0")))
 args = sys.argv[1:]
 opts = dict(a[2:].split("=", 1) for a in args if a.startswith("--") and "=" in a)
 with open(os.path.join(opts["statedir"], "tailscaled.args"), "w") as f:

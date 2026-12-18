@@ -642,6 +642,63 @@ async fn shutdown_stops_the_daemon_frees_every_port_and_starts_nothing_after() {
     assert!(!status(&rig).up);
 }
 
+/// From now on the route's CLI takes `seconds` over every `status`, and says when one has begun
+/// (`status.waiting`), as a CLI whose daemon does not answer would.
+fn slow_cli(rig: &Rig, seconds: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    let script = rig.root.join("slow-tailscale");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nFAKE_TAILSCALE_STATUS_DELAY={seconds} exec '{}' \"$@\"\n",
+            fakes().join("tailscale").display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut next = (*rig.config.load_full()).clone();
+    next.tailscale_binary = script.display().to_string();
+    rig.config.store(Arc::new(next));
+}
+
+#[tokio::test]
+async fn shutdown_cuts_short_a_pass_a_function_started() {
+    let rig = rig(OnDown::FailClosed, &["home"]).await;
+    bring_up(&rig, &[("home", true, true)]).await;
+    let pid = daemon_gone::pid(&rig.dir).expect("the daemon's pid is kept");
+    // A pass `egress::use` starts, held up by a CLI call longer than a supervisor waits.
+    slow_cli(&rig, 30);
+    let egress = rig.egress.clone();
+    let using = tokio::spawn(async move {
+        functions::use_exit_node(
+            &egress,
+            UseInput {
+                route: "home".into(),
+                exit_node: None,
+                hold_minutes: None,
+            },
+        )
+        .await
+    });
+    read_when_written(rig.dir.join("status.waiting")).await;
+
+    let began = std::time::Instant::now();
+    rig.egress.shutdown().await;
+    let took = began.elapsed();
+    assert!(
+        took < std::time::Duration::from_secs(5),
+        "the shutdown waited on the function's pass: {took:?}"
+    );
+    tokio::time::timeout(std::time::Duration::from_secs(1), using)
+        .await
+        .expect("the function's call returns once its pass is cut short")
+        .unwrap()
+        .unwrap();
+    assert!(!daemon_gone::alive(pid), "the daemon is stopped and reaped");
+    assert!(!rig.dir.join("tailscaled.pid").exists());
+    daemon_gone::assert_free(rig.port);
+}
+
 /// Opens a connection through the route's gate and has the daemon's proxy greet it.
 async fn open_through_gate(port: u16) -> tokio::net::TcpStream {
     let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))

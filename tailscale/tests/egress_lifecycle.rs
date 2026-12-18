@@ -1,7 +1,8 @@
 //! The worker binary's own end: started against the stand-in engine over its WebSocket, with
 //! one egress route whose `tailscaled` is the stand-in daemon (`tests/egress_fakes`). A worker
 //! sent SIGTERM (to its process alone, as a supervisor without process groups would) stops its
-//! route's daemon before it exits; on Linux, a worker killed outright takes its daemon with it.
+//! route's daemon before it exits, within [`BOUND`] whatever it was doing; on Linux, a worker
+//! killed outright takes its daemon with it.
 
 mod daemon_gone;
 mod stand_in;
@@ -26,12 +27,32 @@ fn free_port() -> u16 {
         .port()
 }
 
+/// How long a worker sent SIGTERM may take to exit: its own bound is about five seconds, inside
+/// a supervisor's ten; the rest is room for a loaded machine.
+const BOUND: Duration = Duration::from_secs(7);
+
 /// A running worker binary, its state folder, and its route's.
 struct Worker {
     child: Child,
     root: PathBuf,
     dir: PathBuf,
     route_port: u16,
+}
+
+impl Worker {
+    /// What the worker has logged so far.
+    fn log(&self) -> String {
+        std::fs::read_to_string(self.root.join("worker.log")).unwrap_or_default()
+    }
+}
+
+/// How the worker, and through it its stand-ins, are started.
+#[derive(Default)]
+struct Knobs {
+    /// Passed to the worker, and from it to the stand-in daemon and CLI it starts.
+    env: Vec<(&'static str, &'static str)>,
+    /// A second route, `office`, on this port, beside `home`.
+    office: Option<u16>,
 }
 
 impl Drop for Worker {
@@ -50,6 +71,33 @@ impl Drop for Worker {
 /// Starts the worker binary against a stand-in engine with route `home`, and waits until the
 /// route's daemon runs and has written down its arguments.
 async fn worker(name: &str) -> (Worker, u32) {
+    worker_with(name, Knobs::default()).await
+}
+
+async fn worker_with(name: &str, knobs: Knobs) -> (Worker, u32) {
+    let worker = launch(name, knobs).await;
+    let pid = until("the route's daemon started", || {
+        daemon_gone::pid(&worker.dir)
+            .filter(|pid| worker.dir.join("tailscaled.args").exists() && daemon_gone::alive(*pid))
+    })
+    .await;
+    (worker, pid)
+}
+
+/// Waits up to twenty seconds for `ready` to give something.
+async fn until<T>(what: &str, ready: impl Fn() -> Option<T>) -> T {
+    let limit = Instant::now() + Duration::from_secs(20);
+    loop {
+        if let Some(found) = ready() {
+            return found;
+        }
+        assert!(Instant::now() < limit, "never: {what}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// Starts the worker binary against a stand-in engine with route `home`.
+async fn launch(name: &str, knobs: Knobs) -> Worker {
     let root = std::env::temp_dir().join(format!("ts-lifecycle-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(root.join("home-dir")).unwrap();
@@ -69,6 +117,17 @@ async fn worker(name: &str) -> (Worker, u32) {
             ..RouteConfig::default()
         },
     );
+    if let Some(port) = knobs.office {
+        config.egress.routes.insert(
+            "office".into(),
+            RouteConfig {
+                exit_nodes: vec!["office".into()],
+                socks5_port: port,
+                auth_key: "secret://HOME_EGRESS_KEY".into(),
+                ..RouteConfig::default()
+            },
+        );
+    }
     config.validate().unwrap();
     let engine: stand_in::Shared = Arc::new(Mutex::new(stand_in::Engine {
         config: Some(config.to_json()),
@@ -79,32 +138,26 @@ async fn worker(name: &str) -> (Worker, u32) {
         ("tskey-auth-home-SECRET".into(), vec!["tailscale".into()]),
     );
     let url = stand_in::socket::serve(engine).await;
-    let child = Command::new(env!("CARGO_BIN_EXE_tailscale"))
+    let log = std::fs::File::create(root.join("worker.log")).unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_tailscale"));
+    command
         .arg("--url")
         .arg(&url)
         .env("III_TAILSCALE_STATE_DIR", root.join("worker"))
         .env("HOME", root.join("home-dir"))
         .env("RUST_LOG", "warn,tailscale=info")
+        .env("NO_COLOR", "1")
+        .envs(knobs.env)
         .stdin(Stdio::null())
-        .spawn()
-        .unwrap();
+        .stdout(log.try_clone().unwrap())
+        .stderr(log);
+    let child = command.spawn().unwrap();
     let dir = root.join("routes").join("home");
-    let worker = Worker {
+    Worker {
         child,
         root,
         dir,
         route_port,
-    };
-    let until = Instant::now() + Duration::from_secs(20);
-    loop {
-        if let Some(pid) = daemon_gone::pid(&worker.dir)
-            && worker.dir.join("tailscaled.args").exists()
-            && daemon_gone::alive(pid)
-        {
-            return (worker, pid);
-        }
-        assert!(Instant::now() < until, "the route's daemon never started");
-        tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
 
@@ -168,4 +221,128 @@ async fn a_worker_killed_outright_takes_its_route_daemon_with_it() {
         "the route's daemon {pid} outlived the killed worker"
     );
     assert_daemon_ports_free(&worker.dir, worker.route_port);
+}
+
+/// Sends SIGTERM and waits for the worker to exit within [`BOUND`]; returns how it exited and how
+/// long that took.
+async fn stopped(worker: &mut Worker) -> (std::process::ExitStatus, Duration) {
+    let sent = Instant::now();
+    signal(&worker.child, libc::SIGTERM);
+    let status = exits_within(&mut worker.child, BOUND).await.unwrap_or_else(|| {
+        panic!(
+            "the worker did not exit within {BOUND:?} of SIGTERM:\n{}",
+            worker.log()
+        )
+    });
+    (status, sent.elapsed())
+}
+
+#[tokio::test]
+async fn a_shutdown_while_a_pass_starts_the_daemon_stops_it_before_it_comes_up() {
+    // The daemon takes ten seconds to come up; the pass that started it is still under way.
+    let mut worker = launch(
+        "starting",
+        Knobs {
+            env: vec![("FAKE_TAILSCALED_START_DELAY", "10")],
+            ..Knobs::default()
+        },
+    )
+    .await;
+    let pid = until("the route's daemon was started", || {
+        daemon_gone::pid(&worker.dir).filter(|pid| daemon_gone::alive(*pid))
+    })
+    .await;
+    assert!(!worker.dir.join("tailscaled.args").exists(), "not up yet");
+
+    let (status, _) = stopped(&mut worker).await;
+    assert!(status.success(), "the worker exits cleanly: {status}");
+    assert!(
+        daemon_gone::gone_within(pid, Duration::from_secs(1)).await,
+        "the daemon {pid} the pass was starting outlived the worker"
+    );
+    assert!(!worker.dir.join("tailscaled.pid").exists());
+    assert!(
+        !worker.dir.join("tailscaled.args").exists(),
+        "the daemon never came up"
+    );
+    daemon_gone::assert_free(worker.route_port);
+}
+
+#[tokio::test]
+async fn a_shutdown_while_a_pass_waits_on_a_slow_cli_call_ends_within_the_bound() {
+    // Every `status` takes thirty seconds, longer than a supervisor waits.
+    let (mut worker, pid) = worker_with(
+        "slow-cli",
+        Knobs {
+            env: vec![("FAKE_TAILSCALE_STATUS_DELAY", "30")],
+            ..Knobs::default()
+        },
+    )
+    .await;
+    until("a pass is waiting on the CLI", || {
+        worker.dir.join("status.waiting").exists().then_some(())
+    })
+    .await;
+
+    let (status, _) = stopped(&mut worker).await;
+    assert!(status.success(), "the worker exits cleanly: {status}");
+    assert!(
+        daemon_gone::gone_within(pid, Duration::from_secs(1)).await,
+        "the route's daemon {pid} outlived the worker"
+    );
+    assert!(!worker.dir.join("tailscaled.pid").exists());
+    assert_daemon_ports_free(&worker.dir, worker.route_port);
+}
+
+#[tokio::test]
+async fn route_daemons_that_ignore_sigterm_are_killed_and_reaped_within_the_bound() {
+    // Two routes whose daemons both ignore SIGTERM: they share one grace, not one each.
+    let office_port = free_port();
+    let (mut worker, pid) = worker_with(
+        "ignores-term",
+        Knobs {
+            env: vec![("FAKE_TAILSCALED_IGNORE_TERM", "1")],
+            office: Some(office_port),
+        },
+    )
+    .await;
+    let office = worker.root.join("routes").join("office");
+    let office_pid = until("the office route's daemon started", || {
+        daemon_gone::pid(&office)
+            .filter(|pid| office.join("tailscaled.args").exists() && daemon_gone::alive(*pid))
+    })
+    .await;
+
+    let (status, took) = stopped(&mut worker).await;
+    assert!(status.success(), "the worker exits cleanly: {status}");
+    let log = worker.log();
+    assert!(
+        took >= Duration::from_millis(2_500),
+        "the daemons had their grace before they were killed: {took:?}"
+    );
+    assert!(
+        took < Duration::from_secs(5),
+        "one grace for both daemons, not one after the other: {took:?}"
+    );
+    assert_eq!(
+        log.matches("a route daemon ignored SIGTERM; killing it").count(),
+        2,
+        "{log}"
+    );
+    assert!(
+        !log.contains("was not reaped in time"),
+        "the worker reaped them: {log}"
+    );
+    assert!(log.contains("egress routes stopped"), "{log}");
+    for (pid, dir, port) in [
+        (pid, &worker.dir, worker.route_port),
+        (office_pid, &office, office_port),
+    ] {
+        assert!(
+            daemon_gone::gone_within(pid, Duration::from_secs(1)).await,
+            "the route's daemon {pid} outlived the worker"
+        );
+        assert!(!dir.join("tailscaled.pid").exists());
+        assert_daemon_ports_free(dir, port);
+    }
 }

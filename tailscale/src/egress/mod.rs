@@ -27,7 +27,6 @@ pub mod routes;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -153,17 +152,22 @@ struct Runtime {
 
 impl Runtime {
     /// Closes the gate (cutting what it forwards), stops the bus watch, and stops the daemon
-    /// ([`daemon::stop`]: SIGTERM, then SIGKILL, reaped, its pidfile gone). The gate's ports stay
-    /// with [`Listeners`].
-    async fn stop(mut self) {
+    /// ([`daemon::stop_all`]: SIGTERM, then SIGKILL, reaped, its pidfile gone). The gate's ports
+    /// stay with [`Listeners`].
+    async fn stop(self) {
+        daemon::stop_all(self.close().await.into_iter().collect()).await;
+    }
+
+    /// Closes the gate and stops the bus watch, and hands over the daemon, with its state
+    /// folder, for the caller to stop.
+    async fn close(mut self) -> Option<(PathBuf, Child)> {
         self.gate.close();
         for task in std::mem::take(&mut self.tasks) {
             task.abort();
             let _ = task.await;
         }
-        if let Some(child) = self.child.take() {
-            daemon::stop(&self.dir, child).await;
-        }
+        let child = self.child.take()?;
+        Some((self.dir.clone(), child))
     }
 }
 
@@ -211,16 +215,22 @@ pub struct Egress {
     recoveries: Mutex<HashMap<String, Arc<tokio::sync::watch::Sender<u64>>>>,
     /// Starts a pass now, after the settings changed.
     wake: tokio::sync::Notify,
-    /// Held for the whole of a pass, so [`Egress::shutdown`] waits for one under way.
+    /// Held for the whole of a pass, so [`Egress::shutdown`] knows when one under way has ended.
     passes: tokio::sync::Mutex<()>,
-    /// Set by [`Egress::shutdown`]: no pass runs and no daemon starts from then on.
-    stopping: AtomicBool,
+    /// Set by [`Egress::shutdown`]: a pass under way ends at its next wait, and no pass runs and
+    /// no daemon starts from then on.
+    stopping: tokio::sync::watch::Sender<bool>,
     /// The loop [`Egress::spawn`] started, and the pass it runs now.
     looping: Mutex<Option<JoinHandle<()>>>,
     pass: Mutex<Option<tokio::task::AbortHandle>>,
     /// Starts the routes' daemons so they do not outlive the worker.
     spawner: daemon::Spawner,
 }
+
+/// How long [`Egress::shutdown`] waits for a cancelled pass to let go of the routes before it
+/// kills their daemons by their pidfiles instead. With [`daemon::GRACE`] and [`daemon::REAP`]
+/// it bounds a shutdown at about five seconds, inside a supervisor's stop timeout.
+const PASS_END: Duration = Duration::from_secs(1);
 
 /// How often a route that cannot start yet looks for its auth key again.
 const KEY_RECHECK: Duration = Duration::from_secs(60);
@@ -255,7 +265,7 @@ impl Egress {
             recoveries: Mutex::new(HashMap::new()),
             wake: tokio::sync::Notify::new(),
             passes: tokio::sync::Mutex::new(()),
-            stopping: AtomicBool::new(false),
+            stopping: tokio::sync::watch::channel(false).0,
             looping: Mutex::new(None),
             pass: Mutex::new(None),
             spawner: daemon::Spawner::default(),
@@ -443,16 +453,18 @@ impl Egress {
 
     /// Whether [`Egress::shutdown`] has begun.
     pub fn stopping(&self) -> bool {
-        self.stopping.load(Ordering::SeqCst)
+        *self.stopping.borrow()
     }
 
     /// Stops every route for good, before the worker exits: the pass loop and any pass under
-    /// way, every route's gate and fallback gates (cutting what they forward), every bus watch,
-    /// and every daemon (SIGTERM, then SIGKILL after a few seconds, reaped, its pidfile gone),
-    /// and lets go of the gates' ports. No pass runs and no daemon starts after it. A second
-    /// call does nothing.
+    /// way (whoever started it, cut at its next wait: a probe, a CLI call, an engine call), every
+    /// route's gate and fallback gates (cutting what they forward), every bus watch, and every
+    /// daemon (SIGTERM to all at once, SIGKILL to those still running after [`daemon::GRACE`],
+    /// reaped, their pidfiles gone), and lets go of the gates' ports. It takes about five
+    /// seconds at most, whatever is running. No pass runs and no daemon starts after it. A
+    /// second call does nothing.
     pub async fn shutdown(&self) {
-        if self.stopping.swap(true, Ordering::SeqCst) {
+        if !self.stopping.send_if_modified(|stopping| !std::mem::replace(stopping, true)) {
             return;
         }
         let looping = self.looping.lock().unwrap().take();
@@ -463,22 +475,51 @@ impl Egress {
         if let Some(pass) = self.pass.lock().unwrap().take() {
             pass.abort();
         }
-        // A pass a function started runs to its end; none starts after this.
-        let _passes = self.passes.lock().await;
-        let mut runtimes = self.runtimes.lock().await;
-        self.gates.lock().unwrap().clear();
-        for (name, runtime) in runtimes.drain() {
-            self.daemons.lock().unwrap().remove(&name);
-            runtime.stop().await;
+        // Every pass has been told to stop; each lets go of the routes at its next wait.
+        let routes = tokio::time::timeout(PASS_END, async {
+            let passes = self.passes.lock().await;
+            (passes, self.runtimes.lock().await)
+        })
+        .await;
+        let mut daemons = Vec::new();
+        match routes {
+            Ok((_passes, mut runtimes)) => {
+                self.gates.lock().unwrap().clear();
+                for (name, runtime) in runtimes.drain() {
+                    self.daemons.lock().unwrap().remove(&name);
+                    daemons.extend(runtime.close().await);
+                }
+            }
+            Err(_) => {
+                tracing::error!(
+                    "an egress pass did not end in time; killing the routes' daemons by their pidfiles"
+                );
+                self.gates.lock().unwrap().clear();
+                let settings = self.settings();
+                for name in settings.egress.routes.keys() {
+                    daemon::kill_recorded(&settings.egress.state_root().join(name));
+                }
+            }
         }
+        daemon::stop_all(daemons).await;
         self.fallbacks.shutdown().await;
         self.listeners.shutdown().await;
         tracing::info!("egress routes stopped");
     }
 
     /// One pass over every route: start what should run, stop what should not,
-    /// read each daemon, steer its exit node, and publish what changed.
+    /// read each daemon, steer its exit node, and publish what changed. A pass under way when
+    /// [`Egress::shutdown`] begins ends at its next wait.
     pub async fn tick(&self) {
+        let mut stopping = self.stopping.subscribe();
+        tokio::select! {
+            biased;
+            _ = stopping.wait_for(|stopping| *stopping) => {}
+            () = self.pass() => {}
+        }
+    }
+
+    async fn pass(&self) {
         let _pass = self.passes.lock().await;
         if self.stopping() {
             return;

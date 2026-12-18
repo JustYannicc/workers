@@ -1,7 +1,7 @@
 //! A route's `tailscaled`: started so it cannot outlive the worker, stopped in order, and one
 //! left running by a worker that was killed.
 //!
-//! The worker stops a route's daemon when it stops the route or shuts down ([`stop`]). A worker
+//! The worker stops a route's daemon when it stops the route or shuts down ([`stop_all`]). A worker
 //! killed outright (SIGKILL, a crash) gets no say: on Linux each daemon is started with a
 //! parent-death signal ([`Spawner`]), so the kernel stops it with the worker. Elsewhere, and as
 //! a last resort, each daemon's pid is kept in its state folder; before a route starts, a daemon
@@ -11,8 +11,12 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-/// How long a daemon has to exit after SIGTERM before it is killed.
-const GRACE: Duration = Duration::from_secs(3);
+/// How long the daemons being stopped have, together, to exit after SIGTERM before they are
+/// killed.
+pub const GRACE: Duration = Duration::from_secs(3);
+
+/// How long the daemons killed after [`GRACE`] have, together, to be reaped.
+pub const REAP: Duration = Duration::from_secs(1);
 
 fn pidfile(dir: &Path) -> PathBuf {
     dir.join("tailscaled.pid")
@@ -68,27 +72,76 @@ pub async fn stop_stale(dir: &Path) {
     let _ = std::fs::remove_file(file);
 }
 
-/// Stops the route's daemon in `dir`: SIGTERM, up to [`GRACE`] to exit, then SIGKILL. It is
-/// reaped either way, and its pidfile goes, so the next start finds nothing to stop.
-pub async fn stop(dir: &Path, mut child: tokio::process::Child) {
-    if let Some(pid) = child.id() {
+/// SIGKILLs the daemon named in `dir`'s pidfile if it still runs for `dir`, without waiting:
+/// the last resort of a shutdown that could not reach the daemon's own handle in time.
+pub fn kill_recorded(dir: &Path) {
+    let Some(pid) = std::fs::read_to_string(pidfile(dir))
+        .ok()
+        .and_then(|text| text.trim().parse::<u32>().ok())
+    else {
+        return;
+    };
+    if is_ours(pid, dir) {
+        tracing::warn!(pid, dir = %dir.display(), "killing a route daemon by its pidfile");
+        let _ = Command::new("/bin/kill")
+            .args(["-9", &pid.to_string()])
+            .status();
+    }
+}
+
+/// Stops the daemons, each with its route's state folder, all at once: SIGTERM to every one,
+/// up to [`GRACE`] in all for them to exit, then SIGKILL to the rest and up to [`REAP`] in all
+/// to reap them. Each one's pidfile goes, so the next start finds nothing to stop. Bounded by
+/// `GRACE + REAP` however many there are.
+pub async fn stop_all(daemons: Vec<(PathBuf, tokio::process::Child)>) {
+    let mut running = Vec::new();
+    for (dir, child) in daemons {
+        match child.id() {
+            Some(pid) => running.push((dir, child, pid)),
+            None => {
+                // Already reaped.
+                let _ = std::fs::remove_file(pidfile(&dir));
+            }
+        }
+    }
+    for (_, _child, _pid) in &mut running {
         #[cfg(unix)]
         // SAFETY: kill(2) on the positive pid of a child not yet reaped, so it is still ours.
         unsafe {
-            libc::kill(pid as libc::pid_t, libc::SIGTERM);
+            libc::kill(*_pid as libc::pid_t, libc::SIGTERM);
         }
         #[cfg(not(unix))]
-        let _ = child.start_kill();
-        if tokio::time::timeout(GRACE, child.wait()).await.is_err() {
-            tracing::warn!(pid, dir = %dir.display(), "a route daemon ignored SIGTERM; killing it");
-            let _ = child.kill().await;
-        }
-    } else {
-        // Already exited; reap it if nobody has.
-        let _ = child.wait().await;
+        let _ = _child.start_kill();
     }
-    let _ = std::fs::remove_file(pidfile(dir));
+    let until = tokio::time::Instant::now() + GRACE;
+    loop {
+        running.retain_mut(|(dir, child, _)| {
+            let exited = !matches!(child.try_wait(), Ok(None));
+            if exited {
+                let _ = std::fs::remove_file(pidfile(dir));
+            }
+            !exited
+        });
+        if running.is_empty() || tokio::time::Instant::now() >= until {
+            break;
+        }
+        tokio::time::sleep_until(until.min(tokio::time::Instant::now() + POLL)).await;
+    }
+    for (dir, child, pid) in &mut running {
+        tracing::warn!(pid = *pid, dir = %dir.display(), "a route daemon ignored SIGTERM; killing it");
+        let _ = child.start_kill();
+    }
+    let until = tokio::time::Instant::now() + REAP;
+    for (dir, mut child, pid) in running {
+        if tokio::time::timeout_at(until, child.wait()).await.is_err() {
+            tracing::error!(pid, dir = %dir.display(), "a killed route daemon was not reaped in time");
+        }
+        let _ = std::fs::remove_file(pidfile(&dir));
+    }
 }
+
+/// How often [`stop_all`] looks whether the daemons have exited.
+const POLL: Duration = Duration::from_millis(20);
 
 /// Starts route daemons so they cannot outlive the worker.
 ///
