@@ -798,6 +798,10 @@ fn address_note_with_networks(
     raw_url: &str,
     block_networks: &[ipnet::IpNet],
 ) -> Option<&'static str> {
+    let url = url::Url::parse(raw_url).ok()?;
+    if matches!(url.host(), Some(url::Host::Domain(_))) {
+        return Some("checked when connecting");
+    }
     match crate::network_filter::address_class_with_networks(raw_url, block_networks) {
         crate::network_filter::AddressClass::Host => Some("this machine"),
         crate::network_filter::AddressClass::Private => Some("a protected network address"),
@@ -1009,7 +1013,6 @@ mod tests {
             "http://100.127.255.254/",
             "http://[fc00::1]/",
             "http://[fd12::1]/",
-            "http://printer.local/",
         ] {
             assert_eq!(
                 address_note(url),
@@ -1045,7 +1048,7 @@ mod tests {
         }
         assert_eq!(
             address_note("http://printer.local.example/"),
-            Some("the destination's network could not be checked")
+            Some("checked when connecting")
         );
     }
 
@@ -1056,7 +1059,6 @@ mod tests {
             ("http://[::1]:43123/", "this machine"),
             ("http://169.254.169.254/", "a protected network address"),
             ("http://[fe80::1]/", "a protected network address"),
-            ("http://console.localhost/", "this machine"),
         ] {
             assert_eq!(address_note(url), Some(note), "{url}");
             let summary = summarize(
@@ -1067,6 +1069,38 @@ mod tests {
             )
             .unwrap();
             assert!(summary.contains(&format!(" ({note})")), "{summary}");
+        }
+        assert_eq!(address_note("http://203.0.113.4/"), None);
+    }
+
+    #[test]
+    fn approval_cards_leave_hostname_address_checks_to_connection_time() {
+        for url in [
+            "http://localhost:43123/",
+            "http://console.localhost/",
+            "http://example.com/",
+        ] {
+            assert_eq!(address_note(url), Some("checked when connecting"), "{url}");
+            let summary = summarize(
+                "browser::sessions::start",
+                &json!({ "url": url }),
+                &PageContext::default(),
+                None,
+            )
+            .unwrap();
+            assert!(summary.contains(" (checked when connecting)"), "{summary}");
+            assert!(!summary.contains("Public"), "{summary}");
+            let navigation = summarize(
+                "browser::navigate",
+                &json!({ "session_id": "12345678", "url": url }),
+                &page(),
+                None,
+            )
+            .unwrap();
+            assert!(
+                navigation.contains(" (checked when connecting)"),
+                "{navigation}"
+            );
         }
     }
 
