@@ -374,7 +374,8 @@ async fn boot_seeded_with_worker_log(seed: &str, file_name: &str) -> Option<Harn
 /// tests out explicitly; production-default filter coverage uses seeded
 /// lanes below.
 async fn boot_with_fixture_access() -> Option<Harness> {
-    boot_seeded("browser:\n  block_host_networks: false\n").await
+    boot_seeded("browser:\n  block_host_networks: false\n  allowed_schemes: [http, https, file]\n")
+        .await
 }
 
 async fn boot_lane(lane: Lane) -> Option<Harness> {

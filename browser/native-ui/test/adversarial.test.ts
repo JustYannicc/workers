@@ -84,8 +84,7 @@ describe('adversarial: the address bar', () => {
     expect(navigates(host).filter((u) => !/^https?:\/\//.test(u))).toEqual([])
   })
 
-  // finding 3: file: is sent, and the worker's default allowlist (http, https, file) accepts it.
-  // The existing 'a refused address' test relies on the worker refusing file:; the owner must decide where the gate sits.
+  // finding 3: file: reaches the worker, where the default scheme list refuses it.
   it('a file: address is refused by the bar, not sent to the worker', async () => {
     const { host } = await opened('t1')
     await go(host, 'file:///etc/hosts')
