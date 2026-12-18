@@ -594,7 +594,7 @@ fn profile_suffix(function_id: &str, arguments: &Value, page: &PageContext) -> S
     }
     let place = page
         .host()
-        .map(|host| format!(" on {host}"))
+        .map(|host| format!(" on {}", shown_host(&host)))
         .unwrap_or_default();
     match page.incognito {
         Some(true) => format!("{place}, in a private tab"),
@@ -897,6 +897,23 @@ const NOT_ON_A_TAB: &[&str] = &[
 /// The longest card line.
 const MAX_SUMMARY: usize = 190;
 
+/// The longest host a card's suffix shows, so the action always keeps most of the line.
+const MAX_SHOWN_HOST: usize = 60;
+
+/// The room a card's action always keeps, whatever its suffix.
+const MIN_ACTION: usize = MAX_SUMMARY - 100;
+
+/// A host as a card's suffix shows it: whole when short, otherwise its end (the registrable domain
+/// and the port, which say where it is) after a visible "…".
+fn shown_host(host: &str) -> String {
+    let count = host.chars().count();
+    if count <= MAX_SHOWN_HOST {
+        return host.to_string();
+    }
+    let end: String = host.chars().skip(count - (MAX_SHOWN_HOST - 1)).collect();
+    format!("…{end}")
+}
+
 /// One clean line within `MAX_SUMMARY`: the sentence is cut, never the suffix naming the site and
 /// the profile.
 fn finish(summary: String, suffix: &str) -> String {
@@ -906,6 +923,10 @@ fn finish(summary: String, suffix: &str) -> String {
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
+    // The suffix is bounded (MAX_SHOWN_HOST), and the action keeps at least MIN_ACTION; the
+    // suffix is cut only if both would not fit, which a bounded host never reaches.
+    let suffix: String = suffix.chars().take(MAX_SUMMARY - MIN_ACTION).collect();
+    let suffix = suffix.as_str();
     let room = MAX_SUMMARY.saturating_sub(suffix.chars().count());
     let body: String = body.chars().take(room).collect();
     format!("{}{suffix}", body.trim_end())
@@ -1221,6 +1242,46 @@ mod tests {
         )
         .unwrap();
         assert!(!private_open.contains("signed-in"), "{private_open}");
+    }
+
+    #[test]
+    fn a_long_host_is_shortened_and_the_action_still_shows() {
+        let label = "a".repeat(60);
+        let host = format!("{label}.{label}.{label}.{label}.shop.example.com");
+        for (incognito, profile) in [
+            (false, ", in your signed-in browser"),
+            (true, ", in a private tab"),
+        ] {
+            let page = PageContext {
+                incognito: Some(incognito),
+                url: Some(format!("https://{host}:8443/cart")),
+                title: Some("Cart".to_string()),
+                ..page()
+            };
+            for (function_id, arguments, verb) in [
+                (
+                    "browser::navigate",
+                    json!({ "session_id": "12345678", "url": "https://shop.example.org/orders" }),
+                    "Go to https://shop.example.org/orders",
+                ),
+                (
+                    "browser::snapshot",
+                    json!({ "session_id": "12345678" }),
+                    "Read the page",
+                ),
+            ] {
+                let line = summarize(function_id, &arguments, &page, None).unwrap();
+                assert!(line.starts_with(verb), "{function_id}: {line}");
+                assert!(line.ends_with(profile), "{function_id}: {line}");
+                assert!(line.contains("…"), "{function_id}: {line}");
+                assert!(line.contains("example.com:8443"), "{function_id}: {line}");
+                assert!(
+                    line.chars().count() <= MAX_SUMMARY,
+                    "{function_id}: {} {line}",
+                    line.chars().count()
+                );
+            }
+        }
     }
 
     #[test]
