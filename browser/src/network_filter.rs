@@ -2286,12 +2286,11 @@ mod tests {
         .iter()
         .map(|address| address.parse().unwrap())
         .collect();
+        // Every address this machine reports, loopback and link-local included.
         for own in interface_addresses().unwrap() {
             match own {
-                IpAddr::V4(address) if !address.is_loopback() => v4.push(address),
-                IpAddr::V6(address) if !address.is_loopback() && !in_v6(&address, "fe80::/10") => {
-                    v6.push(address);
-                }
+                IpAddr::V4(address) if !v4.contains(&address) => v4.push(address),
+                IpAddr::V6(address) if !v6.contains(&address) => v6.push(address),
                 _ => {}
             }
         }
