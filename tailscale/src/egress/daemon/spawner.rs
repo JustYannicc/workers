@@ -233,7 +233,7 @@ mod linux {
             }
             let status = status.expect("the daemon of the ended thread exited");
             assert_eq!(status.signal(), Some(libc::SIGKILL), "{status}");
-            assert!(daemon.pid.is_none() && !listed().values().any(|d| *d == dir));
+            assert!(daemon.pid.is_none() && !listed().values().any(|d| d.dir == dir));
 
             // The next start makes another thread, whose daemon runs.
             let restarted = spawn(&slot, &dir, marked_sleep(&token)).await.unwrap();
@@ -287,7 +287,7 @@ mod linux {
                 running_with(&token)
             );
             assert!(
-                !listed().values().any(|d| *d == dir),
+                !listed().values().any(|d| d.dir == dir),
                 "and it is not listed"
             );
             let _ = std::fs::remove_dir_all(dir);
