@@ -577,7 +577,37 @@ fn summarize(
         "browser::recording::stop" => format!("Stop recording the viewport of tab {tab}"),
         _ => return None,
     };
-    Some(finish(line))
+    Some(finish(with_profile(function_id, line, page, arguments)))
+}
+
+/// Every card about a tab says whose browser it acts in: a private tab, or his signed-in one with
+/// the site it is on, so an approval is given knowing it acts as him. A new regular tab opens in
+/// his signed-in profile and says so too.
+fn with_profile(function_id: &str, line: String, page: &PageContext, arguments: &Value) -> String {
+    if line.contains(", in a private tab") || line.contains("in your signed-in browser") {
+        return line;
+    }
+    if function_id == "browser::sessions::start" {
+        let private = arguments.get("incognito").and_then(Value::as_bool) == Some(true);
+        return if private {
+            line
+        } else {
+            format!("{line}, in your signed-in browser")
+        };
+    }
+    if page.tab_id.is_none() {
+        return line;
+    }
+    match page.incognito {
+        Some(true) => format!("{line}, in a private tab"),
+        Some(false) => match page.host() {
+            Some(host) if !line.contains(&format!("on {host}")) => {
+                format!("{line}, on {host} in your signed-in browser")
+            }
+            _ => format!("{line}, in your signed-in browser"),
+        },
+        None => line,
+    }
 }
 
 fn act_summary(arguments: &Value, page: &PageContext, target: Option<&Target>) -> Option<String> {
@@ -893,7 +923,7 @@ mod tests {
                 None,
             )
             .unwrap(),
-            "Open a new blank tab"
+            "Open a new blank tab, in your signed-in browser"
         );
     }
 
@@ -925,10 +955,7 @@ mod tests {
                 None,
             )
             .unwrap();
-            assert!(
-                start.ends_with(" (a device on your own network)"),
-                "{start}"
-            );
+            assert!(start.contains(" (a device on your own network)"), "{start}");
             let navigation = summarize(
                 "browser::navigate",
                 &json!({ "session_id": "12345678", "url": url }),
@@ -968,7 +995,7 @@ mod tests {
                 None,
             )
             .unwrap();
-            assert!(summary.ends_with(&format!(" ({note})")), "{summary}");
+            assert!(summary.contains(&format!(" ({note})")), "{summary}");
         }
     }
 
@@ -1076,6 +1103,70 @@ mod tests {
             line.ends_with("on www.example.com, in a private tab"),
             "{line}"
         );
+    }
+
+    #[test]
+    fn every_tab_card_names_the_profile_kind() {
+        let signed_in = PageContext {
+            incognito: Some(false),
+            ..page()
+        };
+        let private = PageContext {
+            incognito: Some(true),
+            ..page()
+        };
+        for (function_id, arguments) in [
+            (
+                "browser::navigate",
+                json!({ "session_id": "12345678", "url": "https://shop.example.org/cart" }),
+            ),
+            (
+                "browser::sessions::stop",
+                json!({ "session_id": "12345678" }),
+            ),
+            (
+                "browser::run",
+                json!({ "session_id": "12345678", "goal": "check the cart" }),
+            ),
+            ("browser::handoff", json!({ "session_id": "12345678" })),
+            (
+                "browser::zoom",
+                json!({ "session_id": "12345678", "level": 1.5 }),
+            ),
+            ("browser::resize", json!({ "session_id": "12345678" })),
+            (
+                "browser::recording::start",
+                json!({ "session_id": "12345678" }),
+            ),
+        ] {
+            let line = summarize(function_id, &arguments, &signed_in, None).unwrap();
+            assert!(
+                line.ends_with("on www.example.com in your signed-in browser")
+                    || line.ends_with("on www.example.com, in your signed-in browser"),
+                "{function_id}: {line}"
+            );
+            let line = summarize(function_id, &arguments, &private, None).unwrap();
+            assert!(
+                line.ends_with(", in a private tab"),
+                "{function_id}: {line}"
+            );
+        }
+        let opened = summarize(
+            "browser::sessions::start",
+            &json!({ "url": "https://www.example.com/" }),
+            &PageContext::default(),
+            None,
+        )
+        .unwrap();
+        assert!(opened.ends_with(", in your signed-in browser"), "{opened}");
+        let private_open = summarize(
+            "browser::sessions::start",
+            &json!({ "url": "https://www.example.com/", "incognito": true }),
+            &PageContext::default(),
+            None,
+        )
+        .unwrap();
+        assert!(!private_open.contains("signed-in"), "{private_open}");
     }
 
     #[test]
