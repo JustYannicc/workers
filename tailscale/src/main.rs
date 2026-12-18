@@ -56,19 +56,45 @@ fn main() -> Result<std::process::ExitCode> {
     // the runtime starts, while this is the only thread.
     // SAFETY: nothing else runs yet, so no other thread reads the environment.
     unsafe { std::env::set_var("III_DISABLE_TRACE_PAYLOADS", "1") };
+    // The route daemons are reaped by this worker, which keeps their pids until it does: a
+    // parent that left SIGCHLD ignored would have the kernel reap them first, and free their
+    // pids for reuse. Before the runtime starts, while this is the only thread.
+    signals::reap_own_children().context("taking SIGCHLD back")?;
     // At least two threads: a pass stuck in a call that never returns holds one, and the stop
     // signals and the shutdown still need another.
     let threads = std::thread::available_parallelism().map_or(2, |n| n.get().max(2));
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(threads)
-        .enable_all()
-        .build()?;
+    let runtime = Background(Some(
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(threads)
+            .enable_all()
+            .build()?,
+    ));
     let outcome = runtime.block_on(run(cli));
-    // Not waited for: a pass stuck in such a call would otherwise hold the exit forever, after
-    // the routes have stopped.
-    runtime.shutdown_background();
+    drop(runtime);
     outcome?;
     Ok(std::process::ExitCode::SUCCESS)
+}
+
+/// The worker's runtime, shut down without waiting for its threads however `run` ends (done,
+/// failed or panicked): a pass stuck in a call that never returns would otherwise hold the exit
+/// forever.
+struct Background(Option<tokio::runtime::Runtime>);
+
+impl Background {
+    fn block_on<F: std::future::Future>(&self, future: F) -> F::Output {
+        self.0
+            .as_ref()
+            .expect("the runtime is there until dropped")
+            .block_on(future)
+    }
+}
+
+impl Drop for Background {
+    fn drop(&mut self) {
+        if let Some(runtime) = self.0.take() {
+            runtime.shutdown_background();
+        }
+    }
 }
 
 async fn run(cli: Cli) -> Result<()> {

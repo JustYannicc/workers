@@ -151,14 +151,17 @@ struct Runtime {
 }
 
 impl Runtime {
-    /// Closes the gate (cutting what it forwards) and stops the bus watch, and hands over the
-    /// daemon for the caller to stop ([`daemon::stop_all`]). The gate's ports stay with
-    /// [`Listeners`].
-    async fn close(mut self) -> Option<daemon::Daemon> {
+    /// Closes the gate (cutting what it forwards) and stops the bus watch, waiting for it to end
+    /// until `until` at most, and hands over the daemon for the caller to stop
+    /// ([`daemon::stop_all`]). The gate's ports stay with [`Listeners`].
+    async fn close(mut self, until: tokio::time::Instant) -> Option<daemon::Daemon> {
         self.gate.close();
-        for task in std::mem::take(&mut self.tasks) {
+        let tasks = std::mem::take(&mut self.tasks);
+        for task in &tasks {
             task.abort();
-            let _ = task.await;
+        }
+        for task in tasks {
+            let _ = tokio::time::timeout_at(until, task).await;
         }
         self.child.take()
     }
@@ -227,6 +230,9 @@ pub struct Egress {
 /// [`crate::ENGINE_GOODBYE`] to close, so it exits within [`crate::STOP_BOUND`] of a stop
 /// signal, six seconds, inside a supervisor's usual ten.
 const PASS_END: Duration = Duration::from_secs(1);
+
+/// How long a route stopped by a pass waits for its bus watch, aborted, to end.
+const TASK_END: Duration = Duration::from_secs(1);
 
 /// The longest [`Egress::shutdown`] takes: [`PASS_END`] for the passes to end, then
 /// [`daemon::GRACE`] and [`daemon::REAP`] for the daemons.
@@ -482,16 +488,18 @@ impl Egress {
         {
             return;
         }
+        // The loop, the passes and the routes' own tasks share PASS_END.
+        let passes_end = tokio::time::Instant::now() + PASS_END;
         let looping = self.looping.lock().unwrap().take();
         if let Some(looping) = looping {
             looping.abort();
-            let _ = looping.await;
+            let _ = tokio::time::timeout_at(passes_end, looping).await;
         }
         if let Some(pass) = self.pass.lock().unwrap().take() {
             pass.abort();
         }
         // Every pass has been told to stop; each lets go of the routes at its next wait.
-        let routes = tokio::time::timeout(PASS_END, async {
+        let routes = tokio::time::timeout_at(passes_end, async {
             let passes = self.passes.lock().await;
             (passes, self.runtimes.lock().await)
         })
@@ -502,7 +510,7 @@ impl Egress {
                 self.gates.lock().unwrap().clear();
                 for (name, runtime) in runtimes.drain() {
                     self.daemons.lock().unwrap().remove(&name);
-                    daemons.extend(runtime.close().await);
+                    daemons.extend(runtime.close(passes_end).await);
                 }
                 daemon::stop_all(daemons).await;
             }
@@ -515,9 +523,11 @@ impl Egress {
             }
         }
         // A pass stuck outside an await may hold the fallback gates' lock: they are then left
-        // to go with the process, not waited for.
-        self.fallbacks.shutdown().await;
-        self.listeners.shutdown().await;
+        // to go with the process, not waited for. The gates' tasks, aborted, are waited for
+        // until the daemons' own bound at most, so the shutdown stays within SHUTDOWN_BOUND.
+        let gates_end = passes_end + daemon::GRACE + daemon::REAP;
+        self.fallbacks.shutdown(gates_end).await;
+        self.listeners.shutdown(gates_end).await;
         tracing::info!("egress routes stopped");
     }
 
@@ -581,7 +591,7 @@ impl Egress {
             self.gates.lock().unwrap().remove(name);
             self.daemons.lock().unwrap().remove(name);
             if let Some(runtime) = runtimes.remove(name) {
-                stopped.extend(runtime.close().await);
+                stopped.extend(runtime.close(tokio::time::Instant::now() + TASK_END).await);
             }
         }
         // All at once: one grace for them all, not one each.

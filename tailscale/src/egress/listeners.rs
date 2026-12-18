@@ -179,12 +179,16 @@ impl Listeners {
 }
 
 impl Listeners {
-    /// Lets go of every route's gate ports, cutting what their gates forward.
-    pub async fn shutdown(&self) {
+    /// Lets go of every route's gate ports, cutting what their gates forward. It waits for the
+    /// gates' tasks it aborted until `until` at most.
+    pub async fn shutdown(&self, until: tokio::time::Instant) {
         let held = std::mem::take(&mut *self.held.lock().unwrap());
-        for task in held.into_values().flat_map(Held::tasks) {
+        let tasks: Vec<JoinHandle<()>> = held.into_values().flat_map(Held::tasks).collect();
+        for task in &tasks {
             task.abort();
-            let _ = task.await;
+        }
+        for task in tasks {
+            let _ = tokio::time::timeout_at(until, task).await;
         }
         self.failed.lock().unwrap().clear();
     }

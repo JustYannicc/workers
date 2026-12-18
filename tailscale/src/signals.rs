@@ -97,6 +97,28 @@ impl Signals {
     }
 }
 
+/// Sets SIGCHLD to its default, without `SA_NOCLDWAIT`, whatever the worker's parent left: with
+/// SIGCHLD ignored or `SA_NOCLDWAIT` set, the kernel reaps exited children itself, so a route
+/// daemon's pid could be reused while the worker still keeps it. Only while this is the only
+/// thread.
+pub fn reap_own_children() -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        // SAFETY: sigaction(2) with a zeroed action (no flags, nothing masked) set to SIG_DFL;
+        // `action` is plain data of the right type, and the old one is not wanted.
+        let set = unsafe {
+            let mut action: libc::sigaction = std::mem::zeroed();
+            action.sa_sigaction = libc::SIG_DFL;
+            libc::sigemptyset(&mut action.sa_mask);
+            libc::sigaction(libc::SIGCHLD, &action, std::ptr::null_mut())
+        };
+        if set != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
 /// Whether SIGHUP is ignored now, as the worker's parent left it.
 #[cfg(unix)]
 fn hangup_ignored() -> bool {
@@ -111,6 +133,41 @@ fn hangup_ignored() -> bool {
 
 #[cfg(all(test, unix))]
 mod tests {
+    #[test]
+    fn sigchld_is_taken_back_from_ignored_and_from_no_wait() {
+        // Only this test touches SIGCHLD in this process, and it puts it back.
+        // SAFETY: sigaction(2) reading and setting SIGCHLD with zeroed plain-data actions.
+        unsafe {
+            let mut before: libc::sigaction = std::mem::zeroed();
+            assert_eq!(
+                libc::sigaction(libc::SIGCHLD, std::ptr::null(), &mut before),
+                0
+            );
+            let read = || {
+                let mut now: libc::sigaction = std::mem::zeroed();
+                assert_eq!(
+                    libc::sigaction(libc::SIGCHLD, std::ptr::null(), &mut now),
+                    0
+                );
+                now
+            };
+            for (handler, flags) in [(libc::SIG_IGN, 0), (libc::SIG_DFL, libc::SA_NOCLDWAIT)] {
+                let mut left: libc::sigaction = std::mem::zeroed();
+                left.sa_sigaction = handler;
+                left.sa_flags = flags;
+                assert_eq!(
+                    libc::sigaction(libc::SIGCHLD, &left, std::ptr::null_mut()),
+                    0
+                );
+                super::reap_own_children().unwrap();
+                let now = read();
+                assert_eq!(now.sa_sigaction, libc::SIG_DFL);
+                assert_eq!(now.sa_flags & libc::SA_NOCLDWAIT, 0);
+            }
+            libc::sigaction(libc::SIGCHLD, &before, std::ptr::null_mut());
+        }
+    }
+
     #[test]
     fn an_ignored_hangup_is_seen_as_ignored() {
         // Only this test touches SIGHUP in this process.
