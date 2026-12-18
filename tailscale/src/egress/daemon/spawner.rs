@@ -13,7 +13,14 @@ use super::Daemon;
 /// runtime thread, which a `block_in_place` anywhere in the process can retire early. Should
 /// that thread ever end anyway, every daemon it started is killed with it; the next start makes
 /// another thread, and the passes start those daemons again, as they do any daemon that stopped.
-/// Elsewhere it starts the daemon in place.
+/// Not a daemon whose binary is set-user-ID, set-group-ID or has file capabilities: the kernel
+/// clears the parent-death signal as it runs one, so it outlives the worker killed outright, and
+/// the end of the spawner's thread, like a daemon anywhere but Linux; the worker's own stop and
+/// [`super::stop_stale`] still end it. Elsewhere it starts the daemon in place.
+///
+/// A debug build started with `III_TAILSCALE_TEST_NO_PDEATHSIG` set asks for no parent-death
+/// signal, so a test can tell the worker's own kill of its daemons from the kernel's. A release
+/// build has no such switch.
 #[derive(Default)]
 pub struct Spawner {
     #[cfg(target_os = "linux")]
@@ -74,16 +81,17 @@ mod linux {
     }
 
     /// Hands `request` to the spawner's thread. A thread that has ended (its end of the channel
-    /// gone) took every daemon it started with it, by their parent-death signal: it is started
-    /// again and given the request once more, so later routes still start, and the passes start
-    /// the killed daemons again once they see them exited.
+    /// gone) took every daemon it started with it, by their parent-death signal, except one whose
+    /// binary is set-user-ID, set-group-ID or has file capabilities: it is started again and given
+    /// the request once more, so later routes still start, and the passes start the killed
+    /// daemons again once they see them exited.
     fn send(slot: &Mutex<Option<Sender<Request>>>, request: Request) -> std::io::Result<()> {
         let mut slot = slot.lock().unwrap();
         let Err(SendError(request)) = thread(&mut slot)?.send(request) else {
             return Ok(());
         };
         tracing::warn!(
-            "the route daemons' spawner thread had stopped, which killed every route daemon it had started; starting it again, and the next passes restart those daemons"
+            "the route daemons' spawner thread had stopped, which killed every route daemon it had started (except one whose binary is set-user-ID, set-group-ID or has file capabilities); starting it again, and the next passes restart those daemons"
         );
         *slot = None;
         thread(&mut slot)?
@@ -98,6 +106,8 @@ mod linux {
     ) -> std::io::Result<Daemon> {
         // SAFETY: getpid(2) takes nothing.
         let parent = unsafe { libc::getpid() };
+        let death_signal = !(cfg!(debug_assertions)
+            && std::env::var_os("III_TAILSCALE_TEST_NO_PDEATHSIG").is_some());
         // SAFETY: the hook runs in the forked child before exec. It calls only signal(2),
         // prctl(2) and getppid(2), which are async-signal-safe, reads errno, and builds its
         // errors from raw OS codes, so it allocates nothing and takes no lock.
@@ -112,7 +122,8 @@ mod linux {
                 // SIGKILL, which nothing can catch or ignore, when the worker goes. The kernel
                 // clears it again when the daemon's binary is set-user-ID, set-group-ID or has
                 // file capabilities (prctl(2)).
-                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) != 0 {
+                if death_signal && libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) != 0
+                {
                     return Err(std::io::Error::last_os_error());
                 }
                 // A worker that died before the request took effect sends nothing.
@@ -134,7 +145,7 @@ mod linux {
         use std::time::Duration;
 
         use super::*;
-        use crate::egress::daemon::{SERIAL, listed};
+        use crate::egress::daemon::{SERIAL, listed, reaped};
 
         fn folder(name: &str) -> PathBuf {
             let dir =
@@ -143,10 +154,11 @@ mod linux {
             dir
         }
 
-        /// `sleep` with `token` among its arguments, so it can be found by them.
+        /// `sleep` with `token` among its arguments, so it can be found by them. Not
+        /// `kill_on_drop`: only the [`Daemon`]'s own drop can kill it.
         fn marked_sleep(token: &str) -> Command {
             let mut command = Command::new("sleep");
-            command.arg("600").arg(token).kill_on_drop(true);
+            command.arg("600").arg(token);
             command
         }
 
@@ -183,10 +195,14 @@ mod linux {
             drop(gone);
             let slot = Mutex::new(Some(dead));
             let mut daemon = spawn(&slot, &dir, Command::new("true")).await.unwrap();
-            assert!(daemon.child.wait().await.unwrap().success());
+            let pid = daemon.pid.unwrap();
+            assert!(reaped(&mut daemon).await.success());
             // The slot now holds the new thread, which keeps working.
             let mut again = spawn(&slot, &dir, Command::new("true")).await.unwrap();
-            assert!(again.child.wait().await.unwrap().success());
+            let again_pid = again.pid.unwrap();
+            assert!(reaped(&mut again).await.success());
+            // Reaped as a pass reaps them, so neither is listed any more.
+            assert!(!listed().contains_key(&pid) && !listed().contains_key(&again_pid));
             let _ = std::fs::remove_dir_all(dir);
         }
 
@@ -249,8 +265,8 @@ mod linux {
             let slot = Mutex::new(None);
             let mut start = Box::pin(spawn(&slot, &dir, command));
             {
-                // The spawner's thread waits for the list, so no answer can arrive before the
-                // start is dropped.
+                // The spawner's thread waits for the list to list what it started, so no answer
+                // can arrive before the start is dropped.
                 let held = listed();
                 let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
                 assert!(

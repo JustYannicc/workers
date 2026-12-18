@@ -2,6 +2,10 @@
 //! (`tests/egress_fakes/tailscaled`), a CLI that answers from a status file the test writes
 //! (`tests/egress_fakes/tailscale`), the engine's secrets in memory, and the check page on
 //! loopback. The gate between caller and daemon is the real one.
+//!
+//! Unix only: the stand-ins are scripts, and the gate follows the daemon over a Unix socket.
+
+#![cfg(unix)]
 
 mod daemon_gone;
 mod stand_in;

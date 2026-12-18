@@ -1057,8 +1057,8 @@ impl Egress {
             )
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(log)
-            .kill_on_drop(true);
+            .stderr(log);
+        // Not `kill_on_drop`: a dropped [`daemon::Daemon`] kills its daemon itself.
         let child = self.spawner.spawn(dir, command).await.map_err(|error| {
             runtime.failures += 1;
             runtime.next_start = Instant::now() + backoff(runtime.failures);

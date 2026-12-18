@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::{TcpListener, TcpStream, UnixStream};
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 use tokio::time::Instant;
 
@@ -220,10 +220,24 @@ pub async fn watch_bus(socket: PathBuf, gate: Arc<Gate>) {
     }
 }
 
+/// The daemon's LocalAPI socket.
+#[cfg(unix)]
+async fn connect(socket: &std::path::Path) -> std::io::Result<tokio::net::UnixStream> {
+    tokio::net::UnixStream::connect(socket).await
+}
+
+/// Off Unix there is no socket to follow, so the node never counts as running and the gate
+/// stays closed.
+#[cfg(not(unix))]
+async fn connect(_socket: &std::path::Path) -> std::io::Result<TcpStream> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "following a route daemon's bus needs a Unix socket",
+    ))
+}
+
 async fn follow(socket: &std::path::Path, gate: &Gate) -> Result<(), String> {
-    let mut stream = UnixStream::connect(socket)
-        .await
-        .map_err(|e| e.to_string())?;
+    let mut stream = connect(socket).await.map_err(|e| e.to_string())?;
     let request = format!(
         "GET /localapi/v0/watch-ipn-bus?mask={MASK} HTTP/1.0\r\nHost: local-tailscaled.sock\r\n\r\n"
     );
