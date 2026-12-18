@@ -51,6 +51,8 @@ impl Worker {
 struct Knobs {
     /// Passed to the worker, and from it to the stand-in daemon and CLI it starts.
     env: Vec<(&'static str, &'static str)>,
+    /// Started with SIGHUP ignored, as `nohup` starts a program.
+    ignore_hangup: bool,
     /// A second route, `office`, on this port, beside `home`.
     office: Option<u16>,
 }
@@ -151,6 +153,16 @@ async fn launch(name: &str, knobs: Knobs) -> Worker {
         .stdin(Stdio::null())
         .stdout(log.try_clone().unwrap())
         .stderr(log);
+    if knobs.ignore_hangup {
+        use std::os::unix::process::CommandExt;
+        // SAFETY: signal(2) is async-signal-safe, and the hook calls nothing else.
+        unsafe {
+            command.pre_exec(|| {
+                libc::signal(libc::SIGHUP, libc::SIG_IGN);
+                Ok(())
+            });
+        }
+    }
     let child = command.spawn().unwrap();
     let dir = root.join("routes").join("home");
     Worker {
@@ -303,6 +315,7 @@ async fn route_daemons_that_ignore_sigterm_are_killed_and_reaped_within_the_boun
         Knobs {
             env: vec![("FAKE_TAILSCALED_IGNORE_TERM", "1")],
             office: Some(office_port),
+            ..Knobs::default()
         },
     )
     .await;
@@ -345,6 +358,56 @@ async fn route_daemons_that_ignore_sigterm_are_killed_and_reaped_within_the_boun
         assert!(!dir.join("tailscaled.pid").exists());
         assert_daemon_ports_free(dir, port);
     }
+}
+
+#[tokio::test]
+async fn a_second_sigterm_during_shutdown_ends_the_worker_at_once() {
+    // The daemon ignores SIGTERM, so the orderly stop takes its whole grace.
+    let (mut worker, _pid) = worker_with(
+        "second-term",
+        Knobs {
+            env: vec![("FAKE_TAILSCALED_IGNORE_TERM", "1")],
+            ..Knobs::default()
+        },
+    )
+    .await;
+    signal(&worker.child, libc::SIGTERM);
+    until("the worker began to shut down", || {
+        worker.log().contains("tailscale worker shutting down").then_some(())
+    })
+    .await;
+    let sent = Instant::now();
+    signal(&worker.child, libc::SIGTERM);
+    let status = exits_within(&mut worker.child, Duration::from_secs(2))
+        .await
+        .expect("the worker exits at once");
+    assert!(sent.elapsed() < Duration::from_secs(2));
+    assert_eq!(status.code(), Some(143), "{status}");
+    assert!(worker.log().contains("a second stop signal: exiting now"));
+}
+
+#[tokio::test]
+async fn a_worker_started_with_sighup_ignored_keeps_running_on_sighup() {
+    let (mut worker, pid) = worker_with(
+        "nohup",
+        Knobs {
+            ignore_hangup: true,
+            ..Knobs::default()
+        },
+    )
+    .await;
+    signal(&worker.child, libc::SIGHUP);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(
+        worker.child.try_wait().unwrap().is_none(),
+        "SIGHUP stayed ignored: {}",
+        worker.log()
+    );
+    assert!(daemon_gone::alive(pid));
+
+    let (status, _) = stopped(&mut worker).await;
+    assert!(status.success(), "the worker exits cleanly: {status}");
+    assert!(daemon_gone::gone_within(pid, Duration::from_secs(1)).await);
 }
 
 #[cfg(target_os = "linux")]

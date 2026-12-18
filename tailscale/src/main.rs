@@ -8,6 +8,8 @@ use iii_sdk::{InitOptions, register_worker};
 use tailscale::config::WorkerConfig;
 use tailscale::{configuration, functions, guard, launcher, manifest, ui};
 
+mod signals;
+
 #[derive(Parser, Debug)]
 #[command(
     name = "tailscale",
@@ -38,28 +40,6 @@ enum Mode {
     /// The half of `egress-run` that runs inside the namespace.
     #[command(hide = true)]
     EgressRunInner(launcher::InnerArgs),
-}
-
-/// Waits for SIGTERM, SIGINT or SIGHUP (Ctrl-C elsewhere), each of which stops the worker in
-/// order.
-async fn wait_for_shutdown_signal() -> Result<&'static str> {
-    #[cfg(unix)]
-    {
-        use tokio::signal::unix::{SignalKind, signal};
-        let mut sigterm = signal(SignalKind::terminate())?;
-        let mut sigint = signal(SignalKind::interrupt())?;
-        let mut sighup = signal(SignalKind::hangup())?;
-        Ok(tokio::select! {
-            _ = sigterm.recv() => "SIGTERM",
-            _ = sigint.recv() => "SIGINT",
-            _ = sighup.recv() => "SIGHUP",
-        })
-    }
-    #[cfg(not(unix))]
-    {
-        tokio::signal::ctrl_c().await?;
-        Ok("Ctrl-C")
-    }
 }
 
 fn main() -> Result<std::process::ExitCode> {
@@ -143,6 +123,9 @@ async fn run(cli: Cli) -> Result<()> {
     )
     .into_shared();
 
+    // Listening before the pass loop starts any route's daemon: from here on a stop signal
+    // reaches `egress.shutdown` below. Should listening fail, no daemon has started yet.
+    let mut signals = signals::Signals::install().context("listening for stop signals")?;
     let egress = functions::register_all(&iii, config.clone());
     let woken = egress.clone();
     configuration::observe_config_changes(&iii, config, move || woken.wake());
@@ -152,14 +135,23 @@ async fn run(cli: Cli) -> Result<()> {
         "tailscale worker ready: {} functions registered",
         tailscale::functions::catalog().len()
     );
-    let signal = wait_for_shutdown_signal().await?;
+    let signal = signals.first().await;
     tracing::info!(signal, "tailscale worker shutting down");
+    signals.exit_on_second();
     // The routes' daemons go first: a worker that only dropped its connection would leave them
     // running, holding their ports and state folders, for whatever starts next on this host.
     egress.shutdown().await;
-    iii.shutdown_async().await;
+    if tokio::time::timeout(ENGINE_GOODBYE, iii.shutdown_async())
+        .await
+        .is_err()
+    {
+        tracing::warn!("the engine connection did not close in time");
+    }
     Ok(())
 }
+
+/// How long the worker waits for its engine connection to close once its routes are stopped.
+const ENGINE_GOODBYE: std::time::Duration = std::time::Duration::from_secs(1);
 
 #[cfg(test)]
 mod tests {
