@@ -40,21 +40,25 @@ enum Mode {
     EgressRunInner(launcher::InnerArgs),
 }
 
-async fn wait_for_shutdown_signal() -> Result<()> {
+/// Waits for SIGTERM, SIGINT or SIGHUP (Ctrl-C elsewhere), each of which stops the worker in
+/// order.
+async fn wait_for_shutdown_signal() -> Result<&'static str> {
     #[cfg(unix)]
     {
-        let mut sigterm =
-            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-        tokio::select! {
-            result = tokio::signal::ctrl_c() => result?,
-            _ = sigterm.recv() => {}
-        }
-        Ok(())
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut sigterm = signal(SignalKind::terminate())?;
+        let mut sigint = signal(SignalKind::interrupt())?;
+        let mut sighup = signal(SignalKind::hangup())?;
+        Ok(tokio::select! {
+            _ = sigterm.recv() => "SIGTERM",
+            _ = sigint.recv() => "SIGINT",
+            _ = sighup.recv() => "SIGHUP",
+        })
     }
     #[cfg(not(unix))]
     {
         tokio::signal::ctrl_c().await?;
-        Ok(())
+        Ok("Ctrl-C")
     }
 }
 
@@ -140,15 +144,19 @@ async fn run(cli: Cli) -> Result<()> {
     .into_shared();
 
     let egress = functions::register_all(&iii, config.clone());
-    configuration::observe_config_changes(&iii, config, move || egress.wake());
+    let woken = egress.clone();
+    configuration::observe_config_changes(&iii, config, move || woken.wake());
     ui::register(&iii);
 
     tracing::info!(
         "tailscale worker ready: {} functions registered",
         tailscale::functions::catalog().len()
     );
-    wait_for_shutdown_signal().await?;
-    tracing::info!("tailscale worker shutting down");
+    let signal = wait_for_shutdown_signal().await?;
+    tracing::info!(signal, "tailscale worker shutting down");
+    // The routes' daemons go first: a worker that only dropped its connection would leave them
+    // running, holding their ports and state folders, for whatever starts next on this host.
+    egress.shutdown().await;
     iii.shutdown_async().await;
     Ok(())
 }

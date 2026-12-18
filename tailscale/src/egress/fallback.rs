@@ -194,6 +194,20 @@ impl Fallbacks {
     }
 }
 
+impl Fallbacks {
+    /// Stops every fallback gate, cutting what it forwards, and lets go of its ports.
+    pub async fn shutdown(&self) {
+        let running = std::mem::take(&mut *self.running.lock().await);
+        for (_, (_, active, tasks)) in running {
+            active.store(false, Ordering::SeqCst);
+            for task in tasks {
+                task.abort();
+                let _ = task.await;
+            }
+        }
+    }
+}
+
 impl Drop for Fallbacks {
     fn drop(&mut self) {
         for (_, _, tasks) in self.running.get_mut().values() {

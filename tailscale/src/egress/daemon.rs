@@ -1,13 +1,17 @@
-//! A route's `tailscaled` left running by a worker that was killed.
+//! A route's `tailscaled`: stopped in order, and one left running by a worker that was killed.
 //!
-//! The worker stops a route's daemon when it stops the route, but a worker killed outright
-//! (SIGKILL, a crash) leaves it running, holding the route's socket and proxy ports, so the
-//! next daemon cannot start. Each daemon's pid is kept in its state folder; before a route
-//! starts, a daemon still running under that pid for that same folder is stopped.
+//! The worker stops a route's daemon when it stops the route or shuts down ([`stop`]). A worker
+//! killed outright (SIGKILL, a crash) leaves it running, holding the route's socket and proxy
+//! ports, so the next daemon cannot start. Each daemon's pid is kept in its state folder; before
+//! a route starts, a daemon still running under that pid for that same folder is stopped
+//! ([`stop_stale`]).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
+
+/// How long a daemon has to exit after SIGTERM before it is killed.
+const GRACE: Duration = Duration::from_secs(3);
 
 fn pidfile(dir: &Path) -> PathBuf {
     dir.join("tailscaled.pid")
@@ -61,4 +65,26 @@ pub async fn stop_stale(dir: &Path) {
         }
     }
     let _ = std::fs::remove_file(file);
+}
+
+/// Stops the route's daemon in `dir`: SIGTERM, up to [`GRACE`] to exit, then SIGKILL. It is
+/// reaped either way, and its pidfile goes, so the next start finds nothing to stop.
+pub async fn stop(dir: &Path, mut child: tokio::process::Child) {
+    if let Some(pid) = child.id() {
+        #[cfg(unix)]
+        // SAFETY: kill(2) on the positive pid of a child not yet reaped, so it is still ours.
+        unsafe {
+            libc::kill(pid as libc::pid_t, libc::SIGTERM);
+        }
+        #[cfg(not(unix))]
+        let _ = child.start_kill();
+        if tokio::time::timeout(GRACE, child.wait()).await.is_err() {
+            tracing::warn!(pid, dir = %dir.display(), "a route daemon ignored SIGTERM; killing it");
+            let _ = child.kill().await;
+        }
+    } else {
+        // Already exited; reap it if nobody has.
+        let _ = child.wait().await;
+    }
+    let _ = std::fs::remove_file(pidfile(dir));
 }

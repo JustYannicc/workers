@@ -27,6 +27,7 @@ pub mod routes;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -151,13 +152,17 @@ struct Runtime {
 }
 
 impl Runtime {
-    /// Closes the gate (cutting what it forwards) and stops the bus watch. The gate's ports stay
-    /// with [`Listeners`]. `kill_on_drop` stops the daemon with the child handle.
+    /// Closes the gate (cutting what it forwards), stops the bus watch, and stops the daemon
+    /// ([`daemon::stop`]: SIGTERM, then SIGKILL, reaped, its pidfile gone). The gate's ports stay
+    /// with [`Listeners`].
     async fn stop(mut self) {
         self.gate.close();
         for task in std::mem::take(&mut self.tasks) {
             task.abort();
             let _ = task.await;
+        }
+        if let Some(child) = self.child.take() {
+            daemon::stop(&self.dir, child).await;
         }
     }
 }
@@ -206,6 +211,13 @@ pub struct Egress {
     recoveries: Mutex<HashMap<String, Arc<tokio::sync::watch::Sender<u64>>>>,
     /// Starts a pass now, after the settings changed.
     wake: tokio::sync::Notify,
+    /// Held for the whole of a pass, so [`Egress::shutdown`] waits for one under way.
+    passes: tokio::sync::Mutex<()>,
+    /// Set by [`Egress::shutdown`]: no pass runs and no daemon starts from then on.
+    stopping: AtomicBool,
+    /// The loop [`Egress::spawn`] started, and the pass it runs now.
+    looping: Mutex<Option<JoinHandle<()>>>,
+    pass: Mutex<Option<tokio::task::AbortHandle>>,
 }
 
 /// How often a route that cannot start yet looks for its auth key again.
@@ -240,6 +252,10 @@ impl Egress {
             listeners: Listeners::default(),
             recoveries: Mutex::new(HashMap::new()),
             wake: tokio::sync::Notify::new(),
+            passes: tokio::sync::Mutex::new(()),
+            stopping: AtomicBool::new(false),
+            looping: Mutex::new(None),
+            pass: Mutex::new(None),
         }
     }
 
@@ -388,16 +404,27 @@ impl Egress {
         (**self.config.load()).clone()
     }
 
-    /// Runs [`Egress::tick`] every `egress.check_seconds`, for the life of the worker.
+    /// Runs [`Egress::tick`] every `egress.check_seconds`, until [`Egress::shutdown`].
     pub fn spawn(self: &Arc<Self>) {
+        if self.stopping() {
+            return;
+        }
         let egress = self.clone();
-        tokio::spawn(async move {
+        let looping = tokio::spawn(async move {
             loop {
                 // A pass that panics ends that pass, not the loop; gates it did not renew close
                 // when their lease runs out.
                 let pass = egress.clone();
-                if let Err(error) = tokio::spawn(async move { pass.tick().await }).await {
-                    tracing::error!(%error, "an egress pass failed");
+                let running = tokio::spawn(async move { pass.tick().await });
+                *egress.pass.lock().unwrap() = Some(running.abort_handle());
+                let outcome = running.await;
+                egress.pass.lock().unwrap().take();
+                match outcome {
+                    Err(error) if error.is_panic() => {
+                        tracing::error!(%error, "an egress pass failed")
+                    }
+                    Err(_) => return,
+                    Ok(()) => {}
                 }
                 let seconds = egress.config.load().egress.check_seconds.max(1);
                 tokio::select! {
@@ -406,11 +433,53 @@ impl Egress {
                 }
             }
         });
+        if let Some(previous) = self.looping.lock().unwrap().replace(looping) {
+            previous.abort();
+        }
+    }
+
+    /// Whether [`Egress::shutdown`] has begun.
+    pub fn stopping(&self) -> bool {
+        self.stopping.load(Ordering::SeqCst)
+    }
+
+    /// Stops every route for good, before the worker exits: the pass loop and any pass under
+    /// way, every route's gate and fallback gates (cutting what they forward), every bus watch,
+    /// and every daemon (SIGTERM, then SIGKILL after a few seconds, reaped, its pidfile gone),
+    /// and lets go of the gates' ports. No pass runs and no daemon starts after it. A second
+    /// call does nothing.
+    pub async fn shutdown(&self) {
+        if self.stopping.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let looping = self.looping.lock().unwrap().take();
+        if let Some(looping) = looping {
+            looping.abort();
+            let _ = looping.await;
+        }
+        if let Some(pass) = self.pass.lock().unwrap().take() {
+            pass.abort();
+        }
+        // A pass a function started runs to its end; none starts after this.
+        let _passes = self.passes.lock().await;
+        let mut runtimes = self.runtimes.lock().await;
+        self.gates.lock().unwrap().clear();
+        for (name, runtime) in runtimes.drain() {
+            self.daemons.lock().unwrap().remove(&name);
+            runtime.stop().await;
+        }
+        self.fallbacks.shutdown().await;
+        self.listeners.shutdown().await;
+        tracing::info!("egress routes stopped");
     }
 
     /// One pass over every route: start what should run, stop what should not,
     /// read each daemon, steer its exit node, and publish what changed.
     pub async fn tick(&self) {
+        let _pass = self.passes.lock().await;
+        if self.stopping() {
+            return;
+        }
         let mut settings = self.settings();
         // A route one of whose ports is still kept for another route or gate does not run this
         // pass, as if it were not in the settings, and says why.
@@ -576,6 +645,9 @@ impl Egress {
         name: &str,
         route: &RouteConfig,
     ) -> Result<Runtime, String> {
+        if self.stopping() {
+            return Err("the worker is stopping".to_string());
+        }
         let no_port = |error: std::io::Error| format!("no port for the route's daemon: {error}");
         let inner_port = free_port().map_err(no_port)?;
         let inner_http_port = match route.http_port {
@@ -895,6 +967,9 @@ impl Egress {
         if Instant::now() < runtime.next_start {
             return Err("the route's daemon is waiting to start again".to_string());
         }
+        if self.stopping() {
+            return Err("the worker is stopping".to_string());
+        }
         create_private_dir(dir).map_err(|error| format!("the route's state folder: {error}"))?;
         let log = std::fs::OpenOptions::new()
             .create(true)
@@ -904,7 +979,8 @@ impl Egress {
         // A daemon left running by a worker that was killed holds the socket and the old proxy
         // port; stop it first, or the new one cannot start.
         daemon::stop_stale(dir).await;
-        let child = Command::new(&runtime.binary)
+        let mut command = Command::new(&runtime.binary);
+        command
             .arg("--tun=userspace-networking")
             .arg(format!("--statedir={}", dir.display()))
             .arg(format!(
@@ -921,13 +997,12 @@ impl Egress {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(log)
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(|error| {
-                runtime.failures += 1;
-                runtime.next_start = Instant::now() + backoff(runtime.failures);
-                format!("could not start `{}`: {error}", runtime.binary)
-            })?;
+            .kill_on_drop(true);
+        let child = command.spawn().map_err(|error| {
+            runtime.failures += 1;
+            runtime.next_start = Instant::now() + backoff(runtime.failures);
+            format!("could not start `{}`: {error}", runtime.binary)
+        })?;
         if let Some(pid) = child.id() {
             daemon::remember(dir, pid);
         }

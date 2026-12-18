@@ -3,6 +3,7 @@
 //! (`tests/egress_fakes/tailscale`), the engine's secrets in memory, and the check page on
 //! loopback. The gate between caller and daemon is the real one.
 
+mod daemon_gone;
 mod stand_in;
 
 use std::path::{Path, PathBuf};
@@ -593,6 +594,52 @@ async fn a_daemon_left_by_a_killed_worker_is_stopped_before_the_next_start() {
         stale.id().to_string(),
         "the new daemon's pid is recorded"
     );
+}
+
+#[tokio::test]
+async fn shutdown_stops_the_daemon_frees_every_port_and_starts_nothing_after() {
+    let (http, direct_socks5, direct_http) = (route_port(), route_port(), route_port());
+    let rig = rig_with(OnDown::FailClosed, &["home"], |route| {
+        route.http_port = http;
+        route.direct_socks5_port = direct_socks5;
+        route.direct_http_port = direct_http;
+    })
+    .await;
+    start(&rig).await;
+    let pid = daemon_gone::pid(&rig.dir).expect("the daemon's pid is kept");
+    let inner = daemon_gone::ports(&rig.dir);
+    assert_eq!(inner.len(), 2, "the daemon's SOCKS5 and HTTP proxies");
+    assert!(daemon_gone::alive(pid));
+    for port in [rig.port, http, direct_socks5, direct_http] {
+        assert!(daemon_gone::listened_on(port), "the worker holds {port}");
+    }
+
+    rig.egress.shutdown().await;
+    assert!(rig.egress.stopping());
+    assert!(!daemon_gone::alive(pid), "the daemon is stopped and reaped");
+    assert!(
+        !rig.dir.join("tailscaled.pid").exists(),
+        "its pidfile goes, so the next start has nothing to stop"
+    );
+    for port in inner {
+        daemon_gone::assert_free(port);
+    }
+    for port in [rig.port, http, direct_socks5, direct_http] {
+        daemon_gone::assert_free(port);
+    }
+
+    // A second call does nothing, and a pass after it starts no daemon and binds no port.
+    std::fs::remove_file(rig.dir.join("tailscaled.args")).unwrap();
+    rig.egress.shutdown().await;
+    rig.egress.tick().await;
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(
+        !rig.dir.join("tailscaled.args").exists(),
+        "no daemon started"
+    );
+    assert!(!rig.dir.join("tailscaled.pid").exists());
+    assert!(!daemon_gone::listened_on(rig.port), "no gate port bound");
+    assert!(!status(&rig).up);
 }
 
 /// Opens a connection through the route's gate and has the daemon's proxy greet it.

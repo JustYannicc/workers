@@ -1,8 +1,10 @@
 //! A stand-in for what the admin API functions talk to: the admin API itself
 //! (a `wiremock` server on loopback) and the engine functions they call
 //! (`auth::get_token`, `secrets::*`, `state::*`, `configuration::*`, `compose::restart`), kept
-//! in memory.
+//! in memory. [`socket`] serves the same engine over the SDK's WebSocket, for a worker binary.
 #![allow(dead_code)]
+
+pub mod socket;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -58,7 +60,7 @@ pub fn engine(shared: Shared) -> EngineCall {
     })
 }
 
-fn answer(shared: &Shared, function_id: &str, payload: Value) -> Result<Value, String> {
+pub fn answer(shared: &Shared, function_id: &str, payload: Value) -> Result<Value, String> {
     let mut engine = shared.lock().unwrap();
     engine
         .calls
@@ -118,6 +120,12 @@ fn answer(shared: &Shared, function_id: &str, payload: Value) -> Result<Value, S
             Some(_) => Ok(json!({ "deleted": true })),
             None => Err("remote error (SECRET_NOT_FOUND): no such secret".to_string()),
         },
+        "configuration::ensure" => {
+            if engine.config.as_ref().is_none_or(Value::is_null) {
+                engine.config = Some(payload["initial_value"].clone());
+            }
+            Ok(json!({ "id": text("id") }))
+        }
         "configuration::get" => Ok(json!({ "id": text("id"), "value": engine.config.clone() })),
         "configuration::set" => {
             engine.config = Some(payload["value"].clone());

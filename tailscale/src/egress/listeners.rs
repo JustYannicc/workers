@@ -178,6 +178,18 @@ impl Listeners {
     }
 }
 
+impl Listeners {
+    /// Lets go of every route's gate ports, cutting what their gates forward.
+    pub async fn shutdown(&self) {
+        let held = std::mem::take(&mut *self.held.lock().unwrap());
+        for task in held.into_values().flat_map(Held::tasks) {
+            task.abort();
+            let _ = task.await;
+        }
+        self.failed.lock().unwrap().clear();
+    }
+}
+
 impl Drop for Listeners {
     fn drop(&mut self) {
         for (_, entry) in self.held.get_mut().unwrap().drain() {
