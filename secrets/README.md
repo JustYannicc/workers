@@ -179,7 +179,7 @@ atomically and left owner-only (`0600`).
 | `secrets::resolve` | Return `{name, value}` for `secret://NAME` or `env://NAME` to a listed consumer | denied |
 | `secrets::backend-references` | Current item references for the configured backend worker alone | denied |
 | `secrets::get` / `secrets::list` | Metadata: `ref`, `store`, masked `hint`, `fingerprint` (vault), `location` (env), `consumers`, timestamps, last resolver, and `created_by` for a secret a worker created. `get` takes `store` too | allowed |
-| `secrets::status` | Vault path, key source (`env` or `file`) and key path, count, vault format version, the `.env` the env store uses and how many variables it shares, and the master key's health as `key {ok, reason, key_file, env_var, fix}` (below) | allowed |
+| `secrets::status` | Vault path, key source (`env` or `file`) and key path, count, vault format version, the `.env` the env store uses and how many variables it shares, the master key's health as `key {ok, reason, key_file, env_var, fix}` (below), and where new vault secrets go: `backend`, the worker that keeps their values (absent: sealed in vault.json), and `keep_in_vault`, the name patterns sealed here whatever `backend` says. Where an existing secret's value is: `secrets::get`'s `backend` | allowed |
 | `secrets::detect` | Where existing values of the given names are, with masked hints and whether each equals the stored value | approval |
 | `secrets::on-changed` | Private: the worker calls it with every change event (below); other workers observe it | denied |
 
