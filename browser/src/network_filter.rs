@@ -2307,6 +2307,9 @@ mod tests {
             ]);
         }
         addresses.extend(v6.into_iter().map(IpAddr::V6));
+        // A wrapped IPv4 form can equal a listed IPv6 one (`0.0.0.1` → `::1`).
+        addresses.sort();
+        addresses.dedup();
         addresses
     }
 
