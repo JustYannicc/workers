@@ -1654,6 +1654,8 @@ impl Store {
                 .map(|path| path.display().to_string()),
             env_count,
             key,
+            backend: state.backend.as_ref().map(|target| target.worker.clone()),
+            keep_in_vault: state.keep_in_vault.clone(),
         })
     }
 
@@ -5162,6 +5164,30 @@ mod tests {
         store.delete("A").await.unwrap();
         assert!(store.seen.get(&second).is_none());
         assert_eq!(store.seen.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn status_says_where_new_secrets_go() {
+        let fx = fixture();
+        let (store, _stand_in) = stand_in_store(&fx).await;
+        let status = store.status().await.unwrap();
+        assert_eq!(status.backend.as_deref(), Some("vault-keeper"));
+        assert!(status.keep_in_vault.is_empty());
+        store
+            .set_keep_in_vault(vec!["ONEPASSWORD_*_KEY".into()])
+            .await;
+        assert_eq!(
+            store.status().await.unwrap().keep_in_vault,
+            ["ONEPASSWORD_*_KEY"]
+        );
+        // No backend: the field is absent, which a caller reads as vault.json.
+        store.set_backend(None).await;
+        let status = serde_json::to_value(store.status().await.unwrap()).unwrap();
+        assert!(status.get("backend").is_none(), "{status}");
+        assert_eq!(
+            status["keep_in_vault"],
+            serde_json::json!(["ONEPASSWORD_*_KEY"])
+        );
     }
 
     #[tokio::test]

@@ -318,6 +318,14 @@ pub struct StatusResponse {
     pub env_count: usize,
     /// Whether the master key can be used now, and why not.
     pub key: KeyHealth,
+    /// The worker new vault secrets keep their values in (`backend: worker`),
+    /// by its name; absent: they are sealed in vault.json. Where an existing
+    /// secret's value is: `secrets::get`'s `backend`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backend: Option<String>,
+    /// Name patterns (`*` a wildcard) whose values stay sealed in vault.json
+    /// whatever `backend` says; empty when none.
+    pub keep_in_vault: Vec<String>,
 }
 
 /// Why the master key cannot be used. A `KEY_UNAVAILABLE` error carries the
