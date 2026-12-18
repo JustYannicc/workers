@@ -237,10 +237,7 @@ fn classify_ip(
         );
     }
 
-    if block_networks
-        .iter()
-        .any(|network| network.contains(&address))
-    {
+    if operator_network_contains(address, block_networks) {
         return AddressClassification::refused(
             AddressClass::Private,
             "operator-blocked network is blocked",
@@ -340,6 +337,20 @@ fn classify_ip(
     AddressClassification::allowed()
 }
 
+fn operator_network_contains(address: IpAddr, block_networks: &[ipnet::IpNet]) -> bool {
+    if block_networks
+        .iter()
+        .any(|network| network.contains(&address))
+    {
+        return true;
+    }
+    matches!(address, IpAddr::V6(v6) if embedded_v4(v6).is_some_and(|v4| {
+        block_networks
+            .iter()
+            .any(|network| network.contains(&IpAddr::V4(v4)))
+    }))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct HostPort {
     host: String,
@@ -402,6 +413,26 @@ enum SettingsSource {
         host_exception_seen: Arc<std::sync::atomic::AtomicBool>,
     },
     Fixed(FilterSettings),
+}
+
+impl SettingsSource {
+    fn filter_settings(&self) -> FilterSettings {
+        match self {
+            Self::Shared {
+                config,
+                host_exception_seen,
+            } => {
+                let config = config.load();
+                if !config.host_exceptions.is_empty() {
+                    host_exception_seen.store(true, Ordering::Relaxed);
+                }
+                let mut settings = FilterSettings::from_config(&config);
+                settings.block_host_networks |= host_exception_seen.load(Ordering::Relaxed);
+                settings
+            }
+            Self::Fixed(settings) => settings.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -544,6 +575,7 @@ struct RouteSelection {
 /// A loopback-only filtering proxy that rejects protected destinations.
 pub struct NetworkFilter {
     address: SocketAddr,
+    settings: SettingsSource,
     refusals: Arc<AtomicU64>,
     host_exception_seen: Option<Arc<AtomicBool>>,
     resolver: Arc<dyn Resolver>,
@@ -628,6 +660,7 @@ impl NetworkFilter {
             .map_err(|error| format!("reading browser host network filter address: {error}"))?;
         let (stop, mut stopped) = oneshot::channel();
         let filter_resolver = resolver.clone();
+        let filter_settings = settings.clone();
         let runtime = Arc::new(FilterRuntime {
             settings,
             upstream,
@@ -654,6 +687,7 @@ impl NetworkFilter {
         });
         Ok(Arc::new(Self {
             address,
+            settings: filter_settings,
             refusals,
             host_exception_seen,
             resolver: filter_resolver,
@@ -684,8 +718,15 @@ impl NetworkFilter {
             return Err(());
         };
         let interfaces = system_interface_snapshot().map_err(|_| ())?;
+        let settings = self.settings.filter_settings();
         for address in &resolved {
             let ip = address.ip();
+            // Hub exceptions are limited to this host's own addresses (or
+            // explicit loopback), so on-link prefixes do not apply here.
+            // Operator block_networks still overrides every resolved answer.
+            if operator_network_contains(ip, &settings.block_networks) {
+                return Err(());
+            }
             let loopback = is_loopback_address(ip);
             if loopback {
                 if !allow_loopback {
@@ -737,21 +778,7 @@ struct FilterRuntime {
 
 impl FilterRuntime {
     fn settings(&self) -> FilterSettings {
-        match &self.settings {
-            SettingsSource::Shared {
-                config,
-                host_exception_seen,
-            } => {
-                let config = config.load();
-                if !config.host_exceptions.is_empty() {
-                    host_exception_seen.store(true, Ordering::Relaxed);
-                }
-                let mut settings = FilterSettings::from_config(&config);
-                settings.block_host_networks |= host_exception_seen.load(Ordering::Relaxed);
-                settings
-            }
-            SettingsSource::Fixed(settings) => settings.clone(),
-        }
+        self.settings.filter_settings()
     }
 
     async fn route_for(&self, host: &str) -> Result<RouteSelection, ProxyError> {
@@ -2930,6 +2957,26 @@ mod tests {
         assert_eq!(
             filter.resolve_hub_address("::1", 443, true).await.unwrap(),
             IpAddr::V6(Ipv6Addr::LOCALHOST)
+        );
+
+        let blocked_resolver = Arc::new(TestResolver::new());
+        blocked_resolver.set(
+            "hub-blocked.test",
+            vec![
+                SocketAddr::new(host_address, 443),
+                SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), 443),
+            ],
+        );
+        let mut blocked_settings = settings(Vec::new(), Vec::new(), None);
+        blocked_settings.block_networks = vec!["::1/128".parse().unwrap()];
+        let blocked_filter =
+            self::filter(blocked_settings, None, None, None, blocked_resolver).await;
+        assert!(
+            blocked_filter
+                .resolve_hub_address("hub-blocked.test", 443, true)
+                .await
+                .is_err(),
+            "a blocked answer must refuse the whole hub DNS result, even when another answer is local"
         );
     }
 

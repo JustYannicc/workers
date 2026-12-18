@@ -229,7 +229,10 @@ An on-link prefix does not include a routed network behind the router. Add
 those prefixes to `block_networks`, for example `2001:db8:ab00::/56` when the
 router delegates a `/56` containing additional `/64` networks. `block_networks`
 accepts IPv4 and IPv6 CIDRs and is empty by default. Its entries remain blocked
-even when `block_host_networks` is off.
+even when `block_host_networks` is off. On-link prefixes do not apply to
+Connect hub exceptions: those are already limited to addresses assigned to
+this host (or explicitly permitted loopback). `block_networks` still refuses
+every matching hub address.
 
 The IPv6 transition ranges 6to4 (`2002::/16`) and Teredo (`2001::/32`) are
 refused whole, since they embed an IPv4 address a relay may reach.

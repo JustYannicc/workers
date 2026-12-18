@@ -551,7 +551,8 @@ pub struct WorkerConfig {
     pub block_host_networks: bool,
     /// Additional IPv4 or IPv6 CIDR prefixes to refuse, even when
     /// `block_host_networks` is off. Use this for routed networks beyond the
-    /// host's directly connected prefixes; empty by default.
+    /// host's directly connected prefixes; empty by default. These prefixes
+    /// also refuse matching addresses resolved for a Connect hub exception.
     pub block_networks: Vec<String>,
     /// Exact `host:port` destinations allowed through the host network
     /// filter, for operator-controlled stand-ins such as a local test page.
