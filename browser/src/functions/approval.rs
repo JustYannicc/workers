@@ -101,6 +101,7 @@ struct PageContext {
     tab_id: Option<String>,
     url: Option<String>,
     title: Option<String>,
+    incognito: Option<bool>,
 }
 
 impl PageContext {
@@ -113,11 +114,16 @@ impl PageContext {
     }
 
     fn location(&self) -> String {
-        match (self.tab_id.as_deref(), self.host()) {
+        let location = match (self.tab_id.as_deref(), self.host()) {
             (Some(_), Some(host)) => format!("on {host}"),
             (Some(id), None) => format!("in tab {id}"),
             (None, Some(host)) => format!("on {host}"),
             (None, None) => "in the browser".to_string(),
+        };
+        match self.incognito {
+            Some(true) => format!("{location}, in a private tab"),
+            Some(false) => format!("{location}, in your signed-in browser"),
+            None => location,
         }
     }
 }
@@ -202,6 +208,7 @@ fn page_context(sessions: &Sessions, arguments: &Value) -> PageContext {
         tab_id: Some(short_id(session_id)),
         url: (!url.is_empty()).then_some(url),
         title: (!title.trim().is_empty()).then_some(title),
+        incognito: Some(tab.incognito),
     }
 }
 
@@ -844,6 +851,7 @@ mod tests {
             tab_id: Some("12345678".to_string()),
             url: Some("https://www.example.com/cart".to_string()),
             title: Some("Shopping cart".to_string()),
+            incognito: None,
         }
     }
 
@@ -1021,6 +1029,50 @@ mod tests {
                 Some(&target("textbox", "Search", false)),
             ),
             "Type 'hello' into the text box 'Search' on www.example.com"
+        );
+    }
+
+    #[test]
+    fn page_approval_names_the_profile_kind() {
+        let signed_in = PageContext {
+            incognito: Some(false),
+            ..page()
+        };
+        assert_eq!(
+            summarize(
+                "browser::snapshot",
+                &json!({ "session_id": "12345678" }),
+                &signed_in,
+                None,
+            )
+            .unwrap(),
+            "Read the page in tab 12345678 on www.example.com, in your signed-in browser"
+        );
+        assert_eq!(
+            summarize(
+                "browser::act",
+                &json!({ "action": "click", "session_id": "12345678", "ref": "e3" }),
+                &signed_in,
+                Some(&target("button", "Send", false)),
+            )
+            .unwrap(),
+            "Click the button 'Send' on www.example.com, in your signed-in browser"
+        );
+
+        let private = PageContext {
+            incognito: Some(true),
+            ..page()
+        };
+        let line = summarize(
+            "browser::snapshot",
+            &json!({ "session_id": "12345678" }),
+            &private,
+            None,
+        )
+        .unwrap();
+        assert!(
+            line.ends_with("on www.example.com, in a private tab"),
+            "{line}"
         );
     }
 
