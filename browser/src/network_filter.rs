@@ -1171,6 +1171,11 @@ fn blocked_address(address: IpAddr, host_addresses: &HashSet<IpAddr>) -> Option<
         IpAddr::V6(v6) if v6.is_unspecified() => Some("unspecified address is blocked"),
         IpAddr::V6(v6) if in_v6(&v6, "fe80::/10") => Some("link-local address is blocked"),
         IpAddr::V6(v6) if in_v6(&v6, "fc00::/7") => Some("private network address is blocked"),
+        // 6to4 and Teredo embed an IPv4 address a relay may reach; nothing a
+        // page needs lives there, so both are refused whole.
+        IpAddr::V6(v6) if in_v6(&v6, "2002::/16") || in_v6(&v6, "2001::/32") => {
+            Some("IPv6 transition address is blocked")
+        }
         _ => None,
     }
 }
@@ -2262,10 +2267,17 @@ mod tests {
         .iter()
         .map(|address| address.parse().unwrap())
         .collect();
-        let mut v6: Vec<Ipv6Addr> = ["fc00::1", "fd7a:115c:a1e0::1", "::1", "fe80::1"]
-            .iter()
-            .map(|address| address.parse().unwrap())
-            .collect();
+        let mut v6: Vec<Ipv6Addr> = [
+            "fc00::1",
+            "fd7a:115c:a1e0::1",
+            "::1",
+            "fe80::1",
+            "2002:a04:506::1",
+            "2001:0:4136:e378:8000:63bf:f5fb:f9f9",
+        ]
+        .iter()
+        .map(|address| address.parse().unwrap())
+        .collect();
         for own in interface_addresses().unwrap() {
             match own {
                 IpAddr::V4(address) if !address.is_loopback() => v4.push(address),
@@ -2294,8 +2306,8 @@ mod tests {
     #[test]
     fn the_protected_matrix_covers_every_range_and_form() {
         let addresses = protected_addresses();
-        // 7 IPv4 ranges in 4 forms and 4 IPv6 ranges, before own addresses.
-        assert!(addresses.len() >= 7 * 4 + 4, "{}", addresses.len());
+        // 7 IPv4 ranges in 4 forms and 6 IPv6 addresses, before own addresses.
+        assert!(addresses.len() >= 7 * 4 + 6, "{}", addresses.len());
         for address in &addresses {
             assert!(
                 blocked_address(*address, &interface_addresses().unwrap()).is_some(),
@@ -2347,6 +2359,25 @@ mod tests {
             );
         }
         assert_eq!(blocked_address("1.0.0.1".parse().unwrap(), &none), None);
+    }
+
+    #[test]
+    fn six_to_four_and_teredo_are_refused_but_neighbouring_global_ranges_are_not() {
+        let none = HashSet::new();
+        for address in ["2002::1", "2002:a04:506::1", "2001::1", "2001:0:ffff::1"] {
+            assert_eq!(
+                blocked_address(address.parse().unwrap(), &none),
+                Some("IPv6 transition address is blocked"),
+                "{address}"
+            );
+        }
+        for address in ["2001:1::1", "2001:4860::8888", "2003::1", "2a00:1450::1"] {
+            assert_eq!(
+                blocked_address(address.parse().unwrap(), &none),
+                None,
+                "{address}"
+            );
+        }
     }
 
     #[tokio::test]

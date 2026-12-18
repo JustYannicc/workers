@@ -217,11 +217,13 @@ IPv4-compatible, and well-known NAT64 (`64:ff9b::/96`) addresses. Interface
 addresses are read again for every request; when they cannot be read, the
 request is refused.
 
-Not covered: a network-specific NAT64 prefix (RFC 6052) and 6to4 or Teredo
-addresses are not decoded. They matter only on a host whose own network
-translates them to IPv4 (DNS64 with its own prefix, or a transition tunnel);
-on such a host, add that prefix to the host's firewall or keep the browser off
-it.
+The IPv6 transition ranges 6to4 (`2002::/16`) and Teredo (`2001::/32`) are
+refused whole, since they embed an IPv4 address a relay may reach.
+
+Not covered: a network-specific NAT64 prefix (RFC 6052) cannot be known in
+advance and is not decoded. It matters only on a host whose own network runs
+DNS64 with its own prefix; on such a host, add that prefix to the host's
+firewall or keep the browser off it.
 
 The filter resolves the destination itself and checks every answer before it
 selects a direct route or chains to an upstream proxy. It then connects to the
