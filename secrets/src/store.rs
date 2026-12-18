@@ -4984,6 +4984,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn reopening_the_vault_fetches_each_value_once_for_an_authorized_reader() {
+        let fx = fixture();
+        let (mut store, backend) = stand_in_store(&fx).await;
+        for (reads, value) in [VALUE, "x-rotated-value-1"].into_iter().enumerate() {
+            store
+                .set("A", &value.into(), Some(vec!["reader".into()]), None)
+                .await
+                .unwrap();
+            drops_done(&store).await;
+            // The write populated this instance's cache.
+            assert!(store.resolve("A", Some("reader")).await.unwrap().expose() == value);
+            assert_eq!(asked(&backend, "get"), reads);
+            drop(store);
+
+            // Reopen the same vault and keep only the external backend alive.
+            store = Store::new(fx.paths.clone(), EnvKey::default()).with_caller(backend.clone());
+            store.set_backend(Some(keeper("vault-keeper"))).await;
+            assert_eq!(
+                store.resolve("A", Some("other")).await.unwrap_err().code,
+                codes::SECRET_FORBIDDEN
+            );
+            assert_eq!(asked(&backend, "get"), reads);
+            for _ in 0..2 {
+                assert!(store.resolve("A", Some("reader")).await.unwrap().expose() == value);
+                assert_eq!(asked(&backend, "get"), reads + 1);
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn a_value_read_once_resolves_while_its_worker_is_down() {
         let fx = fixture();
         let (store, stand_in) = stand_in_store(&fx).await;
