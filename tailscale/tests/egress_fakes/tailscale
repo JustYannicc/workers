@@ -13,7 +13,10 @@ case "$1" in
   status)
     if [ -n "${FAKE_TAILSCALE_STATUS_DELAY:-}" ]; then
       : > "$dir/status.waiting"
-      sleep "$FAKE_TAILSCALE_STATUS_DELAY"
+      # A wait that names the socket, so it is found by it (and killed) should the CLI call
+      # it belongs to be killed first.
+      python3 -c 'import sys, time; time.sleep(float(sys.argv[1]))' \
+        "$FAKE_TAILSCALE_STATUS_DELAY" "--socket=$socket"
     fi
     if [ -f "$dir/status.json" ]; then cat "$dir/status.json"; else echo '{"BackendState":"NeedsLogin"}'; exit 1; fi ;;
   up)

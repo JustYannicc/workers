@@ -4,9 +4,13 @@
 //! route's daemon before it exits, within [`BOUND`] whatever it was doing; on Linux, a worker
 //! killed outright takes its daemon with it.
 //!
-//! Every process a test started (the worker, its daemons, the CLI calls they make) has the
-//! test's own folder in its arguments or is in the worker's process group, and is killed when
-//! the test ends, passed or failed.
+//! Every process a test started (the worker, its daemons, the CLI calls they make) is in the
+//! worker's process group or names the test's own folder as a daemon's `--statedir=` or a CLI
+//! call's `--socket=`, and is killed when the test ends, passed or failed.
+//!
+//! Unix only: it is about Unix signals, and its stand-ins are scripts.
+
+#![cfg(unix)]
 
 mod daemon_gone;
 mod stand_in;
@@ -38,6 +42,8 @@ const BOUND: Duration = tailscale::STOP_BOUND.saturating_add(Duration::from_secs
 /// A running worker binary, its state folder, and its route's.
 struct Worker {
     child: Child,
+    /// The worker's process group, its own: its pid when it was started.
+    group: libc::pid_t,
     root: PathBuf,
     dir: PathBuf,
     route_port: u16,
@@ -55,8 +61,12 @@ impl Worker {
 struct Knobs {
     /// Passed to the worker, and from it to the stand-in daemon and CLI it starts.
     env: Vec<(&'static str, &'static str)>,
-    /// Started with SIGHUP ignored, as `nohup` starts a program.
+    /// Started with SIGHUP ignored, as `nohup` starts a program; else with SIGHUP at its default,
+    /// whatever the test was started with.
     ignore_hangup: bool,
+    /// Started with SIGCHLD ignored, which has the kernel reap its children unless it takes
+    /// SIGCHLD back.
+    ignore_child: bool,
     /// A second route, `office`, on this port, beside `home`.
     office: Option<u16>,
     /// How often the worker reads its routes, instead of the default.
@@ -66,30 +76,37 @@ struct Knobs {
 impl Drop for Worker {
     fn drop(&mut self) {
         // A failed test leaves nothing it started behind: not the worker's process group (its
-        // own, so the worker's pid names it), and not a process whose arguments name this test's
-        // folder (every route's daemon and CLI call, in whatever group), which names this test
-        // process and this test alone.
-        let group = self.child.id() as libc::pid_t;
-        if group > 0 && self.child.try_wait().ok().flatten().is_none() {
-            // SAFETY: killpg(2) on the group the unreaped worker leads.
-            unsafe { libc::killpg(group, libc::SIGKILL) };
+        // own, made for it, which outlives the worker while anything is left in it), and not a
+        // process that names this test's folder as a daemon's or a CLI call's (every route's
+        // daemon and CLI call, in whatever group), which names this test process and this test
+        // alone.
+        if self.group > 0 {
+            // SAFETY: killpg(2) on the group made for the worker; ESRCH once it is empty.
+            unsafe { libc::killpg(self.group, libc::SIGKILL) };
         }
         let _ = self.child.kill();
         let _ = self.child.wait();
         for pid in started_in(&self.root) {
-            // SAFETY: kill(2) on a positive pid, never this process, whose arguments name this
-            // test's folder.
+            // SAFETY: kill(2) on a positive pid, never this process, that names this test's
+            // folder as a daemon's or a CLI call's.
             unsafe { libc::kill(pid, libc::SIGKILL) };
         }
         let _ = std::fs::remove_dir_all(&self.root);
     }
 }
 
-/// The processes, other than this one, with an argument that is `root` or names something in it.
+/// The processes, other than this one, with a `--statedir=` or `--socket=` argument that is
+/// `root` or inside it: a route's daemon, and a CLI call (and the stand-in CLI's own wait) on its
+/// socket. A process that only mentions the folder (a `tail` of its log) is not one.
 fn started_in(root: &Path) -> Vec<libc::pid_t> {
     let root = root.display().to_string();
     let inside = format!("{root}/");
-    let names = |arg: &str| arg == root || arg.contains(&inside);
+    let names = |arg: &str| {
+        ["--statedir=", "--socket="].iter().any(|flag| {
+            arg.strip_prefix(flag)
+                .is_some_and(|value| value == root || value.starts_with(&inside))
+        })
+    };
     let own = std::process::id() as libc::pid_t;
     let mut found = Vec::new();
     #[cfg(target_os = "linux")]
@@ -113,11 +130,18 @@ fn started_in(root: &Path) -> Vec<libc::pid_t> {
     }
     #[cfg(not(target_os = "linux"))]
     {
-        // `ps` joins the arguments with spaces; the test's folder has none in its name.
-        let out = Command::new("/bin/ps")
+        // `ps` joins the arguments with spaces; the test's folder has none in its name. Run
+        // from a Drop, which must not panic: a `ps` that fails is only said.
+        let out = match Command::new("/bin/ps")
             .args(["-ax", "-o", "pid=,command="])
             .output()
-            .expect("ps runs");
+        {
+            Ok(out) => out,
+            Err(error) => {
+                eprintln!("could not list the processes the test started: {error}");
+                return found;
+            }
+        };
         for line in String::from_utf8_lossy(&out.stdout).lines() {
             let (pid, command) = line.trim_start().split_once(' ').unwrap_or((line, ""));
             if let Ok(pid) = pid.parse::<libc::pid_t>()
@@ -220,19 +244,32 @@ async fn launch(name: &str, knobs: Knobs) -> Worker {
     use std::os::unix::process::CommandExt;
     // A group of its own, which the test kills whole once it is done with it.
     command.process_group(0);
-    if knobs.ignore_hangup {
-        // SAFETY: signal(2) is async-signal-safe, and the hook calls nothing else.
-        unsafe {
-            command.pre_exec(|| {
-                libc::signal(libc::SIGHUP, libc::SIG_IGN);
-                Ok(())
-            });
-        }
+    let (hangup, child_exit) = (
+        if knobs.ignore_hangup {
+            libc::SIG_IGN
+        } else {
+            libc::SIG_DFL
+        },
+        if knobs.ignore_child {
+            libc::SIG_IGN
+        } else {
+            libc::SIG_DFL
+        },
+    );
+    // SAFETY: signal(2) is async-signal-safe, and the hook calls nothing else.
+    unsafe {
+        command.pre_exec(move || {
+            libc::signal(libc::SIGHUP, hangup);
+            libc::signal(libc::SIGCHLD, child_exit);
+            Ok(())
+        });
     }
     let child = command.spawn().unwrap();
+    let group = child.id() as libc::pid_t;
     let dir = root.join("routes").join("home");
     Worker {
         child,
+        group,
         root,
         dir,
         route_port,
@@ -437,10 +474,15 @@ async fn a_second_signal_ends_the_worker_at_once(
     second: libc::c_int,
     code: i32,
 ) {
+    // Without a parent-death signal (a debug build's test switch), so on Linux too only the
+    // worker's own kill of its listed daemons can end a daemon that ignores SIGTERM.
     let (mut worker, pid) = worker_with(
         name,
         Knobs {
-            env: vec![("FAKE_TAILSCALED_IGNORE_TERM", "1")],
+            env: vec![
+                ("FAKE_TAILSCALED_IGNORE_TERM", "1"),
+                ("III_TAILSCALE_TEST_NO_PDEATHSIG", "1"),
+            ],
             ..Knobs::default()
         },
     )
@@ -464,6 +506,10 @@ async fn a_second_signal_ends_the_worker_at_once(
     assert!(
         log.contains("a second stop signal: killing the route daemons and exiting now"),
         "{log}"
+    );
+    assert!(
+        log.contains(&format!("killed route daemon {pid} on the way out")),
+        "the worker killed its daemon {pid} itself: {log}"
     );
     assert!(
         daemon_gone::gone_within(pid, Duration::from_secs(1)).await,
@@ -496,6 +542,42 @@ async fn sigint_stops_the_worker_in_order() {
         worker.log()
     );
     assert!(daemon_gone::gone_within(pid, Duration::from_secs(1)).await);
+    assert!(!worker.dir.join("tailscaled.pid").exists());
+    assert_daemon_ports_free(&worker.dir, worker.route_port);
+}
+
+#[tokio::test]
+async fn a_worker_started_with_sigchld_ignored_still_reaps_and_stops_its_daemons() {
+    // Ignored SIGCHLD would have the kernel reap the daemons; the worker takes it back first.
+    // The daemon ignores SIGTERM, so it is killed and reaped by the worker, by its pid.
+    let (mut worker, pid) = worker_with(
+        "sigchld-ignored",
+        Knobs {
+            env: vec![("FAKE_TAILSCALED_IGNORE_TERM", "1")],
+            ignore_child: true,
+            ..Knobs::default()
+        },
+    )
+    .await;
+    let (status, _) = stopped(&mut worker).await;
+    assert!(status.success(), "the worker exits cleanly: {status}");
+    let log = worker.log();
+    assert!(
+        log.contains("a route daemon ignored SIGTERM; killing it"),
+        "{log}"
+    );
+    assert!(
+        !log.contains("could not wait for a route daemon"),
+        "every wait for the daemon worked: {log}"
+    );
+    assert!(
+        !log.contains("was not reaped in time"),
+        "the worker reaped it: {log}"
+    );
+    assert!(
+        daemon_gone::gone_within(pid, Duration::from_secs(1)).await,
+        "the route's daemon {pid} outlived the worker"
+    );
     assert!(!worker.dir.join("tailscaled.pid").exists());
     assert_daemon_ports_free(&worker.dir, worker.route_port);
 }
