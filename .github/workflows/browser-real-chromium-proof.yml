@@ -61,22 +61,28 @@ jobs:
             -o "$chrome_archive"
           echo '6cd5523dce2a8fe69e1578f36602afcee2ddda3d89ca8030abe25d60929353f7  '"$chrome_archive" \
             | sha256sum --check
+          echo "Verified the Chrome for Testing archive checksum."
           unzip -q "$chrome_archive" -d "$RUNNER_TEMP/chrome-for-testing"
+          echo "Extracted the Chrome for Testing archive."
           chromium_path="$RUNNER_TEMP/chrome-for-testing/chrome-linux64/chrome"
           test -x "$chromium_path"
+          echo "Found the Chrome executable."
           chrome_report="$($chromium_path --version)"
           test "$chrome_report" = "Google Chrome for Testing $chrome_version"
+          echo "Verified the Chrome version."
           chrome_root="$RUNNER_TEMP/chrome-for-testing/chrome-linux64"
           privileged_file="$(find "$chrome_root" -type f -perm /6000 -print -quit)"
           if [[ -n "$privileged_file" ]]; then
             echo "::error::The downloaded browser contains a setuid or setgid file"
             exit 1
           fi
+          echo "Verified that the downloaded browser has no setuid or setgid files."
           capabilities="$(getcap -r "$chrome_root" || true)"
           if [[ -n "$capabilities" ]]; then
             echo "::error::The downloaded browser contains file capabilities"
             exit 1
           fi
+          echo "Verified that the downloaded browser has no file capabilities."
           echo "BROWSER_TEST_CHROMIUM=$chromium_path" >> "$GITHUB_ENV"
 
           iii_archive="$RUNNER_TEMP/iii-x86_64-unknown-linux-gnu.tar.gz"
@@ -85,10 +91,13 @@ jobs:
             -o "$iii_archive"
           echo '367b80be42f07d682e9ac247b6671de565e81969133ff23fc107f2512a4207ac  '"$iii_archive" \
             | sha256sum --check
+          echo "Verified the iii engine archive checksum."
           mkdir -p "$RUNNER_TEMP/iii-0.27.1"
           tar -xzf "$iii_archive" -C "$RUNNER_TEMP/iii-0.27.1"
+          echo "Extracted the iii engine archive."
           test -x "$RUNNER_TEMP/iii-0.27.1/iii"
           "$RUNNER_TEMP/iii-0.27.1/iii" --version | grep --fixed-strings '0.27.1'
+          echo "Verified the iii engine executable and version."
           echo "$RUNNER_TEMP/iii-0.27.1" >> "$GITHUB_PATH"
           echo 'BROWSER_TEST_LAN_ADDRESS=198.18.0.2' >> "$GITHUB_ENV"
           echo 'BROWSER_TEST_REQUIRE_MARKERS=1' >> "$GITHUB_ENV"
