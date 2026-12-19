@@ -33,9 +33,9 @@
 //!   mount, IPC, UTS and pid namespaces itself (`unshare(2)` and `fork(2)`, the caller's uid as
 //!   their root) and starts this binary again inside ([`inner_main`]). No helper program, no
 //!   setuid binary, no capability.
-//! - Before it trusts the namespace, it checks for itself that the process which reported in is
-//!   in user, network, mount and pid namespaces other than its own, and that `lo` is the only
-//!   network interface there.
+//! - Before it trusts the namespace, and before the child may start, it checks for itself that
+//!   the process which reported in is in user, network, mount and pid namespaces other than its
+//!   own, and that `lo` is the only network interface there.
 //! - Inside, the launcher mounts the namespace's `/proc`, makes mounts private, covers
 //!   [`BUILT_IN_MASKS`] and [`NetnsSpec::masks`] with empty private folders, gives `/dev/pts` and
 //!   `/dev/mqueue` fresh instances, covers `/sys/fs/cgroup`, brings `lo` up, listens on
@@ -47,8 +47,8 @@
 //!   socket pair the two inherited, so no socket path is visible inside; outside, it goes to the
 //!   forward's [`Target`].
 //! - It fails closed: when any step fails, the child is never run, in the namespace or out of it,
-//!   and [`run`] returns the error; the one error after the child may have started says so
-//!   ([`may_have_run`]).
+//!   and [`run`] returns the error; the one error after the child may have started (its first
+//!   process lost) says so ([`may_have_run`]).
 //! - Off Linux, [`run`] returns [`std::io::ErrorKind::Unsupported`] and runs nothing.
 
 pub mod cli;
@@ -124,9 +124,8 @@ pub fn exit_code(status: ExitStatus) -> ExitCode {
     }
 }
 
-/// An error [`run`] returns after the child may have started: the process that reported the
-/// namespace ready could not be shown to be in namespaces of its own, or the namespace's first
-/// process could not be waited for. Both stop the namespace before [`run`] returns.
+/// An error [`run`] returns after the child may have started: the namespace's first process
+/// could not be waited for. The namespace is stopped before [`run`] returns.
 #[derive(Debug)]
 struct MayHaveRun(String);
 
@@ -183,7 +182,7 @@ pub const EXIT_SETUP: u8 = 70;
 /// - [`std::io::ErrorKind::Unsupported`]: not Linux;
 /// - any other kind: a step of making the namespace failed; the message says which (the
 ///   kernel's own error when it refused, such as user namespaces being off). [`may_have_run`]
-///   is true for the two that come after the child may have started.
+///   is true for the one that comes after the child may have started.
 ///
 /// `Ok` carries the child's status. A child that could not be executed (not found, not
 /// executable) is reported as a shell does: status 127 or 126, after a line on standard error.

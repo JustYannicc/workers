@@ -22,6 +22,29 @@ pub const READY: u8 = 0xff;
 /// The first byte of the message that says a step failed; the rest is why, in UTF-8.
 pub const FAILED: u8 = 0xfe;
 
+/// The outer's answer to [`READY`] once it has checked the namespace for itself: the inner
+/// starts the child only after it.
+pub const GO: u8 = 0xfb;
+
+/// Lets the inner start the child.
+pub fn send_go(channel: BorrowedFd) -> std::io::Result<()> {
+    send_plain(channel.as_raw_fd(), &[GO])
+}
+
+/// Waits for [`GO`]; an error once the outer's end is closed without it.
+pub fn wait_go(channel: BorrowedFd) -> std::io::Result<()> {
+    loop {
+        let mut data = [0u8; 8];
+        let received = receive_message(channel, &mut data)?;
+        if received.len == 0 && received.fds.is_empty() {
+            return Err(std::io::Error::other("the outer launcher is gone"));
+        }
+        if received.len == 1 && data[0] == GO && received.fds.is_empty() {
+            return Ok(());
+        }
+    }
+}
+
 /// The first byte of a message from the outer: `op` (1 add, 2 remove), the forward's index,
 /// the port (big-endian).
 pub const CONTROL: u8 = 0xfc;

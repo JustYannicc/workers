@@ -134,6 +134,7 @@ pub fn run(
         })
     };
     let routing = shared.clone();
+    let going = outer.clone();
     let receiving = outer.clone();
     let (result, receiver) = runtime.block_on(async move {
         // A hang-up or a quit is passed on like a termination, then waited out, instead of
@@ -260,12 +261,14 @@ pub fn run(
                         match checked {
                             Ok(()) => {
                                 inner_pid = Some(pid);
+                                let _ = channel::send_go(going.as_fd());
                                 let _ = go.send(());
                                 let held = early.lock().unwrap().take().unwrap_or_default();
                                 let _ = std::io::stderr().write_all(&held);
                             }
                             // Nothing that cannot be shown to be the namespace is trusted: the
-                            // first child, and the process that reported, are stopped.
+                            // first child, and the process that reported, are stopped, before
+                            // the child was let start.
                             Err(reason) => {
                                 send(pid, libc::SIGKILL);
                                 if let Some(first) = first_pid {
@@ -289,9 +292,12 @@ pub fn run(
         }
         if let Some(reason) = refused {
             return (
-                Err(after_start(format!(
-                    "the process that reported the namespace ready was refused: {reason}; it and the namespace were stopped"
-                ))),
+                Err(setup(
+                    "the namespace could not be made",
+                    &format!(
+                        "the process that reported it ready was refused: {reason}; it and the namespace were stopped before the child started"
+                    ),
+                )),
                 Some(receiver),
             );
         }

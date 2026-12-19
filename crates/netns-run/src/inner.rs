@@ -236,6 +236,11 @@ pub fn main(args: Vec<OsString>) -> ExitCode {
             say(&format!("could not report to the outer launcher: {error}"));
             return ExitCode::from(EXIT_SETUP);
         }
+        // Nothing runs until the outer launcher has checked this namespace for itself.
+        if let Err(error) = channel::wait_go(channel.as_fd()) {
+            say(&format!("the outer launcher did not let the child start: {error}"));
+            return ExitCode::from(EXIT_SETUP);
+        }
         let mut serving = Listeners::new(registered);
         serving.start_static(listeners);
         tokio::spawn(serving.serve_controls());
