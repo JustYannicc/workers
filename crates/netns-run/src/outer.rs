@@ -15,6 +15,7 @@ use tokio::io::AsyncReadExt;
 use tokio::signal::unix::{SignalKind, signal};
 
 use crate::channel::{self, Message};
+use crate::control::{self, Shared, Table};
 use crate::forward::{prepare, serve};
 use crate::handover::Handover;
 use crate::namespaces::{self, Maps};
@@ -69,6 +70,9 @@ pub fn run(
     for forward in &spec.forwards {
         prepare(&forward.target)?;
     }
+    if let Some(fd) = spec.dynamic_forwards {
+        prepare_dynamic(fd)?;
+    }
     let (outer, inner) =
         channel::pair().map_err(|error| setup("no channel into the namespace", &error))?;
     let outer = Arc::new(outer);
@@ -106,11 +110,30 @@ pub fn run(
         first.pre_exec(move || namespaces::enter(parent, &maps, &keep));
     }
 
-    let forwards: Vec<(u16, Target)> = spec
-        .forwards
-        .iter()
-        .map(|f| (f.inner_port, f.target.clone()))
-        .collect();
+    let shared = Shared {
+        table: Arc::new(Mutex::new(Table::new(
+            spec.forwards
+                .iter()
+                .map(|f| (f.inner_port, f.target.clone())),
+        ))),
+        pending: Arc::new(Mutex::new(None)),
+        target: spec.dynamic_forwards,
+    };
+    // The thread that takes the caller's dynamic forwards starts at once and waits for the
+    // namespace to be ready (`go`); it ends when woken, or when the namespace never was.
+    let (wake_read, wake_write) =
+        control::wake_pipe().map_err(|error| setup("no pipe for the controls", &error))?;
+    let (go, gone) = std::sync::mpsc::channel::<()>();
+    let (done, done_wait) = std::sync::mpsc::channel::<()>();
+    let controls = {
+        let (shared, channel) = (shared.clone(), outer.clone());
+        std::thread::spawn(move || {
+            if gone.recv().is_ok() {
+                control::serve(&shared, &channel, &wake_read, &done_wait);
+            }
+        })
+    };
+    let routing = shared.clone();
     let receiving = outer.clone();
     let (result, receiver) = runtime.block_on(async move {
         // A hang-up or a quit is passed on like a termination, then waited out, instead of
@@ -174,19 +197,23 @@ pub fn run(
                         let _ = events_in.send(Event::Failed(reason));
                     }
                     Ok(Message::Connection { index, socket }) => {
-                        match forwards.get(usize::from(index)) {
+                        let route = routing.table.lock().unwrap().route(index);
+                        match route {
                             Some((port, Target::Fd(fd))) => {
                                 // SAFETY: the caller keeps `fd` open while `run` runs, and
                                 // `run` joins this thread before it returns.
-                                let to = unsafe { BorrowedFd::borrow_raw(*fd) };
-                                let _ = handoff::send_connection(to, *port, socket.as_fd());
+                                let to = unsafe { BorrowedFd::borrow_raw(fd) };
+                                let _ = handoff::send_connection(to, port, socket.as_fd());
                             }
                             Some((_, target)) => {
-                                handle.spawn(serve(target.clone(), socket));
+                                handle.spawn(serve(target, socket));
                             }
                             // An index the outer launcher never set up: dropped.
                             None => {}
                         }
+                    }
+                    Ok(Message::Answer { control, status }) => {
+                        routing.answered(control, status, &done);
                     }
                     Ok(Message::Malformed) => {}
                     Ok(Message::Closed) | Err(_) => return,
@@ -233,6 +260,7 @@ pub fn run(
                         match checked {
                             Ok(()) => {
                                 inner_pid = Some(pid);
+                                let _ = go.send(());
                                 let held = early.lock().unwrap().take().unwrap_or_default();
                                 let _ = std::io::stderr().write_all(&held);
                             }
@@ -306,6 +334,24 @@ pub fn run(
     if let Some(receiver) = receiver {
         let _ = receiver.join();
     }
+    // SAFETY: write(2) of one byte to a pipe this owns.
+    unsafe { libc::write(wake_write.as_raw_fd(), [1u8].as_ptr().cast(), 1) };
+    let _ = controls.join();
     drop(runtime);
     result
+}
+
+/// Checks the socket that takes dynamic forwards: an open Unix socket above standard error that
+/// keeps messages whole, made close-on-exec.
+fn prepare_dynamic(fd: RawFd) -> std::io::Result<()> {
+    prepare(&Target::Fd(fd))?;
+    if crate::forward::socket_option(fd, libc::SO_TYPE) != Some(libc::SOCK_SEQPACKET) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!(
+                "dynamic forwards to fd:{fd}: not a SOCK_SEQPACKET socket (make it with handoff_pair)"
+            ),
+        ));
+    }
+    Ok(())
 }

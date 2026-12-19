@@ -9,15 +9,13 @@ use std::ffi::OsString;
 use std::os::fd::{AsFd, FromRawFd, OwnedFd, RawFd};
 use std::process::{ExitCode, ExitStatus};
 use std::sync::Arc;
-use std::time::Duration;
 
 use tokio::io::Interest;
 use tokio::io::unix::AsyncFd;
-use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 
-use crate::handoff::HANDOFF_WAIT;
 use crate::handover::Handover;
+use crate::listen::Listeners;
 use crate::nested::{self, Waiting};
 use crate::process::{Signals, child_setup, send_group};
 use crate::seccomp::Filter;
@@ -159,29 +157,6 @@ fn spawn(args: &Handover, filter: Filter) -> Result<libc::pid_t, ExitCode> {
     }
 }
 
-/// Passes `connection` across. A full channel (a burst the outer launcher has not read yet) is
-/// waited on for up to [`HANDOFF_WAIT`] without holding the other listeners or the reaping up;
-/// after that the connection is closed.
-async fn pass_across(
-    channel: &AsyncFd<Arc<OwnedFd>>,
-    index: u8,
-    connection: &std::net::TcpStream,
-) -> std::io::Result<()> {
-    let send = async {
-        loop {
-            let mut ready = channel.writable().await?;
-            if let Ok(sent) = ready.try_io(|fd| {
-                channel::send_connection(fd.get_ref().as_fd(), index, connection.as_fd())
-            }) {
-                return sent;
-            }
-        }
-    };
-    tokio::time::timeout(HANDOFF_WAIT, send)
-        .await
-        .unwrap_or_else(|_| Err(std::io::ErrorKind::WouldBlock.into()))
-}
-
 /// The launcher's half inside the namespace; `args` follow [`crate::INNER_ARG`].
 pub fn main(args: Vec<OsString>) -> ExitCode {
     let say = |message: &str| eprintln!("netns-run: {message}");
@@ -247,34 +222,23 @@ pub fn main(args: Vec<OsString>) -> ExitCode {
         // Registered before reporting in, so a channel that cannot be waited on fails here.
         // SAFETY: the channel stays open while any clone of its `Arc` lives, which the
         // `AsyncFd` holds one of, and its number does not change.
-        let registered =
-            unsafe { AsyncFd::register_with_interest(channel.clone(), Interest::WRITABLE) };
-        let writable = match registered {
-            Ok(writable) => Arc::new(writable),
+        let registered = unsafe {
+            AsyncFd::register_with_interest(
+                channel.clone(),
+                Interest::READABLE | Interest::WRITABLE,
+            )
+        };
+        let registered = match registered {
+            Ok(registered) => Arc::new(registered),
             Err(error) => return fail(&channel, &format!("the channel: {error}")),
         };
         if let Err(error) = channel::send_ready(channel.as_fd()) {
             say(&format!("could not report to the outer launcher: {error}"));
             return ExitCode::from(EXIT_SETUP);
         }
-        for (index, listener) in listeners {
-            let Ok(listener) = TcpListener::from_std(listener) else {
-                continue;
-            };
-            let writable = writable.clone();
-            tokio::spawn(async move {
-                loop {
-                    match listener.accept().await {
-                        Ok((connection, _)) => {
-                            if let Ok(connection) = connection.into_std() {
-                                let _ = pass_across(&writable, index, &connection).await;
-                            }
-                        }
-                        Err(_) => tokio::time::sleep(Duration::from_millis(200)).await,
-                    }
-                }
-            });
-        }
+        let mut serving = Listeners::new(registered);
+        serving.start_static(listeners);
+        tokio::spawn(serving.serve_controls());
         let child = match waiting {
             Some(waiting) => {
                 let pid = waiting.pid;

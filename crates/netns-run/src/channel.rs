@@ -7,17 +7,62 @@
 //! - When a step fails before that, the inner sends [`FAILED`] and why, and exits.
 //! - For each connection accepted inside, the inner sends the forward's index and the connected
 //!   socket itself with `SCM_RIGHTS`. The outer serves only the indexes it set up.
+//! - For a dynamic forward ([`crate::dynamic`]) the outer sends [`CONTROL`]: add or remove a
+//!   port at an index it chose; the inner does it and sends [`ANSWER`] with the status, after
+//!   every connection of that index it accepted before a remove, and before any of an add.
 //!
 //! `SOCK_SEQPACKET` keeps each message whole, with the descriptor it carries.
 
 use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 
-use crate::handoff::{HANDOFF_WAIT, receive_message, send_message};
+use crate::handoff::{HANDOFF_WAIT, receive_message, send_message, send_plain};
 
 /// The first byte of the message that says the namespace is ready.
 pub const READY: u8 = 0xff;
 /// The first byte of the message that says a step failed; the rest is why, in UTF-8.
 pub const FAILED: u8 = 0xfe;
+
+/// The first byte of a message from the outer: `op` (1 add, 2 remove), the forward's index,
+/// the port (big-endian).
+pub const CONTROL: u8 = 0xfc;
+/// The first byte of the inner's answer to a [`CONTROL`]: `op`, index, port, status (the
+/// status byte of [`crate::dynamic`]).
+pub const ANSWER: u8 = 0xfd;
+
+/// A [`CONTROL`] or [`ANSWER`] about the forward at `index`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Control {
+    pub op: u8,
+    pub index: u8,
+    pub port: u16,
+}
+
+/// Asks the inner to add or remove a forward.
+pub fn send_control(channel: BorrowedFd, control: Control) -> std::io::Result<()> {
+    let [high, low] = control.port.to_be_bytes();
+    send_plain(
+        channel.as_raw_fd(),
+        &[CONTROL, control.op, control.index, high, low],
+    )
+}
+
+/// The inner's answer, as sent.
+pub fn answer_frame(control: Control, status: u8) -> [u8; 6] {
+    let [high, low] = control.port.to_be_bytes();
+    [ANSWER, control.op, control.index, high, low, status]
+}
+
+/// The [`CONTROL`] in `data`, read by the inner; `None` for anything else.
+pub fn decode_control(data: &[u8]) -> Option<Control> {
+    match data {
+        [CONTROL, op, index, high, low] => Some(Control {
+            op: *op,
+            index: *index,
+            port: u16::from_be_bytes([*high, *low]),
+        }),
+        _ => None,
+    }
+}
 
 /// The longest reason a [`FAILED`] message carries.
 const REASON_MAX: usize = 2048;
@@ -132,6 +177,8 @@ pub enum Message {
     Failed(String),
     /// A connection accepted for the forward at `index`.
     Connection { index: u8, socket: OwnedFd },
+    /// The inner's answer to a [`CONTROL`].
+    Answer { control: Control, status: u8 },
     /// The inner end is closed.
     Closed,
     /// A message without what it must carry; dropped.
@@ -163,6 +210,15 @@ pub fn receive(channel: BorrowedFd) -> std::io::Result<Message> {
                 Message::Failed(String::from_utf8_lossy(&data[1..len]).into_owned())
             }
             (READY | FAILED, _, _, _) => Message::Malformed,
+            (ANSWER, _, 0, 6) => Message::Answer {
+                control: Control {
+                    op: data[1],
+                    index: data[2],
+                    port: u16::from_be_bytes([data[3], data[4]]),
+                },
+                status: data[5],
+            },
+            (ANSWER | CONTROL, _, _, _) => Message::Malformed,
             (index, _, 1, 1) => Message::Connection {
                 index,
                 socket: received.fds.pop().expect("one"),

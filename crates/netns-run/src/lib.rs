@@ -53,6 +53,8 @@
 
 pub mod cli;
 #[cfg(unix)]
+mod dynamic;
+#[cfg(unix)]
 mod handoff;
 // What only the Linux launcher uses is still checked by the tests everywhere.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -63,11 +65,15 @@ mod channel;
 #[cfg(target_os = "linux")]
 mod confine;
 #[cfg(target_os = "linux")]
+mod control;
+#[cfg(target_os = "linux")]
 mod forward;
 #[cfg(target_os = "linux")]
 mod handover;
 #[cfg(target_os = "linux")]
 mod inner;
+#[cfg(target_os = "linux")]
+mod listen;
 #[cfg(target_os = "linux")]
 mod namespaces;
 #[cfg(target_os = "linux")]
@@ -90,6 +96,10 @@ mod sigmask;
 use std::ffi::{OsStr, OsString};
 use std::process::{ExitCode, ExitStatus};
 
+#[cfg(unix)]
+pub use dynamic::{
+    ForwardError, Handed, PROTOCOL_VERSION, add_forward, receive_handoff, remove_forward,
+};
 #[cfg(unix)]
 pub use handoff::{handoff_pair, receive_connection};
 pub use spec::{BUILT_IN_MASKS, Forward, MAX_FORWARDS, NESTED_LIMIT, NetnsSpec, RawFd, Target};

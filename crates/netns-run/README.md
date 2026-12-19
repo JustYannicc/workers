@@ -19,6 +19,7 @@ fn main() -> std::process::ExitCode {
         ],
         masks: vec!["/srv/proxy".into()],
         nested_userns: false,
+        dynamic_forwards: None,
     };
     let argv = ["node".into(), "index.js".into()];
     let env = [("HTTP_PROXY".into(), "http://127.0.0.1:8080".into())];
@@ -39,7 +40,7 @@ fn main() -> std::process::ExitCode {
 The whole surface:
 
 ```rust
-pub struct NetnsSpec { pub forwards: Vec<Forward>, pub masks: Vec<PathBuf>, pub nested_userns: bool }
+pub struct NetnsSpec { pub forwards: Vec<Forward>, pub masks: Vec<PathBuf>, pub nested_userns: bool, pub dynamic_forwards: Option<RawFd> }
 pub struct Forward { pub inner_port: u16, pub target: Target }
 pub enum Target { Unix(PathBuf), Fd(RawFd), Tcp(SocketAddr) }
 
@@ -49,6 +50,13 @@ pub fn exit_code(status: ExitStatus) -> ExitCode;
 pub fn may_have_run(error: &io::Error) -> bool;
 pub fn handoff_pair() -> io::Result<(OwnedFd, OwnedFd)>;                          // Unix
 pub fn receive_connection(from: BorrowedFd) -> io::Result<Option<(u16, OwnedFd)>>; // Unix
+pub fn add_forward(to: BorrowedFd, request_id: u64, inner_port: u16) -> io::Result<()>;    // Unix
+pub fn remove_forward(to: BorrowedFd, request_id: u64, inner_port: u16) -> io::Result<()>; // Unix
+pub fn receive_handoff(from: BorrowedFd) -> io::Result<Option<Handed>>;                  // Unix
+pub enum Handed { Connection { inner_port: u16, socket: OwnedFd },
+                  Reply { request_id: u64, inner_port: u16, result: Result<(), ForwardError> } }
+pub enum ForwardError { AlreadyExists = 1, InvalidPort = 2, Capacity = 3, SetupFailed = 4 }
+pub const PROTOCOL_VERSION: u8;  // 1
 
 impl FromStr for Forward  // "127.0.0.1:PORT=unix:/path" | "…=fd:N" | "…=tcp:HOST:PORT"
 impl FromStr for Target
@@ -65,6 +73,26 @@ pub mod cli { pub fn main(program: &str, args) -> ExitCode; pub fn parse(args) -
 - **`inner_main`** must be the first thing in `main` of any binary that calls `run`: `run` starts the same binary inside the namespace with [`INNER_ARG`] first. A binary that forgets it gets its own `main` started inside the namespace, as the namespace's root with every capability over it (its network, mounts and processes, not the host's), running whatever that `main` does until it fails or ends; `run` then reports the namespace failing to start, and the child never runs.
 - **Targets.** `Unix(path)` and `Tcp(address)` are connected to for each connection accepted inside, and the bytes copied both ways. `Fd(n)` hands each connection over a Unix socket of the calling process instead: one message per connection, the inner port as two bytes big-endian with the connected socket in `SCM_RIGHTS`. When the socket is full, a connection waits up to 10 seconds for the reader to make room (a burst is held, not dropped), and is closed after that. `handoff_pair` makes such a socket pair; `receive_connection` reads one connection. `run` makes the descriptor close-on-exec, and the caller keeps it open until `run` returns. On Linux and the BSDs a descriptor `receive_connection` returns arrives close-on-exec (`MSG_CMSG_CLOEXEC`); macOS has no such flag, so there it is made close-on-exec just after it arrives, and a thread of the caller's that forks and execs in between can pass it on to that program; the same holds for `handoff_pair`'s two ends there.
 - **Errors.** None of these ran the child, except where `may_have_run` says so: `PermissionDenied` when this process runs as root (effective uid 0) or holds any effective capability; `InvalidInput` when the spec or `argv` cannot be followed (no command, a port twice or 0, more than 64 forwards, a mask that does not exist or is `/`, a working folder that is a mask or under one, a `Unix` target that is not a socket now, an `Fd` target that is not an open Unix socket above 2); `Unsupported` off Linux; any other kind when a step of making the namespace failed, with that step and its error in the message (the kernel's own when it refused, such as user namespaces being off). Two errors come after the child may have started: the process that reported the namespace ready could not be shown to be in namespaces of its own, or the namespace's first process could not be waited for. Both stop the namespace before `run` returns, and `may_have_run` is true for them. `Ok` is the child's status; a child that cannot be executed is reported as a shell does, 127 or 126.
+
+## Dynamic forwards
+
+A run whose spec names `dynamic_forwards: Some(fd)` takes ports added and removed while it runs. Each hands its connections to that one `Fd` target, as a static forward to it does, and they count against `MAX_FORWARDS` together with the static ones. Every static `Fd` forward of such a spec goes to the same descriptor, which must be a `SOCK_SEQPACKET` socket (`handoff_pair` makes one on Linux); otherwise `run` refuses with `InvalidInput`. On the command line it is `--dynamic-forwards fd:N`.
+
+The caller asks over the other end of that pair, and reads the answers among the connections. The child never holds either end, so only the caller can ask.
+
+| Frame | Bytes | Layout |
+| --- | --- | --- |
+| Connection (to the caller) | 2, one descriptor | `inner_port: u16` BE, the connected socket in `SCM_RIGHTS` |
+| Request (from the caller) | 12 | `version: u8 = 1`, `op: u8` (1 AddForward, 2 RemoveForward), `request_id: u64` BE, `inner_port: u16` BE |
+| Reply (to the caller) | 13, no descriptor | `version: u8 = 1`, `op: u8 = 0x80`, `request_id: u64` BE, `inner_port: u16` BE, `status: u8` |
+
+Statuses, which do not change: 0 Ok, 1 AlreadyExists, 2 InvalidPort, 3 Capacity, 4 SetupFailed. A request of another version, op or length is dropped without a reply.
+
+- **`add_forward` and `remove_forward` only send.** `receive_handoff` is the one reader: it returns each connection and each reply in the order they came, so a caller waiting for one reply never swallows a connection meant for something else. `receive_connection` still works, and skips replies.
+- **Add.** The reply is Ok only once the launcher inside has bound `127.0.0.1:<port>` (and `[::1]` where it can) and registered it, and no connection for the port arrives before that reply. A port forwarded already, statically or dynamically, is AlreadyExists and nothing is replaced. Port 0 is InvalidPort. No room left is Capacity. A port that cannot be listened on inside (the child holds it, say) is SetupFailed, as is any request once the namespace is gone.
+- **Remove.** The launcher inside stops accepting on the port and closes its listeners first. Every connection it had accepted on that port arrives before the Ok reply, and none after it. A connection still in the kernel's queue, never accepted, is reset as the listener closes. Removing a port that is not forwarded is Ok, again and again. Port 0, and a port the spec forwards statically, are InvalidPort.
+- **One at a time.** Requests are done in the order they were sent, each answered before the next starts, and each crosses into the namespace and back: the reply is sent only after the launcher inside has done it.
+- **The end.** When `run` returns, nothing more is accepted or answered, and the pair closes as it did before, once the caller closes its own copy of the target. A descriptor already handed over belongs to the caller.
 
 ## What it guarantees
 
@@ -116,4 +144,4 @@ Linux on x86-64, aarch64 or riscv64, run as an ordinary user without capabilitie
 
 ## Tests
 
-`cargo test` runs the unit tests everywhere, the socket filter's program among them (run instruction by instruction on each call it must allow, refuse or end). On macOS it also checks that `run` and the command line return `Unsupported` and leave the child's marker file unwritten, and everywhere that a port forwarded twice and too many forwards exit 64. On Linux, `tests/linux.rs` starts the `netns-run` binary for each case: what the child reaches and what it does not (another loopback port, the host's address, DNS, the internet, an abstract socket of the host, a Unix target by path), a forward to a Unix socket, to a TCP address and to an inherited descriptor, a burst of 200 connections through a descriptor forward whose reader starts late, SIGTERM and a killed launcher, leftovers after each, failing closed (a mask that is missing, one that cannot be applied inside, a target that is not there, user namespaces refused), a root or capable caller refused, an `unshare` planted on `PATH` that sends a ready message from the caller's own namespaces never used, the caller's terminal out of the child's reach (`TIOCSTI` and `/dev/tty` on a pseudo-terminal), only the four socket families in both profiles, a fresh `/dev/pts`, the cgroup tree masked (and, where this user's cgroup is delegated to it, a cgroup the test makes under it, with a process in it, out of the child's reach; nothing is remounted, and no cgroup but that one is written), the nested profile against the default, and a browser-like child. When the host refuses unprivileged user namespaces those tests say so and pass, unless `NETNS_RUN_REQUIRE=1` makes them fail instead. In Docker, run them as an ordinary user with `seccomp=unconfined` and `systempaths=unconfined`, and no added capability. The tests make whatever they write to themselves (their own user and mount namespaces, their own pseudo-terminals, a cgroup of their own under a delegated one) and never remount or write a tree they did not make. Each test prints `netns-run-passed: <name>` when it reaches its end, and each that demonstrates a fix prints `netns-run-check: <what>` as it reaches the check that decides it, for the CI job that counts them.
+`tests/dynamic.rs` runs dynamic forwards on Linux: a port reachable only after its add is answered, with no connection before the reply; a remove during a burst of 50 connections, whose reply follows every connection it handed over and precedes none; duplicate adds, unknown removes, port 0, a static port, a port the child holds, and capacity; requests interleaved with 200 connections to a static port, none lost; a run that ends with ports still forwarded; and the specs it refuses. `cargo test` runs the unit tests everywhere, the frames' layout and the socket filter's program among them (run instruction by instruction on each call it must allow, refuse or end). On macOS it also checks that `run` and the command line return `Unsupported` and leave the child's marker file unwritten, and everywhere that a port forwarded twice and too many forwards exit 64. On Linux, `tests/linux.rs` starts the `netns-run` binary for each case: what the child reaches and what it does not (another loopback port, the host's address, DNS, the internet, an abstract socket of the host, a Unix target by path), a forward to a Unix socket, to a TCP address and to an inherited descriptor, a burst of 200 connections through a descriptor forward whose reader starts late, SIGTERM and a killed launcher, leftovers after each, failing closed (a mask that is missing, one that cannot be applied inside, a target that is not there, user namespaces refused), a root or capable caller refused, an `unshare` planted on `PATH` that sends a ready message from the caller's own namespaces never used, the caller's terminal out of the child's reach (`TIOCSTI` and `/dev/tty` on a pseudo-terminal), only the four socket families in both profiles, a fresh `/dev/pts`, the cgroup tree masked (and, where this user's cgroup is delegated to it, a cgroup the test makes under it, with a process in it, out of the child's reach; nothing is remounted, and no cgroup but that one is written), the nested profile against the default, and a browser-like child. When the host refuses unprivileged user namespaces those tests say so and pass, unless `NETNS_RUN_REQUIRE=1` makes them fail instead. In Docker, run them as an ordinary user with `seccomp=unconfined` and `systempaths=unconfined`, and no added capability. The tests make whatever they write to themselves (their own user and mount namespaces, their own pseudo-terminals, a cgroup of their own under a delegated one) and never remount or write a tree they did not make. Each test prints `netns-run-passed: <name>` when it reaches its end, and each that demonstrates a fix prints `netns-run-check: <what>` as it reaches the check that decides it, for the CI job that counts them.

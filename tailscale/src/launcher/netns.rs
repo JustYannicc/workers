@@ -170,6 +170,7 @@ pub fn run_outer(routed: Routed) -> ExitCode {
         ],
         masks,
         nested_userns: false,
+        dynamic_forwards: None,
     };
     let shell = command_for(&line);
     let argv: Vec<OsString> = std::iter::once(shell.get_program())

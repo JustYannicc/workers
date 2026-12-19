@@ -1,7 +1,8 @@
 //! A command line over [`crate::run`], for a caller that execs rather than links:
 //!
 //! ```text
-//! netns-run [--nested-userns] [--mask PATH]... [--forward 127.0.0.1:PORT=TARGET]... -- ARGV...
+//! netns-run [--nested-userns] [--mask PATH]... [--forward 127.0.0.1:PORT=TARGET]...
+//!           [--dynamic-forwards fd:N] -- ARGV...
 //! ```
 //!
 //! `TARGET` is `unix:/path`, `fd:N` or `tcp:HOST:PORT`, as [`crate::Target`] parses it. It exits
@@ -25,7 +26,7 @@ pub const EXIT_SETUP: u8 = crate::EXIT_SETUP;
 pub const EXIT_REFUSED: u8 = 78;
 
 /// The usage line, after the program's name.
-pub const USAGE: &str = "[--nested-userns] [--mask PATH]... [--forward 127.0.0.1:PORT=unix:/path|fd:N|tcp:HOST:PORT]... -- ARGV...";
+pub const USAGE: &str = "[--nested-userns] [--mask PATH]... [--forward 127.0.0.1:PORT=unix:/path|fd:N|tcp:HOST:PORT]... [--dynamic-forwards fd:N] -- ARGV...";
 
 /// Reads the arguments after the program's name.
 pub fn parse(
@@ -48,6 +49,16 @@ pub fn parse(
                     .and_then(|f| f.into_string().ok())
                     .ok_or("--forward needs 127.0.0.1:PORT=TARGET")?;
                 spec.forwards.push(forward.parse::<Forward>()?);
+            }
+            "--dynamic-forwards" => {
+                let fd = args
+                    .next()
+                    .and_then(|f| f.into_string().ok())
+                    .ok_or("--dynamic-forwards needs fd:N")?;
+                match fd.parse::<crate::Target>()? {
+                    crate::Target::Fd(fd) => spec.dynamic_forwards = Some(fd),
+                    _ => return Err(format!("--dynamic-forwards `{fd}`: it takes fd:N")),
+                }
             }
             "--" => {
                 let argv: Vec<OsString> = args.collect();
@@ -128,6 +139,7 @@ mod tests {
         ]))
         .unwrap();
         assert!(spec.nested_userns);
+        assert_eq!(spec.dynamic_forwards, None);
         assert_eq!(spec.masks, vec![std::path::PathBuf::from("/srv/secrets")]);
         assert_eq!(spec.forwards.len(), 2);
         assert_eq!(spec.forwards[1].target, Target::Fd(4));
@@ -141,5 +153,8 @@ mod tests {
         assert!(parse(args(&["--forward", "8080=fd:4", "--", "true"])).is_err());
         assert!(parse(args(&["--mask"])).is_err());
         assert!(parse(args(&["--net", "--", "true"])).is_err());
+        assert!(parse(args(&["--dynamic-forwards", "unix:/a", "--", "true"])).is_err());
+        let (spec, _) = parse(args(&["--dynamic-forwards", "fd:5", "--", "true"])).unwrap();
+        assert_eq!(spec.dynamic_forwards, Some(5));
     }
 }

@@ -43,6 +43,12 @@ pub struct NetnsSpec {
     /// or the processes it was given. The crate's README says why a nested namespace opens no
     /// way out.
     pub nested_userns: bool,
+    /// The [`Target::Fd`] socket that takes dynamic forwards ([`crate::add_forward`],
+    /// [`crate::remove_forward`]), or `None` for none. Every static forward to a descriptor
+    /// must go to this same one, and dynamic ports count against [`MAX_FORWARDS`] with the
+    /// static ones. Its pair must keep messages whole (`SOCK_SEQPACKET`, as
+    /// [`crate::handoff_pair`] makes on Linux).
+    pub dynamic_forwards: Option<RawFd>,
 }
 
 /// How many namespaces of each kind the child may make with [`NetnsSpec::nested_userns`].
@@ -139,6 +145,25 @@ pub(crate) fn check(spec: &NetnsSpec, argv: &[OsString]) -> std::io::Result<()> 
             "{} forwards; at most {MAX_FORWARDS}",
             spec.forwards.len()
         )));
+    }
+    if let Some(fd) = spec.dynamic_forwards {
+        if fd <= 2 {
+            return Err(invalid(format!(
+                "dynamic forwards to fd:{fd}: the descriptor must be above 2"
+            )));
+        }
+        if let Some(other) = spec
+            .forwards
+            .iter()
+            .find_map(|forward| match forward.target {
+                Target::Fd(other) if other != fd => Some(other),
+                _ => None,
+            })
+        {
+            return Err(invalid(format!(
+                "dynamic forwards go to fd:{fd}, and a forward to fd:{other}: a spec with dynamic forwards hands every connection to its one descriptor"
+            )));
+        }
     }
     let mut seen = Vec::new();
     for forward in &spec.forwards {
@@ -296,6 +321,30 @@ mod tests {
         let many = (1..=MAX_FORWARDS as u16 + 1).map(forward).collect();
         assert_eq!(
             kind(check(&spec(many), &argv)),
+            std::io::ErrorKind::InvalidInput
+        );
+    }
+
+    #[test]
+    fn dynamic_forwards_take_one_descriptor_above_standard_error() {
+        let argv = [OsString::from("true")];
+        let to = |fd| Forward {
+            inner_port: 9,
+            target: Target::Fd(fd),
+        };
+        let spec = |dynamic, forwards| NetnsSpec {
+            forwards,
+            dynamic_forwards: Some(dynamic),
+            ..NetnsSpec::default()
+        };
+        assert!(check(&spec(5, vec![]), &argv).is_ok());
+        assert!(check(&spec(5, vec![to(5)]), &argv).is_ok());
+        assert_eq!(
+            check(&spec(5, vec![to(6)]), &argv).unwrap_err().kind(),
+            std::io::ErrorKind::InvalidInput
+        );
+        assert_eq!(
+            check(&spec(2, vec![]), &argv).unwrap_err().kind(),
             std::io::ErrorKind::InvalidInput
         );
     }
