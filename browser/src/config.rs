@@ -444,6 +444,15 @@ pub struct WorkerConfig {
     /// string auto-detects: a system install (Chrome, Chromium, Edge), or
     /// `lightpanda` / `obscura` on PATH.
     pub executable: String,
+    /// Chrome for Testing version to install instead of the current Stable
+    /// build. The platform ZIP must also be pinned with `chromium_sha256`.
+    #[schemars(regex(pattern = r"^[0-9]+(\.[0-9]+)+$"))]
+    pub chromium_version: Option<String>,
+    /// Lowercase SHA-256 digest of the Chrome for Testing ZIP for this host's
+    /// platform. Required by `browser::chromium::install` when a version pin
+    /// is set.
+    #[schemars(regex(pattern = r"^[0-9a-f]{64}$"))]
+    pub chromium_sha256: Option<String>,
     /// Where the browser keeps its state, like a browser's profile folder:
     /// `profile/` (cookies, localStorage, logins — shared by every regular
     /// tab), `downloads/`, and `tabs.json` (open tabs and their history, so
@@ -577,6 +586,8 @@ impl Default for WorkerConfig {
         Self {
             engine: BrowserEngine::Chromium,
             executable: String::new(),
+            chromium_version: None,
+            chromium_sha256: None,
             data_dir: "./data/browser".to_string(),
             headless: true,
             allow_unsandboxed_chromium: false,
@@ -644,6 +655,19 @@ impl WorkerConfig {
     }
 
     fn validate_with_compat_support(&self, compat_supported: bool) -> Result<(), String> {
+        if let Some(version) = &self.chromium_version
+            && !valid_chromium_version(version)
+        {
+            return Err(
+                "chromium_version must be a dotted Chrome for Testing version such as `141.0.7390.54`"
+                    .to_string(),
+            );
+        }
+        if let Some(sha256) = &self.chromium_sha256
+            && !valid_chromium_sha256(sha256)
+        {
+            return Err("chromium_sha256 must be 64 lowercase hexadecimal characters".to_string());
+        }
         if self.scrapling.security_mode == SecurityMode::Compat && !compat_supported {
             return Err(
                 "browser.scrapling.security_mode=compat is unsupported on this target; compat requires Tier-1 Linux x86_64 or aarch64"
@@ -749,6 +773,21 @@ impl WorkerConfig {
     }
 }
 
+fn valid_chromium_version(version: &str) -> bool {
+    let components = version.split('.').collect::<Vec<_>>();
+    components.len() >= 2
+        && components
+            .iter()
+            .all(|component| !component.is_empty() && component.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn valid_chromium_sha256(sha256: &str) -> bool {
+    sha256.len() == 64
+        && sha256
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
 /// A proxy as Chromium takes it, `scheme://host:port`, from what a caller
 /// or the operator wrote: the scheme and host lowercased, the scheme's
 /// default port filled in (1080 for SOCKS), so `socks5://Relay` and
@@ -829,6 +868,8 @@ mod tests {
         let c = WorkerConfig::default();
         assert_eq!(c.engine, BrowserEngine::Chromium);
         assert_eq!(c.executable, "");
+        assert_eq!(c.chromium_version, None);
+        assert_eq!(c.chromium_sha256, None);
         assert_eq!(c.data_dir, "./data/browser");
         assert!(c.headless);
         assert!(!c.allow_unsandboxed_chromium);
@@ -895,6 +936,39 @@ mod tests {
         let back = WorkerConfig::from_json(&c.to_json()).unwrap();
         assert!(!back.headless);
         assert_eq!(back.max_sessions, 2);
+    }
+
+    #[test]
+    fn chromium_install_pin_accepts_only_versions_and_digests_in_their_wire_shape() {
+        let digest = "a".repeat(64);
+        let valid = WorkerConfig::from_json(&serde_json::json!({
+            "chromium_version": "141.0.7390.54",
+            "chromium_sha256": digest,
+        }))
+        .unwrap();
+        assert_eq!(valid.chromium_version.as_deref(), Some("141.0.7390.54"));
+        assert_eq!(valid.chromium_sha256.as_deref(), Some(digest.as_str()));
+
+        for version in ["", "141", ".141.0", "141..54", "141.0.7390.x", "../1"] {
+            assert!(
+                WorkerConfig::from_json(&serde_json::json!({"chromium_version": version})).is_err(),
+                "accepted {version:?}"
+            );
+        }
+        for digest in [
+            "A".repeat(64),
+            "a".repeat(63),
+            format!("{}g", "a".repeat(63)),
+        ] {
+            assert!(
+                WorkerConfig::from_json(&serde_json::json!({"chromium_sha256": digest})).is_err()
+            );
+        }
+        assert!(
+            WorkerConfig::from_json(&serde_json::json!({"chromium_version": "141.0.7390.54"}))
+                .is_ok(),
+            "a missing hash is rejected by install, not config parsing"
+        );
     }
 
     #[test]
@@ -1331,6 +1405,8 @@ mod tests {
         let props = &s["properties"];
         assert!(props.get("engine").is_some());
         assert!(props.get("executable").is_some());
+        assert_eq!(props["chromium_version"]["pattern"], "^[0-9]+(\\.[0-9]+)+$");
+        assert_eq!(props["chromium_sha256"]["pattern"], "^[0-9a-f]{64}$");
         assert!(props.get("headless").is_some());
         assert_eq!(props["frame_density"]["minimum"], 1.0);
         assert_eq!(props["frame_density"]["maximum"], 3.0);

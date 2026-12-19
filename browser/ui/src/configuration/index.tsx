@@ -50,6 +50,8 @@ const LEGACY_WRAPPER = 'browser'
 const BROWSER_OWNED_TOP_LEVEL_FIELDS = [
   'engine',
   'executable',
+  'chromium_version',
+  'chromium_sha256',
   'data_dir',
   'headless',
   'allow_unsandboxed_chromium',
@@ -85,6 +87,8 @@ const BROWSER_OWNED_TOP_LEVEL_FIELDS = [
 const DEFAULTS = {
   engine: 'chromium',
   executable: '',
+  chromium_version: '',
+  chromium_sha256: '',
   data_dir: './data/browser',
   headless: true,
   allow_unsandboxed_chromium: false,
@@ -144,6 +148,8 @@ const FRAME_DENSITY_HINT =
 const FIELD_SECTION: Record<string, SectionId> = {
   engine: 'launch',
   executable: 'launch',
+  chromium_version: 'launch',
+  chromium_sha256: 'launch',
   data_dir: 'launch',
   headless: 'launch',
   allow_unsandboxed_chromium: 'launch',
@@ -1087,6 +1093,28 @@ export function BrowserConfigEditor({
                   hint="Use an absolute path only when auto-detection cannot find the intended binary."
                   error={fieldError(errors, 'executable')}
                   onChange={(next) => setString('executable', next)}
+                />
+                <TextField
+                  field="chromium_version"
+                  label="Chrome for Testing version pin"
+                  value={stringValue(value.chromium_version)}
+                  placeholder="141.0.7390.54"
+                  hint="Leave empty for the current Stable build. A pin applies to browser::chromium::install; version and hash must both be valid before it can install."
+                  error={fieldError(errors, 'chromium_version')}
+                  onChange={(next) =>
+                    onChange({ ...value, chromium_version: next.trim() || null })
+                  }
+                />
+                <TextField
+                  field="chromium_sha256"
+                  label="Chrome for Testing ZIP SHA-256"
+                  value={stringValue(value.chromium_sha256)}
+                  placeholder="64 lowercase hexadecimal characters"
+                  hint="SHA-256 of this host platform's Chrome for Testing ZIP. Required when a version pin is set; an empty field clears it."
+                  error={fieldError(errors, 'chromium_sha256')}
+                  onChange={(next) =>
+                    onChange({ ...value, chromium_sha256: next.trim() || null })
+                  }
                 />
                 <TextField
                   field="data_dir"

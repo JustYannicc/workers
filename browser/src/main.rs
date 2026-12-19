@@ -53,12 +53,23 @@ async fn wait_for_shutdown_signal() -> Result<()> {
     }
 }
 
-fn main() -> Result<()> {
+fn main() -> std::process::ExitCode {
+    // `netns-run` must detect its inner launcher before this process starts Tokio, and its own
+    // Chromium wrapper modes must stay out of the iii worker registration path.
+    if let Some(code) = browser::chromium_launcher::internal_main() {
+        return code;
+    }
     // Browser inputs and outputs can contain a person's signed-in content,
     // including one-time codes in callback URLs. Set this before Tokio starts
     // its worker threads and before the SDK registers the browser worker.
     unsafe { std::env::set_var("III_DISABLE_TRACE_PAYLOADS", "1") };
-    run()
+    match run() {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("browser: {error:#}");
+            std::process::ExitCode::FAILURE
+        }
+    }
 }
 
 #[tokio::main]

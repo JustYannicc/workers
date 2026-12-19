@@ -186,6 +186,8 @@ describe('BrowserConfigEditor schema parity', () => {
     for (const field of [
       'engine',
       'executable',
+      'chromium_version',
+      'chromium_sha256',
       'data_dir',
       'headless',
       'allow_unsandboxed_chromium',
@@ -249,6 +251,17 @@ describe('BrowserConfigEditor schema parity', () => {
       expect(html).toContain(`data-field="${field}`)
     }
     expect(html).toContain('proxy_callers')
+  })
+
+  it('renders an optional Chrome for Testing version and platform archive hash', () => {
+    const html = renderToStaticMarkup(
+      <BrowserConfigEditor selection="launch" value={value} errors={new Map()} onChange={() => {}} />,
+    )
+    for (const field of ['chromium_version', 'chromium_sha256']) {
+      expect(html).toContain(`data-field="${field}"`)
+    }
+    expect(html).toContain('Chrome for Testing version pin')
+    expect(html).toContain('Chrome for Testing ZIP SHA-256')
   })
 
   it('offers the live view frame density with its range, half steps, default and help', () => {
@@ -340,6 +353,8 @@ describe('BrowserConfigEditor schema parity', () => {
         browser: {},
         route_resolver: 'stale::resolve',
         block_host_networks: false,
+        chromium_version: '141.0.7390.54',
+        chromium_sha256: 'a'.repeat(64),
         allow_host_networks: ['127.0.0.1:43123'],
       },
       {},
@@ -347,6 +362,8 @@ describe('BrowserConfigEditor schema parity', () => {
 
     expect(migrated).not.toHaveProperty('route_resolver')
     expect(migrated).not.toHaveProperty('block_host_networks')
+    expect(migrated).not.toHaveProperty('chromium_version')
+    expect(migrated).not.toHaveProperty('chromium_sha256')
     expect(migrated).not.toHaveProperty('allow_host_networks')
   })
 

@@ -2,8 +2,9 @@
 //! install dir in the background, reporting progress as calls of
 //! `browser::on-chromium-install-progress`.
 //!
-//! Steps: read the Chrome for Testing "last known good" manifest, take the
-//! Stable channel's `chrome` build for this platform, stream the zip to a
+//! Steps: read the Chrome for Testing manifest, take either its Stable
+//! channel's `chrome` build or the configured exact version for this platform,
+//! stream the zip to a
 //! `.partial` file, unpack it into a staging folder, run the binary with
 //! `--version` (missing shared libraries show up here), then rename the
 //! staging folder to `<install dir>/<version>/` and point `current.json` at
@@ -20,6 +21,7 @@ use std::time::{Duration, Instant};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use super::{CurrentInstall, cft_executable, is_executable, read_current, write_current};
 use crate::events::{Emitter, EventKind};
@@ -27,7 +29,10 @@ use crate::session::now_ms;
 
 /// Chrome for Testing's "last known good" versions, with download URLs.
 pub const MANIFEST_URL: &str = "https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json";
-/// Points the installer at a mirror of [`MANIFEST_URL`].
+/// Chrome for Testing versions and downloads used when a version is pinned.
+pub const VERSION_MANIFEST_URL: &str =
+    "https://googlechromelabs.github.io/chrome-for-testing/known-good-versions-with-downloads.json";
+/// Points the installer at a mirror of whichever manifest the config selects.
 pub const MANIFEST_URL_ENV: &str = "III_BROWSER_CFT_MANIFEST_URL";
 pub(crate) const LOCK_FILE: &str = ".install.lock";
 /// No bytes for this long and the download is declared stalled.
@@ -128,17 +133,30 @@ pub enum Start {
     Running(String),
 }
 
+/// Configuration-only Chrome for Testing pin passed to an install job.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct InstallPin {
+    pub version: Option<String>,
+    pub sha256: Option<String>,
+}
+
 /// Start an install job for `platform` (a Chrome for Testing platform), or
 /// return the one already running. Returns at once; progress arrives as
 /// events and in [`latest_job`].
-pub fn start(emitter: Arc<Emitter>, platform: &'static str, force: bool) -> Start {
+pub(crate) fn start(
+    emitter: Arc<Emitter>,
+    platform: &'static str,
+    force: bool,
+    pin: InstallPin,
+) -> Start {
     let mut slot = job_slot();
     if let Some(job) = slot.as_ref().filter(|j| !j.phase.is_terminal()) {
         return Start::Running(job.job_id.clone());
     }
     let simple = uuid::Uuid::new_v4().simple().to_string();
     let job_id = format!("chromium-{}", &simple[..12]);
-    let first = InstallProgress::new(job_id.clone());
+    let mut first = InstallProgress::new(job_id.clone());
+    first.version = pin.version.clone();
     *slot = Some(first.clone());
     drop(slot);
     let reporter = Reporter {
@@ -147,7 +165,7 @@ pub fn start(emitter: Arc<Emitter>, platform: &'static str, force: bool) -> Star
         last_emit: None,
         last_emit_bytes: 0,
     };
-    tokio::spawn(run(reporter, super::install_dir(), platform, force));
+    tokio::spawn(run(reporter, super::install_dir(), platform, force, pin));
     Start::Started(job_id)
 }
 
@@ -224,9 +242,16 @@ impl From<String> for Failure {
     }
 }
 
-async fn run(mut rep: Reporter, dir: PathBuf, platform: &'static str, force: bool) {
+async fn run(
+    mut rep: Reporter,
+    dir: PathBuf,
+    platform: &'static str,
+    force: bool,
+    pin: InstallPin,
+) {
     rep.publish().await;
-    match install(&mut rep, &dir, platform, force).await {
+    let manifest_url = manifest_url_for(&pin);
+    match install(&mut rep, &dir, platform, force, pin, &manifest_url).await {
         Ok(path) => {
             rep.state.path = Some(path.display().to_string());
             rep.phase(Phase::Done).await;
@@ -243,6 +268,20 @@ async fn run(mut rep: Reporter, dir: PathBuf, platform: &'static str, force: boo
             rep.phase(Phase::Failed).await;
         }
     }
+}
+
+fn manifest_url_for(pin: &InstallPin) -> String {
+    manifest_url_for_override(pin, std::env::var(MANIFEST_URL_ENV).ok())
+}
+
+fn manifest_url_for_override(pin: &InstallPin, override_url: Option<String>) -> String {
+    override_url.unwrap_or_else(|| {
+        if pin.version.is_some() {
+            VERSION_MANIFEST_URL.to_string()
+        } else {
+            MANIFEST_URL.to_string()
+        }
+    })
 }
 
 /// Removes what a failed job leaves behind (the partial download, the
@@ -266,6 +305,8 @@ async fn install(
     dir: &Path,
     platform: &'static str,
     force: bool,
+    pin: InstallPin,
+    manifest_url: &str,
 ) -> Result<PathBuf, Failure> {
     let rel = cft_executable(platform)
         .ok_or_else(|| format!("no Chrome for Testing build for platform {platform}"))?;
@@ -273,13 +314,37 @@ async fn install(
     let _lock = InstallLock::acquire(dir)?;
     let client = http_client()?;
 
-    let manifest_url = std::env::var(MANIFEST_URL_ENV).unwrap_or_else(|_| MANIFEST_URL.to_string());
-    let manifest = fetch_manifest(&client, &manifest_url).await?;
-    let pick = pick_download(&manifest, platform)?;
+    let expected_sha256 = if pin.version.is_some() {
+        let Some(sha256) = pin.sha256.as_deref() else {
+            return Err("chromium_version requires chromium_sha256 before install"
+                .to_string()
+                .into());
+        };
+        if !valid_sha256(sha256) {
+            return Err(
+                "chromium_sha256 must be 64 lowercase hexadecimal characters"
+                    .to_string()
+                    .into(),
+            );
+        }
+        Some(sha256)
+    } else {
+        None
+    };
+    let manifest = fetch_manifest(&client, manifest_url).await?;
+    let pick = match pin.version.as_deref() {
+        Some(version) => pick_version_download(&manifest, platform, version)?,
+        None => pick_download(&manifest, platform)?,
+    };
     rep.state.version = Some(pick.version.clone());
     if !force {
         let installed = read_current(dir)
-            .filter(|c| c.version == pick.version)
+            .filter(|current| {
+                current.version == pick.version
+                    && current.platform == platform
+                    && expected_sha256
+                        .is_none_or(|expected| current.sha256.as_deref() == Some(expected))
+            })
             .and_then(|c| c.executable_path(dir))
             .filter(|p| is_executable(p));
         if let Some(path) = installed {
@@ -292,7 +357,17 @@ async fn install(
     let zip_path = dir.join(format!(".chrome-{}-{platform}.zip", pick.version));
     let staging = dir.join(format!(".staging-{}", rep.state.job_id));
     let mut cleanup = Cleanup(vec![partial.clone(), zip_path.clone(), staging.clone()]);
-    download(&client, &pick.url, &partial, rep).await?;
+    let actual_sha256 =
+        download(&client, &pick.url, &partial, rep, expected_sha256.is_some()).await?;
+    if let Some(expected) = expected_sha256
+        && actual_sha256.as_deref() != Some(expected)
+    {
+        return Err(format!(
+            "Chrome for Testing ZIP SHA-256 mismatch: expected {expected}, got {}",
+            actual_sha256.as_deref().unwrap_or("unavailable")
+        )
+        .into());
+    }
     tokio::fs::rename(&partial, &zip_path)
         .await
         .map_err(|e| format!("cannot finish the download: {e}"))?;
@@ -321,6 +396,7 @@ async fn install(
             version: pick.version.clone(),
             platform: platform.to_string(),
             executable: rel.to_string(),
+            sha256: actual_sha256,
             installed_at: now_ms(),
         },
     )
@@ -343,6 +419,18 @@ async fn install(
 #[derive(Deserialize)]
 struct Manifest {
     channels: std::collections::HashMap<String, Channel>,
+}
+
+#[derive(Deserialize)]
+struct VersionManifest {
+    versions: Vec<VersionBuild>,
+}
+
+#[derive(Deserialize)]
+struct VersionBuild {
+    version: String,
+    #[serde(default)]
+    downloads: Downloads,
 }
 
 #[derive(Deserialize)]
@@ -371,6 +459,40 @@ pub struct Pick {
     pub url: String,
 }
 
+fn valid_version(version: &str) -> bool {
+    let components = version.split('.').collect::<Vec<_>>();
+    components.len() >= 2
+        && components
+            .iter()
+            .all(|component| !component.is_empty() && component.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn valid_sha256(sha256: &str) -> bool {
+    sha256.len() == 64
+        && sha256
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn validate_download_url(url: &str) -> Result<(), String> {
+    if url.starts_with("https://") {
+        return Ok(());
+    }
+    #[cfg(test)]
+    if let Ok(parsed) = url::Url::parse(url)
+        && parsed.scheme() == "http"
+        && matches!(
+            parsed.host(),
+            Some(url::Host::Ipv4(address)) if address.is_loopback()
+        )
+    {
+        return Ok(());
+    }
+    Err(format!(
+        "refusing a non-https Chrome for Testing download: {url}"
+    ))
+}
+
 /// The Stable channel's full `chrome` build (not the headless shell) for
 /// `platform`, from the "last known good versions with downloads" JSON.
 pub fn pick_download(manifest: &str, platform: &str) -> Result<Pick, String> {
@@ -380,13 +502,7 @@ pub fn pick_download(manifest: &str, platform: &str) -> Result<Pick, String> {
         .channels
         .get("Stable")
         .ok_or("the Chrome for Testing manifest has no Stable channel")?;
-    let valid_version = !stable.version.is_empty()
-        && stable
-            .version
-            .chars()
-            .all(|c| c.is_ascii_digit() || c == '.')
-        && !stable.version.starts_with('.');
-    if !valid_version {
+    if !valid_version(&stable.version) {
         return Err(format!(
             "the Chrome for Testing manifest names an odd version '{}'",
             stable.version
@@ -398,14 +514,40 @@ pub fn pick_download(manifest: &str, platform: &str) -> Result<Pick, String> {
         .iter()
         .find(|d| d.platform == platform)
         .ok_or_else(|| format!("Chrome for Testing has no {platform} build of Stable"))?;
-    if !download.url.starts_with("https://") {
-        return Err(format!(
-            "refusing a non-https Chrome for Testing download: {}",
-            download.url
-        ));
-    }
+    validate_download_url(&download.url)?;
     Ok(Pick {
         version: stable.version.clone(),
+        url: download.url.clone(),
+    })
+}
+
+/// The exact full `chrome` build for `version` and `platform`, from the
+/// known-good-versions-with-downloads manifest.
+pub fn pick_version_download(
+    manifest: &str,
+    platform: &str,
+    version: &str,
+) -> Result<Pick, String> {
+    if !valid_version(version) {
+        return Err("chromium_version must be a dotted Chrome for Testing version".to_string());
+    }
+    let manifest: VersionManifest = serde_json::from_str(manifest).map_err(|e| {
+        format!("the Chrome for Testing version manifest is not what we expect: {e}")
+    })?;
+    let build = manifest
+        .versions
+        .iter()
+        .find(|candidate| candidate.version == version)
+        .ok_or_else(|| format!("Chrome for Testing has no version {version}"))?;
+    let download = build
+        .downloads
+        .chrome
+        .iter()
+        .find(|download| download.platform == platform)
+        .ok_or_else(|| format!("Chrome for Testing version {version} has no {platform} build"))?;
+    validate_download_url(&download.url)?;
+    Ok(Pick {
+        version: build.version.clone(),
         url: download.url.clone(),
     })
 }
@@ -417,9 +559,12 @@ pub fn pick_download(manifest: &str, platform: &str) -> Result<Pick, String> {
 // ---------------------------------------------------------------------------
 
 pub(crate) fn http_client() -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
+    let builder = reqwest::Client::builder()
         .user_agent(concat!("iii-browser-worker/", env!("CARGO_PKG_VERSION")))
-        .connect_timeout(Duration::from_secs(30))
+        .connect_timeout(Duration::from_secs(30));
+    #[cfg(test)]
+    let builder = builder.no_proxy();
+    builder
         .build()
         .map_err(|e| format!("cannot build an HTTP client: {e}"))
 }
@@ -448,7 +593,8 @@ async fn download(
     url: &str,
     partial: &Path,
     rep: &mut Reporter,
-) -> Result<(), String> {
+    verify_sha256: bool,
+) -> Result<Option<String>, String> {
     use tokio::io::AsyncWriteExt;
 
     let mut response = client
@@ -467,6 +613,7 @@ async fn download(
         .await
         .map_err(|e| format!("cannot write {}: {e}", partial.display()))?;
     let mut done = 0u64;
+    let mut hasher = verify_sha256.then(Sha256::new);
     rep.bytes(0, total).await;
     loop {
         let chunk = match tokio::time::timeout(CHUNK_TIMEOUT, response.chunk()).await {
@@ -483,6 +630,9 @@ async fn download(
         file.write_all(&chunk)
             .await
             .map_err(|e| format!("cannot write {}: {e}", partial.display()))?;
+        if let Some(hasher) = &mut hasher {
+            hasher.update(&chunk);
+        }
         done += chunk.len() as u64;
         rep.bytes(done, total).await;
     }
@@ -494,7 +644,7 @@ async fn download(
     {
         return Err(format!("download incomplete: got {done} of {total} bytes"));
     }
-    Ok(())
+    Ok(hasher.map(|hasher| format!("{:x}", hasher.finalize())))
 }
 
 // ---------------------------------------------------------------------------
@@ -807,6 +957,184 @@ impl InstallLock {
 mod tests {
     use super::*;
 
+    struct IgnoreEvents;
+
+    #[async_trait::async_trait]
+    impl crate::events::EventSink for IgnoreEvents {
+        fn is_observed(&self, _kind: EventKind, _session_id: &str) -> bool {
+            false
+        }
+
+        async fn call(&self, _kind: EventKind, _event: serde_json::Value) {}
+    }
+
+    struct FakeCftServer {
+        address: std::net::SocketAddr,
+        requests: Arc<Mutex<Vec<String>>>,
+        responses: Arc<Mutex<std::collections::HashMap<String, Vec<u8>>>>,
+        task: tokio::task::JoinHandle<()>,
+    }
+
+    impl FakeCftServer {
+        async fn start(responses: Vec<(String, Vec<u8>)>) -> Self {
+            let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+                .await
+                .unwrap();
+            let address = listener.local_addr().unwrap();
+            let responses = Arc::new(Mutex::new(
+                responses
+                    .into_iter()
+                    .collect::<std::collections::HashMap<_, _>>(),
+            ));
+            let requests = Arc::new(Mutex::new(Vec::new()));
+            let task_responses = responses.clone();
+            let task_requests = requests.clone();
+            let task = tokio::spawn(async move {
+                loop {
+                    let Ok((stream, _)) = listener.accept().await else {
+                        break;
+                    };
+                    let responses = task_responses.clone();
+                    let requests = task_requests.clone();
+                    tokio::spawn(async move {
+                        serve_fake_cft_request(stream, responses, requests).await;
+                    });
+                }
+            });
+            Self {
+                address,
+                requests,
+                responses,
+                task,
+            }
+        }
+
+        fn set_response(&self, path: impl Into<String>, body: Vec<u8>) {
+            self.responses.lock().unwrap().insert(path.into(), body);
+        }
+
+        fn url(&self, path: &str) -> String {
+            format!("http://{}{path}", self.address)
+        }
+
+        fn requests(&self) -> Vec<String> {
+            self.requests.lock().unwrap().clone()
+        }
+    }
+
+    impl Drop for FakeCftServer {
+        fn drop(&mut self) {
+            self.task.abort();
+        }
+    }
+
+    async fn serve_fake_cft_request(
+        stream: tokio::net::TcpStream,
+        responses: Arc<Mutex<std::collections::HashMap<String, Vec<u8>>>>,
+        requests: Arc<Mutex<Vec<String>>>,
+    ) {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+
+        let mut reader = tokio::io::BufReader::new(stream);
+        let mut request_line = String::new();
+        if reader.read_line(&mut request_line).await.is_err() {
+            return;
+        }
+        let path = request_line
+            .split_whitespace()
+            .nth(1)
+            .unwrap_or("/")
+            .to_string();
+        loop {
+            let mut header = String::new();
+            if reader.read_line(&mut header).await.is_err() || header == "\r\n" || header.is_empty()
+            {
+                break;
+            }
+        }
+        requests.lock().unwrap().push(path.clone());
+        let response = responses.lock().unwrap().get(&path).cloned();
+        let (status, body) = match response {
+            Some(body) => ("200 OK", body),
+            None => ("404 Not Found", Vec::new()),
+        };
+        let mut stream = reader.into_inner();
+        let header = format!(
+            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        if stream.write_all(header.as_bytes()).await.is_ok() {
+            let _ = stream.write_all(&body).await;
+        }
+    }
+
+    fn reporter() -> Reporter {
+        Reporter {
+            emitter: Arc::new(Emitter::new(Arc::new(IgnoreEvents))),
+            state: InstallProgress::new("chromium-test".to_string()),
+            last_emit: None,
+            last_emit_bytes: 0,
+        }
+    }
+
+    fn version_manifest(versions: impl IntoIterator<Item = (String, String, String)>) -> String {
+        serde_json::json!({
+            "timestamp": "2026-12-18T00:00:00.000Z",
+            "versions": versions.into_iter().map(|(version, platform, url)| {
+                serde_json::json!({
+                    "version": version,
+                    "revision": "1",
+                    "downloads": { "chrome": [{ "platform": platform, "url": url }] },
+                })
+            }).collect::<Vec<_>>(),
+        })
+        .to_string()
+    }
+
+    fn stable_manifest(version: &str, platform: &str, url: &str) -> String {
+        serde_json::json!({
+            "channels": {
+                "Stable": {
+                    "version": version,
+                    "downloads": { "chrome": [{ "platform": platform, "url": url }] },
+                }
+            }
+        })
+        .to_string()
+    }
+
+    #[cfg(unix)]
+    fn fake_chrome_zip(platform: &str, version: &str) -> Vec<u8> {
+        use std::io::Write;
+
+        let cursor = std::io::Cursor::new(Vec::new());
+        let mut writer = zip::ZipWriter::new(cursor);
+        let options = zip::write::SimpleFileOptions::default().unix_permissions(0o755);
+        writer
+            .start_file(crate::chromium::cft_executable(platform).unwrap(), options)
+            .unwrap();
+        writer
+            .write_all(
+                format!("#!/bin/sh\necho 'Google Chrome for Testing {version}'\n").as_bytes(),
+            )
+            .unwrap();
+        writer.finish().unwrap().into_inner()
+    }
+
+    fn digest(bytes: &[u8]) -> String {
+        format!("{:x}", Sha256::digest(bytes))
+    }
+
+    #[cfg(unix)]
+    fn assert_only_lock_remains(dir: &Path) {
+        assert_eq!(read_current(dir), None);
+        let files = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(files, vec![LOCK_FILE.to_string()]);
+    }
+
     const FIXTURE: &str = r#"{
       "timestamp": "2026-10-01T09:01:20.000Z",
       "channels": {
@@ -881,6 +1209,314 @@ mod tests {
                 .unwrap_err()
                 .contains("non-https")
         );
+    }
+
+    #[test]
+    fn manifest_selection_keeps_stable_default_and_uses_version_manifest_for_pins() {
+        assert_eq!(
+            manifest_url_for_override(&InstallPin::default(), None),
+            MANIFEST_URL
+        );
+        assert_eq!(
+            manifest_url_for_override(
+                &InstallPin {
+                    version: Some("141.0.7390.54".to_string()),
+                    sha256: Some("a".repeat(64)),
+                },
+                None
+            ),
+            VERSION_MANIFEST_URL
+        );
+        assert_eq!(
+            manifest_url_for_override(
+                &InstallPin::default(),
+                Some("http://localhost/manifest".to_string())
+            ),
+            "http://localhost/manifest"
+        );
+        let stable = pick_download(FIXTURE, "linux64").unwrap();
+        assert_eq!(stable.version, "141.0.7390.54");
+    }
+
+    #[test]
+    fn version_manifest_requires_the_exact_version_and_platform() {
+        let manifest = version_manifest([
+            (
+                "141.0.7390.54".to_string(),
+                "linux64".to_string(),
+                "https://example.test/141.zip".to_string(),
+            ),
+            (
+                "142.0.7444.3".to_string(),
+                "mac-arm64".to_string(),
+                "https://example.test/142.zip".to_string(),
+            ),
+        ]);
+        assert_eq!(
+            pick_version_download(&manifest, "linux64", "141.0.7390.54")
+                .unwrap()
+                .version,
+            "141.0.7390.54"
+        );
+        assert!(
+            pick_version_download(&manifest, "linux64", "142.0.7444.3")
+                .unwrap_err()
+                .contains("no linux64 build")
+        );
+        assert!(
+            pick_version_download(&manifest, "linux64", "143.0.1.2")
+                .unwrap_err()
+                .contains("no version 143.0.1.2")
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn pinned_install_selects_the_exact_build_and_force_reinstalls_it() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let platform = crate::chromium::host_platform().expect("Chrome for Testing platform");
+        let requested_version = "142.0.7444.3";
+        let other_version = "141.0.7390.54";
+        let zip = fake_chrome_zip(platform, requested_version);
+        let sha256 = digest(&zip);
+        let other_zip = fake_chrome_zip(platform, other_version);
+        let other_url = "/other.zip".to_string();
+        let requested_url = "/requested.zip".to_string();
+        let server = FakeCftServer::start(Vec::new()).await;
+        server.set_response(&other_url, other_zip);
+        server.set_response(&requested_url, zip);
+        let manifest_path = "/versions.json";
+        let manifest = version_manifest([
+            (
+                other_version.to_string(),
+                platform.to_string(),
+                server.url(&other_url),
+            ),
+            (
+                requested_version.to_string(),
+                platform.to_string(),
+                server.url(&requested_url),
+            ),
+        ]);
+        server.set_response(manifest_path, manifest.into_bytes());
+        let pin = InstallPin {
+            version: Some(requested_version.to_string()),
+            sha256: Some(sha256.clone()),
+        };
+        let dir = tmp_dir("pinned-exact");
+        let mut rep = reporter();
+        let exe = install(
+            &mut rep,
+            &dir,
+            platform,
+            false,
+            pin.clone(),
+            &server.url(manifest_path),
+        )
+        .await
+        .unwrap();
+        assert!(exe.starts_with(dir.join(requested_version)));
+        assert_eq!(rep.state.version.as_deref(), Some(requested_version));
+        let current = read_current(&dir).unwrap();
+        assert_eq!(current.version, requested_version);
+        assert_eq!(current.sha256.as_deref(), Some(sha256.as_str()));
+        let expected_version = format!("Google Chrome for Testing {requested_version}");
+        assert_eq!(
+            crate::functions::doctor::chromium_version(&exe).as_deref(),
+            Some(expected_version.as_str())
+        );
+        assert!(server.requests().contains(&requested_url));
+        assert!(!server.requests().contains(&other_url));
+
+        std::fs::write(&exe, b"not the installed Chrome").unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut force_reporter = reporter();
+        let forced = install(
+            &mut force_reporter,
+            &dir,
+            platform,
+            true,
+            pin,
+            &server.url(manifest_path),
+        )
+        .await
+        .unwrap();
+        assert_eq!(forced, exe);
+        let expected_version = format!("Google Chrome for Testing {requested_version}");
+        assert_eq!(
+            crate::functions::doctor::chromium_version(&forced).as_deref(),
+            Some(expected_version.as_str())
+        );
+        assert_eq!(
+            server
+                .requests()
+                .iter()
+                .filter(|path| *path == &requested_url)
+                .count(),
+            2
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn pinned_install_refuses_missing_hash_version_and_platform() {
+        let platform = crate::chromium::host_platform().expect("Chrome for Testing platform");
+        let zip = fake_chrome_zip(platform, "142.0.7444.3");
+        let sha256 = digest(&zip);
+        let server = FakeCftServer::start(Vec::new()).await;
+        server.set_response("/zip", zip);
+        server.set_response(
+            "/missing-version.json",
+            version_manifest([(
+                "141.0.7390.54".to_string(),
+                platform.to_string(),
+                server.url("/zip"),
+            )])
+            .into_bytes(),
+        );
+        server.set_response(
+            "/missing-platform.json",
+            version_manifest([(
+                "142.0.7444.3".to_string(),
+                "other-platform".to_string(),
+                server.url("/zip"),
+            )])
+            .into_bytes(),
+        );
+
+        let no_hash_dir = tmp_dir("pinned-no-hash");
+        let mut no_hash_reporter = reporter();
+        let error = install(
+            &mut no_hash_reporter,
+            &no_hash_dir,
+            platform,
+            false,
+            InstallPin {
+                version: Some("142.0.7444.3".to_string()),
+                sha256: None,
+            },
+            &server.url("/missing-version.json"),
+        )
+        .await
+        .unwrap_err();
+        assert!(error.error.contains("requires chromium_sha256"));
+        assert!(server.requests().is_empty());
+        assert_only_lock_remains(&no_hash_dir);
+        let _ = std::fs::remove_dir_all(no_hash_dir);
+
+        for (name, manifest_path, reason) in [
+            (
+                "pinned-missing-version",
+                "/missing-version.json",
+                "no version",
+            ),
+            (
+                "pinned-missing-platform",
+                "/missing-platform.json",
+                platform,
+            ),
+        ] {
+            let dir = tmp_dir(name);
+            let mut rep = reporter();
+            let error = install(
+                &mut rep,
+                &dir,
+                platform,
+                false,
+                InstallPin {
+                    version: Some("142.0.7444.3".to_string()),
+                    sha256: Some(sha256.clone()),
+                },
+                &server.url(manifest_path),
+            )
+            .await
+            .unwrap_err();
+            if name == "pinned-missing-platform" {
+                assert!(error.error.contains("no"), "{}", error.error);
+                assert!(error.error.contains(reason), "{}", error.error);
+            } else {
+                assert!(error.error.contains(reason), "{}", error.error);
+            }
+            assert_only_lock_remains(&dir);
+            let _ = std::fs::remove_dir_all(dir);
+        }
+        assert!(!server.requests().iter().any(|path| path == "/zip"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn pinned_install_removes_a_bad_digest_download_without_extracting_it() {
+        let platform = crate::chromium::host_platform().expect("Chrome for Testing platform");
+        let version = "142.0.7444.3";
+        let zip = fake_chrome_zip(platform, version);
+        let actual_sha256 = digest(&zip);
+        let mut digest_chars = actual_sha256.chars();
+        let first = digest_chars.next().expect("SHA-256 digest is non-empty");
+        let wrong_first = if first == 'a' { 'b' } else { 'a' };
+        let wrong_sha256 = format!("{wrong_first}{}", digest_chars.as_str());
+        let server = FakeCftServer::start(Vec::new()).await;
+        server.set_response("/zip", zip);
+        server.set_response(
+            "/versions.json",
+            version_manifest([(
+                version.to_string(),
+                platform.to_string(),
+                server.url("/zip"),
+            )])
+            .into_bytes(),
+        );
+        let dir = tmp_dir("pinned-bad-sha");
+        let mut rep = reporter();
+        let error = install(
+            &mut rep,
+            &dir,
+            platform,
+            false,
+            InstallPin {
+                version: Some(version.to_string()),
+                sha256: Some(wrong_sha256),
+            },
+            &server.url("/versions.json"),
+        )
+        .await
+        .unwrap_err();
+        assert!(error.error.contains("SHA-256 mismatch"), "{}", error.error);
+        assert_only_lock_remains(&dir);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn unpinned_install_still_uses_stable_and_records_no_digest() {
+        let platform = crate::chromium::host_platform().expect("Chrome for Testing platform");
+        let version = "143.0.1.2";
+        let zip = fake_chrome_zip(platform, version);
+        let server = FakeCftServer::start(Vec::new()).await;
+        server.set_response("/stable.zip", zip);
+        server.set_response(
+            "/stable.json",
+            stable_manifest(version, platform, &server.url("/stable.zip")).into_bytes(),
+        );
+        let dir = tmp_dir("stable-unpinned");
+        let mut rep = reporter();
+        let exe = install(
+            &mut rep,
+            &dir,
+            platform,
+            false,
+            InstallPin::default(),
+            &server.url("/stable.json"),
+        )
+        .await
+        .unwrap();
+        assert!(exe.starts_with(dir.join(version)));
+        let current = read_current(&dir).unwrap();
+        assert_eq!(current.version, version);
+        assert_eq!(current.sha256, None);
+        assert!(server.requests().contains(&"/stable.zip".to_string()));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

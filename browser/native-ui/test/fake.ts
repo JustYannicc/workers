@@ -28,7 +28,13 @@ export interface Held {
 export class FakeBrowser {
   tabs: FakeTab[]
   next = 1
-  chromium: { found: boolean; job?: Payload; supported?: boolean } = { found: true }
+  chromium: {
+    found: boolean
+    job?: Payload
+    supported?: boolean
+    version?: string
+    configured_version?: string
+  } = { found: true }
   consoleLog: Payload[] = []
   network: Payload[] = []
   visits: Payload[] = []
@@ -166,6 +172,10 @@ export class FakeBrowser {
       case 'browser::chromium::status':
         return {
           found: this.chromium.found,
+          ...(this.chromium.version ? { version: this.chromium.version } : {}),
+          ...(this.chromium.configured_version
+            ? { configured_version: this.chromium.configured_version }
+            : {}),
           engine: 'chromium',
           searched: [],
           install: {

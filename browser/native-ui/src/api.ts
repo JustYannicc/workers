@@ -200,6 +200,7 @@ export interface ChromiumStatus {
   found: boolean
   path?: string
   version?: string
+  configured_version?: string
   /** `chromium`, `lightpanda`, or `obscura`. */
   engine?: string
   install?: { supported: boolean; approx_download_mb?: number; reason?: string }

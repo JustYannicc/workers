@@ -985,7 +985,7 @@ mod tests {
                 None,
             )
             .unwrap(),
-            "Open a new incognito tab at https://example.com/login?token=[redacted] through proxy proxy.example:8080"
+            "Open a new incognito tab at https://example.com/login?token=[redacted] (checked when connecting) through proxy proxy.example:8080"
         );
         assert_eq!(
             summarize(
@@ -1114,7 +1114,7 @@ mod tests {
                 None,
             )
             .unwrap(),
-            "Go to https://example.org/orders in tab 12345678 (currently Shopping cart) on www.example.com"
+            "Go to https://example.org/orders in tab 12345678 (currently Shopping cart) (checked when connecting) on www.example.com"
         );
         let unknown = PageContext {
             tab_id: Some("missing-".to_string()),
@@ -1127,7 +1127,10 @@ mod tests {
             None,
         )
         .unwrap();
-        assert_eq!(line, "Go to https://example.org/ in tab missing-");
+        assert_eq!(
+            line,
+            "Go to https://example.org/ in tab missing- (checked when connecting)"
+        );
         assert!(!line.contains("currently"));
 
         let no_title = PageContext {
@@ -1142,7 +1145,7 @@ mod tests {
                 None,
             )
             .unwrap(),
-            "Go to https://example.org/orders in tab 12345678 (currently https://www.example.com/cart) on www.example.com"
+            "Go to https://example.org/orders in tab 12345678 (currently https://www.example.com/cart) (checked when connecting) on www.example.com"
         );
     }
 

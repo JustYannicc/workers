@@ -20,7 +20,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use chromiumoxide::Page;
-use chromiumoxide::browser::{Browser, BrowserConfig};
+use chromiumoxide::browser::Browser;
+#[cfg(any(target_os = "linux", test))]
+use chromiumoxide::browser::BrowserConfig;
 use chromiumoxide::cdp::browser_protocol::browser as cdp_browser;
 use chromiumoxide::cdp::browser_protocol::dom;
 use chromiumoxide::cdp::browser_protocol::emulation as cdp_emulation;
@@ -46,7 +48,10 @@ use crate::events::{
 };
 use crate::functions::frame::ViewerLease;
 use crate::functions::{doctor, resize};
+use crate::network_confinement::NetworkConfinement;
 use crate::network_filter::NetworkFilter;
+#[cfg(target_os = "linux")]
+use crate::network_forwarder::NetworkForwarder;
 
 /// Truncation caps for values that end up in ring buffers and event
 /// payloads — a page can log megabytes; the model reads a summary.
@@ -883,6 +888,17 @@ impl Tab {
     }
 }
 
+struct BrowserLaunch {
+    browser: Browser,
+    handler: chromiumoxide::Handler,
+    child: Option<tokio::process::Child>,
+    headless: bool,
+    egress_filter: Option<Arc<NetworkFilter>>,
+    network_confinement: NetworkConfinement,
+    #[cfg(target_os = "linux")]
+    network_forwarder: Option<NetworkForwarder>,
+}
+
 /// The worker's own browser process, shared by every launched tab. Launched
 /// lazily by the first tab that needs a page and closed again when the last
 /// live tab sleeps, which also flushes the profile to disk.
@@ -907,6 +923,11 @@ pub struct SharedBrowser {
     /// Filter inherited by regular tabs and incognito tabs without their own
     /// upstream proxy.
     egress_filter: Option<Arc<NetworkFilter>>,
+    /// The launcher's observation, tied to the confined process it started.
+    network_confinement: NetworkConfinement,
+    #[cfg(target_os = "linux")]
+    network_forwarder: Option<NetworkForwarder>,
+    forwarder_monitor: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
 impl SharedBrowser {
@@ -917,7 +938,33 @@ impl SharedBrowser {
             .clone()
     }
 
+    async fn network_confinement_status(&self) -> NetworkConfinement {
+        if self.engine != BrowserEngine::Chromium {
+            return NetworkConfinement::not_running();
+        }
+        let mut browser = self.browser.lock().await;
+        match browser.try_wait() {
+            Ok(None) => self.network_confinement.clone(),
+            Ok(Some(_)) => NetworkConfinement::not_running(),
+            Err(error) => NetworkConfinement::unreadable(format!(
+                "cannot check the confined Chromium launcher process: {error}"
+            )),
+        }
+    }
+
     async fn close(&self) {
+        #[cfg(target_os = "linux")]
+        if let Some(forwarder) = &self.network_forwarder {
+            forwarder.shutdown().await;
+        }
+        if let Some(monitor) = self
+            .forwarder_monitor
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+        {
+            monitor.abort();
+        }
         let mut browser = self.browser.lock().await;
         if let Some(mut child) = self.child.lock().await.take() {
             // A spawned `serve` child is ours to end: SIGTERM is its
@@ -989,6 +1036,9 @@ pub struct Session {
     /// A per-tab filter when this incognito tab chains through an upstream
     /// proxy; other tabs use the shared browser filter.
     egress_filter: Option<Arc<NetworkFilter>>,
+    /// The namespace forward registered for this incognito proxy.
+    #[cfg(target_os = "linux")]
+    forwarded_port: Option<u16>,
     backing: Backing,
     /// The live viewport the page renders at. Set at launch, then tracked to
     /// the console pane's size by browser::resize (or overridden by the
@@ -1811,6 +1861,13 @@ impl Session {
             }
             _ => {}
         }
+        #[cfg(target_os = "linux")]
+        if let (Some(port), Backing::Shared(shared)) = (self.forwarded_port, &self.backing)
+            && let Some(forwarder) = &shared.network_forwarder
+            && let Err(error) = forwarder.remove(port).await
+        {
+            tracing::warn!(session_id = %self.id, port, error, "incognito proxy forward could not be removed");
+        }
     }
 }
 
@@ -1832,6 +1889,59 @@ pub fn proxy_engine_check(engine: BrowserEngine) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn local_filter_port(proxy_url: &str) -> Result<u16, String> {
+    let parsed = url::Url::parse(proxy_url)
+        .map_err(|error| format!("the browser filter returned an invalid proxy URL: {error}"))?;
+    if parsed.scheme() != "http"
+        || parsed.host_str() != Some("127.0.0.1")
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        return Err(
+            "the browser filter proxy must be an unauthenticated HTTP loopback URL".to_string(),
+        );
+    }
+    parsed.port().ok_or_else(|| {
+        "the browser filter proxy URL did not include its listening port".to_string()
+    })
+}
+
+async fn add_incognito_proxy_forward(
+    shared: &SharedBrowser,
+    proxy_url: &str,
+) -> Result<u16, String> {
+    #[cfg(target_os = "linux")]
+    {
+        let port = local_filter_port(proxy_url)?;
+        let forwarder = shared
+            .network_forwarder
+            .as_ref()
+            .ok_or_else(|| "the confined Chromium has no network forward manager".to_string())?;
+        forwarder
+            .add(port)
+            .await
+            .map_err(|error| format!("registering the incognito proxy forward failed: {error}"))?;
+        Ok(port)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (shared, proxy_url);
+        Err("incognito proxy forwards require Linux network namespace support".to_string())
+    }
+}
+
+async fn remove_incognito_proxy_forward(shared: &SharedBrowser, port: u16) {
+    #[cfg(target_os = "linux")]
+    if let Some(forwarder) = &shared.network_forwarder
+        && let Err(error) = forwarder.remove(port).await
+    {
+        tracing::warn!(port, error, "incognito proxy forward could not be removed");
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (shared, port);
 }
 
 /// What `Sessions::open` takes to make a tab.
@@ -2099,7 +2209,23 @@ impl Sessions {
     }
 
     pub async fn browser_running(&self) -> bool {
-        self.browser.lock().await.is_some()
+        let shared = self.browser.lock().await.clone();
+        match shared {
+            Some(shared) if shared.engine == BrowserEngine::Chromium => {
+                shared.network_confinement_status().await.active
+            }
+            Some(_) => true,
+            None => false,
+        }
+    }
+
+    /// The launcher's live observation, or an explicit inactive result when Chromium is absent.
+    pub async fn network_confinement_status(&self) -> NetworkConfinement {
+        let shared = self.browser.lock().await.clone();
+        match shared {
+            Some(shared) => shared.network_confinement_status().await,
+            None => NetworkConfinement::not_running(),
+        }
     }
 
     /// Whether any Chromium page filter is live, and the refusal count across
@@ -2230,9 +2356,17 @@ impl Sessions {
                 "session '{id}' was attached to an external browser and has closed"
             ));
         }
-        let session = self.wake(&tab, None).await?;
         let url = tab.url();
         if url != "about:blank" && !url.is_empty() {
+            let config = self.config.load_full();
+            crate::functions::sessions::check_scheme(&config, &url)?;
+        }
+        let session = self.wake(&tab, None).await?;
+        if url != "about:blank" && !url.is_empty() {
+            // Configuration can change while a sleeping tab is opening its
+            // browser. Recheck immediately before replaying its remembered URL.
+            let config = self.config.load_full();
+            crate::functions::sessions::check_scheme(&config, &url)?;
             session.clear_navigation_error();
             let navigation = session.navigate(&url).await;
             let _ = session.take_navigation_error();
@@ -2287,6 +2421,14 @@ impl Sessions {
         } else {
             None
         };
+        if per_tab_filter.is_some() && !tab.incognito {
+            return Err("a per-tab proxy requires an incognito browser context".to_string());
+        }
+        let forwarded_port = if let Some(filter) = &per_tab_filter {
+            Some(add_incognito_proxy_forward(&shared, &filter.proxy_url()).await?)
+        } else {
+            None
+        };
         let session_filter = per_tab_filter
             .clone()
             .or_else(|| shared.egress_filter.clone());
@@ -2309,15 +2451,21 @@ impl Sessions {
                 params.proxy_server = Some(filter.proxy_url());
                 params.proxy_bypass_list = Some("<-loopback>".to_string());
             }
-            Some(
-                shared
-                    .browser
-                    .lock()
-                    .await
-                    .create_browser_context(params)
-                    .await
-                    .map_err(|e| format!("failed to open an incognito context: {e}"))?,
-            )
+            let created = shared
+                .browser
+                .lock()
+                .await
+                .create_browser_context(params)
+                .await;
+            match created {
+                Ok(context) => Some(context),
+                Err(error) => {
+                    if let Some(port) = forwarded_port {
+                        remove_incognito_proxy_forward(&shared, port).await;
+                    }
+                    return Err(format!("failed to open an incognito context: {error}"));
+                }
+            }
         } else {
             None
         };
@@ -2337,6 +2485,9 @@ impl Sessions {
                         .await
                         .dispose_browser_context(context.clone())
                         .await;
+                }
+                if let Some(port) = forwarded_port {
+                    remove_incognito_proxy_forward(&shared, port).await;
                 }
                 return Err(format!("failed to open page: {e}"));
             }
@@ -2372,6 +2523,8 @@ impl Sessions {
             incognito: tab.incognito,
             context_id,
             egress_filter: session_filter,
+            #[cfg(target_os = "linux")]
+            forwarded_port,
             backing: Backing::Shared(shared.clone()),
             viewport_width: AtomicU32::new(cfg.viewport_width),
             viewport_height: AtomicU32::new(cfg.viewport_height),
@@ -2489,6 +2642,14 @@ impl Sessions {
                         .to_string(),
                 );
             }
+            if shared.engine == BrowserEngine::Chromium
+                && !shared.network_confinement_status().await.active
+            {
+                return Err(
+                    "the running Chromium no longer has verified loopback-only network confinement; stop it before opening another tab"
+                        .to_string(),
+                );
+            }
             return Ok(shared.clone());
         }
         // Nothing configured or on PATH: an Obscura installs itself first
@@ -2513,6 +2674,14 @@ impl Sessions {
         }
         let mut slot = self.browser.lock().await;
         if let Some(shared) = slot.as_ref() {
+            if shared.engine == BrowserEngine::Chromium
+                && !shared.network_confinement_status().await.active
+            {
+                return Err(
+                    "the running Chromium no longer has verified loopback-only network confinement; stop it before opening another tab"
+                        .to_string(),
+                );
+            }
             return Ok(shared.clone());
         }
         let cfg = self.config.load_full();
@@ -2520,38 +2689,78 @@ impl Sessions {
             BrowserEngine::Chromium => cfg.frame_density(),
             BrowserEngine::Lightpanda | BrowserEngine::Obscura => 1.0,
         };
-        let (browser, mut handler, child, headless, egress_filter) = match cfg.engine {
+        let launched = match cfg.engine {
             BrowserEngine::Chromium => {
-                let headless = match headful {
-                    Some(headful) => !headful,
-                    None => cfg.headless,
-                };
                 let filter =
                     NetworkFilter::start_shared(self.config.clone(), self.iii.clone(), None, None)
                         .await?;
-                let (browser, handler) =
-                    launch_chromium(&cfg, headless, &self.profile_dir(), &filter.proxy_url())
-                        .await?;
-                (browser, handler, None, headless, Some(filter))
+                #[cfg(target_os = "linux")]
+                {
+                    let headless = match headful {
+                        Some(headful) => !headful,
+                        None => cfg.headless,
+                    };
+                    let (browser, handler, network_forwarder, network_confinement) =
+                        launch_chromium(&cfg, headless, &self.profile_dir(), &filter.proxy_url())
+                            .await?;
+                    BrowserLaunch {
+                        browser,
+                        handler,
+                        child: None,
+                        headless,
+                        egress_filter: Some(filter),
+                        network_confinement,
+                        network_forwarder: Some(network_forwarder),
+                    }
+                }
+                #[cfg(not(target_os = "linux"))]
+                {
+                    let _ = (filter, headful);
+                    return Err(
+                        "interactive Chromium requires Linux network namespace support".to_string(),
+                    );
+                }
             }
             BrowserEngine::Lightpanda => {
                 let (browser, handler, child) = launch_server(&cfg, &self.lightpanda_dir()).await?;
-                (browser, handler, Some(child), true, None)
+                BrowserLaunch {
+                    browser,
+                    handler,
+                    child: Some(child),
+                    headless: true,
+                    egress_filter: None,
+                    network_confinement: NetworkConfinement::not_running(),
+                    #[cfg(target_os = "linux")]
+                    network_forwarder: None,
+                }
             }
             BrowserEngine::Obscura => {
                 let (browser, handler, child) = launch_server(&cfg, &self.obscura_dir()).await?;
-                (browser, handler, Some(child), true, None)
+                BrowserLaunch {
+                    browser,
+                    handler,
+                    child: Some(child),
+                    headless: true,
+                    egress_filter: None,
+                    network_confinement: NetworkConfinement::not_running(),
+                    #[cfg(target_os = "linux")]
+                    network_forwarder: None,
+                }
             }
         };
         let shared = Arc::new(SharedBrowser {
-            browser: tokio::sync::Mutex::new(browser),
+            browser: tokio::sync::Mutex::new(launched.browser),
             engine: cfg.engine,
-            headless,
+            headless: launched.headless,
             frame_density,
             user_agent: Mutex::new(String::new()),
             handler: Mutex::new(None),
-            child: tokio::sync::Mutex::new(child),
-            egress_filter,
+            child: tokio::sync::Mutex::new(launched.child),
+            egress_filter: launched.egress_filter,
+            network_confinement: launched.network_confinement,
+            #[cfg(target_os = "linux")]
+            network_forwarder: launched.network_forwarder,
+            forwarder_monitor: Mutex::new(None),
         });
         // The handler pump ends when the CDP connection drops: a clean
         // close (the slot was already emptied) or Chromium dying underneath
@@ -2560,6 +2769,7 @@ impl Sessions {
         let sessions = Arc::downgrade(self);
         let mine = Arc::downgrade(&shared);
         let handler_task = tokio::spawn(async move {
+            let mut handler = launched.handler;
             while let Some(event) = handler.next().await {
                 if let Err(e) = event {
                     // chromiumoxide never ends the stream on a dead socket: it
@@ -2578,6 +2788,31 @@ impl Sessions {
             }
         });
         *shared.handler.lock().unwrap_or_else(|p| p.into_inner()) = Some(handler_task);
+        #[cfg(target_os = "linux")]
+        if let Some(forwarder) = &shared.network_forwarder {
+            let mut failure = forwarder.failure();
+            let mine = Arc::downgrade(&shared);
+            let monitor = tokio::spawn(async move {
+                loop {
+                    if let Some(message) = failure.borrow_and_update().clone() {
+                        tracing::error!(error = %message, "confined Chromium forwarder failed; stopping Chromium");
+                        if let Some(shared) = mine.upgrade()
+                            && let Some(Err(error)) = shared.browser.lock().await.kill().await
+                        {
+                            tracing::warn!(error = %error, "Chromium stop after forwarder failure failed");
+                        }
+                        return;
+                    }
+                    if failure.changed().await.is_err() {
+                        return;
+                    }
+                }
+            });
+            *shared
+                .forwarder_monitor
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) = Some(monitor);
+        }
         // Only now that the handler pump runs can the browser answer.
         let user_agent = shared
             .browser
@@ -2591,7 +2826,7 @@ impl Sessions {
         *slot = Some(shared.clone());
         tracing::info!(
             engine = cfg.engine.as_str(),
-            headless,
+            headless = shared.headless,
             frame_density,
             "browser launched"
         );
@@ -2838,6 +3073,8 @@ impl Sessions {
             incognito: false,
             context_id: None,
             egress_filter: None,
+            #[cfg(target_os = "linux")]
+            forwarded_port: None,
             backing: Backing::Own(Box::new(tokio::sync::Mutex::new(browser))),
             viewport_width: AtomicU32::new(cfg.viewport_width),
             viewport_height: AtomicU32::new(cfg.viewport_height),
@@ -3727,14 +3964,22 @@ async fn discovered_pages(browser: &Browser) -> Result<Vec<Page>, String> {
     Ok(Vec::new())
 }
 
-/// Spawn the resolved Chromium on `profile_dir`, reaping an orphan from a
-/// killed worker once if it still holds the profile lock.
+/// Spawn the resolved Chromium behind the loopback-only namespace launcher.
+#[cfg(target_os = "linux")]
 async fn launch_chromium(
     cfg: &WorkerConfig,
     headless: bool,
     profile: &std::path::Path,
     proxy_url: &str,
-) -> Result<(Browser, chromiumoxide::Handler), String> {
+) -> Result<
+    (
+        Browser,
+        chromiumoxide::Handler,
+        NetworkForwarder,
+        NetworkConfinement,
+    ),
+    String,
+> {
     // One resolver for the launcher, browser::doctor and
     // browser::chromium::status, so what they report is what launches. A
     // miss is reported with the `chromium_missing` marker and the way out,
@@ -3754,57 +3999,123 @@ async fn launch_chromium(
     tracing::debug!(path = %resolved.path.display(), source = resolved.source.as_str(), "launching chromium");
     std::fs::create_dir_all(profile)
         .map_err(|e| format!("cannot create profile dir {}: {e}", profile.display()))?;
-    let browser_config = build_browser_config(
+    reap_orphan_chromium(profile);
+    match launch_confined_attempt(
         cfg,
         &resolved.path,
         no_sandbox,
         headless,
         profile,
         proxy_url,
-    )?;
-    match Browser::launch(browser_config).await {
+    )
+    .await
+    {
         Ok(launched) => Ok(launched),
-        Err(first) if reap_orphan_chromium(profile) => {
-            tracing::warn!(error = %first, "launch failed against an orphaned Chromium; reaped it, retrying");
-            let retry_no_sandbox =
-                no_sandbox || sandbox_abort_on_cache_copy(&resolved, &first.to_string());
-            Browser::launch(build_browser_config(
-                cfg,
-                &resolved.path,
-                retry_no_sandbox,
-                headless,
-                profile,
-                proxy_url,
-            )?)
-            .await
-            .map_err(|e| format!("failed to launch Chromium: {e}"))
-        }
-        Err(e) if !no_sandbox && sandbox_abort_on_cache_copy(&resolved, &e.to_string()) => {
+        Err(first) if !no_sandbox && sandbox_abort_on_cache_copy(&resolved, &first) => {
             crate::chromium::permit_launch(true, cfg.allow_unsandboxed_chromium)?;
-            // The probe and sysctls said the sandbox would work, yet Chromium
-            // aborted. Only an opted-in launch reaches this retry.
+            // The probe and sysctls said the sandbox would work, yet Chromium aborted. Only an
+            // opted-in launch reaches this retry. The retry gets a fresh namespace and control
+            // channel; a lost namespace can never be reused.
             tracing::warn!(
                 path = %resolved.path.display(),
-                error = %e,
+                error = %first,
                 "chromium aborted with \"No usable sandbox\"; relaunching once with --no-sandbox"
             );
-            Browser::launch(build_browser_config(
-                cfg,
-                &resolved.path,
-                true,
-                headless,
-                profile,
-                proxy_url,
-            )?)
-            .await
-            .map_err(|e| format!("failed to launch Chromium: {e}"))
+            launch_confined_attempt(cfg, &resolved.path, true, headless, profile, proxy_url)
+                .await
+                .map_err(|e| format!("failed to launch Chromium: {e}"))
         }
-        Err(e) => Err(format!("failed to launch Chromium: {e}")),
+        Err(error) => Err(format!("failed to launch Chromium: {error}")),
     }
+}
+
+#[cfg(target_os = "linux")]
+async fn launch_confined_attempt(
+    cfg: &WorkerConfig,
+    executable: &std::path::Path,
+    no_sandbox: bool,
+    headless: bool,
+    profile: &std::path::Path,
+    proxy_url: &str,
+) -> Result<
+    (
+        Browser,
+        chromiumoxide::Handler,
+        NetworkForwarder,
+        NetworkConfinement,
+    ),
+    String,
+> {
+    use std::os::fd::AsRawFd;
+
+    let worker_namespace_inode = crate::network_confinement::worker_namespace_inode()
+        .map_err(|error| format!("cannot read the worker's network namespace: {error}"))?;
+    let gate = crate::network_confinement::ExecGate::bind(profile)
+        .map_err(|error| format!("cannot create the Chromium namespace gate: {error}"))?;
+    let (forwarder, namespace_socket) = NetworkForwarder::start_pair()
+        .map_err(|error| format!("cannot create the Chromium forward channel: {error}"))?;
+    let proxy_port = local_filter_port(proxy_url)?;
+    let browser_config = build_browser_config_confined(
+        cfg,
+        executable,
+        no_sandbox,
+        headless,
+        profile,
+        proxy_url,
+        gate.path(),
+        namespace_socket.as_raw_fd(),
+    )?;
+    let launch = Browser::launch(browser_config);
+    tokio::pin!(launch);
+
+    let report = tokio::select! {
+        result = &mut launch => {
+            return Err(match result {
+                Ok(_) => "Chromium answered before the namespace gate was released".to_string(),
+                Err(error) => format!("Chromium launcher exited before reporting its namespace: {error}"),
+            });
+        }
+        result = gate.receive_report(worker_namespace_inode) => {
+            result.map_err(|error| format!("Chromium namespace report could not be read: {error}"))?
+        }
+    };
+    if !report.status.active {
+        return Err(format!(
+            "Chromium namespace was refused: {}",
+            report
+                .status
+                .reason
+                .as_deref()
+                .unwrap_or("the observation was incomplete")
+        ));
+    }
+
+    tokio::select! {
+        result = &mut launch => {
+            return Err(match result {
+                Ok(_) => "Chromium answered before its proxy forward was acknowledged".to_string(),
+                Err(error) => format!("Chromium launcher exited before its proxy forward was ready: {error}"),
+            });
+        }
+        result = forwarder.add(proxy_port) => {
+            result.map_err(|error| format!("registering Chromium's filter forward failed: {error}"))?;
+        }
+    }
+    let confinement = report.status.clone();
+    report
+        .release()
+        .await
+        .map_err(|error| format!("releasing the verified Chromium namespace failed: {error}"))?;
+    let (browser, handler) = launch
+        .await
+        .map_err(|error| format!("Chromium did not answer the CDP pipe handshake: {error}"))?;
+    drop(namespace_socket);
+    Ok((browser, handler, forwarder, confinement))
 }
 
 /// Remember a sandbox failure for the next status check. A retry still
 /// requires operator permission.
+#[cfg(target_os = "linux")]
 fn sandbox_abort_on_cache_copy(resolved: &crate::chromium::Resolved, error: &str) -> bool {
     let hit = crate::chromium::is_no_usable_sandbox(error)
         && crate::chromium::runs_without_sandbox(resolved.source, true);
@@ -3986,6 +4297,7 @@ fn reap_orphan_server(name: &str, profile: &std::path::Path) {
 /// One profile for the whole browser, like a browser: Chromium holds a
 /// process singleton per profile, which is exactly why every tab shares one
 /// process instead of getting its own.
+#[cfg(any(target_os = "linux", test))]
 fn build_browser_config(
     cfg: &WorkerConfig,
     executable: &std::path::Path,
@@ -3993,6 +4305,50 @@ fn build_browser_config(
     headless: bool,
     profile_dir: &std::path::Path,
     proxy_url: &str,
+) -> Result<BrowserConfig, String> {
+    build_browser_config_inner(
+        cfg,
+        executable,
+        no_sandbox,
+        headless,
+        profile_dir,
+        proxy_url,
+        None,
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn build_browser_config_confined(
+    cfg: &WorkerConfig,
+    executable: &std::path::Path,
+    no_sandbox: bool,
+    headless: bool,
+    profile_dir: &std::path::Path,
+    proxy_url: &str,
+    gate_path: &std::path::Path,
+    control_fd: std::os::fd::RawFd,
+) -> Result<BrowserConfig, String> {
+    let wrapper = crate::chromium_launcher::process_wrapper(gate_path, control_fd)?;
+    build_browser_config_inner(
+        cfg,
+        executable,
+        no_sandbox,
+        headless,
+        profile_dir,
+        proxy_url,
+        Some(wrapper),
+    )
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn build_browser_config_inner(
+    cfg: &WorkerConfig,
+    executable: &std::path::Path,
+    no_sandbox: bool,
+    headless: bool,
+    profile_dir: &std::path::Path,
+    proxy_url: &str,
+    process_wrapper: Option<crate::chromium_launcher::ProcessWrapper>,
 ) -> Result<BrowserConfig, String> {
     // chromiumoxide 0.9 enables NetworkServiceInProcess and disables
     // Chromium's IPC flooding protection. Its arguments are additive, so
@@ -4061,6 +4417,18 @@ fn build_browser_config(
         .arg(("proxy-bypass-list", "<-loopback>"))
         .arg("disable-quic")
         .arg(("force-webrtc-ip-handling-policy", "disable_non_proxied_udp"));
+    if let Some(wrapper) = process_wrapper {
+        #[cfg(unix)]
+        {
+            builder =
+                builder.process_wrapper(wrapper.executable, wrapper.args, wrapper.inherited_fds);
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = wrapper;
+            return Err("confined Chromium process wrappers require Unix".to_string());
+        }
+    }
     builder.chrome_executable(executable).build()
 }
 
@@ -4068,12 +4436,7 @@ fn build_browser_config(
 /// profile's singleton lock; the next launch hands off to that orphan and
 /// times out. When the lock names a process that is running on THIS profile,
 /// kill it so the caller can launch again. Nothing else is ever touched.
-#[cfg(not(unix))]
-fn reap_orphan_chromium(_profile: &std::path::Path) -> bool {
-    false
-}
-
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn reap_orphan_chromium(profile: &std::path::Path) -> bool {
     let Ok(lock) = std::fs::read_link(profile.join("SingletonLock")) else {
         return false;

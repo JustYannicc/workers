@@ -51,7 +51,8 @@ futures = "0.3"
 base64 = "0.22"
 url = "2"
 regex = "1"
-chromiumoxide = "0.9"
+chromiumoxide = { path = "vendor/chromiumoxide" }
+netns-run = { git = "https://github.com/JustYannicc/workers", rev = "f690714f1ceee32fc7efc10014cb71cea4d6e225" }
 
 cssselect = { path = "vendor/cssselect" }
 xmloxide = { path = "vendor/xmloxide", default-features = false }

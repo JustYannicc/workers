@@ -4,6 +4,7 @@
 //! testable lives here.
 
 pub mod chromium;
+pub mod chromium_launcher;
 pub mod config;
 pub mod configuration;
 pub mod deadline;
@@ -14,7 +15,9 @@ pub mod judge;
 pub mod logging;
 pub mod manifest;
 pub mod native_ui;
+pub mod network_confinement;
 pub mod network_filter;
+pub(crate) mod network_forwarder;
 pub mod obscura;
 pub mod scrapling;
 pub mod session;

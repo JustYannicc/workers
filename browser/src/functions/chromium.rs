@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::chromium::install::InstallProgress;
 use crate::chromium::{self, Source};
 use crate::config::WorkerConfig;
+use crate::network_confinement::NetworkConfinement;
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct ChromiumStatusInput {}
@@ -41,6 +42,19 @@ pub struct ChromiumStatusOutput {
     /// `<binary> --version`, first line.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
+    /// Configured Chrome for Testing install pin, independent of the binary
+    /// selected by the executable resolver.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub configured_version: Option<String>,
+    /// Configured SHA-256 of the platform archive for that pin.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub configured_sha256: Option<String>,
+    /// SHA-256 recorded for the managed Chrome for Testing install, when one is present.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub installed_sha256: Option<String>,
+    /// The launcher's observed state for the running Chromium. This is inactive with reason
+    /// `not running` when no confined Chromium process is alive.
+    pub network_confinement: NetworkConfinement,
     /// Where it came from: `configured`, `env`, `system`, `managed` (the
     /// download), `playwright`, or `puppeteer`.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -112,16 +126,22 @@ pub fn install_support() -> InstallSupport {
 
 /// The status report. Blocking (runs the binary with `--version`); call
 /// from spawn_blocking.
-pub fn status(cfg: &WorkerConfig) -> ChromiumStatusOutput {
+pub fn status(cfg: &WorkerConfig, network_confinement: NetworkConfinement) -> ChromiumStatusOutput {
     let env = chromium::SearchEnv::current(cfg);
     let resolved = env.resolve();
     let version = resolved
         .as_ref()
         .and_then(|r| crate::functions::doctor::chromium_version(&r.path));
+    let installed_sha256 =
+        chromium::read_current(&chromium::install_dir()).and_then(|install| install.sha256);
     ChromiumStatusOutput {
         found: resolved.is_some(),
         path: resolved.as_ref().map(|r| r.path.display().to_string()),
         version,
+        configured_version: cfg.chromium_version.clone(),
+        configured_sha256: cfg.chromium_sha256.clone(),
+        installed_sha256,
+        network_confinement,
         source: resolved.as_ref().map(|r| r.source),
         scrapling_compat_supported: crate::config::scrapling_compat_supported(),
         sandboxed: resolved.as_ref().and_then(|r| {
@@ -171,5 +191,19 @@ mod tests {
     fn install_input_defaults_to_no_force() {
         let input: ChromiumInstallInput = serde_json::from_value(serde_json::json!({})).unwrap();
         assert!(!input.force);
+        let schema = serde_json::to_value(schemars::schema_for!(ChromiumInstallInput)).unwrap();
+        let properties = schema["properties"].as_object().unwrap();
+        assert_eq!(properties.len(), 1);
+        assert!(properties.contains_key("force"));
+    }
+
+    #[test]
+    fn status_reports_the_configured_pin() {
+        let config = WorkerConfig {
+            chromium_version: Some("141.0.7390.54".to_string()),
+            ..WorkerConfig::default()
+        };
+        let status = status(&config, NetworkConfinement::not_running());
+        assert_eq!(status.configured_version.as_deref(), Some("141.0.7390.54"));
     }
 }

@@ -154,6 +154,11 @@ export function ChromiumSetup(props: { chromium: Chromium }) {
   }
   return (
     <Column testTag="chromium" weight={1} gap={16} padding={[24, 16]}>
+      <Show when={c.status()?.configured_version}>
+        <Text testTag="chromium-version-pin" role="small" tone="muted">
+          Chrome for Testing pin: {c.status()?.configured_version}
+        </Text>
+      </Show>
       <Show when={c.state() === 'installing'}>
         <Column testTag="chromium-installing" gap={12}>
           <Text role="heading">Installing Chromium</Text>

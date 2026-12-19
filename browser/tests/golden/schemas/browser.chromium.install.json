@@ -1,6 +1,6 @@
 {
   "function_id": "browser::chromium::install",
-  "description": "Download Chromium (Chrome for Testing, Stable, about 200 MB) into the worker's cache (~/.cache/iii/browser/chrome) for a machine with no Chrome or Chromium. Returns at once with a job_id; progress arrives as calls of browser::on-chromium-install-progress (observe it) and in browser::chromium::status. A Chrome installed on the system still takes precedence. Does nothing when a Chromium is already found, unless force=true.",
+  "description": "Download Chromium (Chrome for Testing, Stable or the configured exact version, about 200 MB) into the worker's cache (~/.cache/iii/browser/chrome) for a machine with no Chrome or Chromium. Returns at once with a job_id; progress arrives as calls of browser::on-chromium-install-progress (observe it) and in browser::chromium::status. A Chrome installed on the system still takes precedence for sessions. A configured version requires its platform ZIP SHA-256. Does nothing when a Chromium is already found and no version pin is set, unless force=true.",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "title": "ChromiumInstallInput",

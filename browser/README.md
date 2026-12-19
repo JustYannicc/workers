@@ -137,7 +137,7 @@ origin. For example:
 ~~~yaml
 host_exceptions:
   connect:
-    - "https://hub.example.test:3111/connect/"
+    - "https://hub.example.com:3111/connect/"
 ~~~
 
 An entry names one exact scheme, host, port and non-root path prefix ending
@@ -146,8 +146,8 @@ same configured entry in browser::sessions::start:
 
 ~~~json
 {
-  "url": "https://hub.example.test:3111/connect/start",
-  "allow": ["https://hub.example.test:3111/connect/"]
+  "url": "https://hub.example.com:3111/connect/start",
+  "allow": ["https://hub.example.com:3111/connect/"]
 }
 ~~~
 
@@ -217,6 +217,16 @@ in IPv6-mapped, IPv4-compatible, and well-known NAT64 (`64:ff9b::/96`)
 addresses. The IETF protocol-assignment and local-use NAT64 ranges remain
 blocked when `block_host_networks` is off.
 
+The interactive Chromium launcher also requires Linux on x86-64, aarch64, or
+riscv64, an unprivileged worker process with no effective or permitted
+capabilities, and user namespaces enabled. `netns-run` refuses root and
+capable callers and fails closed when the kernel or its security profile blocks
+namespace creation. The worker's `allow_unsandboxed_chromium` setting does not
+override these requirements. `browser::doctor.ok` is false when the worker can
+already see a missing Linux, privilege, or user-namespace prerequisite; it
+cannot preflight a container's seccomp or AppArmor policy, so launch may still
+be refused there.
+
 The filter also refuses every directly connected prefix derived from each
 interface's address and netmask. A router or NAS in a global IPv6 `/64` is
 therefore refused too. Point-to-point `/32` and `/128` masks cover only the
@@ -271,15 +281,23 @@ filter does not transport UDP. These switches are passed even when
 the HTTP route. The flags are passed in `browser/src/session.rs` by
 `build_browser_config`. The worker accepts a discovered system Chromium or
 the Stable Chrome for Testing build selected by the live manifest in
-`browser/src/chromium/install.rs`; it does not pin an exact Chromium version.
-Version-specific behavior that `--disable-quic` prevents
-WebTransport/HTTP/3 to every destination, or that `<-loopback>` removes
-Chromium's implicit link-local proxy bypass, is **not established** for a
-pinned Chromium build because this worker does not pin a Chromium version.
-The Chromium integration test follows redirects to loopback, a host interface,
-private, unspecified, link-local and other protected ranges through the
-installed browser, but it does not establish those behaviors for other
-Chromium versions.
+`browser/src/chromium/install.rs`, unless a version pin is configured below.
+The real-Chromium integration tests check that the aggregate filter-refusal
+increase equals the number of protected-range redirect attempts. They also
+verify that page navigation and `fetch` using loopback and link-local URL
+spellings reach the filter without reaching direct listeners, and require
+WebTransport to reject without delivering UDP datagrams to IPv4 loopback or a
+non-loopback IPv4 interface address. Each test prints the executable path and
+exact version it used. These results prove only the version printed by that
+run; rerun the tests after changing the installed Chromium build. They do not
+use Alt-Svc to advertise HTTP/3, so HTTP/3 through Alt-Svc is not established by
+these tests.
+
+On Linux x86-64 with Chrome for Testing 158.0.8127.107, the link-local alias
+listener test observed zero direct connections to the protected destination; navigation
+attempts increased the filter's refusal count by three, and a page `fetch`
+increased it by one. In that tested build, link-local requests reached the
+filter and were refused instead of bypassing it. This result is version-specific.
 
 For Linux interface enumeration, `if-addrs 0.13.4` (the version in
 `Cargo.lock`) uses `getifaddrs_posix::get_if_addrs` in
@@ -377,6 +395,26 @@ missing Chromium's shared libraries fails at the `--version` step with a
 `hint` listing the Debian packages to install. When a Chromium is already
 found it does nothing unless `force: true`. Agents need approval to call it;
 `browser::chromium::status` is read-only and auto-allowed.
+
+By default the install follows the live Stable channel manifest and is not
+version-pinned. To reproduce a specific build, set the operator configuration
+fields `chromium_version` and `chromium_sha256`. The version must be dotted
+digits, such as `141.0.7390.54`. The hash must be 64 lowercase hexadecimal
+characters and must match the Chrome for Testing ZIP for this host's platform.
+Chrome for Testing's manifests provide download URLs but no digests, so the
+operator supplies the archive hash. With a version set, install reads
+`known-good-versions-with-downloads.json`, refuses a missing version or
+platform, and refuses to download without the hash or when the archive digest
+differs. `force: true` fetches and reinstalls the same pinned version. With
+both fields empty, install keeps using the latest Stable behavior. The status
+response reports the configured version pin beside the version of the
+executable currently selected by the resolver; a system Chromium may still
+take precedence over the managed download.
+
+Set `BROWSER_TEST_CHROMIUM` to an absolute Chromium executable path to run the
+real-browser integration tests against a chosen build. After installing or
+changing Chromium, run the filter integration tests again and keep the printed
+version line with the result.
 
 Which binary launches is decided by one resolver, shared by sessions,
 `browser::doctor`, `browser::chromium::status` and the scraping browser
@@ -814,6 +852,8 @@ Restart after changing a startup-snapshotted value.
 browser:
   engine: chromium          # chromium | lightpanda | obscura (see Engines above)
   executable: ''            # empty = auto-detect Chrome/Chromium/Edge (then the browser::chromium::install copy), or `lightpanda` / `obscura` on PATH
+  chromium_version: null    # optional exact Chrome for Testing install pin
+  chromium_sha256: null     # 64 lowercase hex SHA-256 of this platform's ZIP; required with a version pin
   data_dir: ./data/browser  # profile/ (cookies, logins), downloads/, tabs.json; startup setting
   headless: true            # false shows a real window locally
   allow_unsandboxed_chromium: false # opt in only in an isolated environment
@@ -887,11 +927,13 @@ Screenshots, PDFs, picks and `browser::act` coordinates stay in CSS pixels
 whatever the setting, since every tab keeps an explicit device scale factor
 of 1, and the console keeps getting CSS-sized frames.
 
-`allowed_schemes` defaults to `http` and `https`. Add `file` explicitly when a
-local document must be opened and rendered, which is how `document::ocr` gets
-pixels out of a scanned PDF. Navigation is not checked against a session's
-filesystem scope the way the workers that read files directly are, so anything
-that can reach `browser::navigate` can open any file this process can read.
+`allowed_schemes` defaults to `http` and `https`. Existing configuration is
+preserved when upgrading: remove `file` from an existing `allowed_schemes` list
+to adopt the safer default. Add `file` explicitly when a local document must
+be opened and rendered, which is how `document::ocr` gets pixels out of a
+scanned PDF. Navigation is not checked against a session's filesystem scope
+the way the workers that read files directly are, so anything that can reach
+`browser::navigate` can open any file this process can read.
 
 Origin policy keys do not accept wildcards. An exact origin, including its
 scheme and non-default port, wins over a bare host; a bare host matches any

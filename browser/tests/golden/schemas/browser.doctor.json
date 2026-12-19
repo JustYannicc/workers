@@ -29,6 +29,7 @@
       "host_network_filter_running",
       "issues",
       "max_sessions",
+      "network_confinement",
       "ok",
       "open_tabs",
       "recording_available"
@@ -140,8 +141,16 @@
         "format": "uint64",
         "minimum": 0.0
       },
+      "network_confinement": {
+        "description": "The launcher's network namespace observation for the running Chromium.",
+        "allOf": [
+          {
+            "$ref": "#/definitions/NetworkConfinement"
+          }
+        ]
+      },
       "ok": {
-        "description": "True when sessions can start right now.",
+        "description": "True when sessions can start right now, including Chromium's namespace prerequisites.",
         "type": "boolean"
       },
       "open_tabs": {
@@ -169,6 +178,59 @@
           },
           "what": {
             "type": "string"
+          }
+        }
+      },
+      "InterfaceState": {
+        "type": "object",
+        "required": [
+          "has_address",
+          "name",
+          "up"
+        ],
+        "properties": {
+          "has_address": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "up": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "NetworkConfinement": {
+        "description": "A safe, address-free summary for `browser::doctor` and `browser::chromium::status`.",
+        "type": "object",
+        "required": [
+          "active",
+          "interfaces",
+          "routes"
+        ],
+        "properties": {
+          "active": {
+            "type": "boolean"
+          },
+          "interfaces": {
+            "type": "array",
+            "items": {
+              "$ref": "#/definitions/InterfaceState"
+            }
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "routes": {
+            "description": "Interface names that have at least one route; route prefixes are omitted.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         }
       },

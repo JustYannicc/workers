@@ -720,27 +720,40 @@ impl NetworkFilter {
         let interfaces = system_interface_snapshot().map_err(|_| ())?;
         let settings = self.settings.filter_settings();
         for address in &resolved {
-            let ip = address.ip();
-            // Hub exceptions are limited to this host's own addresses (or
-            // explicit loopback), so on-link prefixes do not apply here.
-            // Operator block_networks still overrides every resolved answer.
-            if operator_network_contains(ip, &settings.block_networks) {
-                return Err(());
-            }
-            let loopback = is_loopback_address(ip);
-            if loopback {
-                if !allow_loopback {
-                    return Err(());
-                }
-                continue;
-            }
-            let is_interface = interfaces.addresses.contains(&ip)
-                || matches!(ip, IpAddr::V6(v6) if embedded_v4(v6).is_some_and(|v4| interfaces.addresses.contains(&IpAddr::V4(v4))));
-            if !is_interface {
+            if !Self::hub_address_allowed(
+                address.ip(),
+                &interfaces,
+                &settings.block_networks,
+                allow_loopback,
+            ) {
                 return Err(());
             }
         }
         Ok(first.ip())
+    }
+
+    fn hub_address_allowed(
+        address: IpAddr,
+        interfaces: &InterfaceSnapshot,
+        block_networks: &[ipnet::IpNet],
+        allow_loopback: bool,
+    ) -> bool {
+        // Apply the same unconditional and operator network refusals as the
+        // page filter before the hub's narrow interface-address exception.
+        if classify_ip(address, Some(interfaces), block_networks, false, true)
+            .reason
+            .is_some()
+        {
+            return false;
+        }
+
+        if is_loopback_address(address) {
+            return allow_loopback;
+        }
+
+        interfaces.addresses.contains(&address)
+            || matches!(address, IpAddr::V6(v6) if embedded_v4(v6)
+                .is_some_and(|v4| interfaces.addresses.contains(&IpAddr::V4(v4))))
     }
 
     /// Keep host destinations blocked for this browser process after an
@@ -1122,19 +1135,17 @@ async fn resolve_target(
     } else {
         None
     };
-    if settings.block_host_networks || !settings.block_networks.is_empty() {
-        for address in &resolved {
-            if let Some(reason) = classify_ip(
-                *address,
-                interfaces.as_ref(),
-                &settings.block_networks,
-                settings.block_host_networks,
-                allowlisted,
-            )
-            .reason
-            {
-                return Err(ProxyError::new("403 Forbidden", reason));
-            }
+    for address in &resolved {
+        if let Some(reason) = classify_ip(
+            *address,
+            interfaces.as_ref(),
+            &settings.block_networks,
+            settings.block_host_networks,
+            allowlisted,
+        )
+        .reason
+        {
+            return Err(ProxyError::new("403 Forbidden", reason));
         }
     }
     if let Some(policy) = runtime.strict_ssrf {
@@ -2768,6 +2779,43 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn outright_blocked_ranges_stay_blocked_when_the_host_filter_is_off() {
+        for address in [
+            "192.0.0.0",
+            "192.0.0.9",
+            "192.0.0.255",
+            "64:ff9b:1::1",
+            "64:ff9b:1:ffff:ffff::1",
+        ] {
+            let mut config = settings(Vec::new(), Vec::new(), None);
+            config.block_host_networks = false;
+            let filter = filter(config, None, None, None, Arc::new(TestResolver::new())).await;
+            let target = format!("http://{}:80/", url_host(address.parse().unwrap()));
+            let response = proxy_get(&filter, &target).await;
+            assert!(
+                response.starts_with("HTTP/1.1 403"),
+                "{address}: {response}"
+            );
+            assert_eq!(filter.refusals(), 1, "{address}");
+        }
+    }
+
+    #[tokio::test]
+    async fn operator_blocked_networks_are_enforced_when_the_host_filter_is_off() {
+        let mut config = settings(Vec::new(), Vec::new(), None);
+        config.block_host_networks = false;
+        config.block_networks = vec!["198.51.100.0/24".parse().unwrap()];
+        let filter = filter(config, None, None, None, Arc::new(TestResolver::new())).await;
+        let response = proxy_response(&filter, "http://198.51.100.9:80/").await;
+        assert!(response.starts_with("HTTP/1.1 403"), "{response}");
+        assert!(
+            response.contains("operator-blocked network is blocked"),
+            "{response}"
+        );
+        assert_eq!(filter.refusals(), 1);
+    }
+
     fn url_host(address: IpAddr) -> String {
         match address {
             IpAddr::V4(v4) => v4.to_string(),
@@ -2978,6 +3026,48 @@ mod tests {
                 .is_err(),
             "a blocked answer must refuse the whole hub DNS result, even when another answer is local"
         );
+    }
+
+    #[test]
+    fn hub_exceptions_refuse_fixed_ranges_even_when_assigned_to_an_interface() {
+        let reserved_v4 = IpAddr::V4("192.0.0.9".parse().unwrap());
+        let reserved_nat64 = IpAddr::V6("64:ff9b:1::9".parse().unwrap());
+        let ordinary_interface = IpAddr::V4("198.51.100.9".parse().unwrap());
+        let interfaces = InterfaceSnapshot {
+            addresses: HashSet::from([reserved_v4, reserved_nat64, ordinary_interface]),
+            connected_networks: Vec::new(),
+        };
+
+        for address in [
+            "192.0.0.9",
+            "64:ff9b:1::9",
+            "::ffff:192.0.0.9",
+            "::192.0.0.9",
+            "64:ff9b::192.0.0.9",
+        ] {
+            assert!(
+                !NetworkFilter::hub_address_allowed(
+                    address.parse().unwrap(),
+                    &interfaces,
+                    &[],
+                    false,
+                ),
+                "hub exception accepted fixed-range address {address}"
+            );
+        }
+
+        assert!(NetworkFilter::hub_address_allowed(
+            ordinary_interface,
+            &interfaces,
+            &[],
+            false,
+        ));
+        assert!(!NetworkFilter::hub_address_allowed(
+            IpAddr::V4("198.51.100.10".parse().unwrap()),
+            &interfaces,
+            &[],
+            false,
+        ));
     }
 
     #[tokio::test]

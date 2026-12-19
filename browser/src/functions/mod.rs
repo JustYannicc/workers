@@ -182,13 +182,15 @@ pub const CHROMIUM_STATUS_ID: &str = "browser::chromium::status";
 pub const CHROMIUM_STATUS_DESC: &str = "Whether this machine has a Chromium the worker can launch: the binary, its version, where \
      it came from (config, $CHROME, a system install, the copy browser::chromium::install \
      downloaded, or a Playwright/Puppeteer cache), every place searched, whether a download is \
-     available here, and the latest install job. Read-only; never starts a browser.";
+     available here, the configured Chrome for Testing version pin, and the latest install job. \
+     Read-only; never starts a browser.";
 pub const CHROMIUM_INSTALL_ID: &str = "browser::chromium::install";
-pub const CHROMIUM_INSTALL_DESC: &str = "Download Chromium (Chrome for Testing, Stable, about 200 MB) into the worker's cache \
+pub const CHROMIUM_INSTALL_DESC: &str = "Download Chromium (Chrome for Testing, Stable or the configured exact version, about 200 MB) into the worker's cache \
      (~/.cache/iii/browser/chrome) for a machine with no Chrome or Chromium. Returns at once \
      with a job_id; progress arrives as calls of browser::on-chromium-install-progress (observe \
      it) and in browser::chromium::status. A Chrome installed on the system still takes \
-     precedence. Does nothing when a Chromium is already found, unless force=true.";
+     precedence for sessions. A configured version requires its platform ZIP SHA-256. Does \
+     nothing when a Chromium is already found and no version pin is set, unless force=true.";
 pub const OBSCURA_INSTALL_ID: &str = "browser::obscura::install";
 pub const OBSCURA_INSTALL_DESC: &str = "Download the pinned Obscura release (about 70 MB) into the worker's cache \
      (~/.cache/iii/browser/obscura) for `engine: obscura`, refusing an archive whose sha256 does \
@@ -2447,7 +2449,8 @@ fn register_chromium_status(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
             let sx = sx.clone();
             async move {
                 let cfg = sx.config.load_full();
-                tokio::task::spawn_blocking(move || chromium::status(&cfg))
+                let network_confinement = sx.network_confinement_status().await;
+                tokio::task::spawn_blocking(move || chromium::status(&cfg, network_confinement))
                     .await
                     .map_err(|e| handler_err(format!("chromium status failed: {e}")))
             }
@@ -2472,27 +2475,35 @@ fn register_chromium_install(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                         crate::chromium::unsupported_reason(os, arch)
                     )));
                 };
-                if !req.force {
-                    let cfg = sx.config.load_full();
-                    if let Some(found) = crate::chromium::resolve_executable(&cfg) {
-                        let path = found.path.clone();
-                        let version =
-                            tokio::task::spawn_blocking(move || doctor::chromium_version(&path))
-                                .await
-                                .ok()
-                                .flatten();
-                        return Ok(chromium::ChromiumInstallOutput {
-                            job_id: None,
-                            status: chromium::InstallStatus::AlreadyInstalled,
-                            path: Some(found.path.display().to_string()),
-                            version,
-                        });
-                    }
+                let cfg = sx.config.load_full();
+                let pin = crate::chromium::install::InstallPin {
+                    version: cfg.chromium_version.clone(),
+                    sha256: cfg.chromium_sha256.clone(),
+                };
+                let installed = if !req.force && pin.version.is_none() {
+                    crate::chromium::resolve_executable(&cfg)
+                } else {
+                    None
+                };
+                if let Some(found) = installed {
+                    let path = found.path.clone();
+                    let version =
+                        tokio::task::spawn_blocking(move || doctor::chromium_version(&path))
+                            .await
+                            .ok()
+                            .flatten();
+                    return Ok(chromium::ChromiumInstallOutput {
+                        job_id: None,
+                        status: chromium::InstallStatus::AlreadyInstalled,
+                        path: Some(found.path.display().to_string()),
+                        version,
+                    });
                 }
                 let (job_id, status) = match crate::chromium::install::start(
                     sx.emitter.clone(),
                     platform,
                     req.force,
+                    pin,
                 ) {
                     crate::chromium::install::Start::Started(id) => {
                         (id, chromium::InstallStatus::Started)
@@ -2637,13 +2648,43 @@ fn register_doctor(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                             .to_string(),
                     });
                 }
+                let chromium_launch_prerequisite =
+                    (cfg.engine == crate::config::BrowserEngine::Chromium)
+                        .then(crate::network_confinement::chromium_launch_prerequisite_issue)
+                        .flatten();
+                if let Some(reason) = &chromium_launch_prerequisite {
+                    issues.push(doctor::DoctorIssue {
+                        what: format!("Chromium network confinement cannot start: {reason}"),
+                        enable_how: "run the worker on Linux as a non-root user with no effective or permitted capabilities and with unprivileged user namespaces enabled".to_string(),
+                    });
+                }
                 let (host_network_filter_running, host_network_filter_refusals) =
                     sx.host_filter_status().await;
+                let browser_running = sx.browser_running().await;
+                let network_confinement = sx.network_confinement_status().await;
+                let running_chromium_unconfined = browser_running
+                    && cfg.engine == crate::config::BrowserEngine::Chromium
+                    && !network_confinement.active;
+                if running_chromium_unconfined {
+                    issues.push(doctor::DoctorIssue {
+                        what: format!(
+                            "running Chromium is not confined to a loopback-only network namespace: {}",
+                            network_confinement
+                                .reason
+                                .as_deref()
+                                .unwrap_or("the launcher observation is incomplete")
+                        ),
+                        enable_how: "stop the existing browser and open a new Chromium session; the launcher will refuse to start it without loopback-only namespace evidence"
+                            .to_string(),
+                    });
+                }
 
                 Ok::<_, Error>(doctor::DoctorOutput {
                     ok: chromium_path.is_some()
                         && (!blocked || cfg.allow_unsandboxed_chromium)
                         && !host_filter_unsupported
+                        && chromium_launch_prerequisite.is_none()
+                        && !running_chromium_unconfined
                         && !chromium_silent
                         && active_sessions < cfg.max_sessions,
                     engine: cfg.engine.as_str().to_string(),
@@ -2654,7 +2695,8 @@ fn register_doctor(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     max_sessions: cfg.max_sessions,
                     active_sessions,
                     open_tabs: sx.tab_count() as u64,
-                    browser_running: sx.browser_running().await,
+                    browser_running,
+                    network_confinement,
                     data_dir: sx.data_dir.display().to_string(),
                     allowed_schemes: cfg.allowed_schemes.clone(),
                     configured_origin_policies: cfg

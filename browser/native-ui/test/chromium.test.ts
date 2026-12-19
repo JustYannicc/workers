@@ -5,6 +5,19 @@ import { callsOf, EVERY_CALL, exists, FakeBrowser, rows, start, subsOf } from '.
 const PROGRESS = 'browser::on-chromium-install-progress'
 
 describe('Chromium missing', () => {
+  it('shows the configured version pin with the installed Chromium version', async () => {
+    const fake = new FakeBrowser([])
+    fake.chromium = {
+      found: true,
+      version: 'Google Chrome for Testing 141.0.7390.54',
+      configured_version: '141.0.7390.54',
+    }
+    const { host } = await start({ fake })
+    expect(host.find('chromium-version-pin').props?.text).toBe(
+      'Installed Google Chrome for Testing 141.0.7390.54 · configured pin 141.0.7390.54',
+    )
+  })
+
   it('shows the install instead of the tabs, without listening to tabs', async () => {
     const fake = new FakeBrowser([])
     fake.chromium = { found: false }
@@ -16,6 +29,15 @@ describe('Chromium missing', () => {
     expect(exists(host, 'tabs')).toBe(false)
     expect(exists(host, 'new-tab')).toBe(false)
     expect(subsOf(host, 'browser::on-session-started')).toEqual([])
+  })
+
+  it('shows the configured version pin while Chromium is missing', async () => {
+    const fake = new FakeBrowser([])
+    fake.chromium = { found: false, configured_version: '141.0.7390.54' }
+    const { host } = await start({ fake })
+    expect(host.find('chromium-version-pin').props?.text).toBe(
+      'Chrome for Testing pin: 141.0.7390.54',
+    )
   })
 
   it('installs: observes the progress first, shows phase and megabytes, then lists the tabs', async () => {

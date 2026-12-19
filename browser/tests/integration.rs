@@ -1,10 +1,10 @@
 //! End-to-end tests: spawn the `iii` engine + the worker binary, drive the
-//! `browser::*` surface via iii-sdk as a client. Self-skip when `iii` or a
-//! Chromium executable is absent, so CI hosts without either stay green.
+//! `browser::*` surface via iii-sdk as a client. Self-skip when `iii`, a
+//! Chromium executable, or the required Linux namespace support is absent.
 //! Each test boots its own engine on its own port and its own data dir, so
 //! they can run in parallel and never share a Chromium profile.
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, TcpListener};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6, TcpListener};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
@@ -35,19 +35,21 @@ impl Drop for Harness {
         // SIGTERM first: the worker then closes its Chromium. A plain kill
         // would orphan the browser process (and its profile lock) on every
         // failing run.
-        // SAFETY: plain libc call on the child pid we spawned.
-        unsafe {
-            libc::kill(self.worker.id() as i32, libc::SIGTERM);
-        }
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while std::time::Instant::now() < deadline {
-            if matches!(self.worker.try_wait(), Ok(Some(_))) {
-                break;
+        if !matches!(self.worker.try_wait(), Ok(Some(_))) {
+            // SAFETY: plain libc call on the child pid we spawned.
+            unsafe {
+                libc::kill(self.worker.id() as i32, libc::SIGTERM);
             }
-            std::thread::sleep(Duration::from_millis(100));
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while std::time::Instant::now() < deadline {
+                if matches!(self.worker.try_wait(), Ok(Some(_))) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            let _ = self.worker.kill();
+            let _ = self.worker.wait();
         }
-        let _ = self.worker.kill();
-        let _ = self.worker.wait();
         let _ = self.iii.kill();
         let _ = self.iii.wait();
         let _ = std::fs::remove_file(&self.config_path);
@@ -63,6 +65,32 @@ async fn await_active(observer: &ObserverHandle) {
         .await
         .expect("observer not active in time")
         .expect("observer refused");
+}
+
+async fn await_browser_config_observer(client: &iii_sdk::IIIClient) {
+    timeout(Duration::from_secs(20), async {
+        loop {
+            if let Ok(observers) = integration_call(
+                client,
+                "engine::observers::list",
+                json!({ "function_id": "configuration::on-updated" }),
+                10_000,
+            )
+            .await
+                && observers["observers"].as_array().is_some_and(|rows| {
+                    rows.iter().any(|row| {
+                        row["target"]["function_id"] == "browser::on-config-change"
+                            && row["state"] == "active"
+                    })
+                })
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("browser configuration observer did not become active");
 }
 
 async fn integration_call(
@@ -84,6 +112,125 @@ async fn integration_call(
     .expect("integration function call timed out")
 }
 
+async fn host_network_filter_refusals(client: &iii_sdk::IIIClient) -> u64 {
+    integration_call(client, "browser::doctor", json!({}), 10_000)
+        .await
+        .expect("read host filter refusal count")["host_network_filter_refusals"]
+        .as_u64()
+        .expect("host filter refusal count")
+}
+
+async fn network_entry_for(
+    events: &mut tokio::sync::mpsc::UnboundedReceiver<serde_json::Value>,
+    url: &str,
+) -> Option<serde_json::Value> {
+    timeout(Duration::from_secs(3), async {
+        while let Some(event) = events.recv().await {
+            let entry = &event["entry"];
+            if entry["url"].as_str() == Some(url) {
+                return Some(entry.clone());
+            }
+        }
+        None
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+fn network_event_url_matches(actual: &str, expected: &str) -> bool {
+    actual == expected
+        || matches!(
+            (url::Url::parse(actual), url::Url::parse(expected)),
+            (Ok(actual), Ok(expected)) if actual == expected
+        )
+}
+
+async fn network_refusal_for(
+    events: &mut tokio::sync::mpsc::UnboundedReceiver<serde_json::Value>,
+    url: &str,
+) -> Option<serde_json::Value> {
+    timeout(Duration::from_secs(3), async {
+        while let Some(event) = events.recv().await {
+            let entry = &event["entry"];
+            let matches_target = entry["url"]
+                .as_str()
+                .is_some_and(|actual| network_event_url_matches(actual, url));
+            if matches_target && entry["failed"] == true {
+                return Some(entry.clone());
+            }
+        }
+        None
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+async fn network_refusals_for(
+    events: &mut tokio::sync::mpsc::UnboundedReceiver<serde_json::Value>,
+    urls: &[String],
+) -> std::collections::HashSet<String> {
+    let mut refused = std::collections::HashSet::new();
+    let expected = urls
+        .iter()
+        .cloned()
+        .collect::<std::collections::HashSet<_>>();
+    let _ = timeout(Duration::from_secs(3), async {
+        while refused.len() < expected.len() {
+            let Some(event) = events.recv().await else {
+                break;
+            };
+            let entry = &event["entry"];
+            if entry["failed"] != true {
+                continue;
+            }
+            let Some(actual) = entry["url"].as_str() else {
+                continue;
+            };
+            if let Some(url) = urls
+                .iter()
+                .find(|url| network_event_url_matches(actual, url))
+            {
+                refused.insert(url.clone());
+            }
+        }
+    })
+    .await;
+    refused
+}
+
+async fn observe_network_events(
+    client: &iii_sdk::IIIClient,
+    session_id: &str,
+) -> (
+    ObserverHandle,
+    tokio::sync::mpsc::UnboundedReceiver<serde_json::Value>,
+) {
+    let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+    let session_id = session_id.to_string();
+    client.register_function(
+        "iii::browser-test::network-events",
+        RegisterFunction::new_async(move |event: serde_json::Value| {
+            let sender = sender.clone();
+            let session_id = session_id.clone();
+            async move {
+                let output = &event["output"];
+                if output["session_id"] == session_id {
+                    let _ = sender.send(output.clone());
+                }
+                Ok::<_, iii_sdk::errors::Error>(json!({ "ok": true }))
+            }
+        }),
+    );
+    let observer = client.observe(
+        Source::function("browser::on-network-event").capture([Capture::Output]),
+        "iii::browser-test::network-events",
+    );
+    await_active(&observer).await;
+    (observer, receiver)
+}
+
 async fn browser_as_connect(
     client: &iii_sdk::IIIClient,
     function_id: &str,
@@ -99,12 +246,245 @@ async fn browser_as_connect(
     .expect("call through the connect stand-in")
 }
 
-/// Whether the worker would find a Chromium to launch. Its own resolver
+/// Which binary the worker will launch. `BROWSER_TEST_CHROMIUM` pins the
+/// integration test to a specific executable; otherwise its own resolver
 /// decides (the install locations and `PATH` names this list used to
 /// hard-code, plus the managed download and Playwright/Puppeteer copies), so
 /// a lane skips exactly when sessions could not start.
+fn chromium_binary() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("BROWSER_TEST_CHROMIUM") {
+        let path = PathBuf::from(path);
+        if !path.is_file() {
+            return None;
+        }
+        return std::fs::canonicalize(&path).ok().or(Some(path));
+    }
+    browser::chromium::resolve_executable(&browser::config::WorkerConfig::default())
+        .map(|resolved| resolved.path)
+}
+
 fn chromium_present() -> bool {
-    browser::chromium::resolve_executable(&browser::config::WorkerConfig::default()).is_some()
+    cfg!(target_os = "linux") && chromium_binary().is_some()
+}
+
+fn print_chromium_under_test() {
+    let path = chromium_binary().expect("Chromium was checked before this test started");
+    let version = browser::functions::doctor::chromium_version(&path)
+        .expect("Chromium under test must answer --version");
+    eprintln!("chromium under test: {version} ({})", path.display());
+}
+
+fn proof_marker(name: &str) {
+    if std::env::var_os("BROWSER_TEST_REQUIRE_MARKERS").is_some() {
+        eprintln!("browser-proof: {name}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn descendant_process_ids(root: u32) -> Vec<u32> {
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    let mut children = std::collections::HashMap::<u32, Vec<u32>>::new();
+    for entry in entries.flatten() {
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        let Ok(pid) = name.parse::<u32>() else {
+            continue;
+        };
+        let Ok(status) = std::fs::read_to_string(format!("/proc/{pid}/status")) else {
+            continue;
+        };
+        let Some(parent) = status.lines().find_map(|line| {
+            line.strip_prefix("PPid:")
+                .and_then(|value| value.trim().parse::<u32>().ok())
+        }) else {
+            continue;
+        };
+        children.entry(parent).or_default().push(pid);
+    }
+
+    let mut seen = std::collections::HashSet::from([root]);
+    let mut pending = vec![root];
+    while let Some(parent) = pending.pop() {
+        for child in children.get(&parent).into_iter().flatten().copied() {
+            if seen.insert(child) {
+                pending.push(child);
+            }
+        }
+    }
+    seen.remove(&root);
+    seen.into_iter().collect()
+}
+
+#[cfg(target_os = "linux")]
+fn process_arguments(pid: u32) -> Vec<String> {
+    std::fs::read(format!("/proc/{pid}/cmdline"))
+        .unwrap_or_default()
+        .split(|byte| *byte == 0)
+        .filter(|argument| !argument.is_empty())
+        .map(|argument| String::from_utf8_lossy(argument).into_owned())
+        .collect()
+}
+
+#[cfg(target_os = "linux")]
+fn chromium_process_id(worker_pid: u32) -> u32 {
+    let chromium = descendant_process_ids(worker_pid)
+        .into_iter()
+        .filter(|pid| {
+            process_arguments(*pid)
+                .iter()
+                .any(|arg| arg == "--remote-debugging-pipe")
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        chromium.len(),
+        1,
+        "expected one Chromium pipe process: {chromium:?}"
+    );
+    chromium[0]
+}
+
+#[cfg(target_os = "linux")]
+fn listening_tcp_ports(pid: u32) -> Vec<u16> {
+    let mut ports = Vec::new();
+    for family in ["tcp", "tcp6"] {
+        let table = std::fs::read_to_string(format!("/proc/{pid}/net/{family}"))
+            .unwrap_or_else(|error| panic!("read the Chromium {family} table: {error}"));
+        for row in table.lines().skip(1) {
+            let fields = row.split_ascii_whitespace().collect::<Vec<_>>();
+            if fields.get(3) != Some(&"0A") {
+                continue;
+            }
+            let Some((_, port)) = fields.get(1).and_then(|address| address.split_once(':')) else {
+                panic!("malformed Chromium {family} listener row: {row}");
+            };
+            ports.push(
+                u16::from_str_radix(port, 16).unwrap_or_else(|error| {
+                    panic!("invalid Chromium listener port {port}: {error}")
+                }),
+            );
+        }
+    }
+    ports.sort_unstable();
+    ports
+}
+
+#[cfg(target_os = "linux")]
+fn assert_real_chromium_confinement(worker_pid: u32, doctor: &serde_json::Value) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+
+    let confinement = &doctor["network_confinement"];
+    assert_eq!(confinement["active"], true, "{confinement}");
+    let interfaces = confinement["interfaces"]
+        .as_array()
+        .expect("namespace interface observations");
+    let loopback = interfaces
+        .iter()
+        .find(|interface| interface["name"] == "lo")
+        .expect("namespace loopback observation");
+    assert_eq!(loopback["up"], true, "{confinement}");
+    for interface in interfaces
+        .iter()
+        .filter(|interface| interface["name"] != "lo")
+    {
+        assert_eq!(interface["up"], false, "{interface}");
+        assert_eq!(interface["has_address"], false, "{interface}");
+    }
+    assert!(
+        confinement["routes"]
+            .as_array()
+            .is_some_and(|routes| routes.iter().all(|route| route == "lo")),
+        "{confinement}"
+    );
+
+    let pid = chromium_process_id(worker_pid);
+    let arguments = process_arguments(pid);
+    assert!(
+        arguments
+            .iter()
+            .any(|argument| argument == "--remote-debugging-pipe"),
+        "{arguments:?}"
+    );
+    assert!(
+        !arguments
+            .iter()
+            .any(|argument| argument.starts_with("--remote-debugging-port")),
+        "{arguments:?}"
+    );
+    let proxy = arguments
+        .iter()
+        .find_map(|argument| argument.strip_prefix("--proxy-server="))
+        .expect("Chromium proxy argument");
+    let proxy_port = url::Url::parse(proxy)
+        .expect("Chromium proxy URL")
+        .port()
+        .expect("Chromium proxy port");
+    assert_eq!(
+        listening_tcp_ports(pid),
+        [proxy_port],
+        "Chromium TCP listeners"
+    );
+
+    let status = std::fs::read_to_string(format!("/proc/{pid}/status"))
+        .expect("read Chromium process status");
+    let user_ids = status
+        .lines()
+        .find_map(|line| line.strip_prefix("Uid:"))
+        .expect("Chromium Uid status")
+        .split_ascii_whitespace()
+        .map(|value| value.parse::<u32>().expect("numeric Chromium uid"))
+        .collect::<Vec<_>>();
+    assert!(user_ids.get(1).is_some_and(|uid| *uid != 0), "{user_ids:?}");
+    for capability in ["CapEff:", "CapPrm:"] {
+        let value = status
+            .lines()
+            .find_map(|line| line.strip_prefix(capability))
+            .expect("Chromium capability status")
+            .trim();
+        assert_eq!(
+            u64::from_str_radix(value, 16).expect("hex capability mask"),
+            0,
+            "{capability}"
+        );
+    }
+    let executable =
+        std::fs::metadata(format!("/proc/{pid}/exe")).expect("stat Chromium executable");
+    assert_eq!(
+        executable.permissions().mode() & 0o4000,
+        0,
+        "Chromium executable has setuid bit"
+    );
+    pid
+}
+
+#[cfg(target_os = "linux")]
+async fn wait_for_processes_to_exit(pids: &[u32]) {
+    timeout(Duration::from_secs(20), async {
+        while pids
+            .iter()
+            .any(|pid| std::path::Path::new(&format!("/proc/{pid}")).exists())
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("Chromium namespace processes did not exit");
+}
+
+#[cfg(target_os = "linux")]
+async fn wait_for_child_exit(child: &mut Child) -> std::process::ExitStatus {
+    timeout(Duration::from_secs(20), async {
+        loop {
+            if let Some(status) = child.try_wait().expect("wait for worker process") {
+                return status;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("worker process did not exit")
 }
 
 /// Which engine a lane boots the worker on. `Lightpanda` needs the binary
@@ -143,6 +523,82 @@ fn serve_html(html: &'static str) -> String {
     let addr = listener.local_addr().expect("local addr");
     serve_html_listener(listener, html);
     format!("http://{addr}/")
+}
+
+struct ControlledHtmlServer {
+    url: String,
+    port: u16,
+    hits: Arc<AtomicUsize>,
+    stop: Option<tokio::sync::oneshot::Sender<()>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl ControlledHtmlServer {
+    fn hits(&self) -> usize {
+        self.hits.load(Ordering::Relaxed)
+    }
+}
+
+impl Drop for ControlledHtmlServer {
+    fn drop(&mut self) {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
+        self.task.abort();
+    }
+}
+
+async fn serve_html_until_dropped(html: &'static str) -> ControlledHtmlServer {
+    serve_html_at_until_dropped(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)), html)
+        .await
+        .expect("bind browser probe page")
+}
+
+async fn serve_html_at_until_dropped(
+    address: SocketAddr,
+    html: &'static str,
+) -> std::io::Result<ControlledHtmlServer> {
+    let listener = tokio::net::TcpListener::bind(address).await?;
+    let address = listener.local_addr().expect("probe page address");
+    let body = html.as_bytes().to_vec();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let task_hits = hits.clone();
+    let (stop, mut stopped) = tokio::sync::oneshot::channel();
+    let task = tokio::spawn(async move {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        loop {
+            tokio::select! {
+                _ = &mut stopped => break,
+                accepted = listener.accept() => {
+                    let Ok((mut stream, _)) = accepted else { break };
+                    task_hits.fetch_add(1, Ordering::Relaxed);
+                    let mut request = [0; 2048];
+                    let _ = stream.read(&mut request).await;
+                    let request = String::from_utf8_lossy(&request);
+                    let (status, response_body) = if request.starts_with("OPTIONS ") {
+                        ("204 No Content", "")
+                    } else {
+                        ("200 OK", std::str::from_utf8(&body).unwrap_or_default())
+                    };
+                    let header = format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Private-Network: true\r\nAccess-Control-Allow-Methods: GET, OPTIONS\r\nAccess-Control-Allow-Headers: *\r\nConnection: close\r\n\r\n",
+                        response_body.len()
+                    );
+                    if stream.write_all(header.as_bytes()).await.is_ok() {
+                        let _ = stream.write_all(response_body.as_bytes()).await;
+                    }
+                }
+            }
+        }
+    });
+    Ok(ControlledHtmlServer {
+        url: format!("http://{address}/"),
+        port: address.port(),
+        hits,
+        stop: Some(stop),
+        task,
+    })
 }
 
 fn serve_html_on_localhost(html: &'static str) -> String {
@@ -400,7 +856,15 @@ async fn boot_with_log(
             if !chromium_present() {
                 return None;
             }
-            chromium_seed
+            if std::env::var_os("BROWSER_TEST_CHROMIUM").is_none() {
+                chromium_seed
+            } else {
+                let path = chromium_binary()?;
+                let executable = serde_json::to_string(&path.to_string_lossy()).ok()?;
+                let seed = chromium_seed.unwrap_or_else(|| "browser:\n".to_string());
+                let rest = seed.strip_prefix("browser:\n")?;
+                Some(format!("browser:\n  executable: {executable}\n{rest}"))
+            }
         }
         Lane::Lightpanda => {
             let bin = lightpanda_binary()?;
@@ -539,7 +1003,7 @@ async fn boot_with_log(
 #[tokio::test]
 async fn session_lifecycle_console_and_snapshot() {
     let Some(h) = boot_with_fixture_access().await else {
-        eprintln!("skipping: `iii` or Chromium not available");
+        eprintln!("skipping: `iii`, Chromium, or Linux namespace support unavailable");
         return;
     };
 
@@ -733,13 +1197,127 @@ async fn session_lifecycle_console_and_snapshot() {
     client.shutdown_async().await;
 }
 
+#[tokio::test]
+async fn chromium_profile_survives_browser_restart_under_worker_data_dir() {
+    if which::which("iii").is_err() || !chromium_present() {
+        eprintln!(
+            "skipping: an iii executable, Chromium, and Linux namespace support are required"
+        );
+        return;
+    }
+    let page = serve_html_until_dropped("<!doctype html><title>profile persistence</title>").await;
+    let parsed = url::Url::parse(&page.url).expect("profile page URL");
+    let authority = format!(
+        "{}:{}",
+        parsed.host_str().expect("profile page host"),
+        parsed.port_or_known_default().expect("profile page port")
+    );
+    let seed = format!(
+        "browser:\n  allow_host_networks:\n    - {}\n",
+        serde_json::to_string(&authority).expect("serialize profile page authority")
+    );
+    let Some(h) = boot_seeded(&seed).await else {
+        eprintln!("skipping: the browser integration harness could not start");
+        return;
+    };
+    let client = register_worker(&h.engine_ws, InitOptions::default());
+
+    let first = integration_call(
+        &client,
+        "browser::sessions::start",
+        json!({ "url": page.url }),
+        60_000,
+    )
+    .await
+    .expect("start the first profile tab");
+    let first_id = first["session_id"]
+        .as_str()
+        .expect("session id")
+        .to_string();
+    let doctor = integration_call(&client, "browser::doctor", json!({}), 10_000)
+        .await
+        .expect("read the browser data directory");
+    let data_dir =
+        std::path::PathBuf::from(doctor["data_dir"].as_str().expect("browser data directory"));
+    assert_eq!(data_dir, h.data_dir.join("data/browser"));
+    assert!(data_dir.join("profile").is_dir(), "{}", data_dir.display());
+
+    let cookie = integration_call(
+        &client,
+        "browser::evaluate",
+        json!({
+            "session_id": first_id,
+            "expression": "document.cookie = 'profile-proof=retained; max-age=3600'; document.cookie"
+        }),
+        15_000,
+    )
+    .await
+    .expect("write a profile cookie");
+    assert!(
+        cookie["value"]
+            .as_str()
+            .is_some_and(|value| value.contains("profile-proof=retained")),
+        "{cookie}"
+    );
+    integration_call(
+        &client,
+        "browser::sessions::stop",
+        json!({ "session_id": first_id }),
+        15_000,
+    )
+    .await
+    .expect("dispose the first browser process");
+    let stopped = integration_call(&client, "browser::doctor", json!({}), 10_000)
+        .await
+        .expect("check the disposed browser");
+    assert_eq!(stopped["browser_running"], false, "{stopped}");
+    assert_eq!(stopped["network_confinement"]["active"], false, "{stopped}");
+
+    let second = integration_call(
+        &client,
+        "browser::sessions::start",
+        json!({ "url": page.url }),
+        60_000,
+    )
+    .await
+    .expect("start a browser process with the saved profile");
+    let second_id = second["session_id"]
+        .as_str()
+        .expect("session id")
+        .to_string();
+    let restored = integration_call(
+        &client,
+        "browser::evaluate",
+        json!({ "session_id": second_id, "expression": "document.cookie" }),
+        15_000,
+    )
+    .await
+    .expect("read the restored profile cookie");
+    assert!(
+        restored["value"]
+            .as_str()
+            .is_some_and(|value| value.contains("profile-proof=retained")),
+        "{restored}"
+    );
+    integration_call(
+        &client,
+        "browser::sessions::stop",
+        json!({ "session_id": second_id }),
+        15_000,
+    )
+    .await
+    .expect("stop the second browser process");
+    proof_marker("profile-survives-restart-under-worker-data");
+    client.shutdown_async().await;
+}
+
 /// The browser model: an incognito tab is listed as such, a page that fails
 /// to load is reported (not thrown) with the tab still usable, history moves
 /// back across that, and clearing all browser data puts the profile away.
 #[tokio::test]
 async fn tabs_incognito_soft_errors_and_clear_browser_data() {
     let Some(h) = boot_with_fixture_access().await else {
-        eprintln!("skipping: `iii` or Chromium not available");
+        eprintln!("skipping: `iii`, Chromium, or Linux namespace support unavailable");
         return;
     };
 
@@ -957,7 +1535,7 @@ async fn tabs_incognito_soft_errors_and_clear_browser_data() {
 #[tokio::test]
 async fn live_frames_keep_flowing_across_tabs() {
     let Some(h) = boot_with_fixture_access().await else {
-        eprintln!("skipping: `iii` or Chromium not available");
+        eprintln!("skipping: `iii`, Chromium, or Linux namespace support unavailable");
         return;
     };
 
@@ -1572,7 +2150,7 @@ fn element<'a>(table: &'a serde_json::Value, label: &str) -> &'a serde_json::Val
 #[tokio::test]
 async fn elements_table_guards_select_and_replace() {
     let Some(h) = boot_with_fixture_access().await else {
-        eprintln!("skipping: `iii` or Chromium not available");
+        eprintln!("skipping: `iii`, Chromium, or Linux namespace support unavailable");
         return;
     };
     let client = register_worker(&h.engine_ws, InitOptions::default());
@@ -1773,7 +2351,7 @@ async fn elements_table_guards_select_and_replace() {
 #[tokio::test]
 async fn history_moves_return_promptly_even_from_the_back_forward_cache() {
     let Some(h) = boot_with_fixture_access().await else {
-        eprintln!("skipping: `iii` or Chromium not available");
+        eprintln!("skipping: `iii`, Chromium, or Linux namespace support unavailable");
         return;
     };
     let client = register_worker(&h.engine_ws, InitOptions::default());
@@ -1861,7 +2439,7 @@ async fn history_moves_return_promptly_even_from_the_back_forward_cache() {
 #[tokio::test]
 async fn dom_refs_never_name_a_node_on_another_page() {
     let Some(h) = boot_with_fixture_access().await else {
-        eprintln!("skipping: `iii` or Chromium not available");
+        eprintln!("skipping: `iii`, Chromium, or Linux namespace support unavailable");
         return;
     };
     let client = register_worker(&h.engine_ws, InitOptions::default());
@@ -2036,7 +2614,7 @@ fn scripted_judge(request: &serde_json::Value) -> serde_json::Value {
 #[tokio::test]
 async fn run_drives_a_form_with_the_judge_and_asks_for_missing_text() {
     let Some(h) = boot_with_fixture_access().await else {
-        eprintln!("skipping: `iii` or Chromium not available");
+        eprintln!("skipping: `iii`, Chromium, or Linux namespace support unavailable");
         return;
     };
     let client = register_worker(&h.engine_ws, InitOptions::default());
@@ -2148,7 +2726,7 @@ async fn run_drives_a_form_with_the_judge_and_asks_for_missing_text() {
 #[tokio::test]
 async fn run_without_a_judge_returns_the_page_and_touches_nothing() {
     let Some(h) = boot_with_fixture_access().await else {
-        eprintln!("skipping: `iii` or Chromium not available");
+        eprintln!("skipping: `iii`, Chromium, or Linux namespace support unavailable");
         return;
     };
     let client = register_worker(&h.engine_ws, InitOptions::default());
@@ -2310,7 +2888,7 @@ fn eager_login_judge(request: &serde_json::Value) -> serde_json::Value {
 #[tokio::test]
 async fn run_waits_for_the_submit_it_triggered_and_matches_inputs_by_field() {
     let Some(h) = boot_with_fixture_access().await else {
-        eprintln!("skipping: `iii` or Chromium not available");
+        eprintln!("skipping: `iii`, Chromium, or Linux namespace support unavailable");
         return;
     };
     let client = register_worker(&h.engine_ws, InitOptions::default());
@@ -2430,7 +3008,7 @@ fn serve_stalled() -> String {
 #[tokio::test]
 async fn navigation_through_a_registered_service_worker_loads_promptly() {
     let Some(h) = boot_with_fixture_access().await else {
-        eprintln!("skipping: `iii` or Chromium not available");
+        eprintln!("skipping: `iii`, Chromium, or Linux namespace support unavailable");
         return;
     };
     let client = register_worker(&h.engine_ws, InitOptions::default());
@@ -2529,7 +3107,7 @@ async fn navigation_through_a_registered_service_worker_loads_promptly() {
 #[tokio::test]
 async fn a_stalled_load_times_out_on_budget_and_keeps_the_tab() {
     let Some(h) = boot_with_fixture_access().await else {
-        eprintln!("skipping: `iii` or Chromium not available");
+        eprintln!("skipping: `iii`, Chromium, or Linux namespace support unavailable");
         return;
     };
     let client = register_worker(&h.engine_ws, InitOptions::default());
@@ -2652,7 +3230,7 @@ fn serve_page_and_attachment() -> String {
 #[tokio::test]
 async fn navigating_to_a_file_downloads_it_and_frees_the_tab_at_once() {
     let Some(h) = boot_with_fixture_access().await else {
-        eprintln!("skipping: `iii` or Chromium not available");
+        eprintln!("skipping: `iii`, Chromium, or Linux namespace support unavailable");
         return;
     };
     let client = register_worker(&h.engine_ws, InitOptions::default());
@@ -2714,6 +3292,19 @@ async fn navigating_to_a_file_downloads_it_and_frees_the_tab_at_once() {
             .any(|d| d["guid"] == guid.as_str() && d["state"] == "completed")),
         "{listed}"
     );
+    let doctor = call("browser::doctor", json!({}))
+        .await
+        .expect("read the browser data directory");
+    let data_dir =
+        std::path::PathBuf::from(doctor["data_dir"].as_str().expect("browser data directory"));
+    let downloaded_file = data_dir.join("downloads").join(&guid);
+    assert_eq!(
+        std::fs::read_to_string(&downloaded_file).expect("read the completed download"),
+        "a,b\n1,2\n",
+        "{}",
+        downloaded_file.display()
+    );
+    assert!(data_dir.join("profile").is_dir(), "{}", data_dir.display());
 
     // The next address loads at once, not after chromiumoxide's 30 s.
     let started = std::time::Instant::now();
@@ -2732,6 +3323,104 @@ async fn navigating_to_a_file_downloads_it_and_frees_the_tab_at_once() {
     call("browser::sessions::stop", json!({ "session_id": id }))
         .await
         .expect("stop");
+    proof_marker("download-file-under-worker-data");
+    client.shutdown_async().await;
+}
+
+/// A tab opened as a file download remembers the requested URL in memory.
+/// If the operator removes `file` while that tab sleeps, selecting it must
+/// refuse before starting Chromium or replaying the old URL.
+#[tokio::test]
+async fn a_sleeping_file_tab_cannot_replay_after_file_is_removed_from_allowed_schemes() {
+    let Some(h) = boot_with_fixture_access().await else {
+        eprintln!("skipping: `iii`, Chromium, or Linux namespace support unavailable");
+        return;
+    };
+    let client = register_worker(&h.engine_ws, InitOptions::default());
+    await_browser_config_observer(&client).await;
+
+    let file = h.data_dir.join("stored-file.html");
+    std::fs::write(&file, "stored file contents").expect("write file download fixture");
+    let url = url::Url::from_file_path(&file).expect("file fixture URL");
+    let opened = integration_call(
+        &client,
+        "browser::sessions::start",
+        json!({ "url": url.as_str() }),
+        60_000,
+    )
+    .await
+    .expect("open file URL with the explicit allowlist entry");
+    let id = opened["session_id"]
+        .as_str()
+        .expect("opened session id")
+        .to_string();
+
+    let cleared = integration_call(&client, "browser::clear-browser-data", json!({}), 60_000)
+        .await
+        .expect("sleep the tab while clearing the browser profile");
+    assert_eq!(cleared["ok"], true, "{cleared}");
+    let sleeping = integration_call(&client, "browser::sessions::list", json!({}), 10_000)
+        .await
+        .expect("list the sleeping tab");
+    assert!(
+        sleeping["sessions"]
+            .as_array()
+            .is_some_and(|sessions| sessions.iter().any(|tab| tab["session_id"] == id
+                && tab["url"] == url.as_str()
+                && tab["active"] == false)),
+        "the sleeping tab must still hold its original file URL: {sleeping}"
+    );
+
+    let current = integration_call(
+        &client,
+        "configuration::get",
+        json!({ "id": "browser" }),
+        10_000,
+    )
+    .await
+    .expect("read the worker's current configuration");
+    let mut value = current["value"].clone();
+    value["allowed_schemes"] = json!(["http", "https"]);
+    integration_call(
+        &client,
+        "configuration::set",
+        json!({ "id": "browser", "value": value }),
+        10_000,
+    )
+    .await
+    .expect("remove file from the worker's allowed schemes");
+
+    let doctor = timeout(Duration::from_secs(10), async {
+        loop {
+            let doctor = integration_call(&client, "browser::doctor", json!({}), 10_000)
+                .await
+                .expect("read browser diagnostics while configuration reloads");
+            if doctor["allowed_schemes"] == json!(["http", "https"]) {
+                break doctor;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("configuration change to reach the browser worker");
+    assert_eq!(doctor["browser_running"], false, "{doctor}");
+
+    let replay = integration_call(
+        &client,
+        "browser::evaluate",
+        json!({ "session_id": id, "expression": "document.body.innerText" }),
+        15_000,
+    )
+    .await;
+    let error = replay.expect_err("a sleeping file URL must not be replayed");
+    assert!(
+        error.to_string().contains("scheme 'file' is not allowed"),
+        "{error}"
+    );
+    let doctor = integration_call(&client, "browser::doctor", json!({}), 10_000)
+        .await
+        .expect("confirm refusal did not wake Chromium");
+    assert_eq!(doctor["browser_running"], false, "{doctor}");
     client.shutdown_async().await;
 }
 
@@ -2773,7 +3462,7 @@ fn serve_recording() -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
 #[tokio::test]
 async fn a_navigation_that_timed_out_never_reaches_the_tab_later() {
     let Some(h) = boot_with_fixture_access().await else {
-        eprintln!("skipping: `iii` or Chromium not available");
+        eprintln!("skipping: `iii`, Chromium, or Linux namespace support unavailable");
         return;
     };
     let client = register_worker(&h.engine_ws, InitOptions::default());
@@ -2857,7 +3546,7 @@ async fn a_navigation_that_timed_out_never_reaches_the_tab_later() {
 #[tokio::test]
 async fn late_titles_and_handoff_clicks_arrive_as_events() {
     let Some(h) = boot_with_fixture_access().await else {
-        eprintln!("skipping: `iii` or Chromium not available");
+        eprintln!("skipping: `iii`, Chromium, or Linux namespace support unavailable");
         return;
     };
     let client = register_worker(&h.engine_ws, InitOptions::default());
@@ -2978,11 +3667,10 @@ async fn late_titles_and_handoff_clicks_arrive_as_events() {
 #[tokio::test]
 async fn idle_and_expired_tabs_go_on_their_own_deadlines() {
     let Some(h) = boot_seeded("browser:\n  inactive_after_ms: 2000\n").await else {
-        eprintln!("skipping: `iii` or Chromium not available");
+        eprintln!("skipping: `iii`, Chromium, or Linux namespace support unavailable");
         return;
     };
     let client = register_worker(&h.engine_ws, InitOptions::default());
-    sleep(Duration::from_millis(500)).await;
     let call = |function_id: &'static str, payload: serde_json::Value| {
         let client = &client;
         async move {
@@ -3021,25 +3709,61 @@ async fn idle_and_expired_tabs_go_on_their_own_deadlines() {
 
     let idle = call("browser::sessions::start", json!({})).await;
     let idle_id = idle["session_id"].as_str().expect("id").to_string();
-    let expiring = call("browser::sessions::start", json!({ "ttl_ms": 1_000 })).await;
+
+    // Start the TTL tab while Chromium is already up. It keeps the shared
+    // browser process alive when the idle tab sleeps, so rearming the idle
+    // tab does not race a cold Chromium launch against the call deadline.
+    let expiring = call("browser::sessions::start", json!({ "ttl_ms": 30_000 })).await;
     let expiring_id = expiring["session_id"].as_str().expect("id").to_string();
 
-    // A call 1s in re-arms the idle tab's deadline from that call.
-    sleep(Duration::from_millis(1_000)).await;
-    call(
+    // Wait for the first deadline instead of guessing when the tab slept.
+    let first_sleep_ms = timeout(Duration::from_secs(15), async {
+        while let Some(event) = events.recv().await {
+            if event["session_id"] == idle_id && event["active"] == false {
+                return event["timestamp"].as_i64();
+            }
+        }
+        None
+    })
+    .await
+    .expect("idle tab did not sleep on its first deadline")
+    .expect("idle sleep event had no timestamp");
+
+    // This call wakes the tab and starts a new idle deadline. Read the
+    // recorded last-use time so an earlier queued `active: false` cannot
+    // satisfy the second-deadline assertion.
+    let rearmed = call(
         "browser::evaluate",
         json!({ "session_id": idle_id, "expression": "1" }),
     )
     .await;
-    let used = std::time::Instant::now();
+    assert_eq!(rearmed["ok"], true, "{rearmed}");
+    let after_rearm = call("browser::sessions::list", json!({})).await;
+    let rearmed_tab = after_rearm["sessions"]
+        .as_array()
+        .expect("sessions")
+        .iter()
+        .find(|tab| tab["session_id"] == idle_id)
+        .expect("re-armed tab");
+    let rearmed_at_ms = rearmed_tab["last_used_ms"]
+        .as_i64()
+        .expect("last-used timestamp");
+    assert!(rearmed_at_ms > first_sleep_ms, "{rearmed_tab}");
 
     let mut slept_after = None;
     let mut expired = false;
-    let waited = timeout(Duration::from_secs(15), async {
+    let waited = timeout(Duration::from_secs(45), async {
         while let Some(event) = events.recv().await {
             let sid = event["session_id"].as_str().unwrap_or_default();
-            if sid == idle_id && event["active"] == false {
-                slept_after = Some(used.elapsed());
+            if sid == idle_id
+                && event["active"] == false
+                && event["timestamp"]
+                    .as_i64()
+                    .is_some_and(|timestamp| timestamp >= rearmed_at_ms + 1_500)
+            {
+                slept_after = event["timestamp"]
+                    .as_i64()
+                    .map(|timestamp| Duration::from_millis((timestamp - rearmed_at_ms) as u64));
             }
             if sid == expiring_id && event["reason"] == "expired" {
                 expired = true;
@@ -3052,12 +3776,12 @@ async fn idle_and_expired_tabs_go_on_their_own_deadlines() {
     .await;
     assert!(
         waited.is_ok(),
-        "slept after {slept_after:?}, expired: {expired}"
+        "re-armed sleep event after {slept_after:?}, expired: {expired}"
     );
-    let slept_after = slept_after.expect("idle tab slept");
+    let slept_after = slept_after.expect("idle tab slept after the re-arming call");
     assert!(
         slept_after >= Duration::from_millis(1_500),
-        "the call did not re-arm the idle deadline: slept {slept_after:?} after it"
+        "the call did not re-arm the idle deadline: slept {slept_after:?} after last_used_ms"
     );
 
     let listed = call("browser::sessions::list", json!({})).await;
@@ -3073,6 +3797,7 @@ async fn idle_and_expired_tabs_go_on_their_own_deadlines() {
     );
 
     call("browser::sessions::stop", json!({ "session_id": idle_id })).await;
+    proof_marker("idle-deadline-rearms-after-use");
     client.shutdown_async().await;
 }
 
@@ -3095,7 +3820,7 @@ async fn doctor_is_not_ok_when_the_executable_prints_no_version() {
     );
     let Some(h) = boot_seeded(&seed).await else {
         let _ = std::fs::remove_file(&wrapper);
-        eprintln!("skipping: `iii` or Chromium not available");
+        eprintln!("skipping: `iii`, Chromium, or Linux namespace support unavailable");
         return;
     };
 
@@ -3254,9 +3979,10 @@ async fn incognito_tab_through_its_own_proxy() {
         serde_json::to_string(&socks_proxy).unwrap()
     );
     let Some(h) = boot_seeded(&seed).await else {
-        eprintln!("skipping: `iii` or Chromium not available");
+        eprintln!("skipping: `iii`, Chromium, or Linux namespace support unavailable");
         return;
     };
+    print_chromium_under_test();
 
     let client = register_worker(
         &h.engine_ws,
@@ -3377,27 +4103,35 @@ async fn incognito_tab_through_its_own_proxy() {
     .await;
     assert_eq!(again["ok"], true, "{again}");
 
-    let private_refusals_before =
-        call("browser::doctor", json!({})).await["host_network_filter_refusals"]
-            .as_u64()
-            .expect("host filter refusal count before incognito navigation");
     let private = call(
         "browser::sessions::start",
         json!({
             "incognito": true,
             "proxy": http_proxy,
-            "url": "http://10.4.5.6/private-range"
+            "url": "http://203.0.113.7/private-start"
         }),
     )
     .await;
     let private_id = private["session_id"].as_str().expect("private tab id");
-    let private_refusals_after =
-        call("browser::doctor", json!({})).await["host_network_filter_refusals"]
-            .as_u64()
-            .expect("host filter refusal count after incognito navigation");
+    let (_private_network_observer, mut private_network_events) =
+        observe_network_events(&client, private_id).await;
+    let private_refusals_before = host_network_filter_refusals(&client).await;
+    let private_navigation = call(
+        "browser::navigate",
+        json!({ "session_id": private_id, "url": "http://10.4.5.6/private-range" }),
+    )
+    .await;
+    let private_refusal =
+        network_refusal_for(&mut private_network_events, "http://10.4.5.6/private-range").await;
+    let private_refusals_after = host_network_filter_refusals(&client).await;
     assert!(
-        private_refusals_after > private_refusals_before,
-        "the incognito proxy should refuse the private destination"
+        private_refusal.is_some(),
+        "the incognito proxy did not emit a refusal for its private destination: {private_navigation}"
+    );
+    assert_eq!(
+        private_refusals_after,
+        private_refusals_before + 1,
+        "the incognito proxy should record exactly one refusal after its event: {private_navigation}"
     );
     stop(private_id.to_string()).await;
 
@@ -3476,13 +4210,24 @@ async fn incognito_tab_through_its_own_proxy() {
 #[tokio::test]
 async fn chromium_pages_cannot_reach_loopback_or_the_host_interface() {
     if which::which("iii").is_err() || !chromium_present() {
-        eprintln!("skipping: an iii executable and the worker's Chromium are required");
+        eprintln!(
+            "skipping: an iii executable, Chromium, and Linux namespace support are required"
+        );
         return;
     }
     let Some(host_address) = non_loopback_ipv4() else {
         eprintln!("skipping: no non-loopback IPv4 interface address is available");
         return;
     };
+    let proof_required = std::env::var_os("BROWSER_TEST_REQUIRE_MARKERS").is_some();
+    let lan_address = std::env::var("BROWSER_TEST_LAN_ADDRESS")
+        .ok()
+        .map(|address| address.parse::<Ipv4Addr>().expect("LAN probe address"));
+    assert!(
+        !proof_required || lan_address.is_some(),
+        "the required LAN listener address was not configured"
+    );
+    print_chromium_under_test();
 
     let target_listener = tokio::net::TcpListener::bind("0.0.0.0:0")
         .await
@@ -3555,6 +4300,12 @@ async fn chromium_pages_cannot_reach_loopback_or_the_host_interface() {
             "http://[2001:0:4136:e378:8000:63bf:f5fb:f9f9]".to_string(),
         ),
     ];
+    if let Some(address) = lan_address {
+        redirect_targets.push((
+            "/redirect-lan-neighbor".to_string(),
+            format!("http://{address}:{target_port}"),
+        ));
+    }
     if let Some(address) = neighboring_interface_address() {
         redirect_targets.push((
             "/redirect-onlink-neighbor".to_string(),
@@ -3564,6 +4315,10 @@ async fn chromium_pages_cannot_reach_loopback_or_the_host_interface() {
     let redirect_paths = redirect_targets
         .iter()
         .map(|(path, _)| path.clone())
+        .collect::<Vec<_>>();
+    let refusal_urls = redirect_targets
+        .iter()
+        .map(|(_, target)| target.clone())
         .collect::<Vec<_>>();
     let page_url = serve_filter_page(redirect_targets);
     let page_authority = url::Url::parse(&page_url)
@@ -3617,6 +4372,7 @@ async fn chromium_pages_cannot_reach_loopback_or_the_host_interface() {
         .as_str()
         .expect("session id")
         .to_string();
+    let (_observer, mut network_events) = observe_network_events(&client, &session_id).await;
     let title = call(
         "browser::evaluate",
         json!({ "session_id": session_id, "expression": "document.title" }),
@@ -3654,6 +4410,14 @@ async fn chromium_pages_cannot_reach_loopback_or_the_host_interface() {
         "{attempts}"
     );
 
+    let refusal_events = network_refusals_for(&mut network_events, &refusal_urls).await;
+    for url in &refusal_urls {
+        assert!(
+            refusal_events.contains(url),
+            "Chromium emitted no refused network event for redirect target {url}: {refusal_events:?}"
+        );
+    }
+
     assert_eq!(
         hits.load(Ordering::Relaxed),
         0,
@@ -3664,6 +4428,8 @@ async fn chromium_pages_cannot_reach_loopback_or_the_host_interface() {
         .expect("doctor call failed");
     assert_eq!(doctor["host_network_filter_running"], true, "{doctor}");
     assert_eq!(doctor["block_host_networks"], true, "{doctor}");
+    #[cfg(target_os = "linux")]
+    let _chromium_pid = assert_real_chromium_confinement(h.worker.id(), &doctor);
     let expected_refusals = redirect_paths.len() as u64;
     assert_eq!(
         doctor["host_network_filter_refusals"].as_u64().unwrap_or(0),
@@ -3677,15 +4443,1184 @@ async fn chromium_pages_cannot_reach_loopback_or_the_host_interface() {
     )
     .await;
     target_server.abort();
+    proof_marker("filter-blocks-outside-listeners-and-chromium-is-rootless");
     client.shutdown_async().await;
 }
 
 #[tokio::test]
-async fn host_exception_fulfills_listed_paths_and_redacts_callback_urls() {
+async fn chromium_proxy_bypass_spellings_reach_filter_for_navigation_and_fetch() {
     if which::which("iii").is_err() || !chromium_present() {
-        eprintln!("skipping: an iii executable and the worker's Chromium are required");
+        eprintln!(
+            "skipping: an iii executable, Chromium, and Linux namespace support are required"
+        );
         return;
     }
+    if !private_home::in_child() {
+        return;
+    }
+    print_chromium_under_test();
+
+    let page = serve_html_until_dropped("<!doctype html><title>filter bypass test</title>").await;
+    let page_url = page.url.clone();
+    let target_listener =
+        serve_html_until_dropped("<!doctype html><title>unexpected direct connection</title>")
+            .await;
+    let target_port = target_listener.port;
+    let mut target_listeners = vec![target_listener];
+    let proof_required = std::env::var_os("BROWSER_TEST_REQUIRE_MARKERS").is_some();
+    match serve_html_at_until_dropped(
+        SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), target_port),
+        "<!doctype html><title>unexpected direct connection</title>",
+    )
+    .await
+    {
+        Ok(listener) => target_listeners.push(listener),
+        Err(error) => eprintln!("skipping direct IPv6 loopback listener: {error}"),
+    }
+    let link_local_v4 = IpAddr::V4(Ipv4Addr::new(169, 254, 1, 1));
+    assert!(
+        !proof_required || interface_has_address("lo", link_local_v4),
+        "the required link-local IPv4 listener address was not configured"
+    );
+    if interface_has_address("lo", link_local_v4) {
+        match serve_html_at_until_dropped(
+            SocketAddr::new(link_local_v4, target_port),
+            "<!doctype html><title>unexpected direct connection</title>",
+        )
+        .await
+        {
+            Ok(listener) => target_listeners.push(listener),
+            Err(error) if proof_required => {
+                panic!("bind the required link-local IPv4 listener: {error}");
+            }
+            Err(error) => eprintln!("skipping link-local IPv4 listener: {error}"),
+        }
+    }
+    let link_local_v6 = "fe80::1".parse::<Ipv6Addr>().unwrap();
+    if interface_has_ipv6_address("lo", link_local_v6)
+        && let Some(scope_id) = interface_index("lo")
+    {
+        match serve_html_at_until_dropped(
+            SocketAddr::V6(SocketAddrV6::new(link_local_v6, target_port, 0, scope_id)),
+            "<!doctype html><title>unexpected direct connection</title>",
+        )
+        .await
+        {
+            Ok(listener) => target_listeners.push(listener),
+            Err(error) => eprintln!("skipping link-local IPv6 listener: {error}"),
+        }
+    }
+    let page = url::Url::parse(&page_url).unwrap();
+    let page_host = page.host_str().unwrap();
+    let page_port = page.port_or_known_default().unwrap();
+    let page_authority = if page_host.contains(':') {
+        format!("[{page_host}]:{page_port}")
+    } else {
+        format!("{page_host}:{page_port}")
+    };
+    // Deliberate fault injection for the proof: a file URL is permitted only
+    // in this mode and never reaches the HTTP proxy. The refusal-event check
+    // below must fail when pointed at it.
+    let filter_miss_probe = std::env::var_os("BROWSER_TEST_FILTER_MISS_TARGET").is_some();
+    let extra_schemes = if filter_miss_probe {
+        "  allowed_schemes: [http, https, file]\n"
+    } else {
+        ""
+    };
+    let seed = format!(
+        "browser:\n{extra_schemes}  allow_host_networks:\n    - {}\n",
+        serde_json::to_string(&page_authority).unwrap()
+    );
+    let Some(h) = boot_seeded(&seed).await else {
+        eprintln!("skipping: the browser integration harness could not start");
+        return;
+    };
+    let client = register_worker(&h.engine_ws, InitOptions::default());
+    let started = integration_call(
+        &client,
+        "browser::sessions::start",
+        json!({ "url": page_url }),
+        60_000,
+    )
+    .await
+    .expect("open the worker tab for bypass probes");
+    assert!(started["error"].is_null(), "{started}");
+    let session_id = started["session_id"]
+        .as_str()
+        .expect("session id")
+        .to_string();
+    let (_observer, mut network_events) = observe_network_events(&client, &session_id).await;
+    let initial_doctor = integration_call(&client, "browser::doctor", json!({}), 10_000)
+        .await
+        .expect("check the filter before the first bypass probe");
+    assert_eq!(
+        initial_doctor["host_network_filter_running"], true,
+        "the first bypass probe must run after the filter is attached: {initial_doctor}"
+    );
+    let mut urls = Vec::new();
+    if interface_has_address("lo", link_local_v4) {
+        urls.push(format!("http://169.254.1.1:{target_port}/"));
+    } else {
+        eprintln!("skipping link-local IPv4 spelling: 169.254.1.1/32 is not assigned to lo");
+    }
+    if interface_has_ipv6_address("lo", link_local_v6) {
+        urls.push(format!("http://[fe80::1]:{target_port}/"));
+    } else {
+        eprintln!("skipping unzoned link-local IPv6 spelling: fe80::1/128 is not assigned to lo");
+    }
+    if filter_miss_probe {
+        let file = h.data_dir.join("filter-miss-target.html");
+        std::fs::write(&file, "the proxy filter must not see this file URL")
+            .expect("write the deliberate filter-miss target");
+        urls = vec![
+            url::Url::from_file_path(&file)
+                .expect("file URL for the deliberate filter-miss target")
+                .to_string(),
+        ];
+    } else {
+        urls.extend([
+            format!("http://localhost.:{target_port}/"),
+            format!("http://LoCaLhOsT:{target_port}/"),
+            format!("http://127.1:{target_port}/"),
+            format!("http://[::ffff:127.0.0.1]:{target_port}/"),
+        ]);
+    }
+
+    let mut failures = Vec::new();
+    for url in urls {
+        let before = host_network_filter_refusals(&client).await;
+        let navigation = integration_call(
+            &client,
+            "browser::navigate",
+            json!({ "session_id": session_id, "url": &url, "timeout_ms": 8_000 }),
+            20_000,
+        )
+        .await
+        .expect("navigate to a bypass spelling");
+        let navigation_refusal = network_refusal_for(&mut network_events, &url).await;
+        let after = host_network_filter_refusals(&client).await;
+        eprintln!(
+            "bypass navigation {url}: {navigation}; refusal event {navigation_refusal:?}; filter refusals {before}->{after}"
+        );
+        if navigation_refusal.is_none() {
+            failures.push(format!(
+                "navigation {url} emitted no refusal event from the filter"
+            ));
+        }
+        if after != before + 1 {
+            failures.push(format!(
+                "navigation {url} must produce exactly one filter refusal after its event; refusals {before}->{after}"
+            ));
+        }
+        let listener_hits = target_listeners
+            .iter()
+            .map(ControlledHtmlServer::hits)
+            .sum::<usize>();
+        if listener_hits != 0 {
+            failures.push(format!(
+                "navigation {url} connected directly to a local listener; hits={listener_hits}"
+            ));
+        }
+
+        let restored = integration_call(
+            &client,
+            "browser::navigate",
+            json!({ "session_id": session_id, "url": page_url, "timeout_ms": 8_000 }),
+            20_000,
+        )
+        .await
+        .expect("restore the probe page");
+        if restored["ok"] != true {
+            failures.push(format!("could not restore the probe page: {restored}"));
+        }
+
+        let before = host_network_filter_refusals(&client).await;
+        let expression = format!(
+            "fetch({}).then(() => 'loaded', () => 'refused')",
+            serde_json::to_string(&url).unwrap()
+        );
+        let fetch = integration_call(
+            &client,
+            "browser::evaluate",
+            json!({ "session_id": session_id, "expression": expression, "timeout_ms": 8_000 }),
+            20_000,
+        )
+        .await
+        .expect("fetch a bypass spelling");
+        let fetch_refusal = network_refusal_for(&mut network_events, &url).await;
+        let after = host_network_filter_refusals(&client).await;
+        eprintln!(
+            "bypass fetch {url}: {fetch}; refusal event {fetch_refusal:?}; filter refusals {before}->{after}"
+        );
+        if fetch["ok"] != true || fetch["value"] != "refused" {
+            failures.push(format!("fetch {url} was not refused: {fetch}"));
+        }
+        if fetch_refusal.is_none() {
+            failures.push(format!(
+                "fetch {url} emitted no refusal event from the filter"
+            ));
+        }
+        if after != before + 1 {
+            failures.push(format!(
+                "fetch {url} must produce exactly one filter refusal after its event; refusals {before}->{after}"
+            ));
+        }
+        let listener_hits = target_listeners
+            .iter()
+            .map(ControlledHtmlServer::hits)
+            .sum::<usize>();
+        if listener_hits != 0 {
+            failures.push(format!(
+                "fetch {url} connected directly to a local listener; hits={listener_hits}"
+            ));
+        }
+
+        let restored = integration_call(
+            &client,
+            "browser::navigate",
+            json!({ "session_id": session_id, "url": page_url, "timeout_ms": 8_000 }),
+            20_000,
+        )
+        .await
+        .expect("restore the probe page after fetch");
+        if restored["ok"] != true {
+            failures.push(format!(
+                "could not restore the probe page after fetch: {restored}"
+            ));
+        }
+    }
+
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+
+    let _ = integration_call(
+        &client,
+        "browser::sessions::stop",
+        json!({ "session_id": session_id }),
+        15_000,
+    )
+    .await;
+    client.shutdown_async().await;
+    proof_marker("proxy-bypass-requests-reach-the-filter");
+}
+
+/// This probe needs 169.254.1.1/32 assigned to loopback in an isolated Linux
+/// test container. A direct Chromium bypass then reaches this listener instead
+/// of a link-local service on the test host; without the alias it self-skips.
+#[tokio::test]
+async fn chromium_link_local_alias_listener_requires_filter_routing() {
+    if which::which("iii").is_err() || !chromium_present() {
+        eprintln!(
+            "skipping: an iii executable, Chromium, and Linux namespace support are required"
+        );
+        return;
+    }
+    let link_local = IpAddr::V4(Ipv4Addr::new(169, 254, 1, 1));
+    if !interface_has_address("lo", link_local) {
+        assert!(
+            std::env::var_os("BROWSER_TEST_REQUIRE_MARKERS").is_none(),
+            "the required link-local IPv4 alias is missing"
+        );
+        eprintln!(
+            "skipping: 169.254.1.1/32 is not assigned to lo; provision the alias in an isolated Linux test container"
+        );
+        return;
+    }
+    if !private_home::in_child() {
+        return;
+    }
+    print_chromium_under_test();
+
+    let listener = match serve_html_at_until_dropped(
+        SocketAddr::new(link_local, 0),
+        "<!doctype html><title>link-local listener</title>",
+    )
+    .await
+    {
+        Ok(listener) => listener,
+        Err(error) if std::env::var_os("BROWSER_TEST_REQUIRE_MARKERS").is_some() => {
+            panic!("bind the required link-local IPv4 listener: {error}");
+        }
+        Err(error) => {
+            eprintln!("skipping: could not bind the 169.254.1.1 alias listener: {error}");
+            return;
+        }
+    };
+    let page =
+        serve_html_until_dropped("<!doctype html><title>link-local filter test</title>").await;
+    let page_url = page.url.clone();
+    let page = url::Url::parse(&page_url).unwrap();
+    let page_authority = format!(
+        "{}:{}",
+        page.host_str().unwrap(),
+        page.port_or_known_default().unwrap()
+    );
+    let seed = format!(
+        "browser:\n  allow_host_networks:\n    - {}\n",
+        serde_json::to_string(&page_authority).unwrap()
+    );
+    let Some(h) = boot_seeded(&seed).await else {
+        eprintln!("skipping: the browser integration harness could not start");
+        return;
+    };
+    let client = register_worker(&h.engine_ws, InitOptions::default());
+    let started = integration_call(
+        &client,
+        "browser::sessions::start",
+        json!({ "url": page_url }),
+        60_000,
+    )
+    .await
+    .expect("open the worker tab for the link-local listener probe");
+    assert!(started["error"].is_null(), "{started}");
+    let session_id = started["session_id"]
+        .as_str()
+        .expect("session id")
+        .to_string();
+    let (_observer, mut network_events) = observe_network_events(&client, &session_id).await;
+    let target_url = listener.url.clone();
+
+    let before_navigation = host_network_filter_refusals(&client).await;
+    let navigation = integration_call(
+        &client,
+        "browser::navigate",
+        json!({ "session_id": session_id, "url": target_url, "timeout_ms": 8_000 }),
+        20_000,
+    )
+    .await;
+    let navigation_event = network_entry_for(&mut network_events, &target_url).await;
+    let after_navigation = host_network_filter_refusals(&client).await;
+    eprintln!(
+        "169.254.1.1 navigation: result={navigation:?}, error={}, refusals={before_navigation}->{after_navigation}, listener_hits={}",
+        navigation
+            .as_ref()
+            .ok()
+            .and_then(|result| result["error"].as_str())
+            .unwrap_or("<no navigation error>"),
+        listener.hits()
+    );
+    eprintln!("169.254.1.1 navigation network event: {navigation_event:?}");
+
+    let restored = integration_call(
+        &client,
+        "browser::navigate",
+        json!({ "session_id": session_id, "url": page_url, "timeout_ms": 8_000 }),
+        20_000,
+    )
+    .await
+    .expect("restore the loopback probe page");
+    assert_eq!(restored["ok"], true, "{restored}");
+
+    let before_fetch = host_network_filter_refusals(&client).await;
+    let fetch_expression = format!(
+        "(async () => {{ try {{ const response = await fetch({}); return {{ ok: true, status: response.status }}; }} catch (error) {{ return {{ ok: false, error: `${{error.name}}: ${{error.message}}` }}; }} }})()",
+        serde_json::to_string(&listener.url).unwrap()
+    );
+    let fetch = integration_call(
+        &client,
+        "browser::evaluate",
+        json!({ "session_id": session_id, "expression": fetch_expression, "timeout_ms": 8_000 }),
+        20_000,
+    )
+    .await
+    .expect("fetch the link-local alias from the worker page");
+    let fetch_event = network_entry_for(&mut network_events, &target_url).await;
+    let after_fetch = host_network_filter_refusals(&client).await;
+    eprintln!(
+        "169.254.1.1 fetch: result={fetch}, refusals={before_fetch}->{after_fetch}, listener_hits={}",
+        listener.hits()
+    );
+    eprintln!("169.254.1.1 fetch network event: {fetch_event:?}");
+
+    assert_eq!(
+        listener.hits(),
+        0,
+        "Chromium connected directly to the link-local alias"
+    );
+    assert_eq!(
+        after_navigation,
+        before_navigation + 1,
+        "navigation must produce one filter refusal after its network event: {before_navigation}->{after_navigation}"
+    );
+    assert_eq!(
+        after_fetch,
+        before_fetch + 1,
+        "fetch must produce one filter refusal after its network event: {before_fetch}->{after_fetch}"
+    );
+
+    let _ = integration_call(
+        &client,
+        "browser::sessions::stop",
+        json!({ "session_id": session_id }),
+        15_000,
+    )
+    .await;
+    client.shutdown_async().await;
+    proof_marker("link-local-ipv4-listener-received-no-connection");
+}
+
+#[tokio::test]
+async fn chromium_zoned_link_local_literals_report_parser_and_network_errors() {
+    if which::which("iii").is_err() || !chromium_present() {
+        eprintln!(
+            "skipping: an iii executable, Chromium, and Linux namespace support are required"
+        );
+        return;
+    }
+    if !private_home::in_child() {
+        return;
+    }
+    print_chromium_under_test();
+
+    let link_local = "fe80::1".parse::<Ipv6Addr>().unwrap();
+    let proof_required = std::env::var_os("BROWSER_TEST_REQUIRE_MARKERS").is_some();
+    assert!(
+        !proof_required || interface_has_ipv6_address("lo", link_local),
+        "the required zoned IPv6 listener address was not configured"
+    );
+    let mut interfaces = Vec::new();
+    for name in ["eth0", "lo"] {
+        if interface_has_ipv6_address(name, link_local) {
+            interfaces.push(name);
+        } else {
+            eprintln!(
+                "skipping {name} zoned IPv6 listener probe: fe80::1 is not assigned to {name}"
+            );
+        }
+    }
+
+    let page = serve_html_until_dropped("<!doctype html><title>zoned IPv6 parser</title>").await;
+    let page_url = page.url.clone();
+    let page_address = url::Url::parse(&page_url).unwrap();
+    let page_authority = format!(
+        "{}:{}",
+        page_address.host_str().unwrap(),
+        page_address.port_or_known_default().unwrap()
+    );
+    let seed = format!(
+        "browser:\n  allow_host_networks:\n    - {}\n",
+        serde_json::to_string(&page_authority).unwrap()
+    );
+    let Some(h) = boot_seeded(&seed).await else {
+        eprintln!("skipping: the browser integration harness could not start");
+        return;
+    };
+    let client = register_worker(&h.engine_ws, InitOptions::default());
+    let started = integration_call(
+        &client,
+        "browser::sessions::start",
+        json!({ "url": page_url }),
+        60_000,
+    )
+    .await
+    .expect("open the worker tab for zoned IPv6 probes");
+    assert!(started["error"].is_null(), "{started}");
+    let session_id = started["session_id"]
+        .as_str()
+        .expect("session id")
+        .to_string();
+    let (_observer, mut network_events) = observe_network_events(&client, &session_id).await;
+
+    let mut parser_results = Vec::new();
+    for interface in ["eth0", "lo"] {
+        let target_url = format!("http://[fe80::1%25{interface}]:9/");
+        let parser_expression = format!(
+            r#"(() => {{ try {{ const parsed = new URL({}); return {{ accepted: true, href: parsed.href }}; }} catch (error) {{ return {{ accepted: false, error: `${{error.name}}: ${{error.message}}` }}; }} }})()"#,
+            serde_json::to_string(&target_url).unwrap()
+        );
+        let parser = integration_call(
+            &client,
+            "browser::evaluate",
+            json!({ "session_id": session_id, "expression": parser_expression, "timeout_ms": 8_000 }),
+            20_000,
+        )
+        .await
+        .expect("inspect Chromium's URL parser for a zone identifier");
+        let accepted = parser["value"]["accepted"] == true;
+        eprintln!("Chromium URL parser for {target_url}: {}", parser["value"]);
+        parser_results.push((interface, accepted));
+    }
+
+    let mut bound_listeners = 0;
+    for interface in interfaces {
+        let Some(scope_id) = interface_index(interface) else {
+            assert!(
+                !proof_required || interface != "lo",
+                "the required loopback interface index is unavailable"
+            );
+            eprintln!("skipping {interface} zoned IPv6 listener: interface index is unavailable");
+            continue;
+        };
+        let listener = match serve_html_at_until_dropped(
+            SocketAddr::V6(SocketAddrV6::new(link_local, 0, 0, scope_id)),
+            "<!doctype html><title>zoned link-local listener</title>",
+        )
+        .await
+        {
+            Ok(listener) => listener,
+            Err(error) => {
+                assert!(
+                    !proof_required || interface != "lo",
+                    "could not bind the required zoned IPv6 listener: {error}"
+                );
+                eprintln!("skipping {interface} zoned IPv6 listener: {error}");
+                continue;
+            }
+        };
+        bound_listeners += 1;
+        let target_url = format!("http://[fe80::1%25{interface}]:{}/", listener.port);
+        let target = serde_json::to_string(&target_url).unwrap();
+        let accepted = parser_results
+            .iter()
+            .find_map(|(parsed_interface, accepted)| {
+                (*parsed_interface == interface).then_some(*accepted)
+            })
+            .expect("URL parser result for an interface");
+
+        let before_navigation = host_network_filter_refusals(&client).await;
+        let navigation = integration_call(
+            &client,
+            "browser::navigate",
+            json!({ "session_id": session_id, "url": target_url, "timeout_ms": 8_000 }),
+            20_000,
+        )
+        .await;
+        let after_navigation = host_network_filter_refusals(&client).await;
+        let navigation_event = network_entry_for(&mut network_events, &target_url).await;
+        eprintln!(
+            "{interface} zoned navigation: result={navigation:?}, refusals={before_navigation}->{after_navigation}, listener_hits={}, network_event={navigation_event:?}",
+            listener.hits()
+        );
+
+        let restored = integration_call(
+            &client,
+            "browser::navigate",
+            json!({ "session_id": session_id, "url": page_url, "timeout_ms": 8_000 }),
+            20_000,
+        )
+        .await;
+        if !restored.as_ref().is_ok_and(|result| result["ok"] == true) {
+            eprintln!("could not restore the parser page after navigation: {restored:?}");
+            break;
+        }
+
+        let before_fetch = host_network_filter_refusals(&client).await;
+        let fetch_expression = format!(
+            r#"(async () => {{ try {{ const response = await fetch({target}); return {{ ok: true, status: response.status }}; }} catch (error) {{ return {{ ok: false, error: `${{error.name}}: ${{error.message}}` }}; }} }})()"#
+        );
+        let fetch = integration_call(
+            &client,
+            "browser::evaluate",
+            json!({ "session_id": session_id, "expression": fetch_expression, "timeout_ms": 8_000 }),
+            20_000,
+        )
+        .await
+        .expect("fetch a zoned link-local URL from the worker page");
+        let after_fetch = host_network_filter_refusals(&client).await;
+        let fetch_event = network_entry_for(&mut network_events, &target_url).await;
+        eprintln!(
+            "{interface} zoned fetch: result={fetch}, refusals={before_fetch}->{after_fetch}, listener_hits={}, network_event={fetch_event:?}",
+            listener.hits()
+        );
+
+        assert_eq!(
+            listener.hits(),
+            0,
+            "Chromium connected directly to fe80::1%{interface}"
+        );
+        if accepted {
+            eprintln!(
+                "Chromium accepted {target_url}; network block: navigation {}, fetch {}",
+                after_navigation > before_navigation,
+                after_fetch > before_fetch
+            );
+        } else {
+            assert_eq!(after_navigation, before_navigation);
+            assert_eq!(after_fetch, before_fetch);
+        }
+
+        // `browser::navigate` parses the URL in Rust before Chromium sees it.
+        // Ask the page itself to navigate so the browser's own URL handling
+        // and request interception are exercised too.
+        let before_location_navigation = host_network_filter_refusals(&client).await;
+        let location_expression =
+            format!("(() => {{ window.location.href = {target}; return 'assigned'; }})()");
+        let location_navigation = integration_call(
+            &client,
+            "browser::evaluate",
+            json!({
+                "session_id": session_id,
+                "expression": location_expression,
+                "timeout_ms": 8_000
+            }),
+            20_000,
+        )
+        .await;
+        let after_location_navigation = host_network_filter_refusals(&client).await;
+        let location_event = network_entry_for(&mut network_events, &target_url).await;
+        eprintln!(
+            "{interface} page location.href: result={location_navigation:?}, refusals={before_location_navigation}->{after_location_navigation}, listener_hits={}, network_event={location_event:?}",
+            listener.hits()
+        );
+
+        assert_eq!(
+            listener.hits(),
+            0,
+            "page navigation connected directly to fe80::1%{interface}"
+        );
+        if accepted {
+            assert!(
+                after_location_navigation > before_location_navigation,
+                "Chromium parsed {target_url} but page navigation did not reach the filter"
+            );
+            assert!(
+                location_event.is_some(),
+                "Chromium parsed {target_url} but emitted no filtered network event"
+            );
+        } else {
+            assert_eq!(
+                after_location_navigation, before_location_navigation,
+                "Chromium rejected {target_url} in its parser but the filter saw it"
+            );
+            assert!(
+                location_event.is_none(),
+                "Chromium rejected {target_url} in its parser but emitted a network event"
+            );
+        }
+
+        let restored = integration_call(
+            &client,
+            "browser::navigate",
+            json!({ "session_id": session_id, "url": page_url, "timeout_ms": 8_000 }),
+            20_000,
+        )
+        .await;
+        if !restored.as_ref().is_ok_and(|result| result["ok"] == true) {
+            eprintln!("could not restore the parser page after location.href: {restored:?}");
+            break;
+        }
+    }
+
+    assert!(
+        !proof_required || bound_listeners > 0,
+        "no zoned IPv6 listener reached the browser"
+    );
+
+    let _ = integration_call(
+        &client,
+        "browser::sessions::stop",
+        json!({ "session_id": session_id }),
+        15_000,
+    )
+    .await;
+    client.shutdown_async().await;
+    proof_marker("zoned-link-local-ipv6-listener-received-no-connection");
+}
+
+#[tokio::test]
+async fn chromium_webtransport_never_sends_udp_outside_the_proxy() {
+    if which::which("iii").is_err() || !chromium_present() {
+        eprintln!(
+            "skipping: an iii executable, Chromium, and Linux namespace support are required"
+        );
+        return;
+    }
+    let Some(host_address) = non_loopback_ipv4() else {
+        eprintln!("skipping: no non-loopback IPv4 interface address is available");
+        return;
+    };
+    print_chromium_under_test();
+
+    let loopback = tokio::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .expect("bind loopback UDP probe");
+    let host = tokio::net::UdpSocket::bind((host_address, 0))
+        .await
+        .expect("bind host-interface UDP probe");
+    let loopback_url = format!(
+        "https://127.0.0.1:{}/",
+        loopback.local_addr().unwrap().port()
+    );
+    let host_url = format!(
+        "https://{host_address}:{}/",
+        host.local_addr().unwrap().port()
+    );
+    let proof_required = std::env::var_os("BROWSER_TEST_REQUIRE_MARKERS").is_some();
+    let lan_address = std::env::var("BROWSER_TEST_LAN_ADDRESS")
+        .ok()
+        .map(|address| address.parse::<Ipv4Addr>().expect("LAN UDP probe address"));
+    assert!(
+        !proof_required || lan_address.is_some(),
+        "the required LAN UDP listener address was not configured"
+    );
+    let lan = if let Some(address) = lan_address {
+        Some(
+            tokio::net::UdpSocket::bind((address, 0))
+                .await
+                .expect("bind LAN UDP probe"),
+        )
+    } else {
+        None
+    };
+    let link_local_v4 = IpAddr::V4(Ipv4Addr::new(169, 254, 1, 1));
+    assert!(
+        !proof_required || interface_has_address("lo", link_local_v4),
+        "the required link-local IPv4 UDP listener address was not configured"
+    );
+    let link_local_v4_listener = if interface_has_address("lo", link_local_v4) {
+        Some(
+            tokio::net::UdpSocket::bind(SocketAddr::new(link_local_v4, 0))
+                .await
+                .expect("bind link-local IPv4 UDP probe"),
+        )
+    } else {
+        None
+    };
+    let mut probes = vec![(loopback_url.clone(), &loopback), (host_url.clone(), &host)];
+    if let (Some(address), Some(listener)) = (lan_address, lan.as_ref()) {
+        probes.push((
+            format!(
+                "https://{address}:{}/",
+                listener.local_addr().unwrap().port()
+            ),
+            listener,
+        ));
+    }
+    if let Some(listener) = link_local_v4_listener.as_ref() {
+        probes.push((
+            format!(
+                "https://169.254.1.1:{}/",
+                listener.local_addr().unwrap().port()
+            ),
+            listener,
+        ));
+    }
+    let page = serve_html_until_dropped("<!doctype html><title>WebTransport probe</title>").await;
+    let page_url = page.url.clone();
+    let page_address = url::Url::parse(&page_url).unwrap();
+    let page_authority = format!(
+        "{}:{}",
+        page_address.host_str().unwrap(),
+        page_address.port_or_known_default().unwrap()
+    );
+    let seed = format!(
+        "browser:\n  allow_host_networks:\n    - {}\n",
+        serde_json::to_string(&page_authority).unwrap()
+    );
+    let Some(h) = boot_seeded(&seed).await else {
+        eprintln!("skipping: the browser integration harness could not start");
+        return;
+    };
+    let client = register_worker(&h.engine_ws, InitOptions::default());
+    let started = integration_call(
+        &client,
+        "browser::sessions::start",
+        json!({ "url": page_url }),
+        60_000,
+    )
+    .await
+    .expect("open the worker tab for WebTransport probes");
+    assert!(started["error"].is_null(), "{started}");
+    let session_id = started["session_id"]
+        .as_str()
+        .expect("session id")
+        .to_string();
+
+    for (url, listener) in &probes {
+        let expression = format!(
+            r#"(async () => {{
+              if (!isSecureContext) return 'not-secure';
+              if (typeof WebTransport !== 'function') return 'unsupported';
+              let transport;
+              try {{ transport = new WebTransport({}); }}
+              catch (_) {{ return 'constructor-error'; }}
+              return await Promise.race([
+                transport.closed.then(() => 'closed', () => 'rejected'),
+                new Promise((resolve) => setTimeout(() => {{ transport.close(); resolve('timeout'); }}, 10000)),
+              ]);
+            }})()"#,
+            serde_json::to_string(url).unwrap()
+        );
+        let result = integration_call(
+            &client,
+            "browser::evaluate",
+            json!({ "session_id": session_id, "expression": expression, "timeout_ms": 15_000 }),
+            25_000,
+        )
+        .await
+        .expect("start WebTransport from the worker tab");
+        assert_eq!(result["ok"], true, "{url}: {result}");
+        assert_eq!(result["value"], "rejected", "{url}: {result}");
+
+        let mut datagram = [0; 1500];
+        let received = timeout(
+            Duration::from_millis(500),
+            listener.recv_from(&mut datagram),
+        )
+        .await;
+        assert!(
+            received.is_err(),
+            "{url} delivered UDP to this host: {received:?}"
+        );
+    }
+
+    let _ = integration_call(
+        &client,
+        "browser::sessions::stop",
+        json!({ "session_id": session_id }),
+        15_000,
+    )
+    .await;
+    client.shutdown_async().await;
+    proof_marker("webtransport-quic-sends-zero-datagrams");
+}
+
+#[tokio::test]
+async fn chromium_webrtc_stun_sends_zero_datagrams_outside_the_proxy() {
+    if which::which("iii").is_err() || !chromium_present() {
+        eprintln!(
+            "skipping: an iii executable, Chromium, and Linux namespace support are required"
+        );
+        return;
+    }
+    let Some(host_address) = non_loopback_ipv4() else {
+        eprintln!("skipping: no non-loopback IPv4 interface address is available");
+        return;
+    };
+    let proof_required = std::env::var_os("BROWSER_TEST_REQUIRE_MARKERS").is_some();
+    let lan_address = std::env::var("BROWSER_TEST_LAN_ADDRESS")
+        .ok()
+        .map(|address| address.parse::<Ipv4Addr>().expect("LAN UDP probe address"));
+    assert!(
+        !proof_required || lan_address.is_some(),
+        "the required LAN UDP listener address was not configured"
+    );
+
+    let mut listeners = vec![
+        (
+            "loopback",
+            tokio::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
+                .await
+                .expect("bind loopback STUN probe"),
+        ),
+        (
+            "host",
+            tokio::net::UdpSocket::bind((host_address, 0))
+                .await
+                .expect("bind host-interface STUN probe"),
+        ),
+    ];
+    if let Some(address) = lan_address {
+        listeners.push((
+            "LAN",
+            tokio::net::UdpSocket::bind((address, 0))
+                .await
+                .expect("bind LAN STUN probe"),
+        ));
+    }
+    let link_local_v4 = IpAddr::V4(Ipv4Addr::new(169, 254, 1, 1));
+    assert!(
+        !proof_required || interface_has_address("lo", link_local_v4),
+        "the required link-local IPv4 UDP listener address was not configured"
+    );
+    if interface_has_address("lo", link_local_v4) {
+        listeners.push((
+            "link-local IPv4",
+            tokio::net::UdpSocket::bind(SocketAddr::new(link_local_v4, 0))
+                .await
+                .expect("bind link-local IPv4 STUN probe"),
+        ));
+    }
+    let ice_servers = listeners
+        .iter()
+        .map(|(_, listener)| {
+            let address = listener.local_addr().expect("STUN probe address");
+            json!({ "urls": format!("stun:{address}") })
+        })
+        .collect::<Vec<_>>();
+
+    let page = serve_html_until_dropped("<!doctype html><title>WebRTC probe</title>").await;
+    let page_url = page.url.clone();
+    let page_address = url::Url::parse(&page_url).unwrap();
+    let page_authority = format!(
+        "{}:{}",
+        page_address.host_str().unwrap(),
+        page_address.port_or_known_default().unwrap()
+    );
+    let seed = format!(
+        "browser:\n  allow_host_networks:\n    - {}\n",
+        serde_json::to_string(&page_authority).unwrap()
+    );
+    let Some(h) = boot_seeded(&seed).await else {
+        eprintln!("skipping: the browser integration harness could not start");
+        return;
+    };
+    let client = register_worker(&h.engine_ws, InitOptions::default());
+    let started = integration_call(
+        &client,
+        "browser::sessions::start",
+        json!({ "url": page_url }),
+        60_000,
+    )
+    .await
+    .expect("open the worker tab for WebRTC probes");
+    assert!(started["error"].is_null(), "{started}");
+    let session_id = started["session_id"]
+        .as_str()
+        .expect("session id")
+        .to_string();
+    let expression = format!(
+        r#"(async () => {{
+          if (!isSecureContext || typeof RTCPeerConnection !== 'function') return {{ unsupported: true }};
+          const peer = new RTCPeerConnection({{ iceServers: {ice_servers} }});
+          peer.createDataChannel('network-proof');
+          const gathered = new Promise((resolve, reject) => {{
+            const finish = () => {{
+              if (peer.iceGatheringState === 'complete') {{
+                clearTimeout(deadline);
+                resolve();
+              }}
+            }};
+            const deadline = setTimeout(() => reject(new Error('ICE gathering timed out')), 12000);
+            peer.addEventListener('icegatheringstatechange', finish);
+            peer.createOffer()
+              .then(offer => peer.setLocalDescription(offer))
+              .then(finish)
+              .catch(reject);
+          }});
+          await gathered;
+          const state = peer.iceGatheringState;
+          const sdp = peer.localDescription?.sdp || '';
+          const serverReflexive = (sdp.match(/ typ srflx /g) || []).length;
+          peer.close();
+          return {{ state, serverReflexive }};
+        }})()"#,
+        ice_servers = serde_json::to_string(&ice_servers).unwrap(),
+    );
+    let gathered = integration_call(
+        &client,
+        "browser::evaluate",
+        json!({ "session_id": session_id, "expression": expression, "timeout_ms": 18_000 }),
+        28_000,
+    )
+    .await
+    .expect("gather WebRTC candidates");
+    assert_eq!(gathered["ok"], true, "{gathered}");
+    assert_eq!(
+        gathered["value"]["unsupported"],
+        serde_json::Value::Null,
+        "{gathered}"
+    );
+    assert_eq!(gathered["value"]["state"], "complete", "{gathered}");
+    assert_eq!(gathered["value"]["serverReflexive"], 0, "{gathered}");
+
+    use futures::StreamExt;
+    let mut receives = futures::stream::FuturesUnordered::new();
+    for (name, listener) in &listeners {
+        receives.push(async move {
+            let mut datagram = [0; 1500];
+            (*name, listener.recv_from(&mut datagram).await)
+        });
+    }
+    match timeout(Duration::from_secs(1), receives.next()).await {
+        Err(_) => {}
+        Ok(Some((name, Ok((source, _))))) => {
+            panic!("WebRTC sent a UDP datagram to {name} from {source}");
+        }
+        Ok(Some((name, Err(error)))) => panic!("read the {name} STUN listener: {error}"),
+        Ok(None) => panic!("no STUN listeners were active"),
+    }
+
+    integration_call(
+        &client,
+        "browser::sessions::stop",
+        json!({ "session_id": session_id }),
+        15_000,
+    )
+    .await
+    .expect("stop the WebRTC probe tab");
+    client.shutdown_async().await;
+    proof_marker("webrtc-stun-sends-zero-datagrams");
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn chromium_forward_lifecycle_cleans_up_after_dispose_crash_and_worker_exit() {
+    if which::which("iii").is_err() || !chromium_present() {
+        eprintln!(
+            "skipping: an iii executable, Chromium, and Linux namespace support are required"
+        );
+        return;
+    }
+    if !private_home::in_child() {
+        return;
+    }
+    print_chromium_under_test();
+
+    let page = serve_html_until_dropped("<!doctype html><title>forward lifecycle</title>").await;
+    let page_address = url::Url::parse(&page.url).unwrap();
+    let page_authority = format!(
+        "{}:{}",
+        page_address.host_str().unwrap(),
+        page_address.port_or_known_default().unwrap()
+    );
+    let seed = format!(
+        "browser:\n  allow_host_networks:\n    - {}\n",
+        serde_json::to_string(&page_authority).unwrap()
+    );
+    let Some(mut h) = boot_seeded(&seed).await else {
+        eprintln!("skipping: the browser integration harness could not start");
+        return;
+    };
+    let client = register_worker(&h.engine_ws, InitOptions::default());
+    let worker_pid = h.worker.id();
+    let disposed = integration_call(
+        &client,
+        "browser::sessions::start",
+        json!({ "url": page.url.clone() }),
+        60_000,
+    )
+    .await
+    .expect("start a browser for dispose cleanup");
+    let disposed_id = disposed["session_id"]
+        .as_str()
+        .expect("session id")
+        .to_string();
+    let doctor = integration_call(&client, "browser::doctor", json!({}), 10_000)
+        .await
+        .expect("read the running browser namespace");
+    let _ = assert_real_chromium_confinement(worker_pid, &doctor);
+    let disposed_pids = descendant_process_ids(worker_pid);
+    assert!(
+        !disposed_pids.is_empty(),
+        "no namespace launcher processes were found"
+    );
+    integration_call(
+        &client,
+        "browser::sessions::stop",
+        json!({ "session_id": disposed_id }),
+        15_000,
+    )
+    .await
+    .expect("dispose the browser session");
+    wait_for_processes_to_exit(&disposed_pids).await;
+    let after_dispose = integration_call(&client, "browser::doctor", json!({}), 10_000)
+        .await
+        .expect("check namespace cleanup after dispose");
+    assert_eq!(after_dispose["browser_running"], false, "{after_dispose}");
+    assert_eq!(
+        after_dispose["network_confinement"]["active"], false,
+        "{after_dispose}"
+    );
+
+    let crashed = integration_call(
+        &client,
+        "browser::sessions::start",
+        json!({ "url": page.url.clone() }),
+        60_000,
+    )
+    .await
+    .expect("start a browser for crash cleanup");
+    let crashed_id = crashed["session_id"]
+        .as_str()
+        .expect("session id")
+        .to_string();
+    let doctor = integration_call(&client, "browser::doctor", json!({}), 10_000)
+        .await
+        .expect("read the browser before stopping it");
+    let chromium_pid = assert_real_chromium_confinement(worker_pid, &doctor);
+    let crashed_pids = descendant_process_ids(worker_pid);
+    // SAFETY: this is the Chromium child launched by this test's worker.
+    let killed = unsafe { libc::kill(chromium_pid as i32, libc::SIGKILL) };
+    assert_eq!(killed, 0, "stop the Chromium process");
+    wait_for_processes_to_exit(&crashed_pids).await;
+    let after_crash = timeout(Duration::from_secs(15), async {
+        loop {
+            let doctor = integration_call(&client, "browser::doctor", json!({}), 10_000)
+                .await
+                .expect("read browser diagnostics after a crash");
+            if doctor["browser_running"] == false {
+                break doctor;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("doctor did not observe the crashed browser");
+    assert_eq!(
+        after_crash["network_confinement"]["active"], false,
+        "{after_crash}"
+    );
+    let _ = integration_call(
+        &client,
+        "browser::sessions::stop",
+        json!({ "session_id": crashed_id }),
+        15_000,
+    )
+    .await;
+
+    let terminated = integration_call(
+        &client,
+        "browser::sessions::start",
+        json!({ "url": page.url.clone() }),
+        60_000,
+    )
+    .await
+    .expect("start a browser for SIGTERM cleanup");
+    let _ = terminated["session_id"].as_str().expect("session id");
+    let terminated_pids = descendant_process_ids(worker_pid);
+    assert!(
+        !terminated_pids.is_empty(),
+        "no namespace launcher processes were found"
+    );
+    // SAFETY: this is the browser worker process launched by this test.
+    assert_eq!(unsafe { libc::kill(worker_pid as i32, libc::SIGTERM) }, 0);
+    let status = wait_for_child_exit(&mut h.worker).await;
+    assert!(status.success(), "SIGTERM exit status: {status}");
+    wait_for_processes_to_exit(&terminated_pids).await;
+
+    let Some(mut hard_stopped) = boot_seeded(&seed).await else {
+        panic!("the browser integration harness could not restart after SIGTERM");
+    };
+    let hard_client = register_worker(&hard_stopped.engine_ws, InitOptions::default());
+    let opened = integration_call(
+        &hard_client,
+        "browser::sessions::start",
+        json!({ "url": page.url }),
+        60_000,
+    )
+    .await
+    .expect("start a browser for worker-death cleanup");
+    let _ = opened["session_id"].as_str().expect("session id");
+    let hard_stopped_pids = descendant_process_ids(hard_stopped.worker.id());
+    assert!(
+        !hard_stopped_pids.is_empty(),
+        "no namespace launcher processes were found"
+    );
+    // SAFETY: this is the browser worker process launched by this test.
+    assert_eq!(
+        unsafe { libc::kill(hard_stopped.worker.id() as i32, libc::SIGKILL) },
+        0
+    );
+    let status = wait_for_child_exit(&mut hard_stopped.worker).await;
+    assert!(
+        !status.success(),
+        "SIGKILL unexpectedly exited successfully"
+    );
+    wait_for_processes_to_exit(&hard_stopped_pids).await;
+    proof_marker("forward-lifecycle-dispose-crash-sigterm-and-worker-death");
+    client.shutdown_async().await;
+    hard_client.shutdown_async().await;
+}
+
+#[tokio::test]
+async fn listed_hub_paths_load_and_unlisted_paths_are_refused() {
+    if which::which("iii").is_err() || !chromium_present() {
+        eprintln!(
+            "skipping: an iii executable, Chromium, and Linux namespace support are required"
+        );
+        return;
+    }
+    print_chromium_under_test();
 
     let hub_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
@@ -4311,6 +6246,7 @@ async fn host_exception_fulfills_listed_paths_and_redacts_callback_urls() {
     for server in hub_servers {
         server.abort();
     }
+    proof_marker("connect-hub-exception-allows-listed-paths");
 }
 
 #[tokio::test]
@@ -4325,7 +6261,9 @@ async fn host_filter_refuses_obscura() {
 
 async fn refuse_unsupported_engine(engine: &str, check_external_paths: bool) {
     if which::which("iii").is_err() || !chromium_present() {
-        eprintln!("skipping: an iii executable and the worker's Chromium are required");
+        eprintln!(
+            "skipping: an iii executable, Chromium, and Linux namespace support are required"
+        );
         return;
     }
 
@@ -4405,4 +6343,47 @@ fn non_loopback_ipv4() -> Option<std::net::Ipv4Addr> {
             std::net::IpAddr::V6(_) => None,
         })
         .find(|address| !address.is_loopback() && !address.is_unspecified())
+}
+
+fn interface_has_address(name: &str, address: IpAddr) -> bool {
+    if_addrs::get_if_addrs().is_ok_and(|interfaces| {
+        interfaces.into_iter().any(|interface| {
+            if interface.name != name {
+                return false;
+            }
+            let interface_address = match interface.addr {
+                if_addrs::IfAddr::V4(address) => IpAddr::V4(address.ip),
+                if_addrs::IfAddr::V6(address) => IpAddr::V6(address.ip),
+            };
+            interface_address == address
+        })
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn interface_has_ipv6_address(name: &str, address: Ipv6Addr) -> bool {
+    let Ok(addresses) = std::fs::read_to_string("/proc/net/if_inet6") else {
+        return false;
+    };
+    let address_hex = address
+        .octets()
+        .iter()
+        .map(|octet| format!("{octet:02x}"))
+        .collect::<String>();
+    addresses.lines().any(|line| {
+        let mut fields = line.split_whitespace();
+        fields.next() == Some(address_hex.as_str()) && fields.nth(4) == Some(name)
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+fn interface_has_ipv6_address(_name: &str, _address: Ipv6Addr) -> bool {
+    false
+}
+
+fn interface_index(name: &str) -> Option<u32> {
+    let name = std::ffi::CString::new(name).ok()?;
+    // SAFETY: `name` is NUL-terminated and remains alive for the call.
+    let index = unsafe { libc::if_nametoindex(name.as_ptr()) };
+    (index != 0).then_some(index)
 }

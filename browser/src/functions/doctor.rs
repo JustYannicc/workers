@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::chromium::Source;
 use crate::config::{BrowserEngine, WorkerConfig};
+use crate::network_confinement::NetworkConfinement;
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct DoctorInput {}
@@ -21,7 +22,7 @@ pub struct DoctorIssue {
 
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct DoctorOutput {
-    /// True when sessions can start right now.
+    /// True when sessions can start right now, including Chromium's namespace prerequisites.
     pub ok: bool,
     /// Configured engine: `chromium`, `lightpanda`, or `obscura`.
     pub engine: String,
@@ -47,6 +48,8 @@ pub struct DoctorOutput {
     pub open_tabs: u64,
     /// Whether the shared Chromium process is running.
     pub browser_running: bool,
+    /// The launcher's network namespace observation for the running Chromium.
+    pub network_confinement: NetworkConfinement,
     /// Where the profile, downloads and tab list live.
     pub data_dir: String,
     pub allowed_schemes: Vec<String>,

@@ -348,6 +348,9 @@ pub struct CurrentInstall {
     pub platform: String,
     /// The binary, relative to `<install dir>/<version>/`.
     pub executable: String,
+    /// SHA-256 of the installed Chrome for Testing archive, when pinned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
     pub installed_at: i64,
 }
 
@@ -722,6 +725,7 @@ mod tests {
                 version: version.to_string(),
                 platform: platform.to_string(),
                 executable: rel.to_string(),
+                sha256: None,
                 installed_at: 1,
             },
         )
@@ -861,6 +865,7 @@ mod tests {
                 version: version.to_string(),
                 platform: "linux64".to_string(),
                 executable: executable.to_string(),
+                sha256: None,
                 installed_at: 0,
             };
             assert_eq!(bad.executable_path(&dir), None, "{version} {executable}");

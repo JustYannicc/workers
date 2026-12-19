@@ -1,0 +1,252 @@
+//! The two tiny process modes used to start Chromium inside `netns-run`.
+//!
+//! The outer mode runs before Tokio starts. The namespace mode observes its own network and waits
+//! for the worker's gate before it maps the CDP stdio pipes to Chromium's file descriptors 3/4.
+
+use std::ffi::{OsStr, OsString};
+use std::process::ExitCode;
+
+#[cfg(any(target_os = "linux", test))]
+use std::path::PathBuf;
+
+#[cfg(any(target_os = "linux", test))]
+pub(crate) struct ProcessWrapper {
+    pub executable: PathBuf,
+    pub args: Vec<OsString>,
+    pub inherited_fds: Vec<(netns_run::RawFd, netns_run::RawFd)>,
+}
+
+#[cfg(target_os = "linux")]
+use std::path::Path;
+
+const WRAPPER_MODE: &str = "--__iii-netns-chromium";
+const EXEC_MODE: &str = "--__iii-chromium-exec";
+
+/// The control socket target inherited by the outer launcher process.
+#[cfg(target_os = "linux")]
+pub(crate) const CONTROL_FD: std::os::fd::RawFd = 198;
+
+/// Handle internal modes before the worker starts Tokio or registers with iii.
+pub fn internal_main() -> Option<ExitCode> {
+    // `netns-run` must see its private argument before any thread or runtime starts.
+    if let Some(code) = netns_run::inner_main() {
+        return Some(code);
+    }
+
+    let mut args = std::env::args_os();
+    let _program = args.next();
+    match args.next().as_deref() {
+        Some(mode) if mode == OsStr::new(WRAPPER_MODE) => Some(run_wrapper(args.collect())),
+        Some(mode) if mode == OsStr::new(EXEC_MODE) => Some(run_exec(args.collect())),
+        _ => None,
+    }
+}
+
+/// Arguments and inherited descriptor mapping for chromiumoxide's process wrapper.
+#[cfg(target_os = "linux")]
+pub(crate) fn process_wrapper(
+    gate_path: &Path,
+    control_fd: std::os::fd::RawFd,
+) -> Result<ProcessWrapper, String> {
+    let executable = std::env::current_exe()
+        .map_err(|error| format!("cannot locate the browser launcher executable: {error}"))?;
+    Ok(ProcessWrapper {
+        executable,
+        args: vec![
+            WRAPPER_MODE.into(),
+            "--gate-path".into(),
+            gate_path.as_os_str().to_owned(),
+            "--dynamic-fd".into(),
+            CONTROL_FD.to_string().into(),
+        ],
+        inherited_fds: vec![(control_fd, CONTROL_FD)],
+    })
+}
+
+fn run_wrapper(args: Vec<OsString>) -> ExitCode {
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = args;
+        eprintln!("browser: confined Chromium launches require Linux");
+        ExitCode::from(70)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::RawFd;
+        use std::path::PathBuf;
+
+        let parsed = (|| -> Result<(PathBuf, RawFd, Vec<OsString>), String> {
+            let mut args = args.into_iter();
+            let mut gate_path = None;
+            let mut dynamic_fd = None;
+            let mut chromium_args = None;
+            while let Some(arg) = args.next() {
+                match arg.to_str() {
+                    Some("--gate-path") => {
+                        if gate_path.is_some() {
+                            return Err("duplicate --gate-path".to_string());
+                        }
+                        gate_path = args.next().map(PathBuf::from);
+                        if gate_path.is_none() {
+                            return Err("missing --gate-path value".to_string());
+                        }
+                    }
+                    Some("--dynamic-fd") => {
+                        if dynamic_fd.is_some() {
+                            return Err("duplicate --dynamic-fd".to_string());
+                        }
+                        let value = args
+                            .next()
+                            .and_then(|value| value.to_str().map(str::to_owned))
+                            .ok_or_else(|| "missing --dynamic-fd value".to_string())?;
+                        let fd = value.parse::<RawFd>().map_err(|_| {
+                            "--dynamic-fd must be an open descriptor number".to_string()
+                        })?;
+                        if fd <= 2 {
+                            return Err("--dynamic-fd must be above standard error".to_string());
+                        }
+                        dynamic_fd = Some(fd);
+                    }
+                    Some("--") => {
+                        chromium_args = Some(args.collect::<Vec<_>>());
+                        break;
+                    }
+                    _ => return Err("unknown browser launcher argument".to_string()),
+                }
+            }
+            let gate_path = gate_path.ok_or_else(|| "missing --gate-path".to_string())?;
+            let dynamic_fd = dynamic_fd.ok_or_else(|| "missing --dynamic-fd".to_string())?;
+            if !gate_path.is_absolute() {
+                return Err("--gate-path must be absolute".to_string());
+            }
+            let chromium_args = chromium_args
+                .ok_or_else(|| "missing `--` before Chromium arguments".to_string())?;
+            if chromium_args.is_empty() {
+                return Err("missing Chromium executable".to_string());
+            }
+            Ok((gate_path, dynamic_fd, chromium_args))
+        })();
+
+        let (gate_path, dynamic_fd, chromium_args) = match parsed {
+            Ok(parsed) => parsed,
+            Err(error) => {
+                eprintln!("browser: invalid namespace launch request: {error}");
+                return ExitCode::from(70);
+            }
+        };
+        let executable = match std::env::current_exe() {
+            Ok(executable) => executable,
+            Err(error) => {
+                eprintln!("browser: cannot locate namespace launcher executable: {error}");
+                return ExitCode::from(70);
+            }
+        };
+        let mut argv = Vec::with_capacity(chromium_args.len() + 5);
+        argv.push(executable.into_os_string());
+        argv.push(EXEC_MODE.into());
+        argv.push("--gate-path".into());
+        argv.push(gate_path.into_os_string());
+        argv.push("--".into());
+        argv.extend(chromium_args);
+
+        let spec = netns_run::NetnsSpec {
+            nested_userns: true,
+            dynamic_forwards: Some(dynamic_fd),
+            ..netns_run::NetnsSpec::default()
+        };
+        match netns_run::run(&spec, &argv, &[]) {
+            Ok(status) => netns_run::exit_code(status),
+            Err(error) => {
+                let may_have_run = netns_run::may_have_run(&error);
+                eprintln!(
+                    "browser: network namespace launch failed{}: {error}",
+                    if may_have_run {
+                        " after Chromium may have started"
+                    } else {
+                        " before Chromium started"
+                    }
+                );
+                ExitCode::from(70)
+            }
+        }
+    }
+}
+
+fn run_exec(args: Vec<OsString>) -> ExitCode {
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = args;
+        eprintln!("browser: confined Chromium launches require Linux");
+        ExitCode::from(70)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let mut args = args.into_iter();
+        let mut gate_path = None;
+        let mut chromium_args = None;
+        while let Some(arg) = args.next() {
+            match arg.to_str() {
+                Some("--gate-path") if gate_path.is_none() => {
+                    gate_path = args.next().map(PathBuf::from);
+                }
+                Some("--") => {
+                    chromium_args = Some(args.collect::<Vec<_>>());
+                    break;
+                }
+                _ => {
+                    eprintln!("browser: invalid confined Chromium exec arguments");
+                    return ExitCode::from(70);
+                }
+            }
+        }
+        let Some(gate_path) = gate_path.filter(|path| path.is_absolute()) else {
+            eprintln!("browser: missing absolute namespace gate path");
+            return ExitCode::from(70);
+        };
+        let Some(chromium_args) = chromium_args.filter(|args| !args.is_empty()) else {
+            eprintln!("browser: missing Chromium executable");
+            return ExitCode::from(70);
+        };
+        if let Err(error) = crate::network_confinement::report_and_wait(&gate_path) {
+            eprintln!("browser: worker refused the network namespace: {error}");
+            return ExitCode::from(70);
+        }
+        exec_chromium(chromium_args)
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn exec_chromium(mut args: Vec<OsString>) -> ExitCode {
+    use std::os::unix::process::CommandExt;
+
+    let executable = args.remove(0);
+    // Chromium's --remote-debugging-pipe uses fd 3 for commands and fd 4 for responses. The
+    // worker's stdin/stdout pipes are its framed transport; redirect ordinary Chromium stdio
+    // after duplicating them so log text cannot corrupt CDP frames.
+    // SAFETY: only dup2/open/close on this process's inherited stdio descriptors. The inner
+    // launcher passed no descriptor above 2 to this process.
+    unsafe {
+        if libc::dup2(0, 3) < 0 || libc::dup2(1, 4) < 0 {
+            let error = std::io::Error::last_os_error();
+            eprintln!("browser: cannot prepare Chromium's debugging pipe: {error}");
+            return ExitCode::from(70);
+        }
+        let null = libc::open(c"/dev/null".as_ptr(), libc::O_RDWR | libc::O_CLOEXEC);
+        if null < 0 || libc::dup2(null, 0) < 0 || libc::dup2(null, 1) < 0 {
+            let error = std::io::Error::last_os_error();
+            if null >= 0 {
+                libc::close(null);
+            }
+            eprintln!("browser: cannot redirect Chromium's standard streams: {error}");
+            return ExitCode::from(70);
+        }
+        libc::close(null);
+    }
+    let error = std::process::Command::new(&executable).args(&args).exec();
+    eprintln!("browser: cannot execute Chromium {:?}: {error}", executable);
+    ExitCode::from(if error.kind() == std::io::ErrorKind::NotFound {
+        127
+    } else {
+        126
+    })
+}

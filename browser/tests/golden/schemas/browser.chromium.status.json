@@ -1,6 +1,6 @@
 {
   "function_id": "browser::chromium::status",
-  "description": "Whether this machine has a Chromium the worker can launch: the binary, its version, where it came from (config, $CHROME, a system install, the copy browser::chromium::install downloaded, or a Playwright/Puppeteer cache), every place searched, whether a download is available here, and the latest install job. Read-only; never starts a browser.",
+  "description": "Whether this machine has a Chromium the worker can launch: the binary, its version, where it came from (config, $CHROME, a system install, the copy browser::chromium::install downloaded, or a Playwright/Puppeteer cache), every place searched, whether a download is available here, the configured Chrome for Testing version pin, and the latest install job. Read-only; never starts a browser.",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "title": "ChromiumStatusInput",
@@ -14,10 +14,25 @@
       "engine",
       "found",
       "install",
+      "network_confinement",
       "scrapling_compat_supported",
       "searched"
     ],
     "properties": {
+      "configured_sha256": {
+        "description": "Configured SHA-256 of the platform archive for that pin.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "configured_version": {
+        "description": "Configured Chrome for Testing install pin, independent of the binary selected by the executable resolver.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "engine": {
         "description": "The configured interactive engine (`chromium`, `lightpanda`, or `obscura`). Scrapling's browser tiers use Chromium either way.",
         "type": "string"
@@ -29,6 +44,13 @@
       "install": {
         "$ref": "#/definitions/InstallSupport"
       },
+      "installed_sha256": {
+        "description": "SHA-256 recorded for the managed Chrome for Testing install, when one is present.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "job": {
         "description": "This worker's latest install job, running or finished.",
         "anyOf": [
@@ -37,6 +59,14 @@
           },
           {
             "type": "null"
+          }
+        ]
+      },
+      "network_confinement": {
+        "description": "The launcher's observed state for the running Chromium. This is inactive with reason `not running` when no confined Chromium process is alive.",
+        "allOf": [
+          {
+            "$ref": "#/definitions/NetworkConfinement"
           }
         ]
       },
@@ -186,6 +216,59 @@
           "supported": {
             "description": "A Chrome for Testing build exists for this platform.",
             "type": "boolean"
+          }
+        }
+      },
+      "InterfaceState": {
+        "type": "object",
+        "required": [
+          "has_address",
+          "name",
+          "up"
+        ],
+        "properties": {
+          "has_address": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "up": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "NetworkConfinement": {
+        "description": "A safe, address-free summary for `browser::doctor` and `browser::chromium::status`.",
+        "type": "object",
+        "required": [
+          "active",
+          "interfaces",
+          "routes"
+        ],
+        "properties": {
+          "active": {
+            "type": "boolean"
+          },
+          "interfaces": {
+            "type": "array",
+            "items": {
+              "$ref": "#/definitions/InterfaceState"
+            }
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "routes": {
+            "description": "Interface names that have at least one route; route prefixes are omitted.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         }
       },

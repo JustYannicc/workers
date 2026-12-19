@@ -7,6 +7,7 @@
 import {
   Badge,
   Button,
+  Column,
   createEffect,
   createMemo,
   createSignal,
@@ -124,19 +125,27 @@ export function RootPage() {
         </Show>
       }
       top={
-        <Show when={ready() && listError()}>
-          <StatusPanel
-            testTag="list-error"
-            variant="alert"
-            headline="Couldn't read the tabs"
-            detail={listError()}
-            action={
-              <Button testTag="list-retry" small enabled={online()} onPress={() => void refresh()}>
-                Retry
-              </Button>
-            }
-          />
-        </Show>
+        <Column gap={8}>
+          <Show when={ready() && chromium.status()?.configured_version}>
+            <Text testTag="chromium-version-pin" role="micro" tone="muted">
+              Installed {chromium.status()?.version ?? 'version unknown'} · configured pin{' '}
+              {chromium.status()?.configured_version}
+            </Text>
+          </Show>
+          <Show when={ready() && listError()}>
+            <StatusPanel
+              testTag="list-error"
+              variant="alert"
+              headline="Couldn't read the tabs"
+              detail={listError()}
+              action={
+                <Button testTag="list-retry" small enabled={online()} onPress={() => void refresh()}>
+                  Retry
+                </Button>
+              }
+            />
+          </Show>
+        </Column>
       }
     >
       <Show when={ready()} fallback={<ChromiumSetup chromium={chromium} />}>
