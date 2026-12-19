@@ -1,8 +1,9 @@
 name: netns-run-linux
 
 # The netns-run crate's Linux proof, on a disposable hosted runner: the crate's tests with every
-# Linux test required to reach its end, each fix's test failing on the crate before that fix,
-# the tailscale crate's tests and clippy on both, and egress-run's escapes scenario.
+# Linux test required to reach its end, each fix's test failing on the code of the commit before
+# that fix (its base), the tailscale crate's tests and clippy on both, and egress-run's escapes
+# scenario.
 # The runner is the only place these run with the host settings they need; nothing here touches
 # a tree the job did not make, beyond the runner's own sysctls, kernel modules and cgroup.
 #
@@ -30,7 +31,7 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-          # The crate before the fixes, for the demonstrations.
+          # The commits each demonstrated fix must fail on.
           fetch-depth: 0
       - name: Host settings the namespaces need (a disposable runner only)
         run: |
@@ -46,7 +47,7 @@ jobs:
           uname -a; id; cat /proc/sys/dev/tty/legacy_tiocsti 2>/dev/null || true
       - name: Rust toolchain (rust-toolchain.toml)
         run: rustup show active-toolchain || rustup toolchain install
-      - name: netns-run's tests, and each fix failing before it
+      - name: netns-run's and the launcher's demonstrated tests, each failing on its base
         env:
           LOGS: ${{ runner.temp }}/netns-run-logs
           # Once the demonstrations that need a plain host have run: the tunnel modules, whose
@@ -57,7 +58,7 @@ jobs:
           mkdir -p "$LOGS"
           # Into the job's delegated cgroup, so the test's own cgroup is made under it.
           echo $$ | sudo tee /sys/fs/cgroup/netns-run-proof/cgroup.procs >/dev/null
-          crates/netns-run/ci/linux-proof.sh 6c5089bb5 a6050c508
+          crates/netns-run/ci/linux-proof.sh
       - name: Unload the tunnel modules (the escapes scenario expects only lo)
         if: always()
         run: |
