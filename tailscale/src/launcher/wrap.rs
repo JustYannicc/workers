@@ -8,6 +8,12 @@
 //! the launcher runs it with `sh -c`, exactly as Compose would have. The launcher refuses
 //! more than one argument after `--` (exit 64) rather than guess at a line the shell has already
 //! taken apart.
+//!
+//! Each wrap starts with `exec`: some shells (Debian's dash among them) do not replace
+//! themselves with the last command of `sh -c`, so without it Compose's shell would stay as one
+//! more process above the launcher. With it, the launcher takes Compose's shell's place, and a
+//! worker run in place ends at the same depth as without the wrap: one `sh -c '<run line>'`,
+//! then the worker.
 
 use std::path::Path;
 
@@ -21,8 +27,8 @@ pub fn shell_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''"))
 }
 
-/// The run line Compose runs for a routed or unrouted worker: `<launcher> egress-run
-/// --assignments '<file>' [--mask '<path>']… -- '<run line>'`.
+/// The run line Compose runs for a worker the assignments file decides: `exec <launcher>
+/// egress-run --assignments '<file>' [--mask '<path>']… -- '<run line>'`.
 pub fn wrap_run_line(
     launcher: &str,
     assignments: &Path,
@@ -30,7 +36,7 @@ pub fn wrap_run_line(
     run_line: &str,
 ) -> String {
     let mut out = format!(
-        "{} egress-run --assignments {}",
+        "exec {} egress-run --assignments {}",
         shell_quote(launcher),
         shell_quote(&assignments.to_string_lossy())
     );
@@ -43,11 +49,11 @@ pub fn wrap_run_line(
     out
 }
 
-/// The tailscale worker's own run line: `<launcher> egress-run --self -- '<run line>'`, which runs
-/// in place without reading the file, so its Compose key never has to match a name.
+/// The tailscale worker's own run line: `exec <launcher> egress-run --self -- '<run line>'`,
+/// which runs in place without reading the file, so its Compose key never has to match a name.
 pub fn wrap_own_run_line(launcher: &str, run_line: &str) -> String {
     format!(
-        "{} egress-run --self -- {}",
+        "exec {} egress-run --self -- {}",
         shell_quote(launcher),
         shell_quote(run_line)
     )
@@ -69,11 +75,11 @@ mod tests {
                 &[Path::new("/home/me/.ssh")],
                 "cd app && node -e 'go()'"
             ),
-            "'workers/tailscale/tailscale' egress-run --assignments '/srv/data/tailscale/egress-assignments.json' --mask '/home/me/.ssh' -- 'cd app && node -e '\\''go()'\\'''"
+            "exec 'workers/tailscale/tailscale' egress-run --assignments '/srv/data/tailscale/egress-assignments.json' --mask '/home/me/.ssh' -- 'cd app && node -e '\\''go()'\\'''"
         );
         assert_eq!(
             wrap_own_run_line("./tailscale", "./tailscale --config x.yaml"),
-            "'./tailscale' egress-run --self -- './tailscale --config x.yaml'"
+            "exec './tailscale' egress-run --self -- './tailscale --config x.yaml'"
         );
     }
 
