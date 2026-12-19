@@ -177,9 +177,10 @@ code=$?
 cat >"$HOME/no-userns.py" <<'PY'
 import ctypes, os, sys
 libc = ctypes.CDLL(None, use_errno=True)
+# Read before the new namespace, where they would read as the overflow ids until mapped.
+uid, gid = os.geteuid(), os.getegid()
 if libc.unshare(0x10000000) != 0:
     raise SystemExit(f"unshare: {os.strerror(ctypes.get_errno())}")
-uid, gid = os.geteuid(), os.getegid()
 for path, text in (("setgroups", "deny"), ("uid_map", f"{uid} {uid} 1"), ("gid_map", f"{gid} {gid} 1")):
     with open(f"/proc/self/{path}", "w") as f:
         f.write(text)
