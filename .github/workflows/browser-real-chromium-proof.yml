@@ -116,6 +116,10 @@ jobs:
           echo "$RUNNER_TEMP/iii-0.27.1" >> "$GITHUB_PATH"
           echo 'BROWSER_TEST_LAN_ADDRESS=198.18.0.2' >> "$GITHUB_ENV"
           echo 'BROWSER_TEST_REQUIRE_MARKERS=1' >> "$GITHUB_ENV"
+          # The launcher masks /tmp inside Chromium's namespace, so the test
+          # data directories (std::env::temp_dir) must live elsewhere.
+          install -d -m 0700 "$RUNNER_TEMP/browser-tmp"
+          echo "TMPDIR=$RUNNER_TEMP/browser-tmp" >> "$GITHUB_ENV"
 
       - name: Check that the browser compiles for Linux, tests included
         run: cargo check --locked --manifest-path browser/Cargo.toml --all-targets --target x86_64-unknown-linux-gnu

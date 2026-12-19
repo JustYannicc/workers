@@ -414,7 +414,10 @@ take precedence over the managed download.
 Set `BROWSER_TEST_CHROMIUM` to an absolute Chromium executable path to run the
 real-browser integration tests against a chosen build. After installing or
 changing Chromium, run the filter integration tests again and keep the printed
-version line with the result.
+version line with the result. On Linux, run them with `TMPDIR` pointing outside
+`/tmp` (for example a private directory under your home): the tests keep each
+run's browser profile under the temporary directory, and the launcher hides
+`/tmp` inside Chromium's network namespace, so it refuses a profile there.
 
 Which binary launches is decided by one resolver, shared by sessions,
 `browser::doctor`, `browser::chromium::status` and the scraping browser
