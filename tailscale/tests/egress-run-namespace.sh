@@ -18,8 +18,9 @@
 #
 # Docker's default seccomp profile refuses unprivileged user namespaces, so the container runs
 # with `seccomp=unconfined`, and Docker's masks over /proc keep a namespace from mounting a /proc
-# of its own, so it runs with `systempaths=unconfined`; the commands themselves run as an
-# ordinary user. Cargo's registry and target folder are kept in two Docker volumes
+# of its own, so it runs with `systempaths=unconfined`; where AppArmor confines containers
+# (Ubuntu), Docker's profile refuses the namespace's own mounts, so `apparmor=unconfined`. No
+# capability is added, and the commands themselves run as an ordinary user. Cargo's registry and target folder are kept in two Docker volumes
 # (iii-tailscale-egress-run-*) between runs; `docker volume rm` them to start clean.
 set -eu
 
@@ -30,6 +31,7 @@ image=docker.io/library/rust:1-bookworm@sha256:e8e9a26557403bec5a37ba8b0c3f57ec0
 exec docker run --rm --platform linux/amd64 \
   --security-opt seccomp=unconfined \
   --security-opt systempaths=unconfined \
+  --security-opt apparmor=unconfined \
   -v "$repo/tailscale:/src/tailscale:ro" \
   -v "$repo/crates:/src/crates:ro" \
   -v iii-tailscale-egress-run-registry:/usr/local/cargo/registry \

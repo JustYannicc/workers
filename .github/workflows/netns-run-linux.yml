@@ -1,0 +1,80 @@
+name: netns-run-linux
+
+# The netns-run crate's Linux proof, on a disposable hosted runner: the crate's tests with every
+# Linux test required to reach its end, each security fix's test failing on the crate before
+# the fixes, the tailscale crate's tests and clippy on both, and egress-run's escapes scenario.
+# The runner is the only place these run with the host settings they need; nothing here touches
+# a tree the job did not make, beyond the runner's own sysctls.
+
+on:
+  push:
+    branches: [tailscale/netns-run]
+    paths:
+      - 'crates/netns-run/**'
+      - 'tailscale/**'
+      - '.github/workflows/netns-run-linux.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  netns-run:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          # The crate before the fixes, for the demonstrations.
+          fetch-depth: 0
+      - name: Host settings the namespaces need
+        run: |
+          # Ubuntu 24.04 refuses unprivileged user namespaces through AppArmor by default.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          # TIOCSTI on, as on older kernels, so the terminal test shows the injection itself on
+          # the crate before the fixes; the fixed crate is shown safe with it on.
+          sudo sysctl -w dev.tty.legacy_tiocsti=1 || echo "no legacy_tiocsti here"
+          # A cgroup of the job's own, delegated to the runner's user, for the cgroup test to
+          # make its cgroup in.
+          sudo mkdir /sys/fs/cgroup/netns-run-proof
+          sudo chown -R "$(id -u):$(id -g)" /sys/fs/cgroup/netns-run-proof
+          uname -a; id; cat /proc/sys/dev/tty/legacy_tiocsti 2>/dev/null || true
+      - name: Rust toolchain (rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: netns-run's tests, and each fix failing before it
+        env:
+          LOGS: ${{ runner.temp }}/netns-run-logs
+        run: |
+          mkdir -p "$LOGS"
+          # Into the job's delegated cgroup, so the test's own cgroup is made under it.
+          echo $$ | sudo tee /sys/fs/cgroup/netns-run-proof/cgroup.procs >/dev/null
+          crates/netns-run/ci/linux-proof.sh 6c5089bb5
+      - name: netns-run's clippy
+        working-directory: crates/netns-run
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: tailscale's tests and clippy
+        working-directory: tailscale
+        env:
+          SKIP_UI_BUILD: '1'
+          CARGO_PROFILE_DEV_DEBUG: '0'
+          CARGO_PROFILE_TEST_DEBUG: '0'
+          CARGO_INCREMENTAL: '0'
+        run: |
+          # The page is embedded at build time and not needed here.
+          if [ ! -f ui/dist/page.js ]; then
+            mkdir -p ui/dist
+            echo 'export {};' >ui/dist/page.js
+            echo '[data-iii-ui="tailscale"]{}' >ui/dist/styles.css
+          fi
+          cargo test --locked
+          cargo clippy --locked --all-targets -- -D warnings
+      - name: egress-run's escapes scenario (in the runner's own Docker)
+        run: tailscale/tests/egress-run-namespace.sh
+      - name: Keep the logs
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: netns-run-logs
+          path: ${{ runner.temp }}/netns-run-logs
+          if-no-files-found: ignore
