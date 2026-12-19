@@ -1,10 +1,14 @@
 name: netns-run-linux
 
 # The netns-run crate's Linux proof, on a disposable hosted runner: the crate's tests with every
-# Linux test required to reach its end, each security fix's test failing on the crate before
-# the fixes, the tailscale crate's tests and clippy on both, and egress-run's escapes scenario.
+# Linux test required to reach its end, each fix's test failing on the crate before that fix,
+# the tailscale crate's tests and clippy on both, and egress-run's escapes scenario.
 # The runner is the only place these run with the host settings they need; nothing here touches
-# a tree the job did not make, beyond the runner's own sysctls.
+# a tree the job did not make, beyond the runner's own sysctls, kernel modules and cgroup.
+#
+# Those host settings are for a disposable hosted runner only, which is thrown away after the
+# job: they loosen the host (unprivileged user namespaces past AppArmor, TIOCSTI on, tunnel
+# modules loaded). Never apply them to a machine that is kept.
 
 on:
   push:
@@ -28,7 +32,7 @@ jobs:
           persist-credentials: false
           # The crate before the fixes, for the demonstrations.
           fetch-depth: 0
-      - name: Host settings the namespaces need
+      - name: Host settings the namespaces need (a disposable runner only)
         run: |
           # Ubuntu 24.04 refuses unprivileged user namespaces through AppArmor by default.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
@@ -45,11 +49,20 @@ jobs:
       - name: netns-run's tests, and each fix failing before it
         env:
           LOGS: ${{ runner.temp }}/netns-run-logs
+          # Once the demonstrations that need a plain host have run: the tunnel modules, whose
+          # fallback devices (down, no address) every new network namespace then holds, and
+          # veth, which the namespace check's own tests make a pair of.
+          NETNS_RUN_FALLBACK_SETUP: 'for m in sit ipip ip6_tunnel ip_gre veth; do sudo modprobe "$m" || echo "no $m"; done'
         run: |
           mkdir -p "$LOGS"
           # Into the job's delegated cgroup, so the test's own cgroup is made under it.
           echo $$ | sudo tee /sys/fs/cgroup/netns-run-proof/cgroup.procs >/dev/null
-          crates/netns-run/ci/linux-proof.sh 6c5089bb5
+          crates/netns-run/ci/linux-proof.sh 6c5089bb5 a6050c508
+      - name: Unload the tunnel modules (the escapes scenario expects only lo)
+        if: always()
+        run: |
+          sudo modprobe -r sit ipip ip6_tunnel ip_gre || true
+          unshare --user --map-root-user --net cat /proc/net/dev | tail -n +3 | cut -d: -f1
       - name: netns-run's clippy
         working-directory: crates/netns-run
         run: cargo clippy --locked --all-targets -- -D warnings
