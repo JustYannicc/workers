@@ -5,7 +5,7 @@ set -euo pipefail
 
 mkdir -p /work/crates
 tar -C /src --exclude='tailscale/target' --exclude='*/node_modules' \
-  -cf - tailscale crates/console-ui crates/config-client | tar -C /work -xf -
+  -cf - tailscale crates/console-ui crates/config-client crates/netns-run | tar -C /work -xf -
 cd /work/tailscale
 # The page is embedded at build time and not needed here; stand-ins when it was never built.
 if [ ! -f ui/dist/page.js ]; then

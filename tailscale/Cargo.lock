@@ -952,6 +952,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "netns-run"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "tokio",
+]
+
+[[package]]
 name = "ntapi"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1696,6 +1704,7 @@ dependencies = [
  "iii-console-ui",
  "iii-sdk",
  "libc",
+ "netns-run",
  "qrcode",
  "reqwest",
  "schemars",

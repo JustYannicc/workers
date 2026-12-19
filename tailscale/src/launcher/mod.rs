@@ -13,21 +13,14 @@
 //! - A file it cannot read, an assignment it cannot follow, no `III_WORKER_NAME`: it refuses to
 //!   start (exit 78), and never starts the worker unrouted.
 //! - Assigned: the run line runs in user, network, mount, IPC, UTS and pid namespaces of its own
-//!   ([`netns`], Linux), whose only reachable addresses are the engine's port and the worker's
-//!   proxy front, which sends each connection to an allowed destination or the route's gate
-//!   ([`front`]).
+//!   ([`netns`], Linux, made by the `netns-run` crate), whose only reachable addresses are the
+//!   engine's port and the worker's proxy front, which sends each connection to an allowed
+//!   destination or the route's gate ([`front`]).
 
-#[cfg(target_os = "linux")]
-mod channel;
-#[cfg(target_os = "linux")]
-mod confine;
 pub mod front;
 mod gate_owner;
 #[cfg(target_os = "linux")]
 mod netns;
-// Its tests run on any Unix.
-#[cfg(all(unix, any(target_os = "linux", test)))]
-mod process;
 #[cfg(unix)]
 mod sigmask;
 pub mod wrap;
@@ -71,38 +64,6 @@ pub struct RunArgs {
     #[arg(long = "mask", value_name = "PATH")]
     pub masks: Vec<PathBuf>,
     /// The run line, as ONE argument, run with `sh -c`.
-    #[arg(required = true, num_args = 1.., trailing_var_arg = true, allow_hyphen_values = true)]
-    pub command: Vec<String>,
-}
-
-/// What the outer launcher hands the one inside the namespace.
-#[derive(clap::Args, Debug)]
-pub struct InnerArgs {
-    /// The inherited socket to the outer launcher.
-    #[arg(long)]
-    pub channel: i32,
-    /// The inherited standard error the worker writes to.
-    #[arg(long)]
-    pub stderr: i32,
-    /// The engine's port, served on the namespace's loopback.
-    #[arg(long)]
-    pub engine: u16,
-    /// The worker's SOCKS5 proxy port, served on the namespace's loopback.
-    #[arg(long)]
-    pub socks5: u16,
-    /// The worker's HTTP proxy port, served on the namespace's loopback.
-    #[arg(long)]
-    pub http: u16,
-    /// Paths to hide besides the built-in ones.
-    #[arg(long = "mask")]
-    pub masks: Vec<PathBuf>,
-    /// The signal mask the outer launcher was started with, as bits, for the worker.
-    #[arg(long, default_value_t = 0)]
-    pub sigmask: u64,
-    /// Which of SIGTERM, SIGINT, SIGHUP and SIGQUIT the outer launcher was started ignoring, as
-    /// bits, ignored again in the worker.
-    #[arg(long, default_value_t = 0)]
-    pub ignored: u64,
     #[arg(required = true, num_args = 1.., trailing_var_arg = true, allow_hyphen_values = true)]
     pub command: Vec<String>,
 }
@@ -244,19 +205,16 @@ pub struct Routed {
     /// The built-in masks aside: the routes' state, the assignments file's folder, `--mask`.
     pub masks: Vec<PathBuf>,
     pub line: String,
-    /// The signal mask the launcher was started with, for the worker ([`sigmask`]).
-    pub sigmask: u64,
-    /// The handled signals the launcher was started ignoring, for the worker ([`sigmask`]).
-    pub ignored: u64,
 }
 
 /// `tailscale egress-run`.
 pub fn run(args: RunArgs) -> ExitCode {
-    // Read first, while they are what the launcher was started with.
+    // Read first, while it is what the launcher was started with. A routed worker gets it, and
+    // the ignored signals, from `netns-run`, which reads both as it starts.
     #[cfg(unix)]
-    let (mask, ignored) = (sigmask::current(), sigmask::ignored());
+    let mask = sigmask::current();
     #[cfg(not(unix))]
-    let (mask, ignored) = (0, 0);
+    let mask = 0;
     let line = match one_line(&args.command) {
         Ok(line) => line.to_string(),
         Err(reason) => {
@@ -342,8 +300,6 @@ pub fn run(args: RunArgs) -> ExitCode {
         assignments: path,
         masks,
         line,
-        sigmask: mask,
-        ignored,
     })
 }
 
@@ -359,18 +315,6 @@ fn routed(routed: Routed) -> ExitCode {
         routed.worker, routed.way.route
     ));
     ExitCode::from(EXIT_REFUSED)
-}
-
-/// `tailscale egress-run-inner`, which the outer launcher starts inside the namespace.
-#[cfg(target_os = "linux")]
-pub fn run_inner(args: InnerArgs) -> ExitCode {
-    netns::run_inner(args)
-}
-
-#[cfg(not(target_os = "linux"))]
-pub fn run_inner(_: InnerArgs) -> ExitCode {
-    say("egress-run-inner runs only inside the namespace egress-run makes on Linux");
-    ExitCode::from(EXIT_SETUP)
 }
 
 /// Replaces this process with the run line, with the signal mask the launcher was started with

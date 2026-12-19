@@ -18,6 +18,7 @@ path = "src/main.rs"
 [dependencies]
 iii-sdk = "=0.27.0"
 iii-console-ui = { path = "../crates/console-ui" }
+netns-run = { path = "../crates/netns-run" }
 arc-swap = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "signal", "time", "io-util", "sync", "net"] }
 serde = { version = "1", features = ["derive"] }

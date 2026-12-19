@@ -37,18 +37,44 @@ enum Mode {
     /// `tailscale egress-run --assignments <file> -- '<run line>'` (the run line as ONE
     /// argument, run with `sh -c`), or `--self` for the tailscale worker's own run line.
     EgressRun(launcher::RunArgs),
-    /// The half of `egress-run` that runs inside the namespace.
-    #[command(hide = true)]
-    EgressRunInner(launcher::InnerArgs),
+    /// Run a command in new user, network, mount, pid, IPC and UTS namespaces (Linux) that reach
+    /// nothing but the given loopback ports, each forwarded out:
+    /// `tailscale netns-run [--nested-userns] [--mask PATH]... [--forward
+    /// 127.0.0.1:PORT=unix:/path|fd:N|tcp:HOST:PORT]... -- ARGV...`. Exits as the command did,
+    /// or 64, 69, 70 or 78 having run nothing.
+    #[command(disable_help_flag = true)]
+    NetnsRun {
+        #[arg(num_args = 0.., trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<std::ffi::OsString>,
+    },
+}
+
+/// The arguments after `tailscale netns-run`, taken before clap so `--` reaches the command
+/// line of `netns-run` as given.
+fn netns_run_args(
+    mut args: impl Iterator<Item = std::ffi::OsString>,
+) -> Option<Vec<std::ffi::OsString>> {
+    args.next();
+    (args.next()? == "netns-run").then(|| args.collect())
 }
 
 fn main() -> Result<std::process::ExitCode> {
+    // First: inside a namespace `egress-run` or `netns-run` made, this binary is the launcher's
+    // half there.
+    if let Some(code) = netns_run::inner_main() {
+        return Ok(code);
+    }
+    if let Some(args) = netns_run_args(std::env::args_os()) {
+        return Ok(netns_run::cli::main("tailscale netns-run", args));
+    }
     // Parsed before anything else, and before the environment is touched: `egress-run` hands
     // the command the environment it was given.
     let cli = Cli::parse();
     match cli.mode {
         Some(Mode::EgressRun(args)) => return Ok(launcher::run(args)),
-        Some(Mode::EgressRunInner(args)) => return Ok(launcher::run_inner(args)),
+        Some(Mode::NetnsRun { args }) => {
+            return Ok(netns_run::cli::main("tailscale netns-run", args));
+        }
         None => {}
     }
     // Function payloads stay out of the engine's traces: they hold this node's peers, its
@@ -242,5 +268,49 @@ mod tests {
         );
         assert!(Cli::try_parse_from(["tailscale", "egress-run"]).is_err());
         assert!(Cli::try_parse_from(["tailscale"]).unwrap().mode.is_none());
+    }
+
+    #[test]
+    fn netns_run_hands_its_arguments_over_as_given() {
+        let args = |list: &[&str]| {
+            list.iter()
+                .map(std::ffi::OsString::from)
+                .collect::<Vec<_>>()
+        };
+        let given = args(&[
+            "tailscale",
+            "netns-run",
+            "--forward",
+            "127.0.0.1:8080=fd:3",
+            "--",
+            "curl",
+            "--",
+            "x",
+        ]);
+        assert_eq!(
+            super::netns_run_args(given.into_iter()),
+            Some(args(&[
+                "--forward",
+                "127.0.0.1:8080=fd:3",
+                "--",
+                "curl",
+                "--",
+                "x"
+            ]))
+        );
+        assert_eq!(
+            super::netns_run_args(args(&["tailscale", "--", "true"]).into_iter()),
+            None
+        );
+        let (spec, argv) = netns_run::cli::parse(args(&[
+            "--nested-userns",
+            "--forward",
+            "127.0.0.1:8080=unix:/run/a.sock",
+            "--",
+            "true",
+        ]))
+        .unwrap();
+        assert!(spec.nested_userns);
+        assert_eq!(argv, args(&["true"]));
     }
 }
