@@ -290,6 +290,19 @@ pub fn run(
         if let Some(relay) = relay {
             let _ = tokio::time::timeout(Duration::from_secs(2), relay).await;
         }
+        // The namespace ended before it was ready: why it said so may still be crossing, behind
+        // the end the wait saw first. It is read until the channel closes, which it does once
+        // nothing inside is left.
+        if inner_pid.is_none() && failed.is_none() && refused.is_none() {
+            while let Ok(Some(event)) =
+                tokio::time::timeout(Duration::from_secs(2), events.recv()).await
+            {
+                if let Event::Failed(reason) = event {
+                    failed = Some(reason);
+                    break;
+                }
+            }
+        }
         if let Some(reason) = refused {
             return (
                 Err(setup(
