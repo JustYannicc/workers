@@ -126,6 +126,7 @@ demos=(
   'plain|07e9ce6fc|tailscale|egress_assignments|a_fresh_refusal_for_the_same_reason_is_not_taken_as_restarted|fresh-refusal-unmarked|the fresh refusal was taken for the one restarted'
   'plain|07e9ce6fc|tailscale|egress_assignments|a_refusal_restart_whose_note_cannot_be_written_is_asked_once|mark-failed-guard|asked again on every pass'
   'plain|07e9ce6fc|tailscale|egress_run_in_place|a_worker_name_that_is_no_worker_name_records_nothing_outside_the_folder|worker-name-path|a record was written outside the folder'
+  'plain|f690714f1|tailscale|egress_assignments|a_retired_ports_future_since_is_read_as_now_and_listed|future-time-clamped|the future time is not listed'
 )
 
 # `cargo test` of one test, by TARGET and NAME, in the crate's folder under ROOT.
