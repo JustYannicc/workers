@@ -22,6 +22,7 @@ use serde_json::json;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
+use super::ProblemKind;
 use super::file::{self, AssignmentsFile};
 use super::loosened::{self, Callers};
 use super::retired::{self, Holders, Role};
@@ -226,12 +227,18 @@ impl LaunchFile {
         };
         let mut next = AssignmentsFile::from_settings(settings, state_root);
         next.state_root_id = id;
+        // `settings` leaves the held-back routes out, so their assignments read as naming a
+        // route that does not exist; one that cannot be followed for another reason (listed in
+        // `egress.unroutable`, say) keeps it.
         for (worker, assignment) in &mut next.assignments {
-            if let Some(why) = held.get(&assignment.route) {
+            if matches!(assignment.error_kind, None | Some(ProblemKind::NoSuchRoute))
+                && let Some(why) = held.get(&assignment.route)
+            {
                 assignment.error = Some(format!(
                     "egress.assignments.{worker}: egress route `{}` is held back: {why}",
                     assignment.route
                 ));
+                assignment.error_kind = Some(ProblemKind::HeldBack);
             }
         }
         if self.written.lock().unwrap().as_ref() == Some(&next) {

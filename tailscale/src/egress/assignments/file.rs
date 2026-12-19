@@ -14,7 +14,8 @@
 //!   "assignments": {
 //!     "scraper": { "route": "home", "on_down": "direct", "allow_direct": ["db.internal:5432"] },
 //!     "mailer": { "route": "gone", "on_down": "fail",
-//!                 "error": "egress.assignments.mailer: egress route `gone` does not exist" }
+//!                 "error": "egress.assignments.mailer: egress route `gone` does not exist",
+//!                 "error_kind": "no_such_route" }
 //!   }
 //! }
 //! ```
@@ -29,9 +30,13 @@
 //! `direct` is there only for a route some worker uses with `on_down: direct`. `state_root` is
 //! where the routes keep their daemons' state and LocalAPI sockets, which the launcher masks in
 //! every routed worker's namespace; a file without it is not an assignments file.
-//! `state_root_id` is that folder's device and inode as the worker found it: the launcher
-//! refuses a routed worker when the folder there now is another, or the file does not say. An assignment
-//! with an `error` cannot be followed, and the launcher refuses that worker.
+//! `state_root_id` is that folder's device and inode as the worker found it: when the folder
+//! there now is another, or the file does not say, the launcher of a routed worker waits for a
+//! file that does, as for a missing file, and a change of it restarts every routed worker. An
+//! assignment with an `error` cannot be followed, and the launcher refuses that worker;
+//! `error_kind` says which rule it breaks ([`ProblemKind`]), so a launcher started with
+//! `--unrouted` tells a worker listed in `egress.unroutable` (which it starts) from every other
+//! (which it refuses) without reading the message.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
@@ -40,7 +45,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 pub use super::retired::RetiredPort;
-use super::{WhenDown, problem};
+use super::{ProblemKind, WhenDown, diagnose};
 use crate::egress::config::EgressConfig;
 
 pub const FILE_NAME: &str = "egress-assignments.json";
@@ -91,6 +96,10 @@ pub struct FileAssignment {
     /// Why it cannot be followed; the launcher refuses the worker.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Which rule `error` says it breaks. Left out with no `error`, and by a worker from before
+    /// it was written, whose errors an `--unrouted` launcher refuses all alike.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_kind: Option<ProblemKind>,
 }
 
 /// How an assigned worker leaves: its route, the gate ports it uses, its direct allowances.
@@ -161,11 +170,13 @@ impl AssignmentsFile {
             .assignments
             .iter()
             .map(|(worker, a)| {
+                let problem = diagnose(config, worker, a);
                 let entry = FileAssignment {
                     route: a.route.clone(),
                     on_down: a.on_down,
                     allow_direct: a.allow_direct.clone(),
-                    error: problem(config, worker, a),
+                    error_kind: problem.as_ref().map(|p| p.kind),
+                    error: problem.map(|p| p.message),
                 };
                 (worker.clone(), entry)
             })
@@ -224,8 +235,18 @@ impl AssignmentsFile {
         }))
     }
 
+    /// Whether `worker`'s assignment cannot be followed because it is listed in
+    /// `egress.unroutable`: the one assignment a launcher started with `--unrouted` starts.
+    pub fn listed_unroutable(&self, worker: &str) -> bool {
+        self.assignments
+            .get(worker)
+            .is_some_and(|a| a.error.is_some() && a.error_kind == Some(ProblemKind::Unroutable))
+    }
+
     /// The workers whose way out differs between `before` and `self`: assigned, unassigned,
-    /// moved to another route or `on_down`, or whose route's ports changed.
+    /// moved to another route or `on_down`, whose route's ports changed, or, for a routed one,
+    /// whose routes' state folder moved or is recorded as another (`state_root_id`), since its
+    /// launcher waits for a file that records the folder it finds.
     pub fn changed_workers(&self, before: Option<&AssignmentsFile>) -> Vec<String> {
         let empty = AssignmentsFile::default();
         let before = before.unwrap_or(&empty);
@@ -238,11 +259,15 @@ impl AssignmentsFile {
             .into_iter()
             .filter(|worker| {
                 // The way out it is started with: a route's fallback gates appearing moves no
-                // worker that does not use them; a moved state root moves every routed worker.
+                // worker that does not use them; a moved or newly recorded state root moves
+                // every routed worker.
                 let way = |file: &AssignmentsFile| {
                     let way = file.way_out(worker);
                     let routed = matches!(way, Some(Ok(_)));
-                    (way, routed.then(|| file.state_root.clone()))
+                    (
+                        way,
+                        routed.then(|| (file.state_root.clone(), file.state_root_id)),
+                    )
                 };
                 way(self) != way(before)
             })
@@ -371,6 +396,17 @@ mod tests {
             text["assignments"]["mailer"]["error"],
             "egress.assignments.mailer: egress route `home` does not exist"
         );
+        assert_eq!(text["assignments"]["mailer"]["error_kind"], "no_such_route");
+        assert!(!file.listed_unroutable("mailer"));
+        config
+            .unroutable
+            .insert("mailer".into(), "serves loopback".into());
+        let listed = from(&config);
+        assert!(listed.listed_unroutable("mailer"));
+        assert_eq!(
+            serde_json::to_value(&listed).unwrap()["assignments"]["mailer"]["error_kind"],
+            "unroutable"
+        );
         assert_eq!(text["state_root"], "/state");
         let error = file.way_out("mailer").unwrap().unwrap_err();
         assert!(
@@ -428,6 +464,19 @@ mod tests {
         config.assignments.get_mut("scraper").unwrap().allow_direct = vec!["10.0.0.5:22".into()];
         let allowed = from(&config);
         assert_eq!(allowed.changed_workers(Some(&moved)), vec!["scraper"]);
+        // The state folder recorded for the first time, or as another: every routed worker.
+        let mut recorded = allowed.clone();
+        recorded.state_root_id = Some(FileId { dev: 1, ino: 2 });
+        assert_eq!(
+            recorded.changed_workers(Some(&allowed)),
+            vec!["fetcher", "scraper"]
+        );
+        let mut another = recorded.clone();
+        another.state_root_id = Some(FileId { dev: 3, ino: 2 });
+        assert_eq!(
+            another.changed_workers(Some(&recorded)),
+            vec!["fetcher", "scraper"]
+        );
     }
 
     #[test]

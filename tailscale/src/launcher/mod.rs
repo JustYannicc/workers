@@ -4,19 +4,22 @@
 //! line ([`wrap`]) as `tailscale egress-run --assignments <file> -- '<run line>'`: the whole run
 //! line as ONE argument, run with `sh -c` (`sh` from `PATH`) as Compose would. The tailscale worker's own run
 //! line is wrapped with `--self` instead, and a worker that is never routed and must start
-//! before the file exists (one the tailscale worker starts after) with `--unrouted`; both run in
-//! place without waiting for the file. `--unrouted` still reads the file when it is there, and
-//! refuses (exit 78) a worker it assigns a route, which it records for `assignments::list`. The
-//! launcher reads the worker's name from `III_WORKER_NAME` and its assignment from the file the
-//! tailscale worker writes ([`crate::egress::assignments::file`]):
+//! before the file exists (one the tailscale worker starts after) with `--unrouted
+//! --assignments <file>`; both run in place without waiting for the file. `--unrouted` still
+//! reads the file when it is there, and refuses (exit 78) a worker it has any assignment for but
+//! one listed in `egress.unroutable` ([`unrouted`]), which it records for `assignments::list`.
+//! The launcher reads the worker's name from `III_WORKER_NAME` and its assignment from the file
+//! the tailscale worker writes ([`crate::egress::assignments::file`]):
 //!
 //! - No assignment: the run line replaces the launcher (`exec`), with the same pid, environment,
 //!   process tree and signal mask as without it ([`sigmask`]).
-//! - No file yet: it waits up to 120 s for the tailscale worker to write one, then exits 75.
+//! - No file yet, or, for a routed worker, a file that does not record the routes' state folder
+//!   it finds (`state_root_id` missing, or another device and inode): it waits up to 120 s for
+//!   the tailscale worker to write one that does, reading it again four times a second, then
+//!   exits 75 (the second recorded for `assignments::list`).
 //! - A file it cannot read (a symlink, not this uid's own, a mode other than `0600`), an
-//!   assignment it cannot follow, a routes' state folder other than the one the file was written
-//!   for, no `III_WORKER_NAME`: it refuses to start (exit 78), and never starts the worker
-//!   unrouted ([`checks`]).
+//!   assignment it cannot follow, no `III_WORKER_NAME`: it refuses to start (exit 78), and never
+//!   starts the worker unrouted ([`checks`]).
 //! - Assigned: the run line runs in user, network, mount, IPC, UTS and pid namespaces of its own
 //!   ([`netns`], Linux, made by the `netns-run` crate), whose only reachable addresses are the
 //!   engine's port and the worker's proxy front, which sends each connection to an allowed
@@ -30,11 +33,14 @@ mod netns;
 #[cfg(unix)]
 mod sigmask;
 mod unrouted;
+mod wait;
 pub mod wrap;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::{Duration, Instant};
+
+use wait::file_wait;
+pub use wait::{FILE_WAIT, FILE_WAIT_ENV, NoFile, Waited, wait_for_file, wait_for_route};
 
 use crate::egress::assignments::file::{AssignmentsFile, WayOut};
 
@@ -42,7 +48,8 @@ use crate::egress::assignments::file::{AssignmentsFile, WayOut};
 pub const EXIT_USAGE: u8 = 64;
 /// The namespace could not be set up (EX_SOFTWARE).
 pub const EXIT_SETUP: u8 = 70;
-/// The assignments file did not appear in time (EX_TEMPFAIL).
+/// The assignments file did not appear in time, or did not record the routes' state folder the
+/// launcher finds (EX_TEMPFAIL).
 pub const EXIT_NO_FILE: u8 = 75;
 /// Refused: the worker's assignment cannot be followed (EX_CONFIG).
 pub const EXIT_REFUSED: u8 = 78;
@@ -53,16 +60,11 @@ pub const EXIT_NOT_FOUND: u8 = 127;
 /// The engine's address when `III_URL` is not set, as the SDK has it.
 const DEFAULT_ENGINE_URL: &str = "ws://127.0.0.1:49134";
 
-/// How long the launcher waits for the assignments file.
-pub const FILE_WAIT: Duration = Duration::from_secs(120);
-/// For tests only: waits this many seconds instead (at most 120).
-pub const FILE_WAIT_ENV: &str = "III_TAILSCALE_EGRESS_RUN_WAIT_SECONDS";
-
 #[derive(clap::Args, Debug)]
 pub struct RunArgs {
-    /// The assignments file the tailscale worker writes. Required, except with `--self` or
-    /// `--unrouted` (where it is read only if it is there, and the default path is used
-    /// without it).
+    /// The assignments file the tailscale worker writes. Required, except with `--self`, and
+    /// with `--unrouted`, where it is read only if it is there (and the default path is guessed
+    /// without it, more leniently: see `--unrouted`).
     #[arg(long, value_name = "FILE", conflicts_with = "own")]
     pub assignments: Option<PathBuf>,
     /// The tailscale worker's own run line: run it in place, reading nothing.
@@ -70,7 +72,9 @@ pub struct RunArgs {
     pub own: bool,
     /// A worker that is never routed and must start even before the tailscale worker has written
     /// the file (one it starts after): run it in place without waiting for the file, but refused
-    /// when the file is there and assigns it a route.
+    /// when the file is there and has an assignment for it, unless that assignment's error is
+    /// that it is listed in `egress.unroutable`. With `--assignments`, a file there that cannot
+    /// be read is refused too; without it, at the guessed path, it is not.
     #[arg(long, conflicts_with = "masks")]
     pub unrouted: bool,
     /// A path to hide inside a routed worker's namespace, under an empty folder (or `/dev/null`
@@ -104,43 +108,6 @@ pub fn plan(worker: &str, file: &AssignmentsFile) -> Plan {
         Some(Err(reason)) => Plan::Refuse(reason),
         Some(Ok(way)) => Plan::Route(way),
     }
-}
-
-/// Why the file could not be read.
-#[derive(Debug, PartialEq, Eq)]
-pub enum NoFile {
-    /// It did not appear within the wait.
-    Missing(String),
-    /// It cannot be read, or is not an assignments file.
-    Damaged(String),
-}
-
-/// Reads the file at `path`, waiting up to `wait` for it to appear.
-pub fn wait_for_file(path: &Path, wait: Duration) -> Result<AssignmentsFile, NoFile> {
-    let deadline = Instant::now() + wait;
-    loop {
-        match checks::read(path) {
-            Ok(Some(file)) => return Ok(file),
-            Ok(None) if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(250));
-            }
-            Ok(None) => {
-                return Err(NoFile::Missing(format!(
-                    "{} does not exist after {} s; the tailscale worker writes it",
-                    path.display(),
-                    wait.as_secs()
-                )));
-            }
-            Err(error) => return Err(NoFile::Damaged(error)),
-        }
-    }
-}
-
-fn file_wait() -> Duration {
-    std::env::var(FILE_WAIT_ENV)
-        .ok()
-        .and_then(|s| s.trim().parse::<u64>().ok())
-        .map_or(FILE_WAIT, |s| Duration::from_secs(s).min(FILE_WAIT))
 }
 
 /// The engine's port from `III_URL`, which must be on loopback: inside the namespace only
@@ -261,8 +228,9 @@ pub fn run(args: RunArgs) -> ExitCode {
             "III_WORKER_NAME is not set, so this worker's assignment cannot be known; refusing to start it",
         );
     };
-    let file = match wait_for_file(&path, file_wait()) {
-        Ok(file) => file,
+    let (file, way) = match wait_for_route(&path, &worker, file_wait()) {
+        Ok(Waited::Exec) => return exec(&line, mask),
+        Ok(Waited::Route(file, way)) => (file, way),
         Err(NoFile::Missing(reason)) => {
             say(&format!(
                 "{reason}; refusing to start {worker} without knowing its way out"
@@ -274,18 +242,17 @@ pub fn run(args: RunArgs) -> ExitCode {
                 "{reason}; refusing to start {worker} without knowing its way out"
             ));
         }
-    };
-    let way = match plan(&worker, &file) {
-        Plan::Exec => {
-            crate::egress::assignments::traffic::not_running(&path, &worker);
-            return exec(&line, mask);
+        Err(NoFile::Refused(reason)) => return refuse(&reason),
+        Err(NoFile::StateRoot(reason)) => {
+            let reason = format!(
+                "{reason}; no file recording the folder there came within {} s, so {worker} is not started (the tailscale worker writes the file again when it starts, and restarts each routed worker whose file changed)",
+                file_wait().as_secs()
+            );
+            say(&reason);
+            let _ = crate::egress::assignments::traffic::refused(&path, &worker, &reason);
+            return ExitCode::from(EXIT_NO_FILE);
         }
-        Plan::Refuse(reason) => return refuse(&reason),
-        Plan::Route(way) => way,
     };
-    if let Err(reason) = checks::state_root(&file) {
-        return refuse(&format!("{reason}; refusing to start {worker} unrouted"));
-    }
     let engine = match engine_port(std::env::var("III_URL").ok().as_deref()) {
         Ok(port) => port,
         Err(reason) => return refuse(&format!("{reason}; refusing to start {worker} unrouted")),

@@ -51,8 +51,9 @@ pub struct AssignmentEntry {
     pub state: Option<RouteStatus>,
     /// Why the assignment cannot be followed (its route was removed, the worker became
     /// unroutable), or why its last launcher refused to start it (its run line says
-    /// `--unrouted`, which runs it without its route: the error names `--unrouted`, and stays
-    /// until a launcher starts the worker); the launcher refuses to start the worker while it
+    /// `--unrouted`, which runs it without its route: the error names `--unrouted`; or the file
+    /// did not record the routes' state folder the launcher found, within its wait), which stays
+    /// until a launcher starts the worker; the launcher refuses to start the worker while it
     /// says so. Null when it can.
     pub error: Option<String>,
     /// Its way out changed and Compose has not restarted it yet: it still runs the old way. The

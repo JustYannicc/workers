@@ -298,6 +298,41 @@ async fn a_pass_writes_the_launchers_file_and_restarts_each_worker_it_moved() {
     assert_eq!(stamped.assignments.len(), 1);
 }
 
+/// Its launcher waits for a file that records the folder it finds, so the file written again
+/// restarts it. Prints the CI proof's markers (`netns-run-check:`, `netns-run-passed:`).
+#[tokio::test]
+async fn a_state_folder_recorded_as_another_restarts_every_routed_worker() {
+    let rig = rig_with(home(1055, 1056));
+    assignments::set(&rig.egress, assign("scraper", "home", None))
+        .await
+        .unwrap();
+    reload(&rig);
+    pass(&rig).await;
+    assert_eq!(restarted(&rig), ["scraper"]);
+    let path = rig.egress.assignments_file().to_path_buf();
+    let before = file::read(&path).unwrap().unwrap();
+    // The routes' state folder made again: another inode, so another `state_root_id`.
+    let routes = rig.root.join("routes");
+    std::fs::rename(&routes, rig.root.join("routes-before")).unwrap();
+    std::fs::create_dir(&routes).unwrap();
+    pass(&rig).await;
+    let after = file::read(&path).unwrap().unwrap();
+    assert_eq!(after.state_root, before.state_root);
+    assert_ne!(
+        after.state_root_id, before.state_root_id,
+        "the file was written again"
+    );
+    println!("netns-run-check: state-id-restart");
+    assert_eq!(
+        restarted(&rig),
+        ["scraper"],
+        "the routed worker is restarted with the file it now needs"
+    );
+    pass(&rig).await;
+    assert!(restarted(&rig).is_empty(), "nothing changed since");
+    println!("netns-run-passed: a_state_folder_recorded_as_another_restarts_every_routed_worker");
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_restart_that_fails_stays_pending_and_is_tried_again_after_a_pause() {
     let rig = rig_with(home(1055, 1056));
@@ -738,6 +773,11 @@ async fn a_route_whose_port_is_still_kept_for_another_gate_is_held_back() {
             .unwrap_err()
             .contains("is held back"),
         "the launcher refuses it"
+    );
+    assert_eq!(
+        serde_json::to_value(&written).unwrap()["assignments"]["scraper"]["error_kind"],
+        "held_back",
+        "and an --unrouted launcher refuses it too"
     );
 }
 

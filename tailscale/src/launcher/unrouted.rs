@@ -1,6 +1,6 @@
 //! `egress-run --unrouted`: a worker the definition says is never routed, started without
 //! waiting for the assignments file (one the tailscale worker starts after), but never against
-//! a file that routes it.
+//! a file that has an assignment for it.
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -9,11 +9,18 @@ use super::{EXIT_REFUSED, Plan, checks, exec, plan, say};
 use crate::egress::assignments::{file, traffic};
 
 /// `--unrouted`: runs the line in place, without waiting for the file. When the file is there
-/// (`assignments`, else the default path) and gives this worker (`III_WORKER_NAME`) a route, it
-/// refuses instead (exit 78), and records the refusal where `assignments::list` reads it: the
-/// definition says the worker is never routed, the file says it is, and starting it unrouted
-/// would let its traffic out without its route. A file that cannot be read, or a worker with no
-/// name, runs as before, saying why it could not check.
+/// and has an assignment for this worker (`III_WORKER_NAME`), it refuses instead (exit 78), and
+/// records the refusal where `assignments::list` reads it: a route, or one that cannot be
+/// followed (a held-back or removed route among them), since the definition says the worker is
+/// never routed and the file says it should be. The one assignment it starts is one whose
+/// error is that the worker is listed in `egress.unroutable` (by its `error_kind`), which is
+/// what an unrouted worker's assignment becomes.
+///
+/// `assignments` is the file the generated wrap names. A file missing there runs, so a lost
+/// file never holds up the boot; one there that cannot be read (damaged, a symlink, another
+/// owner, a mode other than `0600`) is refused, since that is tampering or an accident to
+/// surface, not a lost file. Without it, the default path is guessed, and a file there that
+/// cannot be read runs, saying why. A worker with no name runs as before.
 pub fn run(assignments: Option<&Path>, line: &str, mask: u64) -> ExitCode {
     let path = assignments.map_or_else(file::path, Path::to_path_buf);
     let worker = std::env::var("III_WORKER_NAME")
@@ -23,9 +30,19 @@ pub fn run(assignments: Option<&Path>, line: &str, mask: u64) -> ExitCode {
     let Some(worker) = worker else {
         return exec(line, mask);
     };
+    let refuse = |reason: String| {
+        say(&reason);
+        let _ = traffic::refused(&path, &worker, &reason);
+        ExitCode::from(EXIT_REFUSED)
+    };
     let file = match checks::read(&path) {
         Ok(Some(file)) => file,
         Ok(None) => return exec(line, mask),
+        Err(reason) if assignments.is_some() => {
+            return refuse(format!(
+                "{reason}; {worker} is started with --unrouted --assignments naming that file, so it is not started without knowing whether it is assigned a route"
+            ));
+        }
         Err(reason) => {
             say(&format!(
                 "{reason}; --unrouted starts {worker} without checking it is not assigned a route"
@@ -33,15 +50,27 @@ pub fn run(assignments: Option<&Path>, line: &str, mask: u64) -> ExitCode {
             return exec(line, mask);
         }
     };
-    if let Plan::Route(way) = plan(&worker, &file) {
-        let reason = format!(
-            "{worker} is started with --unrouted, but {} assigns it egress route `{}`; refusing to start it unrouted (take its assignment out, or wrap its run line with --assignments instead of --unrouted)",
-            path.display(),
-            way.route
-        );
-        say(&reason);
-        let _ = traffic::refused(&path, &worker, &reason);
-        return ExitCode::from(EXIT_REFUSED);
+    match plan(&worker, &file) {
+        Plan::Exec => {}
+        Plan::Route(way) => {
+            return refuse(format!(
+                "{worker} is started with --unrouted, but {} assigns it egress route `{}`; refusing to start it unrouted (take its assignment out, or wrap its run line with --assignments instead of --unrouted)",
+                path.display(),
+                way.route
+            ));
+        }
+        Plan::Refuse(_) if file.listed_unroutable(&worker) => {}
+        Plan::Refuse(reason) => {
+            let why = file
+                .assignments
+                .get(&worker)
+                .and_then(|a| a.error.clone())
+                .unwrap_or(reason);
+            return refuse(format!(
+                "{worker} is started with --unrouted, but {} has an assignment for it, which cannot be followed ({why}); refusing to start it unrouted (take its assignment out, or list it in egress.unroutable)",
+                path.display()
+            ));
+        }
     }
     traffic::not_running(&path, &worker);
     exec(line, mask)

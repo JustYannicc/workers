@@ -110,53 +110,111 @@ pub fn validate(config: &EgressConfig) -> Result<(), String> {
     Ok(())
 }
 
+/// Which rule an assignment that cannot be followed breaks: written beside its `error` in the
+/// launcher's file (`error_kind`), so the launcher tells them apart without reading the message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ProblemKind {
+    /// The worker's name is not one Compose keys a container by.
+    NotAWorkerName,
+    /// The worker is this one, which serves the routes.
+    ServesTheRoutes,
+    /// The worker is listed in `egress.unroutable`: it is meant to run unrouted, and an
+    /// `--unrouted` launcher starts it.
+    Unroutable,
+    /// Its route does not exist.
+    NoSuchRoute,
+    /// Its route has no HTTP proxy port.
+    NoHttpPort,
+    /// It is assigned with `on_down: direct` and its route has no fallback gates.
+    NoFallbackGates,
+    /// An `allow_direct` entry, or how many there are.
+    AllowDirect,
+    /// Its route is held back from running: a port of the route is still kept for another.
+    HeldBack,
+}
+
+/// Why an assignment cannot be followed: the rule it breaks, and the message that says so.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Problem {
+    pub kind: ProblemKind,
+    pub message: String,
+}
+
 /// Why `worker`'s assignment cannot be followed, if it cannot: checked by
 /// `assignments::set` before anything is saved, and kept beside a stored assignment that went
 /// wrong since, so the launcher refuses that worker alone.
 pub fn problem(config: &EgressConfig, worker: &str, assignment: &Assignment) -> Option<String> {
+    diagnose(config, worker, assignment).map(|problem| problem.message)
+}
+
+/// [`problem`], with the rule it breaks.
+pub fn diagnose(config: &EgressConfig, worker: &str, assignment: &Assignment) -> Option<Problem> {
+    let found = |kind, message| Some(Problem { kind, message });
     let at = format!("egress.assignments.{worker}");
     if !valid_worker_name(worker) {
-        return Some(format!("{at}: `{worker}` is not a worker name"));
+        return found(
+            ProblemKind::NotAWorkerName,
+            format!("{at}: `{worker}` is not a worker name"),
+        );
     }
     if own_names().iter().any(|own| own == worker) {
-        return Some(format!(
-            "{at}: `{worker}` is this worker, which serves the routes; it cannot be routed through one"
-        ));
+        return found(
+            ProblemKind::ServesTheRoutes,
+            format!(
+                "{at}: `{worker}` is this worker, which serves the routes; it cannot be routed through one"
+            ),
+        );
     }
     if let Some(reason) = config.unroutable.get(worker) {
-        return Some(format!(
-            "{at}: `{worker}` is listed in egress.unroutable ({reason}); it cannot be routed"
-        ));
+        return found(
+            ProblemKind::Unroutable,
+            format!(
+                "{at}: `{worker}` is listed in egress.unroutable ({reason}); it cannot be routed"
+            ),
+        );
     }
     let Some(route) = config.routes.get(&assignment.route) else {
-        return Some(format!(
-            "{at}: egress route `{}` does not exist",
-            assignment.route
-        ));
+        return found(
+            ProblemKind::NoSuchRoute,
+            format!("{at}: egress route `{}` does not exist", assignment.route),
+        );
     };
     if route.http_port == 0 {
-        return Some(format!(
-            "{at}: egress route `{}` has no http_port; a routed worker needs one, since most runtimes take only an HTTP proxy",
-            assignment.route
-        ));
+        return found(
+            ProblemKind::NoHttpPort,
+            format!(
+                "{at}: egress route `{}` has no http_port; a routed worker needs one, since most runtimes take only an HTTP proxy",
+                assignment.route
+            ),
+        );
     }
     if assignment.on_down == WhenDown::Direct
         && (route.direct_socks5_port == 0 || route.direct_http_port == 0)
     {
-        return Some(format!(
-            "{at}: on_down `direct` needs egress.routes.{}.direct_socks5_port and direct_http_port",
-            assignment.route
-        ));
+        return found(
+            ProblemKind::NoFallbackGates,
+            format!(
+                "{at}: on_down `direct` needs egress.routes.{}.direct_socks5_port and direct_http_port",
+                assignment.route
+            ),
+        );
     }
     if assignment.allow_direct.len() > MAX_ALLOW_DIRECT {
-        return Some(format!(
-            "{at}.allow_direct: {} entries, at most {MAX_ALLOW_DIRECT}",
-            assignment.allow_direct.len()
-        ));
+        return found(
+            ProblemKind::AllowDirect,
+            format!(
+                "{at}.allow_direct: {} entries, at most {MAX_ALLOW_DIRECT}",
+                assignment.allow_direct.len()
+            ),
+        );
     }
     for entry in &assignment.allow_direct {
         if let Err(reason) = crate::egress::proxy::Target::parse(entry) {
-            return Some(format!("{at}.allow_direct: {reason}"));
+            return found(
+                ProblemKind::AllowDirect,
+                format!("{at}.allow_direct: {reason}"),
+            );
         }
     }
     None

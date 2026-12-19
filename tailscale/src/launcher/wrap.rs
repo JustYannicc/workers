@@ -60,13 +60,16 @@ pub fn wrap_own_run_line(launcher: &str, run_line: &str) -> String {
 }
 
 /// The run line of a worker that is never routed and must start without the assignments file
-/// (one the tailscale worker starts after): `exec <launcher> egress-run --unrouted -- '<run
-/// line>'`, which runs in place without waiting for the file, so a lost file cannot hold it up;
-/// a file at the default path that routes the worker refuses it.
-pub fn wrap_unrouted_run_line(launcher: &str, run_line: &str) -> String {
+/// (one the tailscale worker starts after): `exec <launcher> egress-run --unrouted
+/// --assignments '<file>' -- '<run line>'`, `assignments` being the same file the routed wraps
+/// name. It runs in place without waiting for the file, so a lost file cannot hold it up; a file
+/// there that has an assignment for the worker (other than one listing it in
+/// `egress.unroutable`), or that is there and cannot be read, refuses it.
+pub fn wrap_unrouted_run_line(launcher: &str, assignments: &Path, run_line: &str) -> String {
     format!(
-        "exec {} egress-run --unrouted -- {}",
+        "exec {} egress-run --unrouted --assignments {} -- {}",
         shell_quote(launcher),
+        shell_quote(&assignments.to_string_lossy()),
         shell_quote(run_line)
     )
 }
@@ -94,8 +97,12 @@ mod tests {
             "exec './tailscale' egress-run --self -- './tailscale --config x.yaml'"
         );
         assert_eq!(
-            wrap_unrouted_run_line("./tailscale", "node dist/index.js"),
-            "exec './tailscale' egress-run --unrouted -- 'node dist/index.js'"
+            wrap_unrouted_run_line(
+                "./tailscale",
+                Path::new("/srv/data/tailscale/egress-assignments.json"),
+                "node dist/index.js"
+            ),
+            "exec './tailscale' egress-run --unrouted --assignments '/srv/data/tailscale/egress-assignments.json' -- 'node dist/index.js'"
         );
     }
 

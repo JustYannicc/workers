@@ -280,6 +280,7 @@ mod tests {
                         on_down: *on_down,
                         allow_direct: allow.iter().map(|a| a.to_string()).collect(),
                         error: None,
+                        error_kind: None,
                     };
                     (worker.to_string(), entry)
                 })

@@ -6,8 +6,10 @@
 //! host that stops) leaves it, which [`Running::stale`] tells by its launcher's pid being gone.
 //! The gate ports a running launcher relays to stay reserved for its route while it runs.
 //! `refused` says why the worker's last launcher refused to start it, when that was an
-//! `--unrouted` launcher whose worker the file assigns a route (`assignments::list` shows it as
-//! the assignment's `error`); the next launcher that starts the worker clears it.
+//! `--unrouted` launcher whose worker the file has an assignment for (or whose named file it
+//! could not read), or a routed one whose file never recorded the routes' state folder it found
+//! (`assignments::list` shows it as the assignment's `error`); the next launcher that starts the
+//! worker clears it.
 //!
 //! A file rather than a call over the engine: the launcher would otherwise have to connect to
 //! the engine as a worker of its own, for every routed worker, to report four numbers. A file
