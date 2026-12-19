@@ -230,9 +230,10 @@ pub fn run(args: RunArgs) -> ExitCode {
             "III_WORKER_NAME is not set, so this worker's assignment cannot be known; refusing to start it",
         );
     };
-    // A refusal over the file is recorded, so the tailscale worker restarts the worker once
-    // the file lets it start; then the file is read once more, since the tailscale worker may
-    // have written it after it looked for refusals to restart.
+    // A refusal over the file (missing after the wait, unreadable, or not recording the
+    // routes' state folder) is recorded, so the tailscale worker restarts the worker once the
+    // file lets it start: nothing else starts it again. Then the file is read once more, since
+    // the tailscale worker may have written it after it looked for refusals to restart.
     let record = |reason: &str| {
         let _ = traffic::refused_by(&path, &worker, traffic::Launcher::Routed, reason);
     };
@@ -257,16 +258,18 @@ pub fn run(args: RunArgs) -> ExitCode {
         | NoFile::Refused(reason) => reason.clone(),
     };
     let waited = match wait_for_route(&path, &worker, file_wait()).map_err(explained) {
-        Err(first @ (NoFile::Damaged(_) | NoFile::StateRoot(_))) => {
+        Err(first @ (NoFile::Missing(_) | NoFile::Damaged(_) | NoFile::StateRoot(_))) => {
             record(&reason_of(&first));
-            // What the file says now, with its own code and reason, recorded when it differs.
-            wait_for_route(&path, &worker, Duration::ZERO)
-                .map_err(explained)
-                .inspect_err(|now| {
-                    if reason_of(now) != reason_of(&first) {
-                        record(&reason_of(now));
-                    }
-                })
+            // What the file says now: the first outcome when it is the same kind (its reason
+            // names the whole wait), else the new one, with its own code and reason, recorded.
+            wait_for_route(&path, &worker, Duration::ZERO).map_err(|now| {
+                if std::mem::discriminant(&now) == std::mem::discriminant(&first) {
+                    return first;
+                }
+                let now = explained(now);
+                record(&reason_of(&now));
+                now
+            })
         }
         other => other,
     };

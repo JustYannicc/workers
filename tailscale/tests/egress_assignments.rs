@@ -1632,3 +1632,72 @@ async fn a_retired_ports_future_since_is_read_as_now_and_listed() {
     assert_eq!(retired_since(&rig), near);
     println!("netns-run-passed: a_retired_ports_future_since_is_read_as_now_and_listed");
 }
+
+/// A routed worker's launcher whose assignments file is missing gives up after its wait (exit
+/// 75) and records why; Compose does not start it again on its own, so the tailscale worker
+/// restarts it, once, when it writes the file. Prints the CI proof's markers.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_routed_worker_that_timed_out_on_a_missing_file_is_restarted_once_it_is_written() {
+    use tailscale::egress::assignments::traffic;
+    use tailscale::launcher::wrap::wrap_run_line;
+    let rig = rig_with(home(1055, 1056));
+    assignments::set(&rig.egress, assign("scraper", "home", None))
+        .await
+        .unwrap();
+    reload(&rig);
+    pass(&rig).await;
+    assert_eq!(restarted(&rig), ["scraper"]);
+    let path = rig.egress.assignments_file().to_path_buf();
+    // Gone, as at a boot before the tailscale worker has written it.
+    std::fs::remove_file(&path).unwrap();
+    let engine = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let output = std::process::Command::new("/bin/sh")
+        .arg("-c")
+        .arg(wrap_run_line(
+            env!("CARGO_BIN_EXE_tailscale"),
+            &path,
+            &[],
+            "echo started",
+        ))
+        .env("III_WORKER_NAME", "scraper")
+        .env(
+            "III_URL",
+            format!("ws://127.0.0.1:{}", engine.local_addr().unwrap().port()),
+        )
+        .env("III_TAILSCALE_EGRESS_RUN_WAIT_SECONDS", "1")
+        .env_remove("III_TAILSCALE_EGRESS_ASSIGNMENTS")
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(75), "{err}");
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("started"));
+    assert!(err.contains("does not exist after 1 s"), "{err}");
+    println!("netns-run-check: missing-file-recorded");
+    let recorded = traffic::refusal(&path, "scraper");
+    assert!(
+        recorded
+            .as_deref()
+            .is_some_and(|r| r.contains("does not exist after 1 s")),
+        "the timeout is not recorded: {recorded:?}"
+    );
+    let listed = assignments::list(&rig.egress, ListAssignmentsInput {});
+    let error = listed.assignments[0].error.clone().unwrap_or_default();
+    assert!(
+        error.contains("its launcher refused it") && error.contains("does not exist"),
+        "{error}"
+    );
+    // The tailscale worker writes the file again: the worker is restarted, once.
+    pass(&rig).await;
+    assert!(file::read(&path).unwrap().is_some());
+    assert_eq!(
+        restarted(&rig),
+        ["scraper"],
+        "not restarted once the file was written"
+    );
+    pass(&rig).await;
+    assert!(restarted(&rig).is_empty(), "restarted again");
+    println!(
+        "netns-run-passed: a_routed_worker_that_timed_out_on_a_missing_file_is_restarted_once_it_is_written"
+    );
+}

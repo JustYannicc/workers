@@ -7,8 +7,8 @@
 //! The gate ports a running launcher relays to stay reserved for its route while it runs.
 //! `refused` says why the worker's last launcher refused to start it: an `--unrouted` launcher
 //! whose worker the file has an assignment for, or whose named file it could not read, or a
-//! routed one whose file it could not read or that never recorded the routes' state folder it
-//! found (`assignments::list` shows it as the assignment's `error`, or under `refused` for a
+//! routed one whose file did not appear within its wait, could not be read, or never recorded
+//! the routes' state folder it found (`assignments::list` shows it as the assignment's `error`, or under `refused` for a
 //! worker with no assignment). Beside it: which kind of launcher refused (`refused_by`), the
 //! assignments file it saw then (`refused_seen`: device, inode and change time), and whether the
 //! tailscale worker has had it restarted since (`restart_asked`). The next launcher that starts
