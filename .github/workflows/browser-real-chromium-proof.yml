@@ -68,7 +68,14 @@ jobs:
           test -x "$chromium_path"
           echo "Found the Chrome executable."
           chrome_report="$($chromium_path --version)"
-          test "$chrome_report" = "Google Chrome for Testing $chrome_version"
+          echo "Chrome reports: $chrome_report"
+          case "$chrome_report" in
+            "Google Chrome for Testing $chrome_version"*) ;;
+            *)
+              echo "::error::The downloaded Chrome did not report the pinned version"
+              exit 1
+              ;;
+          esac
           echo "Verified the Chrome version."
           chrome_root="$RUNNER_TEMP/chrome-for-testing/chrome-linux64"
           privileged_file="$(find "$chrome_root" -type f -perm /6000 -print -quit)"
@@ -118,7 +125,10 @@ jobs:
           TEST_LOG: ${{ runner.temp }}/browser-integration.log
         run: |
           set -euo pipefail
-          test -f "$TEST_LOG"
+          if [[ ! -f "$TEST_LOG" ]]; then
+            echo "::error::The real Chromium integration log is missing"
+            exit 1
+          fi
           marker_total=0
           missing=0
           while IFS= read -r marker; do
