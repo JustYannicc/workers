@@ -842,6 +842,37 @@ async fn boot_with(lane: Lane, chromium_seed: Option<String>) -> Option<Harness>
     boot_with_log(lane, chromium_seed, None).await
 }
 
+/// The longest gate socket path the worker can make under a home:
+/// `<home>/.iii-gate.XXXXXX/s`.
+const GATE_SUFFIX_BYTES: usize = "/.iii-gate.XXXXXX/s".len();
+
+/// A short private home for one worker: `$TMPDIR/h.<8 hex>`, mode 0700. The
+/// per-run data directory is too long to be a home once the worker's
+/// namespace gate socket goes under it (Unix socket paths hold 108 bytes).
+fn short_private_home() -> Option<std::path::PathBuf> {
+    use std::os::unix::fs::DirBuilderExt;
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    let home = std::env::temp_dir().join(format!("h.{}", &id[..8]));
+    std::fs::DirBuilder::new().mode(0o700).create(&home).ok()?;
+    let length = home.as_os_str().len() + GATE_SUFFIX_BYTES;
+    assert!(
+        length < 108,
+        "a test worker's home must leave room for its gate socket: {length} bytes from {}",
+        home.display()
+    );
+    Some(home)
+}
+
+#[test]
+fn a_test_workers_home_leaves_room_for_its_gate_socket() {
+    let home = short_private_home().expect("create a short private home");
+    use std::os::unix::fs::PermissionsExt;
+    let mode = std::fs::metadata(&home).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o700);
+    assert!(home.as_os_str().len() + GATE_SUFFIX_BYTES < 108);
+    let _ = std::fs::remove_dir(&home);
+}
+
 async fn boot_with_log(
     lane: Lane,
     chromium_seed: Option<String>,
@@ -954,8 +985,10 @@ async fn boot_with_log(
         .arg("--url")
         .arg(&engine_ws)
         .env("III_COMPOSE_DIR", &data_dir)
-        // The worker writes its `iii ps` marker under $HOME/.iii/run.
-        .env("HOME", &data_dir);
+        // The worker writes its `iii ps` marker under $HOME/.iii/run, and on
+        // Linux binds its namespace gate socket under $HOME: a short private
+        // home of its own keeps that socket path within the Unix limit.
+        .env("HOME", short_private_home()?);
     if lane == Lane::ObscuraInstall {
         // A cold cache of its own, so the download really happens.
         worker_cmd.env(browser::chromium::CACHE_DIR_ENV, data_dir.join("cache"));
