@@ -25,6 +25,7 @@ fn forward(port: u16) -> [String; 2] {
 #[test]
 fn a_port_forwarded_twice_or_too_many_forwards_is_a_usage_error() {
     let (code, said) = exits(&[forward(9), forward(9)].concat());
+    println!("netns-run-check: usage-exit");
     assert_eq!(code, Some(i32::from(netns_run::cli::EXIT_USAGE)), "{said}");
     assert!(said.contains("forwarded twice"), "{said}");
     let many: Vec<String> = (1..=netns_run::MAX_FORWARDS as u16 + 1)
@@ -32,4 +33,5 @@ fn a_port_forwarded_twice_or_too_many_forwards_is_a_usage_error() {
         .collect();
     let (code, said) = exits(&many);
     assert_eq!(code, Some(i32::from(netns_run::cli::EXIT_USAGE)), "{said}");
+    println!("netns-run-passed: a_port_forwarded_twice_or_too_many_forwards_is_a_usage_error");
 }

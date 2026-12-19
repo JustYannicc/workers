@@ -85,6 +85,7 @@ fn the_child_reaches_its_forwards_and_nothing_else() {
     assert_eq!(got(&control, &checks[3]), "other-loopback", "{control}");
     assert_eq!(got(&control, &checks[4]), "unix-target", "{control}");
     assert_eq!(got(&control, &checks[5]), "host-abstract", "{control}");
+    passed("the_child_reaches_its_forwards_and_nothing_else");
 }
 
 #[test]
@@ -132,6 +133,7 @@ fn a_forward_to_an_inherited_descriptor_hands_each_connection_over() {
         "{out}"
     );
     assert_eq!(serving.join().unwrap(), vec![port, port]);
+    passed("a_forward_to_an_inherited_descriptor_hands_each_connection_over");
 }
 
 #[test]
@@ -156,6 +158,7 @@ fn a_term_reaches_the_child_which_is_reaped_and_nothing_is_left() {
     assert_eq!(status.code(), Some(3));
     running.wait_for("got-term");
     none_left(&marker).unwrap();
+    passed("a_term_reaches_the_child_which_is_reaped_and_nothing_is_left");
 }
 
 #[test]
@@ -181,6 +184,7 @@ fn the_child_dies_with_a_killed_launcher() {
     kill(running.child.id(), libc::SIGKILL);
     let _ = running.child.wait();
     none_left(&marker).unwrap();
+    passed("the_child_dies_with_a_killed_launcher");
 }
 
 #[test]
@@ -192,6 +196,7 @@ fn nothing_is_left_after_a_normal_exit() {
     let output = launch(&[], &[s("sh"), s("-c"), format!(": {marker}; exit 7")]);
     assert_eq!(output.status.code(), Some(7), "{}", text(&output));
     none_left(&marker).unwrap();
+    passed("nothing_is_left_after_a_normal_exit");
 }
 
 /// Runs a child that would leave `ran` behind, with `args` and `how` it is started, and shows it
@@ -213,6 +218,7 @@ fn never_runs(
     how(&mut command);
     let output = command.output().unwrap();
     let out = text(&output);
+    checking(name);
     assert!(!output.status.success(), "{out}");
     assert!(!ran.exists(), "the child ran: {out}");
     none_left(&marker).unwrap();
@@ -257,10 +263,11 @@ fn a_setup_step_that_fails_runs_nothing() {
         out.contains("could not be made") && out.contains("No space left on device"),
         "{out}"
     );
+    passed("a_setup_step_that_fails_runs_nothing");
 }
 
 #[test]
-fn a_root_or_capable_caller_is_refused_and_runs_nothing() {
+fn a_root_caller_is_refused_and_runs_nothing() {
     if !namespaces() {
         return;
     }
@@ -268,10 +275,19 @@ fn a_root_or_capable_caller_is_refused_and_runs_nothing() {
     let (code, out) = never_runs(&[], |command| wrapped(command, Wrap::Root), "as-root");
     assert_eq!(code, Some(78), "{out}");
     assert!(out.contains("effective uid 0"), "{out}");
+    passed("a_root_caller_is_refused_and_runs_nothing");
+}
+
+#[test]
+fn a_capable_caller_is_refused_and_runs_nothing() {
+    if !namespaces() {
+        return;
+    }
     // An ordinary uid that holds a capability.
     let (code, out) = never_runs(&[], |command| wrapped(command, Wrap::Capable), "capable");
     assert_eq!(code, Some(78), "{out}");
     assert!(out.contains("holds capabilities"), "{out}");
+    passed("a_capable_caller_is_refused_and_runs_nothing");
 }
 
 #[test]
@@ -318,9 +334,11 @@ os.execvp(command[0], command)
         .output()
         .unwrap();
     let out = text(&output);
+    checking("planted-unshare");
     assert!(!said.exists(), "the `unshare` on PATH ran: {out}");
     assert!(output.status.success(), "{out}");
     assert_eq!(out.trim(), "lo", "the child saw more than its own loopback");
+    passed("an_unshare_on_path_is_never_used");
 }
 
 #[test]
@@ -375,6 +393,7 @@ except OSError as e:
         (text(&output), queued, echoed)
     };
     let (out, queued, echoed) = run(true);
+    checking("tiocsti");
     assert!(
         ["tiocsti => EPERM", "tiocsti => EIO"]
             .iter()
@@ -389,6 +408,7 @@ except OSError as e:
     assert!(out.contains("tty => ENXIO"), "{out}");
     let (control, _, _) = run(false);
     eprintln!("outside, as a control: {}", control.replace('\n', "; "));
+    passed("the_child_cannot_push_keystrokes_into_the_callers_terminal");
 }
 
 #[test]
@@ -437,6 +457,7 @@ print("forward =>", s.recv(64).decode().strip())
         .concat();
         let output = launch(&args, &[s("python3"), script.display().to_string()]);
         let out = text(&output);
+        checking("families");
         assert!(output.status.success(), "{profile:?}: {out}");
         for refused in ["vsock", "alg", "packet", "bluetooth", "pair-alg"] {
             assert_eq!(got(&out, refused), "EAFNOSUPPORT", "{profile:?}: {out}");
@@ -446,6 +467,7 @@ print("forward =>", s.recv(64).decode().strip())
         }
         assert_eq!(got(&out, "forward"), "forwarded", "{profile:?}: {out}");
     }
+    passed("only_unix_inet_and_netlink_sockets_can_be_made_in_both_profiles");
 }
 
 #[test]
@@ -479,10 +501,55 @@ fn the_hosts_terminals_are_not_there_inside() {
         ],
     );
     let out = text(&output);
+    checking("devpts");
     assert!(output.status.success(), "{out}");
     assert_eq!(got(&out, "listed"), "ptmx", "{out}");
     assert_eq!(got(&out, "host"), "gone", "{out}");
     assert_eq!(got(&out, "own"), "/dev/pts/0", "{out}");
+    passed("the_hosts_terminals_are_not_there_inside");
+}
+
+/// A cgroup of this test's own, under the cgroup this process runs in, with a process in it:
+/// what a sibling unit is to the engine under a delegated `systemd --user`. Made only where that
+/// cgroup is delegated to this user (writable without any capability, its mount read-write);
+/// nothing is remounted and no cgroup but the one made here is written. `None` elsewhere.
+struct OwnCgroup {
+    dir: std::path::PathBuf,
+    sleeper: std::process::Child,
+}
+
+impl OwnCgroup {
+    fn make() -> Option<Self> {
+        let own = std::fs::read_to_string("/proc/self/cgroup").ok()?;
+        let path = own.lines().find_map(|line| line.strip_prefix("0::"))?;
+        let parent = std::path::Path::new("/sys/fs/cgroup").join(path.trim_start_matches('/'));
+        let dir = parent.join(format!("netns-run-test-{}", std::process::id()));
+        std::fs::create_dir(&dir).ok()?;
+        let made = Self {
+            sleeper: match Command::new("sleep").arg("600").spawn() {
+                Ok(child) => child,
+                Err(_) => {
+                    let _ = std::fs::remove_dir(&dir);
+                    return None;
+                }
+            },
+            dir,
+        };
+        std::fs::write(made.dir.join("cgroup.procs"), made.sleeper.id().to_string()).ok()?;
+        Some(made)
+    }
+
+    fn alive(&mut self) -> bool {
+        self.sleeper.try_wait().ok().flatten().is_none()
+    }
+}
+
+impl Drop for OwnCgroup {
+    fn drop(&mut self) {
+        let _ = self.sleeper.kill();
+        let _ = self.sleeper.wait();
+        let _ = std::fs::remove_dir(&self.dir);
+    }
 }
 
 #[test]
@@ -490,17 +557,11 @@ fn the_cgroup_tree_cannot_be_read_or_written_inside() {
     if !namespaces() {
         return;
     }
-    // A sibling cgroup this user owns, with a process in it, when the container proof made one
-    // (`NETNS_RUN_CGROUP_SIBLING`, `NETNS_RUN_CGROUP_SLEEPER`): what a sibling unit is under a
-    // delegated `systemd --user`.
-    let sibling = std::env::var("NETNS_RUN_CGROUP_SIBLING").ok();
-    let sleeper: Option<libc::pid_t> = std::env::var("NETNS_RUN_CGROUP_SLEEPER")
-        .ok()
-        .and_then(|pid| pid.parse().ok());
-    let kill = sibling
-        .as_ref()
-        .map(|dir| format!("{dir}/cgroup.kill"))
-        .unwrap_or_else(|| "/sys/fs/cgroup/cgroup.kill".to_string());
+    let mut own = OwnCgroup::make();
+    let kill = own.as_ref().map_or_else(
+        || "/sys/fs/cgroup/cgroup.kill".to_string(),
+        |own| format!("{}/cgroup.kill", own.dir.display()),
+    );
     let line = format!(
         r#"echo "entries => $(ls -A /sys/fs/cgroup | wc -l)"
 touch /sys/fs/cgroup/x 2>/dev/null && echo "create => made" || echo "create => refused"
@@ -510,32 +571,30 @@ unshare --user --map-root-user --cgroup true 2>/dev/null && echo "cgroupns => ma
     for profile in [&[][..], &[s("--nested-userns")][..]] {
         let output = launch(profile, &[s("sh"), s("-c"), line.clone()]);
         let out = text(&output);
+        checking("cgroup");
         assert!(output.status.success(), "{profile:?}: {out}");
         assert_eq!(got(&out, "entries"), "0", "{profile:?}: {out}");
         assert_eq!(got(&out, "create"), "refused", "{profile:?}: {out}");
         assert_eq!(got(&out, "kill"), "refused", "{profile:?}: {out}");
         assert_eq!(got(&out, "cgroupns"), "refused", "{profile:?}: {out}");
     }
-    match (sibling, sleeper) {
-        (Some(sibling), Some(pid)) => {
-            // SAFETY: kill(2) with signal 0 only asks whether the process is there.
-            assert_eq!(
-                unsafe { libc::kill(pid, 0) },
-                0,
-                "the sibling's process was killed"
-            );
-            let path = std::ffi::CString::new(format!("{sibling}/cgroup.kill")).unwrap();
+    match own.as_mut() {
+        Some(own) => {
+            assert!(own.alive(), "the test's own cgroup was killed from inside");
+            // Control: the same file is this user's to write outside.
+            let path = std::ffi::CString::new(kill.clone()).unwrap();
             // SAFETY: access(2) on a path that outlives the call.
-            let writable = unsafe { libc::access(path.as_ptr(), libc::W_OK) } == 0;
-            assert!(
-                writable,
-                "control: the sibling's cgroup.kill is writable outside"
+            assert_eq!(
+                unsafe { libc::access(path.as_ptr(), libc::W_OK) },
+                0,
+                "{kill}"
             );
         }
-        _ => eprintln!(
-            "no sibling cgroup of this user's here (NETNS_RUN_CGROUP_SIBLING): only the mask was shown"
+        None => eprintln!(
+            "this user's cgroup is not delegated to it here: only the mask was shown; run under `systemd-run --user --scope -p Delegate=yes` (a disposable host) to show a cgroup it owns stays out of reach"
         ),
     }
+    passed("the_cgroup_tree_cannot_be_read_or_written_inside");
 }
 
 #[test]
@@ -611,9 +670,11 @@ print("other =>", sorted(set(g for g in got if g != "handed")))
     let output = command.output().unwrap();
     drop(target);
     let out = text(&output);
+    checking("burst");
     assert!(output.status.success(), "{out}");
     assert_eq!(got(&out, "handed"), BURST.to_string(), "{out}");
     assert_eq!(serving.join().unwrap(), BURST);
+    passed("a_burst_of_connections_through_a_descriptor_forward_all_arrive");
 }
 
 #[test]
@@ -667,6 +728,7 @@ unshare -Urn sh -c 'echo nested-uid=$(id -u) nested-net=$(tail -n +3 /proc/net/d
     assert!(out.contains("own-map=refused"), "{out}");
     assert!(!out.contains("nested-uid="), "{out}");
     assert_eq!(got(&out, &checks[0]), "forwarded", "{out}");
+    passed("the_nested_profile_lets_the_child_make_user_namespaces_and_the_default_refuses");
 }
 
 #[test]
@@ -701,6 +763,7 @@ fn a_browser_like_child_in_the_nested_profile_reaches_only_its_forward() {
     for check in &checks[1..] {
         assert!(got(&out, check).starts_with("failed"), "{check}: {out}");
     }
+    passed("a_browser_like_child_in_the_nested_profile_reaches_only_its_forward");
 }
 
 #[test]
@@ -742,4 +805,5 @@ fn the_child_gets_no_inherited_socket_and_no_capability() {
         assert!(out.contains(&format!("{field}: 0000000000000000")), "{out}");
     }
     assert!(out.contains("NoNewPrivs: 1"), "{out}");
+    passed("the_child_gets_no_inherited_socket_and_no_capability");
 }

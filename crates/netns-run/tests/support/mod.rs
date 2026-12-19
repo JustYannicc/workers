@@ -393,3 +393,15 @@ pub fn pending(fd: std::os::fd::BorrowedFd) -> Vec<u8> {
         buffer[..usize::try_from(read).unwrap_or(0)].to_vec()
     }
 }
+
+/// Says that a test reached the check that decides it (`what`), for the CI job that runs it
+/// against an earlier version and asserts it fails there, at that check and not before.
+pub fn checking(what: &str) {
+    println!("netns-run-check: {what}");
+}
+
+/// Says that a test reached its end with every assertion passed; the CI job counts these, so a
+/// test that returned early is noticed.
+pub fn passed(test: &str) {
+    println!("netns-run-passed: {test}");
+}
