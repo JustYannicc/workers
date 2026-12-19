@@ -284,7 +284,7 @@ mod linux {
                         }
                         break;
                     }
-                }
+                },
                 Some(result) = relays.join_next(), if !relays.is_empty() => {
                     if let Err(error) = result {
                         tracing::debug!(error = %error, "proxy forward relay task ended");
