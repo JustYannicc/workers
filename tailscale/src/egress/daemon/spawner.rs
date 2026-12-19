@@ -154,11 +154,14 @@ mod linux {
             dir
         }
 
-        /// `sleep` with `token` among its arguments, so it can be found by them. Not
-        /// `kill_on_drop`: only the [`Daemon`]'s own drop can kill it.
+        /// A shell that waits, with `token` among its arguments (as its `$0`), so it can be found
+        /// by them. Not `sleep 600 <token>`: GNU `sleep` refuses an argument that is not a
+        /// duration and exits at once. The shell outlives each one-second `sleep` it starts, so
+        /// one it leaves behind when killed ends within a second. Not `kill_on_drop`: only the
+        /// [`Daemon`]'s own drop can kill it.
         fn marked_sleep(token: &str) -> Command {
-            let mut command = Command::new("sleep");
-            command.arg("600").arg(token);
+            let mut command = Command::new("sh");
+            command.args(["-c", "while :; do sleep 1; done"]).arg(token);
             command
         }
 
