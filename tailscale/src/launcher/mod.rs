@@ -236,38 +236,48 @@ pub fn run(args: RunArgs) -> ExitCode {
     let record = |reason: &str| {
         let _ = traffic::refused_by(&path, &worker, traffic::Launcher::Routed, reason);
     };
-    let waited = match wait_for_route(&path, &worker, file_wait()) {
-        Err(NoFile::Damaged(reason)) => {
-            let reason =
-                format!("{reason}; refusing to start {worker} without knowing its way out");
-            record(&reason);
-            wait_for_route(&path, &worker, Duration::ZERO).map_err(|_| NoFile::Damaged(reason))
-        }
-        Err(NoFile::StateRoot(reason)) => {
-            let reason = format!(
-                "{reason}; no file recording the folder there came within {} s, so {worker} is not started (the tailscale worker writes the file again when it starts, and restarts each routed worker whose file changed)",
-                file_wait().as_secs()
-            );
-            record(&reason);
-            wait_for_route(&path, &worker, Duration::ZERO).map_err(|_| NoFile::StateRoot(reason))
+    // Each outcome with the whole reason the launcher gives for it.
+    let explained = |outcome: NoFile| match outcome {
+        NoFile::Missing(reason) => NoFile::Missing(format!(
+            "{reason}; refusing to start {worker} without knowing its way out"
+        )),
+        NoFile::Damaged(reason) => NoFile::Damaged(format!(
+            "{reason}; refusing to start {worker} without knowing its way out"
+        )),
+        NoFile::StateRoot(reason) => NoFile::StateRoot(format!(
+            "{reason}; no file recording the folder there came within {} s, so {worker} is not started (the tailscale worker writes the file again when it starts, and restarts each routed worker whose file changed)",
+            file_wait().as_secs()
+        )),
+        refused @ NoFile::Refused(_) => refused,
+    };
+    let reason_of = |outcome: &NoFile| match outcome {
+        NoFile::Missing(reason)
+        | NoFile::Damaged(reason)
+        | NoFile::StateRoot(reason)
+        | NoFile::Refused(reason) => reason.clone(),
+    };
+    let waited = match wait_for_route(&path, &worker, file_wait()).map_err(explained) {
+        Err(first @ (NoFile::Damaged(_) | NoFile::StateRoot(_))) => {
+            record(&reason_of(&first));
+            // What the file says now, with its own code and reason, recorded when it differs.
+            wait_for_route(&path, &worker, Duration::ZERO)
+                .map_err(explained)
+                .inspect_err(|now| {
+                    if reason_of(now) != reason_of(&first) {
+                        record(&reason_of(now));
+                    }
+                })
         }
         other => other,
     };
     let (file, way) = match waited {
         Ok(Waited::Exec) => return exec(&line, mask),
         Ok(Waited::Route(file, way)) => (file, way),
-        Err(NoFile::Missing(reason)) => {
-            say(&format!(
-                "{reason}; refusing to start {worker} without knowing its way out"
-            ));
-            return ExitCode::from(EXIT_NO_FILE);
-        }
-        Err(NoFile::Damaged(reason)) => return refuse(&reason),
-        Err(NoFile::Refused(reason)) => return refuse(&reason),
-        Err(NoFile::StateRoot(reason)) => {
+        Err(NoFile::Missing(reason) | NoFile::StateRoot(reason)) => {
             say(&reason);
             return ExitCode::from(EXIT_NO_FILE);
         }
+        Err(NoFile::Damaged(reason) | NoFile::Refused(reason)) => return refuse(&reason),
     };
     let engine = match engine_port(std::env::var("III_URL").ok().as_deref()) {
         Ok(port) => port,

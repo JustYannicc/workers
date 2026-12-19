@@ -37,8 +37,9 @@ pub struct ListAssignmentsOutput {
     /// another owner's, not 0600), or that later lost its assignment. The worker is not
     /// running. The tailscale worker asks Compose to restart it once, when the file on disk is
     /// one a launcher reads, has changed since the refusal, and would let that launcher start
-    /// it; a restart that fails three times is given up. An assigned worker's refusal is its
-    /// assignment's `error` instead.
+    /// it; a restart that fails three times is given up until the file changes again or the
+    /// tailscale worker starts again. An assigned worker's refusal is its assignment's `error`
+    /// instead.
     pub refused: Vec<RefusedEntry>,
 }
 

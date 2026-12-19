@@ -17,10 +17,13 @@
 //! once, when the file on disk is one a launcher reads, has changed since the refusal (another
 //! file, or the same one changed by hand), and would not repeat it: no assignment for the
 //! worker, an `--unrouted` launcher's worker listed in `egress.unroutable`, or a routed
-//! launcher's worker with a route and the state folder the file records. Its file then says the
-//! restart was asked, so neither this process nor the next one asks again for that refusal.
-//! Such a restart holds no retired gate port, and after [`REFUSAL_TRIES`] failures it is given
-//! up: a refusal of a worker Compose does not have settles.
+//! launcher's worker with a route and the state folder the file records. Once Compose has
+//! restarted it, its file says so, matched to that refusal by its reason and the file it saw,
+//! so neither this process nor the next one asks again for that refusal; this process also
+//! remembers it, in case that note cannot be written. Such a restart holds no retired gate port,
+//! and after [`REFUSAL_TRIES`] failures it is given up, in this process and for the file as it
+//! stands only: a refusal of a worker Compose does not have settles, while the next change of
+//! the file, or the next tailscale worker started, tries again.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::future::Future;
@@ -52,8 +55,26 @@ struct Ask {
     change: u64,
     /// Its launcher's refusal, when that alone asked for it: such a restart holds no retired
     /// gate port, is given up after [`REFUSAL_TRIES`] failures, and is noted in the worker's file
-    /// once it settles.
-    refusal: Option<String>,
+    /// once Compose has done it.
+    refusal: Option<RefusalAsk>,
+}
+
+/// The refusal a restart was asked for, and the file it was asked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RefusalAsk {
+    reason: String,
+    /// The assignments file the launcher saw when it refused.
+    seen: Option<traffic::FileStamp>,
+    /// The assignments file on disk when the restart was asked.
+    file: Option<traffic::FileStamp>,
+}
+
+/// Refusals this process has done with, each a worker and a file stamp: those it had restarted
+/// (by the file the launcher saw), and those it gave up on (by the file on disk then).
+#[derive(Debug, Default)]
+struct RefusalsDone {
+    restarted: HashSet<(String, Option<traffic::FileStamp>)>,
+    given_up: HashSet<(String, Option<traffic::FileStamp>)>,
 }
 
 /// How many times a restart asked for by a refusal alone is tried before it is given up.
@@ -133,6 +154,8 @@ pub struct LaunchFile {
     loosened: loosened::Raiser,
     /// The callers `assignments::set` and `::remove` noted, for those events.
     pub(crate) callers: Callers,
+    /// Refusals this process restarted or gave up on.
+    refusals_done: Arc<Mutex<RefusalsDone>>,
 }
 
 impl LaunchFile {
@@ -148,6 +171,7 @@ impl LaunchFile {
             restart: None,
             loosened: loosened::Raiser::default(),
             callers: Callers::default(),
+            refusals_done: Arc::default(),
         }
     }
 
@@ -296,7 +320,14 @@ impl LaunchFile {
         // The file being replaced, or this process's own last one when it cannot be read; when
         // neither is there, which ports launchers may still use is not known for ten minutes.
         let (before, unknown) = match file::read(&self.path) {
-            Ok(before) => (before, None),
+            Ok(Some(before)) => (Some(before), None),
+            // Gone since this process wrote it (deleted by hand): what it wrote is what the
+            // launchers were started from, retired ports and all.
+            Ok(None) if self.last.lock().unwrap().is_some() => {
+                tracing::warn!(path = %self.path.display(), "the egress assignments file is gone; writing again what this worker last wrote");
+                (self.last.lock().unwrap().clone(), None)
+            }
+            Ok(None) => (None, None),
             Err(error) => match self.last.lock().unwrap().clone() {
                 Some(last) => {
                     tracing::warn!(%error, "replacing an unreadable egress assignments file with what this worker last wrote");
@@ -362,15 +393,21 @@ impl LaunchFile {
         };
         let now = traffic::stamp(&self.path);
         let own = super::own_names();
-        let asked: Vec<traffic::Refusal> = traffic::refusals(&self.path)
-            .into_iter()
-            .filter(|refusal| {
-                !refusal.restart_asked
-                    && refusal.seen != now
-                    && !own.contains(&refusal.worker)
-                    && !repeats(&file, refusal)
-            })
-            .collect();
+        let asked: Vec<traffic::Refusal> = {
+            let done = self.refusals_done.lock().unwrap();
+            traffic::refusals(&self.path)
+                .into_iter()
+                .filter(|refusal| {
+                    let worker = refusal.worker.clone();
+                    !refusal.restart_asked
+                        && refusal.seen != now
+                        && !done.restarted.contains(&(worker.clone(), refusal.seen))
+                        && !done.given_up.contains(&(worker, now))
+                        && !own.contains(&refusal.worker)
+                        && !repeats(&file, refusal)
+                })
+                .collect()
+        };
         if asked.is_empty() {
             return;
         }
@@ -379,7 +416,11 @@ impl LaunchFile {
         for refusal in asked {
             pending.entry(refusal.worker).or_insert(Ask {
                 change,
-                refusal: Some(refusal.reason),
+                refusal: Some(RefusalAsk {
+                    reason: refusal.reason,
+                    seen: refusal.seen,
+                    file: now,
+                }),
             });
         }
     }
@@ -423,7 +464,8 @@ impl LaunchFile {
                 .as_ref()
                 .and_then(|file| file.way_out(&worker))
                 .and_then(Result::ok);
-            let (path, asked_at) = (self.path.clone(), now_unix());
+            let (path, asked_at, done) =
+                (self.path.clone(), now_unix(), self.refusals_done.clone());
             restarts.tasks.push(tokio::spawn(async move {
                 let answer = match tokio::time::timeout(timeout, restart(worker.clone(), timeout))
                     .await
@@ -444,10 +486,8 @@ impl LaunchFile {
                     }
                 });
                 let settled = settle(&worker, &ask, answer, &pending, &state);
-                if let Some(reason) = &ask.refusal
-                    && settled != Settled::Again
-                {
-                    traffic::restart_asked(&path, &worker, reason);
+                if let Some(refusal) = &ask.refusal {
+                    note_refusal_settled(&path, &worker, refusal, &settled, &done);
                 }
             }));
         }
@@ -479,6 +519,32 @@ fn started_since(
         && running.route == way.route
         && running.on_down == way.on_down
         && running.ports == [way.ports.socks5_port, way.ports.http_port]
+}
+
+/// Notes how a restart that `refusal` alone asked for ended: once Compose has done it, in the
+/// worker's file and in this process (which alone holds it when the file cannot be written);
+/// once given up, in this process only, for the file on disk then.
+fn note_refusal_settled(
+    path: &Path,
+    worker: &str,
+    refusal: &RefusalAsk,
+    settled: &Settled,
+    done: &Mutex<RefusalsDone>,
+) {
+    let mut done = done.lock().unwrap();
+    match settled {
+        Settled::Done => {
+            done.restarted.insert((worker.to_string(), refusal.seen));
+            if let Err(error) = traffic::restart_asked(path, worker, &refusal.reason, refusal.seen)
+            {
+                tracing::warn!(worker, %error, "restarted for its launcher's refusal, but that could not be noted in its file; this worker will not ask again, a later one may");
+            }
+        }
+        Settled::GivenUp => {
+            done.given_up.insert((worker.to_string(), refusal.file));
+        }
+        Settled::Again => {}
+    }
 }
 
 /// Whether the launcher that recorded `refusal` would refuse its worker again from `file`.

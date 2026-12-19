@@ -1407,3 +1407,140 @@ async fn a_change_that_loosens_routing_raises_an_event_however_it_was_made() {
         [(String::new(), Loosening::UnknownPrevious, None)]
     );
 }
+
+/// A refusal's restart given up after three failures (Compose restarting, at boot say) is
+/// tried again once the file changes, and by the next tailscale worker started. Prints the CI
+/// proof's markers.
+#[cfg(unix)]
+#[tokio::test(start_paused = true)]
+async fn a_given_up_refusal_restart_is_tried_again_on_a_file_change_and_by_the_next_process() {
+    let rig = rig_with(home(1055, 1056));
+    pass(&rig).await;
+    rig.engine.lock().unwrap().restart_fails = true;
+    chmod(&rig, 0o644);
+    tailscale::egress::assignments::traffic::refused(
+        rig.egress.assignments_file(),
+        "ghost",
+        "a file it could not read",
+    )
+    .unwrap();
+    socks5_moved(&rig, 2055).await;
+    for pause in [10, 20] {
+        tokio::time::advance(Duration::from_secs(pause)).await;
+        pass(&rig).await;
+    }
+    assert_eq!(asked(&rig), ["ghost", "ghost", "ghost"]);
+    tokio::time::advance(Duration::from_secs(300)).await;
+    pass(&rig).await;
+    assert!(asked(&rig).is_empty(), "given up for the file as it stands");
+    socks5_moved(&rig, 3055).await;
+    println!("netns-run-check: given-up-file-change");
+    assert_eq!(
+        asked(&rig),
+        ["ghost"],
+        "not tried again after the file changed"
+    );
+    started_again(&rig).await;
+    assert_eq!(
+        asked(&rig),
+        ["ghost"],
+        "not tried again by the next process"
+    );
+    println!(
+        "netns-run-passed: a_given_up_refusal_restart_is_tried_again_on_a_file_change_and_by_the_next_process"
+    );
+}
+
+/// The file deleted by hand while the worker runs, its settings unchanged: written again from
+/// what this worker last wrote, its retired ports kept, and nobody restarted. Prints the CI
+/// proof's markers.
+#[tokio::test]
+async fn a_deleted_file_is_written_again_with_its_retired_ports_and_no_restart() {
+    let rig = rig_with(home(1055, 1056));
+    assignments::set(&rig.egress, assign("scraper", "home", None))
+        .await
+        .unwrap();
+    reload(&rig);
+    pass(&rig).await;
+    socks5_moved(&rig, 2055).await;
+    restarted(&rig);
+    let path = rig.egress.assignments_file().to_path_buf();
+    let retired = |file: &AssignmentsFile| file.retired_ports.iter().any(|r| r.port == 1055);
+    assert!(retired(&file::read(&path).unwrap().unwrap()));
+    std::fs::remove_file(&path).unwrap();
+    pass(&rig).await;
+    let written = file::read(&path).unwrap().expect("written again");
+    println!("netns-run-check: deleted-file-kept");
+    assert!(
+        retired(&written),
+        "the retired ports were dropped: {:?}",
+        written.retired_ports
+    );
+    assert_eq!(written.previous_unknown_since, None);
+    assert!(restarted(&rig).is_empty(), "restarted with nothing changed");
+    println!(
+        "netns-run-passed: a_deleted_file_is_written_again_with_its_retired_ports_and_no_restart"
+    );
+}
+
+/// A launcher refuses again, for the same reason, while the restart for its earlier refusal is
+/// under way: that fresh refusal is not taken as restarted, and is asked for once the file
+/// changes. Prints the CI proof's markers.
+#[cfg(unix)]
+#[tokio::test(start_paused = true)]
+async fn a_fresh_refusal_for_the_same_reason_is_not_taken_as_restarted() {
+    let rig = rig_with(home(1055, 1056));
+    pass(&rig).await;
+    let why = refused_for_an_unreadable_file(&rig);
+    rig.engine.lock().unwrap().restart_takes = Some(Duration::from_secs(5));
+    // The file written again, and the restart asked; Compose takes 5 s.
+    rig.egress.tick().await;
+    // One second in (the clock is paused): the restart has begun, and has not answered.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(asked(&rig), ["cache"]);
+    assert!(restarted(&rig).is_empty());
+    // Meanwhile the file is made 0644 again, and the launcher refuses again, as before.
+    chmod(&rig, 0o644);
+    tailscale::egress::assignments::traffic::refused(rig.egress.assignments_file(), "cache", &why)
+        .unwrap();
+    rig.egress.restarts_settled().await;
+    assert_eq!(restarted(&rig), ["cache"]);
+    rig.engine.lock().unwrap().restart_takes = None;
+    chmod(&rig, 0o600);
+    pass(&rig).await;
+    println!("netns-run-check: fresh-refusal-unmarked");
+    assert_eq!(
+        restarted(&rig),
+        ["cache"],
+        "the fresh refusal was taken for the one restarted"
+    );
+    println!("netns-run-passed: a_fresh_refusal_for_the_same_reason_is_not_taken_as_restarted");
+}
+
+/// The note that a refusal's restart happened cannot be written: this worker still asks only
+/// once. Prints the CI proof's markers.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_refusal_restart_whose_note_cannot_be_written_is_asked_once() {
+    let rig = rig_with(home(1055, 1056));
+    pass(&rig).await;
+    refused_for_an_unreadable_file(&rig);
+    // The temporary file the note is written through is taken by a folder: the write fails.
+    let dir = rig
+        .egress
+        .assignments_file()
+        .parent()
+        .unwrap()
+        .join("egress-traffic");
+    std::fs::create_dir(dir.join(format!(".cache.json.{}.tmp", std::process::id()))).unwrap();
+    pass(&rig).await;
+    assert_eq!(restarted(&rig), ["cache"]);
+    pass(&rig).await;
+    println!("netns-run-check: mark-failed-guard");
+    assert_eq!(
+        restarted(&rig),
+        Vec::<String>::new(),
+        "asked again on every pass"
+    );
+    println!("netns-run-passed: a_refusal_restart_whose_note_cannot_be_written_is_asked_once");
+}

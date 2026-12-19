@@ -113,7 +113,7 @@ struct Written {
     /// The assignments file as it was when the launcher refused; null when there was none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     refused_seen: Option<FileStamp>,
-    /// The tailscale worker had the worker restarted (or gave up trying) since this refusal.
+    /// Compose restarted the worker for this refusal, at the tailscale worker's asking.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     restart_asked: bool,
 }
@@ -132,7 +132,7 @@ pub enum Launcher {
 /// Which file is at a path, and how it stands: its device, inode, mode, size and change time. A
 /// file written again (renamed over) is another inode; one changed by hand has another change
 /// time, and for a `chmod` another mode, even within one tick of a coarse clock.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct FileStamp {
     pub dev: u64,
     pub ino: u64,
@@ -170,7 +170,7 @@ pub struct Refusal {
     pub by: Launcher,
     /// The assignments file the launcher saw.
     pub seen: Option<FileStamp>,
-    /// The tailscale worker had the worker restarted, or gave up trying, since.
+    /// Compose restarted the worker for it, at the tailscale worker's asking.
     pub restart_asked: bool,
 }
 
@@ -185,6 +185,9 @@ pub fn path(assignments: &Path, worker: &str) -> PathBuf {
 }
 
 fn read_file(assignments: &Path, worker: &str) -> Option<Written> {
+    if !super::valid_worker_name(worker) {
+        return None;
+    }
     let text = std::fs::read_to_string(path(assignments, worker)).ok()?;
     serde_json::from_str(&text).ok()
 }
@@ -269,17 +272,24 @@ pub fn refusals(assignments: &Path) -> Vec<Refusal> {
     found
 }
 
-/// Notes in `worker`'s file that its refusal `reason` had the worker restarted (or the tailscale
-/// worker gave up trying), so it is not asked again for that refusal. Nothing when the file now
-/// says something else (a launcher refused again, or started the worker).
-pub fn restart_asked(assignments: &Path, worker: &str, reason: &str) {
+/// Notes in `worker`'s file that Compose restarted it for its refusal `reason`, recorded over
+/// the file `seen`, so it is not asked again for that refusal. Nothing when the file now says
+/// something else (a launcher refused again, even for the same reason, or started the worker).
+pub fn restart_asked(
+    assignments: &Path,
+    worker: &str,
+    reason: &str,
+    seen: Option<FileStamp>,
+) -> std::io::Result<()> {
     if let Some(mut written) = read_file(assignments, worker)
         && written.refused.as_deref() == Some(reason)
+        && written.refused_seen == seen
         && !written.restart_asked
     {
         written.restart_asked = true;
-        let _ = write_file(assignments, worker, &written);
+        return write_file(assignments, worker, &written);
     }
+    Ok(())
 }
 
 /// Says, in an existing file, that no launcher runs `worker` routed and none refused it: for a
@@ -339,6 +349,17 @@ pub fn write(
 }
 
 fn write_file(assignments: &Path, worker: &str, written: &Written) -> std::io::Result<()> {
+    // The name comes from the worker's environment: one that is no worker name (`../x`) would
+    // name a file outside the folder, so nothing is written for it.
+    if !super::valid_worker_name(worker) {
+        eprintln!(
+            "tailscale egress-run: `{worker}` is not a worker name, so nothing is recorded for it beside the assignments file"
+        );
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("`{worker}` is not a worker name"),
+        ));
+    }
     let path = path(assignments, worker);
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
@@ -428,10 +449,25 @@ mod tests {
         assert_eq!(recorded[0].by, Launcher::Unrouted);
         assert!(!recorded[0].restart_asked);
         // Asked for another reason than the one recorded: nothing; for it: noted.
-        restart_asked(&assignments, "cache", "not this one");
+        let seen = recorded[0].seen;
+        restart_asked(&assignments, "cache", "not this one", seen).unwrap();
         assert!(!refusals(&assignments)[0].restart_asked);
-        restart_asked(&assignments, "cache", "again");
+        // The same reason over another file: a fresh refusal, not the one restarted.
+        let other = Some(FileStamp {
+            dev: 1,
+            ino: 1,
+            mode: 0,
+            size: 0,
+            ctime_ns: 1,
+        });
+        assert_ne!(seen, other);
+        restart_asked(&assignments, "cache", "again", other).unwrap();
+        assert!(!refusals(&assignments)[0].restart_asked);
+        restart_asked(&assignments, "cache", "again", seen).unwrap();
         assert!(refusals(&assignments)[0].restart_asked);
+        // A name that is no worker name forms no path, and records nothing.
+        assert!(refused(&assignments, "../outside", "x").is_err());
+        assert!(!dir.join("outside.json").exists());
         refused_by(&assignments, "cache", Launcher::Routed, "routed").unwrap();
         let recorded = refusals(&assignments);
         assert_eq!(recorded[0].by, Launcher::Routed);

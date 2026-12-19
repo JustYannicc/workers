@@ -530,3 +530,24 @@ fn an_unrouted_launcher_started_without_its_file_clears_an_earlier_refusal() {
         "netns-run-passed: an_unrouted_launcher_started_without_its_file_clears_an_earlier_refusal"
     );
 }
+
+#[test]
+fn a_worker_name_that_is_no_worker_name_records_nothing_outside_the_folder() {
+    use std::os::unix::fs::PermissionsExt;
+    let path = routing_scraper("name-path");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let dir = path.parent().unwrap().to_path_buf();
+    let (out, code) = unrouted_as("../escape", &path);
+    assert_eq!(code, Some(78), "the decision is unchanged: {out}");
+    assert!(!out.contains("started\n"), "it ran: {out}");
+    println!("netns-run-check: worker-name-path");
+    assert!(
+        !dir.join("escape.json").exists(),
+        "a record was written outside the folder: {out}"
+    );
+    assert!(out.contains("is not a worker name"), "{out}");
+    std::fs::remove_dir_all(&dir).unwrap();
+    println!(
+        "netns-run-passed: a_worker_name_that_is_no_worker_name_records_nothing_outside_the_folder"
+    );
+}

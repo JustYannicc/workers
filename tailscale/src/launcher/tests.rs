@@ -187,3 +187,34 @@ fn a_working_folder_that_is_a_mask_or_under_one_is_found() {
     );
     assert_eq!(under_mask(Path::new("/srv"), &masks), None);
 }
+
+/// The launcher records its refusal, then reads the file once more: a file written in between
+/// (here, between the two steps, by the recording itself) lets the worker start.
+#[cfg(unix)]
+#[test]
+fn a_file_written_between_the_refusal_and_the_second_read_lets_the_worker_start() {
+    use super::unrouted::{Decision, after_refusal, decide};
+    use crate::egress::assignments::traffic;
+    use std::os::unix::fs::PermissionsExt;
+    let (path, _gone) = file_with(assigned());
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let Decision::Refuse(reason) = decide(&path, "plain", true) else {
+        panic!("a file that is not 0600 is refused");
+    };
+    let decision = after_refusal(&path, "plain", true, || {
+        traffic::refused(&path, "plain", &reason).unwrap();
+        // The tailscale worker writes the file again, after it looked for refusals.
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    });
+    assert_eq!(decision, Decision::Run);
+    assert_eq!(
+        traffic::refusal(&path, "plain").as_deref(),
+        Some(reason.as_str())
+    );
+    // Unchanged in between: refused again.
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(matches!(
+        after_refusal(&path, "plain", true, || {}),
+        Decision::Refuse(_)
+    ));
+}

@@ -35,10 +35,10 @@ pub fn run(assignments: Option<&Path>, line: &str, mask: u64) -> ExitCode {
     match decide(&path, &worker, assignments.is_some()) {
         Decision::Run => {}
         Decision::Refuse(reason) => {
-            // Recorded first, then the file read once more: one the tailscale worker wrote
-            // meanwhile, after reading the refusals, may let the worker start after all.
-            let _ = traffic::refused(&path, &worker, &reason);
-            if decide(&path, &worker, assignments.is_some()) != Decision::Run {
+            let recorded = || {
+                let _ = traffic::refused(&path, &worker, &reason);
+            };
+            if after_refusal(&path, &worker, assignments.is_some(), recorded) != Decision::Run {
                 say(&reason);
                 return ExitCode::from(EXIT_REFUSED);
             }
@@ -49,16 +49,29 @@ pub fn run(assignments: Option<&Path>, line: &str, mask: u64) -> ExitCode {
     exec(line, mask)
 }
 
+/// What an `--unrouted` launcher does once it has refused `worker`: `record` the refusal first,
+/// then read the file once more, since one the tailscale worker wrote meanwhile (after it looked
+/// for refusals to restart) may let the worker start after all.
+pub(super) fn after_refusal(
+    path: &Path,
+    worker: &str,
+    explicit: bool,
+    record: impl FnOnce(),
+) -> Decision {
+    record();
+    decide(path, worker, explicit)
+}
+
 /// What an `--unrouted` launcher does for `worker` from the file at `path`.
 #[derive(Debug, PartialEq, Eq)]
-enum Decision {
+pub(super) enum Decision {
     Run,
     Refuse(String),
 }
 
 /// Reads the file at `path` and decides; `explicit` when the wrap named it with
 /// `--assignments`.
-fn decide(path: &Path, worker: &str, explicit: bool) -> Decision {
+pub(super) fn decide(path: &Path, worker: &str, explicit: bool) -> Decision {
     let file = match checks::read(path) {
         Ok(Some(file)) => file,
         Ok(None) => return Decision::Run,
