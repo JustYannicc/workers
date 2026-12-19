@@ -127,6 +127,7 @@ demos=(
   'plain|07e9ce6fc|tailscale|egress_assignments|a_refusal_restart_whose_note_cannot_be_written_is_asked_once|mark-failed-guard|asked again on every pass'
   'plain|07e9ce6fc|tailscale|egress_run_in_place|a_worker_name_that_is_no_worker_name_records_nothing_outside_the_folder|worker-name-path|a record was written outside the folder'
   'plain|f690714f1|tailscale|egress_assignments|a_retired_ports_future_since_is_read_as_now_and_listed|future-time-clamped|the future time is not listed'
+  'plain|cedcfac88|tailscale|egress_assignments|a_routed_worker_that_timed_out_on_a_missing_file_is_restarted_once_it_is_written|missing-file-recorded|the timeout is not recorded'
 )
 
 # `cargo test` of one test, by TARGET and NAME, in the crate's folder under ROOT.
