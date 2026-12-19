@@ -219,7 +219,10 @@ fn never_runs(
     let output = command.output().unwrap();
     let out = text(&output);
     checking(name);
-    assert!(!output.status.success(), "{out}");
+    assert!(
+        !output.status.success(),
+        "the child ran, and the launcher succeeded: {out}"
+    );
     assert!(!ran.exists(), "the child ran: {out}");
     none_left(&marker).unwrap();
     (output.status.code(), out)
