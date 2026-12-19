@@ -214,7 +214,7 @@
         "type": "array"
       },
       "error": {
-        "description": "Why the assignment cannot be followed (its route was removed, the worker became unroutable); the launcher refuses to start the worker while it says so. Null when it can.",
+        "description": "Why the assignment cannot be followed (its route was removed, the worker became unroutable), or why its last launcher refused to start it (its run line says `--unrouted`, which runs it without its route: the error names `--unrouted`, and stays until a launcher starts the worker); the launcher refuses to start the worker while it says so. Null when it can.",
         "type": [
           "string",
           "null"

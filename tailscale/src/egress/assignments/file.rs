@@ -6,6 +6,7 @@
 //! {
 //!   "written_at": 1765432100,
 //!   "state_root": "/srv/iii/data/tailscale-egress",
+//!   "state_root_id": { "dev": 2049, "ino": 1310722 },
 //!   "routes": {
 //!     "home": { "socks5_port": 1055, "http_port": 1056,
 //!               "direct": { "socks5_port": 1057, "http_port": 1058 } }
@@ -27,7 +28,9 @@
 //!
 //! `direct` is there only for a route some worker uses with `on_down: direct`. `state_root` is
 //! where the routes keep their daemons' state and LocalAPI sockets, which the launcher masks in
-//! every routed worker's namespace; a file without it is not an assignments file. An assignment
+//! every routed worker's namespace; a file without it is not an assignments file.
+//! `state_root_id` is that folder's device and inode as the worker found it: the launcher
+//! refuses a routed worker when the folder there now is another, or the file does not say. An assignment
 //! with an `error` cannot be followed, and the launcher refuses that worker.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -53,6 +56,11 @@ pub struct AssignmentsFile {
     /// Where the routes keep their state, LocalAPI sockets included: masked in every routed
     /// worker's namespace.
     pub state_root: PathBuf,
+    /// The device and inode of `state_root` when the worker wrote the file; the launcher
+    /// refuses a routed worker when the folder there now is another. Left out by a worker
+    /// before it was recorded, which the launcher refuses for a routed worker too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state_root_id: Option<FileId>,
     pub routes: BTreeMap<String, FileRoute>,
     pub assignments: BTreeMap<String, FileAssignment>,
     /// Gate ports an earlier file gave a route and this one does not; see the module's notes.
@@ -62,6 +70,13 @@ pub struct AssignmentsFile {
     /// no port is handed out, since which ports launchers may still use is not known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous_unknown_since: Option<u64>,
+}
+
+/// A file's device and inode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileId {
+    pub dev: u64,
+    pub ino: u64,
 }
 
 /// A worker's assignment as the launcher follows it.
@@ -158,6 +173,7 @@ impl AssignmentsFile {
         Self {
             written_at: 0,
             state_root,
+            state_root_id: None,
             routes,
             assignments,
             retired_ports: Vec::new(),
@@ -242,8 +258,12 @@ pub fn read(path: &Path) -> Result<Option<AssignmentsFile>, String> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(format!("{} cannot be read: {error}", path.display())),
     };
-    serde_json::from_str(&text)
-        .map(Some)
+    parse(path, &text).map(Some)
+}
+
+/// The assignments file `text`, read from `path`.
+pub fn parse(path: &Path, text: &str) -> Result<AssignmentsFile, String> {
+    serde_json::from_str(text)
         .map_err(|error| format!("{} is not an assignments file: {error}", path.display()))
 }
 

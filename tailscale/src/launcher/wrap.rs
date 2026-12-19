@@ -61,7 +61,8 @@ pub fn wrap_own_run_line(launcher: &str, run_line: &str) -> String {
 
 /// The run line of a worker that is never routed and must start without the assignments file
 /// (one the tailscale worker starts after): `exec <launcher> egress-run --unrouted -- '<run
-/// line>'`, which runs in place without reading the file, so a lost file cannot hold it up.
+/// line>'`, which runs in place without waiting for the file, so a lost file cannot hold it up;
+/// a file at the default path that routes the worker refuses it.
 pub fn wrap_unrouted_run_line(launcher: &str, run_line: &str) -> String {
     format!(
         "exec {} egress-run --unrouted -- {}",

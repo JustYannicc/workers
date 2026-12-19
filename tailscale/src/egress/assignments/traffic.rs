@@ -5,6 +5,9 @@
 //! worker and set to null as it exits normally; a launcher that is killed outright (SIGKILL, a
 //! host that stops) leaves it, which [`Running::stale`] tells by its launcher's pid being gone.
 //! The gate ports a running launcher relays to stay reserved for its route while it runs.
+//! `refused` says why the worker's last launcher refused to start it, when that was an
+//! `--unrouted` launcher whose worker the file assigns a route (`assignments::list` shows it as
+//! the assignment's `error`); the next launcher that starts the worker clears it.
 //!
 //! A file rather than a call over the engine: the launcher would otherwise have to connect to
 //! the engine as a worker of its own, for every routed worker, to report four numbers. A file
@@ -84,13 +87,17 @@ pub fn alive(pid: u32) -> bool {
     }
 }
 
-/// The file: the counts, and what the launcher applied while the worker runs.
+/// The file: the counts, what the launcher applied while the worker runs, and why its last
+/// launcher refused to start it.
 #[derive(Serialize, Deserialize)]
 struct Written {
+    /// None for a launcher that refused before it counted anything.
     #[serde(flatten)]
-    traffic: Traffic,
+    traffic: Option<Traffic>,
     #[serde(default)]
     running: Option<Running>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    refused: Option<String>,
 }
 
 /// Where the launcher of `worker` writes its counts, beside the assignments file at
@@ -110,7 +117,13 @@ fn read_file(assignments: &Path, worker: &str) -> Option<Written> {
 
 /// What the launcher of `worker` last counted; `None` when it wrote nothing that can be read.
 pub fn read(assignments: &Path, worker: &str) -> Option<Traffic> {
-    read_file(assignments, worker).map(|w| w.traffic)
+    read_file(assignments, worker).and_then(|w| w.traffic)
+}
+
+/// Why the last launcher of `worker` refused to start it, when it said so; `None` once a
+/// launcher has started it since.
+pub fn refusal(assignments: &Path, worker: &str) -> Option<String> {
+    read_file(assignments, worker).and_then(|w| w.refused)
 }
 
 /// What the launcher of `worker` applied, while it runs the worker; `None` when it is not
@@ -142,14 +155,31 @@ pub fn all_running(assignments: &Path) -> Vec<(String, Running)> {
     found
 }
 
-/// Says, in an existing file, that no launcher runs `worker` routed: for a launcher that starts
-/// it unrouted, after an earlier one that ran it routed was stopped without saying so.
+/// Says, in an existing file, that no launcher runs `worker` routed and none refused it: for a
+/// launcher that starts it unrouted, after an earlier one that ran it routed was stopped without
+/// saying so, or one that refused it.
 pub fn not_running(assignments: &Path, worker: &str) {
     if let Some(written) = read_file(assignments, worker)
-        && written.running.is_some()
+        && (written.running.is_some() || written.refused.is_some())
     {
-        let _ = write(assignments, worker, &written.traffic, None);
+        let cleared = Written {
+            traffic: written.traffic,
+            running: None,
+            refused: None,
+        };
+        let _ = write_file(assignments, worker, &cleared);
     }
+}
+
+/// Says that the launcher of `worker` refused to start it, and why; nothing runs it routed.
+pub fn refused(assignments: &Path, worker: &str, reason: &str) -> std::io::Result<()> {
+    let traffic = read_file(assignments, worker).and_then(|w| w.traffic);
+    let written = Written {
+        traffic,
+        running: None,
+        refused: Some(reason.to_string()),
+    };
+    write_file(assignments, worker, &written)
 }
 
 /// Writes the counts and what the launcher applied (`None` once the worker has stopped) in one
@@ -160,6 +190,15 @@ pub fn write(
     traffic: &Traffic,
     running: Option<&Running>,
 ) -> std::io::Result<()> {
+    let written = Written {
+        traffic: Some(traffic.clone()),
+        running: running.cloned(),
+        refused: None,
+    };
+    write_file(assignments, worker, &written)
+}
+
+fn write_file(assignments: &Path, worker: &str, written: &Written) -> std::io::Result<()> {
     let path = path(assignments, worker);
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
@@ -169,11 +208,7 @@ pub fn write(
             std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
         }
     }
-    let written = Written {
-        traffic: traffic.clone(),
-        running: running.cloned(),
-    };
-    super::file::write_private_json(&path, &written)
+    super::file::write_private_json(&path, written)
 }
 
 #[cfg(test)]
@@ -217,6 +252,36 @@ mod tests {
             assert_eq!(mode(&file), 0o600);
             assert_eq!(mode(file.parent().unwrap()), 0o700);
         }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_refusal_is_kept_until_a_launcher_starts_the_worker() {
+        let dir = std::env::temp_dir().join(format!("ts-refused-{}", std::process::id()));
+        let assignments = dir.join("egress-assignments.json");
+        refused(&assignments, "cache", "started with --unrouted").unwrap();
+        assert_eq!(
+            refusal(&assignments, "cache").as_deref(),
+            Some("started with --unrouted")
+        );
+        assert_eq!(read(&assignments, "cache"), None, "no count yet");
+        assert_eq!(running(&assignments, "cache"), None);
+        not_running(&assignments, "cache");
+        assert_eq!(
+            refusal(&assignments, "cache"),
+            None,
+            "started unrouted since"
+        );
+        refused(&assignments, "cache", "again").unwrap();
+        let traffic = Traffic {
+            connections: 0,
+            failures: 0,
+            p95_connect_ms: None,
+            since: 9,
+        };
+        write(&assignments, "cache", &traffic, None).unwrap();
+        assert_eq!(refusal(&assignments, "cache"), None, "started routed since");
+        assert_eq!(read(&assignments, "cache"), Some(traffic));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

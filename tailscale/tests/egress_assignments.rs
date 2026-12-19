@@ -836,6 +836,40 @@ async fn the_way_out_a_running_launcher_applied_is_listed_beside_the_assignment(
     assert_eq!(listed["assignments"][0]["running"], json!(null));
 }
 
+#[tokio::test]
+async fn a_launcher_started_with_unrouted_is_listed_as_the_assignments_error() {
+    use tailscale::egress::assignments::traffic;
+    let rig = rig_with(home(1055, 1056));
+    assignments::set(&rig.egress, assign("scraper", "home", Some("fail")))
+        .await
+        .unwrap();
+    reload(&rig);
+    pass(&rig).await;
+    // What an `--unrouted` launcher records when the file routes its worker.
+    traffic::refused(
+        rig.egress.assignments_file(),
+        "scraper",
+        "scraper is started with --unrouted, but the file assigns it egress route `home`",
+    )
+    .unwrap();
+    let listed =
+        serde_json::to_value(assignments::list(&rig.egress, ListAssignmentsInput {})).unwrap();
+    let entry = &listed["assignments"][0];
+    assert_eq!(entry["running"], json!(null));
+    assert_eq!(entry["traffic"], json!(null));
+    let error = entry["error"].as_str().unwrap();
+    assert!(
+        error.starts_with("egress.assignments.scraper: its launcher refused it:")
+            && error.contains("--unrouted"),
+        "{error}"
+    );
+    // A launcher that starts it clears it.
+    traffic::not_running(rig.egress.assignments_file(), "scraper");
+    let listed =
+        serde_json::to_value(assignments::list(&rig.egress, ListAssignmentsInput {})).unwrap();
+    assert_eq!(listed["assignments"][0]["error"], json!(null));
+}
+
 /// Runs `call` as an invocation the engine says `worker` made.
 async fn as_caller<T>(worker: &str, call: impl std::future::Future<Output = T>) -> T {
     let ctx = iii_sdk::InvocationCtx {

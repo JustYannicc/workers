@@ -272,11 +272,20 @@ mod tests {
         assert!(
             matches!(unrouted.mode, Some(super::Mode::EgressRun(args)) if args.unrouted && !args.own)
         );
-        for clash in [
-            ["--unrouted", "--self"],
-            ["--unrouted", "--assignments=f"],
-            ["--unrouted", "--mask=/tmp"],
-        ] {
+        // `--unrouted` reads the file when it is given one, to refuse a worker it routes.
+        let checked = Cli::try_parse_from([
+            "tailscale",
+            "egress-run",
+            "--unrouted",
+            "--assignments=f",
+            "--",
+            "x",
+        ])
+        .unwrap();
+        assert!(
+            matches!(checked.mode, Some(super::Mode::EgressRun(args)) if args.unrouted && args.assignments.is_some())
+        );
+        for clash in [["--unrouted", "--self"], ["--unrouted", "--mask=/tmp"]] {
             let mut line = vec!["tailscale", "egress-run"];
             line.extend(clash);
             line.extend(["--", "x"]);

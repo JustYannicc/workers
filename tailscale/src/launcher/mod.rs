@@ -5,33 +5,38 @@
 //! line as ONE argument, run with `sh -c` (`sh` from `PATH`) as Compose would. The tailscale worker's own run
 //! line is wrapped with `--self` instead, and a worker that is never routed and must start
 //! before the file exists (one the tailscale worker starts after) with `--unrouted`; both run in
-//! place without reading anything. The
+//! place without waiting for the file. `--unrouted` still reads the file when it is there, and
+//! refuses (exit 78) a worker it assigns a route, which it records for `assignments::list`. The
 //! launcher reads the worker's name from `III_WORKER_NAME` and its assignment from the file the
 //! tailscale worker writes ([`crate::egress::assignments::file`]):
 //!
 //! - No assignment: the run line replaces the launcher (`exec`), with the same pid, environment,
 //!   process tree and signal mask as without it ([`sigmask`]).
 //! - No file yet: it waits up to 120 s for the tailscale worker to write one, then exits 75.
-//! - A file it cannot read, an assignment it cannot follow, no `III_WORKER_NAME`: it refuses to
-//!   start (exit 78), and never starts the worker unrouted.
+//! - A file it cannot read (a symlink, not this uid's own, a mode other than `0600`), an
+//!   assignment it cannot follow, a routes' state folder other than the one the file was written
+//!   for, no `III_WORKER_NAME`: it refuses to start (exit 78), and never starts the worker
+//!   unrouted ([`checks`]).
 //! - Assigned: the run line runs in user, network, mount, IPC, UTS and pid namespaces of its own
 //!   ([`netns`], Linux, made by the `netns-run` crate), whose only reachable addresses are the
 //!   engine's port and the worker's proxy front, which sends each connection to an allowed
 //!   destination or the route's gate ([`front`]).
 
+pub(crate) mod checks;
 pub mod front;
 mod gate_owner;
 #[cfg(target_os = "linux")]
 mod netns;
 #[cfg(unix)]
 mod sigmask;
+mod unrouted;
 pub mod wrap;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use crate::egress::assignments::file::{self, AssignmentsFile, WayOut};
+use crate::egress::assignments::file::{AssignmentsFile, WayOut};
 
 /// The wrap line is wrong: no `--assignments`, or the run line in several arguments (EX_USAGE).
 pub const EXIT_USAGE: u8 = 64;
@@ -56,14 +61,16 @@ pub const FILE_WAIT_ENV: &str = "III_TAILSCALE_EGRESS_RUN_WAIT_SECONDS";
 #[derive(clap::Args, Debug)]
 pub struct RunArgs {
     /// The assignments file the tailscale worker writes. Required, except with `--self` or
-    /// `--unrouted`.
-    #[arg(long, value_name = "FILE", conflicts_with_all = ["own", "unrouted"])]
+    /// `--unrouted` (where it is read only if it is there, and the default path is used
+    /// without it).
+    #[arg(long, value_name = "FILE", conflicts_with = "own")]
     pub assignments: Option<PathBuf>,
     /// The tailscale worker's own run line: run it in place, reading nothing.
     #[arg(long = "self", id = "own", conflicts_with = "unrouted")]
     pub own: bool,
     /// A worker that is never routed and must start even before the tailscale worker has written
-    /// the file (one it starts after): run it in place, reading nothing.
+    /// the file (one it starts after): run it in place without waiting for the file, but refused
+    /// when the file is there and assigns it a route.
     #[arg(long, conflicts_with = "masks")]
     pub unrouted: bool,
     /// A path to hide inside a routed worker's namespace, under an empty folder (or `/dev/null`
@@ -112,7 +119,7 @@ pub enum NoFile {
 pub fn wait_for_file(path: &Path, wait: Duration) -> Result<AssignmentsFile, NoFile> {
     let deadline = Instant::now() + wait;
     loop {
-        match file::read(path) {
+        match checks::read(path) {
             Ok(Some(file)) => return Ok(file),
             Ok(None) if Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(250));
@@ -199,7 +206,7 @@ pub fn one_line(command: &[String]) -> Result<&str, String> {
     }
 }
 
-fn say(message: &str) {
+pub(crate) fn say(message: &str) {
     eprintln!("tailscale egress-run: {message}");
 }
 
@@ -229,8 +236,11 @@ pub fn run(args: RunArgs) -> ExitCode {
             return ExitCode::from(EXIT_USAGE);
         }
     };
-    if args.own || args.unrouted {
+    if args.own {
         return exec(&line, mask);
+    }
+    if args.unrouted {
+        return unrouted::run(args.assignments.as_deref(), &line, mask);
     }
     let Some(path) = args.assignments else {
         say(
@@ -273,6 +283,9 @@ pub fn run(args: RunArgs) -> ExitCode {
         Plan::Refuse(reason) => return refuse(&reason),
         Plan::Route(way) => way,
     };
+    if let Err(reason) = checks::state_root(&file) {
+        return refuse(&format!("{reason}; refusing to start {worker} unrouted"));
+    }
     let engine = match engine_port(std::env::var("III_URL").ok().as_deref()) {
         Ok(port) => port,
         Err(reason) => return refuse(&format!("{reason}; refusing to start {worker} unrouted")),
@@ -283,8 +296,18 @@ pub fn run(args: RunArgs) -> ExitCode {
             way.route
         ));
     }
+    // The assignments file's folder by its real path: a mask is never followed through a link.
+    let folder = match path.canonicalize() {
+        Ok(real) => real.parent().map(Path::to_path_buf),
+        Err(error) => {
+            return refuse(&format!(
+                "{}: {error}; refusing to start {worker} unrouted",
+                path.display()
+            ));
+        }
+    };
     let mut masks = vec![file.state_root.clone()];
-    masks.extend(path.parent().map(Path::to_path_buf));
+    masks.extend(folder);
     for mask in &args.masks {
         if mask.parent().is_none() {
             say("--mask / would hide everything; name the paths to hide");
@@ -327,7 +350,7 @@ fn routed(routed: Routed) -> ExitCode {
 /// Replaces this process with the run line, with the signal mask the launcher was started with
 /// (`Command` empties it before the exec; [`sigmask::restore`] sets it again after).
 #[cfg(unix)]
-fn exec(line: &str, mask: u64) -> ExitCode {
+pub(crate) fn exec(line: &str, mask: u64) -> ExitCode {
     use std::os::unix::process::CommandExt;
     let mut command = command_for(line);
     // SAFETY: restore is async-signal-safe.
@@ -344,7 +367,7 @@ fn exec(line: &str, mask: u64) -> ExitCode {
 }
 
 #[cfg(not(unix))]
-fn exec(line: &str, _: u64) -> ExitCode {
+pub(crate) fn exec(line: &str, _: u64) -> ExitCode {
     match command_for(line).status() {
         Ok(status) => ExitCode::from(status.code().unwrap_or(1) as u8),
         Err(error) => {

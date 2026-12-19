@@ -16,8 +16,18 @@ fn file_with(json: serde_json::Value) -> (PathBuf, impl Drop) {
     let dir = std::env::temp_dir().join(format!("ts-launch-{}-{n}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("egress-assignments.json");
-    std::fs::write(&path, json.to_string()).unwrap();
+    private(&path, &json.to_string());
     (path, Gone(dir))
+}
+
+/// Writes `text` at `path` as the tailscale worker writes the file: this user's, mode 0600.
+fn private(path: &Path, text: &str) {
+    std::fs::write(path, text).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
 }
 
 fn assigned() -> serde_json::Value {
@@ -91,7 +101,7 @@ fn a_missing_route_a_dangling_assignment_or_a_damaged_file_refuses() {
                 .into()
         )
     );
-    std::fs::write(&path, "{ not json").unwrap();
+    private(&path, "{ not json");
     let Err(NoFile::Damaged(reason)) = wait_for_file(&path, Duration::ZERO) else {
         panic!("a damaged file must refuse");
     };
@@ -113,10 +123,10 @@ fn a_missing_file_is_waited_for_and_then_refused() {
     let late = path.with_file_name("late.json");
     let writer = {
         let late = late.clone();
-        let text = std::fs::read_to_string(&path).unwrap();
+        let file = read(&path);
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(200));
-            std::fs::write(&late, text).unwrap();
+            crate::egress::assignments::file::write(&late, &file).unwrap();
         })
     };
     assert!(wait_for_file(&late, Duration::from_secs(5)).is_ok());

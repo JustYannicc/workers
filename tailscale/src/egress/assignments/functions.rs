@@ -50,7 +50,10 @@ pub struct AssignmentEntry {
     /// the route does not exist.
     pub state: Option<RouteStatus>,
     /// Why the assignment cannot be followed (its route was removed, the worker became
-    /// unroutable); the launcher refuses to start the worker while it says so. Null when it can.
+    /// unroutable), or why its last launcher refused to start it (its run line says
+    /// `--unrouted`, which runs it without its route: the error names `--unrouted`, and stays
+    /// until a launcher starts the worker); the launcher refuses to start the worker while it
+    /// says so. Null when it can.
     pub error: Option<String>,
     /// Its way out changed and Compose has not restarted it yet: it still runs the old way. The
     /// restart is tried again on every pass.
@@ -141,14 +144,20 @@ fn entry(egress: &Egress, worker: &str, assignment: &Assignment) -> AssignmentEn
         allow_direct: assignment.allow_direct.clone(),
         route_exists: exists,
         state,
-        error: problem(&settings.egress, worker, assignment).or_else(|| {
-            egress.held_back(&assignment.route).map(|why| {
-                format!(
-                    "egress.assignments.{worker}: egress route `{}` is held back: {why}",
-                    assignment.route
-                )
+        error: problem(&settings.egress, worker, assignment)
+            .or_else(|| {
+                egress.held_back(&assignment.route).map(|why| {
+                    format!(
+                        "egress.assignments.{worker}: egress route `{}` is held back: {why}",
+                        assignment.route
+                    )
+                })
             })
-        }),
+            .or_else(|| {
+                traffic::refusal(egress.assignments_file(), worker).map(|why| {
+                    format!("egress.assignments.{worker}: its launcher refused it: {why}")
+                })
+            }),
         restart_pending: egress.pending_restarts().iter().any(|w| w == worker),
         traffic: traffic::read(egress.assignments_file(), worker),
         running: traffic::running(egress.assignments_file(), worker).map(|applied| RunningEntry {

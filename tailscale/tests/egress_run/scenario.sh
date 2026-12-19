@@ -53,6 +53,7 @@ cat >"$file" <<JSON
 {
   "written_at": 1765432100,
   "state_root": "$routes",
+  "state_root_id": { "dev": $(stat -c %d "$routes"), "ino": $(stat -c %i "$routes") },
   "routes": {
     "home": { "socks5_port": 41055, "http_port": 41056,
               "direct": { "socks5_port": 41057, "http_port": 41058 } },
@@ -163,6 +164,30 @@ for worker in lost dangling; do
   code=$?
   [ $code = 78 ] && ! grep -q STARTED "$HOME/$worker.out" && ok "$worker: exit 78: $(first <"$HOME/$worker.out")" || bad "$worker: exit $code"
 done
+# --unrouted where the file routes the worker: refused, and recorded for assignments::list.
+III_WORKER_NAME=scraper "$bin" egress-run --unrouted --assignments "$file" -- 'echo STARTED' >"$HOME/unrouted-routed.out" 2>&1
+code=$?
+[ $code = 78 ] && ! grep -q STARTED "$HOME/unrouted-routed.out" && grep -q -- '--unrouted' "$state/egress-traffic/scraper.json" \
+  && ok "--unrouted for a routed worker: exit 78, recorded: $(first <"$HOME/unrouted-routed.out")" || bad "--unrouted for a routed worker: exit $code: $(cat "$HOME/unrouted-routed.out")"
+III_WORKER_NAME=plain "$bin" egress-run --unrouted --assignments "$file" -- 'echo STARTED' >"$HOME/unrouted-plain.out" 2>&1
+[ "$(cat "$HOME/unrouted-plain.out")" = STARTED ] && ok "--unrouted for a worker the file does not route: started" || bad "--unrouted plain: $(cat "$HOME/unrouted-plain.out")"
+# The file as a symlink, or readable by others, and a routes' state folder made again since the
+# file was written: refused, before anything starts.
+ln -sf "$file" "$state/link.json"
+out=$(III_WORKER_NAME=scraper "$bin" egress-run --assignments "$state/link.json" -- 'echo STARTED' 2>&1)
+code=$?
+[ $code = 78 ] && ! grep -q STARTED <<<"$out" && grep -q 'is a symlink' <<<"$out" && ok "a symlinked file: exit 78" || bad "symlinked file: exit $code: $out"
+rm -f "$state/link.json"
+chmod 644 "$file"
+out=$(run scraper 'echo STARTED' 2>&1)
+code=$?
+chmod 600 "$file"
+[ $code = 78 ] && ! grep -q STARTED <<<"$out" && grep -q 'not 0600' <<<"$out" && ok "a file readable by others: exit 78" || bad "mode 0644: exit $code: $out"
+mv "$routes" "$routes.kept" && mkdir -m 700 "$routes"
+out=$(run scraper 'echo STARTED' 2>&1)
+code=$?
+rmdir "$routes" && mv "$routes.kept" "$routes"
+[ $code = 78 ] && ! grep -q STARTED <<<"$out" && grep -q 'is not the one' <<<"$out" && ok "a state folder made again: exit 78" || bad "state folder made again: exit $code: $out"
 # A program named `unshare` planted first on PATH, as a worker sharing this user's files could:
 # the launcher makes the namespace itself and never runs it.
 mkdir -p "$HOME/fakebin"

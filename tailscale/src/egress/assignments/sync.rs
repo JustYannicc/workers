@@ -219,7 +219,13 @@ impl LaunchFile {
             Ok(root) => root,
             Err(error) => return self.write_failed(format!("the routes' state folder: {error}")),
         };
+        let id = match crate::launcher::checks::identity_of(&state_root) {
+            Ok(id) => Some(id),
+            Err(error) if error.kind() == std::io::ErrorKind::Unsupported => None,
+            Err(error) => return self.write_failed(format!("the routes' state folder: {error}")),
+        };
         let mut next = AssignmentsFile::from_settings(settings, state_root);
+        next.state_root_id = id;
         for (worker, assignment) in &mut next.assignments {
             if let Some(why) = held.get(&assignment.route) {
                 assignment.error = Some(format!(
