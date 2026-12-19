@@ -32,8 +32,9 @@ const IFF_LOOPBACK: u32 = 8;
 const HEADER: usize = 16;
 /// A record the helper writes when a step fails: this marker, the step, the errno.
 const FAILED: u32 = u32::MAX;
-/// Set in a record's length when the kernel's answer was longer than the helper's buffer
-/// (`MSG_TRUNC`): the record holds only what fitted.
+/// Set in a record's length word when the kernel's answer was longer than the helper's buffer
+/// (`MSG_TRUNC`): the helper then writes that flagged word alone, with none of the answer after
+/// it, and exits.
 const TRUNCATED: u32 = 1 << 31;
 /// The sequence numbers of the two requests: links, then addresses.
 const LINKS_SEQ: u32 = 1;
@@ -362,13 +363,25 @@ fn helper(
     }
 }
 
+/// How large the helper's buffer for one answer of the kernel's is.
+const ANSWER_BUFFER: usize = 65536;
+
 /// The interfaces of the network namespace `net`, owned by the user namespace `user`.
 pub fn of(user: BorrowedFd, net: BorrowedFd) -> Result<Vec<Link>, String> {
+    of_reading(user, net, ANSWER_BUFFER)
+}
+
+/// [`of`], with a buffer of `buffer` bytes for each answer.
+pub(crate) fn of_reading(
+    user: BorrowedFd,
+    net: BorrowedFd,
+    buffer: usize,
+) -> Result<Vec<Link>, String> {
     let requests = [
         request(RTM_GETLINK, LINKS_SEQ, 16),
         request(RTM_GETADDR, ADDRESSES_SEQ, 8),
     ];
-    let mut buffer = vec![0u8; 65536];
+    let mut buffer = vec![0u8; buffer];
     let mut fds = [0; 2];
     // SAFETY: pipe2(2) writes two descriptors, owned from here on.
     let (read, write) = unsafe {

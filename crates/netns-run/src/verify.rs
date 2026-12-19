@@ -266,6 +266,20 @@ mod tests {
     }
 
     #[test]
+    fn an_answer_longer_than_the_helpers_buffer_is_refused() {
+        // The kernel's answer for lo alone is longer than 32 bytes: the helper flags it.
+        if let Some((_guard, pid)) = inside(&ALL, "true") {
+            let open = |kind: &str| std::fs::File::open(format!("/proc/{pid}/ns/{kind}")).unwrap();
+            let (user, net) = (open("user"), open("net"));
+            let refused = links::of_reading(user.as_fd(), net.as_fd(), 32).unwrap_err();
+            assert!(refused.contains("MSG_TRUNC"), "{refused}");
+            // The same namespace, read whole, is only lo.
+            let whole = links::of(user.as_fd(), net.as_fd()).unwrap();
+            assert_eq!(links::only_lo(&whole), Ok(()), "{whole:?}");
+        }
+    }
+
+    #[test]
     fn a_root_or_capable_caller_is_refused_by_its_status() {
         let status = |eff: &str, prm: &str| format!("Name:\tx\nCapPrm:\t{prm}\nCapEff:\t{eff}\n");
         let none = "0000000000000000";
