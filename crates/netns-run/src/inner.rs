@@ -209,9 +209,26 @@ fn spawn(args: &Handover, filter: Filter) -> Result<libc::pid_t, NotStarted> {
     }
 }
 
+/// Names this process after its binary (`tailscale`, `netns-run`) rather than `exe`, which an
+/// exec of `/proc/self/exe` leaves as its name in `ps` and `/proc/<pid>/comm`.
+fn name_after_binary() {
+    let Ok(exe) = std::fs::read_link("/proc/self/exe") else {
+        return;
+    };
+    let Some(name) = exe.file_name() else {
+        return;
+    };
+    use std::os::unix::ffi::OsStrExt;
+    let mut bytes: Vec<u8> = name.as_bytes().iter().copied().take(15).collect();
+    bytes.push(0);
+    // SAFETY: prctl(2) PR_SET_NAME with a NUL-terminated buffer of at most 16 bytes.
+    unsafe { libc::prctl(libc::PR_SET_NAME, bytes.as_ptr(), 0, 0, 0) };
+}
+
 /// The launcher's half inside the namespace; `args` follow [`crate::INNER_ARG`].
 pub fn main(args: Vec<OsString>) -> ExitCode {
     let say = |message: &str| eprintln!("netns-run: {message}");
+    name_after_binary();
     let args = match Handover::parse(args) {
         Ok(args) => args,
         Err(reason) => {
