@@ -38,11 +38,13 @@ pub mod wrap;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::Duration;
 
 use wait::file_wait;
 pub use wait::{FILE_WAIT, FILE_WAIT_ENV, NoFile, Waited, wait_for_file, wait_for_route};
 
 use crate::egress::assignments::file::{AssignmentsFile, WayOut};
+use crate::egress::assignments::traffic;
 
 /// The wrap line is wrong: no `--assignments`, or the run line in several arguments (EX_USAGE).
 pub const EXIT_USAGE: u8 = 64;
@@ -228,7 +230,30 @@ pub fn run(args: RunArgs) -> ExitCode {
             "III_WORKER_NAME is not set, so this worker's assignment cannot be known; refusing to start it",
         );
     };
-    let (file, way) = match wait_for_route(&path, &worker, file_wait()) {
+    // A refusal over the file is recorded, so the tailscale worker restarts the worker once
+    // the file lets it start; then the file is read once more, since the tailscale worker may
+    // have written it after it looked for refusals to restart.
+    let record = |reason: &str| {
+        let _ = traffic::refused_by(&path, &worker, traffic::Launcher::Routed, reason);
+    };
+    let waited = match wait_for_route(&path, &worker, file_wait()) {
+        Err(NoFile::Damaged(reason)) => {
+            let reason =
+                format!("{reason}; refusing to start {worker} without knowing its way out");
+            record(&reason);
+            wait_for_route(&path, &worker, Duration::ZERO).map_err(|_| NoFile::Damaged(reason))
+        }
+        Err(NoFile::StateRoot(reason)) => {
+            let reason = format!(
+                "{reason}; no file recording the folder there came within {} s, so {worker} is not started (the tailscale worker writes the file again when it starts, and restarts each routed worker whose file changed)",
+                file_wait().as_secs()
+            );
+            record(&reason);
+            wait_for_route(&path, &worker, Duration::ZERO).map_err(|_| NoFile::StateRoot(reason))
+        }
+        other => other,
+    };
+    let (file, way) = match waited {
         Ok(Waited::Exec) => return exec(&line, mask),
         Ok(Waited::Route(file, way)) => (file, way),
         Err(NoFile::Missing(reason)) => {
@@ -237,19 +262,10 @@ pub fn run(args: RunArgs) -> ExitCode {
             ));
             return ExitCode::from(EXIT_NO_FILE);
         }
-        Err(NoFile::Damaged(reason)) => {
-            return refuse(&format!(
-                "{reason}; refusing to start {worker} without knowing its way out"
-            ));
-        }
+        Err(NoFile::Damaged(reason)) => return refuse(&reason),
         Err(NoFile::Refused(reason)) => return refuse(&reason),
         Err(NoFile::StateRoot(reason)) => {
-            let reason = format!(
-                "{reason}; no file recording the folder there came within {} s, so {worker} is not started (the tailscale worker writes the file again when it starts, and restarts each routed worker whose file changed)",
-                file_wait().as_secs()
-            );
             say(&reason);
-            let _ = crate::egress::assignments::traffic::refused(&path, &worker, &reason);
             return ExitCode::from(EXIT_NO_FILE);
         }
     };

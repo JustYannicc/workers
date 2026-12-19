@@ -10,6 +10,17 @@
 //! A restart that times out or errs may still have happened: before it counts as failed, the
 //! worker's `running` entry is read, and a launcher that started after the request with the way
 //! out the file now gives it settles the restart ([`started_since`]).
+//!
+//! A worker whose launcher refused to start it is not running, and Compose does not start it
+//! again on its own. On every pass, each refusal recorded beside the file
+//! ([`traffic::refusals`]) of a valid worker name other than this worker's own is restarted
+//! once, when the file on disk is one a launcher reads, has changed since the refusal (another
+//! file, or the same one changed by hand), and would not repeat it: no assignment for the
+//! worker, an `--unrouted` launcher's worker listed in `egress.unroutable`, or a routed
+//! launcher's worker with a route and the state folder the file records. Its file then says the
+//! restart was asked, so neither this process nor the next one asks again for that refusal.
+//! Such a restart holds no retired gate port, and after [`REFUSAL_TRIES`] failures it is given
+//! up: a refusal of a worker Compose does not have settles.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::future::Future;
@@ -30,9 +41,31 @@ use super::traffic;
 use crate::api::EngineCall;
 use crate::egress::config::EgressConfig;
 
-/// Workers waiting for a restart, each with the number of the change that asked for it, so a
-/// restart that began before a later change does not settle that one.
-type Pending = Arc<Mutex<BTreeMap<String, u64>>>;
+/// Workers waiting for a restart, each with what asked for it.
+type Pending = Arc<Mutex<BTreeMap<String, Ask>>>;
+
+/// Why a worker's restart was asked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Ask {
+    /// The number of the change that asked for it, so a restart that began before a later
+    /// change does not settle that one.
+    change: u64,
+    /// Its launcher's refusal, when that alone asked for it: such a restart holds no retired
+    /// gate port, is given up after [`REFUSAL_TRIES`] failures, and is noted in the worker's file
+    /// once it settles.
+    refusal: Option<String>,
+}
+
+/// How many times a restart asked for by a refusal alone is tried before it is given up.
+pub const REFUSAL_TRIES: u32 = 3;
+
+/// How a restart ended.
+#[derive(Debug, PartialEq, Eq)]
+enum Settled {
+    Done,
+    Again,
+    GivenUp,
+}
 
 /// Asks Compose to restart a worker, waiting up to the given time for its answer.
 pub type RestartCall = Arc<
@@ -151,10 +184,17 @@ impl LaunchFile {
         }
     }
 
-    /// What keeps ports besides the file: pending restarts, and the ports running launchers
-    /// relay to.
+    /// What keeps ports besides the file: pending restarts (but those a refusal alone asked
+    /// for), and the ports running launchers relay to.
     fn with_holders<T>(&self, then: impl FnOnce(Holders) -> T) -> T {
-        let pending = self.pending();
+        let pending: Vec<String> = self
+            .pending
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, ask)| ask.refusal.is_none())
+            .map(|(worker, _)| worker.clone())
+            .collect();
         let in_use = retired::in_use(&traffic::all_running(&self.path));
         then(Holders {
             pending: &pending,
@@ -207,6 +247,7 @@ impl LaunchFile {
         // Events nothing observed before go out once something does.
         self.loosened.flush();
         self.write(settings, held);
+        self.ask_for_refusals();
         let restart = self
             .restart
             .clone()
@@ -241,14 +282,17 @@ impl LaunchFile {
                 assignment.error_kind = Some(ProblemKind::HeldBack);
             }
         }
+        // Written already, unless the file on disk is no longer what this process wrote, or is
+        // one a launcher refuses (made 0644 by hand, say): then it is written again, after
+        // which it matches.
         if self.written.lock().unwrap().as_ref() == Some(&next) {
-            return;
+            let on_disk = crate::launcher::checks::read(&self.path);
+            let last = self.last.lock().unwrap();
+            if matches!(&on_disk, Ok(Some(file)) if Some(file) == last.as_ref()) {
+                return;
+            }
         }
         let now = now_unix();
-        // Whether a launcher could follow the file being replaced: one missing, or one it
-        // refuses (damaged, a symlink, another owner's, not 0600), is replaced by one it can,
-        // which clears the refusals it recorded.
-        let launchers_lacked_it = !matches!(crate::launcher::checks::read(&self.path), Ok(Some(_)));
         // The file being replaced, or this process's own last one when it cannot be read; when
         // neither is there, which ports launchers may still use is not known for ten minutes.
         let (before, unknown) = match file::read(&self.path) {
@@ -288,28 +332,55 @@ impl LaunchFile {
             let found = loosened::events(before.as_ref(), &stamped, now, &self.callers);
             self.loosened.raise(found);
         }
-        let mut changed = stamped.changed_workers(before.as_ref());
-        // A worker whose launcher refused to start it is not running, and Compose does not start
-        // it again on its own: restarted when this file may clear its refusal. Every refusal,
-        // when the file replaced could not be followed at all; else a refusal of a worker whose
-        // way out changed is already counted above.
-        if launchers_lacked_it {
-            for (worker, _) in traffic::all_refused(&self.path) {
-                if !changed.contains(&worker) {
-                    changed.push(worker);
-                }
-            }
-        }
+        let changed = stamped.changed_workers(before.as_ref());
         if !changed.is_empty() {
-            let change = {
-                let mut changes = self.changes.lock().unwrap();
-                *changes += 1;
-                *changes
-            };
+            let change = self.next_change();
             let mut pending = self.pending.lock().unwrap();
             for worker in changed {
-                pending.insert(worker, change);
+                pending.insert(
+                    worker,
+                    Ask {
+                        change,
+                        refusal: None,
+                    },
+                );
             }
+        }
+    }
+
+    fn next_change(&self) -> u64 {
+        let mut changes = self.changes.lock().unwrap();
+        *changes += 1;
+        *changes
+    }
+
+    /// Marks for a restart each worker whose launcher refused it, when the file on disk would
+    /// let that launcher start it now (see the module's notes).
+    fn ask_for_refusals(&self) {
+        let Ok(Some(file)) = crate::launcher::checks::read(&self.path) else {
+            return;
+        };
+        let now = traffic::stamp(&self.path);
+        let own = super::own_names();
+        let asked: Vec<traffic::Refusal> = traffic::refusals(&self.path)
+            .into_iter()
+            .filter(|refusal| {
+                !refusal.restart_asked
+                    && refusal.seen != now
+                    && !own.contains(&refusal.worker)
+                    && !repeats(&file, refusal)
+            })
+            .collect();
+        if asked.is_empty() {
+            return;
+        }
+        let change = self.next_change();
+        let mut pending = self.pending.lock().unwrap();
+        for refusal in asked {
+            pending.entry(refusal.worker).or_insert(Ask {
+                change,
+                refusal: Some(refusal.reason),
+            });
         }
     }
 
@@ -322,17 +393,17 @@ impl LaunchFile {
     /// Starts the restart of each pending worker that has none in flight and is not waiting
     /// after a failure.
     fn restart_pending(&self, restart: &RestartCall, timeout: Duration) {
-        let asked: Vec<(String, u64)> = self
+        let asked: Vec<(String, Ask)> = self
             .pending
             .lock()
             .unwrap()
             .iter()
-            .map(|(worker, change)| (worker.clone(), *change))
+            .map(|(worker, ask)| (worker.clone(), ask.clone()))
             .collect();
         let mut restarts = self.restarts.lock().unwrap();
         restarts.tasks.retain(|task| !task.is_finished());
         let now = Instant::now();
-        for (worker, change) in asked {
+        for (worker, ask) in asked {
             if restarts.in_flight.contains(&worker)
                 || restarts
                     .failed
@@ -372,7 +443,12 @@ impl LaunchFile {
                         Err(error)
                     }
                 });
-                settle(&worker, change, answer, &pending, &state);
+                let settled = settle(&worker, &ask, answer, &pending, &state);
+                if let Some(reason) = &ask.refusal
+                    && settled != Settled::Again
+                {
+                    traffic::restart_asked(&path, &worker, reason);
+                }
             }));
         }
     }
@@ -405,28 +481,58 @@ fn started_since(
         && running.ports == [way.ports.socks5_port, way.ports.http_port]
 }
 
-/// Records how `worker`'s restart for change `change` ended.
+/// Whether the launcher that recorded `refusal` would refuse its worker again from `file`.
+fn repeats(file: &AssignmentsFile, refusal: &traffic::Refusal) -> bool {
+    if !file.assignments.contains_key(&refusal.worker) {
+        return false;
+    }
+    match refusal.by {
+        traffic::Launcher::Unrouted => !file.listed_unroutable(&refusal.worker),
+        traffic::Launcher::Routed => match file.way_out(&refusal.worker) {
+            Some(Ok(_)) => crate::launcher::checks::state_root(file).is_err(),
+            _ => true,
+        },
+    }
+}
+
+/// Records how `worker`'s restart, asked for by `ask`, ended.
 fn settle(
     worker: &str,
-    change: u64,
+    ask: &Ask,
     answer: Result<(), String>,
     pending: &Pending,
     state: &Mutex<Restarts>,
-) {
+) -> Settled {
     let mut restarts = state.lock().unwrap();
     restarts.in_flight.remove(worker);
     match answer {
         Ok(()) => {
             let mut pending = pending.lock().unwrap();
-            if pending.get(worker) == Some(&change) {
+            if pending.get(worker) == Some(ask) {
                 pending.remove(worker);
             }
             restarts.failed.remove(worker);
             restarts.said.remove(worker);
             tracing::info!(worker, "restarted: its egress assignment changed");
+            Settled::Done
         }
         Err(error) => {
             let failures = restarts.failed.get(worker).map_or(0, |(n, _)| *n) + 1;
+            if ask.refusal.is_some() && failures >= REFUSAL_TRIES {
+                let mut pending = pending.lock().unwrap();
+                if pending.get(worker) == Some(ask) {
+                    pending.remove(worker);
+                }
+                restarts.failed.remove(worker);
+                restarts.said.remove(worker);
+                tracing::warn!(
+                    worker,
+                    %error,
+                    tries = failures,
+                    "its launcher refused it, and restarting it failed every time; given up"
+                );
+                return Settled::GivenUp;
+            }
             let wait = restart_backoff(failures);
             restarts
                 .failed
@@ -444,6 +550,7 @@ fn settle(
                     "its egress assignment changed, but it could not be restarted; it keeps its old way out, and the restart is tried again"
                 );
             }
+            Settled::Again
         }
     }
 }

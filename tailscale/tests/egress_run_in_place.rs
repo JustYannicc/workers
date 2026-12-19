@@ -489,3 +489,44 @@ fn a_file_that_vanishes_during_the_wait_reports_the_whole_wait() {
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     println!("netns-run-passed: a_file_that_vanishes_during_the_wait_reports_the_whole_wait");
 }
+
+#[test]
+fn a_routed_launcher_records_its_refusal_of_a_file_it_cannot_read() {
+    use std::os::unix::fs::PermissionsExt;
+    use tailscale::egress::assignments::traffic;
+    let path = routing_scraper("routed-unreadable");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let (out, err, code) = routed_as_scraper(&path, 1);
+    assert_eq!(code, Some(78), "{err}");
+    assert!(!out.contains("started"), "it ran: {out}");
+    println!("netns-run-check: routed-damaged-recorded");
+    let recorded = traffic::refusal(&path, "scraper");
+    assert!(
+        recorded.as_deref().is_some_and(|r| r.contains("not 0600")),
+        "the refusal is not recorded: {recorded:?}"
+    );
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    println!("netns-run-passed: a_routed_launcher_records_its_refusal_of_a_file_it_cannot_read");
+}
+
+#[test]
+fn an_unrouted_launcher_started_without_its_file_clears_an_earlier_refusal() {
+    use tailscale::egress::assignments::traffic;
+    let dir = std::env::temp_dir().join(format!("ts-in-place-{}-lost-file", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("egress-assignments.json");
+    traffic::refused(&path, "cache", "a file it could not read").unwrap();
+    let (out, code) = unrouted_as("cache", &path);
+    assert_eq!((out.trim(), code), ("started", Some(0)), "{out}");
+    println!("netns-run-check: missing-file-clears");
+    assert_eq!(
+        traffic::refusal(&path, "cache"),
+        None,
+        "the refusal outlives the start"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+    println!(
+        "netns-run-passed: an_unrouted_launcher_started_without_its_file_clears_an_earlier_refusal"
+    );
+}

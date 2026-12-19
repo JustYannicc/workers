@@ -5,17 +5,24 @@
 //! worker and set to null as it exits normally; a launcher that is killed outright (SIGKILL, a
 //! host that stops) leaves it, which [`Running::stale`] tells by its launcher's pid being gone.
 //! The gate ports a running launcher relays to stay reserved for its route while it runs.
-//! `refused` says why the worker's last launcher refused to start it, when that was an
-//! `--unrouted` launcher whose worker the file has an assignment for (or whose named file it
-//! could not read), or a routed one whose file never recorded the routes' state folder it found
-//! (`assignments::list` shows it as the assignment's `error`); the next launcher that starts the
-//! worker clears it.
+//! `refused` says why the worker's last launcher refused to start it: an `--unrouted` launcher
+//! whose worker the file has an assignment for, or whose named file it could not read, or a
+//! routed one whose file it could not read or that never recorded the routes' state folder it
+//! found (`assignments::list` shows it as the assignment's `error`, or under `refused` for a
+//! worker with no assignment). Beside it: which kind of launcher refused (`refused_by`), the
+//! assignments file it saw then (`refused_seen`: device, inode and change time), and whether the
+//! tailscale worker has had it restarted since (`restart_asked`). The next launcher that starts
+//! the worker clears all of it.
 //!
 //! A file rather than a call over the engine: the launcher would otherwise have to connect to
 //! the engine as a worker of its own, for every routed worker, to report four numbers. A file
 //! the host side writes and reads is the least that is honest: a routed worker cannot see or
 //! write it, and a missing or stale one shows as `null` or by its `since`. An unrouted worker of
-//! the same user could still write one; the numbers are a report, never a control.
+//! the same user could still write one. The counts are a report, never a control. A refusal
+//! does one thing: the tailscale worker asks Compose to restart the worker it names (a valid
+//! worker name, never its own), at most once per refusal, when the assignments file has
+//! changed since the refusal and would not repeat it ([`super::sync`]); a restart that keeps
+//! failing is given up after a few tries, and it holds no gate port.
 
 use std::path::{Path, PathBuf};
 
@@ -91,7 +98,7 @@ pub fn alive(pid: u32) -> bool {
 
 /// The file: the counts, what the launcher applied while the worker runs, and why its last
 /// launcher refused to start it.
-#[derive(Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 struct Written {
     /// None for a launcher that refused before it counted anything.
     #[serde(flatten)]
@@ -100,6 +107,71 @@ struct Written {
     running: Option<Running>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     refused: Option<String>,
+    /// Which kind of launcher refused; left out: an `--unrouted` one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    refused_by: Option<Launcher>,
+    /// The assignments file as it was when the launcher refused; null when there was none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    refused_seen: Option<FileStamp>,
+    /// The tailscale worker had the worker restarted (or gave up trying) since this refusal.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    restart_asked: bool,
+}
+
+/// Which kind of launcher refused a worker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Launcher {
+    /// `egress-run --unrouted`.
+    #[default]
+    Unrouted,
+    /// `egress-run --assignments`.
+    Routed,
+}
+
+/// Which file is at a path, and how it stands: its device, inode, mode, size and change time. A
+/// file written again (renamed over) is another inode; one changed by hand has another change
+/// time, and for a `chmod` another mode, even within one tick of a coarse clock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileStamp {
+    pub dev: u64,
+    pub ino: u64,
+    pub mode: u32,
+    pub size: u64,
+    pub ctime_ns: i128,
+}
+
+/// The stamp of what is at `path` (a symlink itself, not followed); `None` when nothing is.
+pub fn stamp(path: &Path) -> Option<FileStamp> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let meta = std::fs::symlink_metadata(path).ok()?;
+        Some(FileStamp {
+            dev: meta.dev(),
+            ino: meta.ino(),
+            mode: meta.mode(),
+            size: meta.size(),
+            ctime_ns: i128::from(meta.ctime()) * 1_000_000_000 + i128::from(meta.ctime_nsec()),
+        })
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+/// A launcher's refusal of a worker, as its file records it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refusal {
+    pub worker: String,
+    pub reason: String,
+    pub by: Launcher,
+    /// The assignments file the launcher saw.
+    pub seen: Option<FileStamp>,
+    /// The tailscale worker had the worker restarted, or gave up trying, since.
+    pub restart_asked: bool,
 }
 
 /// Where the launcher of `worker` writes its counts, beside the assignments file at
@@ -159,6 +231,15 @@ pub fn all_running(assignments: &Path) -> Vec<(String, Running)> {
 
 /// Every worker whose last launcher refused to start it, with why, in name order.
 pub fn all_refused(assignments: &Path) -> Vec<(String, String)> {
+    refusals(assignments)
+        .into_iter()
+        .map(|refusal| (refusal.worker, refusal.reason))
+        .collect()
+}
+
+/// Every refusal recorded, in worker order: only files named for a valid worker name
+/// ([`super::valid_worker_name`]), so nothing else in the folder is taken for a worker.
+pub fn refusals(assignments: &Path) -> Vec<Refusal> {
     let dir = assignments
         .parent()
         .unwrap_or(Path::new("."))
@@ -166,17 +247,39 @@ pub fn all_refused(assignments: &Path) -> Vec<(String, String)> {
     let Ok(entries) = std::fs::read_dir(&dir) else {
         return Vec::new();
     };
-    let mut found: Vec<(String, String)> = entries
+    let mut found: Vec<Refusal> = entries
         .flatten()
         .filter_map(|entry| {
             let name = entry.file_name().to_string_lossy().into_owned();
             let worker = name.strip_suffix(".json")?.to_string();
-            let why = read_file(assignments, &worker)?.refused?;
-            Some((worker, why))
+            if !super::valid_worker_name(&worker) {
+                return None;
+            }
+            let written = read_file(assignments, &worker)?;
+            Some(Refusal {
+                reason: written.refused?,
+                by: written.refused_by.unwrap_or_default(),
+                seen: written.refused_seen,
+                restart_asked: written.restart_asked,
+                worker,
+            })
         })
         .collect();
-    found.sort_by(|a, b| a.0.cmp(&b.0));
+    found.sort_by(|a, b| a.worker.cmp(&b.worker));
     found
+}
+
+/// Notes in `worker`'s file that its refusal `reason` had the worker restarted (or the tailscale
+/// worker gave up trying), so it is not asked again for that refusal. Nothing when the file now
+/// says something else (a launcher refused again, or started the worker).
+pub fn restart_asked(assignments: &Path, worker: &str, reason: &str) {
+    if let Some(mut written) = read_file(assignments, worker)
+        && written.refused.as_deref() == Some(reason)
+        && !written.restart_asked
+    {
+        written.restart_asked = true;
+        let _ = write_file(assignments, worker, &written);
+    }
 }
 
 /// Says, in an existing file, that no launcher runs `worker` routed and none refused it: for a
@@ -188,20 +291,33 @@ pub fn not_running(assignments: &Path, worker: &str) {
     {
         let cleared = Written {
             traffic: written.traffic,
-            running: None,
-            refused: None,
+            ..Written::default()
         };
         let _ = write_file(assignments, worker, &cleared);
     }
 }
 
-/// Says that the launcher of `worker` refused to start it, and why; nothing runs it routed.
+/// Says that the `--unrouted` launcher of `worker` refused to start it, and why, with the
+/// assignments file it saw; nothing runs it routed.
 pub fn refused(assignments: &Path, worker: &str, reason: &str) -> std::io::Result<()> {
+    refused_by(assignments, worker, Launcher::Unrouted, reason)
+}
+
+/// Says that `by`, the launcher of `worker`, refused to start it, and why, with the assignments
+/// file it saw; nothing runs it routed.
+pub fn refused_by(
+    assignments: &Path,
+    worker: &str,
+    by: Launcher,
+    reason: &str,
+) -> std::io::Result<()> {
     let traffic = read_file(assignments, worker).and_then(|w| w.traffic);
     let written = Written {
         traffic,
-        running: None,
         refused: Some(reason.to_string()),
+        refused_by: Some(by),
+        refused_seen: stamp(assignments),
+        ..Written::default()
     };
     write_file(assignments, worker, &written)
 }
@@ -217,7 +333,7 @@ pub fn write(
     let written = Written {
         traffic: Some(traffic.clone()),
         running: running.cloned(),
-        refused: None,
+        ..Written::default()
     };
     write_file(assignments, worker, &written)
 }
@@ -307,6 +423,23 @@ mod tests {
             all_refused(&assignments),
             [("cache".to_string(), "again".to_string())]
         );
+        let recorded = refusals(&assignments);
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].by, Launcher::Unrouted);
+        assert!(!recorded[0].restart_asked);
+        // Asked for another reason than the one recorded: nothing; for it: noted.
+        restart_asked(&assignments, "cache", "not this one");
+        assert!(!refusals(&assignments)[0].restart_asked);
+        restart_asked(&assignments, "cache", "again");
+        assert!(refusals(&assignments)[0].restart_asked);
+        refused_by(&assignments, "cache", Launcher::Routed, "routed").unwrap();
+        let recorded = refusals(&assignments);
+        assert_eq!(recorded[0].by, Launcher::Routed);
+        assert!(!recorded[0].restart_asked, "a new refusal is asked anew");
+        // A file named for no worker is not taken for one.
+        std::fs::write(path(&assignments, ""), r#"{"refused":"x"}"#).unwrap();
+        std::fs::write(path(&assignments, "-x"), r#"{"refused":"x"}"#).unwrap();
+        assert_eq!(refusals(&assignments).len(), 1);
         write(&assignments, "cache", &traffic, None).unwrap();
         assert_eq!(refusal(&assignments, "cache"), None, "started routed since");
         assert!(all_refused(&assignments).is_empty());

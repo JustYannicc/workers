@@ -274,7 +274,7 @@
         "type": "array"
       },
       "refused": {
-        "description": "Workers with no assignment whose last launcher refused to start them, with why, in name order: an `--unrouted` launcher whose assignments file was there and could not be read (damaged, a symlink, another owner's, not 0600). The worker is not running; the next file the tailscale worker writes restarts it. An assigned worker's refusal is its assignment's `error` instead.",
+        "description": "Workers with no assignment whose last launcher refused to start them, with why, in name order: one whose assignments file was there and could not be read (damaged, a symlink, another owner's, not 0600), or that later lost its assignment. The worker is not running. The tailscale worker asks Compose to restart it once, when the file on disk is one a launcher reads, has changed since the refusal, and would let that launcher start it; a restart that fails three times is given up. An assigned worker's refusal is its assignment's `error` instead.",
         "items": {
           "$ref": "#/definitions/RefusedEntry"
         },

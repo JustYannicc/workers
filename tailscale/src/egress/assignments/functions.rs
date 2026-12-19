@@ -33,9 +33,11 @@ pub struct ListAssignmentsOutput {
     /// Workers that must never be routed, in name order.
     pub unroutable: Vec<UnroutableEntry>,
     /// Workers with no assignment whose last launcher refused to start them, with why, in name
-    /// order: an `--unrouted` launcher whose assignments file was there and could not be read
-    /// (damaged, a symlink, another owner's, not 0600). The worker is not running; the next
-    /// file the tailscale worker writes restarts it. An assigned worker's refusal is its
+    /// order: one whose assignments file was there and could not be read (damaged, a symlink,
+    /// another owner's, not 0600), or that later lost its assignment. The worker is not
+    /// running. The tailscale worker asks Compose to restart it once, when the file on disk is
+    /// one a launcher reads, has changed since the refusal, and would let that launcher start
+    /// it; a restart that fails three times is given up. An assigned worker's refusal is its
     /// assignment's `error` instead.
     pub refused: Vec<RefusedEntry>,
 }

@@ -458,9 +458,209 @@ async fn an_unrouted_refusal_of_an_unreadable_file_restarts_its_worker_once_it_i
     // A pass that writes nothing new asks no restart again.
     pass(&rig).await;
     assert!(restarted(&rig).is_empty());
+    // Nor does the tailscale worker started once more, with the refusal still recorded (no
+    // launcher has run yet) and the file readable: that refusal had its restart.
+    started_again(&rig).await;
+    assert!(
+        restarted(&rig).is_empty(),
+        "asked again for the same refusal"
+    );
     println!(
         "netns-run-passed: an_unrouted_refusal_of_an_unreadable_file_restarts_its_worker_once_it_is_rewritten"
     );
+}
+
+/// Sets the assignments file's mode, as a person would with `chmod`.
+#[cfg(unix)]
+fn chmod(rig: &Rig, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(
+        rig.egress.assignments_file(),
+        std::fs::Permissions::from_mode(mode),
+    )
+    .unwrap();
+}
+
+/// A refusal repaired by hand (`chmod 600`), with nothing written: restarted on the next pass.
+/// Prints the CI proof's markers.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_unrouted_refusal_repaired_by_hand_restarts_its_worker() {
+    let rig = rig_with(home(1055, 1056));
+    pass(&rig).await;
+    refused_for_an_unreadable_file(&rig);
+    chmod(&rig, 0o600);
+    pass(&rig).await;
+    println!("netns-run-check: refusal-hand-repair");
+    assert_eq!(
+        restarted(&rig),
+        ["cache"],
+        "the worker the repaired file lets start is restarted"
+    );
+    pass(&rig).await;
+    assert!(restarted(&rig).is_empty());
+    println!("netns-run-passed: an_unrouted_refusal_repaired_by_hand_restarts_its_worker");
+}
+
+/// The tailscale worker stopped before Compose answered the restart a rewritten file asked
+/// for: the next one started finds a readable file and the refusal, and asks again. Prints the
+/// CI proof's markers.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_refusal_restart_lost_with_the_tailscale_worker_is_asked_again_by_the_next() {
+    let rig = rig_with(home(1055, 1056));
+    pass(&rig).await;
+    refused_for_an_unreadable_file(&rig);
+    rig.engine.lock().unwrap().restart_fails = true;
+    started_again(&rig).await;
+    assert!(restarted(&rig).is_empty());
+    rig.engine.lock().unwrap().restart_fails = false;
+    started_again(&rig).await;
+    println!("netns-run-check: refusal-restart-lost");
+    assert_eq!(
+        restarted(&rig),
+        ["cache"],
+        "the restart lost with the tailscale worker is asked again"
+    );
+    println!(
+        "netns-run-passed: a_refusal_restart_lost_with_the_tailscale_worker_is_asked_again_by_the_next"
+    );
+}
+
+/// A file made 0644 while the tailscale worker runs, with its settings unchanged, is written
+/// again on the next pass. Prints the CI proof's markers.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_file_a_launcher_refuses_is_written_again_while_the_settings_are_unchanged() {
+    use std::os::unix::fs::PermissionsExt;
+    let rig = rig_with(home(1055, 1056));
+    pass(&rig).await;
+    chmod(&rig, 0o644);
+    pass(&rig).await;
+    let mode = std::fs::metadata(rig.egress.assignments_file())
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
+    println!("netns-run-check: damaged-rewritten");
+    assert_eq!(mode, 0o600, "the file is left as a launcher refuses it");
+    pass(&rig).await;
+    assert!(restarted(&rig).is_empty());
+    println!(
+        "netns-run-passed: a_file_a_launcher_refuses_is_written_again_while_the_settings_are_unchanged"
+    );
+}
+
+/// Writes a refusal record for `name` by hand, as any process of this user could.
+fn planted(rig: &Rig, name: &str) {
+    let dir = rig
+        .egress
+        .assignments_file()
+        .parent()
+        .unwrap()
+        .join("egress-traffic");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join(format!("{name}.json")),
+        json!({ "refused": "planted" }).to_string(),
+    )
+    .unwrap();
+}
+
+/// Only valid worker names, never this worker's own, are restarted for a refusal. Prints the
+/// CI proof's markers.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_refusal_restarts_only_a_valid_worker_name_other_than_its_own() {
+    let rig = rig_with(home(1055, 1056));
+    pass(&rig).await;
+    refused_for_an_unreadable_file(&rig);
+    for name in ["", "-dash", "two words", "tailscale"] {
+        planted(&rig, name);
+    }
+    started_again(&rig).await;
+    println!("netns-run-check: refusal-names");
+    assert_eq!(
+        restarted(&rig),
+        ["cache"],
+        "restarted names that are no worker, or this worker itself"
+    );
+    println!("netns-run-passed: a_refusal_restarts_only_a_valid_worker_name_other_than_its_own");
+}
+
+/// Moves the route's SOCKS5 port to `port` by hand and runs a pass.
+async fn socks5_moved(rig: &Rig, port: u16) {
+    let mut value = stored(rig);
+    value["egress"]["routes"]["home"]["socks5_port"] = json!(port);
+    rig.engine.lock().unwrap().config = Some(value);
+    reload(rig);
+    pass(rig).await;
+}
+
+/// A restart a refusal alone asked for (of a worker Compose does not have) holds no gate port
+/// the file retires meanwhile. Prints the CI proof's markers.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_refusal_restart_holds_no_retired_port() {
+    let rig = rig_with(home(1055, 1056));
+    pass(&rig).await;
+    rig.engine.lock().unwrap().restart_fails = true;
+    chmod(&rig, 0o644);
+    tailscale::egress::assignments::traffic::refused(
+        rig.egress.assignments_file(),
+        "ghost",
+        "a file it could not read",
+    )
+    .unwrap();
+    socks5_moved(&rig, 2055).await;
+    socks5_moved(&rig, 3055).await;
+    let written = file::read(rig.egress.assignments_file()).unwrap().unwrap();
+    let retired = written
+        .retired_ports
+        .iter()
+        .find(|r| r.port == 2055)
+        .expect("2055 is retired");
+    println!("netns-run-check: refusal-no-ports");
+    assert!(
+        !retired.workers.contains(&"ghost".to_string()),
+        "a refusal's restart holds a retired port: {:?}",
+        retired.workers
+    );
+    println!("netns-run-passed: a_refusal_restart_holds_no_retired_port");
+}
+
+/// A restart a refusal alone asked for, failing every time, is given up after three tries.
+/// Prints the CI proof's markers.
+#[cfg(unix)]
+#[tokio::test(start_paused = true)]
+async fn a_refusal_restart_that_keeps_failing_is_given_up() {
+    let rig = rig_with(home(1055, 1056));
+    pass(&rig).await;
+    rig.engine.lock().unwrap().restart_fails = true;
+    chmod(&rig, 0o644);
+    tailscale::egress::assignments::traffic::refused(
+        rig.egress.assignments_file(),
+        "ghost",
+        "a file it could not read",
+    )
+    .unwrap();
+    socks5_moved(&rig, 2055).await;
+    assert_eq!(asked(&rig), ["ghost"]);
+    for pause in [10, 20] {
+        tokio::time::advance(Duration::from_secs(pause)).await;
+        pass(&rig).await;
+        assert_eq!(asked(&rig), ["ghost"], "after {pause} s");
+    }
+    println!("netns-run-check: refusal-given-up");
+    assert!(
+        !rig.egress.pending_restarts().contains(&"ghost".to_string()),
+        "still pending after three failures: {:?}",
+        rig.egress.pending_restarts()
+    );
+    tokio::time::advance(Duration::from_secs(300)).await;
+    pass(&rig).await;
+    assert!(asked(&rig).is_empty(), "asked again");
+    println!("netns-run-passed: a_refusal_restart_that_keeps_failing_is_given_up");
 }
 
 #[tokio::test(start_paused = true)]
