@@ -3,7 +3,9 @@
 //! Compose starts every worker as `sh -c <run line>`, and a deployment's definition wraps every run
 //! line ([`wrap`]) as `tailscale egress-run --assignments <file> -- '<run line>'`: the whole run
 //! line as ONE argument, run with `sh -c` (`sh` from `PATH`) as Compose would. The tailscale worker's own run
-//! line is wrapped with `--self` instead, and runs in place without reading anything. The
+//! line is wrapped with `--self` instead, and a worker that is never routed and must start
+//! before the file exists (one the tailscale worker starts after) with `--unrouted`; both run in
+//! place without reading anything. The
 //! launcher reads the worker's name from `III_WORKER_NAME` and its assignment from the file the
 //! tailscale worker writes ([`crate::egress::assignments::file`]):
 //!
@@ -53,12 +55,17 @@ pub const FILE_WAIT_ENV: &str = "III_TAILSCALE_EGRESS_RUN_WAIT_SECONDS";
 
 #[derive(clap::Args, Debug)]
 pub struct RunArgs {
-    /// The assignments file the tailscale worker writes. Required, except with `--self`.
-    #[arg(long, value_name = "FILE", conflicts_with = "own")]
+    /// The assignments file the tailscale worker writes. Required, except with `--self` or
+    /// `--unrouted`.
+    #[arg(long, value_name = "FILE", conflicts_with_all = ["own", "unrouted"])]
     pub assignments: Option<PathBuf>,
     /// The tailscale worker's own run line: run it in place, reading nothing.
-    #[arg(long = "self", id = "own")]
+    #[arg(long = "self", id = "own", conflicts_with = "unrouted")]
     pub own: bool,
+    /// A worker that is never routed and must start even before the tailscale worker has written
+    /// the file (one it starts after): run it in place, reading nothing.
+    #[arg(long, conflicts_with = "masks")]
+    pub unrouted: bool,
     /// A path to hide inside a routed worker's namespace, under an empty folder (or `/dev/null`
     /// for a file). Repeatable; it must exist.
     #[arg(long = "mask", value_name = "PATH")]
@@ -222,12 +229,12 @@ pub fn run(args: RunArgs) -> ExitCode {
             return ExitCode::from(EXIT_USAGE);
         }
     };
-    if args.own {
+    if args.own || args.unrouted {
         return exec(&line, mask);
     }
     let Some(path) = args.assignments else {
         say(
-            "--assignments <file> is required (the file the tailscale worker writes); only the tailscale worker's own run line says --self instead",
+            "--assignments <file> is required (the file the tailscale worker writes); only the tailscale worker's own run line says --self instead, and a worker that is never routed --unrouted",
         );
         return ExitCode::from(EXIT_USAGE);
     };

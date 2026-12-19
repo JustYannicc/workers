@@ -59,6 +59,17 @@ pub fn wrap_own_run_line(launcher: &str, run_line: &str) -> String {
     )
 }
 
+/// The run line of a worker that is never routed and must start without the assignments file
+/// (one the tailscale worker starts after): `exec <launcher> egress-run --unrouted -- '<run
+/// line>'`, which runs in place without reading the file, so a lost file cannot hold it up.
+pub fn wrap_unrouted_run_line(launcher: &str, run_line: &str) -> String {
+    format!(
+        "exec {} egress-run --unrouted -- {}",
+        shell_quote(launcher),
+        shell_quote(run_line)
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -80,6 +91,10 @@ mod tests {
         assert_eq!(
             wrap_own_run_line("./tailscale", "./tailscale --config x.yaml"),
             "exec './tailscale' egress-run --self -- './tailscale --config x.yaml'"
+        );
+        assert_eq!(
+            wrap_unrouted_run_line("./tailscale", "node dist/index.js"),
+            "exec './tailscale' egress-run --unrouted -- 'node dist/index.js'"
         );
     }
 

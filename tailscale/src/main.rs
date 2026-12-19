@@ -266,6 +266,22 @@ mod tests {
             ])
             .is_err()
         );
+        let unrouted =
+            Cli::try_parse_from(["tailscale", "egress-run", "--unrouted", "--", "node x.js"])
+                .unwrap();
+        assert!(
+            matches!(unrouted.mode, Some(super::Mode::EgressRun(args)) if args.unrouted && !args.own)
+        );
+        for clash in [
+            ["--unrouted", "--self"],
+            ["--unrouted", "--assignments=f"],
+            ["--unrouted", "--mask=/tmp"],
+        ] {
+            let mut line = vec!["tailscale", "egress-run"];
+            line.extend(clash);
+            line.extend(["--", "x"]);
+            assert!(Cli::try_parse_from(&line).is_err(), "{line:?}");
+        }
         assert!(Cli::try_parse_from(["tailscale", "egress-run"]).is_err());
         assert!(Cli::try_parse_from(["tailscale"]).unwrap().mode.is_none());
     }

@@ -151,6 +151,10 @@ III_WORKER_NAME=tailscale-on-this-box "$bin" egress-run --self -- 'echo "$$"' >"
 launcher=$!
 wait $launcher
 [ "$(cat "$HOME/self.out")" = "$launcher" ] && ok "--self: in place without any file, whatever the worker's name" || bad "--self"
+env -u III_WORKER_NAME "$bin" egress-run --unrouted -- 'echo "$$"' >"$HOME/unrouted.out" &
+launcher=$!
+wait $launcher
+[ "$(cat "$HOME/unrouted.out")" = "$launcher" ] && ok "--unrouted: in place without any file or worker name" || bad "--unrouted: $(cat "$HOME/unrouted.out")"
 III_WORKER_NAME=scraper "$bin" egress-run -- 'echo STARTED' >"$HOME/noflag.out" 2>&1
 code=$?
 [ $code = 64 ] && ! grep -q STARTED "$HOME/noflag.out" && ok "no --assignments: exit 64: $(first <"$HOME/noflag.out")" || bad "no --assignments: exit $code"
