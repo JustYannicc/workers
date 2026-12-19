@@ -5,8 +5,9 @@
 #    every Linux integration test must print `netns-run-passed: <name>`: one that returned early
 #    or never ran fails the proof.
 # 2. Each security fix's test, run against the crate as it was before the fixes (OLD_REV), must
-#    FAIL, and must have reached the check that decides it (`netns-run-check: <what>`) without
-#    passing: a test that passes on the old crate too, or stops before its check, fails the proof.
+#    FAIL, having reached the check that decides it (`netns-run-check: <what>`), with the exact
+#    failure that shows the hole (a pattern per test), and without passing: a test that passes on
+#    the old crate too, stops before its check, or fails for any other reason fails the proof.
 #
 # Usage: crates/netns-run/ci/linux-proof.sh [OLD_REV]   (from the repository's root)
 set -uo pipefail
@@ -22,7 +23,7 @@ bad() {
 }
 
 echo "== the crate's tests, at $(git rev-parse --short HEAD)"
-(cd "$crate" && cargo test --locked -- --nocapture) >"$logs/new.log" 2>&1
+(cd "$crate" && cargo test --locked --no-fail-fast -- --nocapture) >"$logs/new.log" 2>&1
 code=$?
 grep -E '^test |^test result|^netns-run-' "$logs/new.log"
 [ $code = 0 ] || bad "cargo test exited $code (log: $logs/new.log)"
@@ -41,39 +42,42 @@ for binary in linux dynamic cli; do
 done
 
 echo "== each fix's test fails on the crate before the fixes ($old_rev), at its check"
-old=$(mktemp -d)
+# Not under /tmp, which the namespace masks: the old crate must run from where it is.
+old=$(mktemp -d -p "${RUNNER_TEMP:-$HOME}")
 git archive "$old_rev" "$crate" | tar -x -C "$old"
 rm -rf "$old/$crate/tests"
 cp -R "$crate/tests" "$old/$crate/tests"
 # The dynamic forwards' tests use API the old crate does not have.
 rm -f "$old/$crate/tests/dynamic.rs"
-# test file, test name, the check it must reach
+# test file | test name | the check it must reach | what its failure must say (extended regex)
 demos=(
-  "linux the_child_cannot_push_keystrokes_into_the_callers_terminal tiocsti"
-  "linux a_root_caller_is_refused_and_runs_nothing as-root"
-  "linux a_capable_caller_is_refused_and_runs_nothing capable"
-  "linux an_unshare_on_path_is_never_used planted-unshare"
-  "linux only_unix_inet_and_netlink_sockets_can_be_made_in_both_profiles families"
-  "linux the_hosts_terminals_are_not_there_inside devpts"
-  "linux the_cgroup_tree_cannot_be_read_or_written_inside cgroup"
-  "linux a_burst_of_connections_through_a_descriptor_forward_all_arrive burst"
-  "cli a_port_forwarded_twice_or_too_many_forwards_is_a_usage_error usage-exit"
+  'linux|the_child_cannot_push_keystrokes_into_the_callers_terminal|tiocsti|tiocsti => pushed'
+  'linux|a_root_caller_is_refused_and_runs_nothing|as-root|assertion failed: !output.status.success\(\)'
+  'linux|a_capable_caller_is_refused_and_runs_nothing|capable|assertion failed: !output.status.success\(\)'
+  'linux|an_unshare_on_path_is_never_used|planted-unshare|the `unshare` on PATH ran'
+  'linux|only_unix_inet_and_netlink_sockets_can_be_made_in_both_profiles|families|right: "EAFNOSUPPORT"'
+  'linux|the_hosts_terminals_are_not_there_inside|devpts|right: "ptmx"'
+  'linux|the_cgroup_tree_cannot_be_read_or_written_inside|cgroup|entries => [1-9]'
+  'linux|a_burst_of_connections_through_a_descriptor_forward_all_arrive|burst|right: "200"'
+  'cli|a_port_forwarded_twice_or_too_many_forwards_is_a_usage_error|usage-exit|right: Some\(64\)'
 )
 for demo in "${demos[@]}"; do
-  read -r binary name check <<<"$demo"
+  IFS='|' read -r binary name check want <<<"$demo"
   log="$logs/old-$name.log"
   (cd "$old/$crate" && cargo test --test "$binary" -- --exact "$name" --nocapture) >"$log" 2>&1
   code=$?
   if [ $code = 0 ]; then
     bad "$name passes on $old_rev too: it shows nothing"
-  elif grep -q '^error\(\[E[0-9]*\]\)\?:' "$log" && ! grep -q "^test $name" "$log"; then
-    bad "$name did not build against $old_rev (log: $log)"
+  elif ! grep -q "^test $name" "$log"; then
+    bad "$name did not run against $old_rev (log: $log)"
   elif ! grep -qx "netns-run-check: $check" "$log"; then
-    bad "$name failed on $old_rev before its check ($check): $(grep -m1 -A3 panicked "$log")"
+    bad "$name failed on $old_rev before its check ($check): $(grep -m1 -A3 'panicked at' "$log")"
   elif grep -qx "netns-run-passed: $name" "$log"; then
     bad "$name says it passed on $old_rev"
+  elif ! grep -qE -- "$want" "$log"; then
+    bad "$name failed on $old_rev, but not as the hole shows ($want): $(grep -m1 -A4 'panicked at' "$log")"
   else
-    echo "ok   $name fails on $old_rev at $check: $(grep -m1 -A1 'panicked at' "$log" | tail -n 1 | cut -c1-200)"
+    echo "ok   $name fails on $old_rev at $check: $(grep -m1 -oE -- "$want.{0,80}" "$log")"
   fi
 done
 

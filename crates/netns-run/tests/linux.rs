@@ -495,8 +495,7 @@ fn the_hosts_terminals_are_not_there_inside() {
             s("sh"),
             s("-c"),
             format!(
-                r#"echo "listed => $(ls /dev/pts | tr '
-' ' ')"; [ -e {name} ] && echo "host => there" || echo "host => gone"; python3 -c 'import os; m, s = os.openpty(); print("own =>", os.ttyname(s))'"#
+                r#"echo "listed => $(ls /dev/pts | xargs)"; [ -e {name} ] && echo "host => there" || echo "host => gone"; python3 -c 'import os; m, s = os.openpty(); print("own =>", os.ttyname(s))'"#
             ),
         ],
     );

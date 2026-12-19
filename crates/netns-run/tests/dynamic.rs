@@ -26,7 +26,7 @@ def one(port):
     try:
         s = socket.create_connection(("127.0.0.1", port), timeout=10)
         s.settimeout(10)
-        got = s.recv(64).decode().strip()
+        got = s.makefile("rb").readline().decode().strip()
         return got or "closed"
     except OSError as e:
         return "failed " + type(e).__name__
@@ -127,7 +127,8 @@ impl Running {
                 let event = match handed {
                     Handed::Connection { inner_port, socket } => {
                         let mut stream = std::net::TcpStream::from(socket);
-                        let _ = writeln!(stream, "dyn:{inner_port}");
+                        // One write: a reader that takes the first segment gets the whole line.
+                        let _ = stream.write_all(format!("dyn:{inner_port}\n").as_bytes());
                         Event::Connection(inner_port)
                     }
                     Handed::Reply {
