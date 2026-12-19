@@ -9,6 +9,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use super::clock::ClampedTime;
 use super::retired::Role;
 use super::traffic::{self, Running, Traffic};
 use super::{Assignment, WhenDown, problem, refuse_routed_caller};
@@ -41,6 +42,12 @@ pub struct ListAssignmentsOutput {
     /// tailscale worker starts again. An assigned worker's refusal is its assignment's `error`
     /// instead.
     pub refused: Vec<RefusedEntry>,
+    /// Times in the assignments file that this worker only ever writes in the past, found more
+    /// than 60 s in the future and read as now (planted, or written before the clock was set
+    /// back): `field` (`written_at`, `previous_unknown_since` or `retired_ports.since`), `entry`
+    /// (`<route>/<role>/<port>` for a retired port, else null), `value` as written and
+    /// `read_as`, both Unix seconds. Empty when every time is in the past.
+    pub clamped: Vec<ClampedTime>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -203,6 +210,7 @@ pub fn list(egress: &Egress, _: ListAssignmentsInput) -> ListAssignmentsOutput {
                 reason: reason.clone(),
             })
             .collect(),
+        clamped: egress.clamped_times(),
         refused: traffic::all_refused(egress.assignments_file())
             .into_iter()
             .filter(|(worker, _)| !settings.egress.assignments.contains_key(worker))

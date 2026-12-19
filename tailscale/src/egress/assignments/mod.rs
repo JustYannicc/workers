@@ -10,6 +10,7 @@
 //! the worker became unroutable) does not fail the settings: it is kept, listed with its
 //! `error`, and written into the file with it, so the launcher refuses that worker alone.
 
+pub mod clock;
 pub mod file;
 pub mod functions;
 pub mod loosened;

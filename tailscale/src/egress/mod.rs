@@ -330,6 +330,11 @@ impl Egress {
         self.launch.pending()
     }
 
+    /// The times in the assignments file later than the clock allows, read as now.
+    pub fn clamped_times(&self) -> Vec<assignments::clock::ClampedTime> {
+        self.launch.clamped()
+    }
+
     /// The gate ports `route` may not be given in `role` now: those the assignments file gives
     /// another route or role, those retired from another route or role, and those running
     /// launchers relay to for another ([`assignments::retired`]). `Err`, naming why, while that

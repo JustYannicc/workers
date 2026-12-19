@@ -37,6 +37,7 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use super::ProblemKind;
+use super::clock;
 use super::file::{self, AssignmentsFile};
 use super::loosened::{self, Callers};
 use super::retired::{self, Holders, Role};
@@ -156,6 +157,8 @@ pub struct LaunchFile {
     pub(crate) callers: Callers,
     /// Refusals this process restarted or gave up on.
     refusals_done: Arc<Mutex<RefusalsDone>>,
+    /// The future times last read as now, logged once until they change.
+    clamped_said: Mutex<Vec<(String, Option<String>, u64)>>,
 }
 
 impl LaunchFile {
@@ -172,6 +175,7 @@ impl LaunchFile {
             loosened: loosened::Raiser::default(),
             callers: Callers::default(),
             refusals_done: Arc::default(),
+            clamped_said: Mutex::default(),
         }
     }
 
@@ -194,6 +198,36 @@ impl LaunchFile {
         &self.path
     }
 
+    /// The file on disk, its past-only times later than the clock allows read as now
+    /// ([`clock`]), logged once until they change.
+    fn read(&self) -> Result<Option<AssignmentsFile>, String> {
+        let mut read = file::read(&self.path)?;
+        let clamped = match read.as_mut() {
+            Some(file) => clock::clamp_future_times(file, now_unix()),
+            None => Vec::new(),
+        };
+        let said: Vec<(String, Option<String>, u64)> = clamped
+            .iter()
+            .map(|c| (c.field.clone(), c.entry.clone(), c.value))
+            .collect();
+        if *self.clamped_said.lock().unwrap() != said {
+            for time in &clamped {
+                tracing::warn!(field = %time.field, entry = ?time.entry, value = time.value, read_as = time.read_as, path = %self.path.display(), "a time in the egress assignments file is in the future; read as now");
+            }
+            *self.clamped_said.lock().unwrap() = said;
+        }
+        Ok(read)
+    }
+
+    /// The past-only times of the file on disk that are later than the clock allows, as they
+    /// would be read now; empty when there are none or the file cannot be read.
+    pub fn clamped(&self) -> Vec<clock::ClampedTime> {
+        match file::read(&self.path) {
+            Ok(Some(mut file)) => clock::clamp_future_times(&mut file, now_unix()),
+            _ => Vec::new(),
+        }
+    }
+
     /// The workers whose restart has not happened yet.
     pub fn pending(&self) -> Vec<String> {
         self.pending.lock().unwrap().keys().cloned().collect()
@@ -202,7 +236,7 @@ impl LaunchFile {
     /// The file as it stands, or the one this process last wrote when it cannot be read; `Err`
     /// when it cannot be read and this process wrote none.
     fn current(&self) -> Result<Option<AssignmentsFile>, String> {
-        match file::read(&self.path) {
+        match self.read() {
             Ok(file) => Ok(file),
             Err(error) => self.last.lock().unwrap().clone().map(Some).ok_or(error),
         }
@@ -319,7 +353,7 @@ impl LaunchFile {
         let now = now_unix();
         // The file being replaced, or this process's own last one when it cannot be read; when
         // neither is there, which ports launchers may still use is not known for ten minutes.
-        let (before, unknown) = match file::read(&self.path) {
+        let (before, unknown) = match self.read() {
             Ok(Some(before)) => (Some(before), None),
             // Gone since this process wrote it (deleted by hand): what it wrote is what the
             // launchers were started from, retired ports and all.

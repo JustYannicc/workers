@@ -176,7 +176,8 @@ async fn assignments_are_listed_with_their_routes_and_a_route_in_use_stays() {
                  "restart_pending": false, "traffic": null, "running": null}
             ],
             "unroutable": [{"worker": "http", "reason": "serves the host's loopback for others"}],
-            "refused": []
+            "refused": [],
+            "clamped": []
         })
     );
     // Read once by a pass: down, since the route has no key and starts nothing.
@@ -1543,4 +1544,91 @@ async fn a_refusal_restart_whose_note_cannot_be_written_is_asked_once() {
         "asked again on every pass"
     );
     println!("netns-run-passed: a_refusal_restart_whose_note_cannot_be_written_is_asked_once");
+}
+
+/// Unix seconds now.
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+/// Sets the `since` of the retired port 1055 in the file by hand (this user's, 0600), as any
+/// process of this user could.
+fn retired_since_set(rig: &Rig, since: u64) {
+    let path = rig.egress.assignments_file();
+    let mut value: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    for retired in value["retired_ports"].as_array_mut().unwrap() {
+        if retired["port"] == 1055 {
+            retired["since"] = json!(since);
+        }
+    }
+    std::fs::write(path, value.to_string()).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+}
+
+/// The `since` of the retired port 1055 in the file, read as JSON so this test builds against
+/// earlier commits for the proof.
+fn retired_since(rig: &Rig) -> u64 {
+    let value: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(rig.egress.assignments_file()).unwrap())
+            .unwrap();
+    value["retired_ports"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["port"] == 1055)
+        .expect("1055 is retired")["since"]
+        .as_u64()
+        .unwrap()
+}
+
+/// A retired port's `since` far in the future (planted, or from before the clock was set
+/// back) is read as now, listed under `clamped`, and written back as now, so the port retires
+/// after its ten minutes; one within the 60 s allowance is left alone. Prints the CI proof's
+/// markers.
+#[tokio::test]
+async fn a_retired_ports_future_since_is_read_as_now_and_listed() {
+    let rig = rig_with(home(1055, 1056));
+    pass(&rig).await;
+    socks5_moved(&rig, 2055).await;
+    let planted = unix_now() + 1_000_000;
+    retired_since_set(&rig, planted);
+    let listed =
+        serde_json::to_value(assignments::list(&rig.egress, ListAssignmentsInput {})).unwrap();
+    println!("netns-run-check: future-time-clamped");
+    let clamped = listed["clamped"].as_array().unwrap_or_else(|| {
+        panic!("the future time is not listed: {listed}");
+    });
+    assert_eq!(clamped.len(), 1, "{listed}");
+    assert_eq!(clamped[0]["field"], "retired_ports.since");
+    assert_eq!(clamped[0]["entry"], "home/socks5/1055");
+    assert_eq!(clamped[0]["value"], planted);
+    let read_as = clamped[0]["read_as"].as_u64().unwrap();
+    assert!(
+        read_as <= unix_now() && read_as + 5 >= unix_now(),
+        "{read_as}"
+    );
+    // The next pass writes the file again with it read as now: it retires in ten minutes.
+    pass(&rig).await;
+    let since = retired_since(&rig);
+    assert!(since <= unix_now() && since + 5 >= unix_now(), "{since}");
+    let listed =
+        serde_json::to_value(assignments::list(&rig.egress, ListAssignmentsInput {})).unwrap();
+    assert_eq!(listed["clamped"], json!([]));
+    // Within the allowance: left alone, and not listed.
+    let near = unix_now() + 30;
+    retired_since_set(&rig, near);
+    let listed =
+        serde_json::to_value(assignments::list(&rig.egress, ListAssignmentsInput {})).unwrap();
+    assert_eq!(listed["clamped"], json!([]));
+    pass(&rig).await;
+    assert_eq!(retired_since(&rig), near);
+    println!("netns-run-passed: a_retired_ports_future_since_is_read_as_now_and_listed");
 }
