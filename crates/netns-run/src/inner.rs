@@ -210,15 +210,18 @@ fn spawn(args: &Handover, filter: Filter) -> Result<libc::pid_t, NotStarted> {
 }
 
 /// Names this process after its binary (`tailscale`, `netns-run`) rather than `exe`, which an
-/// exec of `/proc/self/exe` leaves as its name in `ps` and `/proc/<pid>/comm`.
+/// exec of `/proc/self/exe` leaves as its name in `ps` and `/proc/<pid>/comm`. A binary replaced
+/// or removed since it started reads as `<path> (deleted)`; that suffix is not its name.
 fn name_after_binary() {
     let Ok(exe) = std::fs::read_link("/proc/self/exe") else {
         return;
     };
-    let Some(name) = exe.file_name() else {
+    use std::os::unix::ffi::OsStrExt;
+    let path = exe.as_os_str().as_bytes();
+    let path = path.strip_suffix(b" (deleted)").unwrap_or(path);
+    let Some(name) = std::path::Path::new(std::ffi::OsStr::from_bytes(path)).file_name() else {
         return;
     };
-    use std::os::unix::ffi::OsStrExt;
     let mut bytes: Vec<u8> = name.as_bytes().iter().copied().take(15).collect();
     bytes.push(0);
     // SAFETY: prctl(2) PR_SET_NAME with a NUL-terminated buffer of at most 16 bytes.
@@ -360,3 +363,9 @@ pub fn main(args: Vec<OsString>) -> ExitCode {
         }
     })
 }
+
+// The test the CI proof also runs against the launcher before this fix, to show it failing
+// there; it uses only what that launcher had.
+#[cfg(test)]
+#[path = "inner_proof.rs"]
+mod proof;

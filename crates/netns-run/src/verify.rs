@@ -235,8 +235,9 @@ mod tests {
 
     #[test]
     fn interfaces_down_without_an_address_pass_and_live_ones_are_refused() {
-        // A pair of veth interfaces made inside, as a host's fallback tunnel devices are there:
-        // down, with no address. Then one up, and one down with an address.
+        // A pair of veth interfaces made inside: devices down with no address pass whatever their
+        // kind, not only a host's fallback tunnel devices. Then one up, and one down with an
+        // address.
         let pair = "ip link add v0 type veth peer name v1";
         let cases = [
             (pair.to_string(), None),

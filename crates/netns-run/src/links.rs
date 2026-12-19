@@ -1,16 +1,22 @@
 //! The network interfaces of the namespace that reported in, as the outer launcher reads them
-//! for itself: each one's name, whether it is up, and how many addresses it holds.
+//! for itself: each one's name, whether it is the loopback device, whether it is up, and how many
+//! addresses it holds.
 //!
 //! `/proc/<pid>/net/dev` names the interfaces but says nothing of their state, and a host with
 //! the tunnel modules loaded (`sit`, `ipip`, `ip6_tunnel`, `ip_gre`, …) gives every new network
 //! namespace their fallback devices (`sit0`, `tunl0`, `ip6tnl0`, `gre0`, …), down and without an
-//! address. So the outer launcher forks a helper that joins the namespace's user namespace (whose
-//! owner it is, so it may) and then its network namespace, asks the kernel over `NETLINK_ROUTE`
-//! for every link and every address, writes the kernel's answers down a pipe and exits. The
-//! helper runs only system calls on buffers made before the fork, since the launcher has other
-//! threads; the answers are read here. Nothing in the namespace takes part.
+//! address. The check allows any device that is down and has no address, of whatever kind, not
+//! only those: such a device carries nothing until it is brought up and given an address, which
+//! the child cannot do (it holds no capability). So the outer launcher forks a helper that joins
+//! the namespace's user namespace (whose owner it is, so it may) and then its network namespace,
+//! asks the kernel over `NETLINK_ROUTE` for every link and every address, writes the kernel's
+//! answers down a pipe and exits. The helper runs only system calls on buffers made before the
+//! fork, since the launcher has other threads; the answers are read here, for at most
+//! [`HELPER_WAIT`], after which the helper is killed and the check falls back to the names alone,
+//! which fails closed. Nothing in the namespace takes part.
 
 use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
+use std::time::{Duration, Instant};
 
 const NLMSG_ERROR: u16 = 2;
 const NLMSG_DONE: u16 = 3;
@@ -22,27 +28,48 @@ const NLM_F_REQUEST: u16 = 1;
 const NLM_F_DUMP: u16 = 0x300;
 const IFLA_IFNAME: u16 = 3;
 const IFF_UP: u32 = 1;
+const IFF_LOOPBACK: u32 = 8;
 const HEADER: usize = 16;
 /// A record the helper writes when a step fails: this marker, the step, the errno.
 const FAILED: u32 = u32::MAX;
+/// Set in a record's length when the kernel's answer was longer than the helper's buffer
+/// (`MSG_TRUNC`): the record holds only what fitted.
+const TRUNCATED: u32 = 1 << 31;
+/// The sequence numbers of the two requests: links, then addresses.
+const LINKS_SEQ: u32 = 1;
+const ADDRESSES_SEQ: u32 = 2;
+/// How long the launcher waits for the helper's answers before it kills it.
+pub const HELPER_WAIT: Duration = Duration::from_secs(5);
 
 /// One interface of the namespace.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Link {
     pub name: String,
+    /// The kernel flags it as the loopback device (`IFF_LOOPBACK`).
+    pub loopback: bool,
     pub up: bool,
     pub addresses: usize,
 }
 
-/// Refuses unless `lo` is there and is the only interface that is up or holds an address: every
-/// other one must be down with no address, as a fallback tunnel device is.
+impl Link {
+    /// The namespace's own loopback: named `lo` and flagged as the loopback device.
+    fn is_lo(&self) -> bool {
+        self.name == "lo" && self.loopback
+    }
+}
+
+/// Refuses unless `lo` (by its name and the kernel's loopback flag) is there and is the only
+/// interface that is up or holds an address: every other one must be down with no address, of
+/// whatever kind it is (a fallback tunnel device is one such).
 pub fn only_lo(links: &[Link]) -> Result<(), String> {
-    if !links.iter().any(|link| link.name == "lo") {
-        return Err(format!("it has no lo: {links:?}"));
+    if !links.iter().any(Link::is_lo) {
+        return Err(format!(
+            "it has no lo (a loopback device named lo): {links:?}"
+        ));
     }
     let live: Vec<&Link> = links
         .iter()
-        .filter(|link| link.name != "lo" && (link.up || link.addresses > 0))
+        .filter(|link| !link.is_lo() && (link.up || link.addresses > 0))
         .collect();
     if !live.is_empty() {
         let named: Vec<String> = live
@@ -78,11 +105,13 @@ fn align(len: usize) -> usize {
 }
 
 /// The links and addresses in the kernel's answers, as the helper wrote them: records of a
-/// length (u32, native order) and that many bytes of netlink messages.
+/// length (u32, native order, [`TRUNCATED`] set when the answer did not fit the helper's buffer)
+/// and that many bytes of netlink messages. Every message must carry the sequence number of the
+/// request it answers, and each request must come to its end exactly once.
 pub fn parse(written: &[u8]) -> Result<Vec<Link>, String> {
     let mut links: Vec<(u32, Link)> = Vec::new();
     let mut addresses: Vec<u32> = Vec::new();
-    let mut done = 0;
+    let mut done = [0u32; 2];
     let mut at = 0;
     while at < written.len() {
         if written.len() - at < 4 {
@@ -112,6 +141,12 @@ pub fn parse(written: &[u8]) -> Result<Vec<Link>, String> {
                 std::io::Error::from_raw_os_error(errno)
             ));
         }
+        if len & TRUNCATED != 0 {
+            return Err(format!(
+                "an answer of the kernel's was longer than the helper's buffer and was cut short after {} bytes (MSG_TRUNC)",
+                len & !TRUNCATED
+            ));
+        }
         let len = len as usize;
         if written.len() - at < len {
             return Err("a record cut short".to_string());
@@ -124,7 +159,19 @@ pub fn parse(written: &[u8]) -> Result<Vec<Link>, String> {
                 return Err(format!("a netlink message of {size} bytes"));
             }
             let kind = u16_at(message, 4);
+            let seq = u32_at(message, 8);
             let body = &message[HEADER..size];
+            let expected = match kind {
+                RTM_NEWLINK => Some(LINKS_SEQ),
+                RTM_NEWADDR => Some(ADDRESSES_SEQ),
+                _ => None,
+            };
+            if seq != LINKS_SEQ && seq != ADDRESSES_SEQ || expected.is_some_and(|want| seq != want)
+            {
+                return Err(format!(
+                    "a netlink message of type {kind} with sequence number {seq}, which answers no request of the helper's"
+                ));
+            }
             match kind {
                 RTM_NEWLINK => {
                     if body.len() < 16 {
@@ -151,6 +198,7 @@ pub fn parse(written: &[u8]) -> Result<Vec<Link>, String> {
                         index,
                         Link {
                             name,
+                            loopback: flags & IFF_LOOPBACK != 0,
                             up: flags & IFF_UP != 0,
                             addresses: 0,
                         },
@@ -162,7 +210,7 @@ pub fn parse(written: &[u8]) -> Result<Vec<Link>, String> {
                     }
                     addresses.push(u32_at(body, 4));
                 }
-                NLMSG_DONE => done += 1,
+                NLMSG_DONE => done[(seq - LINKS_SEQ) as usize] += 1,
                 NLMSG_ERROR => {
                     let errno = if body.len() >= 4 {
                         u32_at(body, 0) as i32
@@ -179,8 +227,11 @@ pub fn parse(written: &[u8]) -> Result<Vec<Link>, String> {
             message = &message[align(size).min(message.len())..];
         }
     }
-    if done != 2 {
-        return Err(format!("{done} of the two answers came to an end"));
+    if done != [1, 1] {
+        return Err(format!(
+            "the answers came to an end {} and {} times, not once each",
+            done[0], done[1]
+        ));
     }
     for index in addresses {
         let link = links
@@ -282,12 +333,22 @@ fn helper(
             }
             let seq = u32_at(request, 8);
             loop {
-                let n = libc::recv(socket, buffer.as_mut_ptr().cast(), buffer.len(), 0);
+                // MSG_TRUNC: the answer's whole length, even when it does not fit.
+                let n = libc::recv(
+                    socket,
+                    buffer.as_mut_ptr().cast(),
+                    buffer.len(),
+                    libc::MSG_TRUNC,
+                );
                 if n < 0 {
                     if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
                         continue;
                     }
                     fail(out, 5);
+                }
+                if n as usize > buffer.len() {
+                    write_all(out, &(buffer.len() as u32 | TRUNCATED).to_ne_bytes());
+                    libc::_exit(4);
                 }
                 let got = &buffer[..n as usize];
                 write_all(out, &(got.len() as u32).to_ne_bytes());
@@ -303,7 +364,10 @@ fn helper(
 
 /// The interfaces of the network namespace `net`, owned by the user namespace `user`.
 pub fn of(user: BorrowedFd, net: BorrowedFd) -> Result<Vec<Link>, String> {
-    let requests = [request(RTM_GETLINK, 1, 16), request(RTM_GETADDR, 2, 8)];
+    let requests = [
+        request(RTM_GETLINK, LINKS_SEQ, 16),
+        request(RTM_GETADDR, ADDRESSES_SEQ, 8),
+    ];
     let mut buffer = vec![0u8; 65536];
     let mut fds = [0; 2];
     // SAFETY: pipe2(2) writes two descriptors, owned from here on.
@@ -330,7 +394,11 @@ pub fn of(user: BorrowedFd, net: BorrowedFd) -> Result<Vec<Link>, String> {
     }
     drop(write);
     let mut written = Vec::new();
-    let read_all = std::io::Read::read_to_end(&mut std::fs::File::from(read), &mut written);
+    let read_all = read_within(read, &mut written, Instant::now() + HELPER_WAIT);
+    if read_all.is_err() {
+        // SAFETY: kill(2) of the helper this process forked and has not reaped yet.
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+    }
     let mut status = 0;
     // SAFETY: waitpid(2) on the helper this process forked.
     while unsafe { libc::waitpid(pid, &raw mut status, 0) } < 0 {
@@ -338,9 +406,59 @@ pub fn of(user: BorrowedFd, net: BorrowedFd) -> Result<Vec<Link>, String> {
             break;
         }
     }
-    read_all.map_err(|error| format!("reading the helper: {error}"))?;
+    read_all?;
     parse(&written)
 }
+
+/// Reads `read` to its end into `written`, giving up at `deadline`.
+fn read_within(read: OwnedFd, written: &mut Vec<u8>, deadline: Instant) -> Result<(), String> {
+    let mut chunk = vec![0u8; 65536];
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(format!(
+                "the helper that asks the kernel did not answer within {} s, and was killed",
+                HELPER_WAIT.as_secs()
+            ));
+        }
+        let mut ready = libc::pollfd {
+            fd: read.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let millis = libc::c_int::try_from(left.as_millis().max(1)).unwrap_or(libc::c_int::MAX);
+        // SAFETY: poll(2) of one descriptor this function owns.
+        let polled = unsafe { libc::poll(&raw mut ready, 1, millis) };
+        if polled < 0 {
+            let error = std::io::Error::last_os_error();
+            if error.kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(format!("waiting for the helper: {error}"));
+        }
+        if polled == 0 {
+            continue;
+        }
+        // SAFETY: read(2) into a buffer of `chunk.len()` bytes; poll said it will not block.
+        let n = unsafe { libc::read(read.as_raw_fd(), chunk.as_mut_ptr().cast(), chunk.len()) };
+        match n {
+            0 => return Ok(()),
+            n if n > 0 => written.extend_from_slice(&chunk[..n as usize]),
+            _ => {
+                let error = std::io::Error::last_os_error();
+                if error.kind() != std::io::ErrorKind::Interrupted {
+                    return Err(format!("reading the helper: {error}"));
+                }
+            }
+        }
+    }
+}
+
+// The tests the CI proof also runs against the launcher before these checks, to show each
+// failing there; they use only what that launcher had.
+#[cfg(test)]
+#[path = "links_proof.rs"]
+mod proof;
 
 #[cfg(test)]
 mod tests {
@@ -363,7 +481,11 @@ mod tests {
     fn link(index: u32, name: &str, up: bool) -> Vec<u8> {
         let mut body = vec![0u8; 16];
         body[4..8].copy_from_slice(&index.to_ne_bytes());
-        body[8..12].copy_from_slice(&(if up { IFF_UP | 0x40 } else { 0x80 }).to_ne_bytes());
+        let mut flags = if up { IFF_UP | 0x40 } else { 0x80 };
+        if name == "lo" {
+            flags |= IFF_LOOPBACK;
+        }
+        body[8..12].copy_from_slice(&flags.to_ne_bytes());
         let value = format!("{name}\0");
         body.extend_from_slice(&((4 + value.len()) as u16).to_ne_bytes());
         body.extend_from_slice(&IFLA_IFNAME.to_ne_bytes());
@@ -395,7 +517,7 @@ mod tests {
     }
 
     #[test]
-    fn fallback_tunnel_devices_that_are_down_without_addresses_pass() {
+    fn devices_that_are_down_without_addresses_pass() {
         let tunnels = [
             "sit0", "tunl0", "ip6tnl0", "gre0", "gretap0", "erspan0", "ip_vti0",
         ];
@@ -412,6 +534,7 @@ mod tests {
             parsed[0],
             Link {
                 name: "lo".into(),
+                loopback: true,
                 up: true,
                 addresses: 2
             }
@@ -441,6 +564,13 @@ mod tests {
         let refused = only_lo(&addressed).unwrap_err();
         assert!(refused.contains("sit0 (down, 1 address)"), "{refused}");
         assert!(only_lo(&parse(&answers(&[link(2, "eth0", false)], &[])).unwrap()).is_err());
+        // Not only tunnels: any device down and bare passes, a veth among them.
+        let veth = parse(&answers(
+            &[link(1, "lo", true), link(2, "veth0", false)],
+            &[],
+        ))
+        .unwrap();
+        assert_eq!(only_lo(&veth), Ok(()));
     }
 
     #[test]
@@ -449,6 +579,8 @@ mod tests {
         assert!(parse(&whole[..whole.len() - 3]).is_err());
         let unfinished = record(&[link(1, "lo", true)]);
         assert!(parse(&unfinished).unwrap_err().contains("came to an end"));
+        let twice = [whole.clone(), record(&[message(NLMSG_DONE, 2, &[0; 4])])].concat();
+        assert!(parse(&twice).unwrap_err().contains("1 and 2 times"));
         let error = record(&[message(NLMSG_ERROR, 1, &(-libc::EPERM).to_ne_bytes())]);
         assert!(parse(&error).unwrap_err().contains("the kernel answered"));
         let stray = answers(&[link(1, "lo", true)], &[address(9)]);
