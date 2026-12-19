@@ -113,6 +113,14 @@ demos=(
   'plain|9123331b1|tailscale|egress_assignments|an_unassigned_workers_launcher_refusal_is_listed|refusal-listed|refusal is not listed'
   'plain|9123331b1|tailscale|egress_run_in_place|a_file_with_an_error_kind_from_a_newer_worker_is_still_read|unknown-kind|is held up by a kind it does not know'
   'plain|9123331b1|tailscale|egress_run_in_place|a_file_that_vanishes_during_the_wait_reports_the_whole_wait|wait-reported|the time waited is not the whole wait'
+  'plain|9d72ae7d0|tailscale|egress_assignments|an_unrouted_refusal_repaired_by_hand_restarts_its_worker|refusal-hand-repair|left: \[\]'
+  'plain|9d72ae7d0|tailscale|egress_assignments|a_refusal_restart_lost_with_the_tailscale_worker_is_asked_again_by_the_next|refusal-restart-lost|left: \[\]'
+  'plain|9d72ae7d0|tailscale|egress_assignments|a_file_a_launcher_refuses_is_written_again_while_the_settings_are_unchanged|damaged-rewritten|the file is left as a launcher refuses it'
+  'plain|9d72ae7d0|tailscale|egress_assignments|a_refusal_restarts_only_a_valid_worker_name_other_than_its_own|refusal-names|restarted names that are no worker'
+  'plain|9d72ae7d0|tailscale|egress_assignments|a_refusal_restart_holds_no_retired_port|refusal-no-ports|a refusal.s restart holds a retired port'
+  'plain|9d72ae7d0|tailscale|egress_assignments|a_refusal_restart_that_keeps_failing_is_given_up|refusal-given-up|still pending after three failures'
+  'plain|9d72ae7d0|tailscale|egress_run_in_place|a_routed_launcher_records_its_refusal_of_a_file_it_cannot_read|routed-damaged-recorded|the refusal is not recorded'
+  'plain|9d72ae7d0|tailscale|egress_run_in_place|an_unrouted_launcher_started_without_its_file_clears_an_earlier_refusal|missing-file-clears|the refusal outlives the start'
 )
 
 # `cargo test` of one test, by TARGET and NAME, in the crate's folder under ROOT.
