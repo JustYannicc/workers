@@ -51,6 +51,14 @@ jobs:
         with:
           toolchain: 1.97.1
 
+      - name: Set up pinned pnpm
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5
+
+      - name: Install Node.js for the console UI build
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: '22'
+
       - name: Download verified browser inputs
         run: |
           set -euo pipefail
