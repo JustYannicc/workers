@@ -108,6 +108,11 @@ demos=(
   'plain|426d6d5e5|tailscale|egress_run_in_place|a_routed_launcher_waits_out_a_file_from_before_the_state_folder_was_recorded|state-id-upgrade|refused at once instead of waiting'
   'plain|426d6d5e5|tailscale|egress_run_in_place|a_routed_launcher_whose_file_never_records_the_folder_it_finds_exits_75_and_says_why|state-id-mismatch|left: Some\(78\)'
   'plain|426d6d5e5|tailscale|egress_assignments|a_state_folder_recorded_as_another_restarts_every_routed_worker|state-id-restart|left: \[\]'
+  'plain|9123331b1|tailscale|egress_assignments|an_unrouted_refusal_cleared_by_an_errors_kind_restarts_its_worker|refusal-kind-restart|left: \[\]'
+  'plain|9123331b1|tailscale|egress_assignments|an_unrouted_refusal_of_an_unreadable_file_restarts_its_worker_once_it_is_rewritten|refusal-unreadable-restart|left: \[\]'
+  'plain|9123331b1|tailscale|egress_assignments|an_unassigned_workers_launcher_refusal_is_listed|refusal-listed|refusal is not listed'
+  'plain|9123331b1|tailscale|egress_run_in_place|a_file_with_an_error_kind_from_a_newer_worker_is_still_read|unknown-kind|is held up by a kind it does not know'
+  'plain|9123331b1|tailscale|egress_run_in_place|a_file_that_vanishes_during_the_wait_reports_the_whole_wait|wait-reported|the time waited is not the whole wait'
 )
 
 # `cargo test` of one test, by TARGET and NAME, in the crate's folder under ROOT.
