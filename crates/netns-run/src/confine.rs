@@ -3,7 +3,8 @@
 //!
 //! - Mounts stop propagating ([`private_mounts`]), and empty private folders cover every place
 //!   a same-user socket or file of another process or of the host could be opened by path
-//!   ([`mask`]): [`crate::BUILT_IN_MASKS`] and each of [`crate::NetnsSpec::masks`].
+//!   ([`mask`]): [`crate::BUILT_IN_MASKS`] and each of [`crate::NetnsSpec::masks`], each mounted
+//!   on the path it names, never through a symlink.
 //! - `/proc` is the pid namespace's own ([`proc`]): it shows only the namespace's processes.
 //! - `/dev/mqueue` gets a fresh `mqueue` of the namespace's own IPC namespace ([`mqueue`]), so
 //!   the host's POSIX message queues are not listed there; System V IPC is the namespace's own
@@ -13,25 +14,21 @@
 //! - `/sys/fs/cgroup` is covered by an empty read-only folder ([`cgroups`]): the caller's
 //!   delegated cgroup tree (under `systemd --user`, its own unit's and its siblings') cannot be
 //!   written, so the child cannot kill, freeze or starve them.
-//! - The namespace's loopback comes up ([`loopback_up`]).
+//! - The namespace's loopback comes up ([`loopback_up`]), and any uid of it may listen on a port
+//!   below 1024 there ([`unprivileged_ports`]).
 //! - Nested namespaces are capped ([`namespace_limits`]): none of any kind by default, since a
 //!   nested user namespace holds capabilities again (over namespaces of its own only); a bounded
 //!   number with [`crate::NetnsSpec::nested_userns`].
 //! - Every capability goes, for good ([`drop_privileges`]), and the launcher can no longer be
 //!   traced or have its descriptors opened by the child, which runs as the same user.
 
-use std::ffi::CString;
-use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
+use crate::nofollow;
 use crate::spec::{Mask, NESTED_LIMIT, SCRATCH};
 
 fn last_error() -> std::io::Error {
     std::io::Error::last_os_error()
-}
-
-fn c_path(path: &Path) -> std::io::Result<CString> {
-    CString::new(path.as_os_str().as_bytes()).map_err(std::io::Error::other)
 }
 
 /// Mounts no longer propagate to or from the host (`mount --make-rprivate /`).
@@ -52,11 +49,16 @@ pub fn private_mounts() -> std::io::Result<()> {
     Ok(())
 }
 
-/// Covers a folder with an empty private `tmpfs`, or a file with `/dev/null`.
+/// Covers a folder with an empty private `tmpfs`, or a file with `/dev/null`. The target is
+/// opened without following a symlink anywhere along its path ([`crate::nofollow`]) and mounted
+/// on through `/proc/self/fd/<n>`, so a component swapped for a link since the path was checked
+/// is refused, not followed.
 pub fn mask(mask: &Mask) -> std::io::Result<()> {
-    let target = c_path(&mask.path)?;
+    let opened = nofollow::open(&mask.path)?;
+    let target = nofollow::proc_path(&opened);
     let flags = libc::MS_NOSUID | libc::MS_NODEV;
-    // SAFETY: mount(2) with NUL-terminated strings that outlive the call.
+    // SAFETY: mount(2) with NUL-terminated strings that outlive the call; `opened` stays open
+    // until it returns.
     let done = unsafe {
         if mask.folder {
             let scratch = SCRATCH.iter().any(|s| mask.path == Path::new(s));
@@ -81,6 +83,7 @@ pub fn mask(mask: &Mask) -> std::io::Result<()> {
     if done != 0 {
         return Err(last_error());
     }
+    drop(opened);
     Ok(())
 }
 
@@ -202,6 +205,18 @@ pub fn loopback_up() -> std::io::Result<()> {
         let failed = (result < 0).then(last_error);
         libc::close(fd);
         failed.map_or(Ok(()), Err)
+    }
+}
+
+/// Lets any uid of the namespace listen on any port of its loopback
+/// (`net.ipv4.ip_unprivileged_port_start` to 0, a setting of the network namespace, which this
+/// one owns): a dynamic forward is bound after every capability is gone, and a port below 1024
+/// would otherwise be refused. Nothing outside the namespace listens on its loopback. A kernel
+/// without the setting (before 4.11) is left as it is.
+pub fn unprivileged_ports() -> std::io::Result<()> {
+    match std::fs::write("/proc/sys/net/ipv4/ip_unprivileged_port_start", "0") {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        other => other,
     }
 }
 

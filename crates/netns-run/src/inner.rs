@@ -2,11 +2,13 @@
 //! listens on the forwarded ports, caps nested namespaces, gives up every capability, reports in,
 //! runs the child in a session of its own behind the socket filter ([`crate::seccomp`]), passes
 //! signals on to the child's process group, reaps every orphan, and ends with the child. A step
-//! that fails is reported to the outer launcher, and the child never runs. With the nested
+//! that fails is reported to the outer launcher, and the child never runs: one before the outer
+//! launcher's go, and one between the child's fork and its exec, after it. With the nested
 //! profile the child is forked earlier and waits ([`crate::nested`]).
 
 use std::ffi::OsString;
-use std::os::fd::{AsFd, FromRawFd, OwnedFd, RawFd};
+use std::io::Read;
+use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::process::{ExitCode, ExitStatus};
 use std::sync::Arc;
 
@@ -88,6 +90,9 @@ fn prepare(args: &Handover) -> Result<Prepared, String> {
     std::env::set_current_dir(&here)
         .map_err(step(&format!("the working folder {}", here.display())))?;
     confine::loopback_up().map_err(step("could not bring the namespace's loopback up"))?;
+    confine::unprivileged_ports().map_err(step(
+        "could not open the ports below 1024 to the namespace's uids",
+    ))?;
     confine::namespace_limits(args.nested.is_some())
         .map_err(step("could not cap the namespaces made inside"))?;
     let mut listeners = Vec::new();
@@ -127,32 +132,79 @@ fn prepare(args: &Handover) -> Result<Prepared, String> {
     })
 }
 
+/// Why the child did not start.
+enum NotStarted {
+    /// A step between fork and exec failed (its session, its signals, its socket filter): a
+    /// setup failure, reported as one.
+    Setup(String),
+    /// The exec itself failed, as a shell reports it: 127 not found, 126 otherwise.
+    Exec(ExitCode),
+}
+
+/// The steps between fork and exec, by the byte the child writes when one fails.
+const STEPS: [&str; 4] = [
+    "own session",
+    "ignored signals",
+    "socket filter",
+    "signal mask",
+];
+
+/// A pipe, both ends close-on-exec: the child writes a failed step's byte into it before
+/// failing, and an exec closes it with nothing written.
+fn report_pipe() -> std::io::Result<(OwnedFd, OwnedFd)> {
+    let mut fds = [0; 2];
+    // SAFETY: pipe2(2) writes two descriptors, owned from here on.
+    unsafe {
+        if libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok((OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])))
+    }
+}
+
 /// Starts the child of the default profile, which inherits no capability, and `no_new_privs`
 /// from this process, so its socket filter goes on without one.
-fn spawn(args: &Handover, filter: Filter) -> Result<libc::pid_t, ExitCode> {
+fn spawn(args: &Handover, filter: Filter) -> Result<libc::pid_t, NotStarted> {
     let mut command = std::process::Command::new(&args.argv[0]);
     command.args(&args.argv[1..]);
     let (mask, ignored) = (args.sigmask, args.ignored);
-    // SAFETY: child_setup, sigmask::restore, sigmask::ignore and Filter::install are
+    let (report, reporting) = report_pipe()
+        .map_err(|error| NotStarted::Setup(format!("no pipe for the child: {error}")))?;
+    let to = reporting.as_raw_fd();
+    // SAFETY: child_setup, sigmask::restore, sigmask::ignore, Filter::install and write(2) are
     // async-signal-safe; this process is pid 1 here.
     unsafe {
         std::os::unix::process::CommandExt::pre_exec(&mut command, move || {
-            child_setup(1, true)?;
-            sigmask::ignore(ignored)?;
-            filter.install()?;
-            sigmask::restore(mask)
+            let said = |step: u8, result: std::io::Result<()>| {
+                if result.is_err() {
+                    libc::write(to, [step].as_ptr().cast(), 1);
+                }
+                result
+            };
+            said(0, child_setup(1, true))?;
+            said(1, sigmask::ignore(ignored))?;
+            said(2, filter.install())?;
+            said(3, sigmask::restore(mask))
         });
     }
-    match command.spawn() {
+    let spawned = command.spawn();
+    drop(reporting);
+    match spawned {
         Ok(child) => Ok(child.id() as libc::pid_t),
         Err(error) => {
+            let mut byte = [0u8; 1];
+            let read = std::fs::File::from(report).read(&mut byte);
+            if let Ok(1) = read {
+                let what = STEPS.get(usize::from(byte[0])).copied().unwrap_or("a step");
+                return Err(NotStarted::Setup(format!("the child's {what}: {error}")));
+            }
             eprintln!("netns-run: could not run {:?}: {error}", args.argv[0]);
             let code = if error.kind() == std::io::ErrorKind::NotFound {
                 127
             } else {
                 126
             };
-            Err(ExitCode::from(code))
+            Err(NotStarted::Exec(ExitCode::from(code)))
         }
     }
 }
@@ -244,15 +296,17 @@ pub fn main(args: Vec<OsString>) -> ExitCode {
         let mut serving = Listeners::new(registered);
         serving.start_static(listeners);
         tokio::spawn(serving.serve_controls());
-        let child = match waiting {
+        // The nested child says why it did not exec down a pipe of its own, read when it is
+        // reaped; the default one's steps fail its spawn.
+        let (child, mut report) = match waiting {
             Some(waiting) => {
                 let pid = waiting.pid;
-                waiting.go();
-                pid
+                (pid, Some(waiting.go()))
             }
             None => match spawn(&args, filter) {
-                Ok(pid) => pid,
-                Err(code) => return code,
+                Ok(pid) => (pid, None),
+                Err(NotStarted::Setup(reason)) => return fail(&channel, &reason),
+                Err(NotStarted::Exec(code)) => return code,
             },
         };
         // As the namespace's first process, it reaps every orphan, and ends with the child.
@@ -272,6 +326,10 @@ pub fn main(args: Vec<OsString>) -> ExitCode {
                 }
                 if pid == child {
                     use std::os::unix::process::ExitStatusExt;
+                    // A nested child that failed a step before its exec said which.
+                    if let Some(reason) = report.take().and_then(nested::reported) {
+                        return fail(&channel, &reason);
+                    }
                     return exit_code(ExitStatus::from_raw(raw));
                 }
             }

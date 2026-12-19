@@ -32,7 +32,8 @@ pub struct NetnsSpec {
     /// The loopback ports served inside, each sent somewhere outside.
     pub forwards: Vec<Forward>,
     /// Paths covered inside besides [`BUILT_IN_MASKS`]: a folder by an empty private one, a file
-    /// by `/dev/null`. Each must exist and must not be `/`.
+    /// by `/dev/null`. Each must exist, must not be `/`, and must be its own real path: absolute,
+    /// with no symlink along it (one is refused, never followed).
     pub masks: Vec<PathBuf>,
     /// `false` (the default): nothing inside can make a namespace of any kind, and the child runs
     /// as uid 0 of the namespace with no capability. `true`: the child runs in a user namespace
@@ -188,9 +189,9 @@ pub(crate) struct Mask {
     pub folder: bool,
 }
 
-/// The masks to mount: the built-in ones that exist and every one of `given` (which must
-/// exist), by their real paths (so `/var/run` as a link to `/run` is `/run`), without those
-/// another one covers.
+/// The masks to mount: the built-in ones that exist, by their real paths (so `/var/run` as a
+/// link to `/run` is `/run`), and every one of `given`, which must exist and be its own real path
+/// (absolute, with no symlink along it), without those another one covers.
 pub(crate) fn masks(given: &[PathBuf]) -> std::io::Result<Vec<Mask>> {
     let mut all = Vec::new();
     for path in BUILT_IN_MASKS {
@@ -204,6 +205,15 @@ pub(crate) fn masks(given: &[PathBuf]) -> std::io::Result<Vec<Mask>> {
             .map_err(|error| invalid(format!("{} cannot be masked: {error}", path.display())))?;
         if real.parent().is_none() {
             return Err(invalid(format!("{} would mask everything", path.display())));
+        }
+        // What is covered is the path named: one that leads elsewhere through a symlink (or is
+        // relative, or has `.` or `..` in it) is refused rather than followed.
+        if real != *path {
+            return Err(invalid(format!(
+                "{} cannot be masked: it is not its own real path ({}), and a mask is never followed through a symlink; name the real path",
+                path.display(),
+                real.display()
+            )));
         }
         all.push(real);
     }
@@ -391,6 +401,33 @@ mod tests {
                 .iter()
                 .any(|m| m.path == inside.canonicalize().unwrap())
         );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_mask_named_through_a_symlink_or_relatively_is_refused_not_followed() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!("netns-run-mask-links-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("real/inner")).unwrap();
+        std::os::unix::fs::symlink(root.join("real"), root.join("link")).unwrap();
+        let root = root.canonicalize().unwrap();
+        for path in [
+            root.join("link"),
+            root.join("link/inner"),
+            root.join("real/../real"),
+        ] {
+            let error = masks(std::slice::from_ref(&path)).unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput, "{path:?}");
+            assert!(
+                error.to_string().contains("not its own real path"),
+                "{error}"
+            );
+        }
+        assert!(masks(&[PathBuf::from("target")]).is_err(), "relative");
+        assert!(masks(&[root.join("real/inner")]).is_ok());
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

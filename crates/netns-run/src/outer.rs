@@ -78,7 +78,6 @@ pub fn run(
     let outer = Arc::new(outer);
     let stderr =
         duplicate(2).map_err(|error| setup("no standard error for the namespace", &error))?;
-    let exe = std::env::current_exe().map_err(|error| setup("this program's own path", &error))?;
     let runtime = runtime().map_err(|error| setup("no runtime", &error))?;
 
     let nested = spec.nested_userns.then(|| {
@@ -95,7 +94,9 @@ pub fn run(
         ports: spec.forwards.iter().map(|f| f.inner_port).collect(),
         argv: argv.to_vec(),
     };
-    let mut first = tokio::process::Command::new(&exe);
+    // This very binary, by the kernel's own link to it, never by a path that could be replaced
+    // since it started.
+    let mut first = tokio::process::Command::new("/proc/self/exe");
     first
         .arg(INNER_ARG)
         .args(handover.args())
@@ -129,7 +130,13 @@ pub fn run(
         let (shared, channel) = (shared.clone(), outer.clone());
         std::thread::spawn(move || {
             if gone.recv().is_ok() {
-                control::serve(&shared, &channel, &wake_read, &done_wait);
+                control::serve(
+                    &shared,
+                    &channel,
+                    &wake_read,
+                    &done_wait,
+                    control::CONTROL_WAIT,
+                );
             }
         })
     };
@@ -267,10 +274,10 @@ pub fn run(
                                 let _ = std::io::stderr().write_all(&held);
                             }
                             // Nothing that cannot be shown to be the namespace is trusted: the
-                            // first child, and the process that reported, are stopped, before
-                            // the child was let start.
+                            // first child is stopped, which takes the namespace with it, before
+                            // the child was let start. The pid that reported is not signalled:
+                            // it was not shown to be the launcher's own.
                             Err(reason) => {
-                                send(pid, libc::SIGKILL);
                                 if let Some(first) = first_pid {
                                     send(first, libc::SIGKILL);
                                 }
@@ -278,7 +285,9 @@ pub fn run(
                             }
                         }
                     }
-                    Event::Failed(reason) if inner_pid.is_none() => failed = Some(reason),
+                    // Before the child started, or after: the inner launcher says a step failed
+                    // only before the child could exec, so the child never ran either way.
+                    Event::Failed(reason) if failed.is_none() => failed = Some(reason),
                     _ => {}
                 },
                 _ = terminate.recv() => pass(libc::SIGTERM, inner_pid),
@@ -290,10 +299,11 @@ pub fn run(
         if let Some(relay) = relay {
             let _ = tokio::time::timeout(Duration::from_secs(2), relay).await;
         }
-        // The namespace ended before it was ready: why it said so may still be crossing, behind
-        // the end the wait saw first. It is read until the channel closes, which it does once
-        // nothing inside is left.
-        if inner_pid.is_none() && failed.is_none() && refused.is_none() {
+        // The namespace ended before it was ready, or with the setup code after it: why it said
+        // so may still be crossing, behind the end the wait saw first. It is read until the
+        // channel closes, which it does once nothing inside is left.
+        let setup_code = matches!(&status, Ok(status) if status.code() == Some(i32::from(crate::EXIT_SETUP)));
+        if failed.is_none() && refused.is_none() && (inner_pid.is_none() || setup_code) {
             while let Ok(Some(event)) =
                 tokio::time::timeout(Duration::from_secs(2), events.recv()).await
             {
@@ -329,7 +339,12 @@ pub fn run(
             }
         };
         if inner_pid.is_some() {
-            return (Ok(status), Some(receiver));
+            let result = match failed {
+                // A step between the go and the child's exec: the child never ran.
+                Some(reason) => Err(setup("the child could not be started", &reason)),
+                None => Ok(status),
+            };
+            return (result, Some(receiver));
         }
         let held = early.lock().unwrap().take().unwrap_or_default();
         let said = String::from_utf8_lossy(&held).trim().to_string();

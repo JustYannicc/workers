@@ -82,7 +82,8 @@ pub fn scratch(name: &str) -> PathBuf {
         .join(format!("netns-run-{}-{name}-{n}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    dir
+    // By its real path: a mask is refused when it is named through a symlink.
+    dir.canonicalize().unwrap()
 }
 
 /// Writes the probe into `dir` and returns the argv that runs it with `checks`.
@@ -344,6 +345,76 @@ pub fn wrapped(command: &mut Command, wrap: Wrap) {
             }
             Ok(())
         });
+    }
+}
+
+/// Makes `command` start with seccomp filters (each allowing everything) that fill the
+/// instructions the kernel lets one process's filters hold together, so that no further filter
+/// can be added: the launcher's child then fails to put its own socket filter on, between its
+/// fork and its exec. A real failure of a setup step after the namespace was ready, made with
+/// nothing but what any process may do to itself.
+pub fn full_seccomp(command: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    // Programs of 4096, 2048, … 1 instructions, made before the fork: loads, then allow.
+    let programs: Vec<Vec<libc::sock_filter>> = (0..=12)
+        .map(|shift| {
+            let len = 4096usize >> shift;
+            let mut program = vec![
+                libc::sock_filter {
+                    code: 0x20, // BPF_LD | BPF_W | BPF_ABS: the system call's number
+                    jt: 0,
+                    jf: 0,
+                    k: 0,
+                };
+                len - 1
+            ];
+            program.push(libc::sock_filter {
+                code: 0x06, // BPF_RET | BPF_K
+                jt: 0,
+                jf: 0,
+                k: 0x7fff_0000, // SECCOMP_RET_ALLOW
+            });
+            program
+        })
+        .collect();
+    // SAFETY: prctl(2) with integer arguments and programs made before the fork.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            for program in &programs {
+                let fprog = libc::sock_fprog {
+                    len: program.len() as u16,
+                    filter: program.as_ptr().cast_mut(),
+                };
+                // Each size as many times as it still fits, the largest first.
+                while libc::prctl(
+                    libc::PR_SET_SECCOMP,
+                    libc::SECCOMP_MODE_FILTER,
+                    &raw const fprog,
+                    0,
+                    0,
+                ) == 0
+                {}
+            }
+            Ok(())
+        });
+    }
+}
+
+/// The host pid of the launcher's half inside the namespace whose command line holds `marker`.
+pub fn inner_launcher(marker: &str) -> u32 {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(found) = running_with(marker)
+            .iter()
+            .find(|line| line.contains("__netns-run-inner"))
+        {
+            return found.split(':').next().unwrap().parse().unwrap();
+        }
+        assert!(Instant::now() < deadline, "no inner launcher for {marker}");
+        std::thread::sleep(Duration::from_millis(50));
     }
 }
 

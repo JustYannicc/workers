@@ -488,3 +488,58 @@ fn a_spec_with_dynamic_forwards_to_a_stream_socket_or_two_descriptors_is_refused
     assert_eq!(out.status.code(), Some(64), "{out:?}");
     passed("a_spec_with_dynamic_forwards_to_a_stream_socket_or_two_descriptors_is_refused");
 }
+
+#[test]
+fn a_dynamic_add_of_a_port_below_1024_is_listened_on() {
+    if !namespaces() {
+        return;
+    }
+    let mut run = Running::start("dyn-low", &[]);
+    checking("low-port");
+    assert_eq!(run.add(80), Ok(()), "a dynamic add of port 80");
+    assert_eq!(run.connect(80, "low"), "dyn:80");
+    assert_eq!(run.remove(80), Ok(()));
+    assert_eq!(run.finish(0), Some(0));
+    passed("a_dynamic_add_of_a_port_below_1024_is_listened_on");
+}
+
+#[test]
+fn an_answer_that_never_comes_closes_the_pair_instead_of_wedging_it() {
+    if !namespaces() {
+        return;
+    }
+    let mut run = Running::start("dyn-lost", &[]);
+    // The launcher inside stops (as one that hangs would): the request reaches it, and no
+    // answer comes back.
+    let inner = inner_launcher(&run.marker);
+    kill(inner, libc::SIGSTOP);
+    let id = run.request(true, P);
+    checking("lost-answer");
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let ended = loop {
+        let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+            break false;
+        };
+        match run.events.recv_timeout(left) {
+            Ok(event) => run.seen.push(event),
+            Err(RecvTimeoutError::Disconnected) => break true,
+            Err(RecvTimeoutError::Timeout) => break false,
+        }
+    };
+    kill(inner, libc::SIGCONT);
+    assert!(
+        ended,
+        "no reply and no end within 60 s after a request the inner never answered: the control path is wedged ({:?})",
+        run.seen
+    );
+    assert!(
+        !run.seen
+            .iter()
+            .any(|e| matches!(e, Event::Reply { id: got, .. } if *got == id)),
+        "a reply for a request whose outcome is unknown: {:?}",
+        run.seen
+    );
+    // The namespace and its child run on, and end as before.
+    assert_eq!(run.finish(0), Some(0));
+    passed("an_answer_that_never_comes_closes_the_pair_instead_of_wedging_it");
+}

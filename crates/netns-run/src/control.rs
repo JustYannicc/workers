@@ -7,15 +7,42 @@
 //! and passes across every connection they accepted, then answers. The thread reading the
 //! channel writes the caller's reply when the answer comes, in the order it read the channel,
 //! so the reply follows every connection the inner sent before it and precedes every one after.
+//!
+//! Every request is answered, or the caller's socket is shut down, so the caller reads its end
+//! instead of waiting for a reply that will not come: when the inner's answer has not come within
+//! [`CONTROL_WAIT`] (what the inner did is then unknown, so no reply could be true), when an
+//! answer comes that no request waits for (one that came too late), and when a reply cannot be
+//! written to the caller's socket. Nothing more crosses to the caller after that, connections
+//! included; the namespace and its child run on.
 
 use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
-use std::sync::mpsc::{Receiver, Sender};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use crate::channel::{self, Control};
 use crate::dynamic::{self, ForwardError, OP_ADD, OP_REMOVE, Request, encode_reply, from_status};
-use crate::handoff::{receive_message, send_plain};
+use crate::handoff::{HANDOFF_WAIT, receive_message, send_plain};
 use crate::spec::{MAX_FORWARDS, Target};
+
+/// How long a request waits for the inner's answer: a remove waits for its listeners to pass
+/// their last connections across, and each answer for room on the channel, each up to
+/// [`HANDOFF_WAIT`].
+pub const CONTROL_WAIT: Duration = Duration::from_secs(HANDOFF_WAIT.as_secs() * 3);
+
+/// Shuts the caller's socket down, so its end reads as closed: a request whose answer is lost
+/// is never left waiting.
+fn close(target: RawFd) {
+    // SAFETY: shutdown(2) on the caller's socket, which it keeps open while `run` runs.
+    unsafe { libc::shutdown(target, libc::SHUT_RDWR) };
+}
+
+/// Writes `reply` to the caller, or shuts its socket down when it cannot.
+fn reply_or_close(target: RawFd, reply: &[u8]) {
+    if send_plain(target, reply).is_err() {
+        close(target);
+    }
+}
 
 /// The forwards by index: port and target, the static ones first.
 pub struct Table {
@@ -68,6 +95,11 @@ impl Shared {
             .unwrap()
             .take_if(|p| p.control == control)
         else {
+            // An answer no request waits for came after its request gave up: what the inner
+            // did is not what the caller was told, so the caller's socket is shut down.
+            if let Some(target) = self.target {
+                close(target);
+            }
             return;
         };
         let result = from_status(status).unwrap_or(Err(ForwardError::SetupFailed));
@@ -82,7 +114,7 @@ impl Shared {
             }
         }
         if let Some(target) = self.target {
-            let _ = send_plain(
+            reply_or_close(
                 target,
                 &encode_reply(pending.request_id, control.port, result),
             );
@@ -93,8 +125,15 @@ impl Shared {
 
 /// Reads the caller's requests on `target` until `wake` is readable or the caller's end
 /// closes, and does each in turn: answered at once when it needs nothing of the namespace,
-/// else sent to the inner over `channel` and waited for.
-pub fn serve(shared: &Shared, channel: &OwnedFd, wake: &OwnedFd, done: &Receiver<()>) {
+/// else sent to the inner over `channel` and waited for, up to `wait` ([`CONTROL_WAIT`]); a
+/// request not answered in that time shuts the caller's socket down and ends this.
+pub fn serve(
+    shared: &Shared,
+    channel: &OwnedFd,
+    wake: &OwnedFd,
+    done: &Receiver<()>,
+    wait: Duration,
+) {
     let Some(target) = shared.target else {
         return;
     };
@@ -102,7 +141,7 @@ pub fn serve(shared: &Shared, channel: &OwnedFd, wake: &OwnedFd, done: &Receiver
     // before it returns.
     let from = unsafe { BorrowedFd::borrow_raw(target) };
     let reply = |request: &Request, result| {
-        let _ = send_plain(
+        reply_or_close(
             target,
             &encode_reply(request.request_id, request.inner_port, result),
         );
@@ -185,15 +224,33 @@ pub fn serve(shared: &Shared, channel: &OwnedFd, wake: &OwnedFd, done: &Receiver
             unsafe { BorrowedFd::borrow_raw(channel.as_raw_fd()) },
             control,
         );
-        if sent.is_err() || done.recv().is_err() {
+        let waited = if sent.is_err() {
+            Err(RecvTimeoutError::Disconnected)
+        } else {
+            done.recv_timeout(wait)
+        };
+        match waited {
+            Ok(()) => {}
             // The namespace is gone: nothing more will be done.
-            if shared.pending.lock().unwrap().take().is_some() {
-                if request.op == OP_ADD {
-                    shared.table.lock().unwrap().slots[index] = None;
+            Err(RecvTimeoutError::Disconnected) => {
+                if shared.pending.lock().unwrap().take().is_some() {
+                    if request.op == OP_ADD {
+                        shared.table.lock().unwrap().slots[index] = None;
+                    }
+                    reply(&request, Err(ForwardError::SetupFailed));
                 }
-                reply(&request, Err(ForwardError::SetupFailed));
+                return;
             }
-            return;
+            // No answer in time: whether the inner did it is unknown, so no reply is true. The
+            // request is given up (an answer that still comes finds none, and closes too), its
+            // index kept from reuse, and the caller's socket shut down.
+            Err(RecvTimeoutError::Timeout) => {
+                if shared.pending.lock().unwrap().take().is_some() {
+                    close(target);
+                    return;
+                }
+                // Answered just as the wait ran out: the reply was written.
+            }
         }
     }
 }
@@ -207,5 +264,114 @@ pub fn wake_pipe() -> std::io::Result<(OwnedFd, OwnedFd)> {
             return Err(std::io::Error::last_os_error());
         }
         Ok((OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dynamic::{Handed, add_forward, receive_handoff};
+    use std::os::fd::AsFd;
+
+    /// A caller's pair, the channel's two ends, and the shared state serving them.
+    struct Rig {
+        caller: OwnedFd,
+        _target: OwnedFd,
+        outer: OwnedFd,
+        inner: OwnedFd,
+        shared: Shared,
+    }
+
+    fn rig() -> Rig {
+        let (target, caller) = crate::handoff_pair().unwrap();
+        let (outer, inner) = channel::pair().unwrap();
+        let shared = Shared {
+            table: Arc::new(Mutex::new(Table::new([]))),
+            pending: Arc::new(Mutex::new(None)),
+            target: Some(target.as_raw_fd()),
+        };
+        Rig {
+            caller,
+            _target: target,
+            outer,
+            inner,
+            shared,
+        }
+    }
+
+    /// The control the inner end receives.
+    fn control_received(inner: &OwnedFd) -> Control {
+        let mut data = [0u8; 16];
+        let received = receive_message(inner.as_fd(), &mut data).unwrap();
+        channel::decode_control(&data[..received.len]).unwrap()
+    }
+
+    #[test]
+    fn a_request_the_inner_never_answers_shuts_the_callers_socket_down() {
+        let rig = rig();
+        let (_wake, wake_read) = {
+            let (read, write) = wake_pipe().unwrap();
+            (write, read)
+        };
+        let (_done, done_wait) = std::sync::mpsc::channel::<()>();
+        add_forward(rig.caller.as_fd(), 7, 9000).unwrap();
+        let started = std::time::Instant::now();
+        let (shared, outer) = (rig.shared.clone(), rig.outer);
+        let serving = std::thread::spawn(move || {
+            serve(
+                &shared,
+                &outer,
+                &wake_read,
+                &done_wait,
+                Duration::from_millis(300),
+            );
+        });
+        assert_eq!(control_received(&rig.inner).port, 9000);
+        // Nothing answers: the caller reads the end of its socket, not a reply.
+        assert!(matches!(receive_handoff(rig.caller.as_fd()), Ok(None)));
+        assert!(started.elapsed() >= Duration::from_millis(300));
+        serving.join().unwrap();
+        assert!(rig.shared.pending.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn an_answer_no_request_waits_for_shuts_the_callers_socket_down() {
+        let rig = rig();
+        let (done, _done_wait) = std::sync::mpsc::channel::<()>();
+        let late = Control {
+            op: OP_ADD,
+            index: 0,
+            port: 9000,
+        };
+        rig.shared.answered(late, 0, &done);
+        assert!(matches!(receive_handoff(rig.caller.as_fd()), Ok(None)));
+    }
+
+    #[test]
+    fn an_answer_in_time_is_replied() {
+        let rig = rig();
+        let (wake, wake_read) = {
+            let (read, write) = wake_pipe().unwrap();
+            (write, read)
+        };
+        let (done, done_wait) = std::sync::mpsc::channel::<()>();
+        add_forward(rig.caller.as_fd(), 8, 9001).unwrap();
+        let (shared, outer) = (rig.shared.clone(), rig.outer);
+        let serving = std::thread::spawn(move || {
+            serve(&shared, &outer, &wake_read, &done_wait, CONTROL_WAIT);
+        });
+        let control = control_received(&rig.inner);
+        rig.shared.answered(control, 0, &done);
+        match receive_handoff(rig.caller.as_fd()).unwrap() {
+            Some(Handed::Reply {
+                request_id,
+                inner_port,
+                result,
+            }) => assert_eq!((request_id, inner_port, result), (8, 9001, Ok(()))),
+            _ => panic!("a reply"),
+        }
+        // SAFETY: write(2) of one byte to a pipe this owns.
+        unsafe { libc::write(wake.as_raw_fd(), [1u8].as_ptr().cast(), 1) };
+        serving.join().unwrap();
     }
 }

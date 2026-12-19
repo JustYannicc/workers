@@ -15,6 +15,8 @@
 //! the default profile's child ([`crate::seccomp`]). Its own nested namespaces map its uid (not its parent's uid 0),
 //! which needs no capability, so `unshare -Ur` and a browser's sandbox both work. If the launcher
 //! fails or dies first, the child sees the end of its pipe and exits without running anything.
+//! When one of its own steps fails, before or after the go, it says why down a second pipe,
+//! which the launcher reads as it reaps it and reports as a setup failure.
 
 use std::ffi::OsString;
 use std::io::{Read, Write};
@@ -28,12 +30,38 @@ use crate::{EXIT_SETUP, sigmask};
 pub struct Waiting {
     pub pid: libc::pid_t,
     go: OwnedFd,
+    report: OwnedFd,
 }
 
 impl Waiting {
-    /// Lets the child exec. Dropping this without calling it ends the child unrun.
-    pub fn go(self) {
+    /// Lets the child exec, and returns the pipe it says down why it did not, for [`reported`]
+    /// once it is reaped. Dropping this without calling it ends the child unrun.
+    pub fn go(self) -> OwnedFd {
         let _ = std::fs::File::from(self.go).write_all(b"g");
+        self.report
+    }
+}
+
+/// What the reaped child said down `report` when a step before its exec failed; `None` when it
+/// exec'd (which closed its end with nothing said) or failed only to exec.
+pub fn reported(report: OwnedFd) -> Option<String> {
+    let mut said = Vec::new();
+    let _ = std::fs::File::from(report).read_to_end(&mut said);
+    (!said.is_empty()).then(|| String::from_utf8_lossy(&said).into_owned())
+}
+
+/// A pipe, both ends close-on-exec.
+fn pipe() -> Result<(OwnedFd, OwnedFd), String> {
+    let mut fds = [0; 2];
+    // SAFETY: pipe2(2) writes two descriptors into `fds`, owned from here on.
+    unsafe {
+        if libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) != 0 {
+            return Err(format!(
+                "no pipe to the child: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        Ok((OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])))
     }
 }
 
@@ -55,17 +83,8 @@ fn non_root(id: u32) -> u32 {
 
 /// Forks the child. Call it only while this process has one thread.
 pub fn fork(plan: Plan) -> Result<Waiting, String> {
-    let mut fds = [0; 2];
-    // SAFETY: pipe2(2) writes two descriptors into `fds`, owned from here on.
-    let (read, write) = unsafe {
-        if libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) != 0 {
-            return Err(format!(
-                "no pipe to the child: {}",
-                std::io::Error::last_os_error()
-            ));
-        }
-        (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1]))
-    };
+    let (read, write) = pipe()?;
+    let (report, reporting) = pipe()?;
     // SAFETY: this process has one thread, so the forked copy may run ordinary code.
     match unsafe { libc::fork() } {
         -1 => Err(format!(
@@ -74,11 +93,23 @@ pub fn fork(plan: Plan) -> Result<Waiting, String> {
         )),
         0 => {
             drop(write);
-            let code = child(&plan, read);
+            drop(report);
+            let code = match child(&plan, read) {
+                Ok(code) => code,
+                // Said to the launcher, which reports it as the setup failure it is.
+                Err(reason) => {
+                    let _ = std::fs::File::from(reporting).write_all(reason.as_bytes());
+                    i32::from(EXIT_SETUP)
+                }
+            };
             // SAFETY: _exit(2) ends this forked copy without running the parent's exit handlers.
             unsafe { libc::_exit(code) }
         }
-        pid => Ok(Waiting { pid, go: write }),
+        pid => Ok(Waiting {
+            pid,
+            go: write,
+            report,
+        }),
     }
 }
 
@@ -89,20 +120,16 @@ fn write_file(path: &str, text: &str) -> std::io::Result<()> {
         .write_all(text.as_bytes())
 }
 
-/// The forked child: returns only when it does not exec, with the code to exit with.
-fn child(plan: &Plan, go: OwnedFd) -> i32 {
-    let say = |message: &str| eprintln!("netns-run: {message}");
-    if let Err(error) = child_setup(1, true) {
-        say(&format!("the child: {error}"));
-        return i32::from(EXIT_SETUP);
-    }
+/// The forked child: returns only when it does not exec: `Err` with why a step before the exec
+/// failed, or the code to exit with (the launcher gone, or the exec itself failing).
+fn child(plan: &Plan, go: OwnedFd) -> Result<i32, String> {
+    child_setup(1, true).map_err(|error| format!("the child: {error}"))?;
     // SAFETY: unshare(2) with a flag; this process has one thread.
     if unsafe { libc::unshare(libc::CLONE_NEWUSER) } != 0 {
-        say(&format!(
+        return Err(format!(
             "the child's own user namespace: {}",
             std::io::Error::last_os_error()
         ));
-        return i32::from(EXIT_SETUP);
     }
     let maps = [
         ("/proc/self/setgroups", "deny".to_string()),
@@ -116,41 +143,43 @@ fn child(plan: &Plan, go: OwnedFd) -> i32 {
         ),
     ];
     for (path, text) in maps {
-        if let Err(error) = write_file(path, &text) {
-            say(&format!("the child's {path}: {error}"));
-            return i32::from(EXIT_SETUP);
-        }
+        write_file(path, &text).map_err(|error| format!("the child's {path}: {error}"))?;
     }
     // SAFETY: prctl(2) with integer arguments.
     if unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } != 0 {
-        say("the child's no_new_privs did not take");
-        return i32::from(EXIT_SETUP);
+        return Err("the child's no_new_privs did not take".to_string());
     }
-    if let Err(error) = plan.filter.install() {
-        say(&format!("the child's socket filter: {error}"));
-        return i32::from(EXIT_SETUP);
-    }
+    plan.filter
+        .install()
+        .map_err(|error| format!("the child's socket filter: {error}"))?;
     // The end of the pipe without a byte: the launcher failed, and said why.
     let mut byte = [0u8; 1];
     if !matches!(std::fs::File::from(go).read(&mut byte), Ok(1)) {
-        return i32::from(EXIT_SETUP);
+        return Ok(i32::from(EXIT_SETUP));
     }
     let mut command = std::process::Command::new(&plan.argv[0]);
     command.args(&plan.argv[1..]);
     let (mask, ignored) = (plan.sigmask, plan.ignored);
+    let signals_failed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let failed = signals_failed.clone();
     // SAFETY: sigmask::ignore and sigmask::restore are async-signal-safe. `exec` empties the
     // signal mask before this runs.
     unsafe {
         command.pre_exec(move || {
-            sigmask::ignore(ignored)?;
-            sigmask::restore(mask)
+            let set = sigmask::ignore(ignored).and_then(|()| sigmask::restore(mask));
+            failed.store(set.is_err(), std::sync::atomic::Ordering::Relaxed);
+            set
         });
     }
     let error = command.exec();
-    say(&format!("could not run {:?}: {error}", plan.argv[0]));
-    if error.kind() == std::io::ErrorKind::NotFound {
+    if signals_failed.load(std::sync::atomic::Ordering::Relaxed) {
+        return Err(format!("the child's signals: {error}"));
+    }
+    // The exec itself: as a shell reports a command it could not run.
+    eprintln!("netns-run: could not run {:?}: {error}", plan.argv[0]);
+    Ok(if error.kind() == std::io::ErrorKind::NotFound {
         127
     } else {
         126
-    }
+    })
 }

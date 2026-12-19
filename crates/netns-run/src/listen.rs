@@ -131,13 +131,16 @@ impl Listeners {
             }
             OP_ADD => match Self::bind(control.port) {
                 // Answered before anything is accepted, so nothing of this port crosses
-                // before its answer.
+                // before its answer. An answer that cannot be sent leaves the port closed, and
+                // says so; should that not cross either, the outer launcher gives the request
+                // up after its wait and shuts the caller's socket down.
                 Ok(listeners) => {
-                    let sent = self.answer(control, Ok(())).await;
-                    if sent.is_ok() {
+                    if self.answer(control, Ok(())).await.is_ok() {
                         self.start(control.index, listeners);
+                        return;
                     }
-                    return;
+                    drop(listeners);
+                    Err(ForwardError::SetupFailed)
                 }
                 Err(_) => Err(ForwardError::SetupFailed),
             },

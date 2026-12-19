@@ -809,3 +809,83 @@ fn the_child_gets_no_inherited_socket_and_no_capability() {
     assert!(out.contains("NoNewPrivs: 1"), "{out}");
     passed("the_child_gets_no_inherited_socket_and_no_capability");
 }
+
+#[test]
+fn a_setup_step_after_the_go_is_a_setup_failure_in_both_profiles() {
+    if !namespaces() {
+        return;
+    }
+    // The child cannot put its socket filter on: the default profile's between its fork and its
+    // exec, after the go; the nested profile's as it waits for the go, seen once it is reaped.
+    for (profile, args) in [("default", vec![]), ("nested", vec![s("--nested-userns")])] {
+        let name = format!("after-go-{profile}");
+        let (code, out) = never_runs(&args, full_seccomp, &name);
+        assert!(
+            out.contains("nothing was run") && out.contains("socket filter"),
+            "a setup failure after the go came back as the child's status ({code:?}): {out}"
+        );
+        assert!(out.contains("the child could not be started"), "{out}");
+        assert_eq!(code, Some(70), "{out}");
+    }
+    passed("a_setup_step_after_the_go_is_a_setup_failure_in_both_profiles");
+}
+
+#[test]
+fn fallback_tunnel_devices_down_without_addresses_do_not_stop_the_namespace() {
+    if !namespaces() {
+        return;
+    }
+    // What a new network namespace holds on this host besides lo: with the tunnel modules
+    // loaded (`sit`, `ipip`, `ip6_tunnel`, `ip_gre`), their fallback devices, down and bare.
+    let fresh = Command::new("unshare")
+        .args(["--user", "--map-root-user", "--net", "cat", "/proc/net/dev"])
+        .output()
+        .unwrap();
+    let extra: Vec<String> = String::from_utf8_lossy(&fresh.stdout)
+        .lines()
+        .skip(2)
+        .filter_map(|line| Some(line.split_once(':')?.0.trim().to_string()))
+        .filter(|name| name != "lo")
+        .collect();
+    if extra.is_empty() {
+        assert!(
+            std::env::var("NETNS_RUN_REQUIRE").as_deref() != Ok("1"),
+            "NETNS_RUN_REQUIRE=1, and a new network namespace here holds nothing but lo (load the sit or ipip module to show this)"
+        );
+        eprintln!("skipped: a new network namespace here holds nothing but lo");
+        passed("fallback_tunnel_devices_down_without_addresses_do_not_stop_the_namespace");
+        return;
+    }
+    let output = launch(&[], &[s("cat"), s("/proc/net/dev")]);
+    let out = text(&output);
+    checking("fallback-devices");
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "the namespace was refused for its fallback devices {extra:?}: {out}"
+    );
+    for name in &extra {
+        assert!(
+            out.contains(&format!("{name}:")),
+            "{name} not inside: {out}"
+        );
+    }
+    passed("fallback_tunnel_devices_down_without_addresses_do_not_stop_the_namespace");
+}
+
+#[test]
+fn a_mask_named_through_a_symlink_is_refused_and_runs_nothing() {
+    if !namespaces() {
+        return;
+    }
+    let dir = scratch("mask-link");
+    std::fs::create_dir(dir.join("real")).unwrap();
+    std::os::unix::fs::symlink(dir.join("real"), dir.join("link")).unwrap();
+    for named in ["link", "link/."] {
+        let path = format!("{}/{named}", dir.display());
+        let (code, out) = never_runs(&[s("--mask"), path], |_| {}, "mask-link");
+        assert_eq!(code, Some(78), "{out}");
+        assert!(out.contains("not its own real path"), "{out}");
+    }
+    passed("a_mask_named_through_a_symlink_is_refused_and_runs_nothing");
+}
