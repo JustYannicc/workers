@@ -41,8 +41,8 @@ pub fn send(pid: i32, signal: libc::c_int) -> bool {
     unsafe { libc::kill(pid, signal) == 0 }
 }
 
-/// Sends `signal` to the process group `group` leads (the child's own), never to a group below
-/// 2.
+/// Sends `signal` to the process group `group` leads (the child's own, which is also its
+/// session), never to a group below 2.
 #[cfg(target_os = "linux")]
 pub fn send_group(group: i32, signal: libc::c_int) -> bool {
     if group <= 1 {
@@ -54,13 +54,18 @@ pub fn send_group(group: i32, signal: libc::c_int) -> bool {
 
 /// Between fork and exec: the child gets SIGKILL when the thread that started it ends, so
 /// nothing it starts outlives a launcher that was killed; and it checks its parent is still
-/// `parent`, since a parent that died before the request took effect sends nothing. With
-/// `own_group`, it also starts a process group of its own. Async-signal-safe.
+/// `parent`, since a parent that died before the request took effect sends nothing.
+///
+/// With `own_session`, it also starts a session of its own (`setsid(2)`), which is a process
+/// group of its own too: it has no controlling terminal, so it cannot push keystrokes into the
+/// caller's terminal with `TIOCSTI` for the caller's shell to run outside the namespace
+/// (CVE-2017-5226), and the terminal's own signals do not reach it except through the launcher.
+/// Async-signal-safe.
 #[cfg(target_os = "linux")]
-pub fn child_setup(parent: libc::pid_t, own_group: bool) -> std::io::Result<()> {
-    // SAFETY: setpgid(2), prctl(2) and getppid(2) with integer arguments.
+pub fn child_setup(parent: libc::pid_t, own_session: bool) -> std::io::Result<()> {
+    // SAFETY: setsid(2), prctl(2) and getppid(2) with integer arguments.
     unsafe {
-        if own_group && libc::setpgid(0, 0) != 0 {
+        if own_session && libc::setsid() < 0 {
             return Err(std::io::Error::last_os_error());
         }
         if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) != 0 {

@@ -29,19 +29,26 @@
 //!
 //! What it guarantees, and what it needs, is in the crate's README. In short:
 //!
-//! - [`run`] starts `unshare --user --map-root-user --net --mount --ipc --uts --pid --fork
-//!   --mount-proc --kill-child` (util-linux), which starts this binary again inside
-//!   ([`inner_main`]). No setuid helper, no capability, no `ip` or `mount` binary.
-//! - Inside, the launcher makes mounts private, covers [`BUILT_IN_MASKS`] and
-//!   [`NetnsSpec::masks`] with empty private folders, brings `lo` up, listens on
+//! - [`run`] refuses a caller that is root or holds a capability, then makes new user, network,
+//!   mount, IPC, UTS and pid namespaces itself (`unshare(2)` and `fork(2)`, the caller's uid as
+//!   their root) and starts this binary again inside ([`inner_main`]). No helper program, no
+//!   setuid binary, no capability.
+//! - Before it trusts the namespace, it checks for itself that the process which reported in is
+//!   in user, network, mount and pid namespaces other than its own, and that `lo` is the only
+//!   network interface there.
+//! - Inside, the launcher mounts the namespace's `/proc`, makes mounts private, covers
+//!   [`BUILT_IN_MASKS`] and [`NetnsSpec::masks`] with empty private folders, gives `/dev/pts` and
+//!   `/dev/mqueue` fresh instances, covers `/sys/fs/cgroup`, brings `lo` up, listens on
 //!   `127.0.0.1:<inner_port>` (and `[::1]` where it can) for each [`Forward`], caps nested
 //!   namespaces ([`NetnsSpec::nested_userns`]), gives up every capability, and runs the child in
-//!   a process group of its own.
+//!   a session of its own, behind a socket filter that lets it make only Unix, IPv4, IPv6 and
+//!   netlink sockets.
 //! - Each connection accepted inside crosses to the launcher outside as a descriptor over a
 //!   socket pair the two inherited, so no socket path is visible inside; outside, it goes to the
 //!   forward's [`Target`].
 //! - It fails closed: when any step fails, the child is never run, in the namespace or out of it,
-//!   and [`run`] returns the error.
+//!   and [`run`] returns the error; the one error after the child may have started says so
+//!   ([`may_have_run`]).
 //! - Off Linux, [`run`] returns [`std::io::ErrorKind::Unsupported`] and runs nothing.
 
 pub mod cli;
@@ -62,9 +69,16 @@ mod handover;
 #[cfg(target_os = "linux")]
 mod inner;
 #[cfg(target_os = "linux")]
+mod namespaces;
+#[cfg(target_os = "linux")]
 mod nested;
 #[cfg(target_os = "linux")]
 mod outer;
+#[cfg(target_os = "linux")]
+mod verify;
+// Its program is checked by the tests everywhere.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod seccomp;
 // Their tests run on any Unix.
 #[cfg(all(unix, any(target_os = "linux", test)))]
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -100,6 +114,33 @@ pub fn exit_code(status: ExitStatus) -> ExitCode {
     }
 }
 
+/// An error [`run`] returns after the child may have started: the process that reported the
+/// namespace ready could not be shown to be in namespaces of its own, or the namespace's first
+/// process could not be waited for. Both stop the namespace before [`run`] returns.
+#[derive(Debug)]
+struct MayHaveRun(String);
+
+impl std::fmt::Display for MayHaveRun {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for MayHaveRun {}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn after_start(message: String) -> std::io::Error {
+    std::io::Error::other(MayHaveRun(message))
+}
+
+/// Whether `error`, returned by [`run`], came after the child may have started. Every other
+/// error [`run`] returns ran nothing.
+pub fn may_have_run(error: &std::io::Error) -> bool {
+    error
+        .get_ref()
+        .is_some_and(|inner| inner.is::<MayHaveRun>())
+}
+
 /// The first argument that makes [`inner_main`] take over: the launcher passes it to itself.
 pub const INNER_ARG: &str = "__netns-run-inner";
 
@@ -122,15 +163,17 @@ pub const EXIT_SETUP: u8 = 70;
 /// handlers stay installed after `run` returns. Run it in a process whose job is to run the
 /// child.
 ///
-/// Errors, none of which ran the child:
+/// Errors, none of which ran the child unless [`may_have_run`] says so:
 ///
+/// - [`std::io::ErrorKind::PermissionDenied`]: this process runs as root (effective uid 0) or
+///   holds a capability;
 /// - [`std::io::ErrorKind::InvalidInput`]: the spec or `argv` cannot be followed (no argv, a
 ///   port twice or 0, a mask that does not exist or is `/`, a working folder that is a mask or
 ///   under one, a target that is not a socket);
-/// - [`std::io::ErrorKind::NotFound`]: util-linux `unshare` is not on `PATH`;
 /// - [`std::io::ErrorKind::Unsupported`]: not Linux;
-/// - any other kind: a step of making the namespace failed; the message says which (`unshare`'s
-///   own message when it refused, such as user namespaces being off).
+/// - any other kind: a step of making the namespace failed; the message says which (the
+///   kernel's own error when it refused, such as user namespaces being off). [`may_have_run`]
+///   is true for the two that come after the child may have started.
 ///
 /// `Ok` carries the child's status. A child that could not be executed (not found, not
 /// executable) is reported as a shell does: status 127 or 126, after a line on standard error.
@@ -160,8 +203,9 @@ pub fn run(
 /// inside a namespace [`run`] made (its first argument is [`INNER_ARG`]), it does that half's
 /// work and returns the exit code to end with; otherwise `None`, and nothing was done.
 ///
-/// A binary that calls [`run`] without this gets its own `main` started inside, which [`run`]
-/// reports as the namespace failing to start; the child never runs.
+/// A binary that calls [`run`] without this gets its own `main` started inside the namespace,
+/// as its root with every capability over it, until whatever it does fails or ends; [`run`]
+/// then reports the namespace failing to start, and the child never runs.
 pub fn inner_main() -> Option<ExitCode> {
     let mut args = std::env::args_os();
     args.next();

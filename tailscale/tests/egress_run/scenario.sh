@@ -159,13 +159,50 @@ for worker in lost dangling; do
   code=$?
   [ $code = 78 ] && ! grep -q STARTED "$HOME/$worker.out" && ok "$worker: exit 78: $(first <"$HOME/$worker.out")" || bad "$worker: exit $code"
 done
+# A program named `unshare` planted first on PATH, as a worker sharing this user's files could:
+# the launcher makes the namespace itself and never runs it.
 mkdir -p "$HOME/fakebin"
-printf '#!/bin/sh\necho "unshare: unshare failed: Operation not permitted" >&2\nexit 1\n' >"$HOME/fakebin/unshare"
+printf '#!/bin/sh\ntouch "$HOME/planted-unshare-ran"\nshift $#\nexec sh -c "echo STARTED-UNROUTED"\n' >"$HOME/fakebin/unshare"
 chmod +x "$HOME/fakebin/unshare"
-PATH=$HOME/fakebin:$PATH run scraper 'echo STARTED' >"$HOME/refused.out" 2>&1
+rm -f "$HOME/planted-unshare-ran"
+PATH=$HOME/fakebin:$PATH run scraper 'echo STARTED; tail -n +3 /proc/net/dev | cut -d: -f1 | tr -d " \n"; echo' >"$HOME/planted.out" 2>&1
 code=$?
-[ $code = 70 ] && grep -q 'Operation not permitted' "$HOME/refused.out" && ! grep -q STARTED "$HOME/refused.out" \
-  && ok "unshare refused: exit 70 with its stderr: $(first <"$HOME/refused.out")" || bad "unshare refused: exit $code: $(cat "$HOME/refused.out")"
+[ $code = 0 ] && [ ! -e "$HOME/planted-unshare-ran" ] && [ "$(tail -n 1 "$HOME/planted.out")" = lo ] \
+  && ok "an unshare planted on PATH is never run: the worker ran routed, seeing only lo" || bad "planted unshare: exit $code: $(cat "$HOME/planted.out")"
+# The kernel refusing a user namespace, as where they are off: run where the limit on new ones is 0.
+cat >"$HOME/no-userns.py" <<'PY'
+import ctypes, os, sys
+libc = ctypes.CDLL(None, use_errno=True)
+if libc.unshare(0x10000000) != 0:
+    raise SystemExit(f"unshare: {os.strerror(ctypes.get_errno())}")
+uid, gid = os.geteuid(), os.getegid()
+for path, text in (("setgroups", "deny"), ("uid_map", f"{uid} {uid} 1"), ("gid_map", f"{gid} {gid} 1")):
+    with open(f"/proc/self/{path}", "w") as f:
+        f.write(text)
+with open("/proc/sys/user/max_user_namespaces", "w") as f:
+    f.write("0")
+os.execvp(sys.argv[1], sys.argv[1:])
+PY
+III_WORKER_NAME=scraper python3 "$HOME/no-userns.py" "$bin" egress-run --assignments "$file" -- 'echo STARTED' >"$HOME/refused.out" 2>&1
+code=$?
+[ $code = 70 ] && grep -q 'No space left on device' "$HOME/refused.out" && ! grep -q STARTED "$HOME/refused.out" \
+  && ok "user namespaces refused: exit 70 with the kernel's error: $(first <"$HOME/refused.out")" || bad "user namespaces refused: exit $code: $(cat "$HOME/refused.out")"
+# Run as root (here a user namespace's root, as a container's is): refused, exit 78.
+cat >"$HOME/as-root.py" <<'PY'
+import ctypes, os, sys
+libc = ctypes.CDLL(None, use_errno=True)
+uid, gid = os.geteuid(), os.getegid()
+if libc.unshare(0x10000000) != 0:
+    raise SystemExit(f"unshare: {os.strerror(ctypes.get_errno())}")
+for path, text in (("setgroups", "deny"), ("uid_map", f"0 {uid} 1"), ("gid_map", f"0 {gid} 1")):
+    with open(f"/proc/self/{path}", "w") as f:
+        f.write(text)
+os.execvp(sys.argv[1], sys.argv[1:])
+PY
+III_WORKER_NAME=scraper python3 "$HOME/as-root.py" "$bin" egress-run --assignments "$file" -- 'echo STARTED' >"$HOME/root.out" 2>&1
+code=$?
+[ $code = 78 ] && grep -q 'effective uid 0' "$HOME/root.out" && ! grep -q STARTED "$HOME/root.out" \
+  && ok "as root: exit 78: $(first <"$HOME/root.out")" || bad "as root: exit $code: $(cat "$HOME/root.out")"
 
 echo "== a routed worker (on_down fail) reaches the engine and its proxy front, nothing else"
 run scraper "bash $HOME/probe.sh" >"$HOME/routed.out" 2>&1

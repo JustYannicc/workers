@@ -12,7 +12,7 @@
 
 use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 
-use crate::handoff::{receive_message, send_message};
+use crate::handoff::{HANDOFF_WAIT, receive_message, send_message};
 
 /// The first byte of the message that says the namespace is ready.
 pub const READY: u8 = 0xff;
@@ -82,7 +82,13 @@ fn own_credentials() -> Vec<u8> {
 
 /// Says the namespace is ready, with this process's credentials.
 pub fn send_ready(channel: BorrowedFd) -> std::io::Result<()> {
-    send_message(channel, &[READY], libc::SCM_CREDENTIALS, &own_credentials())
+    send_message(
+        channel,
+        &[READY],
+        libc::SCM_CREDENTIALS,
+        &own_credentials(),
+        HANDOFF_WAIT,
+    )
 }
 
 /// Says a step failed, and why, with this process's credentials.
@@ -93,10 +99,17 @@ pub fn send_failed(channel: BorrowedFd, reason: &str) -> std::io::Result<()> {
     }
     let mut data = vec![FAILED];
     data.extend_from_slice(&reason.as_bytes()[..end]);
-    send_message(channel, &data, libc::SCM_CREDENTIALS, &own_credentials())
+    send_message(
+        channel,
+        &data,
+        libc::SCM_CREDENTIALS,
+        &own_credentials(),
+        HANDOFF_WAIT,
+    )
 }
 
-/// Passes a connection accepted for the forward at `index` across.
+/// Passes a connection accepted for the forward at `index` across, without waiting: a full
+/// channel is `WouldBlock`, which the inner launcher waits out without blocking its loop.
 pub fn send_connection(
     channel: BorrowedFd,
     index: u8,
@@ -107,6 +120,7 @@ pub fn send_connection(
         &[index],
         libc::SCM_RIGHTS,
         &connection.as_raw_fd().to_ne_bytes(),
+        std::time::Duration::ZERO,
     )
 }
 

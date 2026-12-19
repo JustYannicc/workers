@@ -11,7 +11,8 @@
 //! launcher namespace's root. From then on it holds capabilities in that namespace only, which
 //! owns no network, mount, pid, IPC or UTS namespace, so they reach none of those; it sets
 //! `no_new_privs`, waits until the launcher says the namespace is ready, and execs as a non-root
-//! uid, which drops even those. Its own nested namespaces map its uid (not its parent's uid 0),
+//! uid, which drops even those. It is in a session of its own, behind the same socket filter as
+//! the default profile's child ([`crate::seccomp`]). Its own nested namespaces map its uid (not its parent's uid 0),
 //! which needs no capability, so `unshare -Ur` and a browser's sandbox both work. If the launcher
 //! fails or dies first, the child sees the end of its pipe and exits without running anything.
 
@@ -43,6 +44,8 @@ pub struct Plan {
     pub gid: libc::gid_t,
     pub sigmask: u64,
     pub ignored: u64,
+    /// Installed once `no_new_privs` is set, before the child waits.
+    pub filter: crate::seccomp::Filter,
 }
 
 /// A non-root id for the child's own namespace: the launcher's, or 65534 for a 0.
@@ -121,6 +124,10 @@ fn child(plan: &Plan, go: OwnedFd) -> i32 {
     // SAFETY: prctl(2) with integer arguments.
     if unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } != 0 {
         say("the child's no_new_privs did not take");
+        return i32::from(EXIT_SETUP);
+    }
+    if let Err(error) = plan.filter.install() {
+        say(&format!("the child's socket filter: {error}"));
         return i32::from(EXIT_SETUP);
     }
     // The end of the pipe without a byte: the launcher failed, and said why.

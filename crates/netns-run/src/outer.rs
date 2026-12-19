@@ -1,6 +1,8 @@
-//! Outside the namespace: checks the spec, starts `unshare`, serves what crosses, passes each
-//! signal on (once per signal within a second) to the inner launcher once it has reported in,
-//! and returns as it ends.
+//! Outside the namespace: refuses a privileged caller, checks the spec, starts the namespace's
+//! first process ([`crate::namespaces`]), checks for itself that the process which reports in is
+//! in namespaces of its own ([`crate::verify`]), serves what crosses, passes each signal on (once
+//! per signal within a second) to the inner launcher once it has reported in, and returns as it
+//! ends.
 
 use std::ffi::OsString;
 use std::io::Write;
@@ -15,9 +17,11 @@ use tokio::signal::unix::{SignalKind, signal};
 use crate::channel::{self, Message};
 use crate::forward::{prepare, serve};
 use crate::handover::Handover;
-use crate::process::{Signals, child_setup, send};
+use crate::namespaces::{self, Maps};
+use crate::process::{Signals, send};
+use crate::seccomp::Filter;
 use crate::spec::{self, NetnsSpec, Target};
-use crate::{INNER_ARG, handoff, sigmask};
+use crate::{INNER_ARG, after_start, handoff, sigmask, verify};
 
 fn setup(what: &str, error: &dyn std::fmt::Display) -> std::io::Error {
     std::io::Error::other(format!("{what}: {error}"))
@@ -53,9 +57,12 @@ pub fn run(
     argv: &[OsString],
     env: &[(OsString, OsString)],
 ) -> std::io::Result<ExitStatus> {
+    verify::caller()?;
     // Read first, while they are what the caller has.
     let (sigmask, ignored) = (sigmask::current(), sigmask::ignored());
     spec::check(spec, argv)?;
+    // The child's filter is built inside; an architecture it does not know is refused here.
+    Filter::new().map_err(|reason| setup("no socket filter", &reason))?;
     let masks = spec::masks(&spec.masks)?;
     let here = std::env::current_dir().map_err(|error| setup("no working folder", &error))?;
     spec::check_working_folder(&here, &masks)?;
@@ -84,22 +91,8 @@ pub fn run(
         ports: spec.forwards.iter().map(|f| f.inner_port).collect(),
         argv: argv.to_vec(),
     };
-    let mut unshare = tokio::process::Command::new("unshare");
-    unshare
-        .args([
-            "--user",
-            "--map-root-user",
-            "--net",
-            "--mount",
-            "--ipc",
-            "--uts",
-            "--pid",
-            "--fork",
-            "--mount-proc",
-            "--kill-child",
-            "--",
-        ])
-        .arg(exe)
+    let mut first = tokio::process::Command::new(&exe);
+    first
         .arg(INNER_ARG)
         .args(handover.args())
         .envs(env.iter().map(|(key, value)| (key, value)))
@@ -107,17 +100,10 @@ pub fn run(
     // SAFETY: getpid(2) cannot fail.
     let parent = unsafe { libc::getpid() };
     let keep = [inner.as_raw_fd(), stderr.as_raw_fd()];
-    // SAFETY: child_setup and fcntl(2) are async-signal-safe.
+    let maps = Maps::own();
+    // SAFETY: namespaces::enter is async-signal-safe.
     unsafe {
-        unshare.pre_exec(move || {
-            child_setup(parent, false)?;
-            for fd in keep {
-                if libc::fcntl(fd, libc::F_SETFD, 0) != 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-            }
-            Ok(())
-        });
+        first.pre_exec(move || namespaces::enter(parent, &maps, &keep));
     }
 
     let forwards: Vec<(u16, Target)> = spec
@@ -127,25 +113,36 @@ pub fn run(
         .collect();
     let receiving = outer.clone();
     let (result, receiver) = runtime.block_on(async move {
-        let mut child = match unshare.spawn() {
+        // A hang-up or a quit is passed on like a termination, then waited out, instead of
+        // ending the launcher and with it (by its parent-death signal) the child at once. Each
+        // passes once within a second, so a later, different one still gets through. Set up
+        // before anything starts, so a failure here ran nothing.
+        let (Ok(mut terminate), Ok(mut interrupt), Ok(mut hangup), Ok(mut quit)) = (
+            signal(SignalKind::terminate()),
+            signal(SignalKind::interrupt()),
+            signal(SignalKind::hangup()),
+            signal(SignalKind::quit()),
+        ) else {
+            return (Err(setup("no signal handling", &"")), None);
+        };
+        let mut child = match first.spawn() {
             Ok(child) => child,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Err(error) => {
                 return (
-                    Err(std::io::Error::new(
-                        std::io::ErrorKind::NotFound,
-                        "util-linux `unshare` is not on PATH",
+                    Err(setup(
+                        "the namespaces could not be made (new user, network, mount, IPC, UTS and pid namespaces with the caller's uid as their root)",
+                        &error,
                     )),
                     None,
                 );
             }
-            Err(error) => return (Err(setup("could not start `unshare`", &error)), None),
         };
         drop(inner);
         drop(stderr);
-        let unshare_pid = child.id().and_then(|pid| libc::pid_t::try_from(pid).ok());
+        let first_pid = child.id().and_then(|pid| libc::pid_t::try_from(pid).ok());
 
-        // `unshare`'s own complaints are held until the namespace reports in: if it never
-        // does, they are why.
+        // What the namespace's processes say before it reports in is held: if it never does,
+        // that is why.
         let early: Arc<Mutex<Option<Vec<u8>>>> = Arc::new(Mutex::new(Some(Vec::new())));
         let relay = child.stderr.take().map(|mut pipe| {
             let early = early.clone();
@@ -197,22 +194,10 @@ pub fn run(
             }
         });
 
-        // A hang-up or a quit is passed on like a termination, then waited out, instead of
-        // ending the launcher and with it (by its parent-death signal) the child at once. Each
-        // passes once within a second, so a later, different one still gets through.
-        let (Ok(mut terminate), Ok(mut interrupt), Ok(mut hangup), Ok(mut quit)) = (
-            signal(SignalKind::terminate()),
-            signal(SignalKind::interrupt()),
-            signal(SignalKind::hangup()),
-            signal(SignalKind::quit()),
-        ) else {
-            let _ = child.start_kill();
-            let _ = child.wait().await;
-            return (Err(setup("no signal handling", &"")), Some(receiver));
-        };
         let mut signals = Signals::default();
         let mut inner_pid: Option<libc::pid_t> = None;
         let mut failed: Option<String> = None;
+        let mut refused: Option<String> = None;
         let mut pass = |signal: libc::c_int, inner_pid: Option<libc::pid_t>| {
             if !signals.take(signal, std::time::Instant::now()) {
                 return;
@@ -221,26 +206,46 @@ pub fn run(
                 Some(pid) => {
                     send(pid, signal);
                 }
-                // Not in yet: stop `unshare`, which stops what it started.
+                // Not in yet: stop the first child, which takes the namespace with it.
                 None => {
-                    if let Some(pid) = unshare_pid {
+                    if let Some(pid) = first_pid {
                         send(pid, libc::SIGKILL);
                     }
                 }
             }
         };
-        // SAFETY: getuid(2) cannot fail.
-        let own_uid = unsafe { libc::getuid() };
+        // SAFETY: geteuid(2) cannot fail.
+        let own_uid = unsafe { libc::geteuid() };
         let status: std::io::Result<ExitStatus> = loop {
             tokio::select! {
                 status = child.wait() => break status,
                 Some(event) = events.recv() => match event {
                     Event::Ready { pid, uid }
-                        if inner_pid.is_none() && failed.is_none() && pid > 1 && uid == own_uid =>
+                        if inner_pid.is_none() && failed.is_none() && refused.is_none() =>
                     {
-                        inner_pid = Some(pid);
-                        let held = early.lock().unwrap().take().unwrap_or_default();
-                        let _ = std::io::stderr().write_all(&held);
+                        let checked = if uid != own_uid {
+                            Err(format!("it runs as uid {uid}, not {own_uid}"))
+                        } else if pid <= 1 {
+                            Err(format!("it claims pid {pid}"))
+                        } else {
+                            verify::namespace(pid, first_pid.unwrap_or(0))
+                        };
+                        match checked {
+                            Ok(()) => {
+                                inner_pid = Some(pid);
+                                let held = early.lock().unwrap().take().unwrap_or_default();
+                                let _ = std::io::stderr().write_all(&held);
+                            }
+                            // Nothing that cannot be shown to be the namespace is trusted: the
+                            // first child, and the process that reported, are stopped.
+                            Err(reason) => {
+                                send(pid, libc::SIGKILL);
+                                if let Some(first) = first_pid {
+                                    send(first, libc::SIGKILL);
+                                }
+                                refused = Some(reason);
+                            }
+                        }
                     }
                     Event::Failed(reason) if inner_pid.is_none() => failed = Some(reason),
                     _ => {}
@@ -254,9 +259,27 @@ pub fn run(
         if let Some(relay) = relay {
             let _ = tokio::time::timeout(Duration::from_secs(2), relay).await;
         }
+        if let Some(reason) = refused {
+            return (
+                Err(after_start(format!(
+                    "the process that reported the namespace ready was refused: {reason}; it and the namespace were stopped"
+                ))),
+                Some(receiver),
+            );
+        }
         let status = match status {
             Ok(status) => status,
-            Err(error) => return (Err(setup("lost `unshare`", &error)), Some(receiver)),
+            Err(error) => {
+                if let Some(first) = first_pid {
+                    send(first, libc::SIGKILL);
+                }
+                return (
+                    Err(after_start(format!(
+                        "lost the namespace's first child: {error}; it was stopped"
+                    ))),
+                    Some(receiver),
+                );
+            }
         };
         if inner_pid.is_some() {
             return (Ok(status), Some(receiver));
@@ -265,11 +288,11 @@ pub fn run(
         let said = String::from_utf8_lossy(&held).trim().to_string();
         let why = match (failed, said.is_empty()) {
             (Some(reason), true) => reason,
-            (Some(reason), false) => format!("{reason} (`unshare` said: {said})"),
+            (Some(reason), false) => format!("{reason} (also said: {said})"),
             (None, true) => {
                 format!("its launcher inside stopped before it was ready ({status})")
             }
-            (None, false) => format!("`unshare` failed ({status}): {said}"),
+            (None, false) => format!("it stopped before it was ready ({status}): {said}"),
         };
         (
             Err(setup("the namespace could not be made", &why)),

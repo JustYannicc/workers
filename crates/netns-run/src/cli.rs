@@ -6,7 +6,8 @@
 //!
 //! `TARGET` is `unix:/path`, `fd:N` or `tcp:HOST:PORT`, as [`crate::Target`] parses it. It exits
 //! as the child did (its code, or 128 plus the signal that ended it), or with [`EXIT_USAGE`],
-//! [`EXIT_UNSUPPORTED`], [`EXIT_SETUP`] or [`EXIT_REFUSED`], having run nothing.
+//! [`EXIT_UNSUPPORTED`], [`EXIT_SETUP`] or [`EXIT_REFUSED`], having run nothing (but for an error
+//! [`crate::may_have_run`] marks, which exits [`EXIT_SETUP`] and says so).
 
 use std::ffi::OsString;
 use std::process::ExitCode;
@@ -17,10 +18,10 @@ use crate::{Forward, NetnsSpec};
 pub const EXIT_USAGE: u8 = 64;
 /// Not Linux (EX_UNAVAILABLE).
 pub const EXIT_UNSUPPORTED: u8 = 69;
-/// The namespace could not be made, or `unshare` is missing (EX_SOFTWARE).
+/// The namespace could not be made (EX_SOFTWARE).
 pub const EXIT_SETUP: u8 = crate::EXIT_SETUP;
-/// The spec cannot be followed: a mask or a target that is not there, a working folder under a
-/// mask (EX_CONFIG).
+/// The spec cannot be followed (a mask or a target that is not there, a working folder under a
+/// mask), or this runs as root or with a capability (EX_CONFIG).
 pub const EXIT_REFUSED: u8 = 78;
 
 /// The usage line, after the program's name.
@@ -70,7 +71,12 @@ pub fn main(program: &str, args: impl IntoIterator<Item = OsString>) -> ExitCode
         println!("usage: {program} {USAGE}");
         return ExitCode::SUCCESS;
     }
-    let (spec, argv) = match parse(args) {
+    // A port twice, or too many forwards, is the command line's own mistake.
+    let parsed = parse(args).and_then(|(spec, argv)| {
+        crate::spec::check(&spec, &argv).map_err(|error| error.to_string())?;
+        Ok((spec, argv))
+    });
+    let (spec, argv) = match parsed {
         Ok(parsed) => parsed,
         Err(reason) => {
             eprintln!("{program}: {reason}\nusage: {program} {USAGE}");
@@ -80,9 +86,16 @@ pub fn main(program: &str, args: impl IntoIterator<Item = OsString>) -> ExitCode
     match crate::run(&spec, &argv, &[]) {
         Ok(status) => crate::exit_code(status),
         Err(error) => {
-            eprintln!("{program}: {error}; nothing was run");
+            let ran = if crate::may_have_run(&error) {
+                "it may have run, and was stopped"
+            } else {
+                "nothing was run"
+            };
+            eprintln!("{program}: {error}; {ran}");
             ExitCode::from(match error.kind() {
-                std::io::ErrorKind::InvalidInput => EXIT_REFUSED,
+                std::io::ErrorKind::InvalidInput | std::io::ErrorKind::PermissionDenied => {
+                    EXIT_REFUSED
+                }
                 std::io::ErrorKind::Unsupported => EXIT_UNSUPPORTED,
                 _ => EXIT_SETUP,
             })

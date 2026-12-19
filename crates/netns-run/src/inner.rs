@@ -1,8 +1,9 @@
-//! Inside the namespace, as its first process: masks, brings `lo` up, listens on the forwarded
-//! ports, caps nested namespaces, gives up every capability, reports in, runs the child in a
-//! process group of its own, passes signals on to that group, reaps every orphan, and ends with
-//! the child. A step that fails is reported to the outer launcher, and the child never runs. With
-//! the nested profile the child is forked earlier and waits ([`crate::nested`]).
+//! Inside the namespace, as its first process: mounts its `/proc`, masks, brings `lo` up,
+//! listens on the forwarded ports, caps nested namespaces, gives up every capability, reports in,
+//! runs the child in a session of its own behind the socket filter ([`crate::seccomp`]), passes
+//! signals on to the child's process group, reaps every orphan, and ends with the child. A step
+//! that fails is reported to the outer launcher, and the child never runs. With the nested
+//! profile the child is forked earlier and waits ([`crate::nested`]).
 
 use std::ffi::OsString;
 use std::os::fd::{AsFd, FromRawFd, OwnedFd, RawFd};
@@ -10,12 +11,16 @@ use std::process::{ExitCode, ExitStatus};
 use std::sync::Arc;
 use std::time::Duration;
 
+use tokio::io::Interest;
+use tokio::io::unix::AsyncFd;
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 
+use crate::handoff::HANDOFF_WAIT;
 use crate::handover::Handover;
 use crate::nested::{self, Waiting};
 use crate::process::{Signals, child_setup, send_group};
+use crate::seccomp::Filter;
 use crate::{EXIT_SETUP, channel, confine, exit_code, sigmask, spec};
 
 /// Takes the inherited descriptor `fd`, which must be a socket, and makes it close-on-exec.
@@ -57,14 +62,22 @@ fn step(what: &str) -> impl FnOnce(std::io::Error) -> String + '_ {
     move |error| format!("{what}: {error}")
 }
 
-/// The listeners, by forward index, and the nested profile's waiting child.
-type Prepared = (Vec<(u8, std::net::TcpListener)>, Option<Waiting>);
+/// What the steps before the child made.
+struct Prepared {
+    /// The listeners, by forward index.
+    listeners: Vec<(u8, std::net::TcpListener)>,
+    /// The nested profile's waiting child.
+    waiting: Option<Waiting>,
+    /// The default profile's child's socket filter.
+    filter: Filter,
+}
 
 /// Every step before the child starts.
 fn prepare(args: &Handover) -> Result<Prepared, String> {
     close_inherited().map_err(step("could not close the inherited descriptors"))?;
     let here = std::env::current_dir().map_err(step("no working folder"))?;
     confine::private_mounts().map_err(step("could not make the mounts private"))?;
+    confine::proc().map_err(step("could not mount the namespace's own /proc"))?;
     let masks = spec::masks(&args.masks).map_err(|error| error.to_string())?;
     // The outer launcher refused this already; checked again where it matters.
     spec::check_working_folder(&here, &masks).map_err(|error| error.to_string())?;
@@ -72,6 +85,8 @@ fn prepare(args: &Handover) -> Result<Prepared, String> {
         confine::mask(mask).map_err(step(&format!("could not mask {}", mask.path.display())))?;
     }
     confine::mqueue().map_err(step("could not mount the namespace's own /dev/mqueue"))?;
+    confine::devpts().map_err(step("could not mount the namespace's own /dev/pts"))?;
+    confine::cgroups().map_err(step("could not mask /sys/fs/cgroup"))?;
     std::env::set_current_dir(&here)
         .map_err(step(&format!("the working folder {}", here.display())))?;
     confine::loopback_up().map_err(step("could not bring the namespace's loopback up"))?;
@@ -99,6 +114,7 @@ fn prepare(args: &Handover) -> Result<Prepared, String> {
             gid,
             sigmask: args.sigmask,
             ignored: args.ignored,
+            filter: Filter::new()?,
         })?),
         None => None,
     };
@@ -106,20 +122,26 @@ fn prepare(args: &Handover) -> Result<Prepared, String> {
     // Should this fail, the waiting child sees its pipe close and runs nothing.
     confine::drop_privileges()
         .map_err(|reason| format!("could not give up capabilities: {reason}"))?;
-    Ok((listeners, waiting))
+    Ok(Prepared {
+        listeners,
+        waiting,
+        filter: Filter::new()?,
+    })
 }
 
-/// Starts the child of the default profile, which inherits no capability.
-fn spawn(args: &Handover) -> Result<libc::pid_t, ExitCode> {
+/// Starts the child of the default profile, which inherits no capability, and `no_new_privs`
+/// from this process, so its socket filter goes on without one.
+fn spawn(args: &Handover, filter: Filter) -> Result<libc::pid_t, ExitCode> {
     let mut command = std::process::Command::new(&args.argv[0]);
     command.args(&args.argv[1..]);
     let (mask, ignored) = (args.sigmask, args.ignored);
-    // SAFETY: child_setup, sigmask::restore and sigmask::ignore are async-signal-safe; this
-    // process is pid 1 here.
+    // SAFETY: child_setup, sigmask::restore, sigmask::ignore and Filter::install are
+    // async-signal-safe; this process is pid 1 here.
     unsafe {
         std::os::unix::process::CommandExt::pre_exec(&mut command, move || {
             child_setup(1, true)?;
             sigmask::ignore(ignored)?;
+            filter.install()?;
             sigmask::restore(mask)
         });
     }
@@ -135,6 +157,29 @@ fn spawn(args: &Handover) -> Result<libc::pid_t, ExitCode> {
             Err(ExitCode::from(code))
         }
     }
+}
+
+/// Passes `connection` across. A full channel (a burst the outer launcher has not read yet) is
+/// waited on for up to [`HANDOFF_WAIT`] without holding the other listeners or the reaping up;
+/// after that the connection is closed.
+async fn pass_across(
+    channel: &AsyncFd<Arc<OwnedFd>>,
+    index: u8,
+    connection: &std::net::TcpStream,
+) -> std::io::Result<()> {
+    let send = async {
+        loop {
+            let mut ready = channel.writable().await?;
+            if let Ok(sent) = ready.try_io(|fd| {
+                channel::send_connection(fd.get_ref().as_fd(), index, connection.as_fd())
+            }) {
+                return sent;
+            }
+        }
+    };
+    tokio::time::timeout(HANDOFF_WAIT, send)
+        .await
+        .unwrap_or_else(|_| Err(std::io::ErrorKind::WouldBlock.into()))
 }
 
 /// The launcher's half inside the namespace; `args` follow [`crate::INNER_ARG`].
@@ -172,7 +217,11 @@ pub fn main(args: Vec<OsString>) -> ExitCode {
         }
         ExitCode::from(EXIT_SETUP)
     };
-    let (listeners, waiting) = match prepare(&args) {
+    let Prepared {
+        listeners,
+        waiting,
+        filter,
+    } = match prepare(&args) {
         Ok(prepared) => prepared,
         Err(reason) => return fail(&channel, &reason),
     };
@@ -195,6 +244,15 @@ pub fn main(args: Vec<OsString>) -> ExitCode {
         ) else {
             return fail(&channel, "signal handling could not be set up");
         };
+        // Registered before reporting in, so a channel that cannot be waited on fails here.
+        // SAFETY: the channel stays open while any clone of its `Arc` lives, which the
+        // `AsyncFd` holds one of, and its number does not change.
+        let registered =
+            unsafe { AsyncFd::register_with_interest(channel.clone(), Interest::WRITABLE) };
+        let writable = match registered {
+            Ok(writable) => Arc::new(writable),
+            Err(error) => return fail(&channel, &format!("the channel: {error}")),
+        };
         if let Err(error) = channel::send_ready(channel.as_fd()) {
             say(&format!("could not report to the outer launcher: {error}"));
             return ExitCode::from(EXIT_SETUP);
@@ -203,17 +261,13 @@ pub fn main(args: Vec<OsString>) -> ExitCode {
             let Ok(listener) = TcpListener::from_std(listener) else {
                 continue;
             };
-            let channel = channel.clone();
+            let writable = writable.clone();
             tokio::spawn(async move {
                 loop {
                     match listener.accept().await {
                         Ok((connection, _)) => {
                             if let Ok(connection) = connection.into_std() {
-                                let _ = channel::send_connection(
-                                    channel.as_fd(),
-                                    index,
-                                    connection.as_fd(),
-                                );
+                                let _ = pass_across(&writable, index, &connection).await;
                             }
                         }
                         Err(_) => tokio::time::sleep(Duration::from_millis(200)).await,
@@ -227,7 +281,7 @@ pub fn main(args: Vec<OsString>) -> ExitCode {
                 waiting.go();
                 pid
             }
-            None => match spawn(&args) {
+            None => match spawn(&args, filter) {
                 Ok(pid) => pid,
                 Err(code) => return code,
             },

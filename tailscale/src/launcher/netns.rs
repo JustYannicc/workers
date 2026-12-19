@@ -194,19 +194,25 @@ pub fn run_outer(routed: Routed) -> ExitCode {
     runtime.shutdown_background();
     match result {
         Ok(status) => netns_run::exit_code(status),
-        Err(error) => match error.kind() {
-            std::io::ErrorKind::InvalidInput => refuse(&error),
-            std::io::ErrorKind::NotFound => {
-                say(&format!(
-                    "routing {worker} through egress route `{}` needs util-linux `unshare` on PATH; refusing to start it unrouted",
-                    way.route
-                ));
-                ExitCode::from(EXIT_SETUP)
-            }
-            _ => {
-                say(&format!("{error}; refusing to start {worker} unrouted"));
-                ExitCode::from(EXIT_SETUP)
-            }
-        },
+        // Two gate ports the same, a mask that is not there, or a launcher that runs as root or
+        // with a capability: an assignment this launcher cannot follow.
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::InvalidInput | std::io::ErrorKind::PermissionDenied
+            ) =>
+        {
+            refuse(&error)
+        }
+        Err(error) if netns_run::may_have_run(&error) => {
+            say(&format!(
+                "{error}; {worker} may have started in its namespace, and was stopped"
+            ));
+            ExitCode::from(EXIT_SETUP)
+        }
+        Err(error) => {
+            say(&format!("{error}; refusing to start {worker} unrouted"));
+            ExitCode::from(EXIT_SETUP)
+        }
     }
 }

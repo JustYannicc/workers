@@ -253,3 +253,143 @@ pub fn none_left(marker: &str) -> Result<(), Vec<String>> {
 pub fn marker(name: &str) -> String {
     format!("netns-run-marker-{}-{name}", std::process::id())
 }
+
+/// Where a command runs from: a user namespace the test makes for it first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Wrap {
+    /// As root: this uid mapped to 0, as in a container whose root is an ordinary user outside.
+    Root,
+    /// As this uid, with `CAP_NET_BIND_SERVICE` kept through the exec as an ambient capability.
+    Capable,
+    /// As this uid, where no user namespace can be made any more (its limit is 0), as on a host
+    /// where they are off.
+    NoUserNamespaces,
+}
+
+/// Writes `data` to `path`, between fork and exec.
+fn write_proc(path: &std::ffi::CStr, data: &[u8]) -> std::io::Result<()> {
+    // SAFETY: open(2), write(2) and close(2) on a static path and a buffer that outlives them.
+    unsafe {
+        let fd = libc::open(path.as_ptr(), libc::O_WRONLY | libc::O_CLOEXEC);
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let written = libc::write(fd, data.as_ptr().cast(), data.len());
+        let failed = (written != data.len() as isize).then(std::io::Error::last_os_error);
+        libc::close(fd);
+        failed.map_or(Ok(()), Err)
+    }
+}
+
+/// Makes `command` start in a user namespace of its own, as `wrap` says.
+pub fn wrapped(command: &mut Command, wrap: Wrap) {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: geteuid(2) and getegid(2) cannot fail.
+    let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
+    let inside = if wrap == Wrap::Root { 0 } else { uid };
+    let inside_gid = if wrap == Wrap::Root { 0 } else { gid };
+    let uid_map = format!("{inside} {uid} 1\n").into_bytes();
+    let gid_map = format!("{inside_gid} {gid} 1\n").into_bytes();
+    // SAFETY: only system calls on buffers made before the fork.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::unshare(libc::CLONE_NEWUSER) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            write_proc(c"/proc/self/setgroups", b"deny")?;
+            write_proc(c"/proc/self/uid_map", &uid_map)?;
+            write_proc(c"/proc/self/gid_map", &gid_map)?;
+            match wrap {
+                Wrap::Root => {}
+                Wrap::NoUserNamespaces => {
+                    write_proc(c"/proc/sys/user/max_user_namespaces", b"0")?;
+                }
+                Wrap::Capable => {
+                    #[repr(C)]
+                    struct Header {
+                        version: u32,
+                        pid: libc::c_int,
+                    }
+                    #[repr(C)]
+                    #[derive(Clone, Copy)]
+                    struct Data {
+                        effective: u32,
+                        permitted: u32,
+                        inheritable: u32,
+                    }
+                    let header = Header {
+                        version: 0x2008_0522,
+                        pid: 0,
+                    };
+                    let mut data = [Data {
+                        effective: 0,
+                        permitted: 0,
+                        inheritable: 0,
+                    }; 2];
+                    let bind: u32 = 10; // CAP_NET_BIND_SERVICE
+                    if libc::syscall(libc::SYS_capget, &raw const header, data.as_mut_ptr()) != 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    data[0].inheritable |= 1 << bind;
+                    if libc::syscall(libc::SYS_capset, &raw const header, data.as_ptr()) != 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    let raise = libc::PR_CAP_AMBIENT_RAISE as libc::c_ulong;
+                    if libc::prctl(libc::PR_CAP_AMBIENT, raise, libc::c_ulong::from(bind), 0, 0)
+                        != 0
+                    {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                }
+            }
+            Ok(())
+        });
+    }
+}
+
+/// A pseudo-terminal: its master and its slave, the slave raw (no echo, no line editing).
+pub fn pty() -> (std::os::fd::OwnedFd, std::os::fd::OwnedFd) {
+    use std::os::fd::FromRawFd;
+    let (mut master, mut slave) = (0, 0);
+    // SAFETY: openpty(3) writes two descriptors, owned from here on; tcgetattr(3), cfmakeraw(3)
+    // and tcsetattr(3) on the slave, into a zeroed struct.
+    unsafe {
+        assert_eq!(
+            libc::openpty(
+                &raw mut master,
+                &raw mut slave,
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                std::ptr::null()
+            ),
+            0,
+            "openpty: {}",
+            std::io::Error::last_os_error()
+        );
+        let mut attributes: libc::termios = std::mem::zeroed();
+        assert_eq!(libc::tcgetattr(slave, &raw mut attributes), 0);
+        libc::cfmakeraw(&raw mut attributes);
+        assert_eq!(
+            libc::tcsetattr(slave, libc::TCSANOW, &raw const attributes),
+            0
+        );
+        (
+            std::os::fd::OwnedFd::from_raw_fd(master),
+            std::os::fd::OwnedFd::from_raw_fd(slave),
+        )
+    }
+}
+
+/// What can be read from `fd` now, without waiting.
+pub fn pending(fd: std::os::fd::BorrowedFd) -> Vec<u8> {
+    use std::os::fd::AsRawFd;
+    let mut buffer = [0u8; 256];
+    // SAFETY: fcntl(2) and read(2) on a descriptor this borrows, into a buffer on this stack.
+    unsafe {
+        let flags = libc::fcntl(fd.as_raw_fd(), libc::F_GETFL);
+        libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK);
+        let read = libc::read(fd.as_raw_fd(), buffer.as_mut_ptr().cast(), buffer.len());
+        libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, flags);
+        buffer[..usize::try_from(read).unwrap_or(0)].to_vec()
+    }
+}

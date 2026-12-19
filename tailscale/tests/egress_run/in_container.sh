@@ -14,8 +14,7 @@ if [ ! -f ui/dist/page.js ]; then
   echo '[data-iii-ui="tailscale"]{}' >ui/dist/styles.css
 fi
 
-echo "== build ($(rustc --version), $(unshare --version))"
-unshare --help | grep -E -- '--(user|map-root-user|net|mount|ipc|uts|pid|fork|mount-proc|kill-child)\b' | sed 's/^/   /'
+echo "== build ($(rustc --version))"
 cargo build --locked --bin tailscale --example direct_fallback 2>&1 | tail -n 2
 if [ -n "${CLIPPY:-}" ]; then
   echo "== clippy (linux)"

@@ -15,14 +15,36 @@ fn control(bytes: usize) -> Vec<u64> {
     vec![0u64; bytes.div_ceil(8)]
 }
 
-/// Sends `data` with one control message of `kind` carrying `payload`, without waiting.
+/// How long a connection waits for room on a full socket before it is closed: a burst the
+/// reader has not caught up with is held, not dropped, while a reader that stopped reading does
+/// not hold the rest up for ever.
+#[cfg(target_os = "linux")]
+pub const HANDOFF_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Waits up to `left` for room to send on `to`; whether there is.
+#[cfg(target_os = "linux")]
+fn room(to: BorrowedFd, left: std::time::Duration) -> bool {
+    let mut poll = libc::pollfd {
+        fd: to.as_raw_fd(),
+        events: libc::POLLOUT,
+        revents: 0,
+    };
+    let ms = libc::c_int::try_from(left.as_millis()).unwrap_or(libc::c_int::MAX);
+    // SAFETY: poll(2) on one descriptor this borrows.
+    unsafe { libc::poll(&raw mut poll, 1, ms.max(1)) > 0 }
+}
+
+/// Sends `data` with one control message of `kind` carrying `payload`. A full socket is waited
+/// on for up to `wait` (none with [`std::time::Duration::ZERO`]), then `WouldBlock`.
 #[cfg(target_os = "linux")]
 pub(crate) fn send_message(
     to: BorrowedFd,
     data: &[u8],
     kind: libc::c_int,
     payload: &[u8],
+    wait: std::time::Duration,
 ) -> std::io::Result<()> {
+    let deadline = std::time::Instant::now() + wait;
     let mut iov = libc::iovec {
         iov_base: data.as_ptr().cast_mut().cast(),
         iov_len: data.len(),
@@ -54,8 +76,15 @@ pub(crate) fn send_message(
                 return Ok(());
             }
             let error = last_error();
-            if error.kind() != std::io::ErrorKind::Interrupted {
-                return Err(error);
+            match error.kind() {
+                std::io::ErrorKind::Interrupted => {}
+                std::io::ErrorKind::WouldBlock => {
+                    let left = deadline.saturating_duration_since(std::time::Instant::now());
+                    if left.is_zero() || !room(to, left) {
+                        return Err(error);
+                    }
+                }
+                _ => return Err(error),
             }
         }
     }
@@ -90,9 +119,28 @@ pub(crate) fn receive_message(from: BorrowedFd, data: &mut [u8]) -> std::io::Res
     #[cfg(not(target_os = "linux"))]
     let space = unsafe { libc::CMSG_SPACE((MAX_FDS * size_of::<RawFd>()) as u32) } as usize;
     let mut buffer = control(space);
-    #[cfg(target_os = "linux")]
+    // Where the platform has it, every descriptor arrives close-on-exec. Where it does not
+    // (macOS), each is made so just after: a thread of this process that forks and execs in
+    // between can hand it to that program.
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "freebsd",
+        target_os = "dragonfly",
+        target_os = "netbsd",
+        target_os = "openbsd",
+        target_os = "illumos",
+    ))]
     let flags = libc::MSG_CMSG_CLOEXEC;
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "freebsd",
+        target_os = "dragonfly",
+        target_os = "netbsd",
+        target_os = "openbsd",
+        target_os = "illumos",
+    )))]
     let flags = 0;
     // SAFETY: `msg` points at `iov` and `buffer`, which outlive the call. The kernel writes
     // whole control messages inside `buffer`; each is read within its `cmsg_len`, and each
@@ -140,17 +188,20 @@ pub(crate) fn receive_message(from: BorrowedFd, data: &mut [u8]) -> std::io::Res
             }
             header = libc::CMSG_NXTHDR(&raw const msg, header);
         }
-        #[cfg(not(target_os = "linux"))]
-        for fd in &received.fds {
-            libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC);
+        if flags == 0 {
+            for fd in &received.fds {
+                libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC);
+            }
         }
         Ok(received)
     }
 }
 
 /// A socket pair for [`crate::Target::Fd`]: give the first end's number as the target, read
-/// connections from the second with [`receive_connection`]. Both are close-on-exec. Each
-/// message stays whole (`SOCK_SEQPACKET` on Linux, `SOCK_DGRAM` elsewhere).
+/// connections from the second with [`receive_connection`]. Both are close-on-exec (on macOS,
+/// which cannot make them so at once, just after they are made, as [`receive_connection`]'s
+/// descriptors are). Each message stays whole (`SOCK_SEQPACKET` on Linux, `SOCK_DGRAM`
+/// elsewhere).
 pub fn handoff_pair() -> std::io::Result<(OwnedFd, OwnedFd)> {
     #[cfg(target_os = "linux")]
     let kind = libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC;
@@ -186,12 +237,13 @@ pub(crate) fn send_connection(
         &port.to_be_bytes(),
         libc::SCM_RIGHTS,
         &connection.as_raw_fd().to_ne_bytes(),
+        HANDOFF_WAIT,
     )
 }
 
 /// Waits for the next connection handed over `from` (the second end of [`handoff_pair`], or a
 /// socket whose other end is a [`crate::Target::Fd`]): the port it was accepted on inside, and
-/// the connected socket, close-on-exec. `None` once the other end is closed. A message that is
+/// the connected socket, close-on-exec (see [`handoff_pair`] for macOS). `None` once the other end is closed. A message that is
 /// not one port and one descriptor is dropped, with what it carried.
 pub fn receive_connection(from: BorrowedFd) -> std::io::Result<Option<(u16, OwnedFd)>> {
     loop {

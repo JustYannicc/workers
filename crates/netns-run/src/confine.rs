@@ -4,9 +4,15 @@
 //! - Mounts stop propagating ([`private_mounts`]), and empty private folders cover every place
 //!   a same-user socket or file of another process or of the host could be opened by path
 //!   ([`mask`]): [`crate::BUILT_IN_MASKS`] and each of [`crate::NetnsSpec::masks`].
+//! - `/proc` is the pid namespace's own ([`proc`]): it shows only the namespace's processes.
 //! - `/dev/mqueue` gets a fresh `mqueue` of the namespace's own IPC namespace ([`mqueue`]), so
 //!   the host's POSIX message queues are not listed there; System V IPC is the namespace's own
 //!   already.
+//! - `/dev/pts` gets a fresh `devpts` of its own, with `/dev/ptmx` its multiplexer ([`devpts`]):
+//!   the host's terminals are not there to open, and the child's are its own.
+//! - `/sys/fs/cgroup` is covered by an empty read-only folder ([`cgroups`]): the caller's
+//!   delegated cgroup tree (under `systemd --user`, its own unit's and its siblings') cannot be
+//!   written, so the child cannot kill, freeze or starve them.
 //! - The namespace's loopback comes up ([`loopback_up`]).
 //! - Nested namespaces are capped ([`namespace_limits`]): none of any kind by default, since a
 //!   nested user namespace holds capabilities again (over namespaces of its own only); a bounded
@@ -78,6 +84,81 @@ pub fn mask(mask: &Mask) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Mounts the pid namespace's own `/proc`, as `unshare --mount-proc` does.
+pub fn proc() -> std::io::Result<()> {
+    // SAFETY: mount(2) with static NUL-terminated strings and no data.
+    let done = unsafe {
+        libc::mount(
+            c"proc".as_ptr(),
+            c"/proc".as_ptr(),
+            c"proc".as_ptr(),
+            libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC,
+            std::ptr::null(),
+        )
+    };
+    if done != 0 {
+        return Err(last_error());
+    }
+    Ok(())
+}
+
+/// Mounts a fresh `devpts` over `/dev/pts`, when it exists, and binds its `ptmx` over
+/// `/dev/ptmx`, where that exists: terminals opened inside are this instance's, and the host's
+/// are not listed or opened by path.
+pub fn devpts() -> std::io::Result<()> {
+    if !Path::new("/dev/pts").is_dir() {
+        return Ok(());
+    }
+    // SAFETY: mount(2) with static NUL-terminated strings and options.
+    unsafe {
+        if libc::mount(
+            c"devpts".as_ptr(),
+            c"/dev/pts".as_ptr(),
+            c"devpts".as_ptr(),
+            libc::MS_NOSUID | libc::MS_NOEXEC,
+            c"newinstance,ptmxmode=0666,mode=0620".as_ptr().cast(),
+        ) != 0
+        {
+            return Err(last_error());
+        }
+        // A link to `pts/ptmx`, as in most containers, already leads to the new one.
+        let link = std::fs::symlink_metadata("/dev/ptmx").map(|m| m.file_type().is_symlink());
+        if matches!(link, Ok(false))
+            && libc::mount(
+                c"/dev/pts/ptmx".as_ptr(),
+                c"/dev/ptmx".as_ptr(),
+                std::ptr::null(),
+                libc::MS_BIND,
+                std::ptr::null(),
+            ) != 0
+        {
+            return Err(last_error());
+        }
+    }
+    Ok(())
+}
+
+/// Covers `/sys/fs/cgroup`, when it is a folder, with an empty read-only `tmpfs`.
+pub fn cgroups() -> std::io::Result<()> {
+    if !Path::new("/sys/fs/cgroup").is_dir() {
+        return Ok(());
+    }
+    // SAFETY: mount(2) with static NUL-terminated strings and options.
+    let done = unsafe {
+        libc::mount(
+            c"tmpfs".as_ptr(),
+            c"/sys/fs/cgroup".as_ptr(),
+            c"tmpfs".as_ptr(),
+            libc::MS_RDONLY | libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC,
+            c"mode=0555".as_ptr().cast(),
+        )
+    };
+    if done != 0 {
+        return Err(last_error());
+    }
+    Ok(())
+}
+
 /// Mounts a fresh `mqueue` over `/dev/mqueue`, when it exists: the queues of this namespace's
 /// own IPC namespace, which are none, instead of a view of the host's.
 pub fn mqueue() -> std::io::Result<()> {
@@ -125,17 +206,28 @@ pub fn loopback_up() -> std::io::Result<()> {
 }
 
 /// The kinds of namespace whose limits [`namespace_limits`] sets besides the user one.
-const OTHER_KINDS: [&str; 7] = ["mnt", "net", "pid", "ipc", "uts", "cgroup", "time"];
+const OTHER_KINDS: [&str; 6] = ["mnt", "net", "pid", "ipc", "uts", "time"];
 
 /// Caps the namespaces that can be made inside this one: its limits
 /// (`/proc/sys/user/max_*_namespaces`, which belong to the user namespace that reads them and
-/// bound every namespace below it) go to 0, or to [`NESTED_LIMIT`] with `nested`. The user
-/// namespace's limit is required; the others are set where the kernel has them.
+/// bound every namespace below it) go to 0, or to [`NESTED_LIMIT`] with `nested`. Cgroup
+/// namespaces stay at 0 in both: in one of its own a nested root could mount the cgroup tree it
+/// runs in, which its uid owns under a delegated `systemd --user`. The user namespace's limit is
+/// required; each other is set where the kernel has it, and one there that cannot be set fails.
 pub fn namespace_limits(nested: bool) -> std::io::Result<()> {
     let limit = if nested { NESTED_LIMIT } else { 0 }.to_string();
     std::fs::write("/proc/sys/user/max_user_namespaces", &limit)?;
-    for kind in OTHER_KINDS {
-        let _ = std::fs::write(format!("/proc/sys/user/max_{kind}_namespaces"), &limit);
+    let kinds = OTHER_KINDS.iter().map(|kind| (*kind, limit.as_str()));
+    for (kind, limit) in kinds.chain([("cgroup", "0")]) {
+        match std::fs::write(format!("/proc/sys/user/max_{kind}_namespaces"), limit) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                return Err(std::io::Error::new(
+                    error.kind(),
+                    format!("max_{kind}_namespaces: {error}"),
+                ));
+            }
+            _ => {}
+        }
     }
     Ok(())
 }

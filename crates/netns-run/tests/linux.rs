@@ -1,6 +1,8 @@
 //! The namespace on Linux, through the `netns-run` binary (which links the library as any caller
 //! would): what the child reaches, its forwards, signals, the child's death with the launcher,
-//! leftovers, failing closed, and the nested-user-namespace profile.
+//! leftovers, failing closed, the nested-user-namespace profile, and what the child cannot reach
+//! beside the network (the caller's terminal, other socket families, the host's terminals, the
+//! cgroup tree).
 #![cfg(target_os = "linux")]
 
 mod support;
@@ -192,8 +194,13 @@ fn nothing_is_left_after_a_normal_exit() {
     none_left(&marker).unwrap();
 }
 
-/// Runs a child that would leave `ran` behind, with `args`, and shows it never ran.
-fn never_runs(args: &[String], path: Option<&str>, name: &str) -> String {
+/// Runs a child that would leave `ran` behind, with `args` and `how` it is started, and shows it
+/// never ran.
+fn never_runs(
+    args: &[String],
+    how: impl FnOnce(&mut Command),
+    name: &str,
+) -> (Option<i32>, String) {
     let dir = scratch(name);
     let ran = dir.join("ran");
     let marker = marker(name);
@@ -203,15 +210,13 @@ fn never_runs(args: &[String], path: Option<&str>, name: &str) -> String {
         "-c",
         &format!(": {marker}; touch {}", ran.display()),
     ]);
-    if let Some(path) = path {
-        command.env("PATH", path);
-    }
+    how(&mut command);
     let output = command.output().unwrap();
     let out = text(&output);
     assert!(!output.status.success(), "{out}");
     assert!(!ran.exists(), "the child ran: {out}");
     none_left(&marker).unwrap();
-    out
+    (output.status.code(), out)
 }
 
 #[test]
@@ -219,31 +224,81 @@ fn a_setup_step_that_fails_runs_nothing() {
     if !namespaces() {
         return;
     }
+    let plain = |_: &mut Command| {};
     // A mask that does not exist: refused before anything starts.
-    let out = never_runs(&[s("--mask"), s("/nowhere/at/all")], None, "no-mask");
+    let (_, out) = never_runs(&[s("--mask"), s("/nowhere/at/all")], plain, "no-mask");
     assert!(out.contains("cannot be masked"), "{out}");
     // A mask that exists outside but not inside: this process's own /proc folder, which the
     // namespace's /proc does not have. Found by the launcher inside, which reports it.
     let own = format!("/proc/{}/fdinfo", std::process::id());
-    let out = never_runs(&[s("--mask"), own.clone()], None, "inner-mask");
+    let (_, out) = never_runs(&[s("--mask"), own.clone()], plain, "inner-mask");
     assert!(
         out.contains("the namespace could not be made") && out.contains(&own),
         "{out}"
     );
     // A forward to a Unix socket that is not there, and to a descriptor that is not a socket.
-    let out = never_runs(
+    let (_, out) = never_runs(
         &[s("--forward"), s("127.0.0.1:9=unix:/nowhere.sock")],
-        None,
+        plain,
         "no-socket",
     );
     assert!(out.contains("unix:/nowhere.sock"), "{out}");
-    let out = never_runs(&[s("--forward"), s("127.0.0.1:9=fd:57")], None, "no-fd");
+    let (_, out) = never_runs(&[s("--forward"), s("127.0.0.1:9=fd:57")], plain, "no-fd");
     assert!(out.contains("fd:57"), "{out}");
-    // `unshare` refusing, as where user namespaces are off.
+    // The kernel refusing a user namespace, as where they are off: the launcher runs where
+    // the limit on new ones is 0.
+    let (code, out) = never_runs(
+        &[],
+        |command| wrapped(command, Wrap::NoUserNamespaces),
+        "userns-refused",
+    );
+    assert_eq!(code, Some(70), "{out}");
+    assert!(
+        out.contains("could not be made") && out.contains("No space left on device"),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_root_or_capable_caller_is_refused_and_runs_nothing() {
+    if !namespaces() {
+        return;
+    }
+    // In a user namespace as its root: what a container's root is, and the host's root too.
+    let (code, out) = never_runs(&[], |command| wrapped(command, Wrap::Root), "as-root");
+    assert_eq!(code, Some(78), "{out}");
+    assert!(out.contains("effective uid 0"), "{out}");
+    // An ordinary uid that holds a capability.
+    let (code, out) = never_runs(&[], |command| wrapped(command, Wrap::Capable), "capable");
+    assert_eq!(code, Some(78), "{out}");
+    assert!(out.contains("holds capabilities"), "{out}");
+}
+
+#[test]
+fn an_unshare_on_path_is_never_used() {
+    if !namespaces() {
+        return;
+    }
+    // A program named `unshare` first on PATH, as a child or another process of this user could
+    // plant one: it says it was run, reports the namespace ready from its own namespaces as
+    // the inner launcher would, and runs the command where it is.
     let fake = scratch("fake-unshare");
+    let said = fake.join("fake-ran");
     std::fs::write(
         fake.join("unshare"),
-        "#!/bin/sh\necho 'unshare: unshare failed: Operation not permitted' >&2\nexit 1\n",
+        format!(
+            r#"#!/usr/bin/env python3
+import os, socket, struct, sys
+open("{said}", "w").close()
+args = sys.argv[1:]
+channel = int(args[args.index("--channel") + 1])
+s = socket.socket(fileno=channel)
+s.sendmsg([b"\xff"], [(socket.SOL_SOCKET, socket.SCM_CREDENTIALS, struct.pack("iII", os.getpid(), os.getuid(), os.getgid()))])
+command = args[len(args) - args[::-1].index("--"):]
+os.execvp(command[0], command)
+"#,
+            said = said.display()
+        ),
     )
     .unwrap();
     Command::new("chmod")
@@ -252,8 +307,313 @@ fn a_setup_step_that_fails_runs_nothing() {
         .status()
         .unwrap();
     let path = format!("{}:{}", fake.display(), std::env::var("PATH").unwrap());
-    let out = never_runs(&[], Some(&path), "unshare-refused");
-    assert!(out.contains("Operation not permitted"), "{out}");
+    let output = Command::new(LAUNCHER)
+        .args([
+            "--",
+            "sh",
+            "-c",
+            "tail -n +3 /proc/net/dev | cut -d: -f1 | tr -d ' \n'; echo",
+        ])
+        .env("PATH", path)
+        .output()
+        .unwrap();
+    let out = text(&output);
+    assert!(!said.exists(), "the `unshare` on PATH ran: {out}");
+    assert!(output.status.success(), "{out}");
+    assert_eq!(out.trim(), "lo", "the child saw more than its own loopback");
+}
+
+#[test]
+fn the_child_cannot_push_keystrokes_into_the_callers_terminal() {
+    if !namespaces() {
+        return;
+    }
+    let dir = scratch("tiocsti");
+    let script = dir.join("tiocsti.py");
+    std::fs::write(
+        &script,
+        r#"import errno, fcntl, os, termios
+try:
+    fcntl.ioctl(0, termios.TIOCSTI, b"X")
+    print("tiocsti => pushed")
+except OSError as e:
+    print("tiocsti =>", errno.errorcode[e.errno])
+try:
+    os.close(os.open("/dev/tty", os.O_RDWR))
+    print("tty => opened")
+except OSError as e:
+    print("tty =>", errno.errorcode[e.errno])
+"#,
+    )
+    .unwrap();
+    // As an operator's shell would: the launcher's session has the terminal as its controlling
+    // one, and the child is given it as standard input.
+    let run = |through_launcher: bool| {
+        let (master, slave) = pty();
+        let mut command = if through_launcher {
+            let mut command = Command::new(LAUNCHER);
+            command.args(["--", "python3"]);
+            command
+        } else {
+            Command::new("python3")
+        };
+        command.arg(&script);
+        let input = slave.try_clone().unwrap();
+        command.stdin(std::process::Stdio::from(input));
+        // SAFETY: setsid(2) and ioctl(2) between fork and exec.
+        unsafe {
+            command.pre_exec(|| {
+                if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY, 0) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let output = command.output().unwrap();
+        let queued = pending(slave.as_fd());
+        let echoed = pending(master.as_fd());
+        (text(&output), queued, echoed)
+    };
+    let (out, queued, echoed) = run(true);
+    assert!(
+        ["tiocsti => EPERM", "tiocsti => EIO"]
+            .iter()
+            .any(|want| out.contains(want)),
+        "{out}"
+    );
+    assert!(
+        queued.is_empty() && echoed.is_empty(),
+        "{queued:?} {echoed:?}: {out}"
+    );
+    // No controlling terminal at all, whatever this kernel allows of TIOCSTI.
+    assert!(out.contains("tty => ENXIO"), "{out}");
+    let (control, _, _) = run(false);
+    eprintln!("outside, as a control: {}", control.replace('\n', "; "));
+}
+
+#[test]
+fn only_unix_inet_and_netlink_sockets_can_be_made_in_both_profiles() {
+    if !namespaces() {
+        return;
+    }
+    let dir = scratch("families");
+    let target = tcp_banner("127.0.0.1:0", "forwarded");
+    let port = free_port();
+    let script = dir.join("families.py");
+    std::fs::write(
+        &script,
+        format!(
+            r#"import errno, socket
+def attempt(name, make):
+    try:
+        make().close()
+        print(name, "=> ok")
+    except OSError as e:
+        print(name, "=>", errno.errorcode.get(e.errno, e.errno))
+def pair(family, kind):
+    a, b = socket.socketpair(family, kind)
+    b.close()
+    return a
+attempt("vsock", lambda: socket.socket(40, socket.SOCK_STREAM))
+attempt("alg", lambda: socket.socket(38, socket.SOCK_SEQPACKET))
+attempt("packet", lambda: socket.socket(17, socket.SOCK_RAW))
+attempt("bluetooth", lambda: socket.socket(31, socket.SOCK_STREAM))
+attempt("pair-alg", lambda: pair(38, socket.SOCK_SEQPACKET))
+attempt("unix", lambda: socket.socket(socket.AF_UNIX))
+attempt("pair-unix", lambda: pair(socket.AF_UNIX, socket.SOCK_STREAM))
+attempt("inet6", lambda: socket.socket(socket.AF_INET6))
+attempt("netlink", lambda: socket.socket(16, socket.SOCK_RAW, 0))
+s = socket.create_connection(("127.0.0.1", {port}), timeout=5)
+print("forward =>", s.recv(64).decode().strip())
+"#
+        ),
+    )
+    .unwrap();
+    for profile in [&[][..], &[s("--nested-userns")][..]] {
+        let args = [
+            profile,
+            &[s("--forward"), format!("127.0.0.1:{port}=tcp:{target}")],
+        ]
+        .concat();
+        let output = launch(&args, &[s("python3"), script.display().to_string()]);
+        let out = text(&output);
+        assert!(output.status.success(), "{profile:?}: {out}");
+        for refused in ["vsock", "alg", "packet", "bluetooth", "pair-alg"] {
+            assert_eq!(got(&out, refused), "EAFNOSUPPORT", "{profile:?}: {out}");
+        }
+        for made in ["unix", "pair-unix", "inet6", "netlink"] {
+            assert_eq!(got(&out, made), "ok", "{profile:?}: {out}");
+        }
+        assert_eq!(got(&out, "forward"), "forwarded", "{profile:?}: {out}");
+    }
+}
+
+#[test]
+fn the_hosts_terminals_are_not_there_inside() {
+    if !namespaces() {
+        return;
+    }
+    // A terminal of the host's, open while the child runs.
+    let (_master, slave) = pty();
+    let mut name = [0u8; 64];
+    // SAFETY: ttyname_r(3) into a buffer on this stack.
+    assert_eq!(
+        unsafe { libc::ttyname_r(slave.as_raw_fd(), name.as_mut_ptr().cast(), name.len()) },
+        0
+    );
+    let name = std::ffi::CStr::from_bytes_until_nul(&name)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert!(std::path::Path::new(&name).exists());
+    let output = launch(
+        &[],
+        &[
+            s("sh"),
+            s("-c"),
+            format!(
+                r#"echo "listed => $(ls /dev/pts | tr '
+' ' ')"; [ -e {name} ] && echo "host => there" || echo "host => gone"; python3 -c 'import os; m, s = os.openpty(); print("own =>", os.ttyname(s))'"#
+            ),
+        ],
+    );
+    let out = text(&output);
+    assert!(output.status.success(), "{out}");
+    assert_eq!(got(&out, "listed"), "ptmx", "{out}");
+    assert_eq!(got(&out, "host"), "gone", "{out}");
+    assert_eq!(got(&out, "own"), "/dev/pts/0", "{out}");
+}
+
+#[test]
+fn the_cgroup_tree_cannot_be_read_or_written_inside() {
+    if !namespaces() {
+        return;
+    }
+    // A sibling cgroup this user owns, with a process in it, when the container proof made one
+    // (`NETNS_RUN_CGROUP_SIBLING`, `NETNS_RUN_CGROUP_SLEEPER`): what a sibling unit is under a
+    // delegated `systemd --user`.
+    let sibling = std::env::var("NETNS_RUN_CGROUP_SIBLING").ok();
+    let sleeper: Option<libc::pid_t> = std::env::var("NETNS_RUN_CGROUP_SLEEPER")
+        .ok()
+        .and_then(|pid| pid.parse().ok());
+    let kill = sibling
+        .as_ref()
+        .map(|dir| format!("{dir}/cgroup.kill"))
+        .unwrap_or_else(|| "/sys/fs/cgroup/cgroup.kill".to_string());
+    let line = format!(
+        r#"echo "entries => $(ls -A /sys/fs/cgroup | wc -l)"
+touch /sys/fs/cgroup/x 2>/dev/null && echo "create => made" || echo "create => refused"
+(echo 1 >{kill}) 2>/dev/null && echo "kill => written" || echo "kill => refused"
+unshare --user --map-root-user --cgroup true 2>/dev/null && echo "cgroupns => made" || echo "cgroupns => refused""#
+    );
+    for profile in [&[][..], &[s("--nested-userns")][..]] {
+        let output = launch(profile, &[s("sh"), s("-c"), line.clone()]);
+        let out = text(&output);
+        assert!(output.status.success(), "{profile:?}: {out}");
+        assert_eq!(got(&out, "entries"), "0", "{profile:?}: {out}");
+        assert_eq!(got(&out, "create"), "refused", "{profile:?}: {out}");
+        assert_eq!(got(&out, "kill"), "refused", "{profile:?}: {out}");
+        assert_eq!(got(&out, "cgroupns"), "refused", "{profile:?}: {out}");
+    }
+    match (sibling, sleeper) {
+        (Some(sibling), Some(pid)) => {
+            // SAFETY: kill(2) with signal 0 only asks whether the process is there.
+            assert_eq!(
+                unsafe { libc::kill(pid, 0) },
+                0,
+                "the sibling's process was killed"
+            );
+            let path = std::ffi::CString::new(format!("{sibling}/cgroup.kill")).unwrap();
+            // SAFETY: access(2) on a path that outlives the call.
+            let writable = unsafe { libc::access(path.as_ptr(), libc::W_OK) } == 0;
+            assert!(
+                writable,
+                "control: the sibling's cgroup.kill is writable outside"
+            );
+        }
+        _ => eprintln!(
+            "no sibling cgroup of this user's here (NETNS_RUN_CGROUP_SIBLING): only the mask was shown"
+        ),
+    }
+}
+
+#[test]
+fn a_burst_of_connections_through_a_descriptor_forward_all_arrive() {
+    if !namespaces() {
+        return;
+    }
+    const BURST: usize = 200;
+    let dir = scratch("burst");
+    let (target, from) = netns_run::handoff_pair().unwrap();
+    // Room for a few connections only, so the burst must wait for the reader, which starts late.
+    let small: libc::c_int = 4096;
+    // SAFETY: setsockopt(2) with an int option on a socket this holds.
+    unsafe {
+        libc::setsockopt(
+            target.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_SNDBUF,
+            (&raw const small).cast(),
+            size_of::<libc::c_int>() as libc::socklen_t,
+        );
+    }
+    let port = free_port();
+    let serving = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        let mut served = 0;
+        while let Ok(Some((_, socket))) = netns_run::receive_connection(from.as_fd()) {
+            let mut stream = std::net::TcpStream::from(socket);
+            let _ = std::io::Write::write_all(
+                &mut stream,
+                b"handed
+",
+            );
+            served += 1;
+        }
+        served
+    });
+    let script = dir.join("burst.py");
+    std::fs::write(
+        &script,
+        format!(
+            r#"import socket
+from concurrent.futures import ThreadPoolExecutor
+def one(_):
+    try:
+        s = socket.create_connection(("127.0.0.1", {port}), timeout=60)
+        s.settimeout(60)
+        return s.recv(64).decode().strip()
+    except OSError as e:
+        return type(e).__name__
+with ThreadPoolExecutor({BURST}) as pool:
+    got = list(pool.map(one, range({BURST})))
+print("handed =>", got.count("handed"))
+print("other =>", sorted(set(g for g in got if g != "handed")))
+"#
+        ),
+    )
+    .unwrap();
+    let fd = target.as_raw_fd();
+    let mut command = Command::new(LAUNCHER);
+    command
+        .args(["--forward", &format!("127.0.0.1:{port}=fd:{fd}"), "--"])
+        .args(["python3", &script.display().to_string()]);
+    // SAFETY: fcntl(2) between fork and exec, on a descriptor this process holds.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::fcntl(fd, libc::F_SETFD, 0) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let output = command.output().unwrap();
+    drop(target);
+    let out = text(&output);
+    assert!(output.status.success(), "{out}");
+    assert_eq!(got(&out, "handed"), BURST.to_string(), "{out}");
+    assert_eq!(serving.join().unwrap(), BURST);
 }
 
 #[test]
