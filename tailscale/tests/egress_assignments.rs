@@ -362,11 +362,23 @@ async fn an_unrouted_refusal_cleared_by_an_errors_kind_restarts_its_worker() {
     pass(&rig).await;
     restarted(&rig);
     let path = rig.egress.assignments_file().to_path_buf();
-    let mut old = file::read(&path).unwrap().unwrap();
-    assert!(old.listed_unroutable("http"));
-    // As the older worker wrote it, and what the launcher then recorded.
-    old.assignments.get_mut("http").unwrap().error_kind = None;
-    file::write(&path, &old).unwrap();
+    // Read as JSON, so this test builds against the worker before the kind too, for the proof.
+    let as_json = || -> serde_json::Value {
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap()
+    };
+    let mut old = as_json();
+    assert_eq!(old["assignments"]["http"]["error_kind"], "unroutable");
+    // As the older worker wrote it (this user's, 0600), and what the launcher then recorded.
+    old["assignments"]["http"]
+        .as_object_mut()
+        .unwrap()
+        .remove("error_kind");
+    std::fs::write(&path, old.to_string()).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
     traffic::refused(
         &path,
         "http",
@@ -374,12 +386,7 @@ async fn an_unrouted_refusal_cleared_by_an_errors_kind_restarts_its_worker() {
     )
     .unwrap();
     started_again(&rig).await;
-    assert!(
-        file::read(&path)
-            .unwrap()
-            .unwrap()
-            .listed_unroutable("http")
-    );
+    assert_eq!(as_json()["assignments"]["http"]["error_kind"], "unroutable");
     println!("netns-run-check: refusal-kind-restart");
     assert_eq!(
         restarted(&rig),
