@@ -282,6 +282,17 @@ the HTTP route. The flags are passed in `browser/src/session.rs` by
 `build_browser_config`. The worker accepts a discovered system Chromium or
 the Stable Chrome for Testing build selected by the live manifest in
 `browser/src/chromium/install.rs`, unless a version pin is configured below.
+The namespace handshake uses a short Unix socket at `$HOME/.iii-gate.XXXXXX/s`.
+Its directory is created with mode `0700`; this keeps the socket path below
+Unix's 108-byte pathname limit even when the browser profile is long. The
+launcher masks `/run`, `/tmp` and `/dev/shm`, so the socket cannot live in those
+locations. Starting Chromium refuses an unset, invalid, differently owned, or
+group- or other-writable `$HOME`. A process crash can leave the private gate
+directory behind. On the next start, the worker checks only the directory
+recorded in its data directory and removes it only when it is still private,
+contains only the gate socket, and no process has it open; otherwise
+`browser::doctor` reports the path and leaves it in place.
+
 The real-Chromium integration tests check that the aggregate filter-refusal
 increase equals the number of protected-range redirect attempts. They also
 verify that page navigation and `fetch` using loopback and link-local URL
@@ -414,10 +425,10 @@ take precedence over the managed download.
 Set `BROWSER_TEST_CHROMIUM` to an absolute Chromium executable path to run the
 real-browser integration tests against a chosen build. After installing or
 changing Chromium, run the filter integration tests again and keep the printed
-version line with the result. On Linux, run them with `TMPDIR` pointing outside
-`/tmp` (for example a private directory under your home): the tests keep each
-run's browser profile under the temporary directory, and the launcher hides
-`/tmp` inside Chromium's network namespace, so it refuses a profile there.
+version line with the result. On Linux, run them with `TMPDIR` pointing to a
+private directory outside `/tmp`: the tests keep each run's browser profile
+under the temporary directory, and the launcher hides `/tmp` inside Chromium's
+network namespace, so it refuses a profile there.
 
 Which binary launches is decided by one resolver, shared by sessions,
 `browser::doctor`, `browser::chromium::status` and the scraping browser

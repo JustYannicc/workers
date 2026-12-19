@@ -229,7 +229,9 @@ pub(crate) fn worker_namespace_inode() -> io::Result<u64> {
 /// The wrapper reports its namespace before exec and cannot start Chromium until `release`.
 #[cfg(target_os = "linux")]
 pub(crate) struct ExecGate {
+    directory: std::path::PathBuf,
     path: std::path::PathBuf,
+    receipt: std::path::PathBuf,
     listener: tokio::net::UnixListener,
 }
 
@@ -241,32 +243,53 @@ pub(crate) struct GateReport {
 
 #[cfg(target_os = "linux")]
 impl ExecGate {
-    pub(crate) fn bind(profile: &Path) -> io::Result<Self> {
-        use std::os::unix::fs::PermissionsExt;
-
-        let profile = profile.canonicalize()?;
-        for masked in ["/run", "/var/run", "/tmp", "/var/tmp", "/dev/shm"] {
-            if profile.starts_with(masked) {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    format!(
-                        "Chromium profile {} is under the launcher's masked {masked}",
-                        profile.display()
-                    ),
-                ));
-            }
+    pub(crate) fn bind(data_dir: &Path) -> io::Result<Self> {
+        if let Some(path) = remove_recorded_gate(data_dir)? {
+            return Err(io::Error::other(format!(
+                "recorded Chromium gate directory was left in place: {path}"
+            )));
         }
-        let path = profile.join(format!(".iii-gate-{}.sock", uuid::Uuid::new_v4().simple()));
-        use std::os::unix::ffi::OsStrExt;
-        if path.as_os_str().as_bytes().len() >= 108 {
+        let home = checked_home()?;
+        let directory = create_gate_directory(&home)?;
+        let path = directory.join("s");
+        let receipt = data_dir.join("gate-dir");
+        if let Err(error) = write_gate_receipt(&receipt, &directory) {
+            let _ = std::fs::remove_dir_all(&directory);
+            return Err(error);
+        }
+        let length = gate_socket_path_length(&path);
+        if length >= 108 {
+            let _ = std::fs::remove_file(&receipt);
+            let _ = std::fs::remove_dir_all(&directory);
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Chromium profile path is too long for the private namespace gate socket",
+                format!(
+                    "Chromium namespace gate socket path is {length} bytes; Unix socket path limit is 108 bytes"
+                ),
             ));
         }
-        let listener = tokio::net::UnixListener::bind(&path)?;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
-        Ok(Self { path, listener })
+        let listener = match tokio::net::UnixListener::bind(&path) {
+            Ok(listener) => listener,
+            Err(error) => {
+                let _ = std::fs::remove_file(&receipt);
+                let _ = std::fs::remove_dir_all(&directory);
+                return Err(error);
+            }
+        };
+        use std::os::unix::fs::PermissionsExt;
+        if let Err(error) = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+        {
+            drop(listener);
+            let _ = std::fs::remove_file(&receipt);
+            let _ = std::fs::remove_dir_all(&directory);
+            return Err(error);
+        }
+        Ok(Self {
+            directory,
+            path,
+            receipt,
+            listener,
+        })
     }
 
     pub(crate) fn path(&self) -> &Path {
@@ -311,7 +334,130 @@ impl GateReport {
 impl Drop for ExecGate {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.path);
+        let _ = std::fs::remove_dir(&self.directory);
+        let _ = std::fs::remove_file(&self.receipt);
     }
+}
+
+#[cfg(target_os = "linux")]
+fn checked_home() -> io::Result<std::path::PathBuf> {
+    checked_home_value(std::env::var_os("HOME"))
+}
+
+#[cfg(target_os = "linux")]
+fn checked_home_value(home: Option<std::ffi::OsString>) -> io::Result<std::path::PathBuf> {
+    let home = home.ok_or_else(|| io::Error::other("HOME is unset"))?;
+    checked_home_path(Path::new(&home), unsafe { libc::geteuid() })
+}
+
+#[cfg(target_os = "linux")]
+fn checked_home_path(path: &Path, uid: u32) -> io::Result<std::path::PathBuf> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let metadata = std::fs::metadata(&path)
+        .map_err(|error| io::Error::other(format!("HOME is invalid: {error}")))?;
+    if !metadata.is_dir() {
+        return Err(io::Error::other("HOME is not a directory"));
+    }
+    if metadata.uid() != uid {
+        return Err(io::Error::other("HOME is not owned by this uid"));
+    }
+    if metadata.permissions().mode() & 0o022 != 0 {
+        return Err(io::Error::other("HOME is group- or other-writable"));
+    }
+    path.canonicalize()
+}
+
+#[cfg(target_os = "linux")]
+fn gate_socket_path_length(path: &Path) -> usize {
+    use std::os::unix::ffi::OsStrExt;
+    path.as_os_str().as_bytes().len()
+}
+
+#[cfg(target_os = "linux")]
+fn create_gate_directory(home: &Path) -> io::Result<std::path::PathBuf> {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+    let template = home.join(".iii-gate.XXXXXX");
+    let template = CString::new(template.as_os_str().as_bytes()).map_err(io::Error::other)?;
+    let mut bytes = template.into_bytes_with_nul();
+    // SAFETY: `bytes` is a writable NUL-terminated template and mkdtemp replaces XXXXXX.
+    let created = unsafe { libc::mkdtemp(bytes.as_mut_ptr().cast()) };
+    if created.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: mkdtemp returns the same valid NUL-terminated buffer.
+    let path = unsafe { std::ffi::CStr::from_ptr(created) }
+        .to_string_lossy()
+        .into_owned();
+    Ok(path.into())
+}
+
+#[cfg(target_os = "linux")]
+fn write_gate_receipt(receipt: &Path, directory: &Path) -> io::Result<()> {
+    use std::io::Write;
+    let temporary = receipt.with_extension(format!("tmp-{}", std::process::id()));
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)?;
+    writeln!(file, "{}", directory.display())?;
+    file.sync_all()?;
+    std::fs::rename(temporary, receipt)
+}
+
+/// Remove only the one gate directory named in this worker's receipt. Returns a path when it
+/// was retained because it failed a safety check or still had a live socket.
+#[cfg(target_os = "linux")]
+pub(crate) fn remove_recorded_gate(data_dir: &Path) -> io::Result<Option<String>> {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
+    let receipt = data_dir.join("gate-dir");
+    let text = match std::fs::read_to_string(&receipt) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let path = Path::new(text.trim());
+    let home = match checked_home() {
+        Ok(home) => home,
+        Err(_) => return Ok(Some(text.trim().to_owned())),
+    };
+    if path.parent() != Some(home.as_path())
+        || !path
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().starts_with(".iii-gate."))
+    {
+        return Ok(Some(text.trim().to_owned()));
+    }
+    let metadata = match std::fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            let _ = std::fs::remove_file(receipt);
+            return Ok(None);
+        }
+        Err(_) => return Ok(Some(path.display().to_string())),
+    };
+    if !metadata.is_dir()
+        || metadata.uid() != unsafe { libc::geteuid() }
+        || metadata.permissions().mode() & 0o777 != 0o700
+    {
+        return Ok(Some(path.display().to_string()));
+    }
+    let mut entries = std::fs::read_dir(path)?;
+    let Some(entry) = entries.next() else {
+        return Ok(Some(path.display().to_string()));
+    };
+    let entry = entry?;
+    if entries.next().is_some() || entry.file_name() != "s" || !entry.file_type()?.is_socket() {
+        return Ok(Some(path.display().to_string()));
+    }
+    match std::os::unix::net::UnixStream::connect(entry.path()) {
+        Ok(_) => return Ok(Some(path.display().to_string())),
+        Err(error) if error.raw_os_error() == Some(libc::ECONNREFUSED) => {}
+        Err(_) => return Ok(Some(path.display().to_string())),
+    }
+    std::fs::remove_file(entry.path())?;
+    std::fs::remove_dir(path)?;
+    let _ = std::fs::remove_file(receipt);
+    Ok(None)
 }
 
 /// Called by the internal exec wrapper after `netns-run` has made the namespace and before it
@@ -460,6 +606,110 @@ pub(crate) fn route_interfaces(proc_net: &Path) -> io::Result<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn recorded_dead_gate_is_removed_but_unrecorded_directory_is_untouched() {
+        let home = checked_home().unwrap();
+        let data = std::env::temp_dir().join(format!("browser-gate-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&data).unwrap();
+        let stale = create_gate_directory(&home).unwrap();
+        let listener = std::os::unix::net::UnixListener::bind(stale.join("s")).unwrap();
+        drop(listener);
+        std::fs::write(data.join("gate-dir"), format!("{}\n", stale.display())).unwrap();
+        assert_eq!(remove_recorded_gate(&data).unwrap(), None);
+        assert!(!stale.exists());
+
+        let unrecorded = create_gate_directory(&home).unwrap();
+        assert_eq!(remove_recorded_gate(&data).unwrap(), None);
+        assert!(unrecorded.is_dir());
+        std::fs::remove_dir(unrecorded).unwrap();
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn home_validation_and_gate_path_length_report_the_failure_reason() {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            checked_home_value(None).unwrap_err().to_string(),
+            "HOME is unset"
+        );
+        let missing = checked_home_path(Path::new("/path/that/does/not/exist"), unsafe {
+            libc::geteuid()
+        })
+        .unwrap_err();
+        assert!(missing.to_string().contains("HOME is invalid"));
+        let home = checked_home().unwrap();
+        assert!(
+            checked_home_path(&home, unsafe { libc::geteuid() } + 1)
+                .unwrap_err()
+                .to_string()
+                .contains("not owned by this uid")
+        );
+        let temp = std::env::temp_dir().join(format!("home-check-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&temp).unwrap();
+        std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(0o770)).unwrap();
+        assert!(
+            checked_home_path(&temp, unsafe { libc::geteuid() })
+                .unwrap_err()
+                .to_string()
+                .contains("group- or other-writable")
+        );
+        std::fs::remove_dir(temp).unwrap();
+        let too_long_value = format!("/{}", "x".repeat(108));
+        let too_long = Path::new(&too_long_value);
+        let length = gate_socket_path_length(too_long);
+        let message = format!(
+            "Chromium namespace gate socket path is {length} bytes; Unix socket path limit is 108 bytes"
+        );
+        assert!(message.contains("109 bytes"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn recorded_gate_with_extra_file_or_live_socket_is_reported_and_retained() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = checked_home().unwrap();
+        let data = std::env::temp_dir().join(format!("browser-gate-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&data).unwrap();
+        let live = create_gate_directory(&home).unwrap();
+        let listener = std::os::unix::net::UnixListener::bind(live.join("s")).unwrap();
+        std::fs::write(data.join("gate-dir"), format!("{}\n", live.display())).unwrap();
+        assert_eq!(
+            remove_recorded_gate(&data).unwrap().as_deref(),
+            Some(live.to_str().unwrap())
+        );
+        drop(listener);
+        std::fs::remove_file(live.join("s")).unwrap();
+        std::fs::remove_dir(live).unwrap();
+
+        let extra = create_gate_directory(&home).unwrap();
+        let listener = std::os::unix::net::UnixListener::bind(extra.join("s")).unwrap();
+        drop(listener);
+        std::fs::write(extra.join("extra"), b"keep").unwrap();
+        std::fs::write(data.join("gate-dir"), format!("{}\n", extra.display())).unwrap();
+        assert_eq!(
+            remove_recorded_gate(&data).unwrap().as_deref(),
+            Some(extra.to_str().unwrap())
+        );
+        drop(std::fs::remove_file(extra.join("s")));
+        std::fs::remove_file(extra.join("extra")).unwrap();
+        std::fs::remove_dir(extra).unwrap();
+
+        let wrong_mode = create_gate_directory(&home).unwrap();
+        std::os::unix::fs::symlink("missing", wrong_mode.join("s")).unwrap();
+        std::fs::set_permissions(&wrong_mode, std::fs::Permissions::from_mode(0o750)).unwrap();
+        std::fs::write(data.join("gate-dir"), format!("{}\n", wrong_mode.display())).unwrap();
+        assert_eq!(
+            remove_recorded_gate(&data).unwrap().as_deref(),
+            Some(wrong_mode.to_str().unwrap())
+        );
+        std::fs::remove_file(wrong_mode.join("s")).unwrap();
+        std::fs::set_permissions(&wrong_mode, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::remove_dir(wrong_mode).unwrap();
+        std::fs::remove_dir_all(data).unwrap();
+    }
 
     #[test]
     fn launcher_prerequisites_fail_closed_for_known_unsupported_hosts() {

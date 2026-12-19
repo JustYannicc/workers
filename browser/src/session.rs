@@ -4053,8 +4053,12 @@ async fn launch_confined_attempt(
 
     let worker_namespace_inode = crate::network_confinement::worker_namespace_inode()
         .map_err(|error| format!("cannot read the worker's network namespace: {error}"))?;
-    let gate = crate::network_confinement::ExecGate::bind(profile)
-        .map_err(|error| format!("cannot create the Chromium namespace gate: {error}"))?;
+    let gate = crate::network_confinement::ExecGate::bind(
+        profile
+            .parent()
+            .ok_or_else(|| "Chromium profile has no data directory".to_string())?,
+    )
+    .map_err(|error| format!("cannot create the Chromium namespace gate: {error}"))?;
     let (forwarder, namespace_socket) = NetworkForwarder::start_pair()
         .map_err(|error| format!("cannot create the Chromium forward channel: {error}"))?;
     let proxy_port = local_filter_port(proxy_url)?;

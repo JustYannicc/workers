@@ -2556,6 +2556,13 @@ fn register_doctor(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
             async move {
                 let cfg = sx.config.load_full();
                 let mut issues = Vec::new();
+                #[cfg(target_os = "linux")]
+                if let Ok(Some(path)) = crate::network_confinement::remove_recorded_gate(&sx.data_dir) {
+                    issues.push(doctor::DoctorIssue {
+                        what: format!("stale Chromium namespace gate directory was left in place: {path}"),
+                        enable_how: "inspect the directory and remove it only after confirming no browser process uses its socket".to_string(),
+                    });
+                }
 
                 let detected = doctor::detect(&cfg);
                 let chromium_source = detected.as_ref().and_then(|(_, source)| *source);

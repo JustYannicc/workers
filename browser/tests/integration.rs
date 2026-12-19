@@ -1212,8 +1212,13 @@ async fn chromium_profile_survives_browser_restart_under_worker_data_dir() {
         parsed.host_str().expect("profile page host"),
         parsed.port_or_known_default().expect("profile page port")
     );
+    let long_data_dir = std::env::temp_dir()
+        .join(format!("browser-profile-{}", "x".repeat(180)))
+        .join("data/browser");
     let seed = format!(
-        "browser:\n  allow_host_networks:\n    - {}\n",
+        "browser:\n  data_dir: {}\n  allow_host_networks:\n    - {}\n",
+        serde_json::to_string(&long_data_dir.display().to_string())
+            .expect("serialize long browser data directory"),
         serde_json::to_string(&authority).expect("serialize profile page authority")
     );
     let Some(h) = boot_seeded(&seed).await else {
@@ -1239,7 +1244,7 @@ async fn chromium_profile_survives_browser_restart_under_worker_data_dir() {
         .expect("read the browser data directory");
     let data_dir =
         std::path::PathBuf::from(doctor["data_dir"].as_str().expect("browser data directory"));
-    assert_eq!(data_dir, h.data_dir.join("data/browser"));
+    assert_eq!(data_dir, long_data_dir);
     assert!(data_dir.join("profile").is_dir(), "{}", data_dir.display());
 
     let cookie = integration_call(
@@ -1309,6 +1314,7 @@ async fn chromium_profile_survives_browser_restart_under_worker_data_dir() {
     .expect("stop the second browser process");
     proof_marker("profile-survives-restart-under-worker-data");
     client.shutdown_async().await;
+    let _ = std::fs::remove_dir_all(long_data_dir.parent().unwrap().parent().unwrap());
 }
 
 /// The browser model: an incognito tab is listed as such, a page that fails
