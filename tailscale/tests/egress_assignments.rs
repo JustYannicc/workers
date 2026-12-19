@@ -175,7 +175,8 @@ async fn assignments_are_listed_with_their_routes_and_a_route_in_use_stays() {
                  "route_exists": true, "state": "starting", "error": null,
                  "restart_pending": false, "traffic": null, "running": null}
             ],
-            "unroutable": [{"worker": "http", "reason": "serves the host's loopback for others"}]
+            "unroutable": [{"worker": "http", "reason": "serves the host's loopback for others"}],
+            "refused": []
         })
     );
     // Read once by a pass: down, since the route has no key and starts nothing.
@@ -331,6 +332,128 @@ async fn a_state_folder_recorded_as_another_restarts_every_routed_worker() {
     pass(&rig).await;
     assert!(restarted(&rig).is_empty(), "nothing changed since");
     println!("netns-run-passed: a_state_folder_recorded_as_another_restarts_every_routed_worker");
+}
+
+/// The tailscale worker as it starts again on the same file: a new process, which has written
+/// nothing yet.
+async fn started_again(rig: &Rig) {
+    let again = Egress::new(
+        rig.config.clone(),
+        stand_in::engine(rig.engine.clone()),
+        Arc::new(|_| {}),
+    )
+    .with_assignments_file(rig.egress.assignments_file().to_path_buf());
+    again.tick().await;
+    again.restarts_settled().await;
+}
+
+/// An older tailscale worker wrote an unroutable worker's entry with its `error` and no
+/// `error_kind`, so that worker's `--unrouted` launcher refused it. The worker that writes the
+/// kind restarts it. Prints the CI proof's markers.
+#[tokio::test]
+async fn an_unrouted_refusal_cleared_by_an_errors_kind_restarts_its_worker() {
+    use tailscale::egress::assignments::traffic;
+    let rig = rig_with(home(1055, 1056));
+    // `http` is listed in egress.unroutable; an assignment kept from before it was.
+    let mut value = stored(&rig);
+    value["egress"]["assignments"]["http"] = json!({ "route": "home" });
+    rig.engine.lock().unwrap().config = Some(value);
+    reload(&rig);
+    pass(&rig).await;
+    restarted(&rig);
+    let path = rig.egress.assignments_file().to_path_buf();
+    let mut old = file::read(&path).unwrap().unwrap();
+    assert!(old.listed_unroutable("http"));
+    // As the older worker wrote it, and what the launcher then recorded.
+    old.assignments.get_mut("http").unwrap().error_kind = None;
+    file::write(&path, &old).unwrap();
+    traffic::refused(
+        &path,
+        "http",
+        "http is started with --unrouted, but the file has an assignment for it, which cannot be followed",
+    )
+    .unwrap();
+    started_again(&rig).await;
+    assert!(
+        file::read(&path)
+            .unwrap()
+            .unwrap()
+            .listed_unroutable("http")
+    );
+    println!("netns-run-check: refusal-kind-restart");
+    assert_eq!(
+        restarted(&rig),
+        ["http"],
+        "the worker the new file lets start is restarted"
+    );
+    println!("netns-run-passed: an_unrouted_refusal_cleared_by_an_errors_kind_restarts_its_worker");
+}
+
+/// What an unassigned worker's `--unrouted` launcher records when the file the wrap names is
+/// there and is one it refuses to read (here: not 0600).
+#[cfg(unix)]
+fn refused_for_an_unreadable_file(rig: &Rig) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    let path = rig.egress.assignments_file();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let why = format!(
+        "{} has mode 0644, not 0600; cache is started with --unrouted --assignments naming that file, so it is not started without knowing whether it is assigned a route",
+        path.display()
+    );
+    tailscale::egress::assignments::traffic::refused(path, "cache", &why).unwrap();
+    why
+}
+
+/// An unassigned worker's launcher refusal shows in `assignments::list`. Prints the CI proof's
+/// markers.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_unassigned_workers_launcher_refusal_is_listed() {
+    let rig = rig_with(home(1055, 1056));
+    pass(&rig).await;
+    let why = refused_for_an_unreadable_file(&rig);
+    let listed =
+        serde_json::to_value(assignments::list(&rig.egress, ListAssignmentsInput {})).unwrap();
+    println!("netns-run-check: refusal-listed");
+    assert_eq!(
+        listed["refused"],
+        json!([{ "worker": "cache", "error": why }]),
+        "an unassigned worker's refusal is not listed: {listed}"
+    );
+    // A launcher that starts it clears it.
+    tailscale::egress::assignments::traffic::not_running(rig.egress.assignments_file(), "cache");
+    let listed =
+        serde_json::to_value(assignments::list(&rig.egress, ListAssignmentsInput {})).unwrap();
+    assert_eq!(listed["refused"], json!([]));
+    println!("netns-run-passed: an_unassigned_workers_launcher_refusal_is_listed");
+}
+
+/// A file a launcher refuses to read made an unassigned worker's `--unrouted` launcher refuse
+/// it. The tailscale worker that writes the file again restarts it. Prints the CI proof's
+/// markers.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_unrouted_refusal_of_an_unreadable_file_restarts_its_worker_once_it_is_rewritten() {
+    use std::os::unix::fs::PermissionsExt;
+    let rig = rig_with(home(1055, 1056));
+    pass(&rig).await;
+    refused_for_an_unreadable_file(&rig);
+    started_again(&rig).await;
+    let path = rig.egress.assignments_file();
+    let mode = std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600, "written again");
+    println!("netns-run-check: refusal-unreadable-restart");
+    assert_eq!(
+        restarted(&rig),
+        ["cache"],
+        "the worker the new file lets start is restarted"
+    );
+    // A pass that writes nothing new asks no restart again.
+    pass(&rig).await;
+    assert!(restarted(&rig).is_empty());
+    println!(
+        "netns-run-passed: an_unrouted_refusal_of_an_unreadable_file_restarts_its_worker_once_it_is_rewritten"
+    );
 }
 
 #[tokio::test(start_paused = true)]

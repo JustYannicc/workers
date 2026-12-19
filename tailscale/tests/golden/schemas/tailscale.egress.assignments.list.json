@@ -1,5 +1,5 @@
 {
-  "description": "Which egress route each assigned worker's traffic leaves through, with what it does while the route is down, the destinations it reaches directly, the route's state, why an assignment cannot be followed (`error`), whether its restart is still pending, and its proxy traffic; and the workers that must never be routed, with why. A worker not listed leaves straight from the host.",
+  "description": "Which egress route each assigned worker's traffic leaves through, with what it does while the route is down, the destinations it reaches directly, the route's state, why an assignment cannot be followed (`error`), whether its restart is still pending, and its proxy traffic; the workers that must never be routed, with why; and unassigned workers whose launcher refused to start them (`refused`), with why. A worker not listed leaves straight from the host.",
   "function_id": "tailscale::egress::assignments::list",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -89,6 +89,23 @@
           "restart_pending",
           "route",
           "route_exists",
+          "worker"
+        ],
+        "type": "object"
+      },
+      "RefusedEntry": {
+        "properties": {
+          "error": {
+            "description": "Why its launcher refused to start it.",
+            "type": "string"
+          },
+          "worker": {
+            "description": "Worker name.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "error",
           "worker"
         ],
         "type": "object"
@@ -256,6 +273,13 @@
         },
         "type": "array"
       },
+      "refused": {
+        "description": "Workers with no assignment whose last launcher refused to start them, with why, in name order: an `--unrouted` launcher whose assignments file was there and could not be read (damaged, a symlink, another owner's, not 0600). The worker is not running; the next file the tailscale worker writes restarts it. An assigned worker's refusal is its assignment's `error` instead.",
+        "items": {
+          "$ref": "#/definitions/RefusedEntry"
+        },
+        "type": "array"
+      },
       "unroutable": {
         "description": "Workers that must never be routed, in name order.",
         "items": {
@@ -266,6 +290,7 @@
     },
     "required": [
       "assignments",
+      "refused",
       "unroutable"
     ],
     "title": "ListAssignmentsOutput",

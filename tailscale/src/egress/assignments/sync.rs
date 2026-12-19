@@ -245,6 +245,10 @@ impl LaunchFile {
             return;
         }
         let now = now_unix();
+        // Whether a launcher could follow the file being replaced: one missing, or one it
+        // refuses (damaged, a symlink, another owner's, not 0600), is replaced by one it can,
+        // which clears the refusals it recorded.
+        let launchers_lacked_it = !matches!(crate::launcher::checks::read(&self.path), Ok(Some(_)));
         // The file being replaced, or this process's own last one when it cannot be read; when
         // neither is there, which ports launchers may still use is not known for ten minutes.
         let (before, unknown) = match file::read(&self.path) {
@@ -284,7 +288,18 @@ impl LaunchFile {
             let found = loosened::events(before.as_ref(), &stamped, now, &self.callers);
             self.loosened.raise(found);
         }
-        let changed = stamped.changed_workers(before.as_ref());
+        let mut changed = stamped.changed_workers(before.as_ref());
+        // A worker whose launcher refused to start it is not running, and Compose does not start
+        // it again on its own: restarted when this file may clear its refusal. Every refusal,
+        // when the file replaced could not be followed at all; else a refusal of a worker whose
+        // way out changed is already counted above.
+        if launchers_lacked_it {
+            for (worker, _) in traffic::all_refused(&self.path) {
+                if !changed.contains(&worker) {
+                    changed.push(worker);
+                }
+            }
+        }
         if !changed.is_empty() {
             let change = {
                 let mut changes = self.changes.lock().unwrap();

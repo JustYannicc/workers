@@ -42,10 +42,10 @@ pub enum Waited {
 /// tailscale worker writes the file again when it starts. A file that stops routing the worker
 /// meanwhile is followed.
 pub fn wait_for_route(path: &Path, worker: &str, wait: Duration) -> Result<Waited, NoFile> {
-    let deadline = Instant::now() + wait;
+    let started = Instant::now();
+    let deadline = started + wait;
     loop {
-        let left = deadline.saturating_duration_since(Instant::now());
-        let file = wait_for_file(path, left)?;
+        let file = wait_until(path, started, deadline)?;
         let way = match plan(worker, &file) {
             Plan::Exec => {
                 crate::egress::assignments::traffic::not_running(path, worker);
@@ -66,7 +66,13 @@ pub fn wait_for_route(path: &Path, worker: &str, wait: Duration) -> Result<Waite
 
 /// Reads the file at `path`, waiting up to `wait` for it to appear.
 pub fn wait_for_file(path: &Path, wait: Duration) -> Result<AssignmentsFile, NoFile> {
-    let deadline = Instant::now() + wait;
+    let started = Instant::now();
+    wait_until(path, started, started + wait)
+}
+
+/// Reads the file at `path`, waiting until `deadline` for it to appear; a file still missing
+/// then is reported with the whole time waited since `started`.
+fn wait_until(path: &Path, started: Instant, deadline: Instant) -> Result<AssignmentsFile, NoFile> {
     loop {
         match checks::read(path) {
             Ok(Some(file)) => return Ok(file),
@@ -77,7 +83,7 @@ pub fn wait_for_file(path: &Path, wait: Duration) -> Result<AssignmentsFile, NoF
                 return Err(NoFile::Missing(format!(
                     "{} does not exist after {} s; the tailscale worker writes it",
                     path.display(),
-                    wait.as_secs()
+                    started.elapsed().as_secs()
                 )));
             }
             Err(error) => return Err(NoFile::Damaged(error)),

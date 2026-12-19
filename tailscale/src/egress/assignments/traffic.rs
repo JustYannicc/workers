@@ -157,6 +157,28 @@ pub fn all_running(assignments: &Path) -> Vec<(String, Running)> {
     found
 }
 
+/// Every worker whose last launcher refused to start it, with why, in name order.
+pub fn all_refused(assignments: &Path) -> Vec<(String, String)> {
+    let dir = assignments
+        .parent()
+        .unwrap_or(Path::new("."))
+        .join(DIR_NAME);
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut found: Vec<(String, String)> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let worker = name.strip_suffix(".json")?.to_string();
+            let why = read_file(assignments, &worker)?.refused?;
+            Some((worker, why))
+        })
+        .collect();
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+    found
+}
+
 /// Says, in an existing file, that no launcher runs `worker` routed and none refused it: for a
 /// launcher that starts it unrouted, after an earlier one that ran it routed was stopped without
 /// saying so, or one that refused it.
@@ -281,8 +303,13 @@ mod tests {
             p95_connect_ms: None,
             since: 9,
         };
+        assert_eq!(
+            all_refused(&assignments),
+            [("cache".to_string(), "again".to_string())]
+        );
         write(&assignments, "cache", &traffic, None).unwrap();
         assert_eq!(refusal(&assignments, "cache"), None, "started routed since");
+        assert!(all_refused(&assignments).is_empty());
         assert_eq!(read(&assignments, "cache"), Some(traffic));
         std::fs::remove_dir_all(&dir).unwrap();
     }

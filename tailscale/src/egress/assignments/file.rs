@@ -244,9 +244,10 @@ impl AssignmentsFile {
     }
 
     /// The workers whose way out differs between `before` and `self`: assigned, unassigned,
-    /// moved to another route or `on_down`, whose route's ports changed, or, for a routed one,
-    /// whose routes' state folder moved or is recorded as another (`state_root_id`), since its
-    /// launcher waits for a file that records the folder it finds.
+    /// moved to another route or `on_down`, whose route's ports changed, whose error's kind
+    /// changed (an `--unrouted` launcher starts only `unroutable`), or, for a routed one, whose
+    /// routes' state folder moved or is recorded as another (`state_root_id`), since its launcher
+    /// waits for a file that records the folder it finds.
     pub fn changed_workers(&self, before: Option<&AssignmentsFile>) -> Vec<String> {
         let empty = AssignmentsFile::default();
         let before = before.unwrap_or(&empty);
@@ -260,12 +261,15 @@ impl AssignmentsFile {
             .filter(|worker| {
                 // The way out it is started with: a route's fallback gates appearing moves no
                 // worker that does not use them; a moved or newly recorded state root moves
-                // every routed worker.
+                // every routed worker; and a kind written beside an error (one an older worker
+                // left out) changes what an `--unrouted` launcher does with it.
                 let way = |file: &AssignmentsFile| {
                     let way = file.way_out(worker);
                     let routed = matches!(way, Some(Ok(_)));
+                    let kind = file.assignments.get(*worker).and_then(|a| a.error_kind);
                     (
                         way,
+                        kind,
                         routed.then(|| (file.state_root.clone(), file.state_root_id)),
                     )
                 };
@@ -477,6 +481,33 @@ mod tests {
             another.changed_workers(Some(&recorded)),
             vec!["fetcher", "scraper"]
         );
+        // An error the same but for its kind, as an older worker wrote it without one.
+        config
+            .unroutable
+            .insert("scraper".into(), "serves loopback".into());
+        let kinded = from(&config);
+        let mut unkinded = kinded.clone();
+        unkinded.assignments.get_mut("scraper").unwrap().error_kind = None;
+        assert_eq!(kinded.changed_workers(Some(&unkinded)), vec!["scraper"]);
+    }
+
+    #[test]
+    fn a_kind_from_a_newer_worker_is_read_as_unknown() {
+        let file: AssignmentsFile = serde_json::from_value(serde_json::json!({
+            "written_at": 1,
+            "state_root": "/state",
+            "routes": {},
+            "assignments": {
+                "cache": { "route": "home", "error": "from later", "error_kind": "from_a_later_worker" }
+            }
+        }))
+        .unwrap();
+        assert_eq!(
+            file.assignments["cache"].error_kind,
+            Some(ProblemKind::Unknown)
+        );
+        assert!(!file.listed_unroutable("cache"));
+        assert!(file.way_out("cache").unwrap().is_err());
     }
 
     #[test]

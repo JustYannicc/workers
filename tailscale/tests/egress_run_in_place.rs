@@ -430,3 +430,62 @@ fn a_routed_launcher_whose_file_never_records_the_folder_it_finds_exits_75_and_s
         "netns-run-passed: a_routed_launcher_whose_file_never_records_the_folder_it_finds_exits_75_and_says_why"
     );
 }
+
+#[test]
+fn a_file_with_an_error_kind_from_a_newer_worker_is_still_read() {
+    // As after a rollback: a newer worker wrote a kind this launcher does not know.
+    let path = written(
+        "newer-kind",
+        &serde_json::json!({
+            "written_at": 1,
+            "state_root": "/state",
+            "routes": { "home": { "socks5_port": 1055, "http_port": 1056 } },
+            "assignments": {
+                "cache": { "route": "home",
+                           "error": "egress.assignments.cache: a reason from a later worker",
+                           "error_kind": "from_a_later_worker" }
+            }
+        }),
+    );
+    let (out, code) = unrouted_as("plain", &path);
+    println!("netns-run-check: unknown-kind");
+    assert_eq!(
+        (out.trim(), code),
+        ("started", Some(0)),
+        "a worker the file does not assign is held up by a kind it does not know"
+    );
+    let (out, code) = unrouted_as("cache", &path);
+    assert_eq!(code, Some(78), "the unknown kind is refused: {out}");
+    assert!(!out.contains("started\n"), "it ran: {out}");
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    println!("netns-run-passed: a_file_with_an_error_kind_from_a_newer_worker_is_still_read");
+}
+
+#[test]
+fn a_file_that_vanishes_during_the_wait_reports_the_whole_wait() {
+    let path = written("vanishes", &serde_json::json!({}));
+    let root = path.parent().unwrap().join("routes");
+    std::fs::create_dir(&root).unwrap();
+    rewrite(
+        &path,
+        &routing_with_state(&root, Some(serde_json::json!({ "dev": 1, "ino": 1 }))),
+    );
+    let remover = {
+        let path = path.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            std::fs::remove_file(&path).unwrap();
+        })
+    };
+    let (out, err, code) = routed_as_scraper(&path, 3);
+    remover.join().unwrap();
+    println!("netns-run-check: wait-reported");
+    assert_eq!(code, Some(75), "{err}");
+    assert!(!out.contains("started"), "it ran: {out}");
+    assert!(
+        err.contains("does not exist after 3 s"),
+        "the time waited is not the whole wait: {err}"
+    );
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    println!("netns-run-passed: a_file_that_vanishes_during_the_wait_reports_the_whole_wait");
+}

@@ -132,6 +132,10 @@ pub enum ProblemKind {
     AllowDirect,
     /// Its route is held back from running: a port of the route is still kept for another.
     HeldBack,
+    /// A kind this worker does not know, written by a newer one (read after a rollback): the
+    /// assignment cannot be followed, and an `--unrouted` launcher refuses it like any other.
+    #[serde(other)]
+    Unknown,
 }
 
 /// Why an assignment cannot be followed: the rule it breaks, and the message that says so.

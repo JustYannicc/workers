@@ -19,7 +19,7 @@ pub const LIST_ID: &str = "tailscale::egress::assignments::list";
 pub const SET_ID: &str = "tailscale::egress::assignments::set";
 pub const REMOVE_ID: &str = "tailscale::egress::assignments::remove";
 
-pub const LIST_DESC: &str = "Which egress route each assigned worker's traffic leaves through, with what it does while the route is down, the destinations it reaches directly, the route's state, why an assignment cannot be followed (`error`), whether its restart is still pending, and its proxy traffic; and the workers that must never be routed, with why. A worker not listed leaves straight from the host.";
+pub const LIST_DESC: &str = "Which egress route each assigned worker's traffic leaves through, with what it does while the route is down, the destinations it reaches directly, the route's state, why an assignment cannot be followed (`error`), whether its restart is still pending, and its proxy traffic; the workers that must never be routed, with why; and unassigned workers whose launcher refused to start them (`refused`), with why. A worker not listed leaves straight from the host.";
 pub const SET_DESC: &str = "Send a worker's traffic out through an egress route: it is restarted inside a network namespace that reaches only the engine and the route's proxies. `on_down`: `fail` (default; nothing leaves while the route is down) or `direct` (straight from the host, to public addresses only, while it is down). `allow_direct`: up to 32 exact `host:port` destinations the worker reaches straight from the host instead (private addresses allowed). Refused for this worker, for one listed as unroutable, and for a route that does not exist.";
 pub const REMOVE_DESC: &str = "Take a worker's egress assignment out: it is restarted and its traffic leaves straight from the host again.";
 
@@ -32,6 +32,20 @@ pub struct ListAssignmentsOutput {
     pub assignments: Vec<AssignmentEntry>,
     /// Workers that must never be routed, in name order.
     pub unroutable: Vec<UnroutableEntry>,
+    /// Workers with no assignment whose last launcher refused to start them, with why, in name
+    /// order: an `--unrouted` launcher whose assignments file was there and could not be read
+    /// (damaged, a symlink, another owner's, not 0600). The worker is not running; the next
+    /// file the tailscale worker writes restarts it. An assigned worker's refusal is its
+    /// assignment's `error` instead.
+    pub refused: Vec<RefusedEntry>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct RefusedEntry {
+    /// Worker name.
+    pub worker: String,
+    /// Why its launcher refused to start it.
+    pub error: String,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -185,6 +199,11 @@ pub fn list(egress: &Egress, _: ListAssignmentsInput) -> ListAssignmentsOutput {
                 worker: worker.clone(),
                 reason: reason.clone(),
             })
+            .collect(),
+        refused: traffic::all_refused(egress.assignments_file())
+            .into_iter()
+            .filter(|(worker, _)| !settings.egress.assignments.contains_key(worker))
+            .map(|(worker, error)| RefusedEntry { worker, error })
             .collect(),
     }
 }
