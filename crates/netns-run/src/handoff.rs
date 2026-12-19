@@ -1,0 +1,234 @@
+//! Descriptors passed over Unix sockets: the hand-off to a [`crate::Target::Fd`], and the
+//! messages beneath it and beneath the launchers' own channel ([`crate::channel`]).
+
+use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
+
+/// The most descriptors one message is read with; more are closed and the message dropped.
+const MAX_FDS: usize = 4;
+
+fn last_error() -> std::io::Error {
+    std::io::Error::last_os_error()
+}
+
+/// A control buffer, aligned for `cmsghdr`.
+fn control(bytes: usize) -> Vec<u64> {
+    vec![0u64; bytes.div_ceil(8)]
+}
+
+/// Sends `data` with one control message of `kind` carrying `payload`, without waiting.
+#[cfg(target_os = "linux")]
+pub(crate) fn send_message(
+    to: BorrowedFd,
+    data: &[u8],
+    kind: libc::c_int,
+    payload: &[u8],
+) -> std::io::Result<()> {
+    let mut iov = libc::iovec {
+        iov_base: data.as_ptr().cast_mut().cast(),
+        iov_len: data.len(),
+    };
+    // SAFETY: CMSG_SPACE is arithmetic.
+    let space = unsafe { libc::CMSG_SPACE(payload.len() as u32) } as usize;
+    let mut buffer = control(space);
+    // SAFETY: `msg` points at `iov` and `buffer`, which outlive the call; the kernel only reads
+    // `data` through `iov`. The header and its data are written inside `buffer`, sized by
+    // CMSG_SPACE for `payload`.
+    unsafe {
+        let mut msg: libc::msghdr = std::mem::zeroed();
+        msg.msg_iov = &raw mut iov;
+        msg.msg_iovlen = 1;
+        msg.msg_control = buffer.as_mut_ptr().cast();
+        msg.msg_controllen = space as _;
+        let header = libc::CMSG_FIRSTHDR(&raw const msg);
+        (*header).cmsg_level = libc::SOL_SOCKET;
+        (*header).cmsg_type = kind;
+        (*header).cmsg_len = libc::CMSG_LEN(payload.len() as u32) as _;
+        std::ptr::copy_nonoverlapping(payload.as_ptr(), libc::CMSG_DATA(header), payload.len());
+        loop {
+            let sent = libc::sendmsg(
+                to.as_raw_fd(),
+                &raw const msg,
+                libc::MSG_NOSIGNAL | libc::MSG_DONTWAIT,
+            );
+            if sent >= 0 {
+                return Ok(());
+            }
+            let error = last_error();
+            if error.kind() != std::io::ErrorKind::Interrupted {
+                return Err(error);
+            }
+        }
+    }
+}
+
+/// What one message carried.
+pub(crate) struct Received {
+    /// Bytes read; 0 with no descriptor is the other end closed.
+    pub len: usize,
+    pub fds: Vec<OwnedFd>,
+    /// The sender's pid and uid, as this process sees them (Linux, with `SO_PASSCRED` on).
+    #[cfg(target_os = "linux")]
+    pub credentials: Option<libc::ucred>,
+    /// The data or the control messages did not fit.
+    pub truncated: bool,
+}
+
+/// Waits for the next message into `data`. Every descriptor it carries is owned from here on,
+/// close-on-exec.
+pub(crate) fn receive_message(from: BorrowedFd, data: &mut [u8]) -> std::io::Result<Received> {
+    let mut iov = libc::iovec {
+        iov_base: data.as_mut_ptr().cast(),
+        iov_len: data.len(),
+    };
+    // SAFETY: CMSG_SPACE is arithmetic.
+    #[cfg(target_os = "linux")]
+    let space = unsafe {
+        libc::CMSG_SPACE(size_of::<libc::ucred>() as u32)
+            + libc::CMSG_SPACE((MAX_FDS * size_of::<RawFd>()) as u32)
+    } as usize;
+    // SAFETY: CMSG_SPACE is arithmetic.
+    #[cfg(not(target_os = "linux"))]
+    let space = unsafe { libc::CMSG_SPACE((MAX_FDS * size_of::<RawFd>()) as u32) } as usize;
+    let mut buffer = control(space);
+    #[cfg(target_os = "linux")]
+    let flags = libc::MSG_CMSG_CLOEXEC;
+    #[cfg(not(target_os = "linux"))]
+    let flags = 0;
+    // SAFETY: `msg` points at `iov` and `buffer`, which outlive the call. The kernel writes
+    // whole control messages inside `buffer`; each is read within its `cmsg_len`, and each
+    // descriptor it carries is owned from here on.
+    unsafe {
+        let mut msg: libc::msghdr = std::mem::zeroed();
+        msg.msg_iov = &raw mut iov;
+        msg.msg_iovlen = 1;
+        msg.msg_control = buffer.as_mut_ptr().cast();
+        msg.msg_controllen = space as _;
+        let read = loop {
+            let read = libc::recvmsg(from.as_raw_fd(), &raw mut msg, flags);
+            if read >= 0 {
+                break read as usize;
+            }
+            let error = last_error();
+            if error.kind() != std::io::ErrorKind::Interrupted {
+                return Err(error);
+            }
+        };
+        let mut received = Received {
+            len: read,
+            fds: Vec::new(),
+            #[cfg(target_os = "linux")]
+            credentials: None,
+            truncated: msg.msg_flags & (libc::MSG_CTRUNC | libc::MSG_TRUNC) != 0,
+        };
+        let mut header = libc::CMSG_FIRSTHDR(&raw const msg);
+        while !header.is_null() {
+            let len = (*header).cmsg_len as usize - libc::CMSG_LEN(0) as usize;
+            let body = libc::CMSG_DATA(header);
+            match ((*header).cmsg_level, (*header).cmsg_type) {
+                (libc::SOL_SOCKET, libc::SCM_RIGHTS) => {
+                    for at in 0..len / size_of::<RawFd>() {
+                        let fd = std::ptr::read_unaligned(body.cast::<RawFd>().add(at));
+                        received.fds.push(OwnedFd::from_raw_fd(fd));
+                    }
+                }
+                #[cfg(target_os = "linux")]
+                (libc::SOL_SOCKET, libc::SCM_CREDENTIALS) if len >= size_of::<libc::ucred>() => {
+                    received.credentials =
+                        Some(std::ptr::read_unaligned(body.cast::<libc::ucred>()));
+                }
+                _ => {}
+            }
+            header = libc::CMSG_NXTHDR(&raw const msg, header);
+        }
+        #[cfg(not(target_os = "linux"))]
+        for fd in &received.fds {
+            libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC);
+        }
+        Ok(received)
+    }
+}
+
+/// A socket pair for [`crate::Target::Fd`]: give the first end's number as the target, read
+/// connections from the second with [`receive_connection`]. Both are close-on-exec. Each
+/// message stays whole (`SOCK_SEQPACKET` on Linux, `SOCK_DGRAM` elsewhere).
+pub fn handoff_pair() -> std::io::Result<(OwnedFd, OwnedFd)> {
+    #[cfg(target_os = "linux")]
+    let kind = libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC;
+    #[cfg(not(target_os = "linux"))]
+    let kind = libc::SOCK_DGRAM;
+    let mut fds = [0 as RawFd; 2];
+    // SAFETY: socketpair(2) writes two descriptors into `fds`, owned from here on; fcntl(2) on
+    // them.
+    unsafe {
+        if libc::socketpair(libc::AF_UNIX, kind, 0, fds.as_mut_ptr()) != 0 {
+            return Err(last_error());
+        }
+        let pair = (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1]));
+        #[cfg(not(target_os = "linux"))]
+        for fd in fds {
+            if libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) != 0 {
+                return Err(last_error());
+            }
+        }
+        Ok(pair)
+    }
+}
+
+/// Hands `connection`, accepted on `port` inside, to the [`crate::Target::Fd`] socket `to`.
+#[cfg(target_os = "linux")]
+pub(crate) fn send_connection(
+    to: BorrowedFd,
+    port: u16,
+    connection: BorrowedFd,
+) -> std::io::Result<()> {
+    send_message(
+        to,
+        &port.to_be_bytes(),
+        libc::SCM_RIGHTS,
+        &connection.as_raw_fd().to_ne_bytes(),
+    )
+}
+
+/// Waits for the next connection handed over `from` (the second end of [`handoff_pair`], or a
+/// socket whose other end is a [`crate::Target::Fd`]): the port it was accepted on inside, and
+/// the connected socket, close-on-exec. `None` once the other end is closed. A message that is
+/// not one port and one descriptor is dropped, with what it carried.
+pub fn receive_connection(from: BorrowedFd) -> std::io::Result<Option<(u16, OwnedFd)>> {
+    loop {
+        let mut data = [0u8; 2];
+        let mut received = receive_message(from, &mut data)?;
+        if received.len == 0 && received.fds.is_empty() {
+            return Ok(None);
+        }
+        if received.len == 2 && received.fds.len() == 1 && !received.truncated {
+            let socket = received.fds.pop().expect("one");
+            return Ok(Some((u16::from_be_bytes(data), socket)));
+        }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::os::fd::AsFd;
+
+    #[test]
+    fn a_connection_handed_over_keeps_its_port_and_its_bytes() {
+        let (target, from) = handoff_pair().unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (accepted, _) = listener.accept().unwrap();
+        send_connection(target.as_fd(), 8080, accepted.as_fd()).unwrap();
+        drop(accepted);
+        let (port, socket) = receive_connection(from.as_fd()).unwrap().unwrap();
+        assert_eq!(port, 8080);
+        let mut passed = std::net::TcpStream::from(socket);
+        passed.write_all(b"across").unwrap();
+        let mut seen = [0u8; 6];
+        client.read_exact(&mut seen).unwrap();
+        assert_eq!(&seen, b"across");
+        drop(target);
+        assert!(receive_connection(from.as_fd()).unwrap().is_none());
+    }
+}

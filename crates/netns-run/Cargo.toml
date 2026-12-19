@@ -1,0 +1,31 @@
+[workspace]
+
+[package]
+name = "netns-run"
+version = "0.1.0"
+edition = "2024"
+description = "Runs a command in an unprivileged user and network namespace holding only its loopback, with chosen loopback ports forwarded out over an inherited descriptor"
+license = "Apache-2.0"
+repository = "https://github.com/iii-hq/workers"
+# Linked by path (netns-run = { path = "../crates/netns-run" }), as crates/console-ui is.
+publish = false
+
+[lib]
+name = "netns_run"
+path = "src/lib.rs"
+
+# The CLI over the library, and the launcher the crate's own tests start.
+[[bin]]
+name = "netns-run"
+path = "src/bin/netns-run.rs"
+test = false
+
+[target.'cfg(unix)'.dependencies]
+# socketpair(2), sendmsg(2)/recvmsg(2) with SCM_RIGHTS and SCM_CREDENTIALS, prctl(2), mount(2),
+# capset(2), kill(2).
+libc = "0.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# The outer launcher's event loop (the forwards it serves, the signals it passes on, `unshare`)
+# and the inner one's (the loopback listeners, the child's reaping).
+tokio = { version = "1", features = ["rt", "net", "io-util", "process", "signal", "time", "sync", "macros"] }
