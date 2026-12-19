@@ -157,7 +157,7 @@ mod linux {
                 .unwrap_or_else(|| fallback.to_string())
         }
 
-        pub async fn shutdown(&mut self) {
+        pub async fn shutdown(&self) {
             let _ = self.stop.send(true);
             // Wake the one blocking reader. `shutdown` applies to both descriptors of this
             // SOCK_SEQPACKET endpoint, so the helper will also see the caller leave.

@@ -117,6 +117,9 @@ jobs:
           echo 'BROWSER_TEST_LAN_ADDRESS=198.18.0.2' >> "$GITHUB_ENV"
           echo 'BROWSER_TEST_REQUIRE_MARKERS=1' >> "$GITHUB_ENV"
 
+      - name: Check that the browser compiles for Linux, tests included
+        run: cargo check --locked --manifest-path browser/Cargo.toml --all-targets --target x86_64-unknown-linux-gnu
+
       - name: Build browser
         run: cargo build --locked --manifest-path browser/Cargo.toml
 

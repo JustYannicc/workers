@@ -2794,7 +2794,10 @@ impl Sessions {
             let mine = Arc::downgrade(&shared);
             let monitor = tokio::spawn(async move {
                 loop {
-                    if let Some(message) = failure.borrow_and_update().clone() {
+                    // Clone out before any await: a held `watch::Ref` would make this
+                    // future non-Send.
+                    let current = failure.borrow_and_update().clone();
+                    if let Some(message) = current {
                         tracing::error!(error = %message, "confined Chromium forwarder failed; stopping Chromium");
                         if let Some(shared) = mine.upgrade()
                             && let Some(Err(error)) = shared.browser.lock().await.kill().await
@@ -4297,7 +4300,7 @@ fn reap_orphan_server(name: &str, profile: &std::path::Path) {
 /// One profile for the whole browser, like a browser: Chromium holds a
 /// process singleton per profile, which is exactly why every tab shares one
 /// process instead of getting its own.
-#[cfg(any(target_os = "linux", test))]
+#[cfg(test)]
 fn build_browser_config(
     cfg: &WorkerConfig,
     executable: &std::path::Path,
