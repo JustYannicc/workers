@@ -121,6 +121,11 @@ demos=(
   'plain|9d72ae7d0|tailscale|egress_assignments|a_refusal_restart_that_keeps_failing_is_given_up|refusal-given-up|still pending after three failures'
   'plain|9d72ae7d0|tailscale|egress_run_in_place|a_routed_launcher_records_its_refusal_of_a_file_it_cannot_read|routed-damaged-recorded|the refusal is not recorded'
   'plain|9d72ae7d0|tailscale|egress_run_in_place|an_unrouted_launcher_started_without_its_file_clears_an_earlier_refusal|missing-file-clears|the refusal outlives the start'
+  'plain|07e9ce6fc|tailscale|egress_assignments|a_given_up_refusal_restart_is_tried_again_on_a_file_change_and_by_the_next_process|given-up-file-change|not tried again after the file changed'
+  'plain|07e9ce6fc|tailscale|egress_assignments|a_deleted_file_is_written_again_with_its_retired_ports_and_no_restart|deleted-file-kept|the retired ports were dropped'
+  'plain|07e9ce6fc|tailscale|egress_assignments|a_fresh_refusal_for_the_same_reason_is_not_taken_as_restarted|fresh-refusal-unmarked|the fresh refusal was taken for the one restarted'
+  'plain|07e9ce6fc|tailscale|egress_assignments|a_refusal_restart_whose_note_cannot_be_written_is_asked_once|mark-failed-guard|asked again on every pass'
+  'plain|07e9ce6fc|tailscale|egress_run_in_place|a_worker_name_that_is_no_worker_name_records_nothing_outside_the_folder|worker-name-path|a record was written outside the folder'
 )
 
 # `cargo test` of one test, by TARGET and NAME, in the crate's folder under ROOT.
