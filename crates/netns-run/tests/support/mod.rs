@@ -74,6 +74,22 @@ pub fn namespaces() -> bool {
     works
 }
 
+/// The interfaces a new network namespace holds on this host, their names run together as
+/// `tail -n +3 /proc/net/dev | cut -d: -f1 | tr -d ' \n'` prints them: `lo`, and the fallback
+/// devices of any tunnel module loaded (`sit0`, `tunl0`, …), which are down with no address.
+pub fn fresh_net() -> String {
+    let output = Command::new("unshare")
+        .args(["--user", "--map-root-user", "--net", "sh", "-c"])
+        .arg("tail -n +3 /proc/net/dev | cut -d: -f1 | tr -d ' \n'")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "a new network namespace could not be made"
+    );
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
 /// A folder of the test's own, outside every built-in mask.
 pub fn scratch(name: &str) -> PathBuf {
     static NEXT: AtomicUsize = AtomicUsize::new(0);

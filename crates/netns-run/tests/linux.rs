@@ -340,7 +340,11 @@ os.execvp(command[0], command)
     checking("planted-unshare");
     assert!(!said.exists(), "the `unshare` on PATH ran: {out}");
     assert!(output.status.success(), "{out}");
-    assert_eq!(out.trim(), "lo", "the child saw more than its own loopback");
+    assert_eq!(
+        out.trim(),
+        fresh_net(),
+        "the child saw more than a new network namespace holds"
+    );
     passed("an_unshare_on_path_is_never_used");
 }
 
@@ -718,7 +722,9 @@ unshare -Urn sh -c 'echo nested-uid=$(id -u) nested-net=$(tail -n +3 /proc/net/d
     assert!(out.contains(&format!("uid={own}\n")), "{out}");
     assert!(out.contains("root-map=ok"), "{out}");
     assert!(out.contains("own-map=ok"), "{out}");
-    assert!(out.contains("nested-uid=0 nested-net=lo\n"), "{out}");
+    // Its own nested namespace holds what any new one does here: lo, and fallback devices.
+    let fresh = format!("nested-uid=0 nested-net={}\n", fresh_net());
+    assert!(out.contains(&fresh), "{out}");
     assert_eq!(got(&out, &checks[0]), "forwarded", "{out}");
     assert!(got(&out, &checks[1]).starts_with("failed"), "{out}");
     assert!(got(&out, &checks[2]).starts_with("failed"), "{out}");
