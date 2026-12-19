@@ -52,8 +52,8 @@ rm -f "$old/$crate/tests/dynamic.rs"
 # test file | test name | the check it must reach | what its failure must say (extended regex)
 demos=(
   'linux|the_child_cannot_push_keystrokes_into_the_callers_terminal|tiocsti|tiocsti => pushed'
-  'linux|a_root_caller_is_refused_and_runs_nothing|as-root|assertion failed: !output.status.success\(\)'
-  'linux|a_capable_caller_is_refused_and_runs_nothing|capable|assertion failed: !output.status.success\(\)'
+  'linux|a_root_caller_is_refused_and_runs_nothing|as-root|the child ran'
+  'linux|a_capable_caller_is_refused_and_runs_nothing|capable|the child ran'
   'linux|an_unshare_on_path_is_never_used|planted-unshare|the `unshare` on PATH ran'
   'linux|only_unix_inet_and_netlink_sockets_can_be_made_in_both_profiles|families|right: "EAFNOSUPPORT"'
   'linux|the_hosts_terminals_are_not_there_inside|devpts|right: "ptmx"'
