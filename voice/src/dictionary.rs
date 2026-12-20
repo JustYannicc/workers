@@ -1,0 +1,643 @@
+//! Vocabulary from a `dictionary::list` function, when one runs on the
+//! engine: its words become recogniser hints on transcription backends that
+//! take a prompt, its `replaces` fix what a recogniser keeps mishearing, and
+//! its `say` respellings are applied before text is spoken.
+//!
+//! Optional at run time: with no such function the list is empty and every
+//! path behaves as it did, and the worker looks again every few seconds in
+//! case one starts later. The list is shared by every caller and fetched in
+//! the background, at start and once it is older than [`TTL`]; nothing waits
+//! for it, and a failed fetch keeps the last list and is tried again after
+//! a few seconds.
+//!
+//! The reply is `{entries: [...]}` (or a bare array) of
+//! `{word, replaces?, say?: {respell?}, languages?, status?, uses?, added_at?}`.
+//! Matching follows one rule wherever the list is applied: case-insensitive,
+//! whole words, the longest match first. Only active entries apply.
+
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use iii_sdk::errors::Error;
+use iii_sdk::{CallRequest, IIIClient};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+pub const LIST_FN: &str = "dictionary::list";
+/// How long a fetched list is used before it is refreshed.
+pub const TTL: Duration = Duration::from_secs(30);
+const LIST_TIMEOUT_MS: u64 = 2_000;
+/// Most words sent as hints: Whisper reads about 224 prompt tokens, and other
+/// recognisers cap their context similarly.
+pub const MAX_HINT_WORDS: usize = 50;
+/// Most characters of hints.
+pub const MAX_HINT_CHARS: usize = 600;
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct Say {
+    #[serde(default)]
+    pub respell: Option<String>,
+}
+
+/// One entry as `dictionary::list` returns it; unknown fields are ignored.
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct Entry {
+    pub word: String,
+    /// What a recogniser writes instead of `word`.
+    #[serde(default, deserialize_with = "one_or_many")]
+    pub replaces: Vec<String>,
+    #[serde(default)]
+    pub say: Option<Say>,
+    /// BCP-47 languages the word belongs to; empty means any.
+    #[serde(default, deserialize_with = "one_or_many")]
+    pub languages: Vec<String>,
+    /// Only `active` entries apply; an entry without a status is active.
+    #[serde(default)]
+    pub status: Option<String>,
+    /// How often the word was used, for ordering hints.
+    #[serde(default, deserialize_with = "lenient_count")]
+    pub uses: Option<u64>,
+    /// When the word was added: a Unix timestamp, or an RFC 3339 string in
+    /// UTC (strings order as text).
+    #[serde(default)]
+    pub added_at: Option<Value>,
+}
+
+fn one_or_many<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum OneOrMany {
+        One(String),
+        Many(Vec<String>),
+        Null(()),
+    }
+    Ok(match OneOrMany::deserialize(d)? {
+        OneOrMany::One(s) => vec![s],
+        OneOrMany::Many(v) => v,
+        OneOrMany::Null(()) => Vec::new(),
+    })
+}
+
+/// A count from any JSON number: fractions are cut, negatives read as 0.
+fn lenient_count<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
+    Ok(Option::<f64>::deserialize(d)?.map(|n| n.max(0.0) as u64))
+}
+
+impl Entry {
+    fn active(&self) -> bool {
+        self.status
+            .as_deref()
+            .is_none_or(|s| s.eq_ignore_ascii_case("active"))
+            && !self.word.trim().is_empty()
+    }
+
+    /// Whether the entry applies to `language`. With no language known,
+    /// only entries that belong to no particular language do.
+    fn for_language(&self, language: Option<&str>) -> bool {
+        let Some(language) = language.map(str::trim).filter(|l| !l.is_empty()) else {
+            return self.languages.is_empty();
+        };
+        let primary = |t: &str| t.split('-').next().unwrap_or(t).to_ascii_lowercase();
+        self.languages.is_empty()
+            || self
+                .languages
+                .iter()
+                .any(|l| primary(l) == primary(language))
+    }
+
+    /// Sort key for "added": numbers and strings each order among themselves.
+    fn added_key(&self) -> String {
+        match &self.added_at {
+            Some(Value::Number(n)) => {
+                format!("{:020}", n.as_f64().unwrap_or(0.0).max(0.0) as u64)
+            }
+            Some(Value::String(s)) => s.clone(),
+            _ => String::new(),
+        }
+    }
+}
+
+/// The active entries of one fetched list.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Dictionary {
+    entries: Vec<Entry>,
+}
+
+impl Dictionary {
+    pub fn new(entries: Vec<Entry>) -> Self {
+        Self {
+            entries: entries.into_iter().filter(Entry::active).collect(),
+        }
+    }
+
+    /// Read a `dictionary::list` reply: `{entries: [...]}` or a bare array.
+    /// An entry that does not parse is skipped.
+    pub fn from_reply(reply: &Value) -> Self {
+        let list = reply.get("entries").unwrap_or(reply);
+        let entries = list
+            .as_array()
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| serde_json::from_value::<Entry>(item.clone()).ok())
+                    .collect()
+            })
+            .unwrap_or_default();
+        Self::new(entries)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Recogniser hints for `language`: the most used words, then the most
+    /// recently added, each once, at most [`MAX_HINT_WORDS`] words and
+    /// [`MAX_HINT_CHARS`] characters, the most important last (Whisper keeps
+    /// the end of a prompt that runs long).
+    pub fn hints(&self, language: Option<&str>) -> Option<String> {
+        let mut words: Vec<&Entry> = self
+            .entries
+            .iter()
+            .filter(|e| e.for_language(language))
+            .collect();
+        words.sort_by_cached_key(|e| {
+            (
+                std::cmp::Reverse(e.uses.unwrap_or(0)),
+                std::cmp::Reverse(e.added_key()),
+            )
+        });
+        let mut seen = std::collections::HashSet::new();
+        let mut out: Vec<&str> = Vec::new();
+        let mut chars = 0;
+        for entry in words {
+            if out.len() == MAX_HINT_WORDS {
+                break;
+            }
+            let word = entry.word.trim();
+            let extra = word.chars().count() + if out.is_empty() { 0 } else { 2 };
+            if chars + extra > MAX_HINT_CHARS || !seen.insert(word.to_lowercase()) {
+                continue;
+            }
+            chars += extra;
+            out.push(word);
+        }
+        out.reverse();
+        (!out.is_empty()).then(|| out.join(", "))
+    }
+
+    /// Fix what a recogniser misheard: every `replaces` form becomes its
+    /// word. Applies to every active entry, whatever its language.
+    pub fn replace(&self, text: &str) -> String {
+        let pairs: Vec<(&str, &str)> = self
+            .entries
+            .iter()
+            .flat_map(|e| e.replaces.iter().map(move |r| (r.as_str(), e.word.trim())))
+            .collect();
+        substitute(text, &pairs)
+    }
+
+    /// Respell words for a voice: every word with a `say.respell` becomes
+    /// the respelling, for entries of `language` (with none known, entries of
+    /// no particular language).
+    pub fn pronounce(&self, text: &str, language: Option<&str>) -> String {
+        let pairs: Vec<(&str, &str)> = self
+            .entries
+            .iter()
+            .filter(|e| e.for_language(language))
+            .filter_map(|e| {
+                let respell = e.say.as_ref()?.respell.as_deref()?.trim();
+                (!respell.is_empty()).then_some((e.word.as_str(), respell))
+            })
+            .collect();
+        substitute(text, &pairs)
+    }
+}
+
+fn word_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+fn same_letter(a: char, b: char) -> bool {
+    a == b || a.to_lowercase().eq(b.to_lowercase())
+}
+
+/// Replace whole-word, case-insensitive occurrences of each `from` with its
+/// `to`, the longest `from` first, scanning left to right without
+/// overlapping matches; replaced text is not matched again. Letters compare
+/// one by one, so a pair whose cases differ in length (`ẞ` and `ss`) does
+/// not match, and white space inside a `from` matches any one white space
+/// character.
+fn substitute(text: &str, pairs: &[(&str, &str)]) -> String {
+    let mut candidates: Vec<(Vec<char>, &str)> = pairs
+        .iter()
+        .map(|(from, to)| (from.trim().chars().collect::<Vec<char>>(), *to))
+        .filter(|(from, _)| !from.is_empty())
+        .collect();
+    if candidates.is_empty() {
+        return text.to_string();
+    }
+    candidates.sort_by_key(|(from, _)| std::cmp::Reverse(from.len()));
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    'scan: while i < chars.len() {
+        if i == 0 || !word_char(chars[i - 1]) {
+            for (from, to) in &candidates {
+                let end = i + from.len();
+                if end <= chars.len()
+                    && chars[i..end].iter().zip(from).all(|(a, b)| {
+                        same_letter(*a, *b) || (a.is_whitespace() && b.is_whitespace())
+                    })
+                    && (end == chars.len() || !word_char(chars[end]))
+                {
+                    out.push_str(to);
+                    i = end;
+                    continue 'scan;
+                }
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
+/// Why a fetch gave no list.
+#[derive(Debug)]
+pub enum FetchError {
+    /// No `dictionary::list` on the engine: the list is empty.
+    Missing,
+    /// Anything else: the last list stays.
+    Failed(String),
+}
+
+type Fetch =
+    Arc<dyn Fn() -> Pin<Box<dyn Future<Output = Result<Value, FetchError>> + Send>> + Send + Sync>;
+
+#[derive(Default)]
+struct State {
+    dict: Option<Arc<Dictionary>>,
+    fetched_at: Option<Instant>,
+    /// After a failed fetch: no new one before this.
+    retry_at: Option<Instant>,
+    refreshing: bool,
+    /// The last fetch failed (warned once, then quiet until one succeeds).
+    failing: bool,
+}
+
+/// How long after a failed fetch the next one may start.
+const RETRY: Duration = Duration::from_secs(5);
+
+/// The shared list. No caller waits for it: a missing or stale list starts
+/// one fetch in the background and callers get what there is meanwhile.
+pub struct Store {
+    fetch: Fetch,
+    state: Mutex<State>,
+}
+
+impl Store {
+    pub fn new(fetch: Fetch) -> Arc<Self> {
+        Arc::new(Self {
+            fetch,
+            state: Mutex::new(State::default()),
+        })
+    }
+
+    /// The list as it stands, without waiting: a missing or stale list
+    /// starts one background fetch and the call answers with what there is
+    /// (an empty list before the first fetch has answered).
+    pub fn current(self: &Arc<Self>) -> Arc<Dictionary> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let fresh = state.fetched_at.is_some_and(|at| at.elapsed() < TTL);
+        let waiting = state.retry_at.is_some_and(|at| Instant::now() < at);
+        if !fresh && !waiting && !state.refreshing {
+            state.refreshing = true;
+            let store = self.clone();
+            tokio::spawn(async move { store.refresh().await });
+        }
+        state.dict.clone().unwrap_or_default()
+    }
+
+    async fn refresh(&self) {
+        let fetched = (self.fetch)().await;
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.refreshing = false;
+        let dict = match fetched {
+            Ok(reply) => Arc::new(Dictionary::from_reply(&reply)),
+            Err(FetchError::Missing) => {
+                // No dictionary (yet): none to use, and a look again soon,
+                // since one may start after this worker.
+                state.dict = None;
+                state.failing = false;
+                state.retry_at = Some(Instant::now() + RETRY);
+                return;
+            }
+            Err(FetchError::Failed(e)) => {
+                // Warn once when a dictionary that answered stops answering; a
+                // failure before it ever answered (at start, say) is routine.
+                if state.failing || state.fetched_at.is_none() {
+                    tracing::debug!(error = %e, "dictionary refresh failed again; keeping the last list");
+                } else {
+                    tracing::warn!(error = %e, "dictionary refresh failed; keeping the last list");
+                }
+                state.failing = true;
+                // Try again soon, in the background, whether or not there is
+                // a list to keep meanwhile.
+                state.retry_at = Some(Instant::now() + RETRY);
+                return;
+            }
+        };
+        state.dict = Some(dict);
+        state.fetched_at = Some(Instant::now());
+        state.retry_at = None;
+        state.failing = false;
+    }
+}
+
+static STORE: OnceLock<Arc<Store>> = OnceLock::new();
+
+/// Let every path reach `dictionary::list` through this worker's client, and
+/// start the first fetch. Until this is called (in tests, say) the list is
+/// empty. Global so the transcription backends that hold no client reach it.
+pub fn install(iii: Arc<IIIClient>) {
+    let fetch: Fetch = Arc::new(move || {
+        let iii = iii.clone();
+        Box::pin(async move {
+            iii.call(CallRequest {
+                function_id: LIST_FN.to_string(),
+                payload: json!({}),
+                action: None,
+                timeout_ms: Some(LIST_TIMEOUT_MS),
+            })
+            .await
+            .map_err(|e| match &e {
+                Error::Remote { code, .. }
+                    if code.eq_ignore_ascii_case("function_not_found")
+                        || code.eq_ignore_ascii_case("not_found") =>
+                {
+                    FetchError::Missing
+                }
+                other => FetchError::Failed(other.to_string()),
+            })
+        })
+    });
+    let store = Store::new(fetch);
+    if STORE.set(store.clone()).is_ok() {
+        store.current();
+    }
+}
+
+/// The current list; empty when no dictionary runs.
+pub async fn current() -> Arc<Dictionary> {
+    match STORE.get() {
+        Some(store) => store.current(),
+        None => Arc::default(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn dict() -> Dictionary {
+        Dictionary::from_reply(&json!({ "entries": [
+            { "word": "iii", "replaces": ["triple i", "triple-i"], "say": { "respell": "triple eye" }, "uses": 9 },
+            { "word": "Kubernetes", "replaces": "cooper netties", "added_at": "2026-12-01T00:00:00Z" },
+            { "word": "Zürich", "languages": "de", "say": { "respell": "Tsüürich" }, "added_at": "2026-12-10T00:00:00Z" },
+            { "word": "draft", "replaces": ["draught"], "status": "pending" },
+            { "word": "New York", "replaces": ["new yolk"], "uses": 3, "languages": null }
+        ]}))
+    }
+
+    #[test]
+    fn only_active_entries_are_kept() {
+        let d = dict();
+        assert_eq!(d.replace("a draught beer"), "a draught beer");
+        assert!(!d.hints(None).unwrap().contains("draft"));
+    }
+
+    #[test]
+    fn replacements_are_whole_words_case_insensitive_longest_first() {
+        let d = Dictionary::new(vec![
+            Entry {
+                word: "iii".into(),
+                replaces: vec!["triple i".into(), "triple".into()],
+                ..Entry::default()
+            },
+            Entry {
+                word: " New York ".into(),
+                replaces: vec!["new yolk".into()],
+                ..Entry::default()
+            },
+            Entry {
+                word: "Ärger".into(),
+                replaces: vec!["ärga".into()],
+                ..Entry::default()
+            },
+        ]);
+        assert_eq!(
+            d.replace("Triple I runs in New Yolk."),
+            "iii runs in New York."
+        );
+        assert_eq!(d.replace("triple checks"), "iii checks");
+        assert_eq!(d.replace("tripled"), "tripled");
+        assert_eq!(d.replace("new yolks"), "new yolks");
+        assert_eq!(d.replace("triple,triple"), "iii,iii");
+        assert_eq!(d.replace("(new\nyolk)"), "(New York)");
+        assert_eq!(d.replace("ÄRGA!"), "Ärger!");
+    }
+
+    #[test]
+    fn replacements_apply_whatever_the_language() {
+        let d = Dictionary::new(vec![Entry {
+            word: "Grüezi".into(),
+            replaces: vec!["grits he".into()],
+            languages: vec!["de".into()],
+            ..Entry::default()
+        }]);
+        assert_eq!(d.replace("grits he mitenand"), "Grüezi mitenand");
+    }
+
+    #[test]
+    fn hints_follow_the_language_and_put_the_most_used_last() {
+        let d = dict();
+        assert_eq!(d.hints(Some("en")).unwrap(), "Kubernetes, New York, iii");
+        assert_eq!(
+            d.hints(Some("de-CH")).unwrap(),
+            "Kubernetes, Zürich, New York, iii"
+        );
+        // With no language known, words of a particular language stay out.
+        assert_eq!(d.hints(None).unwrap(), "Kubernetes, New York, iii");
+        assert_eq!(Dictionary::default().hints(None), None);
+    }
+
+    #[test]
+    fn hints_are_capped_deduplicated_and_skip_what_does_not_fit() {
+        let many: Vec<Entry> = (0..200)
+            .map(|i| Entry {
+                word: format!("word{i:03}"),
+                ..Entry::default()
+            })
+            .collect();
+        let hints = Dictionary::new(many).hints(None).unwrap();
+        assert_eq!(hints.split(", ").count(), MAX_HINT_WORDS);
+        assert!(hints.chars().count() <= MAX_HINT_CHARS);
+
+        let d = Dictionary::new(vec![
+            Entry {
+                word: "x".repeat(MAX_HINT_CHARS + 1),
+                uses: Some(9),
+                ..Entry::default()
+            },
+            Entry {
+                word: "iii".into(),
+                uses: Some(2),
+                ..Entry::default()
+            },
+            Entry {
+                word: "III".into(),
+                uses: Some(1),
+                ..Entry::default()
+            },
+        ]);
+        assert_eq!(d.hints(None).as_deref(), Some("iii"));
+    }
+
+    #[test]
+    fn respellings_go_to_the_voice_of_their_language() {
+        let d = dict();
+        assert_eq!(
+            d.pronounce("iii runs in Zürich", Some("de")),
+            "triple eye runs in Tsüürich"
+        );
+        assert_eq!(
+            d.pronounce("iii runs in Zürich", Some("en")),
+            "triple eye runs in Zürich"
+        );
+        assert_eq!(
+            d.pronounce("iii runs in Zürich", None),
+            "triple eye runs in Zürich"
+        );
+    }
+
+    #[test]
+    fn odd_replies_read_as_empty_or_partial() {
+        assert!(Dictionary::from_reply(&json!({ "unexpected": true })).is_empty());
+        assert!(Dictionary::from_reply(&json!(null)).is_empty());
+        let partial = Dictionary::from_reply(&json!([ { "word": "ok" }, { "nope": 1 } ]));
+        assert_eq!(partial.hints(None).as_deref(), Some("ok"));
+    }
+
+    #[tokio::test]
+    async fn without_a_client_the_list_is_empty() {
+        assert!(current().await.is_empty());
+    }
+
+    fn counting(results: Vec<Result<Value, FetchError>>) -> (Arc<Store>, Arc<AtomicUsize>) {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let results = Arc::new(Mutex::new(results));
+        let counter = calls.clone();
+        let fetch: Fetch = Arc::new(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+            let next = results.lock().unwrap().remove(0);
+            Box::pin(async move { next })
+        });
+        (Store::new(fetch), calls)
+    }
+
+    async fn settle() {
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_first_fetch_that_fails_is_tried_again_later() {
+        let (store, calls) = counting(vec![
+            Err(FetchError::Failed("not connected yet".into())),
+            Ok(json!([{ "word": "iii" }])),
+        ]);
+        assert!(store.current().is_empty());
+        settle().await;
+        // No new fetch before the retry time.
+        assert!(store.current().is_empty());
+        settle().await;
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        store.state.lock().unwrap().retry_at = Some(Instant::now());
+        assert!(store.current().is_empty());
+        settle().await;
+        assert!(!store.current().is_empty());
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn a_fresh_list_is_fetched_once_and_nobody_waits() {
+        let (store, calls) = counting(vec![Ok(json!([{ "word": "iii" }]))]);
+        assert!(store.current().is_empty(), "the first use does not wait");
+        assert!(store.current().is_empty());
+        settle().await;
+        assert!(!store.current().is_empty());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_failed_refresh_keeps_the_last_list_and_a_missing_function_empties_it() {
+        let (store, calls) = counting(vec![
+            Ok(json!([{ "word": "iii" }])),
+            Err(FetchError::Failed("timeout".into())),
+            Err(FetchError::Missing),
+        ]);
+        store.current();
+        settle().await;
+        assert!(!store.current().is_empty());
+        let age = |store: &Arc<Store>| {
+            let mut state = store.state.lock().unwrap();
+            state.fetched_at = Some(Instant::now() - TTL * 2);
+            state.retry_at = None;
+        };
+        age(&store);
+        // The stale copy answers at once while the refresh runs.
+        assert!(!store.current().is_empty());
+        settle().await;
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert!(!store.current().is_empty(), "kept after a failure");
+        age(&store);
+        store.current();
+        settle().await;
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+        assert!(
+            store.current().is_empty(),
+            "emptied when the function is gone"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_dictionary_that_starts_later_is_found() {
+        let (store, calls) = counting(vec![
+            Err(FetchError::Missing),
+            Ok(json!([{ "word": "iii" }])),
+        ]);
+        store.current();
+        settle().await;
+        assert!(store.current().is_empty());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        store.state.lock().unwrap().retry_at = Some(Instant::now());
+        store.current();
+        settle().await;
+        assert!(!store.current().is_empty());
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn counts_are_read_leniently() {
+        let d = Dictionary::from_reply(&json!([
+            { "word": "a", "uses": 2.7 },
+            { "word": "b", "uses": -1 },
+            { "word": "c", "uses": 5 }
+        ]));
+        assert_eq!(d.hints(None).as_deref(), Some("b, a, c"));
+    }
+}

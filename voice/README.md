@@ -496,6 +496,36 @@ iii call voice::presets::set id=english 'preset={"chain":[{"model":"elevenlabs::
 iii call voice::speak text="Guten Morgen, alles ist bereit."   # detected as German, read by its preset
 ```
 
+## Vocabulary from a dictionary
+
+When a worker on the engine provides `dictionary::list`, voice uses its
+reply, `{entries: [...]}` or a bare array of `{word, replaces?, say?:
+{respell?}, languages?, status?, uses?, added_at?}` (`replaces` and
+`languages` take one string or a list); without one, nothing changes.
+
+- **Hints.** On the `router` and `openai` backends, transcription and the
+  second pass of dictated sentences send the words as the recogniser's
+  `prompt`: entries of the request's language and those of no language (only
+  the latter when the language is not known): the most used and then the
+  most recently added, each once, at most 50 words and 600 characters, the
+  most important last, since Whisper keeps the end of a long prompt.
+- **Replacements.** Each `replaces` form becomes its word in
+  `voice::transcribe`'s text and segments, and in each dictated sentence as
+  it settles, so its `final` event and the `voice::dictation::stop` reply
+  (before the clean-up pass) carry it: whole words, ignoring case, the
+  longest match first, once, from every active entry whatever its language.
+- **Pronunciation.** `voice::speak` replaces each word that has a
+  `say.respell` with the respelling before synthesis (entries of the language
+  being read, given or resolved by the preset, and entries of no language),
+  unless that would take the text past `tts.max_speak_chars`.
+
+Only entries whose `status` is `active` (or absent) apply. The list is read
+in the background, at start and then at most every 30 seconds, and nothing
+waits for it; when a read fails, the last list stays in use and the read is
+tried again a few seconds later, and without a dictionary the worker looks
+again every few seconds in case one starts. A `replaces` form split across two dictated
+sentences is not replaced.
+
 ## Dictation over the bus
 
 A dictation session is a live recognizer stream. The caller names a function

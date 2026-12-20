@@ -155,6 +155,8 @@ pub async fn transcribe_within(
 ) -> Result<(Transcript, String), String> {
     let wav = audio::encode_wav(samples, TARGET_SAMPLE_RATE)?;
     let (model, language) = transcribe_target(cfg, language);
+    // The dictionary's words, as hints for providers that take a prompt.
+    let prompt = crate::dictionary::current().await.hints(language);
     let reply = call(
         iii,
         "router::transcribe",
@@ -163,6 +165,7 @@ pub async fn transcribe_within(
             "audio_base64": base64::engine::general_purpose::STANDARD.encode(wav),
             "mime": "audio/wav",
             "language": language,
+            "prompt": prompt,
         }),
         timeout_ms,
     )

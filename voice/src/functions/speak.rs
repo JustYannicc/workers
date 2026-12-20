@@ -96,7 +96,24 @@ pub async fn handle(state: &AppState, mut req: Request) -> Result<Response, Stri
         voice: req.voice.as_deref(),
         language: req.language.as_deref(),
     };
-    if let Some(resolved) = preset_speech::resolve(&cfg.speech, ask, &text)? {
+    let resolved = preset_speech::resolve(&cfg.speech, ask, &text)?;
+    // The dictionary's respellings for the language being read, so the voice
+    // says words as they are said; left out when they would take the text
+    // past its cap.
+    let language = resolved
+        .as_ref()
+        .and_then(|r| r.language.as_deref())
+        .or(req.language.as_deref());
+    let respelled = crate::dictionary::current()
+        .await
+        .pronounce(&text, language);
+    let text = if respelled.chars().count() <= cfg.tts.max_speak_chars {
+        respelled
+    } else {
+        tracing::debug!("dictionary respellings left out: they would pass tts.max_speak_chars");
+        text
+    };
+    if let Some(resolved) = resolved {
         if cfg.tts.backend == TtsBackend::Off {
             return Err("read-aloud is disabled (tts.backend is off)".to_string());
         }
