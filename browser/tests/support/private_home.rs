@@ -23,7 +23,7 @@ pub fn in_child() -> bool {
         .filter(|name| *name != "main")
         .expect("a libtest thread named after the test")
         .to_owned();
-    let home = std::env::temp_dir().join(format!(
+    let home = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
         "browser-test-home-{}",
         uuid::Uuid::new_v4().simple()
     ));

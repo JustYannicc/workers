@@ -111,6 +111,8 @@ pub(crate) struct ProcessWrapper {
     pub args: Vec<OsString>,
     #[cfg(unix)]
     pub inherited_fds: Vec<(RawFd, RawFd)>,
+    /// Set to the wrapper's pid as soon as it is spawned, before `Browser::launch` yields.
+    pub spawned: Option<std::sync::Arc<std::sync::OnceLock<u32>>>,
 }
 
 #[derive(Debug, Clone)]
@@ -268,7 +270,17 @@ impl BrowserConfigBuilder {
             executable: executable.as_ref().to_path_buf(),
             args: args.into_iter().collect(),
             inherited_fds: inherited_fds.into_iter().collect(),
+            spawned: None,
         });
+        self
+    }
+
+    /// Record the process wrapper's pid in `cell` when it is spawned. Call after
+    /// `process_wrapper`; without a wrapper this does nothing.
+    pub fn process_wrapper_pid(mut self, cell: std::sync::Arc<std::sync::OnceLock<u32>>) -> Self {
+        if let Some(wrapper) = self.wrapper.as_mut() {
+            wrapper.spawned = Some(cell);
+        }
         self
     }
 
@@ -499,10 +511,21 @@ impl BrowserConfig {
         if let Some(ref envs) = self.process_envs {
             cmd.envs(envs);
         }
-        cmd.stdin(Stdio::piped())
+        let child = cmd
+            .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
-            .spawn()
+            .spawn()?;
+        if let Some(cell) = self
+            .wrapper
+            .as_ref()
+            .and_then(|wrapper| wrapper.spawned.as_ref())
+        {
+            if let Some(pid) = child.inner.id() {
+                let _ = cell.set(pid);
+            }
+        }
+        Ok(child)
     }
 }
 

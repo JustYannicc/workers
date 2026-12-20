@@ -116,10 +116,6 @@ jobs:
           echo "$RUNNER_TEMP/iii-0.27.1" >> "$GITHUB_PATH"
           echo 'BROWSER_TEST_LAN_ADDRESS=198.18.0.2' >> "$GITHUB_ENV"
           echo 'BROWSER_TEST_REQUIRE_MARKERS=1' >> "$GITHUB_ENV"
-          # The launcher masks /tmp inside Chromium's namespace, so test data
-          # directories (std::env::temp_dir) must live elsewhere.
-          install -d -m 0700 "$RUNNER_TEMP/browser-tmp"
-          echo "TMPDIR=$RUNNER_TEMP/browser-tmp" >> "$GITHUB_ENV"
 
       - name: Check that the browser compiles for Linux, tests included
         run: cargo check --locked --manifest-path browser/Cargo.toml --all-targets --target x86_64-unknown-linux-gnu
@@ -130,6 +126,10 @@ jobs:
       - name: Run the real Chromium integration suite
         run: |
           set -euo pipefail
+          # The worker must not rely on TMPDIR: the namespace masks /tmp, and
+          # uploads, incognito downloads and profiles live under its data directory.
+          unset TMPDIR
+          test -z "${TMPDIR+x}"
           cargo test --locked --manifest-path browser/Cargo.toml --test integration \
             -- --nocapture --test-threads=1 2>&1 \
             | tee "$RUNNER_TEMP/browser-integration.log"
@@ -165,9 +165,13 @@ jobs:
           browser-proof: download-file-under-worker-data
           browser-proof: forward-lifecycle-dispose-crash-sigterm-and-worker-death
           browser-proof: idle-deadline-rearms-after-use
+          browser-proof: doctor-during-launch-keeps-the-gate
+          browser-proof: upload-staging-visible-to-chromium
+          browser-proof: incognito-download-under-worker-data
+          browser-proof: scrapling-chromium-confined-with-zero-outside-hits
           MARKERS
-          if [[ "$marker_total" != 11 || "$missing" != 0 ]]; then
-            echo "::error::Expected 11 unique proof markers; found $marker_total"
+          if [[ "$marker_total" != 15 || "$missing" != 0 ]]; then
+            echo "::error::Expected 15 unique proof markers; found $marker_total"
             exit 1
           fi
           echo "Verified $marker_total required proof markers."
@@ -177,6 +181,26 @@ jobs:
           set -euo pipefail
           export RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
           export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
-          install -d -m 0700 "$TMPDIR/unit-home"
-          HOME="$TMPDIR/unit-home" cargo test --locked --manifest-path browser/Cargo.toml \
-            --lib -- network_confinement:: network_forwarder::
+          unset TMPDIR
+          install -d -m 0700 "$RUNNER_TEMP/unit-home"
+          HOME="$RUNNER_TEMP/unit-home" cargo test --locked --manifest-path browser/Cargo.toml \
+            --lib -- network_confinement:: network_forwarder:: session::tests::a_failed_dispose \
+            session::tests::private_temp_dir
+
+      - name: Check that no namespace means no Chromium
+        run: |
+          set -euo pipefail
+          unset TMPDIR
+          restore() { sudo sysctl --write kernel.apparmor_restrict_unprivileged_userns=0 >/dev/null; }
+          trap restore EXIT
+          sudo sysctl --write kernel.apparmor_restrict_unprivileged_userns=1
+          BROWSER_TEST_EXPECT_NO_NAMESPACE=1 cargo test --locked --manifest-path browser/Cargo.toml \
+            --test integration -- --exact no_namespace_means_no_chromium_for_either_launcher \
+            --nocapture 2>&1 | tee "$RUNNER_TEMP/browser-no-namespace.log"
+          count="$(grep -Fxc 'browser-proof: no-namespace-refuses-interactive-and-scrapling' \
+            "$RUNNER_TEMP/browser-no-namespace.log" || true)"
+          if [[ "$count" != 1 ]]; then
+            echo "::error::The no-namespace marker appeared $count times"
+            exit 1
+          fi
+          echo "Verified the no-namespace marker."

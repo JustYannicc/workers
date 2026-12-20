@@ -2557,7 +2557,10 @@ fn register_doctor(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let cfg = sx.config.load_full();
                 let mut issues = Vec::new();
                 #[cfg(target_os = "linux")]
-                if let Ok(Some(path)) = crate::network_confinement::remove_recorded_gate(&sx.data_dir) {
+                // Never connects to a gate: a launch in flight may be waiting for its one report.
+                for path in crate::network_confinement::remove_recorded_gates(&sx.data_dir)
+                    .unwrap_or_default()
+                {
                     issues.push(doctor::DoctorIssue {
                         what: format!("stale Chromium namespace gate directory was left in place: {path}"),
                         enable_how: "inspect the directory and remove it only after confirming no browser process uses its socket".to_string(),
@@ -3566,7 +3569,9 @@ fn register_upload(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
 
                 let file_names: Vec<String> =
                     req.files.iter().map(|file| file.name.clone()).collect();
-                let staging_dir = session.create_upload_dir().map_err(handler_err)?;
+                let staging_dir = session
+                    .create_upload_dir(&sx.scratch_dir())
+                    .map_err(handler_err)?;
                 let paths = tokio::task::spawn_blocking(move || {
                     upload::stage_files(&staging_dir, req.files)
                 })

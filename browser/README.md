@@ -198,9 +198,9 @@ To allow the destinations newly blocked for Chromium, set
 `block_host_networks: false`. To use Lightpanda, Obscura, attach, or remote
 `cdp_url`, also set `route_resolver: null`; attach additionally needs
 `allow_attach: true`. For per-tab proxies, list each allowed caller and proxy
-explicitly. Scrapling safe mode still filters its local raw Chromium even with
-host blocking off. Its former direct raw-browser and remote `cdp_url` paths
-require `scrapling.security_mode: compat` on a supported certified build,
+explicitly. Scrapling's local raw Chromium always runs confined behind its own
+filter, in every mode and with host blocking off. Its remote `cdp_url` path
+requires `scrapling.security_mode: compat` on a supported certified build,
 along with `block_host_networks: false` and `route_resolver: null`.
 
 ### What the filter does
@@ -217,19 +217,31 @@ in IPv6-mapped, IPv4-compatible, and well-known NAT64 (`64:ff9b::/96`)
 addresses. The IETF protocol-assignment and local-use NAT64 ranges remain
 blocked when `block_host_networks` is off.
 
-The interactive Chromium launcher also requires Linux on x86-64, aarch64, or
-riscv64, an unprivileged worker process with no effective or permitted
-capabilities, and user namespaces enabled. `netns-run` refuses root and
-capable callers and fails closed when the kernel or its security profile blocks
-namespace creation. The worker's `allow_unsandboxed_chromium` setting does not
-override these requirements. `browser::doctor.ok` is false when the worker can
-already see a missing Linux, privilege, or user-namespace prerequisite; it
-cannot preflight a container's seccomp or AppArmor policy, so launch may still
-be refused there. After a refused launch, `browser::doctor` and
-`browser::chromium::status` report the failed namespace or filter setup step
-in `network_confinement.reason`. A new launch checks these steps again.
-The Chromium sandbox setting is reported separately in
+The Chromium launcher, for interactive tabs and for Scrapling's local raw
+browser alike, also requires Linux on x86-64, aarch64, or riscv64, an
+unprivileged worker process with no effective or permitted capabilities, and
+user namespaces enabled. `netns-run` refuses root and capable callers and fails
+closed when the kernel or its security profile blocks namespace creation. No
+setting or environment variable starts Chromium without the namespace; the
+worker's `allow_unsandboxed_chromium` setting does not override these
+requirements. `browser::doctor.ok` is false when the worker can already see a
+missing Linux, privilege, or user-namespace prerequisite, including
+`kernel.apparmor_restrict_unprivileged_userns=1` for a worker that runs
+unconfined; it cannot preflight a container's seccomp policy or an AppArmor
+profile of its own, so launch may still be refused there. After a refused
+launch, `browser::doctor` and `browser::chromium::status` say why in
+`network_confinement.reason`: `namespace creation refused: <step>: <detail>`
+when netns-run could not make the namespace, `namespace not loopback-only:
+<reason>` when it was made but had more than loopback, or the filter or gate
+step that failed. Host paths are left out of the detail. A new launch checks
+these steps again. The Chromium sandbox setting is reported separately in
 `browser::chromium::status` as `sandboxed`.
+
+The namespace replaces `/run`, `/tmp`, `/var/tmp` and `/dev/shm` with empty
+private folders, so everything Chromium shares with the worker lives under the
+worker's `data_dir`: the profile, downloads, incognito downloads and upload
+staging (`<data_dir>/tmp`, mode `0700`) and Scrapling's throwaway profiles.
+A `data_dir` under one of those folders is refused.
 
 The filter also refuses every directly connected prefix derived from each
 interface's address and netmask. A router or NAS in a global IPv6 `/64` is
@@ -290,12 +302,21 @@ The namespace handshake uses a short Unix socket at `$HOME/.iii-gate.XXXXXX/s`.
 Its directory is created with mode `0700`; this keeps the socket path below
 Unix's 108-byte pathname limit even when the browser profile is long. The
 launcher masks `/run`, `/tmp` and `/dev/shm`, so the socket cannot live in those
-locations. Starting Chromium refuses an unset, invalid, differently owned, or
-group- or other-writable `$HOME`. A process crash can leave the private gate
-directory behind. On the next start, the worker checks only the directory
-recorded in its data directory and removes it only when it is still private,
-contains only the gate socket, and no process has it open; otherwise
-`browser::doctor` reports the path and leaves it in place.
+locations, and a `$HOME` under one is refused. Starting Chromium also refuses an
+unset, invalid, differently owned, or group- or other-writable `$HOME`. The
+gate reads a report only from a process the kernel says runs as the worker's
+uid and descends from the launcher this launch spawned (`SO_PEERCRED`); any
+other connection is closed unread. A process crash can leave the private gate
+directory behind. The worker records each gate in its data directory
+(`gate-dir`, and `gate-dir.<id>` per Scrapling launch); the next start and
+`browser::doctor` remove a recorded directory only when it is still private,
+contains only the gate socket, no socket is bound there (read from
+`/proc/net/unix`, never by connecting) and no launch of this worker holds it;
+otherwise `browser::doctor` reports the path and leaves it in place.
+
+The launcher dies with the worker: it watches the worker process (a pidfd)
+and kills itself when the worker exits, however it exits, and netns-run's own
+processes die with it.
 
 The real-Chromium integration tests check that the aggregate filter-refusal
 increase equals the number of protected-range redirect attempts. They also
@@ -353,11 +374,13 @@ refused, and `browser::sessions::attach` cannot adopt an external browser. To
 use those paths, set `block_host_networks: false` and `route_resolver: null`
 only when direct browser networking is intentional; use Chromium when the
 filter is required. `browser::sessions::attach` still requires
-`allow_attach: true`. Scrapling's local raw Chromium also uses the filter (and
-keeps its separate safe-mode address checks); raw `cdp_url` is refused while
-host filtering or a route resolver is enabled. Remote CDP also requires
+`allow_attach: true`. Scrapling's local raw Chromium runs in its own
+loopback-only namespace with the filter as its only way out (and keeps its
+separate safe-mode address checks); raw `cdp_url` is refused while host
+filtering or a route resolver is enabled. Remote CDP also requires
 `scrapling.security_mode: compat` on a supported build. An authenticated
-Scrapling proxy cannot be chained through the filter.
+Scrapling proxy cannot be chained through the filter, so a local Scrapling
+browser refuses one.
 
 `route_resolver` optionally chooses the filter's route for each host without
 an upstream proxy. It is called with `{ "host": "…" }` and must return
@@ -429,10 +452,10 @@ take precedence over the managed download.
 Set `BROWSER_TEST_CHROMIUM` to an absolute Chromium executable path to run the
 real-browser integration tests against a chosen build. After installing or
 changing Chromium, run the filter integration tests again and keep the printed
-version line with the result. On Linux, run them with `TMPDIR` pointing to a
-private directory outside `/tmp`: the tests keep each run's browser profile
-under the temporary directory, and the launcher hides `/tmp` inside Chromium's
-network namespace, so it refuses a profile there.
+version line with the result. The tests keep each run's data directory, home
+and pages under Cargo's target directory (`CARGO_TARGET_TMPDIR`), outside the
+folders Chromium's namespace hides, so they need no `TMPDIR`; the proof job
+runs them with it unset.
 
 Which binary launches is decided by one resolver, shared by sessions,
 `browser::doctor`, `browser::chromium::status` and the scraping browser

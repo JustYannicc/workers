@@ -662,6 +662,10 @@ pub struct RawBrowser {
     child_router: tokio::task::JoinHandle<()>,
     _profile: Option<TempProfile>,
     _gate: Option<Arc<NetworkFilter>>,
+    /// The forward of the filter's port into a local Chromium's namespace; it lives as long as
+    /// that Chromium.
+    #[cfg(target_os = "linux")]
+    _forwarder: Option<crate::network_forwarder::NetworkForwarder>,
 }
 
 impl RawBrowser {
@@ -679,11 +683,17 @@ impl RawBrowser {
             (config.scrapling.security_mode == SecurityMode::Safe).then_some(SsrfPolicy {
                 allow_loopback: config.scrapling.allow_loopback,
             });
-        let filter_enabled =
-            config.block_host_networks || config.route_resolver.is_some() || strict_ssrf.is_some();
+        // A local Chromium runs in a loopback-only namespace whose one way out is this filter,
+        // so it always has one, whatever the mode and host-network settings say. Only a remote
+        // `cdp_url` browser (compat mode) can go without it.
+        let local = options.cdp_url.is_none();
+        let filter_enabled = local
+            || config.block_host_networks
+            || config.route_resolver.is_some()
+            || strict_ssrf.is_some();
         if filter_enabled && options.proxy_auth.is_some() {
             return Err(
-                "the host network filter cannot forward authenticated Scrapling proxies"
+                "the host network filter cannot forward authenticated Scrapling proxies, and a local Chromium reaches the network only through it"
                     .to_string(),
             );
         }
@@ -701,13 +711,14 @@ impl RawBrowser {
         } else {
             None
         };
-        let (client, profile, remote) = if let Some(url) = &options.cdp_url {
+        let (client, profile, remote, forwarder) = if let Some(url) = &options.cdp_url {
             (
                 CdpClient::connect_websocket_url(url)
                     .await
                     .map_err(|e| e.to_string())?,
                 None,
                 true,
+                None,
             )
         } else {
             let resolved = chromium_executable(config, options.real_chrome)?;
@@ -728,17 +739,25 @@ impl RawBrowser {
             {
                 certify_chromium(&executable)?;
             }
-            let profile = TempProfile::new()?;
-            let mut command = launch_command(
+            let data_dir = iii_worker_paths::resolve_path(&config.data_dir);
+            let profile = TempProfile::new(&data_dir)?;
+            let gate = gate
+                .as_deref()
+                .ok_or("a local Scrapling Chromium needs the host network filter")?;
+            let arguments = launch_command(
                 &executable,
                 &profile.path,
                 options,
                 stealth,
-                gate.as_deref(),
+                Some(gate),
                 no_sandbox,
-            )?;
-            let client = CdpClient::launch_pipe(&mut command).map_err(|e| e.to_string())?;
-            (client, Some(profile), false)
+            )?
+            .get_args()
+            .map(ToOwned::to_owned)
+            .collect::<Vec<_>>();
+            let (client, forwarder) =
+                launch_confined(&data_dir, &profile.path, &executable, arguments, gate).await?;
+            (client, Some(profile), false, Some(forwarder))
         };
 
         initialize_root(&client, persistent && !remote)
@@ -753,6 +772,8 @@ impl RawBrowser {
                     )
                 }
             })?;
+        #[cfg(not(target_os = "linux"))]
+        let _ = forwarder;
         let child_router = tokio::spawn(route_child_targets(client.clone(), stealth));
         let context_id = if remote {
             Some(create_browser_context(&client, options.proxy.as_deref()).await?)
@@ -768,6 +789,8 @@ impl RawBrowser {
             child_router,
             _profile: profile,
             _gate: gate,
+            #[cfg(target_os = "linux")]
+            _forwarder: forwarder,
         })
     }
 
@@ -2630,17 +2653,101 @@ fn launch_command(
     Ok(command)
 }
 
+/// Start a local Chromium for Scrapling in its own loopback-only network namespace, with the
+/// filter's port forwarded in as its only way out, the way the interactive browser starts. No
+/// namespace, no forward, no Chromium: there is no direct launch to fall back to.
+#[cfg(target_os = "linux")]
+async fn launch_confined(
+    data_dir: &Path,
+    profile: &Path,
+    executable: &Path,
+    arguments: Vec<std::ffi::OsString>,
+    gate: &NetworkFilter,
+) -> Result<(CdpClient, crate::network_forwarder::NetworkForwarder), String> {
+    let proxy_port = crate::confined_launch::local_filter_port(&gate.proxy_url())?;
+    let mut pending = None;
+    let receipt = format!("gate-dir.s-{}", uuid::Uuid::new_v4().simple());
+    let prepared = crate::confined_launch::prepare(data_dir, &receipt, profile, &mut pending)?;
+    let wrapper = prepared.wrapper();
+    let argv = wrapper.command_line(executable, arguments);
+    let mut command = Command::new(&argv[0]);
+    command.args(&argv[1..]).stderr(Stdio::null());
+    let (client, pid) = CdpClient::launch_wrapped_pipe(command, &wrapper.inherited_fds)
+        .map_err(|error| error.to_string())?;
+    let _ = prepared.launcher_pid().set(pid);
+    let early_exit = async {
+        loop {
+            if let Some(status) = client.exited() {
+                return format!(
+                    "the Chromium namespace launcher exited before its namespace was verified and forwarded: {status}"
+                );
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    let admitted = tokio::time::timeout(
+        Duration::from_secs(30),
+        prepared.admit(early_exit, proxy_port, &mut pending),
+    )
+    .await;
+    let failure = match admitted {
+        Ok(Ok(admitted)) => {
+            // The gate and the namespace end of the forward channel are no longer needed once
+            // Chromium was let exec; the launcher holds its own copy of the channel.
+            drop(admitted.gate);
+            drop(admitted.namespace_socket);
+            return Ok((client, admitted.forwarder));
+        }
+        Ok(Err(error)) => error,
+        Err(_) => format!(
+            "the Chromium namespace was not verified in time: {}",
+            pending.as_deref().unwrap_or("unknown stage")
+        ),
+    };
+    let _ = client.close();
+    Err(format!(
+        "local Scrapling Chromium was not started: {failure}"
+    ))
+}
+
+#[cfg(not(target_os = "linux"))]
+async fn launch_confined(
+    _data_dir: &Path,
+    _profile: &Path,
+    _executable: &Path,
+    _arguments: Vec<std::ffi::OsString>,
+    _gate: &NetworkFilter,
+) -> Result<(CdpClient, ()), String> {
+    Err("a local Scrapling Chromium requires Linux network namespace support".to_string())
+}
+
 struct TempProfile {
     path: PathBuf,
 }
 
 impl TempProfile {
-    fn new() -> Result<Self, String> {
-        let path = std::env::temp_dir().join(format!(
+    /// A throwaway profile under the worker's data directory, which is the same folder inside
+    /// Chromium's namespace (unlike `/tmp`, which the namespace masks).
+    fn new(data_dir: &Path) -> Result<Self, String> {
+        let parent = data_dir.join("scrapling-profiles");
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder
+            .recursive(true)
+            .create(&parent)
+            .map_err(|e| format!("creating browser profile folder: {e}"))?;
+        let path = parent.join(format!(
             "browser-scrapling-{}",
             uuid::Uuid::new_v4().simple()
         ));
-        std::fs::create_dir(&path).map_err(|e| format!("creating browser profile: {e}"))?;
+        builder
+            .recursive(false)
+            .create(&path)
+            .map_err(|e| format!("creating browser profile: {e}"))?;
         Ok(Self { path })
     }
 }
@@ -2654,8 +2761,6 @@ impl Drop for TempProfile {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::TcpListener;
 
     #[cfg(unix)]
     #[tokio::test]
@@ -3159,47 +3264,6 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn safe_browser_fetches_loopback_through_the_gate() {
-        let executable = std::env::var_os("SCRAPLING_CHROMIUM_EXECUTABLE")
-            .map(PathBuf::from)
-            .or_else(|| crate::functions::doctor::detect_executable(&WorkerConfig::default()));
-        let Some(executable) = executable.filter(|path| certify_chromium(path).is_ok()) else {
-            return;
-        };
-        let origin = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
-            .await
-            .unwrap();
-        let address = origin.local_addr().unwrap();
-        let server = tokio::spawn(async move {
-            for _ in 0..2 {
-                let (mut socket, _) = origin.accept().await.unwrap();
-                let mut request = [0; 4096];
-                let _ = socket.read(&mut request).await.unwrap();
-                socket
-                    .write_all(
-                        b"HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: 48\r\nConnection: close\r\n\r\n<html><body><h1>raw cdp works</h1></body></html>",
-                    )
-                    .await
-                    .unwrap();
-            }
-        });
-        let mut config = WorkerConfig::default();
-        config.scrapling.chromium_executable = executable.display().to_string();
-        config.scrapling.allow_loopback = true;
-        let options =
-            RawBrowserOptions::from_payload(&json!({"retries": 1, "timeout": 5000})).unwrap();
-        let page = tokio::time::timeout(Duration::from_secs(15), async {
-            let browser = RawBrowser::start(&config, &options, false, false, None).await?;
-            browser
-                .fetch(&format!("http://{address}/"), &options, false)
-                .await
-        })
-        .await
-        .expect("raw browser fetch timed out")
-        .unwrap();
-        assert_eq!(page.status, Some(200));
-        assert!(page.html.contains("raw cdp works"), "{}", page.html);
-        server.abort();
-    }
+    // A local Scrapling Chromium starts only through the worker binary's namespace launcher,
+    // which a unit-test binary is not; tests/integration.rs drives it through the worker.
 }

@@ -10,6 +10,8 @@ use std::fmt;
 use std::future::Future;
 use std::io::{Read, Write};
 use std::pin::Pin;
+#[cfg(target_os = "linux")]
+use std::process::Stdio;
 use std::process::{Child, Command, ExitStatus};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
@@ -330,6 +332,77 @@ impl CdpClient {
         let reader = File::from(parent_events);
         let writer = File::from(parent_commands);
         Self::from_pipe(reader, writer, Some(child))
+    }
+
+    /// Spawn Chromium's namespace launcher (`command`) with CDP on its standard input
+    /// (commands) and output (events); its exec step moves them to Chromium's fds 3 and 4.
+    /// Each `(source, target)` of `inherited_fds` is duplicated to `target` just before exec.
+    /// Returns the client and the launcher's pid.
+    #[cfg(target_os = "linux")]
+    pub fn launch_wrapped_pipe(
+        mut command: Command,
+        inherited_fds: &[(std::os::fd::RawFd, std::os::fd::RawFd)],
+    ) -> Result<(Self, u32), CdpError> {
+        use std::fs::File;
+        use std::os::unix::process::CommandExt;
+
+        let (child_commands, parent_commands) = pipe_cloexec()?;
+        let (parent_events, child_events) = pipe_cloexec()?;
+        command
+            .stdin(Stdio::from(child_commands))
+            .stdout(Stdio::from(child_events));
+        for &(source, target) in inherited_fds {
+            // SAFETY: the hook calls only fcntl/dup2, which are async-signal-safe, on raw
+            // integers. The caller keeps `source` open until this returns.
+            unsafe {
+                command.pre_exec(move || {
+                    let result = if source == target {
+                        libc::fcntl(target, libc::F_SETFD, 0)
+                    } else {
+                        libc::dup2(source, target)
+                    };
+                    if result == -1 {
+                        Err(std::io::Error::last_os_error())
+                    } else {
+                        Ok(())
+                    }
+                });
+            }
+        }
+        let child = command.spawn().map_err(|error| {
+            CdpError::Transport(format!(
+                "launching the Chromium namespace launcher: {error}"
+            ))
+        })?;
+        let pid = child.id();
+        // Closes this process's copies of the child's pipe ends, so a launcher that exits is
+        // seen as the end of the pipe.
+        drop(command);
+        let client = Self::from_pipe(
+            File::from(parent_events),
+            File::from(parent_commands),
+            Some(child),
+        )?;
+        Ok((client, pid))
+    }
+
+    /// The launched process's exit, once it has exited.
+    pub fn exited(&self) -> Option<String> {
+        let mut process = lock(&self.inner.process);
+        if let Some(status) = process.status {
+            return Some(status.to_string());
+        }
+        let Some(child) = process.child.as_mut() else {
+            return Some("the launcher was stopped".to_string());
+        };
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                process.status = Some(status);
+                Some(status.to_string())
+            }
+            Ok(None) => None,
+            Err(error) => Some(error.to_string()),
+        }
     }
 
     #[cfg(not(unix))]

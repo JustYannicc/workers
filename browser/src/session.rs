@@ -12,7 +12,7 @@
 //! touch `data_dir`.
 
 use std::collections::{HashMap, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -139,18 +139,28 @@ fn temp_nonce() -> u128 {
         .unwrap_or(0)
 }
 
-fn create_private_temp_dir(prefix: &str, owner: &str, nonce: u128) -> std::io::Result<PathBuf> {
-    let path = std::env::temp_dir().join(format!(
-        "{prefix}-{}-{owner}-{nonce:032x}",
-        std::process::id()
-    ));
+/// A fresh owner-only folder under `base`, which is made owner-only too if it is missing.
+/// `base` is the worker's scratch folder under its data directory, never the system temporary
+/// folder: Chromium's network namespace masks `/tmp`, so a file staged there is out of
+/// Chromium's sight, and a download saved there never reaches the worker.
+fn create_private_temp_dir(
+    base: &Path,
+    prefix: &str,
+    owner: &str,
+    nonce: u128,
+) -> std::io::Result<PathBuf> {
     let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
         builder.mode(0o700);
     }
-    builder.create(&path)?;
+    builder.recursive(true).create(base)?;
+    let path = base.join(format!(
+        "{prefix}-{}-{owner}-{nonce:032x}",
+        std::process::id()
+    ));
+    builder.recursive(false).create(&path)?;
     Ok(path)
 }
 
@@ -938,6 +948,15 @@ impl SharedBrowser {
             .clone()
     }
 
+    /// Whether the process this browser started is still running, judged from the process
+    /// itself (`try_wait`), never from its confinement evidence.
+    async fn process_running(&self) -> bool {
+        if let Some(child) = self.child.lock().await.as_mut() {
+            return matches!(child.try_wait(), Ok(None));
+        }
+        matches!(self.browser.lock().await.try_wait(), Ok(None))
+    }
+
     async fn network_confinement_status(&self) -> NetworkConfinement {
         if self.engine != BrowserEngine::Chromium {
             return NetworkConfinement::not_running();
@@ -1341,7 +1360,8 @@ impl Session {
         let _ = self.page.execute(cdp_page::ReloadParams::default()).await;
     }
 
-    pub fn create_upload_dir(&self) -> Result<PathBuf, String> {
+    /// A new staging folder for `browser::upload`, under `scratch` (`Sessions::scratch_dir`).
+    pub fn create_upload_dir(&self, scratch: &Path) -> Result<PathBuf, String> {
         let mut upload_dirs = self
             .upload_dirs
             .lock()
@@ -1351,7 +1371,7 @@ impl Session {
         }
         let sequence = self.upload_counter.fetch_add(1, Ordering::Relaxed) + 1;
         let owner = format!("{}-{sequence}", self.id);
-        let path = create_private_temp_dir("iii-browser-upload", &owner, temp_nonce())
+        let path = create_private_temp_dir(scratch, "iii-browser-upload", &owner, temp_nonce())
             .map_err(|error| format!("create upload staging dir failed: {error}"))?;
         upload_dirs.push(path.clone());
         Ok(path)
@@ -1836,7 +1856,7 @@ impl Session {
         self.detach().await;
         match (&self.backing, self.kind) {
             (Backing::Shared(shared), SessionKind::Launched) => {
-                let browser = shared.browser.lock().await;
+                let mut browser = shared.browser.lock().await;
                 let target = self.page.target_id().clone();
                 if let Err(e) = browser
                     .execute(cdp_target::CloseTargetParams::new(target))
@@ -1845,7 +1865,22 @@ impl Session {
                     tracing::debug!(session_id = %self.id, error = %e, "tab close failed");
                 }
                 if let Some(context) = &self.context_id {
-                    let _ = browser.dispose_browser_context(context.clone()).await;
+                    let disposed = browser.dispose_browser_context(context.clone()).await;
+                    if after_context_dispose(disposed.is_ok(), self.forwarded_port())
+                        == DisposeFollowUp::StopBrowser
+                    {
+                        // The context may still be alive with this tab's proxy port. Once the
+                        // forward is gone the port can be handed to another caller's filter, and
+                        // a live context would then send its traffic through that caller's
+                        // upstream. Stopping Chromium ends the context first.
+                        tracing::error!(
+                            session_id = %self.id,
+                            "an incognito context with its own proxy could not be disposed; stopping Chromium"
+                        );
+                        if let Some(Err(error)) = browser.kill().await {
+                            tracing::warn!(session_id = %self.id, error = %error, "Chromium stop after a failed dispose failed");
+                        }
+                    }
                 }
             }
             (Backing::Own(browser), SessionKind::Attached { owns_page: true }) => {
@@ -1871,6 +1906,37 @@ impl Session {
     }
 }
 
+impl Session {
+    fn forwarded_port(&self) -> Option<u16> {
+        #[cfg(target_os = "linux")]
+        {
+            self.forwarded_port
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            None
+        }
+    }
+}
+
+/// What closing an incognito tab must do after disposing its browser context.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DisposeFollowUp {
+    /// The context is gone (or used the shared filter): remove the tab's forward, if any.
+    RemoveForward,
+    /// The context may live on with a per-tab proxy port: stop Chromium before that port's
+    /// forward is removed, so the port is never reused while the context could reach it.
+    StopBrowser,
+}
+
+fn after_context_dispose(disposed: bool, forwarded_port: Option<u16>) -> DisposeFollowUp {
+    if !disposed && forwarded_port.is_some() {
+        DisposeFollowUp::StopBrowser
+    } else {
+        DisposeFollowUp::RemoveForward
+    }
+}
+
 /// A paused handoff waiting for confirmation: the sender resolves the
 /// `browser::handoff` call that parked on it. `session_id` lets a confirm
 /// addressed to a session find its pending handoff.
@@ -1891,31 +1957,13 @@ pub fn proxy_engine_check(engine: BrowserEngine) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(target_os = "linux")]
-fn local_filter_port(proxy_url: &str) -> Result<u16, String> {
-    let parsed = url::Url::parse(proxy_url)
-        .map_err(|error| format!("the browser filter returned an invalid proxy URL: {error}"))?;
-    if parsed.scheme() != "http"
-        || parsed.host_str() != Some("127.0.0.1")
-        || !parsed.username().is_empty()
-        || parsed.password().is_some()
-    {
-        return Err(
-            "the browser filter proxy must be an unauthenticated HTTP loopback URL".to_string(),
-        );
-    }
-    parsed.port().ok_or_else(|| {
-        "the browser filter proxy URL did not include its listening port".to_string()
-    })
-}
-
 async fn add_incognito_proxy_forward(
     shared: &SharedBrowser,
     proxy_url: &str,
 ) -> Result<u16, String> {
     #[cfg(target_os = "linux")]
     {
-        let port = local_filter_port(proxy_url)?;
+        let port = crate::confined_launch::local_filter_port(proxy_url)?;
         let forwarder = shared
             .network_forwarder
             .as_ref()
@@ -1969,9 +2017,10 @@ pub struct Sessions {
     live: Mutex<HashMap<String, Arc<Session>>>,
     counter: AtomicU64,
     browser: tokio::sync::Mutex<Option<Arc<SharedBrowser>>>,
-    // Keep only the failed check. Raw launcher errors may include paths or
-    // subprocess output and belong to the initiating call.
-    last_confinement_failure: Mutex<Option<&'static str>>,
+    // Keep the failed check and, for a refused namespace, netns-run's step or the
+    // observation's reason with host paths removed. The full launcher error belongs to the
+    // initiating call.
+    last_confinement_failure: Mutex<Option<String>>,
     /// Serializes wake-ups so two calls on one sleeping tab open one page.
     activate_lock: tokio::sync::Mutex<()>,
     /// Target ids of user tabs currently adopted by a session. Adoption is
@@ -2084,6 +2133,12 @@ impl Sessions {
 
     fn downloads_dir(&self) -> PathBuf {
         self.data_dir.join("downloads")
+    }
+
+    /// Owner-only scratch space under the data directory: upload staging and incognito
+    /// downloads. It must be the same folder inside Chromium's namespace as outside it.
+    pub fn scratch_dir(&self) -> PathBuf {
+        self.data_dir.join("tmp")
     }
 
     fn store_path(&self) -> PathBuf {
@@ -2212,31 +2267,41 @@ impl Sessions {
         self.tabs.lock().unwrap_or_else(|p| p.into_inner()).len()
     }
 
+    /// Whether the browser process is running, apart from whether it is confined: doctor
+    /// reports a running Chromium without loopback-only evidence as its own issue.
     pub async fn browser_running(&self) -> bool {
         let shared = self.browser.lock().await.clone();
         match shared {
-            Some(shared) if shared.engine == BrowserEngine::Chromium => {
-                shared.network_confinement_status().await.active
-            }
-            Some(_) => true,
+            Some(shared) => shared.process_running().await,
             None => false,
         }
     }
 
-    fn record_confinement_failure(&self, reason: Option<&'static str>) {
+    fn record_confinement_failure(&self, reason: Option<String>) {
         *self
             .last_confinement_failure
             .lock()
             .unwrap_or_else(|p| p.into_inner()) = reason;
     }
 
+    /// Why a confined Chromium cannot start, or why the last attempt did not: a missing
+    /// prerequisite, a data directory the namespace hides, or the launch's own refusal, which
+    /// says whether netns-run could not make the namespace (and at which step) or the namespace
+    /// was not loopback-only (and why).
     pub(crate) fn chromium_launch_issue(&self) -> Option<String> {
-        crate::network_confinement::chromium_launch_prerequisite_issue().or_else(|| {
-            self.last_confinement_failure
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .map(str::to_owned)
-        })
+        crate::network_confinement::chromium_launch_prerequisite_issue()
+            .or_else(|| {
+                crate::network_confinement::masked_folder_issue(
+                    "the browser data directory",
+                    &self.data_dir,
+                )
+            })
+            .or_else(|| {
+                self.last_confinement_failure
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .clone()
+            })
     }
 
     /// The launcher's live observation, or the reason a launch was refused.
@@ -2297,7 +2362,10 @@ impl Sessions {
         let id = self.next_id();
         let downloads_dir = match downloads_dir {
             Some(dir) => Some(dir),
-            None => create_private_temp_dir("iii-browser-dl", &id, temp_nonce()).ok(),
+            None => {
+                create_private_temp_dir(&self.scratch_dir(), "iii-browser-dl", &id, temp_nonce())
+                    .ok()
+            }
         };
         let tab = Arc::new(Tab {
             id: id.clone(),
@@ -2722,7 +2790,7 @@ impl Sessions {
                         .await
                         .inspect_err(|_| {
                             self.record_confinement_failure(Some(
-                                "the Chromium network filter could not start",
+                                "the Chromium network filter could not start".to_string(),
                             ));
                         })?;
                 #[cfg(target_os = "linux")]
@@ -2737,6 +2805,7 @@ impl Sessions {
                     let result = launch_chromium(
                         &cfg,
                         headless,
+                        &self.data_dir,
                         &self.profile_dir(),
                         &filter.proxy_url(),
                         &mut pending,
@@ -4013,9 +4082,10 @@ async fn discovered_pages(browser: &Browser) -> Result<Vec<Page>, String> {
 async fn launch_chromium(
     cfg: &WorkerConfig,
     headless: bool,
+    data_dir: &std::path::Path,
     profile: &std::path::Path,
     proxy_url: &str,
-    pending: &mut Option<&'static str>,
+    pending: &mut Option<String>,
 ) -> Result<
     (
         Browser,
@@ -4050,6 +4120,7 @@ async fn launch_chromium(
         &resolved.path,
         no_sandbox,
         headless,
+        data_dir,
         profile,
         proxy_url,
         pending,
@@ -4072,6 +4143,7 @@ async fn launch_chromium(
                 &resolved.path,
                 true,
                 headless,
+                data_dir,
                 profile,
                 proxy_url,
                 pending,
@@ -4084,14 +4156,16 @@ async fn launch_chromium(
 }
 
 #[cfg(target_os = "linux")]
+#[allow(clippy::too_many_arguments)]
 async fn launch_confined_attempt(
     cfg: &WorkerConfig,
     executable: &std::path::Path,
     no_sandbox: bool,
     headless: bool,
+    data_dir: &std::path::Path,
     profile: &std::path::Path,
     proxy_url: &str,
-    pending: &mut Option<&'static str>,
+    pending: &mut Option<String>,
 ) -> Result<
     (
         Browser,
@@ -4101,82 +4175,42 @@ async fn launch_confined_attempt(
     ),
     String,
 > {
-    use std::os::fd::AsRawFd;
-
-    *pending = Some("the worker network namespace could not be identified");
-    let worker_namespace_inode = crate::network_confinement::worker_namespace_inode()
-        .map_err(|error| format!("cannot read the worker's network namespace: {error}"))?;
-    *pending = Some("the Chromium namespace gate could not be created");
-    let gate = crate::network_confinement::ExecGate::bind(
-        profile
-            .parent()
-            .ok_or_else(|| "Chromium profile has no data directory".to_string())?,
-    )
-    .map_err(|error| format!("cannot create the Chromium namespace gate: {error}"))?;
-    *pending = Some("the filter forward channel could not be prepared");
-    let (forwarder, namespace_socket) = NetworkForwarder::start_pair()
-        .map_err(|error| format!("cannot create the Chromium forward channel: {error}"))?;
-    let proxy_port = local_filter_port(proxy_url)?;
-    *pending = Some("the Chromium network namespace could not be verified");
-    let browser_config = build_browser_config_confined(
+    let proxy_port = crate::confined_launch::local_filter_port(proxy_url)?;
+    let prepared = crate::confined_launch::prepare(
+        data_dir,
+        crate::network_confinement::SHARED_RECEIPT,
+        profile,
+        pending,
+    )?;
+    let browser_config = build_browser_config_inner(
         cfg,
         executable,
         no_sandbox,
         headless,
         profile,
         proxy_url,
-        gate.path(),
-        namespace_socket.as_raw_fd(),
+        Some((prepared.wrapper().clone(), prepared.launcher_pid())),
     )?;
     let launch = Browser::launch(browser_config);
     tokio::pin!(launch);
 
-    let report = tokio::select! {
-        result = &mut launch => {
-            return Err(match result {
+    let admitted = {
+        let early_exit = async {
+            match launch.as_mut().await {
                 Ok(_) => "Chromium answered before the namespace gate was released".to_string(),
-                Err(error) => format!("Chromium launcher exited before reporting its namespace: {error}"),
-            });
-        }
-        result = gate.receive_report(worker_namespace_inode) => {
-            result.map_err(|error| format!("Chromium namespace report could not be read: {error}"))?
-        }
+                Err(error) => format!(
+                    "Chromium launcher exited before its namespace was verified and forwarded: {error}"
+                ),
+            }
+        };
+        prepared.admit(early_exit, proxy_port, pending).await?
     };
-    if !report.status.active {
-        return Err(format!(
-            "Chromium namespace was refused: {}",
-            report
-                .status
-                .reason
-                .as_deref()
-                .unwrap_or("the observation was incomplete")
-        ));
-    }
-
-    *pending = Some("the Chromium filter forward was not acknowledged");
-    tokio::select! {
-        result = &mut launch => {
-            return Err(match result {
-                Ok(_) => "Chromium answered before its proxy forward was acknowledged".to_string(),
-                Err(error) => format!("Chromium launcher exited before its proxy forward was ready: {error}"),
-            });
-        }
-        result = forwarder.add(proxy_port) => {
-            result.map_err(|error| format!("registering Chromium's filter forward failed: {error}"))?;
-        }
-    }
-    let confinement = report.status.clone();
-    *pending = Some("the verified Chromium namespace gate could not be released");
-    report
-        .release()
-        .await
-        .map_err(|error| format!("releasing the verified Chromium namespace failed: {error}"))?;
-    *pending = None;
     let (browser, handler) = launch
         .await
         .map_err(|error| format!("Chromium did not answer the CDP pipe handshake: {error}"))?;
-    drop(namespace_socket);
-    Ok((browser, handler, forwarder, confinement))
+    drop(admitted.namespace_socket);
+    drop(admitted.gate);
+    Ok((browser, handler, admitted.forwarder, admitted.confinement))
 }
 
 /// Remember a sandbox failure for the next status check. A retry still
@@ -4383,29 +4417,6 @@ fn build_browser_config(
     )
 }
 
-#[cfg(target_os = "linux")]
-fn build_browser_config_confined(
-    cfg: &WorkerConfig,
-    executable: &std::path::Path,
-    no_sandbox: bool,
-    headless: bool,
-    profile_dir: &std::path::Path,
-    proxy_url: &str,
-    gate_path: &std::path::Path,
-    control_fd: std::os::fd::RawFd,
-) -> Result<BrowserConfig, String> {
-    let wrapper = crate::chromium_launcher::process_wrapper(gate_path, control_fd)?;
-    build_browser_config_inner(
-        cfg,
-        executable,
-        no_sandbox,
-        headless,
-        profile_dir,
-        proxy_url,
-        Some(wrapper),
-    )
-}
-
 #[cfg(any(target_os = "linux", test))]
 fn build_browser_config_inner(
     cfg: &WorkerConfig,
@@ -4414,7 +4425,7 @@ fn build_browser_config_inner(
     headless: bool,
     profile_dir: &std::path::Path,
     proxy_url: &str,
-    process_wrapper: Option<crate::chromium_launcher::ProcessWrapper>,
+    process_wrapper: Option<(crate::chromium_launcher::ProcessWrapper, Arc<OnceLock<u32>>)>,
 ) -> Result<BrowserConfig, String> {
     // chromiumoxide 0.9 enables NetworkServiceInProcess and disables
     // Chromium's IPC flooding protection. Its arguments are additive, so
@@ -4483,15 +4494,16 @@ fn build_browser_config_inner(
         .arg(("proxy-bypass-list", "<-loopback>"))
         .arg("disable-quic")
         .arg(("force-webrtc-ip-handling-policy", "disable_non_proxied_udp"));
-    if let Some(wrapper) = process_wrapper {
+    if let Some((wrapper, launcher_pid)) = process_wrapper {
         #[cfg(unix)]
         {
-            builder =
-                builder.process_wrapper(wrapper.executable, wrapper.args, wrapper.inherited_fds);
+            builder = builder
+                .process_wrapper(wrapper.executable, wrapper.args, wrapper.inherited_fds)
+                .process_wrapper_pid(launcher_pid);
         }
         #[cfg(not(unix))]
         {
-            let _ = wrapper;
+            let _ = (wrapper, launcher_pid);
             return Err("confined Chromium process wrappers require Unix".to_string());
         }
     }
@@ -6072,24 +6084,52 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_dispose_of_a_context_with_its_own_proxy_stops_chromium() {
+        assert_eq!(
+            after_context_dispose(false, Some(41_000)),
+            DisposeFollowUp::StopBrowser
+        );
+        assert_eq!(
+            after_context_dispose(true, Some(41_000)),
+            DisposeFollowUp::RemoveForward
+        );
+        assert_eq!(
+            after_context_dispose(false, None),
+            DisposeFollowUp::RemoveForward
+        );
+    }
+
+    #[test]
     fn private_temp_dir_is_fresh_and_owner_only() {
         let owner = format!("test-{}", temp_nonce());
         let nonce = temp_nonce();
-        let path = create_private_temp_dir("iii-browser-dir-test", &owner, nonce).unwrap();
-        assert!(create_private_temp_dir("iii-browser-dir-test", &owner, nonce).is_err());
+        let base = std::env::temp_dir()
+            .join(format!("iii-browser-scratch-test-{}", temp_nonce()))
+            .join("tmp");
+        let path = create_private_temp_dir(&base, "iii-browser-dir-test", &owner, nonce).unwrap();
+        assert!(path.starts_with(&base), "{}", path.display());
+        assert!(create_private_temp_dir(&base, "iii-browser-dir-test", &owner, nonce).is_err());
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-            assert_eq!(mode, 0o700);
+            for dir in [&path, &base] {
+                let mode = std::fs::metadata(dir).unwrap().permissions().mode() & 0o777;
+                assert_eq!(mode, 0o700, "{}", dir.display());
+            }
         }
-        std::fs::remove_dir(path).unwrap();
+        std::fs::remove_dir_all(base.parent().unwrap()).unwrap();
     }
 
     #[test]
     fn upload_dir_cap_removes_the_oldest_directory() {
         let owner = format!("upload-cap-test-{}", temp_nonce());
-        let root = create_private_temp_dir("iii-browser-dir-test", &owner, temp_nonce()).unwrap();
+        let root = create_private_temp_dir(
+            &std::env::temp_dir(),
+            "iii-browser-dir-test",
+            &owner,
+            temp_nonce(),
+        )
+        .unwrap();
         let mut upload_dirs = Vec::new();
         for index in 0..UPLOAD_DIRS_CAP {
             let path = root.join(index.to_string());

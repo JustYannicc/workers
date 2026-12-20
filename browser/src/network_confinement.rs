@@ -11,7 +11,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 #[cfg(any(target_os = "linux", test))]
 use std::io;
-#[cfg(any(target_os = "linux", test))]
 use std::path::Path;
 
 #[cfg(target_os = "linux")]
@@ -39,12 +38,15 @@ pub struct NetworkConfinement {
 
 /// Explain a known reason the Linux namespace launcher cannot start safely.
 /// This checks prerequisites without attempting to create a namespace.
+/// `apparmor_restricts` is true when `kernel.apparmor_restrict_unprivileged_userns` is on and
+/// this process runs unconfined, so a user namespace it makes holds no capability.
 pub(crate) fn launcher_prerequisite_issue_for(
     os: &str,
     effective_uid: u32,
     capabilities: Option<(u64, u64)>,
     max_user_namespaces: Option<u64>,
     unprivileged_userns_clone: Result<Option<bool>, String>,
+    apparmor_restricts: Result<bool, String>,
 ) -> Option<String> {
     if os != "linux" {
         return Some("loopback-only Chromium confinement requires Linux".to_string());
@@ -71,10 +73,169 @@ pub(crate) fn launcher_prerequisite_issue_for(
         return Some("the kernel disables user namespaces".to_string());
     }
     match unprivileged_userns_clone {
-        Ok(Some(false)) => Some("the kernel disables unprivileged user namespaces".to_string()),
-        Err(reason) => Some(reason),
-        _ => None,
+        Ok(Some(false)) => {
+            return Some("the kernel disables unprivileged user namespaces".to_string());
+        }
+        Err(reason) => return Some(reason),
+        _ => {}
     }
+    match apparmor_restricts {
+        Ok(true) => Some(
+            "AppArmor restricts unprivileged user namespaces (kernel.apparmor_restrict_unprivileged_userns=1) and the worker runs unconfined"
+                .to_string(),
+        ),
+        Ok(false) => None,
+        Err(reason) => Some(reason),
+    }
+}
+
+/// Whether AppArmor's unprivileged-userns restriction applies to a process with this label.
+/// `restrict` is the sysctl's text (absent on kernels without it); `label` is the process's
+/// AppArmor label. A process under a profile of its own may be allowed user namespaces by that
+/// profile, which this cannot see, so only an unconfined process is reported.
+pub(crate) fn apparmor_restricts_for(
+    restrict: Option<&str>,
+    label: Option<&str>,
+) -> Result<bool, String> {
+    match restrict.map(str::trim) {
+        None | Some("0") => Ok(false),
+        Some("1") => Ok(label.is_none_or(|label| {
+            let label = label.trim().trim_end_matches('\0');
+            label.is_empty() || label == "unconfined" || label.starts_with("unconfined ")
+        })),
+        Some(_) => Err(
+            "the kernel's AppArmor unprivileged-userns restriction could not be parsed".to_string(),
+        ),
+    }
+}
+
+/// The first of netns-run's built-in masks that covers `path` inside Chromium's namespace.
+/// Those folders are empty and private there, so anything the worker keeps under one is out of
+/// Chromium's sight, and anything Chromium writes there is lost.
+pub(crate) fn masked_in_namespace(path: &Path) -> Option<&'static str> {
+    let resolved = resolve_existing_prefix(path);
+    netns_run::BUILT_IN_MASKS.iter().copied().find(|mask| {
+        let mask = Path::new(mask);
+        let real = std::fs::canonicalize(mask).unwrap_or_else(|_| mask.to_path_buf());
+        resolved.starts_with(&real) || resolved.starts_with(mask) || path.starts_with(mask)
+    })
+}
+
+/// The real path of the longest existing ancestor of `path`, with the rest appended.
+fn resolve_existing_prefix(path: &Path) -> std::path::PathBuf {
+    let mut existing = path.to_path_buf();
+    let mut rest = Vec::new();
+    loop {
+        if let Ok(real) = existing.canonicalize() {
+            let mut resolved = real;
+            for component in rest.iter().rev() {
+                resolved.push(component);
+            }
+            return resolved;
+        }
+        match (
+            existing.file_name().map(ToOwned::to_owned),
+            existing.parent(),
+        ) {
+            (Some(name), Some(parent)) => {
+                rest.push(name);
+                existing = parent.to_path_buf();
+            }
+            _ => return path.to_path_buf(),
+        }
+    }
+}
+
+/// A refusal for a folder that must be the same inside and outside Chromium's namespace.
+pub(crate) fn masked_folder_issue(label: &str, path: &Path) -> Option<String> {
+    masked_in_namespace(path).map(|mask| {
+        format!(
+            "{label} is under {mask}, which Chromium's network namespace replaces with an empty private folder; move it elsewhere"
+        )
+    })
+}
+
+/// Why a confined launch did not start, kept for `browser::doctor` and
+/// `browser::chromium::status`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum LaunchRefusal {
+    /// netns-run could not make the namespace: the step that failed and what it said.
+    CreationRefused { step: String, detail: String },
+    /// A namespace was made, but it is not loopback-only (by netns-run's check or the worker's).
+    NotLoopbackOnly(String),
+    /// Another stage of the launch: the gate, the forward channel, the release.
+    Stage(String),
+}
+
+impl std::fmt::Display for LaunchRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::CreationRefused { step, detail } if detail.is_empty() => {
+                write!(f, "namespace creation refused: {step}")
+            }
+            Self::CreationRefused { step, detail } => {
+                write!(f, "namespace creation refused: {step}: {detail}")
+            }
+            Self::NotLoopbackOnly(reason) => write!(f, "namespace not loopback-only: {reason}"),
+            Self::Stage(stage) => f.write_str(stage),
+        }
+    }
+}
+
+/// The longest launcher detail kept for diagnostics.
+const MAX_DETAIL: usize = 240;
+
+/// Sort what the namespace launcher reported into the kinds diagnostics tell apart. netns-run
+/// names the failed step before the first `": "`; its own refusal of a namespace that is not
+/// loopback-only says "was refused". Paths are replaced, since diagnostics carry no host paths.
+pub(crate) fn classify_launcher_failure(kind: &str, message: &str) -> LaunchRefusal {
+    let message = redact_paths(message);
+    if kind == "permission_denied" {
+        return LaunchRefusal::CreationRefused {
+            step: "netns-run refused its caller".to_string(),
+            detail: cap(&message),
+        };
+    }
+    let (step, detail) = message
+        .split_once(": ")
+        .map_or((message.as_str(), ""), |(step, detail)| (step, detail));
+    if let Some((_, reason)) = detail.split_once("was refused: ") {
+        let reason = reason
+            .split_once("; it and the namespace were stopped")
+            .map_or(reason, |(reason, _)| reason);
+        return LaunchRefusal::NotLoopbackOnly(cap(&format!(
+            "netns-run refused the namespace: {reason}"
+        )));
+    }
+    LaunchRefusal::CreationRefused {
+        step: cap(step),
+        detail: cap(detail),
+    }
+}
+
+fn redact_paths(text: &str) -> String {
+    text.split(' ')
+        .map(|word| {
+            let trimmed = word.trim_start_matches(['(', '\'', '"', '`']);
+            if trimmed.starts_with('/') {
+                "<path>"
+            } else {
+                word
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn cap(text: &str) -> String {
+    if text.len() <= MAX_DETAIL {
+        return text.to_string();
+    }
+    let mut end = MAX_DETAIL;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…", &text[..end])
 }
 
 #[cfg(target_os = "linux")]
@@ -103,18 +264,41 @@ pub(crate) fn chromium_launch_prerequisite_issue() -> Option<String> {
                 "the kernel's unprivileged-userns switch could not be read: {error}"
             )),
         };
+    let apparmor_restricts =
+        match std::fs::read_to_string("/proc/sys/kernel/apparmor_restrict_unprivileged_userns") {
+            Ok(restrict) => {
+                let label = std::fs::read_to_string("/proc/self/attr/apparmor/current")
+                    .or_else(|_| std::fs::read_to_string("/proc/self/attr/current"))
+                    .ok();
+                apparmor_restricts_for(Some(&restrict), label.as_deref())
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                apparmor_restricts_for(None, None)
+            }
+            Err(error) => Err(format!(
+                "the kernel's AppArmor unprivileged-userns restriction could not be read: {error}"
+            )),
+        };
     launcher_prerequisite_issue_for(
         "linux",
         effective_uid,
         capabilities,
         max_user_namespaces,
         unprivileged_userns_clone,
+        apparmor_restricts,
     )
 }
 
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn chromium_launch_prerequisite_issue() -> Option<String> {
-    launcher_prerequisite_issue_for(std::env::consts::OS, 1, Some((0, 0)), None, Ok(None))
+    launcher_prerequisite_issue_for(
+        std::env::consts::OS,
+        1,
+        Some((0, 0)),
+        None,
+        Ok(None),
+        Ok(false),
+    )
 }
 
 /// Collected inside the namespace, immediately before the process becomes Chromium.
@@ -225,6 +409,32 @@ pub(crate) fn worker_namespace_inode() -> io::Result<u64> {
     std::fs::metadata("/proc/self/ns/net").map(|namespace| namespace.ino())
 }
 
+/// What the launcher sends over the gate: the namespace it is about to exec Chromium in, or, from
+/// the wrapper outside, why netns-run could not make one.
+#[cfg(any(target_os = "linux", test))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum GateMessage {
+    Observation(Observation),
+    LaunchFailed { kind: String, message: String },
+}
+
+/// Gate directories this process holds open right now. Diagnostics never probe one of these: a
+/// launch may be waiting for its report on it.
+#[cfg(target_os = "linux")]
+static LIVE_GATES: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+#[cfg(target_os = "linux")]
+fn live_gates() -> std::sync::MutexGuard<'static, Vec<std::path::PathBuf>> {
+    LIVE_GATES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// The receipt the shared browser's gate is recorded under, in the worker's data directory.
+#[cfg(target_os = "linux")]
+pub(crate) const SHARED_RECEIPT: &str = "gate-dir";
+
 /// A private, one-shot gate between the worker and the launcher wrapper inside the namespace.
 /// The wrapper reports its namespace before exec and cannot start Chromium until `release`.
 #[cfg(target_os = "linux")]
@@ -241,18 +451,33 @@ pub(crate) struct GateReport {
     stream: tokio::net::UnixStream,
 }
 
+/// What a launch's gate learned first from a process of that launch.
+#[cfg(target_os = "linux")]
+pub(crate) enum GateOutcome {
+    Report(GateReport),
+    Refused(LaunchRefusal),
+}
+
 #[cfg(target_os = "linux")]
 impl ExecGate {
-    pub(crate) fn bind(data_dir: &Path) -> io::Result<Self> {
-        if let Some(path) = remove_recorded_gate(data_dir)? {
+    /// `receipt_name` is the file under `data_dir` that names this gate's directory, so one a
+    /// killed worker left behind can be found and removed: [`SHARED_RECEIPT`] for the shared
+    /// browser, `gate-dir.<id>` for each local Scrapling launch.
+    pub(crate) fn bind(data_dir: &Path, receipt_name: &str) -> io::Result<Self> {
+        let receipt = data_dir.join(receipt_name);
+        if let Some(path) = remove_recorded_gate_at(&receipt)? {
             return Err(io::Error::other(format!(
                 "recorded Chromium gate directory was left in place: {path}"
             )));
         }
         let home = checked_home()?;
+        if let Some(mask) = masked_in_namespace(&home) {
+            return Err(io::Error::other(format!(
+                "HOME is under {mask}, which Chromium's network namespace replaces with an empty private folder, so the launcher inside could not reach its gate"
+            )));
+        }
         let directory = create_gate_directory(&home)?;
         let path = directory.join("s");
-        let receipt = data_dir.join("gate-dir");
         if let Err(error) = write_gate_receipt(&receipt, &directory) {
             let _ = std::fs::remove_dir_all(&directory);
             return Err(error);
@@ -284,6 +509,7 @@ impl ExecGate {
             let _ = std::fs::remove_dir_all(&directory);
             return Err(error);
         }
+        live_gates().push(directory.clone());
         Ok(Self {
             directory,
             path,
@@ -296,31 +522,129 @@ impl ExecGate {
         &self.path
     }
 
+    /// Wait for the first report from a process of this launch. A connection is read only when
+    /// the kernel says its peer runs as this uid and descends from the wrapper this launch
+    /// spawned (`launcher` returns that pid once it is spawned); any other connection, such as a
+    /// stray probe, is closed unread and the gate keeps waiting.
     pub(crate) async fn receive_report(
         &self,
         worker_namespace_inode: u64,
-    ) -> io::Result<GateReport> {
-        let (mut stream, _) = self.listener.accept().await?;
-        let mut length = [0; 4];
-        stream.read_exact(&mut length).await?;
-        let length = u32::from_be_bytes(length) as usize;
-        if length == 0 || length > 64 * 1024 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "namespace launcher report has an invalid length",
-            ));
-        }
-        let mut bytes = vec![0; length];
-        stream.read_exact(&mut bytes).await?;
-        let observation: Observation = serde_json::from_slice(&bytes).map_err(|error| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("namespace launcher report is invalid: {error}"),
+        launcher: &(dyn Fn() -> Option<u32> + Sync),
+    ) -> io::Result<GateOutcome> {
+        loop {
+            let (stream, _) = self.listener.accept().await?;
+            if !admitted_peer(&stream, launcher) {
+                tracing::warn!(
+                    "a process outside this Chromium launch connected to its namespace gate; ignored"
+                );
+                continue;
+            }
+            let (message, stream) = tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                read_gate_message(stream),
             )
-        })?;
-        let status = NetworkConfinement::from_observation(observation, worker_namespace_inode);
-        Ok(GateReport { status, stream })
+            .await
+            .map_err(|_| {
+                io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "namespace launcher connected but sent no report",
+                )
+            })??;
+            return Ok(match message {
+                GateMessage::Observation(observation) => GateOutcome::Report(GateReport {
+                    status: NetworkConfinement::from_observation(
+                        observation,
+                        worker_namespace_inode,
+                    ),
+                    stream,
+                }),
+                GateMessage::LaunchFailed { kind, message } => {
+                    GateOutcome::Refused(classify_launcher_failure(&kind, &message))
+                }
+            });
+        }
     }
+}
+
+#[cfg(target_os = "linux")]
+async fn read_gate_message(
+    mut stream: tokio::net::UnixStream,
+) -> io::Result<(GateMessage, tokio::net::UnixStream)> {
+    let mut length = [0; 4];
+    stream.read_exact(&mut length).await?;
+    let length = u32::from_be_bytes(length) as usize;
+    if length == 0 || length > 64 * 1024 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "namespace launcher report has an invalid length",
+        ));
+    }
+    let mut bytes = vec![0; length];
+    stream.read_exact(&mut bytes).await?;
+    let message = serde_json::from_slice(&bytes).map_err(|error| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("namespace launcher report is invalid: {error}"),
+        )
+    })?;
+    Ok((message, stream))
+}
+
+/// Whether the kernel's credentials for a gate connection name a process of this launch.
+#[cfg(target_os = "linux")]
+fn admitted_peer(
+    stream: &tokio::net::UnixStream,
+    launcher: &(dyn Fn() -> Option<u32> + Sync),
+) -> bool {
+    let Some(root) = launcher() else {
+        return false;
+    };
+    let Ok(credentials) = stream.peer_cred() else {
+        return false;
+    };
+    // SAFETY: geteuid(2) cannot fail.
+    if credentials.uid() != unsafe { libc::geteuid() } {
+        return false;
+    }
+    let Some(pid) = credentials.pid().and_then(|pid| u32::try_from(pid).ok()) else {
+        return false;
+    };
+    descends_from(pid, root, proc_parent)
+}
+
+/// Walk parents from `pid` until `root` (true) or the top (false). The kernel gives a peer's pid
+/// in this process's pid namespace, where every process of the launch is visible.
+#[cfg(any(target_os = "linux", test))]
+fn descends_from(pid: u32, root: u32, parent_of: impl Fn(u32) -> Option<u32>) -> bool {
+    let mut current = pid;
+    for _ in 0..64 {
+        if current == root {
+            return true;
+        }
+        if current <= 1 {
+            return false;
+        }
+        match parent_of(current) {
+            Some(parent) if parent != current => current = parent,
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// The parent pid from `/proc/<pid>/stat`; the command name may hold spaces and parentheses, so
+/// the fields are read after its last `)`.
+#[cfg(any(target_os = "linux", test))]
+fn parent_from_stat(stat: &str) -> Option<u32> {
+    let after = &stat[stat.rfind(')')? + 1..];
+    let mut fields = after.split_ascii_whitespace();
+    let _state = fields.next()?;
+    fields.next()?.parse().ok()
+}
+
+#[cfg(target_os = "linux")]
+fn proc_parent(pid: u32) -> Option<u32> {
+    parent_from_stat(&std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)
 }
 
 #[cfg(target_os = "linux")]
@@ -336,6 +660,7 @@ impl Drop for ExecGate {
         let _ = std::fs::remove_file(&self.path);
         let _ = std::fs::remove_dir(&self.directory);
         let _ = std::fs::remove_file(&self.receipt);
+        live_gates().retain(|directory| directory != &self.directory);
     }
 }
 
@@ -394,7 +719,9 @@ fn create_gate_directory(home: &Path) -> io::Result<std::path::PathBuf> {
 #[cfg(target_os = "linux")]
 fn write_gate_receipt(receipt: &Path, directory: &Path) -> io::Result<()> {
     use std::io::Write;
-    let temporary = receipt.with_extension(format!("tmp-{}", std::process::id()));
+    let mut temporary = receipt.as_os_str().to_owned();
+    temporary.push(".tmp");
+    let temporary = std::path::PathBuf::from(temporary);
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -404,18 +731,49 @@ fn write_gate_receipt(receipt: &Path, directory: &Path) -> io::Result<()> {
     std::fs::rename(temporary, receipt)
 }
 
-/// Remove only the one gate directory named in this worker's receipt. Returns a path when it
-/// was retained because it failed a safety check or still had a live socket.
+/// Whether a file in the data directory is a gate receipt.
+#[cfg(any(target_os = "linux", test))]
+fn is_gate_receipt(name: &str) -> bool {
+    name == "gate-dir" || (name.starts_with("gate-dir.") && !name.ends_with(".tmp"))
+}
+
+/// Remove the gate directories named in this worker's receipts whose launch is over. Returns the
+/// paths retained because they failed a safety check or a process still listens on them.
 #[cfg(target_os = "linux")]
-pub(crate) fn remove_recorded_gate(data_dir: &Path) -> io::Result<Option<String>> {
+pub(crate) fn remove_recorded_gates(data_dir: &Path) -> io::Result<Vec<String>> {
+    let entries = match std::fs::read_dir(data_dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let mut retained = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        if !entry.file_name().to_str().is_some_and(is_gate_receipt) {
+            continue;
+        }
+        if let Some(path) = remove_recorded_gate_at(&entry.path())? {
+            retained.push(path);
+        }
+    }
+    Ok(retained)
+}
+
+/// Remove only the one gate directory named in `receipt`. It never connects to the socket: a
+/// launch of this process may be waiting on it, so a gate this process holds is left alone and
+/// any other is judged by whether the kernel lists a socket bound at its path.
+#[cfg(target_os = "linux")]
+fn remove_recorded_gate_at(receipt: &Path) -> io::Result<Option<String>> {
     use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
-    let receipt = data_dir.join("gate-dir");
-    let text = match std::fs::read_to_string(&receipt) {
+    let text = match std::fs::read_to_string(receipt) {
         Ok(text) => text,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
     let path = Path::new(text.trim());
+    if live_gates().iter().any(|live| live == path) {
+        return Ok(None);
+    }
     let home = match checked_home() {
         Ok(home) => home,
         Err(_) => return Ok(Some(text.trim().to_owned())),
@@ -449,10 +807,10 @@ pub(crate) fn remove_recorded_gate(data_dir: &Path) -> io::Result<Option<String>
     if entries.next().is_some() || entry.file_name() != "s" || !entry.file_type()?.is_socket() {
         return Ok(Some(path.display().to_string()));
     }
-    match std::os::unix::net::UnixStream::connect(entry.path()) {
-        Ok(_) => return Ok(Some(path.display().to_string())),
-        Err(error) if error.raw_os_error() == Some(libc::ECONNREFUSED) => {}
-        Err(_) => return Ok(Some(path.display().to_string())),
+    let bound = std::fs::read_to_string("/proc/net/unix")
+        .map(|table| unix_socket_bound(&table, &entry.path()));
+    if !matches!(bound, Ok(false)) {
+        return Ok(Some(path.display().to_string()));
     }
     std::fs::remove_file(entry.path())?;
     std::fs::remove_dir(path)?;
@@ -460,25 +818,43 @@ pub(crate) fn remove_recorded_gate(data_dir: &Path) -> io::Result<Option<String>
     Ok(None)
 }
 
+/// Whether `/proc/net/unix` lists a socket bound at `path`; its last column is the bound path.
+#[cfg(any(target_os = "linux", test))]
+fn unix_socket_bound(table: &str, path: &Path) -> bool {
+    let path = path.to_string_lossy();
+    table
+        .lines()
+        .skip(1)
+        .any(|row| row.split_ascii_whitespace().nth(7) == Some(path.as_ref()))
+}
+
+#[cfg(target_os = "linux")]
+fn send_gate_message(
+    gate_path: &Path,
+    message: &GateMessage,
+) -> io::Result<std::os::unix::net::UnixStream> {
+    use std::io::Write;
+    use std::os::unix::net::UnixStream;
+
+    let bytes = serde_json::to_vec(message)
+        .map_err(|error| io::Error::other(format!("serializing launcher report: {error}")))?;
+    let length = u32::try_from(bytes.len())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "launcher report is too large"))?;
+    let mut stream = UnixStream::connect(gate_path)?;
+    stream.set_write_timeout(Some(std::time::Duration::from_secs(5)))?;
+    stream.write_all(&length.to_be_bytes())?;
+    stream.write_all(&bytes)?;
+    Ok(stream)
+}
+
 /// Called by the internal exec wrapper after `netns-run` has made the namespace and before it
 /// replaces itself with Chromium.
 #[cfg(target_os = "linux")]
 pub(crate) fn report_and_wait(gate_path: &Path) -> io::Result<()> {
-    use std::io::{Read, Write};
-    use std::os::unix::net::UnixStream;
+    use std::io::Read;
 
     let observation = observe_current()?;
-    let bytes = serde_json::to_vec(&observation)
-        .map_err(|error| io::Error::other(format!("serializing launcher observation: {error}")))?;
-    let length = u32::try_from(bytes.len()).map_err(|_| {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            "launcher observation is too large",
-        )
-    })?;
-    let mut stream = UnixStream::connect(gate_path)?;
-    stream.write_all(&length.to_be_bytes())?;
-    stream.write_all(&bytes)?;
+    let mut stream = send_gate_message(gate_path, &GateMessage::Observation(observation))?;
     let mut answer = [0; 1];
     stream.read_exact(&mut answer)?;
     if answer[0] == 1 {
@@ -489,6 +865,26 @@ pub(crate) fn report_and_wait(gate_path: &Path) -> io::Result<()> {
             "worker refused the network namespace observation; Chromium was not started",
         ))
     }
+}
+
+/// Called by the wrapper outside the namespace when netns-run could not start Chromium, so the
+/// worker learns the failed step instead of only a closed pipe. Best effort: a worker that has
+/// stopped waiting simply never reads it.
+#[cfg(target_os = "linux")]
+pub(crate) fn report_launch_failure(gate_path: &Path, error: &io::Error) {
+    let kind = match error.kind() {
+        io::ErrorKind::PermissionDenied => "permission_denied",
+        io::ErrorKind::InvalidInput => "invalid_input",
+        io::ErrorKind::Unsupported => "unsupported",
+        _ => "setup",
+    };
+    let _ = send_gate_message(
+        gate_path,
+        &GateMessage::LaunchFailed {
+            kind: kind.to_string(),
+            message: error.to_string(),
+        },
+    );
 }
 
 #[cfg(target_os = "linux")]
@@ -617,11 +1013,11 @@ mod tests {
         let listener = std::os::unix::net::UnixListener::bind(stale.join("s")).unwrap();
         drop(listener);
         std::fs::write(data.join("gate-dir"), format!("{}\n", stale.display())).unwrap();
-        assert_eq!(remove_recorded_gate(&data).unwrap(), None);
+        assert!(remove_recorded_gates(&data).unwrap().is_empty());
         assert!(!stale.exists());
 
         let unrecorded = create_gate_directory(&home).unwrap();
-        assert_eq!(remove_recorded_gate(&data).unwrap(), None);
+        assert!(remove_recorded_gates(&data).unwrap().is_empty());
         assert!(unrecorded.is_dir());
         std::fs::remove_dir(unrecorded).unwrap();
         std::fs::remove_dir_all(data).unwrap();
@@ -677,8 +1073,8 @@ mod tests {
         let listener = std::os::unix::net::UnixListener::bind(live.join("s")).unwrap();
         std::fs::write(data.join("gate-dir"), format!("{}\n", live.display())).unwrap();
         assert_eq!(
-            remove_recorded_gate(&data).unwrap().as_deref(),
-            Some(live.to_str().unwrap())
+            remove_recorded_gates(&data).unwrap(),
+            vec![live.to_str().unwrap().to_owned()]
         );
         drop(listener);
         std::fs::remove_file(live.join("s")).unwrap();
@@ -690,8 +1086,8 @@ mod tests {
         std::fs::write(extra.join("extra"), b"keep").unwrap();
         std::fs::write(data.join("gate-dir"), format!("{}\n", extra.display())).unwrap();
         assert_eq!(
-            remove_recorded_gate(&data).unwrap().as_deref(),
-            Some(extra.to_str().unwrap())
+            remove_recorded_gates(&data).unwrap(),
+            vec![extra.to_str().unwrap().to_owned()]
         );
         drop(std::fs::remove_file(extra.join("s")));
         std::fs::remove_file(extra.join("extra")).unwrap();
@@ -702,8 +1098,8 @@ mod tests {
         std::fs::set_permissions(&wrong_mode, std::fs::Permissions::from_mode(0o750)).unwrap();
         std::fs::write(data.join("gate-dir"), format!("{}\n", wrong_mode.display())).unwrap();
         assert_eq!(
-            remove_recorded_gate(&data).unwrap().as_deref(),
-            Some(wrong_mode.to_str().unwrap())
+            remove_recorded_gates(&data).unwrap(),
+            vec![wrong_mode.to_str().unwrap().to_owned()]
         );
         std::fs::remove_file(wrong_mode.join("s")).unwrap();
         std::fs::set_permissions(&wrong_mode, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -715,35 +1111,78 @@ mod tests {
     fn launcher_prerequisites_fail_closed_for_known_unsupported_hosts() {
         let no_caps = Some((0, 0));
         assert!(
-            launcher_prerequisite_issue_for("macos", 501, no_caps, Some(1), Ok(None))
+            launcher_prerequisite_issue_for("macos", 501, no_caps, Some(1), Ok(None), Ok(false))
                 .unwrap()
                 .contains("requires Linux")
         );
         assert!(
-            launcher_prerequisite_issue_for("linux", 0, no_caps, Some(1), Ok(None))
+            launcher_prerequisite_issue_for("linux", 0, no_caps, Some(1), Ok(None), Ok(false))
                 .unwrap()
                 .contains("root")
         );
         assert!(
-            launcher_prerequisite_issue_for("linux", 1000, Some((0, 1)), Some(1), Ok(None))
-                .unwrap()
-                .contains("capabilities")
+            launcher_prerequisite_issue_for(
+                "linux",
+                1000,
+                Some((0, 1)),
+                Some(1),
+                Ok(None),
+                Ok(false)
+            )
+            .unwrap()
+            .contains("capabilities")
         );
-        assert!(launcher_prerequisite_issue_for("linux", 1000, None, Some(1), Ok(None)).is_some());
-        assert!(launcher_prerequisite_issue_for("linux", 1000, no_caps, None, Ok(None)).is_some());
         assert!(
-            launcher_prerequisite_issue_for("linux", 1000, no_caps, Some(0), Ok(None))
+            launcher_prerequisite_issue_for("linux", 1000, None, Some(1), Ok(None), Ok(false))
+                .is_some()
+        );
+        assert!(
+            launcher_prerequisite_issue_for("linux", 1000, no_caps, None, Ok(None), Ok(false))
+                .is_some()
+        );
+        assert!(
+            launcher_prerequisite_issue_for("linux", 1000, no_caps, Some(0), Ok(None), Ok(false))
                 .unwrap()
                 .contains("disables user namespaces")
         );
         assert!(
-            launcher_prerequisite_issue_for("linux", 1000, no_caps, Some(1), Ok(Some(false)))
-                .unwrap()
-                .contains("disables unprivileged user namespaces")
+            launcher_prerequisite_issue_for(
+                "linux",
+                1000,
+                no_caps,
+                Some(1),
+                Ok(Some(false)),
+                Ok(false)
+            )
+            .unwrap()
+            .contains("disables unprivileged user namespaces")
         );
         assert_eq!(
-            launcher_prerequisite_issue_for("linux", 1000, no_caps, Some(1), Ok(Some(true))),
+            launcher_prerequisite_issue_for(
+                "linux",
+                1000,
+                no_caps,
+                Some(1),
+                Ok(Some(true)),
+                Ok(false)
+            ),
             None
+        );
+        assert!(
+            launcher_prerequisite_issue_for("linux", 1000, no_caps, Some(1), Ok(None), Ok(true))
+                .unwrap()
+                .contains("apparmor_restrict_unprivileged_userns=1")
+        );
+        assert!(
+            launcher_prerequisite_issue_for(
+                "linux",
+                1000,
+                no_caps,
+                Some(1),
+                Ok(None),
+                Err("unreadable".to_string())
+            )
+            .is_some()
         );
     }
 
@@ -886,5 +1325,192 @@ mod tests {
         assert!(!result.active);
         assert!(result.interfaces.is_empty());
         assert_eq!(result.reason.as_deref(), Some("not running"));
+    }
+
+    #[test]
+    fn apparmor_restriction_is_reported_only_for_an_unconfined_worker() {
+        assert_eq!(apparmor_restricts_for(None, None), Ok(false));
+        assert_eq!(
+            apparmor_restricts_for(Some("0\n"), Some("unconfined\n")),
+            Ok(false)
+        );
+        assert_eq!(
+            apparmor_restricts_for(Some("1\n"), Some("unconfined\n")),
+            Ok(true)
+        );
+        assert_eq!(apparmor_restricts_for(Some("1\n"), None), Ok(true));
+        assert_eq!(
+            apparmor_restricts_for(Some("1\n"), Some("browser-worker (enforce)\n")),
+            Ok(false)
+        );
+        assert!(apparmor_restricts_for(Some("yes"), None).is_err());
+    }
+
+    #[test]
+    fn launcher_failures_tell_creation_refused_from_not_loopback_only() {
+        let created = classify_launcher_failure(
+            "setup",
+            "the namespace could not be made: writing /proc/self/uid_map: Operation not permitted (os error 1)",
+        );
+        assert_eq!(
+            created.to_string(),
+            "namespace creation refused: the namespace could not be made: writing <path> Operation not permitted (os error 1)"
+        );
+        let refused = classify_launcher_failure(
+            "setup",
+            "the namespace could not be made: the process that reported it ready was refused: interface eth0 is up; it and the namespace were stopped before the child started",
+        );
+        assert_eq!(
+            refused.to_string(),
+            "namespace not loopback-only: netns-run refused the namespace: interface eth0 is up"
+        );
+        let root = classify_launcher_failure("permission_denied", "it runs as root");
+        assert!(
+            matches!(root, LaunchRefusal::CreationRefused { .. }),
+            "{root:?}"
+        );
+        assert_eq!(
+            LaunchRefusal::NotLoopbackOnly("route uses interface eth0".to_string()).to_string(),
+            "namespace not loopback-only: route uses interface eth0"
+        );
+        let long = classify_launcher_failure("setup", &format!("step: {}", "x".repeat(1000)));
+        assert!(long.to_string().len() < 400, "{long}");
+    }
+
+    #[test]
+    fn gate_peers_must_descend_from_the_launch_wrapper() {
+        let parents = std::collections::HashMap::from([(40, 30), (30, 20), (20, 1), (50, 1)]);
+        let parent_of = |pid: u32| parents.get(&pid).copied();
+        assert!(descends_from(40, 20, parent_of));
+        assert!(descends_from(20, 20, parent_of));
+        assert!(!descends_from(50, 20, parent_of));
+        assert!(!descends_from(40, 99, parent_of));
+        assert!(!descends_from(7, 20, |_| None));
+        assert_eq!(
+            parent_from_stat("123 (a) b (c)) S 77 123 123 0 -1"),
+            Some(77)
+        );
+        assert_eq!(parent_from_stat("garbage"), None);
+    }
+
+    #[test]
+    fn a_bound_socket_is_found_by_path_without_connecting() {
+        let table = "Num       RefCount Protocol Flags    Type St Inode Path\n\
+                     0000000000000000: 00000002 00000000 00010000 0001 01 12345 /home/u/.iii-gate.abcdef/s\n\
+                     0000000000000000: 00000002 00000000 00000000 0001 03 12346\n";
+        assert!(unix_socket_bound(
+            table,
+            Path::new("/home/u/.iii-gate.abcdef/s")
+        ));
+        assert!(!unix_socket_bound(
+            table,
+            Path::new("/home/u/.iii-gate.zzzzzz/s")
+        ));
+        assert!(is_gate_receipt("gate-dir"));
+        assert!(is_gate_receipt("gate-dir.s-0123"));
+        assert!(!is_gate_receipt("gate-dir.s-0123.tmp"));
+        assert!(!is_gate_receipt("profile"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn folders_under_namespace_masks_are_refused() {
+        assert_eq!(
+            masked_in_namespace(Path::new("/tmp/browser-data/profile")),
+            Some("/tmp")
+        );
+        assert_eq!(
+            masked_in_namespace(Path::new("/dev/shm/x")),
+            Some("/dev/shm")
+        );
+        assert!(masked_in_namespace(Path::new("/var/run/x")).is_some());
+        assert_eq!(
+            masked_in_namespace(Path::new("/home/someone/.local/share")),
+            None
+        );
+        assert!(
+            masked_folder_issue("the data directory", Path::new("/tmp/data"))
+                .unwrap()
+                .contains("/tmp")
+        );
+    }
+
+    #[test]
+    fn gate_messages_round_trip_and_refuse_unknown_fields() {
+        let failed = GateMessage::LaunchFailed {
+            kind: "setup".to_string(),
+            message: "the namespace could not be made: no".to_string(),
+        };
+        let bytes = serde_json::to_vec(&failed).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<GateMessage>(&bytes).unwrap(),
+            failed
+        );
+        let observed = GateMessage::Observation(observation(&[("lo", true, true)], &["lo"]));
+        let bytes = serde_json::to_vec(&observed).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<GateMessage>(&bytes).unwrap(),
+            observed
+        );
+        assert!(
+            serde_json::from_str::<GateMessage>(
+                r#"{"launch_failed":{"kind":"a","message":"b","x":1}}"#
+            )
+            .is_err()
+        );
+    }
+
+    /// The doctor-during-launch case: diagnostics must leave a live gate alone, and a connection
+    /// from outside the launch (here the test process, which does not descend from the launcher)
+    /// must never take the launch's one report.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn diagnostics_and_stray_connections_never_take_the_launch_report() {
+        use std::io::Write;
+        let data = std::env::temp_dir().join(format!("browser-gate-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&data).unwrap();
+        let gate = ExecGate::bind(&data, SHARED_RECEIPT).unwrap();
+        assert!(remove_recorded_gates(&data).unwrap().is_empty());
+        assert!(gate.path().exists(), "diagnostics removed a live gate");
+
+        let mut stray = std::os::unix::net::UnixStream::connect(gate.path()).unwrap();
+        let frame = serde_json::to_vec(&GateMessage::LaunchFailed {
+            kind: "setup".to_string(),
+            message: "stray: not from the launch".to_string(),
+        })
+        .unwrap();
+        stray
+            .write_all(&(frame.len() as u32).to_be_bytes())
+            .unwrap();
+        stray.write_all(&frame).unwrap();
+
+        let script = "import json,socket,struct,sys\n\
+            s=socket.socket(socket.AF_UNIX)\n\
+            s.connect(sys.argv[1])\n\
+            b=json.dumps({'launch_failed':{'kind':'setup','message':'launcher step: from the launch'}}).encode()\n\
+            s.sendall(struct.pack('>I',len(b))+b)\n\
+            s.recv(1)\n";
+        let mut launcher = std::process::Command::new("python3")
+            .args(["-c", script])
+            .arg(gate.path())
+            .spawn()
+            .expect("python3 stands in for the launch wrapper");
+        let launcher_pid = launcher.id();
+        let outcome = gate
+            .receive_report(0, &move || Some(launcher_pid))
+            .await
+            .expect("the launch's report");
+        match outcome {
+            GateOutcome::Refused(refusal) => assert_eq!(
+                refusal.to_string(),
+                "namespace creation refused: launcher step: from the launch"
+            ),
+            GateOutcome::Report(_) => panic!("expected the launcher's failure report"),
+        }
+        drop(gate);
+        let _ = launcher.wait();
+        drop(stray);
+        assert!(remove_recorded_gates(&data).unwrap().is_empty());
+        std::fs::remove_dir_all(data).unwrap();
     }
 }

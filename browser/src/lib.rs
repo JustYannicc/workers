@@ -7,6 +7,8 @@ pub mod chromium;
 pub mod chromium_launcher;
 pub mod config;
 pub mod configuration;
+#[cfg(target_os = "linux")]
+pub(crate) mod confined_launch;
 pub mod deadline;
 pub mod events;
 pub mod functions;

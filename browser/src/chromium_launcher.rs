@@ -10,10 +10,29 @@ use std::process::ExitCode;
 use std::path::PathBuf;
 
 #[cfg(any(target_os = "linux", test))]
+#[derive(Clone)]
 pub(crate) struct ProcessWrapper {
     pub executable: PathBuf,
     pub args: Vec<OsString>,
     pub inherited_fds: Vec<(netns_run::RawFd, netns_run::RawFd)>,
+}
+
+#[cfg(target_os = "linux")]
+impl ProcessWrapper {
+    /// The whole wrapper command line, Chromium's executable and arguments after `--`.
+    pub(crate) fn command_line(
+        &self,
+        chromium: &Path,
+        chromium_args: impl IntoIterator<Item = OsString>,
+    ) -> Vec<OsString> {
+        let mut argv = Vec::with_capacity(self.args.len() + 3);
+        argv.push(self.executable.clone().into_os_string());
+        argv.extend(self.args.iter().cloned());
+        argv.push("--".into());
+        argv.push(chromium.as_os_str().to_owned());
+        argv.extend(chromium_args);
+        argv
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -58,6 +77,8 @@ pub(crate) fn process_wrapper(
             gate_path.as_os_str().to_owned(),
             "--dynamic-fd".into(),
             CONTROL_FD.to_string().into(),
+            "--worker-pid".into(),
+            std::process::id().to_string().into(),
         ],
         inherited_fds: vec![(control_fd, CONTROL_FD)],
     })
@@ -75,10 +96,11 @@ fn run_wrapper(args: Vec<OsString>) -> ExitCode {
         use std::os::fd::RawFd;
         use std::path::PathBuf;
 
-        let parsed = (|| -> Result<(PathBuf, RawFd, Vec<OsString>), String> {
+        let parsed = (|| -> Result<(PathBuf, RawFd, u32, Vec<OsString>), String> {
             let mut args = args.into_iter();
             let mut gate_path = None;
             let mut dynamic_fd = None;
+            let mut worker_pid = None;
             let mut chromium_args = None;
             while let Some(arg) = args.next() {
                 match arg.to_str() {
@@ -107,6 +129,17 @@ fn run_wrapper(args: Vec<OsString>) -> ExitCode {
                         }
                         dynamic_fd = Some(fd);
                     }
+                    Some("--worker-pid") => {
+                        if worker_pid.is_some() {
+                            return Err("duplicate --worker-pid".to_string());
+                        }
+                        let pid = args
+                            .next()
+                            .and_then(|value| value.to_str().and_then(|v| v.parse::<u32>().ok()))
+                            .filter(|pid| *pid > 1)
+                            .ok_or_else(|| "--worker-pid must be a process id".to_string())?;
+                        worker_pid = Some(pid);
+                    }
                     Some("--") => {
                         chromium_args = Some(args.collect::<Vec<_>>());
                         break;
@@ -116,6 +149,7 @@ fn run_wrapper(args: Vec<OsString>) -> ExitCode {
             }
             let gate_path = gate_path.ok_or_else(|| "missing --gate-path".to_string())?;
             let dynamic_fd = dynamic_fd.ok_or_else(|| "missing --dynamic-fd".to_string())?;
+            let worker_pid = worker_pid.ok_or_else(|| "missing --worker-pid".to_string())?;
             if !gate_path.is_absolute() {
                 return Err("--gate-path must be absolute".to_string());
             }
@@ -124,16 +158,26 @@ fn run_wrapper(args: Vec<OsString>) -> ExitCode {
             if chromium_args.is_empty() {
                 return Err("missing Chromium executable".to_string());
             }
-            Ok((gate_path, dynamic_fd, chromium_args))
+            Ok((gate_path, dynamic_fd, worker_pid, chromium_args))
         })();
 
-        let (gate_path, dynamic_fd, chromium_args) = match parsed {
+        let (gate_path, dynamic_fd, worker_pid, chromium_args) = match parsed {
             Ok(parsed) => parsed,
             Err(error) => {
                 eprintln!("browser: invalid namespace launch request: {error}");
                 return ExitCode::from(70);
             }
         };
+        // Die with the worker, not only at Chromium's pipe EOF: netns-run's own processes get
+        // SIGKILL when this one ends, which takes the whole namespace with them.
+        if let Err(error) = watch_worker(worker_pid) {
+            eprintln!("browser: {error}");
+            crate::network_confinement::report_launch_failure(
+                &gate_path,
+                &std::io::Error::other(format!("the launcher could not watch the worker: {error}")),
+            );
+            return ExitCode::from(70);
+        }
         let executable = match std::env::current_exe() {
             Ok(executable) => executable,
             Err(error) => {
@@ -145,7 +189,7 @@ fn run_wrapper(args: Vec<OsString>) -> ExitCode {
         argv.push(executable.into_os_string());
         argv.push(EXEC_MODE.into());
         argv.push("--gate-path".into());
-        argv.push(gate_path.into_os_string());
+        argv.push(gate_path.clone().into_os_string());
         argv.push("--".into());
         argv.extend(chromium_args);
 
@@ -157,6 +201,7 @@ fn run_wrapper(args: Vec<OsString>) -> ExitCode {
         match netns_run::run(&spec, &argv, &[]) {
             Ok(status) => netns_run::exit_code(status),
             Err(error) => {
+                crate::network_confinement::report_launch_failure(&gate_path, &error);
                 let may_have_run = netns_run::may_have_run(&error);
                 eprintln!(
                     "browser: network namespace launch failed{}: {error}",
@@ -170,6 +215,70 @@ fn run_wrapper(args: Vec<OsString>) -> ExitCode {
             }
         }
     }
+}
+
+/// End this wrapper with SIGKILL as soon as the worker process exits, however it exits.
+///
+/// `PR_SET_PDEATHSIG` would fire when the worker *thread* that spawned the wrapper exits, which a
+/// pooled runtime thread may do while Chromium should keep running, so the wrapper holds a pidfd
+/// of the worker process instead. The worker's pid is checked to still be this process's parent
+/// after the pidfd is open, so a pid reused after the worker died is never watched.
+#[cfg(target_os = "linux")]
+fn watch_worker(worker_pid: u32) -> Result<(), String> {
+    use std::os::fd::{FromRawFd, OwnedFd};
+
+    let pid = libc::pid_t::try_from(worker_pid).map_err(|_| "worker pid is out of range")?;
+    // SAFETY: pidfd_open(2) takes a pid and flags and returns a new descriptor or -1.
+    let raw = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
+    let pidfd = if raw >= 0 {
+        // SAFETY: the kernel just returned this descriptor, owned from here on.
+        Some(unsafe { OwnedFd::from_raw_fd(raw as std::os::fd::RawFd) })
+    } else {
+        let error = std::io::Error::last_os_error();
+        if error.raw_os_error() != Some(libc::ENOSYS) {
+            return Err(format!("cannot watch the worker process: {error}"));
+        }
+        None
+    };
+    // SAFETY: getppid(2) cannot fail.
+    if unsafe { libc::getppid() } != pid {
+        return Err("the worker that started this launcher has already exited".to_string());
+    }
+    std::thread::Builder::new()
+        .name("worker-watch".to_string())
+        .spawn(move || {
+            use std::os::fd::AsRawFd;
+            match pidfd {
+                Some(pidfd) => loop {
+                    let mut poll = libc::pollfd {
+                        fd: pidfd.as_raw_fd(),
+                        events: libc::POLLIN,
+                        revents: 0,
+                    };
+                    // SAFETY: one valid pollfd; -1 waits until the worker exits.
+                    let ready = unsafe { libc::poll(&mut poll, 1, -1) };
+                    if ready > 0 {
+                        break;
+                    }
+                    if ready < 0
+                        && std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR)
+                    {
+                        break;
+                    }
+                },
+                // Kernels before 5.3 have no pidfd: watch for this process being reparented.
+                // SAFETY: getppid(2) cannot fail.
+                None => {
+                    while unsafe { libc::getppid() } == pid {
+                        std::thread::sleep(std::time::Duration::from_millis(250));
+                    }
+                }
+            }
+            // SAFETY: kill(2) of this very process; netns-run's processes follow it.
+            unsafe { libc::kill(libc::getpid(), libc::SIGKILL) };
+        })
+        .map_err(|error| format!("cannot start the worker watch: {error}"))?;
+    Ok(())
 }
 
 fn run_exec(args: Vec<OsString>) -> ExitCode {

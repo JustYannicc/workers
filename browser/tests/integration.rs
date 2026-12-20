@@ -22,6 +22,13 @@ use tokio::time::{sleep, timeout};
 #[path = "support/private_home.rs"]
 mod private_home;
 
+/// Where tests keep files Chromium must also see: under the build's target directory, never
+/// the system temporary folder, which Chromium's network namespace replaces with an empty
+/// private one. The suite runs with `TMPDIR` unset to prove the worker does not rely on it.
+fn scratch_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+}
+
 struct Harness {
     iii: Child,
     worker: Child,
@@ -938,7 +945,7 @@ const GATE_SUFFIX_BYTES: usize = "/.iii-gate.XXXXXX/s".len();
 fn short_private_home() -> Option<std::path::PathBuf> {
     use std::os::unix::fs::DirBuilderExt;
     let id = uuid::Uuid::new_v4().simple().to_string();
-    let home = std::env::temp_dir().join(format!("h.{}", &id[..8]));
+    let home = scratch_root().join(format!("h.{}", &id[..8]));
     std::fs::DirBuilder::new().mode(0o700).create(&home).ok()?;
     let length = home.as_os_str().len() + GATE_SUFFIX_BYTES;
     assert!(
@@ -1012,7 +1019,7 @@ async fn boot_with_log(
         .ok()?
         .port();
     let engine_ws = format!("ws://127.0.0.1:{port}");
-    let config_path = std::env::temp_dir().join(format!(
+    let config_path = scratch_root().join(format!(
         "browser-integration-{}.yaml",
         uuid::Uuid::new_v4().simple()
     ));
@@ -1035,7 +1042,7 @@ async fn boot_with_log(
     // under its own cwd, and a value one lane registers (the Lightpanda seed)
     // would otherwise outlive the run in the package dir and be handed to
     // every later boot ahead of that boot's own seed.
-    let data_dir = std::env::temp_dir().join(format!(
+    let data_dir = scratch_root().join(format!(
         "browser-integration-data-{}",
         uuid::Uuid::new_v4().simple()
     ));
@@ -1331,7 +1338,7 @@ async fn chromium_profile_survives_browser_restart_under_worker_data_dir() {
         parsed.host_str().expect("profile page host"),
         parsed.port_or_known_default().expect("profile page port")
     );
-    let long_data_dir = std::env::temp_dir()
+    let long_data_dir = scratch_root()
         .join(format!("browser-profile-{}", "x".repeat(180)))
         .join("data/browser");
     let seed = format!(
@@ -1514,7 +1521,7 @@ async fn tabs_incognito_soft_errors_and_clear_browser_data() {
     assert_eq!(evaluated["ok"], true, "{evaluated}");
 
     // The worker's own back/forward stack: two local pages, then back.
-    let pages_dir = std::env::temp_dir().join(format!(
+    let pages_dir = scratch_root().join(format!(
         "browser-integration-pages-{}",
         uuid::Uuid::new_v4().simple()
     ));
@@ -1687,7 +1694,7 @@ async fn live_frames_keep_flowing_across_tabs() {
     };
 
     // A page that repaints every 50ms, so Chromium emits a steady screencast.
-    let pages_dir = std::env::temp_dir().join(format!(
+    let pages_dir = scratch_root().join(format!(
         "browser-integration-anim-{}",
         uuid::Uuid::new_v4().simple()
     ));
@@ -3933,7 +3940,7 @@ async fn idle_and_expired_tabs_go_on_their_own_deadlines() {
 async fn doctor_is_not_ok_when_the_executable_prints_no_version() {
     use std::os::unix::fs::PermissionsExt;
 
-    let wrapper = std::env::temp_dir().join(format!(
+    let wrapper = scratch_root().join(format!(
         "browser-integration-wrapper-{}.sh",
         uuid::Uuid::new_v4().simple()
     ));
@@ -5686,14 +5693,28 @@ async fn chromium_forward_lifecycle_cleans_up_after_dispose_crash_and_worker_exi
     std::fs::remove_dir(receipt).expect("remove the test obstruction");
     eprintln!("namespace gate failure: launch refused, no descendants, diagnostics agree");
 
-    let disposed = integration_call(
+    // Diagnostics while a launch waits on its gate: doctor must never take the launch's one
+    // report, so the launch succeeds however many doctor calls overlap it.
+    let start = integration_call(
         &client,
         "browser::sessions::start",
         json!({ "url": page.url.clone() }),
         60_000,
-    )
-    .await
-    .expect("start a browser for dispose cleanup");
+    );
+    tokio::pin!(start);
+    let mut overlapping_doctors = 0usize;
+    let disposed = loop {
+        tokio::select! {
+            started = &mut start => break started,
+            doctor = integration_call(&client, "browser::doctor", json!({}), 10_000) => {
+                doctor.expect("doctor during a launch");
+                overlapping_doctors += 1;
+            }
+        }
+    }
+    .expect("start a browser for dispose cleanup while doctor runs");
+    eprintln!("doctor calls completed while the launch ran: {overlapping_doctors}");
+    proof_marker("doctor-during-launch-keeps-the-gate");
     let disposed_id = disposed["session_id"]
         .as_str()
         .expect("session id")
@@ -6611,4 +6632,512 @@ fn interface_index(name: &str) -> Option<u32> {
     // SAFETY: `name` is NUL-terminated and remains alive for the call.
     let index = unsafe { libc::if_nametoindex(name.as_ptr()) };
     (index != 0).then_some(index)
+}
+
+/// A page whose `/` is answered only after `release` fires, so a test can look at the browser
+/// that is loading it. Every other path is answered with an empty 404 at once.
+fn serve_held_page(html: String) -> (String, std::sync::mpsc::Sender<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind held page");
+    let address = listener.local_addr().expect("held page address");
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        let mut released = Some(released);
+        for stream in listener.incoming().flatten() {
+            let mut stream = stream;
+            let mut buffer = [0u8; 4096];
+            let read = stream.read(&mut buffer).unwrap_or(0);
+            let request = String::from_utf8_lossy(&buffer[..read]).into_owned();
+            let response = if request.starts_with("GET / ") {
+                if let Some(released) = released.take() {
+                    let _ = released.recv_timeout(Duration::from_secs(60));
+                }
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{html}",
+                    html.len()
+                )
+            } else {
+                "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    .to_string()
+            };
+            let _ = stream.write_all(response.as_bytes());
+        }
+    });
+    (format!("http://{address}/"), release)
+}
+
+/// A listener on every address that counts connections and answers 403.
+async fn counting_listener() -> (u16, Arc<AtomicUsize>, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("0.0.0.0:0")
+        .await
+        .expect("bind counting listener");
+    let port = listener.local_addr().unwrap().port();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hit_count = hits.clone();
+    let task = tokio::spawn(async move {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            hit_count.fetch_add(1, Ordering::Relaxed);
+            let mut request = [0u8; 2048];
+            let _ = stream.read(&mut request).await;
+            let _ = stream
+                .write_all(
+                    b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .await;
+        }
+    });
+    (port, hits, task)
+}
+
+#[cfg(target_os = "linux")]
+fn network_namespace_inode(pid: u32) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(format!("/proc/{pid}/ns/net"))
+        .unwrap_or_else(|error| panic!("read the network namespace of {pid}: {error}"))
+        .ino()
+}
+
+/// Every Chromium browser process (not a subprocess) under the worker.
+#[cfg(target_os = "linux")]
+fn chromium_browser_processes(worker_pid: u32) -> Vec<u32> {
+    let binary = chromium_binary().expect("Chromium executable");
+    descendant_process_ids(worker_pid)
+        .into_iter()
+        .filter(|pid| {
+            let args = process_arguments(*pid);
+            args.first()
+                .is_some_and(|program| std::path::Path::new(program) == binary)
+                && !args.iter().any(|arg| arg.starts_with("--type="))
+                && std::fs::read_link(format!("/proc/{pid}/exe")).is_ok_and(|exe| exe == binary)
+        })
+        .collect()
+}
+
+/// The kernel's view of one Chromium: another network namespace than the worker's, no route
+/// but loopback, one listener (the filter's forwarded port), the DevTools pipe and no TCP
+/// debugging port, a non-root uid without capabilities.
+#[cfg(target_os = "linux")]
+fn assert_process_confined(worker_pid: u32, pid: u32) {
+    assert_ne!(
+        network_namespace_inode(pid),
+        network_namespace_inode(worker_pid),
+        "Chromium shares the worker's network namespace"
+    );
+    let routes = std::fs::read_to_string(format!("/proc/{pid}/net/route"))
+        .expect("read Chromium's IPv4 routes");
+    for row in routes.lines().skip(1) {
+        assert_eq!(
+            row.split_ascii_whitespace().next(),
+            Some("lo"),
+            "Chromium has a route off loopback: {row}"
+        );
+    }
+    let arguments = process_arguments(pid);
+    assert!(
+        arguments
+            .iter()
+            .any(|argument| argument == "--remote-debugging-pipe"),
+        "{arguments:?}"
+    );
+    assert!(
+        !arguments
+            .iter()
+            .any(|argument| argument.starts_with("--remote-debugging-port")),
+        "{arguments:?}"
+    );
+    let proxy = arguments
+        .iter()
+        .find_map(|argument| argument.strip_prefix("--proxy-server="))
+        .expect("Chromium proxy argument");
+    let proxy_port = url::Url::parse(proxy)
+        .expect("Chromium proxy URL")
+        .port()
+        .expect("Chromium proxy port");
+    assert_eq!(
+        listening_tcp_ports(pid),
+        std::collections::BTreeSet::from([proxy_port]),
+        "Chromium TCP listeners"
+    );
+    let status =
+        std::fs::read_to_string(format!("/proc/{pid}/status")).expect("read Chromium status");
+    let uid = status
+        .lines()
+        .find_map(|line| line.strip_prefix("Uid:"))
+        .and_then(|ids| ids.split_ascii_whitespace().nth(1))
+        .and_then(|uid| uid.parse::<u32>().ok())
+        .expect("Chromium effective uid");
+    assert_ne!(uid, 0, "Chromium runs as root");
+    for capability in ["CapEff:", "CapPrm:"] {
+        let value = status
+            .lines()
+            .find_map(|line| line.strip_prefix(capability))
+            .expect("Chromium capability status")
+            .trim();
+        assert_eq!(u64::from_str_radix(value, 16).unwrap(), 0, "{capability}");
+    }
+}
+
+/// Finding: a file staged for `browser::upload` must be readable by the confined Chromium.
+/// The namespace masks `/tmp`, so staging goes under the worker's data directory.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn upload_staging_is_visible_to_the_confined_chromium() {
+    if which::which("iii").is_err() || !chromium_present() {
+        eprintln!("skipping: an iii executable and Chromium are required");
+        return;
+    }
+    if !private_home::in_child() {
+        return;
+    }
+    print_chromium_under_test();
+    let page = serve_html_until_dropped(
+        "<!doctype html><title>waiting</title><input id=f type=file>\
+         <script>document.getElementById('f').addEventListener('change', async (event) => {\
+         document.title = 'read:' + await event.target.files[0].text(); });</script>",
+    )
+    .await;
+    let authority = format!("127.0.0.1:{}", page.port);
+    let seed = format!(
+        "browser:\n  allow_host_networks:\n    - {}\n",
+        serde_json::to_string(&authority).unwrap()
+    );
+    let Some(h) = boot_seeded(&seed).await else {
+        eprintln!("skipping: the browser integration harness could not start");
+        return;
+    };
+    let client = register_worker(&h.engine_ws, InitOptions::default());
+    for incognito in [false, true] {
+        let opened = integration_call(
+            &client,
+            "browser::sessions::start",
+            json!({ "url": page.url.clone(), "incognito": incognito }),
+            60_000,
+        )
+        .await
+        .expect("open the upload page");
+        let session_id = opened["session_id"]
+            .as_str()
+            .expect("session id")
+            .to_string();
+        use base64::Engine as _;
+        let uploaded = integration_call(
+            &client,
+            "browser::upload",
+            json!({
+                "session_id": session_id,
+                "selector": "#f",
+                "files": [{
+                    "name": "note.txt",
+                    "data": base64::engine::general_purpose::STANDARD.encode("confined upload"),
+                }],
+            }),
+            30_000,
+        )
+        .await
+        .expect("upload a file");
+        assert_eq!(uploaded["attached"], 1, "{uploaded}");
+        let title = timeout(Duration::from_secs(20), async {
+            loop {
+                let evaluated = integration_call(
+                    &client,
+                    "browser::evaluate",
+                    json!({ "session_id": session_id, "expression": "document.title" }),
+                    10_000,
+                )
+                .await
+                .expect("read the page title");
+                if evaluated["value"] != "waiting" {
+                    break evaluated["value"].clone();
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the page never read the uploaded file");
+        assert_eq!(title, "read:confined upload", "incognito={incognito}");
+        integration_call(
+            &client,
+            "browser::sessions::stop",
+            json!({ "session_id": session_id }),
+            15_000,
+        )
+        .await
+        .expect("close the upload tab");
+    }
+    proof_marker("upload-staging-visible-to-chromium");
+    client.shutdown_async().await;
+}
+
+/// Finding: an incognito download must land where the worker can see it, under its data
+/// directory, not in the private `/tmp` of Chromium's namespace.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn an_incognito_download_lands_under_the_worker_data_directory() {
+    if which::which("iii").is_err() || !chromium_present() {
+        eprintln!("skipping: an iii executable and Chromium are required");
+        return;
+    }
+    if !private_home::in_child() {
+        return;
+    }
+    let Some(h) = boot_with_fixture_access().await else {
+        eprintln!("skipping: the browser integration harness could not start");
+        return;
+    };
+    let client = register_worker(&h.engine_ws, InitOptions::default());
+    let site = serve_page_and_attachment();
+    let opened = integration_call(
+        &client,
+        "browser::sessions::start",
+        json!({ "url": site.clone(), "incognito": true }),
+        60_000,
+    )
+    .await
+    .expect("open an incognito tab");
+    let id = opened["session_id"]
+        .as_str()
+        .expect("session id")
+        .to_string();
+    let nav = integration_call(
+        &client,
+        "browser::navigate",
+        json!({ "session_id": id, "url": format!("{site}report.csv"), "timeout_ms": 20_000 }),
+        30_000,
+    )
+    .await
+    .expect("navigate to the attachment");
+    let guid = nav["download"]["guid"]
+        .as_str()
+        .expect("download guid")
+        .to_string();
+    let completed = timeout(Duration::from_secs(20), async {
+        loop {
+            let listed = integration_call(
+                &client,
+                "browser::downloads::list",
+                json!({ "session_id": id }),
+                10_000,
+            )
+            .await
+            .expect("list downloads");
+            if listed["downloads"].as_array().is_some_and(|all| {
+                all.iter()
+                    .any(|d| d["guid"] == guid.as_str() && d["state"] == "completed")
+            }) {
+                break listed;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the incognito download never completed");
+    eprintln!("incognito download: {completed}");
+    let doctor = integration_call(&client, "browser::doctor", json!({}), 10_000)
+        .await
+        .expect("read the data directory");
+    let data_dir = PathBuf::from(doctor["data_dir"].as_str().expect("data directory"));
+    let scratch = data_dir.join("tmp");
+    let found = std::fs::read_dir(&scratch)
+        .unwrap_or_else(|error| panic!("read {}: {error}", scratch.display()))
+        .flatten()
+        .map(|entry| entry.path().join(&guid))
+        .find(|path| path.is_file())
+        .unwrap_or_else(|| panic!("no download {guid} under {}", scratch.display()));
+    assert_eq!(std::fs::read_to_string(&found).unwrap(), "a,b\n1,2\n");
+    use std::os::unix::fs::PermissionsExt;
+    let mode = std::fs::metadata(found.parent().unwrap())
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o700, "{}", found.display());
+    integration_call(
+        &client,
+        "browser::sessions::stop",
+        json!({ "session_id": id }),
+        15_000,
+    )
+    .await
+    .expect("close the incognito tab");
+    proof_marker("incognito-download-under-worker-data");
+    client.shutdown_async().await;
+}
+
+/// Finding: a local Scrapling Chromium ran in the worker's own network namespace. It must run
+/// in its own loopback-only namespace with the filter as its only way out.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn local_scrapling_chromium_is_confined_with_zero_outside_hits() {
+    if which::which("iii").is_err() || !chromium_present() {
+        eprintln!("skipping: an iii executable and Chromium are required");
+        return;
+    }
+    if !private_home::in_child() {
+        return;
+    }
+    let proof_required = std::env::var_os("BROWSER_TEST_REQUIRE_MARKERS").is_some();
+    let lan_address = std::env::var("BROWSER_TEST_LAN_ADDRESS").ok();
+    assert!(
+        !proof_required || lan_address.is_some(),
+        "the required LAN listener address was not configured"
+    );
+    print_chromium_under_test();
+    let (decoy_port, decoy_hits, decoy_task) = counting_listener().await;
+    let decoys = [
+        lan_address.map(|address| format!("http://{address}:{decoy_port}")),
+        Some(format!("http://10.4.5.6:{decoy_port}")),
+    ];
+    let probes = decoys
+        .iter()
+        .flatten()
+        .map(|target| {
+            format!(
+                "<img src=\"{target}/img.png\"><script>fetch('{target}/fetch').catch(() => {{}})</script>"
+            )
+        })
+        .collect::<String>();
+    let (page_url, release) = serve_held_page(format!(
+        "<!doctype html><title>scrapling confined</title><h1>scrapling-confined-marker</h1>{probes}"
+    ));
+    let authority = url::Url::parse(&page_url)
+        .map(|url| format!("127.0.0.1:{}", url.port().unwrap()))
+        .unwrap();
+    let chromium = chromium_binary().expect("Chromium executable");
+    let seed = format!(
+        "browser:\n  allow_host_networks:\n    - {}\n  scrapling:\n    allow_loopback: true\n    chromium_executable: {}\n",
+        serde_json::to_string(&authority).unwrap(),
+        serde_json::to_string(&chromium.to_string_lossy()).unwrap()
+    );
+    let Some(h) = boot_seeded(&seed).await else {
+        eprintln!("skipping: the browser integration harness could not start");
+        return;
+    };
+    let client = register_worker(&h.engine_ws, InitOptions::default());
+    let worker_pid = h.worker.id();
+
+    let fetch = integration_call(
+        &client,
+        "browser::dynamic-fetch",
+        json!({ "url": page_url, "timeout": 45_000, "include_html": true }),
+        60_000,
+    );
+    tokio::pin!(fetch);
+    let pid = timeout(Duration::from_secs(45), async {
+        loop {
+            tokio::select! {
+                result = &mut fetch => panic!("the fetch ended before the page was answered: {result:?}"),
+                () = tokio::task::yield_now() => {}
+            }
+            if let [pid] = chromium_browser_processes(worker_pid)[..] {
+                break pid;
+            }
+        }
+    })
+    .await
+    .expect("no Scrapling Chromium appeared");
+    assert_process_confined(worker_pid, pid);
+    let launched = descendant_process_ids(worker_pid);
+    eprintln!("Scrapling Chromium {pid} is confined; releasing the page");
+    release.send(()).expect("release the held page");
+    let fetched = fetch.await.expect("Scrapling dynamic fetch");
+    assert_eq!(fetched["status"], 200, "{fetched}");
+    assert!(
+        fetched.to_string().contains("scrapling-confined-marker"),
+        "{fetched}"
+    );
+    wait_for_processes_to_exit(&launched).await;
+    assert_eq!(
+        decoy_hits.load(Ordering::Relaxed),
+        0,
+        "a refused target received a connection"
+    );
+    decoy_task.abort();
+    proof_marker("scrapling-chromium-confined-with-zero-outside-hits");
+    client.shutdown_async().await;
+}
+
+/// With user namespaces refused to the worker (the workflow turns AppArmor's restriction on for
+/// this test alone), neither the interactive browser nor local Scrapling starts a Chromium, and
+/// both diagnostics say why. Skipped unless `BROWSER_TEST_EXPECT_NO_NAMESPACE` is set.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn no_namespace_means_no_chromium_for_either_launcher() {
+    if std::env::var_os("BROWSER_TEST_EXPECT_NO_NAMESPACE").is_none() {
+        eprintln!("skipping: runs only when the host refuses unprivileged user namespaces");
+        return;
+    }
+    if which::which("iii").is_err() || !chromium_present() {
+        panic!("the no-namespace check needs an iii executable and Chromium");
+    }
+    if !private_home::in_child() {
+        return;
+    }
+    let page = serve_html_until_dropped("<!doctype html><title>never loaded</title>").await;
+    let authority = format!("127.0.0.1:{}", page.port);
+    let chromium = chromium_binary().expect("Chromium executable");
+    let seed = format!(
+        "browser:\n  allow_host_networks:\n    - {}\n  scrapling:\n    allow_loopback: true\n    chromium_executable: {}\n",
+        serde_json::to_string(&authority).unwrap(),
+        serde_json::to_string(&chromium.to_string_lossy()).unwrap()
+    );
+    let Some(h) = boot_seeded(&seed).await else {
+        panic!("the browser integration harness could not start");
+    };
+    let client = register_worker(&h.engine_ws, InitOptions::default());
+    let worker_pid = h.worker.id();
+
+    let refused = integration_call(
+        &client,
+        "browser::sessions::start",
+        json!({ "url": page.url.clone() }),
+        60_000,
+    )
+    .await
+    .expect_err("no interactive Chromium without a namespace");
+    eprintln!("interactive refusal: {refused:?}");
+    assert!(
+        format!("{refused:?}").contains("namespace creation refused"),
+        "{refused:?}"
+    );
+    assert!(descendant_process_ids(worker_pid).is_empty());
+
+    let scrapling = integration_call(
+        &client,
+        "browser::dynamic-fetch",
+        json!({ "url": page.url.clone(), "timeout": 20_000 }),
+        60_000,
+    )
+    .await;
+    eprintln!("Scrapling refusal: {scrapling:?}");
+    let scrapling = scrapling.expect_err("no Scrapling Chromium without a namespace");
+    assert!(
+        format!("{scrapling:?}").contains("namespace creation refused"),
+        "{scrapling:?}"
+    );
+    assert!(descendant_process_ids(worker_pid).is_empty());
+    assert_eq!(page.hits(), 0, "the page was fetched without a namespace");
+
+    let doctor = integration_call(&client, "browser::doctor", json!({}), 10_000)
+        .await
+        .expect("read diagnostics");
+    let status = integration_call(&client, "browser::chromium::status", json!({}), 10_000)
+        .await
+        .expect("read Chromium status");
+    eprintln!("doctor without a namespace: {doctor}");
+    assert_eq!(doctor["ok"], false, "{doctor}");
+    assert_eq!(doctor["browser_running"], false, "{doctor}");
+    assert_eq!(doctor["network_confinement"]["active"], false, "{doctor}");
+    assert_eq!(status["network_confinement"], doctor["network_confinement"]);
+    let reason = doctor["network_confinement"]["reason"]
+        .as_str()
+        .expect("a reason");
+    assert!(
+        reason.contains("AppArmor") || reason.contains("namespace creation refused"),
+        "{reason}"
+    );
+    proof_marker("no-namespace-refuses-interactive-and-scrapling");
+    client.shutdown_async().await;
 }
