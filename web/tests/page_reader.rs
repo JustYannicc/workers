@@ -307,6 +307,17 @@ async fn raw_requests_never_reach_the_reader() {
 }
 
 #[tokio::test]
+async fn public_only_never_delegates_even_when_loopback_is_enabled() {
+    let reader = Reader::answering(|| panic!("public-only requests must stay in web"));
+    let input = json!({"url":"http://127.0.0.1/", "format":"text", "public_only":true, "offset":0});
+    let out = fetch(input, &with_reader(), &reader).await;
+    assert_eq!(out["error"], "not_public");
+    assert_eq!(out["hop"], 0);
+    assert!(out.get("public_only").is_none());
+    assert!(reader.calls().is_empty());
+}
+
+#[tokio::test]
 async fn a_blocked_address_never_reaches_the_reader() {
     let reader = Reader::answering(|| panic!("blocked links are not forwarded"));
     let out = fetch(
