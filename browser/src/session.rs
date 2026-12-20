@@ -2289,19 +2289,24 @@ impl Sessions {
     /// says whether netns-run could not make the namespace (and at which step) or the namespace
     /// was not loopback-only (and why).
     pub(crate) fn chromium_launch_issue(&self) -> Option<String> {
-        crate::network_confinement::chromium_launch_prerequisite_issue()
+        let seen_before_launch = crate::network_confinement::chromium_launch_prerequisite_issue()
             .or_else(|| {
                 crate::network_confinement::masked_folder_issue(
                     "the browser data directory",
                     &self.data_dir,
                 )
-            })
-            .or_else(|| {
-                self.last_confinement_failure
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .clone()
-            })
+            });
+        let last_launch = self
+            .last_confinement_failure
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        match (seen_before_launch, last_launch) {
+            (Some(prerequisite), Some(launch)) => {
+                Some(format!("{prerequisite}; last launch: {launch}"))
+            }
+            (prerequisite, launch) => prerequisite.or(launch),
+        }
     }
 
     /// The launcher's live observation, or the reason a launch was refused.

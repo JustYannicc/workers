@@ -7134,8 +7134,9 @@ async fn no_namespace_means_no_chromium_for_either_launcher() {
     let reason = doctor["network_confinement"]["reason"]
         .as_str()
         .expect("a reason");
+    assert!(reason.contains("AppArmor"), "{reason}");
     assert!(
-        reason.contains("AppArmor") || reason.contains("namespace creation refused"),
+        reason.contains("last launch: namespace creation refused: "),
         "{reason}"
     );
     proof_marker("no-namespace-refuses-interactive-and-scrapling");
