@@ -86,6 +86,9 @@ pub struct FetchPayload {
     /// against the SSRF blocklist.
     #[serde(default)]
     pub follow_redirects: Option<bool>,
+    /// Require a direct connection to a public address on every hop, even when loopback is enabled.
+    #[serde(default)]
+    pub public_only: bool,
     /// How to return the body: "text" (default), "base64", or "json".
     #[serde(default)]
     pub response_format: Option<ResponseFormat>,
@@ -203,6 +206,10 @@ pub fn request_schema() -> serde_json::Value {
 #[derive(JsonSchema)]
 pub struct FetchResponse {
     pub ok: Option<bool>,
+    /// True only for responses fetched with public_only enforced on every hop.
+    pub public_only: Option<bool>,
+    /// Zero-based destination index for a not_public refusal.
+    pub hop: Option<u32>,
     pub error: Option<String>,
     pub message: Option<String>,
     pub status: Option<u16>,
@@ -242,7 +249,7 @@ pub const TOOL_DESCRIPTION: &str = concat!(
     "For JSON: pass `json: {...}` (auto-stringifies + sets content-type) and ",
     "`response_format: \"json\"` (auto-parses response into the `json` field). ",
     "Method is case-insensitive. On failure returns `{ok:false, error, message}` ",
-    "where `error` is one of: invalid_payload, invalid_url, blocked_host, timeout, ",
+    "where `error` is one of: invalid_payload, invalid_url, blocked_host, not_public, timeout, ",
     "too_many_redirects, transport_error. Branch on `error`, not on text."
 );
 

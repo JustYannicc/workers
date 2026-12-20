@@ -107,6 +107,7 @@ default:
 | `include_media` | `false` | adds `media: { images, videos, audios }` (absolute URLs) |
 | `timeout_ms` | `default_timeout_ms` | clamped DOWN to `max_timeout_ms` |
 | `max_bytes` | `max_response_bytes` (`default_response_bytes` in `format` mode) | over-cap body is truncated, not errored |
+| `public_only` | `false` | Require a direct public destination on every hop. Check for `public_only: true` at the top level of the response. |
 | `follow_redirects` | `true` | each hop re-checked against the SSRF blocklist |
 
 ### Response
@@ -143,6 +144,7 @@ default:
 |---|---|---|
 | `invalid_payload` | Payload failed schema (bad `method`, wrong types) | Correct the named fields |
 | `invalid_url` | `url` isn't a parseable absolute `http(s)://` URL | Pass a full absolute URL incl. scheme |
+| `not_public` | A public destination could not be verified for `hop` (zero for the initial URL). | Stop. Do not retry with weaker settings. |
 | `blocked_host` | Target resolves to a private / link-local / cloud-metadata IP | Don't target internal/metadata hosts; for dev loopback set `allow_loopback` |
 | `timeout` | Slower than `timeout_ms` | Raise `timeout_ms` (up to ceiling) or shrink work via `max_bytes` |
 | `too_many_redirects` | More than `max_redirects` hops | Use the final URL, or `follow_redirects: false` and read the `location` header |
@@ -203,7 +205,21 @@ re-validated before following, and `Authorization` / `Cookie` /
 `Proxy-Authorization` are stripped when the redirect changes host or
 downgrades `https → http`.
 
-Blocked **unconditionally** → `error: "blocked_host"`:
+For a public-only request, first confirm that the registered request schema
+declares `public_only`. Older workers can ignore unknown fields and make
+the request before a caller sees the missing acknowledgement. Send
+`public_only: true` and require the same top-level field on every response
+you use. It covers the hops actually fetched, including retries. With
+`follow_redirects: false`, check the next URL separately.
+
+This mode disables proxies, refuses loopback regardless of settings and
+requires every resolved address to be public unicast. It excludes IPv6
+transition and translation ranges. A lookup failure or a non-public answer
+returns `not_public` with a zero-based `hop` and no address. Errors carry no
+acknowledgement. The check concerns IP addresses, not trust in the site or
+how a network routes public addresses.
+
+The default guard returns `blocked_host` for these addresses:
 
 - Private RFC1918 (`10/8`, `172.16/12`, `192.168/16`)
 - Link-local incl. **cloud metadata** `169.254.169.254`
