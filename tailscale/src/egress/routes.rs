@@ -20,9 +20,11 @@ use crate::configuration::config_id;
 pub const LIST_ID: &str = "tailscale::egress::routes::list";
 pub const SET_ID: &str = "tailscale::egress::routes::set";
 pub const REMOVE_ID: &str = "tailscale::egress::routes::remove";
+pub const CHOOSE_ID: &str = "tailscale::egress::routes::exit-node::set";
 
 pub const LIST_DESC: &str = "Every egress route this worker has, with its exit nodes, its proxy on loopback, whether it has its auth key, and its state (up, why not, the exit node in use). For choosing a route to send a site's traffic through.";
-pub const SET_DESC: &str = "Create or change an egress route: a userspace node of its own that sends traffic out through the exit nodes you name, in order, failing closed by default. `auth_key` (a tailnet auth key, `tskey-auth-…`, tagged for egress) is needed once, for the node to join: it is stored in the secrets worker for this worker only and never returned. Ports left out are picked. The route starts within a pass once it has its key.";
+pub const SET_DESC: &str = "Create or change an egress route: a userspace node of its own that sends traffic out through the exit nodes you name, in order, failing closed by default. With Tailscale connected, the route makes the key its node joins with itself. `auth_key` (a tailnet auth key, `tskey-auth-…`, tagged for egress) is for a tailnet without a connected account: it is stored in the secrets worker for this worker only and never returned. Ports left out are picked. The route starts within a pass once it has its key.";
+pub const CHOOSE_DESC: &str = "For the Tailscale page only: make one exit node the route's first choice, writing the route's exit_nodes setting. Refuses every caller but this worker and its page.";
 pub const REMOVE_DESC: &str = "Take an egress route out: its node stops and its proxy closes. `forget_key` also deletes the route's stored auth key.";
 
 /// The first loopback port a route's proxies are given, and the first WireGuard port.
@@ -52,8 +54,13 @@ pub struct RouteSummary {
     pub http_proxy: Option<String>,
     /// The UDP port its node takes for WireGuard; 0: one the system picks.
     pub wireguard_port: u16,
-    /// Its auth key is stored (`auth_key` names a secret).
+    /// Its auth key is stored (`auth_key` names a secret). Without one, a route makes its key
+    /// itself once Tailscale is connected.
     pub has_key: bool,
+    /// The one tag its node carries, and the only tag of a key the worker makes for it.
+    pub tag: String,
+    /// The connected Tailscale account it uses, by name; none for the worker's own credential.
+    pub account: Option<String>,
     /// Its node has joined the tailnet (it keeps its identity, the key is not needed again).
     pub joined: bool,
     /// The route's state; none until the worker has read it once.
@@ -84,6 +91,14 @@ pub struct SetInput {
     /// The node's auth key (`tskey-auth-…`), once; left out: the key the route has.
     #[serde(default)]
     pub auth_key: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ChooseInput {
+    /// Route name.
+    pub route: String,
+    /// The exit node to use first, by host name, MagicDNS name or Tailscale IP.
+    pub exit_node: String,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -130,6 +145,8 @@ fn summary(egress: &Egress, name: &str, route: &RouteConfig) -> RouteSummary {
         http_proxy: (route.http_port != 0).then(|| format!("http://127.0.0.1:{}", route.http_port)),
         wireguard_port: route.wireguard_port,
         has_key: route.auth_key.starts_with("secret://"),
+        tag: route.tag.clone(),
+        account: Some(route.account.clone()).filter(|a| !a.is_empty()),
         joined: settings
             .egress
             .state_root()
@@ -267,11 +284,35 @@ pub async fn set(egress: &Egress, input: SetInput) -> Result<RouteSummary, Strin
                 crate::api::secrets::scrub(&e)
             )
         })?;
+        // A key of the person's own: the worker's earlier keys for the route no longer count.
+        egress.supersede(&settings, &name);
     } else {
         next.validate()?;
     }
     let mut value = stored(egress).await?;
     value["egress"]["routes"][&name] = serde_json::to_value(&route).expect("a route serializes");
+    store_settings(egress, value).await?;
+    Ok(summary(egress, &name, &route))
+}
+
+/// Makes `exit_node` the route's first exit node, the others kept after it in their order.
+pub async fn choose(egress: &Egress, input: ChooseInput) -> Result<RouteSummary, String> {
+    let name = input.route.trim().to_string();
+    let node = input.exit_node.trim().trim_end_matches('.').to_string();
+    if node.is_empty() || node.len() > 253 || node.contains(char::is_whitespace) {
+        return Err("invalid_request: name one exit node".to_string());
+    }
+    let settings = egress.settings();
+    let Some(mut route) = settings.egress.routes.get(&name).cloned() else {
+        return Err(format!("unknown_route: no egress route `{name}`"));
+    };
+    route.exit_nodes.retain(|n| !n.eq_ignore_ascii_case(&node));
+    route.exit_nodes.insert(0, node);
+    let mut next = settings.clone();
+    next.egress.routes.insert(name.clone(), route.clone());
+    next.validate()?;
+    let mut value = stored(egress).await?;
+    value["egress"]["routes"][&name]["exit_nodes"] = json!(route.exit_nodes);
     store_settings(egress, value).await?;
     Ok(summary(egress, &name, &route))
 }
@@ -288,7 +329,7 @@ pub async fn remove(egress: &Egress, input: RemoveInput) -> Result<RemoveOutput,
     }
     store_settings(egress, value).await?;
     let mut key_forgotten = false;
-    if input.forget_key && route.auth_key == format!("secret://{}", key_secret(&name)) {
+    if input.forget_key && route.key_reference(&name) == format!("secret://{}", key_secret(&name)) {
         (egress.engine())(
             "secrets::delete".to_string(),
             json!({ "name": key_secret(&name) }),

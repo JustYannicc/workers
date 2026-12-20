@@ -8,8 +8,9 @@ use iii_sdk::{CallAction, CallRequest, IIIClient, RegisterFunction};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::mint::{self, KeysListInput, KeysListOutput};
 use super::routes::{
-    self, ListInput, ListOutput, RemoveInput, RemoveOutput, RouteSummary, SetInput,
+    self, ChooseInput, ListInput, ListOutput, RemoveInput, RemoveOutput, RouteSummary, SetInput,
 };
 use super::{Egress, Emit, RouteState};
 use crate::functions::{FunctionSpec, spec};
@@ -18,10 +19,14 @@ pub const STATUS_ID: &str = "tailscale::egress::status";
 pub const VERIFY_ID: &str = "tailscale::egress::verify";
 pub const ON_CHANGED_ID: &str = "tailscale::egress::on-changed";
 pub const USE_ID: &str = "tailscale::egress::use";
+pub const KEYS_LIST_ID: &str = "tailscale::egress::keys::list";
+pub const EXIT_NODES_ID: &str = "tailscale::egress::exit-nodes::list";
 
 const STATUS_DESC: &str = "Whether an egress route is up: its own userspace node runs, its exit node is in use and online. Returns the route's proxy (socks5h on loopback), which forwards only while the route is up and refuses otherwise, so traffic never leaves directly. Call it before sending through the route; when `up` is false, `reason` says why.";
 const VERIFY_DESC: &str = "Fetch the check page through an egress route and report the public address it saw, so a caller knows its traffic leaves at the exit node. `ok` is false when the route is down, the fetch fails, or the address is not one the route's settings expect.";
 const USE_DESC: &str = "Send an egress route through one of its exit nodes by hand, whatever its order says, for hold_minutes (default 60); exit_node null hands the route back to its settings. The address the route's traffic leaves from changes; while that node is down the route stays down.";
+const KEYS_LIST_DESC: &str = "The auth keys this worker made for its egress routes' nodes, with their tags as the tailnet reports them and whether each carries only its route's tag. Never a key's value. For a check that no key is wider than its route's tag.";
+const EXIT_NODES_DESC: &str = "The exit nodes an egress route's own node sees, from its own daemon: on the route's own tailnet, with whether each is online and which one the route uses. Empty, with why, while the route's node is not running.";
 const ON_CHANGED_DESC: &str = "Called with an egress route's state whenever it changes (up or down, exit node, reason). Observe it; only this worker calls it.";
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -40,6 +45,16 @@ pub struct UseInput {
     /// How long the choice holds, in minutes (1 to 10080).
     #[serde(default)]
     pub hold_minutes: Option<u64>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ExitNodesOutput {
+    /// Route name.
+    pub route: String,
+    /// Peers of the route's node that offer themselves as exit nodes.
+    pub exit_nodes: Vec<super::RouteExitNode>,
+    /// Why the list is empty because the route's node could not be read.
+    pub reason: Option<String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -64,6 +79,9 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<ListInput, ListOutput>(routes::LIST_ID, routes::LIST_DESC),
         spec::<SetInput, RouteSummary>(routes::SET_ID, routes::SET_DESC),
         spec::<RemoveInput, RemoveOutput>(routes::REMOVE_ID, routes::REMOVE_DESC),
+        spec::<ChooseInput, RouteSummary>(routes::CHOOSE_ID, routes::CHOOSE_DESC),
+        spec::<KeysListInput, KeysListOutput>(KEYS_LIST_ID, KEYS_LIST_DESC),
+        spec::<RouteInput, ExitNodesOutput>(EXIT_NODES_ID, EXIT_NODES_DESC),
     ]
 }
 
@@ -149,6 +167,37 @@ pub fn register(iii: &IIIClient, egress: &Arc<Egress>) {
     );
     let shared = egress.clone();
     iii.register_function(
+        routes::CHOOSE_ID,
+        RegisterFunction::new_async(move |input: ChooseInput| {
+            let egress = shared.clone();
+            async move {
+                page_only(iii_sdk::current_invocation().as_ref(), routes::CHOOSE_ID)
+                    .map_err(Error::Handler)?;
+                routes::choose(&egress, input).await.map_err(Error::Handler)
+            }
+        })
+        .description(routes::CHOOSE_DESC),
+    );
+    let shared = egress.clone();
+    iii.register_function(
+        KEYS_LIST_ID,
+        RegisterFunction::new_async(move |input: KeysListInput| {
+            let egress = shared.clone();
+            async move { Ok::<_, Error>(mint::list(&egress, input).await) }
+        })
+        .description(KEYS_LIST_DESC),
+    );
+    let shared = egress.clone();
+    iii.register_function(
+        EXIT_NODES_ID,
+        RegisterFunction::new_async(move |input: RouteInput| {
+            let egress = shared.clone();
+            async move { exit_nodes(&egress, input).await.map_err(Error::Handler) }
+        })
+        .description(EXIT_NODES_DESC),
+    );
+    let shared = egress.clone();
+    iii.register_function(
         VERIFY_ID,
         RegisterFunction::new_async(move |input: RouteInput| {
             let egress = shared.clone();
@@ -156,6 +205,33 @@ pub fn register(iii: &IIIClient, egress: &Arc<Egress>) {
         })
         .description(VERIFY_DESC),
     );
+}
+
+/// The name iii's console connects a tab under: `browser:` and a random part.
+const CONSOLE_PREFIX: &str = "browser:";
+
+/// Refuses a call unless the engine names its caller as this worker or a console tab (the
+/// worker's page): another worker, an agent's session and `iii call` are refused, and so is a
+/// call the engine names no caller for. Every page in a console tab calls under the tab's one
+/// `browser:` name, so another worker's page passes too; the engine has no marking that tells a
+/// worker's own page apart.
+pub fn page_only(
+    invocation: Option<&iii_sdk::InvocationCtx>,
+    function_id: &str,
+) -> Result<(), String> {
+    let caller = invocation
+        .and_then(|ctx| ctx.caller.as_ref())
+        .and_then(|caller| caller.worker_name.as_deref())
+        .filter(|name| !name.is_empty());
+    match caller {
+        Some(name) if name == crate::api::WORKER_NAME || name.starts_with(CONSOLE_PREFIX) => Ok(()),
+        Some(name) => Err(format!(
+            "denied: {function_id} is called by the Tailscale page only, not by {name}"
+        )),
+        None => Err(format!(
+            "denied: {function_id} is called by the Tailscale page only, and the engine names no caller"
+        )),
+    }
 }
 
 pub async fn use_exit_node(egress: &Egress, input: UseInput) -> Result<RouteState, String> {
@@ -189,6 +265,19 @@ fn known(egress: &Egress, route: &str) -> Result<(), String> {
             names.join(", ")
         }
     ))
+}
+
+pub async fn exit_nodes(egress: &Egress, input: RouteInput) -> Result<ExitNodesOutput, String> {
+    known(egress, &input.route)?;
+    let (exit_nodes, reason) = match egress.route_exit_nodes(&input.route).await {
+        Ok(nodes) => (nodes, None),
+        Err(reason) => (Vec::new(), Some(reason)),
+    };
+    Ok(ExitNodesOutput {
+        route: input.route,
+        exit_nodes,
+        reason,
+    })
 }
 
 pub fn status(egress: &Egress, input: RouteInput) -> Result<RouteState, String> {

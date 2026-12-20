@@ -15,6 +15,9 @@ use wiremock::MockServer;
 pub struct Engine {
     /// What `auth::get_token` answers; `None` means no worker serves it.
     pub token_hook: Option<Value>,
+    /// What `auth::get_token` answers for one provider (`tailscale::work`), before `token_hook`;
+    /// a provider in neither gets `null`, as connect answers an account it does not have.
+    pub token_hooks: HashMap<String, Value>,
     /// Vault secrets: name -> (value, consumers).
     pub secrets: HashMap<String, (String, Vec<String>)>,
     /// `state`: (scope, key) -> value.
@@ -25,6 +28,24 @@ pub struct Engine {
     pub calls: Vec<(String, Value)>,
     /// The worker's own settings entry (`configuration::get` / `set`).
     pub config: Option<Value>,
+    /// What `connect::services::register` answers; `None` means connect is not on the engine.
+    pub connect_register: Option<Result<Value, String>>,
+    /// How many `connect::services::register` calls answer as `connect_register` says; every
+    /// later one is refused. None: all of them.
+    pub connect_register_ok_calls: Option<usize>,
+    /// What `connect::services::list` answers.
+    pub connect_services: Option<Result<Value, String>>,
+    /// `secrets::compare-and-set` fails, as a secrets worker that is away does.
+    pub fail_store: bool,
+    /// `secrets::compare-and-set` stores the value and then fails, as a call whose answer is
+    /// lost after the write landed does.
+    pub store_lands_then_fails: bool,
+    /// Written under its name just before the next `secrets::compare-and-set` is judged: a
+    /// person storing a key at that moment.
+    pub written_before_store: Option<(String, String)>,
+    /// What `engine::functions::info` answers as `connect::services::register`'s
+    /// `request_schema`.
+    pub register_schema: Option<Value>,
 }
 
 pub type Shared = Arc<Mutex<Engine>>;
@@ -43,15 +64,67 @@ fn answer(shared: &Shared, function_id: &str, payload: Value) -> Result<Value, S
         .push((function_id.to_string(), payload.clone()));
     let text = |field: &str| payload[field].as_str().unwrap_or_default().to_string();
     match function_id {
-        "engine::functions::list" => Ok(json!({ "functions": if engine.token_hook.is_some() {
-            json!([{ "function_id": "auth::get_token" }])
-        } else {
-            json!([])
-        }})),
-        "auth::get_token" => engine
-            .token_hook
-            .clone()
-            .ok_or_else(|| "remote error (function_not_found): auth::get_token".to_string()),
+        "engine::functions::list" => {
+            let prefix = text("prefix");
+            let served: Vec<Value> = [
+                (
+                    "auth::get_token",
+                    engine.token_hook.is_some() || !engine.token_hooks.is_empty(),
+                ),
+                (
+                    "connect::services::register",
+                    engine.connect_register.is_some(),
+                ),
+            ]
+            .into_iter()
+            .filter(|(id, on)| *on && id.starts_with(&prefix))
+            .map(|(id, _)| json!({ "function_id": id }))
+            .collect();
+            Ok(json!({ "functions": served }))
+        }
+        "engine::functions::info" => {
+            match (text("function_id").as_str(), &engine.register_schema) {
+                ("connect::services::register", Some(schema))
+                    if engine.connect_register.is_some() =>
+                {
+                    Ok(
+                        json!({ "function_id": "connect::services::register", "request_schema": schema }),
+                    )
+                }
+                (id, _) => Err(format!(
+                    "remote error (NOT_FOUND): Function '{id}' is not registered."
+                )),
+            }
+        }
+        "connect::services::list" => engine.connect_services.clone().unwrap_or_else(|| {
+            Err("remote error (function_not_found): connect::services::list".to_string())
+        }),
+        "connect::services::register"
+            if engine.connect_register_ok_calls.is_some_and(|ok| {
+                engine
+                    .calls
+                    .iter()
+                    .filter(|(f, _)| f == "connect::services::register")
+                    .count()
+                    > ok
+            }) =>
+        {
+            Err("remote error (ServiceRejected): The service was not registered".to_string())
+        }
+        "connect::services::register" => engine.connect_register.clone().unwrap_or_else(|| {
+            Err("remote error (function_not_found): connect::services::register".to_string())
+        }),
+        "auth::get_token" => {
+            if let Some(answer) = engine.token_hooks.get(&text("provider")) {
+                return Ok(answer.clone());
+            }
+            match &engine.token_hook {
+                Some(answer) if engine.token_hooks.is_empty() => Ok(answer.clone()),
+                Some(_) => Ok(Value::Null),
+                None if !engine.token_hooks.is_empty() => Ok(Value::Null),
+                None => Err("remote error (function_not_found): auth::get_token".to_string()),
+            }
+        }
         "secrets::resolve" => {
             let reference = text("ref");
             let name = reference.trim_start_matches("secret://");
@@ -70,18 +143,39 @@ fn answer(shared: &Shared, function_id: &str, payload: Value) -> Result<Value, S
             None => Err("remote error (SECRET_NOT_FOUND): no such secret".to_string()),
         },
         "secrets::compare-and-set" => {
+            if engine.fail_store {
+                return Err("remote error (TIMEOUT): secrets did not answer".to_string());
+            }
+            if let Some((name, value)) = engine.written_before_store.take() {
+                engine
+                    .secrets
+                    .insert(name, (value, vec!["tailscale".to_string()]));
+            }
+            // As the stock secrets worker's store does (secrets/src/store.rs, compare_and_set):
+            // no `expected` creates only when absent; an `expected` replaces only that value,
+            // keeping the allow-list.
             let name = text("name");
-            if engine.secrets.contains_key(&name) {
-                return Ok(json!({ "swapped": false }));
+            let expected = payload.get("expected").and_then(Value::as_str);
+            match (engine.secrets.get(&name).cloned(), expected) {
+                (None, None) => {
+                    let consumers: Vec<String> =
+                        serde_json::from_value(payload["consumers"].clone()).unwrap_or_default();
+                    if !consumers.iter().any(|c| c == "tailscale") {
+                        return Err(
+                            "remote error (INVALID_REQUEST): consumers must include the caller"
+                                .to_string(),
+                        );
+                    }
+                    engine.secrets.insert(name, (text("value"), consumers));
+                }
+                (Some((current, consumers)), Some(expected)) if current == expected => {
+                    engine.secrets.insert(name, (text("value"), consumers));
+                }
+                _ => return Ok(json!({ "swapped": false })),
             }
-            let consumers: Vec<String> =
-                serde_json::from_value(payload["consumers"].clone()).unwrap_or_default();
-            if !consumers.iter().any(|c| c == "tailscale") {
-                return Err(
-                    "remote error (INVALID_REQUEST): consumers must include the caller".to_string(),
-                );
+            if engine.store_lands_then_fails {
+                return Err("remote error (TIMEOUT): secrets did not answer".to_string());
             }
-            engine.secrets.insert(name, (text("value"), consumers));
             Ok(json!({ "swapped": true }))
         }
         "secrets::set" => {
@@ -188,7 +282,9 @@ pub fn allow_loopback() {
     ONCE.call_once(|| unsafe { std::env::set_var(tailscale::config::LOOPBACK_ENV, "1") });
 }
 
-/// A token from `auth::get_token`, as a credential vault would answer.
+/// A token from `auth::get_token`, as connect answers a client_credentials service's owner:
+/// `{ type: "oauth", access_token, expires_at }`, `expires_at` in Unix seconds, and nothing else
+/// (no user, client id or secret).
 pub fn hook_token() -> Option<Value> {
-    Some(json!({ "access_token": "hook-token", "expires_at": 4_102_444_800u64 }))
+    Some(json!({ "type": "oauth", "access_token": "hook-token", "expires_at": 4_102_444_800u64 }))
 }

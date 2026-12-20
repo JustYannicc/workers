@@ -1,0 +1,23 @@
+{
+  "description": "This worker's configuration entry id (`tailscale`, or its III_CONFIG_NAME), for links into its settings: `#/configuration/workers/<id>/<field path>`.",
+  "function_id": "tailscale::configuration-id",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "ConfigurationIdInput",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "id": {
+        "description": "The configuration entry id.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "id"
+    ],
+    "title": "ConfigurationIdOutput",
+    "type": "object"
+  }
+}

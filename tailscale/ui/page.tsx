@@ -1,4 +1,5 @@
 import type { Host, PageRenderProps } from '@iii-dev/console-ui'
+import { TailscaleConfigForm } from './src/configuration/index'
 import { TailscalePage } from './src/page/index'
 
 export default function setup(host: Host) {
@@ -8,6 +9,10 @@ export default function setup(host: Host) {
     configurationId: 'tailscale',
     render: (props: PageRenderProps) => <TailscalePage host={host} {...props} />,
   })
+
+  // The worker's settings: its egress routes, where an exit node is chosen, and every other
+  // setting. The only form this worker registers, under its configuration's form family.
+  host.configForms.register('tailscale', (props) => <TailscaleConfigForm {...props} iii={host.iii} />, { layout: 'contained' })
 
   host.commands?.register('tailscale', [
     {

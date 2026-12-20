@@ -183,3 +183,98 @@ async fn a_route_is_removed_and_its_key_forgotten_on_request() {
     .unwrap_err();
     assert!(error.starts_with("unknown_route:"), "{error}");
 }
+
+use iii_sdk::protocol::Caller;
+use iii_sdk::{InvocationCtx, scope};
+use tailscale::egress::functions::page_only;
+use tailscale::egress::routes::{CHOOSE_ID, ChooseInput};
+
+fn invoked_by(worker: Option<&str>) -> InvocationCtx {
+    InvocationCtx {
+        function_id: CHOOSE_ID.to_string(),
+        invocation_id: "inv-1".to_string(),
+        caller: worker.map(|name| Caller {
+            worker_name: Some(name.to_string()),
+            ..Caller::default()
+        }),
+        activation: None,
+        observe_depth: 0,
+        metadata: None,
+        traceparent: None,
+        baggage: None,
+    }
+}
+
+#[tokio::test]
+async fn choosing_an_exit_node_is_for_the_page_alone() {
+    // The names the engine gives callers (iii-effect's "Who may call it", measured on iii
+    // 0.27.1): a console tab is `browser:<id>`, `iii call` is `iii-cli:call`, an agent's
+    // session calls through `harness`.
+    for refused in [
+        Some("harness"),
+        Some("iii-cli:call"),
+        Some("other-worker"),
+        Some(""),
+        None,
+    ] {
+        let ctx = invoked_by(refused);
+        let answer = scope(ctx, async {
+            page_only(iii_sdk::current_invocation().as_ref(), CHOOSE_ID)
+        })
+        .await;
+        assert!(
+            answer.as_ref().is_err_and(|e| e.starts_with("denied:")),
+            "{refused:?}: {answer:?}"
+        );
+    }
+    assert!(
+        page_only(None, CHOOSE_ID).is_err(),
+        "no invocation: refused"
+    );
+    for allowed in ["browser:7f3a", "tailscale"] {
+        let ctx = invoked_by(Some(allowed));
+        assert!(page_only(Some(&ctx), CHOOSE_ID).is_ok(), "{allowed}");
+    }
+}
+
+#[tokio::test]
+async fn choosing_an_exit_node_puts_it_first_in_the_routes_setting() {
+    let rig = rig();
+    let mut config = (**rig.config.load()).clone();
+    config.egress.routes.get_mut("home").unwrap().exit_nodes =
+        vec!["exit-a".into(), "office".into()];
+    rig.engine.lock().unwrap().config = Some(config.to_json());
+    rig.config.store(Arc::new(config));
+    let summary = routes::choose(
+        &rig.egress,
+        ChooseInput {
+            route: "home".into(),
+            exit_node: "office.example.ts.net.".into(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        summary.exit_nodes,
+        vec!["office.example.ts.net", "exit-a", "office"]
+    );
+    let stored = snapshot(&rig).config.unwrap();
+    assert_eq!(
+        stored["egress"]["routes"]["home"]["exit_nodes"],
+        json!(["office.example.ts.net", "exit-a", "office"])
+    );
+    assert_eq!(
+        stored["egress"]["routes"]["home"]["socks5_port"], 1055,
+        "the rest is kept"
+    );
+    let error = routes::choose(
+        &rig.egress,
+        ChooseInput {
+            route: "nowhere".into(),
+            exit_node: "x".into(),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(error.starts_with("unknown_route:"), "{error}");
+}

@@ -20,10 +20,12 @@ pub struct WorkerConfig {
     pub console_url: String,
     /// HTTPS port used when a share request does not provide one; 0 (the default): a request
     /// must name its port, so nothing is published on a port by accident.
+    #[schemars(range(max = 65535))]
     pub default_https_port: u16,
     /// Permit public Tailscale Funnel shares. False keeps this worker tailnet-only.
     pub allow_funnel: bool,
     /// Maximum time for one Tailscale CLI invocation.
+    #[schemars(range(min = 1))]
     pub command_timeout_ms: u64,
     /// The tailnet admin API (`tailscale::devices::*`, `keys::*`, `policy::*`, …).
     pub api: ApiConfig,
@@ -73,6 +75,7 @@ pub struct ApiConfig {
     /// API access token as `secret://NAME` or `env://NAME`, when no OAuth client is set.
     pub api_key: String,
     /// Maximum time for one admin API request.
+    #[schemars(range(min = 1))]
     pub timeout_ms: u64,
     /// Access-policy tests every policy this worker saves must also pass, in the
     /// policy file's `tests` shape (`{"src": …, "accept": […], "deny": […]}`).

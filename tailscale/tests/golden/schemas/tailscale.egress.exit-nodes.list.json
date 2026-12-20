@@ -1,0 +1,85 @@
+{
+  "description": "The exit nodes an egress route's own node sees, from its own daemon: on the route's own tailnet, with whether each is online and which one the route uses. Empty, with why, while the route's node is not running.",
+  "function_id": "tailscale::egress::exit-nodes::list",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "route": {
+        "description": "Route name, as in the worker's `egress.routes` settings.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "route"
+    ],
+    "title": "RouteInput",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "RouteExitNode": {
+        "description": "A peer of a route's own node that offers itself as an exit node.",
+        "properties": {
+          "addresses": {
+            "description": "Its Tailscale addresses.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "dns_name": {
+            "description": "Its MagicDNS name, without the final dot.",
+            "type": "string"
+          },
+          "in_use": {
+            "description": "Whether the route's node uses it now.",
+            "type": "boolean"
+          },
+          "name": {
+            "description": "Its host name.",
+            "type": "string"
+          },
+          "online": {
+            "description": "Whether it is online.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "addresses",
+          "dns_name",
+          "in_use",
+          "name",
+          "online"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "exit_nodes": {
+        "description": "Peers of the route's node that offer themselves as exit nodes.",
+        "items": {
+          "$ref": "#/definitions/RouteExitNode"
+        },
+        "type": "array"
+      },
+      "reason": {
+        "description": "Why the list is empty because the route's node could not be read.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "route": {
+        "description": "Route name.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "exit_nodes",
+      "route"
+    ],
+    "title": "ExitNodesOutput",
+    "type": "object"
+  }
+}

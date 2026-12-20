@@ -35,7 +35,8 @@ const DEFAULT_LIFETIME: Duration = Duration::from_secs(300);
 
 struct Cached {
     token: String,
-    until: Instant,
+    /// When to renew it; `None`: its end is not known, so it is used until the API refuses it.
+    until: Option<Instant>,
     /// Which settings produced it; a change drops it.
     settings: [u8; 32],
 }
@@ -67,13 +68,14 @@ impl Tokens {
         let fingerprint = fingerprint(settings);
         if let Some(cached) = self.cached.lock().unwrap().as_ref()
             && cached.settings == fingerprint
-            && Instant::now() < cached.until
+            && cached.until.is_none_or(|until| Instant::now() < until)
         {
             return Ok(cached.token.clone());
         }
         let (token, lifetime) = self.fetch(settings).await?;
-        // A token with less than a minute left is used for this call and not kept.
-        let until = Instant::now() + lifetime.saturating_sub(EARLY);
+        // A token with less than a minute left is used for this call and not kept; one whose end
+        // is not known is kept until the API refuses it (then `forget`, and one ask again).
+        let until = lifetime.map(|lifetime| Instant::now() + lifetime.saturating_sub(EARLY));
         *self.cached.lock().unwrap() = Some(Cached {
             token: token.clone(),
             until,
@@ -82,7 +84,7 @@ impl Tokens {
         Ok(token)
     }
 
-    async fn fetch(&self, settings: &ApiConfig) -> Result<(String, Duration), String> {
+    async fn fetch(&self, settings: &ApiConfig) -> Result<(String, Option<Duration>), String> {
         let hook_note = if settings.auth_provider.trim().is_empty() {
             "api.auth_provider is empty".to_string()
         } else if !self.hook_available().await {
@@ -91,7 +93,7 @@ impl Tokens {
             let provider = settings.auth_provider.trim().to_string();
             match (self.engine)(GET_TOKEN_FN.to_string(), json!({ "provider": provider })).await {
                 Ok(answer) => match parse_hook_answer(&answer) {
-                    Some((_, lifetime)) if lifetime.is_zero() => {
+                    Some((_, Some(lifetime))) if lifetime.is_zero() => {
                         format!("auth::get_token answered an expired token for `{provider}`")
                     }
                     Some(found) => return Ok(found),
@@ -114,7 +116,7 @@ impl Tokens {
         }
         if !settings.api_key.is_empty() {
             let key = secrets::resolve(&self.engine, &settings.api_key).await?;
-            return Ok((key, DEFAULT_LIFETIME));
+            return Ok((key, Some(DEFAULT_LIFETIME)));
         }
         Err(format!(
             "no_credentials: the admin API needs a credential: {}; or set api.oauth_client_id \
@@ -142,7 +144,7 @@ impl Tokens {
         &self,
         settings: &ApiConfig,
         secret: &str,
-    ) -> Result<(String, Duration), String> {
+    ) -> Result<(String, Option<Duration>), String> {
         let url = super::endpoint(&settings.base_url, "/oauth/token", &[])?;
         let mut form = vec![
             ("grant_type", "client_credentials".to_string()),
@@ -194,12 +196,14 @@ impl Tokens {
             .and_then(Value::as_u64)
             .map(Duration::from_secs)
             .unwrap_or(DEFAULT_LIFETIME);
-        Ok((token.to_string(), lifetime))
+        Ok((token.to_string(), Some(lifetime)))
     }
 }
 
-/// `{access_token, expires_at?}` or `{api_key}` (also `key`, `password`), optionally under `credential`.
-fn parse_hook_answer(answer: &Value) -> Option<(String, Duration)> {
+/// `{access_token, expires_at?}` or `{api_key}` (also `key`, `password`), optionally under
+/// `credential`. An access token without `expires_at` (connect gives one only when Tailscale's
+/// token endpoint said `expires_in`) has no known end: `None`, never an invented lifetime.
+fn parse_hook_answer(answer: &Value) -> Option<(String, Option<Duration>)> {
     let credential = answer.get("credential").unwrap_or(answer);
     let text = |field: &str| {
         credential
@@ -218,17 +222,16 @@ fn parse_hook_answer(answer: &Value) -> Option<(String, Duration)> {
                     .map(|d| d.as_secs())
                     .unwrap_or(0);
                 Duration::from_secs(at.saturating_sub(now))
-            })
-            .unwrap_or(DEFAULT_LIFETIME);
+            });
         return Some((token, lifetime));
     }
     ["api_key", "key", "password"]
         .into_iter()
         .find_map(text)
-        .map(|key| (key, DEFAULT_LIFETIME))
+        .map(|key| (key, Some(DEFAULT_LIFETIME)))
 }
 
-fn lists_function(listed: &Value, function_id: &str) -> bool {
+pub(crate) fn lists_function(listed: &Value, function_id: &str) -> bool {
     let items = match listed {
         Value::Array(items) => items.as_slice(),
         Value::Object(map) => map
@@ -286,9 +289,37 @@ mod tests {
     }
 
     #[test]
+    fn connects_owner_answer_is_read_with_its_expiry_in_unix_seconds() {
+        // connect's answer to a client_credentials service's owner.
+        let in_an_hour = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            + 3600;
+        let (token, lifetime) = parse_hook_answer(&json!({
+            "type": "oauth", "access_token": "t-owner", "expires_at": in_an_hour,
+        }))
+        .unwrap();
+        assert_eq!(token, "t-owner");
+        let lifetime = lifetime.expect("an end it states");
+        assert!((3590..=3600).contains(&lifetime.as_secs()), "{lifetime:?}");
+        // Everyone else, and the owner while the account needs a person, get null.
+        assert!(parse_hook_answer(&Value::Null).is_none());
+    }
+
+    #[test]
+    fn a_token_without_expires_at_has_no_known_end() {
+        // connect's owner answer when Tailscale's token endpoint gave no expires_in.
+        let (token, lifetime) =
+            parse_hook_answer(&json!({"type": "oauth", "access_token": "t-owner"})).unwrap();
+        assert_eq!(token, "t-owner");
+        assert_eq!(lifetime, None, "no lifetime is made up");
+    }
+
+    #[test]
     fn an_expired_hook_token_gets_no_lifetime() {
         let (_, lifetime) =
             parse_hook_answer(&json!({"access_token": "t", "expires_at": 1})).unwrap();
-        assert_eq!(lifetime, Duration::ZERO);
+        assert_eq!(lifetime, Some(Duration::ZERO));
     }
 }

@@ -2,6 +2,13 @@ mod support;
 
 use tailscale::functions::{FunctionSpec, catalog};
 
+#[test]
+fn settings_form_schema_matches_the_registered_schema() {
+    let schema = tailscale::config::WorkerConfig::json_schema();
+    let pretty = serde_json::to_string_pretty(&schema).unwrap() + "\n";
+    support::check_golden("worker-config.json", &pretty).unwrap();
+}
+
 fn golden_file_name(function_id: &str) -> String {
     format!("schemas/{}.json", function_id.replace("::", "."))
 }
@@ -101,6 +108,10 @@ fn catalog_lists_all_functions_in_registration_order() {
             "tailscale::egress::routes::list",
             "tailscale::egress::routes::set",
             "tailscale::egress::routes::remove",
+            "tailscale::egress::routes::exit-node::set",
+            "tailscale::egress::keys::list",
+            "tailscale::egress::exit-nodes::list",
+            "tailscale::configuration-id",
         ]
     );
 }

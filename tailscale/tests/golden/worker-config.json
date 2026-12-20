@@ -1,0 +1,456 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "ApiConfig": {
+      "description": "How the worker reaches the tailnet admin API. Credentials are never stored here as values: the worker asks `auth::get_token` first, and falls back to an OAuth client or API access token given as `secret://NAME` / `env://NAME`.",
+      "properties": {
+        "api_key": {
+          "default": "",
+          "description": "API access token as `secret://NAME` or `env://NAME`, when no OAuth client is set.",
+          "type": "string"
+        },
+        "auth_provider": {
+          "default": "tailscale",
+          "description": "Provider key asked of `auth::get_token` for an access token. Empty skips the hook.",
+          "type": "string"
+        },
+        "base_url": {
+          "default": "https://api.tailscale.com",
+          "description": "Admin API origin: `https://api.tailscale.com`. Nothing else, since the worker's token and OAuth client secret go there; a loopback stand-in also needs `III_TAILSCALE_API_LOOPBACK=1` in the worker's environment.",
+          "type": "string"
+        },
+        "body_secrets": {
+          "default": [],
+          "description": "Secrets `api::call` may put into a request body's credential fields (a log streaming token, a posture integration's client secret), as `secret://NAME`. Only these; never the worker's own OAuth client secret or API key.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "oauth_client_id": {
+          "default": "",
+          "description": "OAuth client id, used with `oauth_client_secret` when `auth::get_token` has no token.",
+          "type": "string"
+        },
+        "oauth_client_secret": {
+          "default": "",
+          "description": "OAuth client secret as `secret://NAME` or `env://NAME`; never the value.",
+          "type": "string"
+        },
+        "oauth_scopes": {
+          "default": "",
+          "description": "Space-separated scopes to request for the OAuth client; empty takes all it was granted.",
+          "type": "string"
+        },
+        "policy_required_tests": {
+          "default": [],
+          "description": "Access-policy tests every policy this worker saves must also pass, in the policy file's `tests` shape (`{\"src\": …, \"accept\": […], \"deny\": […]}`). Use them to keep yourself from being locked out.",
+          "items": true,
+          "type": "array"
+        },
+        "tailnet": {
+          "default": "-",
+          "description": "Tailnet to manage; `-` is the tailnet of the credential.",
+          "type": "string"
+        },
+        "timeout_ms": {
+          "default": 20000,
+          "description": "Maximum time for one admin API request.",
+          "format": "uint64",
+          "minimum": 1.0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "EgressConfig": {
+      "properties": {
+        "check_seconds": {
+          "default": 5,
+          "description": "Seconds between reading each route's daemon.",
+          "format": "uint64",
+          "minimum": 1.0,
+          "type": "integer"
+        },
+        "check_url": {
+          "default": "https://api.ipify.org",
+          "description": "A page that answers with the caller's public address, fetched by `egress::verify`.",
+          "type": "string"
+        },
+        "key_expiry_minutes": {
+          "default": 60,
+          "description": "Minutes a key the worker makes for a route's node stays valid (1 to 1440). The node uses it once, when it joins; after that the worker deletes it.",
+          "format": "uint64",
+          "maximum": 1440.0,
+          "minimum": 1.0,
+          "type": "integer"
+        },
+        "mint_every_minutes": {
+          "default": 10,
+          "description": "Minutes between two attempts to make a key for the same route, whatever the outcome (at least 1).",
+          "format": "uint64",
+          "maximum": 1440.0,
+          "minimum": 1.0,
+          "type": "integer"
+        },
+        "routes": {
+          "additionalProperties": {
+            "$ref": "#/definitions/RouteConfig"
+          },
+          "default": {},
+          "description": "Routes by name (lowercase letters, digits and `-`). Empty runs nothing.",
+          "type": "object"
+        },
+        "state_dir": {
+          "default": "",
+          "description": "Where each route keeps its node state. Empty: `$III_COMPOSE_DIR/data/tailscale-egress`, else `./data/tailscale-egress`.",
+          "type": "string"
+        },
+        "tailscaled_binary": {
+          "default": "tailscaled",
+          "description": "`tailscaled` executable name or absolute path.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "NodeAction": {
+      "description": "A node-wide change the guard can allow.",
+      "oneOf": [
+        {
+          "description": "`serve::reset`: remove the routes this worker published.",
+          "enum": [
+            "reset"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Publishing to the internet with Funnel (`share` / `serve::add` with `mode=funnel`).",
+          "enum": [
+            "funnel"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Setting or clearing the node's exit node, or offering it as one (`exit-node::set`, `prefs::set` with `advertise_exit_node` or `exit_node_allow_lan_access`).",
+          "enum": [
+            "exit-node"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Shields-up, which refuses every incoming connection (`prefs::set` with `shields_up`).",
+          "enum": [
+            "shields"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Any change of the node's preferences (`prefs::set`): host name (and so every MagicDNS and serve address), SSH, routes, DNS, auto-update and the rest.",
+          "enum": [
+            "prefs"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "`logout`: expire the node's key and sign it out.",
+          "enum": [
+            "logout"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "`login`, and `connect` (which signs a node in that needs it): sign the node in again, possibly as another account.",
+          "enum": [
+            "login"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "`disconnect` (`tailscale down`).",
+          "enum": [
+            "down"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "`accounts::switch`.",
+          "enum": [
+            "account-switch"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "`update`: install a new client, which restarts it.",
+          "enum": [
+            "update"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Admin-API changes to the device this worker runs on (`devices::*` writes and their `api::call` paths), suspending or deleting the user who owns it, turning the tailnet's HTTPS certificates or MagicDNS off, and `api::call` writes to the whole tailnet.",
+          "enum": [
+            "this-device"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "`cert`: write a certificate and its key to files (in the guard's folder).",
+          "enum": [
+            "cert"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "`file::send`: send files of this machine (from the guard's folder) to a peer.",
+          "enum": [
+            "file-send"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "`file::receive`: write received files (into the guard's folder).",
+          "enum": [
+            "file-receive"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "`drive::share` and `drive::unshare`: share a folder (in the guard's folder) with the tailnet.",
+          "enum": [
+            "drive"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "`bugreport`: send diagnostics about this node to Tailscale.",
+          "enum": [
+            "bugreport"
+          ],
+          "type": "string"
+        }
+      ]
+    },
+    "NodeGuard": {
+      "description": "What the worker may change on its node. Everything it does not name is refused. Keys it does not know are ignored: in an allow-list a stray key can only fail to grant, so a guard merged over an older shape (`protected_ports`, `refuse`) still reads, and still allows only what `ports` and `allow` name.",
+      "properties": {
+        "allow": {
+          "default": [],
+          "description": "Node-wide changes the worker may make: `reset`, `funnel`, `exit-node`, `shields`, `prefs`, `logout`, `login`, `down`, `account-switch`, `update`, `this-device`, `cert`, `file-send`, `file-receive`, `drive`, `bugreport`. Every other is refused.",
+          "items": {
+            "$ref": "#/definitions/NodeAction"
+          },
+          "type": "array"
+        },
+        "ports": {
+          "default": [],
+          "description": "HTTPS ports of `tailscale serve` the worker may publish on, change or remove. Every other port is refused, so a port the machine gains later is out of reach unasked.",
+          "items": {
+            "format": "uint16",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "OnDown": {
+      "oneOf": [
+        {
+          "description": "Keep the first exit node; while it is down, traffic through the route fails.",
+          "enum": [
+            "fail-closed"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Move to the next exit node in the list that is online, and back once an earlier one has been online for `switch_back_minutes`.",
+          "enum": [
+            "fail-over"
+          ],
+          "type": "string"
+        }
+      ]
+    },
+    "RouteConfig": {
+      "properties": {
+        "account": {
+          "default": "",
+          "description": "Which connected Tailscale account the route's admin API calls use (minting its key, its device's approval, the policy read): `auth::get_token` with `tailscale::<account>`. Empty: the worker's own credential (`api.auth_provider`, else the settings' client).",
+          "type": "string"
+        },
+        "auth_key": {
+          "default": "",
+          "description": "Auth key for the route's node, as `secret://NAME`; used once, when the node first joins. Empty: `secret://TAILSCALE_EGRESS_<ROUTE>_AUTH_KEY`. While it does not resolve and the node has not joined, the worker makes the key itself with the admin credential.",
+          "type": "string"
+        },
+        "exit_nodes": {
+          "default": [],
+          "description": "Exit nodes in order of preference, by host name, MagicDNS name or Tailscale IP.",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "expect_addresses": {
+          "default": [],
+          "description": "Addresses `egress::verify` must see; empty accepts any address the check page reports.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "hostname": {
+          "default": "",
+          "description": "Host name of the route's node on the tailnet. Empty: `iii-egress-<route>`.",
+          "type": "string"
+        },
+        "http_port": {
+          "default": 0,
+          "description": "Loopback port of the route's HTTP proxy (CONNECT and plain HTTP); 0: none.",
+          "format": "uint16",
+          "maximum": 65535.0,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "on_down": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/OnDown"
+            }
+          ],
+          "default": "fail-closed",
+          "description": "What to do while the exit node in use is down."
+        },
+        "probe_failures": {
+          "default": 2,
+          "description": "Probes that must fail in a row before the exit node in use counts as down.",
+          "format": "uint32",
+          "minimum": 1.0,
+          "type": "integer"
+        },
+        "probe_seconds": {
+          "default": 0,
+          "description": "Seconds between probes that fetch `check_url` through the route, to catch an exit node that looks online but passes no traffic; 0: off. With probes on, the route is up only after a probe through its exit node has passed.",
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "socks5_port": {
+          "default": 0,
+          "description": "Loopback port of the route's SOCKS5 proxy. Each route needs its own.",
+          "format": "uint16",
+          "maximum": 65535.0,
+          "minimum": 1.0,
+          "type": "integer"
+        },
+        "switch_back_minutes": {
+          "default": 10,
+          "description": "With `fail-over`: how long an earlier exit node must be back before the route returns to it.",
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "tag": {
+          "default": "tag:egress",
+          "description": "The one tag a key the worker makes for the route's node carries, and the tag the node must have once it joined with that key. The admin credential must own it in `tagOwners`.",
+          "type": "string"
+        },
+        "wireguard_port": {
+          "default": 0,
+          "description": "UDP port the route's `tailscaled` takes for WireGuard, on every interface, as any Tailscale node does; 0: one the system picks. A fixed one lets a firewall, or a check of the machine's listening ports, tell it from anything else.",
+          "format": "uint16",
+          "maximum": 65535.0,
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "properties": {
+    "allow_funnel": {
+      "default": false,
+      "description": "Permit public Tailscale Funnel shares. False keeps this worker tailnet-only.",
+      "type": "boolean"
+    },
+    "api": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/ApiConfig"
+        }
+      ],
+      "default": {
+        "api_key": "",
+        "auth_provider": "tailscale",
+        "base_url": "https://api.tailscale.com",
+        "body_secrets": [],
+        "oauth_client_id": "",
+        "oauth_client_secret": "",
+        "oauth_scopes": "",
+        "policy_required_tests": [],
+        "tailnet": "-",
+        "timeout_ms": 20000
+      },
+      "description": "The tailnet admin API (`tailscale::devices::*`, `keys::*`, `policy::*`, …)."
+    },
+    "command_timeout_ms": {
+      "default": 20000,
+      "description": "Maximum time for one Tailscale CLI invocation.",
+      "format": "uint64",
+      "minimum": 1.0,
+      "type": "integer"
+    },
+    "console_url": {
+      "default": "",
+      "description": "Local iii Console URL. Empty asks this project's ADE (`ade::status`) at share time. Only loopback HTTP(S) targets are accepted.",
+      "type": "string"
+    },
+    "default_https_port": {
+      "default": 0,
+      "description": "HTTPS port used when a share request does not provide one; 0 (the default): a request must name its port, so nothing is published on a port by accident.",
+      "format": "uint16",
+      "maximum": 65535.0,
+      "minimum": 0.0,
+      "type": "integer"
+    },
+    "egress": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/EgressConfig"
+        }
+      ],
+      "default": {
+        "check_seconds": 5,
+        "check_url": "https://api.ipify.org",
+        "key_expiry_minutes": 60,
+        "mint_every_minutes": 10,
+        "routes": {},
+        "state_dir": "",
+        "tailscaled_binary": "tailscaled"
+      },
+      "description": "Egress routes: programs' traffic out through a chosen exit node (`tailscale::egress::*`)."
+    },
+    "node_guard": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/NodeGuard"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "What the worker may change on this node, whoever calls: an allow-list of serve ports and node-wide actions. Unset, nothing is guarded; set but unreadable, nothing is allowed."
+    },
+    "tailscale_binary": {
+      "default": "tailscale",
+      "description": "Tailscale CLI executable name or absolute path.",
+      "type": "string"
+    }
+  },
+  "title": "WorkerConfig",
+  "type": "object"
+}

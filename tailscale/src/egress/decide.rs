@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
+use super::Phase;
 use super::config::{OnDown, RouteConfig};
 
 /// A peer of the route's node, as `status --json` reports it.
@@ -46,12 +47,25 @@ fn ambiguous(status: &Status, name: &str) -> bool {
     status.peers.iter().filter(|p| p.is(name)).count() > 1
 }
 
+/// The route's own node, as `status --json` reports it under `Self`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SelfNode {
+    /// Its StableID (`ID`), the admin API's `nodeId`.
+    pub id: String,
+    /// Its node key (`PublicKey`, `nodekey:…`), the admin API's `nodeKey`.
+    pub node_key: String,
+    /// Its tags.
+    pub tags: Vec<String>,
+}
+
 /// The parts of `status --json` a route needs.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Status {
     /// `Running`, `NeedsLogin`, `Starting`, `Stopped`, …
     pub backend_state: String,
     pub peers: Vec<Peer>,
+    /// The route's own node, once the daemon knows it.
+    pub me: Option<SelfNode>,
 }
 
 pub fn parse_status(value: &Value) -> Status {
@@ -83,9 +97,25 @@ pub fn parse_status(value: &Value) -> Status {
             in_use: flag(p, "ExitNode"),
         })
         .collect();
+    let me = value
+        .get("Self")
+        .map(|me| SelfNode {
+            id: text(me, "ID"),
+            node_key: text(me, "PublicKey"),
+            tags: me
+                .get("Tags")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(ToOwned::to_owned)
+                .collect(),
+        })
+        .filter(|me| !me.id.is_empty() || !me.node_key.is_empty());
     Status {
         backend_state: text(value, "BackendState"),
         peers,
+        me,
     }
 }
 
@@ -97,6 +127,8 @@ pub struct Choice {
     /// The route is up: its daemon runs, that node is in use and online.
     pub up: bool,
     pub reason: Option<String>,
+    /// Where the route stands, for `egress::status`'s `state`.
+    pub phase: Phase,
 }
 
 /// When each configured exit node was last seen come online (to hold a switch back).
@@ -117,14 +149,26 @@ pub fn choose(
     failed: &Failed,
 ) -> Choice {
     if status.backend_state != "Running" {
+        let (phase, reason) = match status.backend_state.as_str() {
+            "NeedsLogin" => (
+                Phase::Starting,
+                "the route's node is not signed in yet".to_string(),
+            ),
+            "NeedsMachineAuth" => (
+                Phase::NotSetUp,
+                "the route's device waits for approval in Tailscale".to_string(),
+            ),
+            "" => (
+                Phase::Starting,
+                "the route's daemon does not answer".to_string(),
+            ),
+            other => (Phase::Starting, format!("the route's node is {other}")),
+        };
         return Choice {
             node: current.unwrap_or(&route.exit_nodes[0]).to_string(),
             up: false,
-            reason: Some(match status.backend_state.as_str() {
-                "NeedsLogin" => "the route's node is not signed in yet".to_string(),
-                "" => "the route's daemon does not answer".to_string(),
-                other => format!("the route's node is {other}"),
-            }),
+            reason: Some(reason),
+            phase,
         };
     }
     let find = |name: &str| find_peer(status, name);
@@ -175,27 +219,44 @@ pub fn choose(
             }
         }
     };
-    let reason = match find(&node) {
-        None if ambiguous(status, &node) => Some(format!(
-            "exit node `{node}` names more than one peer; name it by its MagicDNS name or address"
-        )),
-        None => Some(format!(
-            "exit node `{node}` is not a peer of the route's node"
-        )),
-        Some(peer) if !peer.exit_option => {
-            Some(format!("`{node}` does not offer itself as an exit node"))
-        }
-        Some(peer) if !peer.online => Some(format!("exit node `{node}` is offline")),
-        Some(_) if dead(&node) => Some(format!(
-            "exit node `{node}` looks online but passes no traffic (the probe failed)"
-        )),
-        Some(peer) if !peer.in_use => Some(format!("exit node `{node}` is not in use yet")),
-        Some(_) => None,
+    let (phase, reason) = match find(&node) {
+        None if ambiguous(status, &node) => (
+            Phase::ExitOffline,
+            Some(format!(
+                "exit node `{node}` names more than one peer; name it by its MagicDNS name or address"
+            )),
+        ),
+        None => (
+            Phase::ExitOffline,
+            Some(format!(
+                "exit node `{node}` is not a peer of the route's node"
+            )),
+        ),
+        Some(peer) if !peer.exit_option => (
+            Phase::ExitOffline,
+            Some(format!("`{node}` does not offer itself as an exit node")),
+        ),
+        Some(peer) if !peer.online => (
+            Phase::ExitOffline,
+            Some(format!("exit node `{node}` is offline")),
+        ),
+        Some(_) if dead(&node) => (
+            Phase::ProbeFailed,
+            Some(format!(
+                "exit node `{node}` looks online but passes no traffic (the probe failed)"
+            )),
+        ),
+        Some(peer) if !peer.in_use => (
+            Phase::Starting,
+            Some(format!("exit node `{node}` is not in use yet")),
+        ),
+        Some(_) => (Phase::Up, None),
     };
     Choice {
         up: reason.is_none(),
         node,
         reason,
+        phase,
     }
 }
 
@@ -218,7 +279,28 @@ mod tests {
                     in_use: *in_use,
                 })
                 .collect(),
+            me: None,
         }
+    }
+
+    #[test]
+    fn the_routes_own_node_is_read_from_self() {
+        // `Self` as `tailscale status --json` prints it (ipnstate.PeerStatus): `ID` is the
+        // StableID, `PublicKey` the node key, `Tags` only when the node is tagged.
+        let parsed = parse_status(&json!({
+            "BackendState": "Running",
+            "Self": {"ID": "nStable1CNTRL", "PublicKey": "nodekey:abc", "HostName": "iii-egress-home",
+                     "Tags": ["tag:egress"]},
+        }));
+        let me = parsed.me.unwrap();
+        assert_eq!(me.id, "nStable1CNTRL");
+        assert_eq!(me.node_key, "nodekey:abc");
+        assert_eq!(me.tags, vec!["tag:egress"]);
+        assert!(
+            parse_status(&json!({"BackendState": "NeedsLogin"}))
+                .me
+                .is_none()
+        );
     }
 
     fn route(nodes: &[&str], on_down: OnDown) -> RouteConfig {
@@ -396,7 +478,7 @@ mod tests {
         let mut since = OnlineSince::new();
         let st = Status {
             backend_state: "NeedsLogin".into(),
-            peers: vec![],
+            ..Status::default()
         };
         let choice = choose(
             &r,

@@ -1,6 +1,7 @@
 pub mod api;
 pub mod config;
 pub mod configuration;
+pub mod connect;
 pub mod egress;
 pub mod functions;
 pub mod guard;

@@ -53,7 +53,7 @@ pub struct Key {
 }
 
 impl Key {
-    fn from_api(value: &Value) -> Self {
+    pub fn from_api(value: &Value) -> Self {
         let text = |field: &str| {
             value
                 .get(field)
@@ -228,15 +228,12 @@ pub async fn create(api: &Api, input: CreateInput) -> Result<CreateOutput, Strin
         ));
     }
     let mut body = match input.key_type {
-        KeyType::Auth => json!({
-            "keyType": "auth",
-            "capabilities": { "devices": { "create": {
-                "reusable": input.reusable,
-                "ephemeral": input.ephemeral,
-                "preauthorized": input.preauthorized,
-                "tags": input.tags,
-            }}},
-        }),
+        KeyType::Auth => auth_key_body(
+            input.reusable,
+            input.ephemeral,
+            input.preauthorized,
+            &input.tags,
+        ),
         KeyType::Client => {
             if input.scopes.is_empty() {
                 return Err("invalid_request: an OAuth client needs at least one scope".to_string());
@@ -252,6 +249,38 @@ pub async fn create(api: &Api, input: CreateInput) -> Result<CreateOutput, Strin
     }
     // Before the key exists, so a key is never minted only to be lost.
     secrets::ensure_free(api.engine(), &input.store_as).await?;
+    let (key, value) = mint(api, body).await?;
+    let secret = secrets::store(
+        api.engine(),
+        &input.store_as,
+        value.expose(),
+        &input.consumers,
+    )
+    .await
+    .map_err(|error| format!("{error}; delete key {} with keys::delete", key.id))?;
+    Ok(CreateOutput { key, secret })
+}
+
+/// A new key's value, held only until it is stored: it never prints.
+pub struct KeyValue(String);
+
+impl KeyValue {
+    /// The value, for the one call that stores it.
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for KeyValue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(secrets::WITHHELD)
+    }
+}
+
+/// POSTs `body` to `/keys` and takes the new key's value out of the answer; the key comes back
+/// without it. Every caller stores the value at once and returns only a reference, and deletes
+/// the key when it cannot.
+pub async fn mint(api: &Api, body: Value) -> Result<(Key, KeyValue), String> {
     let response = api
         .send(Request::post(api.tailnet_path("/keys"), body))
         .await?;
@@ -260,17 +289,32 @@ pub async fn create(api: &Api, input: CreateInput) -> Result<CreateOutput, Strin
     let value = withheld
         .into_iter()
         .find(|w| w.path == "/key")
-        .map(|w| w.value)
+        .map(|w| KeyValue(w.value))
         .ok_or_else(|| {
             format!(
                 "api_error: key {} was created but the API answered without its value; delete it with keys::delete",
                 key.id
             )
         })?;
-    let secret = secrets::store(api.engine(), &input.store_as, &value, &input.consumers)
-        .await
-        .map_err(|error| format!("{error}; delete key {} with keys::delete", key.id))?;
-    Ok(CreateOutput { key, secret })
+    Ok((key, value))
+}
+
+/// The body of an auth key request.
+pub fn auth_key_body(
+    reusable: bool,
+    ephemeral: bool,
+    preauthorized: bool,
+    tags: &[String],
+) -> Value {
+    json!({
+        "keyType": "auth",
+        "capabilities": { "devices": { "create": {
+            "reusable": reusable,
+            "ephemeral": ephemeral,
+            "preauthorized": preauthorized,
+            "tags": tags,
+        }}},
+    })
 }
 
 pub async fn delete(api: &Api, input: KeyInput) -> Result<DeleteOutput, String> {

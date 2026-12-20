@@ -1,5 +1,5 @@
 {
-  "description": "Create or change an egress route: a userspace node of its own that sends traffic out through the exit nodes you name, in order, failing closed by default. `auth_key` (a tailnet auth key, `tskey-auth-…`, tagged for egress) is needed once, for the node to join: it is stored in the secrets worker for this worker only and never returned. Ports left out are picked. The route starts within a pass once it has its key.",
+  "description": "Create or change an egress route: a userspace node of its own that sends traffic out through the exit nodes you name, in order, failing closed by default. With Tailscale connected, the route makes the key its node joins with itself. `auth_key` (a tailnet auth key, `tskey-auth-…`, tagged for egress) is for a tailnet without a connected account: it is stored in the secrets worker for this worker only and never returned. Ports left out are picked. The route starts within a pass once it has its key.",
   "function_id": "tailscale::egress::routes::set",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -205,9 +205,208 @@
           }
         ]
       },
+      "Phase": {
+        "description": "Where a route stands, in one word: `egress::status`'s `state`.",
+        "oneOf": [
+          {
+            "description": "Tailscale is not connected: the worker has no admin credential, so it cannot make the key the route's node joins with, and none is stored.",
+            "enum": [
+              "needs_account"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Something a person has to change stops the route from joining or running (a scope, a tag, an approval, a port); `reason_code` says what.",
+            "enum": [
+              "not_set_up"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The route is on its way up: its daemon starts, its node signs in, its exit node is being set, or the worker reads it again.",
+            "enum": [
+              "starting"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The exit node is offline, unknown to the route's node, or does not offer itself.",
+            "enum": [
+              "exit_offline"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The exit node looks online but probes through it fail.",
+            "enum": [
+              "probe_failed"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Traffic through the route's proxy leaves at the exit node.",
+            "enum": [
+              "up"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "ReasonCode": {
+        "description": "What a person has to do before a route can join, as a stable code. Each has one sentence ([`ReasonCode::sentence`]), which the route's `reason` carries.",
+        "oneOf": [
+          {
+            "description": "No admin credential: Tailscale is not connected.",
+            "enum": [
+              "no_account"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Tailscale refused the connected account's credential.",
+            "enum": [
+              "account_refused"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The credential may not create auth keys (`auth_keys`).",
+            "enum": [
+              "missing_scope_auth_keys"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The credential may not read or approve devices (`devices:core`).",
+            "enum": [
+              "missing_scope_devices_core"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The access policy's `tagOwners` does not have the route's tag.",
+            "enum": [
+              "tag_not_in_policy"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The credential may not give the route's tag.",
+            "enum": [
+              "tag_not_owned"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The route's device waits for approval, and the worker could not approve it.",
+            "enum": [
+              "approval_needed"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The route's node joined without exactly the route's tag.",
+            "enum": [
+              "tag_missing"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The route's key secret exists, and this worker may not read it.",
+            "enum": [
+              "key_unreadable"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The route's `auth_key` is not a `secret://` the worker can store a key in.",
+            "enum": [
+              "key_not_mintable"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The secrets worker did not answer, so no key could be kept.",
+            "enum": [
+              "secrets_unavailable"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Tailscale answered the key request in a way the worker did not expect.",
+            "enum": [
+              "mint_failed"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "No admin credential, and this engine's connect refused the Tailscale service, so it cannot be connected on the Connections page yet.",
+            "enum": [
+              "connect_refused"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The route's `account` is not a name connect can hold.",
+            "enum": [
+              "bad_account"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The route's `tailscaled` cannot be started: `egress.tailscaled_binary` is missing or not runnable.",
+            "enum": [
+              "daemon_unavailable"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The route's `tailscaled` keeps stopping.",
+            "enum": [
+              "daemon_crashing"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Tailscale refused the key the route's node signed in with.",
+            "enum": [
+              "key_refused"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The route's node keeps failing to sign in, for a reason other than its key.",
+            "enum": [
+              "sign_in_failing"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Another worker process runs routes from the same state folder.",
+            "enum": [
+              "state_folder_in_use"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The worker's list of the keys it made cannot be read, and the route needs a key.",
+            "enum": [
+              "key_records_unreadable"
+            ],
+            "type": "string"
+          }
+        ]
+      },
       "RouteState": {
         "description": "Where a route stands, as `tailscale::egress::status` reports it.",
         "properties": {
+          "account": {
+            "description": "The connected Tailscale account the route uses, by its name; none for the worker's own credential. Never in the `on-changed` event.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "cause": {
             "allOf": [
               {
@@ -240,11 +439,22 @@
             "type": "string"
           },
           "reason": {
-            "description": "Why the route is not up.",
+            "description": "Why the route is not up, in words.",
             "type": [
               "string",
               "null"
             ]
+          },
+          "reason_code": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/ReasonCode"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What a person has to do before the route can join, as a code that stays the same across versions; `reason` says it in words. None when nothing is asked of a person."
           },
           "route": {
             "description": "Route name.",
@@ -255,6 +465,14 @@
             "format": "uint64",
             "minimum": 0.0,
             "type": "integer"
+          },
+          "state": {
+            "allOf": [
+              {
+                "$ref": "#/definitions/Phase"
+              }
+            ],
+            "description": "Where the route stands, in one word."
           },
           "up": {
             "description": "Traffic through `proxy` leaves at the exit node now.",
@@ -268,12 +486,20 @@
           "proxy",
           "route",
           "since",
+          "state",
           "up"
         ],
         "type": "object"
       }
     },
     "properties": {
+      "account": {
+        "description": "The connected Tailscale account it uses, by name; none for the worker's own credential.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "exit_nodes": {
         "description": "Exit nodes in order of preference.",
         "items": {
@@ -282,7 +508,7 @@
         "type": "array"
       },
       "has_key": {
-        "description": "Its auth key is stored (`auth_key` names a secret).",
+        "description": "Its auth key is stored (`auth_key` names a secret). Without one, a route makes its key itself once Tailscale is connected.",
         "type": "boolean"
       },
       "http_proxy": {
@@ -323,6 +549,10 @@
         ],
         "description": "The route's state; none until the worker has read it once."
       },
+      "tag": {
+        "description": "The one tag its node carries, and the only tag of a key the worker makes for it.",
+        "type": "string"
+      },
       "wireguard_port": {
         "description": "The UDP port its node takes for WireGuard; 0: one the system picks.",
         "format": "uint16",
@@ -337,6 +567,7 @@
       "on_down",
       "proxy",
       "route",
+      "tag",
       "wireguard_port"
     ],
     "title": "RouteSummary",

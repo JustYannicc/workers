@@ -115,3 +115,68 @@ async fn delete_names_the_key() {
     .unwrap();
     assert!(deleted.deleted);
 }
+
+fn token_asks(w: &stand_in::World) -> usize {
+    w.engine
+        .lock()
+        .unwrap()
+        .calls
+        .iter()
+        .filter(|(f, _)| f == "auth::get_token")
+        .count()
+}
+
+#[tokio::test]
+async fn a_token_without_an_end_is_used_until_refused_then_asked_for_once() {
+    // connect's owner answer when Tailscale's token endpoint gave no expires_in: no expires_at.
+    let w = world(
+        Some(json!({ "type": "oauth", "access_token": "t-owner" })),
+        |_| {},
+    )
+    .await;
+    // The first request is refused (the token was revoked meanwhile), the rest answered.
+    Mock::given(method("GET"))
+        .and(path("/api/v2/tailnet/-/keys"))
+        .respond_with(
+            ResponseTemplate::new(401).set_body_json(json!({"message": "API token invalid"})),
+        )
+        .up_to_n_times(1)
+        .mount(&w.server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v2/tailnet/-/keys"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"keys": []})))
+        .mount(&w.server)
+        .await;
+    keys::list(&w.api, ListInput { all: false }).await.unwrap();
+    assert_eq!(
+        token_asks(&w),
+        2,
+        "asked once, and once again after the refusal"
+    );
+    // Kept with no end: no new ask while it works.
+    keys::list(&w.api, ListInput { all: false }).await.unwrap();
+    keys::list(&w.api, ListInput { all: false }).await.unwrap();
+    assert_eq!(token_asks(&w), 2);
+}
+
+#[tokio::test]
+async fn a_token_refused_again_after_one_re_ask_is_unauthorized() {
+    let w = world(
+        Some(json!({ "type": "oauth", "access_token": "t-owner" })),
+        |_| {},
+    )
+    .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v2/tailnet/-/keys"))
+        .respond_with(
+            ResponseTemplate::new(401).set_body_json(json!({"message": "API token invalid"})),
+        )
+        .mount(&w.server)
+        .await;
+    let error = keys::list(&w.api, ListInput { all: false })
+        .await
+        .unwrap_err();
+    assert!(error.starts_with("unauthorized:"), "{error}");
+    assert_eq!(token_asks(&w), 2, "one ask, one re-ask, no loop");
+}

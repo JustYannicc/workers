@@ -36,7 +36,9 @@ import {
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from 'react'
 import { errorMessage, formatBytes } from '@iii-dev/console-ui/format'
 import { useCopyFlash } from '@iii-dev/console-ui/hooks'
-import { Activity, Check, Copy, ExternalLink, Globe, Laptop, QrCode, Radio, RefreshCw, Send, SlidersHorizontal as Sliders, Square, User } from 'lucide-react'
+import { Activity, Check, Copy, ExternalLink, Globe, Laptop, QrCode, Radio, RefreshCw, Route as RouteIcon, Send, SlidersHorizontal as Sliders, Square, User } from 'lucide-react'
+import { resolveConfigurationId } from '@iii-dev/console-ui/configuration'
+import { type RouteFocus, RoutesSection, routeFocusOf } from './routes'
 
 type Props = PageRenderProps & { host: Host }
 
@@ -148,13 +150,14 @@ type LockStatus = { enabled: boolean; node_key?: string | null; node_signed?: bo
 
 type Version = { version: string; long?: string | null; os_variant?: string | null; upstream?: string | null }
 
-type Section = 'overview' | 'share' | 'devices' | 'network' | 'settings' | 'files' | 'account'
+type Section = 'overview' | 'share' | 'devices' | 'network' | 'egress-routes' | 'settings' | 'files' | 'account'
 
 const sections: { id: Section; label: string; description: string; icon: (props: { className?: string }) => ReactNode }[] = [
   { id: 'overview', label: 'Overview', description: 'This device on the tailnet', icon: Globe },
   { id: 'share', label: 'Share', description: 'Links, QR codes, routes', icon: QrCode },
   { id: 'devices', label: 'Devices', description: 'Peers, ping, paths', icon: Laptop },
   { id: 'network', label: 'Network', description: 'Exit node, DNS, netcheck', icon: Radio },
+  { id: 'egress-routes', label: 'Egress routes', description: 'Where programs leave from', icon: RouteIcon },
   { id: 'settings', label: 'Settings', description: 'Node preferences', icon: Sliders },
   { id: 'files', label: 'Files', description: 'Taildrop, certificates', icon: Send },
   { id: 'account', label: 'Account', description: 'Accounts, client, lock', icon: User },
@@ -225,8 +228,32 @@ function LoadingRows({ rows = 3 }: { rows?: number }) {
   )
 }
 
-export function TailscalePage({ host, onRequestClose, panelSide, commands }: Props) {
+export function TailscalePage({ host, onRequestClose, panelSide, commands, panelContext }: Props) {
   const [section, setSection] = useState<Section>('overview')
+  const [routeFocus, setRouteFocus] = useState<RouteFocus | null>(null)
+  const [configurationId, setConfigurationId] = useState<string | null>(null)
+
+  // Each open from another page is a new event, even with the same context.
+  useEffect(() => {
+    const focus = routeFocusOf(panelContext)
+    if (!focus) return
+    setSection('egress-routes')
+    setRouteFocus(focus)
+  }, [panelContext])
+
+  // The live configuration entry, for links into the worker's settings (renamed instances too).
+  useEffect(() => {
+    let live = true
+    setConfigurationId(null)
+    resolveConfigurationId(host.iii, 'tailscale')
+      .catch(() => null)
+      .then((id) => {
+        if (live) setConfigurationId(id)
+      })
+    return () => {
+      live = false
+    }
+  }, [host])
   const [status, setStatus] = useState<Status | null>(null)
   const [configuration, setConfiguration] = useState<Configuration | null>(null)
   const [busy, setBusy] = useState(false)
@@ -1188,6 +1215,8 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
             </SectionCard>
           </>
         )
+      case 'egress-routes':
+        return <RoutesSection call={call} configurationId={configurationId} focus={routeFocus} />
       case 'settings':
         return (
           <SectionCard

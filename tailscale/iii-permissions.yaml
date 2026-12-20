@@ -18,8 +18,11 @@ rules:
   - '!tailscale::egress::on-changed'
   # The accessors of the policy rollback scope: nobody but the worker writes there.
   - '!tailscale::state::*'
+  # The Tailscale page's own write of a route's exit nodes: it refuses every other caller too.
+  - '!tailscale::egress::routes::exit-node::set'
   - tailscale::status
   - tailscale::configuration
+  - tailscale::configuration-id
   - tailscale::version
   - tailscale::ip
   - tailscale::netcheck
@@ -54,3 +57,7 @@ rules:
   - tailscale::egress::status
   - tailscale::egress::routes::list
   - tailscale::egress::verify
+  # The keys the worker made for its routes' nodes: ids and tags, never a value.
+  - tailscale::egress::keys::list
+  # The exit nodes a route's own node sees: its tailnet's peers, as peers::list reads them.
+  - tailscale::egress::exit-nodes::list

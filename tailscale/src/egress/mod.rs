@@ -15,6 +15,7 @@ mod daemon;
 pub mod decide;
 pub mod functions;
 mod gate;
+pub mod mint;
 pub mod routes;
 
 use std::collections::{BTreeMap, HashMap};
@@ -24,16 +25,16 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use schemars::JsonSchema;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::net::TcpListener;
 use tokio::process::{Child, Command};
 use tokio::task::JoinHandle;
 
 use self::config::RouteConfig;
-use self::decide::{OnlineSince, Status, choose, parse_status};
+use self::decide::{OnlineSince, choose, parse_status};
 use self::gate::Gate;
-use crate::api::EngineCall;
+use crate::api::{Api, EngineCall};
 use crate::config::{SharedConfig, WorkerConfig};
 
 /// Where a route stands, as `tailscale::egress::status` reports it.
@@ -46,8 +47,17 @@ pub struct RouteState {
     /// The route's own `tailscaled` runs (it starts nothing while its node has never joined
     /// and its auth key is missing).
     pub daemon: bool,
-    /// Why the route is not up.
+    /// The connected Tailscale account the route uses, by its name; none for the worker's own
+    /// credential. Never in the `on-changed` event.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    /// Where the route stands, in one word.
+    pub state: Phase,
+    /// Why the route is not up, in words.
     pub reason: Option<String>,
+    /// What a person has to do before the route can join, as a code that stays the same across
+    /// versions; `reason` says it in words. None when nothing is asked of a person.
+    pub reason_code: Option<ReasonCode>,
     /// The route's SOCKS5 proxy (`socks5h`: the route's node resolves names, through the exit
     /// node when it offers DNS).
     pub proxy: String,
@@ -59,6 +69,136 @@ pub struct RouteState {
     pub cause: Cause,
     /// Unix seconds since `up` last changed.
     pub since: u64,
+}
+
+/// Where a route stands, in one word: `egress::status`'s `state`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Phase {
+    /// Tailscale is not connected: the worker has no admin credential, so it cannot make the
+    /// key the route's node joins with, and none is stored.
+    NeedsAccount,
+    /// Something a person has to change stops the route from joining or running (a scope, a
+    /// tag, an approval, a port); `reason_code` says what.
+    NotSetUp,
+    /// The route is on its way up: its daemon starts, its node signs in, its exit node is being
+    /// set, or the worker reads it again.
+    Starting,
+    /// The exit node is offline, unknown to the route's node, or does not offer itself.
+    ExitOffline,
+    /// The exit node looks online but probes through it fail.
+    ProbeFailed,
+    /// Traffic through the route's proxy leaves at the exit node.
+    Up,
+}
+
+/// What a person has to do before a route can join, as a stable code. Each has one sentence
+/// ([`ReasonCode::sentence`]), which the route's `reason` carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ReasonCode {
+    /// No admin credential: Tailscale is not connected.
+    NoAccount,
+    /// Tailscale refused the connected account's credential.
+    AccountRefused,
+    /// The credential may not create auth keys (`auth_keys`).
+    MissingScopeAuthKeys,
+    /// The credential may not read or approve devices (`devices:core`).
+    MissingScopeDevicesCore,
+    /// The access policy's `tagOwners` does not have the route's tag.
+    TagNotInPolicy,
+    /// The credential may not give the route's tag.
+    TagNotOwned,
+    /// The route's device waits for approval, and the worker could not approve it.
+    ApprovalNeeded,
+    /// The route's node joined without exactly the route's tag.
+    TagMissing,
+    /// The route's key secret exists, and this worker may not read it.
+    KeyUnreadable,
+    /// The route's `auth_key` is not a `secret://` the worker can store a key in.
+    KeyNotMintable,
+    /// The secrets worker did not answer, so no key could be kept.
+    SecretsUnavailable,
+    /// Tailscale answered the key request in a way the worker did not expect.
+    MintFailed,
+    /// No admin credential, and this engine's connect refused the Tailscale service, so it
+    /// cannot be connected on the Connections page yet.
+    ConnectRefused,
+    /// The route's `account` is not a name connect can hold.
+    BadAccount,
+    /// The route's `tailscaled` cannot be started: `egress.tailscaled_binary` is missing or not
+    /// runnable.
+    DaemonUnavailable,
+    /// The route's `tailscaled` keeps stopping.
+    DaemonCrashing,
+    /// Tailscale refused the key the route's node signed in with.
+    KeyRefused,
+    /// The route's node keeps failing to sign in, for a reason other than its key.
+    SignInFailing,
+    /// Another worker process runs routes from the same state folder.
+    StateFolderInUse,
+    /// The worker's list of the keys it made cannot be read, and the route needs a key.
+    KeyRecordsUnreadable,
+}
+
+impl ReasonCode {
+    /// The sentence a person reads, for a route whose tag is `tag`.
+    pub fn sentence(self, tag: &str) -> String {
+        match self {
+            Self::NoAccount => "Tailscale is not connected. Connect your Tailscale account on the Connections page, and the route sets itself up.".to_string(),
+            Self::AccountRefused => "Tailscale refused the connected account. Connect your Tailscale account again on the Connections page.".to_string(),
+            Self::MissingScopeAuthKeys => "The connected Tailscale account may not create auth keys. Give its OAuth client the auth_keys scope, then connect it again.".to_string(),
+            Self::MissingScopeDevicesCore => "The connected Tailscale account may not approve devices. Give its OAuth client the devices:core scope, then connect it again.".to_string(),
+            Self::TagNotInPolicy => format!("The tailnet's access policy has no {tag}. Add {tag} to tagOwners, owned by the tag the connected OAuth client carries."),
+            Self::TagNotOwned => format!("The connected Tailscale account may not use {tag}. Give its OAuth client the tag {tag}, or a tag that owns {tag} in tagOwners."),
+            Self::ApprovalNeeded => "The route's device waits for approval in Tailscale. Approve it in the Tailscale admin console, or give the connected OAuth client the devices:core scope.".to_string(),
+            Self::TagMissing => format!("The route's device joined without the tag {tag}, so it stays off. Remove the device in the Tailscale admin console; the route then joins again with its own key."),
+            Self::KeyUnreadable => "The route's auth key is stored, but this worker may not read it. Delete that secret, or add tailscale to its consumers.".to_string(),
+            Self::KeyNotMintable => "The route's auth_key does not name a secret:// the worker can keep a key in. Clear it, or name a secret://.".to_string(),
+            Self::SecretsUnavailable => "The secrets worker did not answer, so the route's key could not be kept. The route tries again shortly.".to_string(),
+            Self::MintFailed => "Tailscale did not make the route's key as asked. The route tries again shortly.".to_string(),
+            Self::DaemonUnavailable => "The route's tailscaled cannot be started on this machine. Install Tailscale here, or set egress.tailscaled_binary to a tailscaled that runs.".to_string(),
+            Self::DaemonCrashing => "The route's tailscaled keeps stopping. Its log is tailscaled.log in the route's state folder.".to_string(),
+            Self::KeyRefused => "Tailscale refused the route's auth key: it expired, was used or was revoked. A key the route made itself is replaced once Tailscale is connected; a key you stored needs a new one.".to_string(),
+            Self::KeyRecordsUnreadable => "The worker's list of the keys it made (egress-keys.json in the routes' state folder) cannot be read, so this route makes no key. Repair the file or restore it from a backup.".to_string(),
+            Self::StateFolderInUse => "Another tailscale worker runs egress routes from the same state folder, so this one starts none. Give each worker its own egress.state_dir, or stop the other.".to_string(),
+            Self::SignInFailing => "The route's node keeps failing to sign in, for a reason other than its key. Its log is tailscaled.log in the route's state folder.".to_string(),
+            Self::BadAccount => "The route's account is not a name a connected account can have. Use lowercase letters, digits and dashes (32 at most), or leave it empty for the worker's own account.".to_string(),
+            Self::ConnectRefused => "Connect on this engine cannot hand the worker Tailscale tokens yet. Until it can, set api.oauth_client_id and api.oauth_client_secret (secret://NAME) in the tailscale worker's settings.".to_string(),
+        }
+    }
+}
+
+/// Why a route is not up: where it stands, the code a person acts on, and the words.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Down {
+    pub phase: Phase,
+    pub code: Option<ReasonCode>,
+    pub reason: String,
+}
+
+impl Down {
+    /// On its way up, nothing asked of a person.
+    pub fn starting(reason: impl Into<String>) -> Self {
+        Self::at(Phase::Starting, reason)
+    }
+
+    pub fn at(phase: Phase, reason: impl Into<String>) -> Self {
+        Self {
+            phase,
+            code: None,
+            reason: reason.into(),
+        }
+    }
+
+    /// A person has to act: the code's own sentence for the route's tag.
+    pub fn coded(phase: Phase, code: ReasonCode, tag: &str) -> Self {
+        Self {
+            phase,
+            code: Some(code),
+            reason: code.sentence(tag),
+        }
+    }
 }
 
 /// Why a route's state last changed.
@@ -110,6 +250,21 @@ pub struct ExitNodeState {
     pub in_use: bool,
 }
 
+/// A peer of a route's own node that offers itself as an exit node.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct RouteExitNode {
+    /// Its host name.
+    pub name: String,
+    /// Its MagicDNS name, without the final dot.
+    pub dns_name: String,
+    /// Its Tailscale addresses.
+    pub addresses: Vec<String>,
+    /// Whether it is online.
+    pub online: bool,
+    /// Whether the route's node uses it now.
+    pub in_use: bool,
+}
+
 /// Publishes a change of a route (the `tailscale::egress::on-changed` event).
 pub type Emit = Arc<dyn Fn(RouteState) + Send + Sync>;
 
@@ -133,7 +288,17 @@ struct Runtime {
     probe: Probe,
     next_start: Instant,
     failures: u32,
+    /// Times in a row the daemon started and then stopped without ever running.
+    crashes: u32,
+    /// The last start failed before the daemon ran at all (no such binary, not runnable).
+    spawn_failed: bool,
+    /// Sign-ins in a row that failed for a reason other than the key.
+    sign_in_failures: u32,
     last_login: Option<Instant>,
+    /// Why the last sign-in failed, said again while the next one waits.
+    sign_in_failed: Option<Down>,
+    /// A later read failure must not undo a known requirement to check the node's tag.
+    worker_key: bool,
     online_since: OnlineSince,
 }
 
@@ -161,18 +326,75 @@ impl Drop for Runtime {
 pub struct Egress {
     config: SharedConfig,
     engine: EngineCall,
+    /// The tailnet admin API as the worker's own credential, for routes without an account.
+    api: Arc<Api>,
+    /// The admin API as each named account a route uses (`tailscale::<account>`).
+    accounts: Mutex<HashMap<String, Arc<Api>>>,
     emit: Emit,
     runtimes: tokio::sync::Mutex<HashMap<String, Runtime>>,
     states: Arc<RwLock<BTreeMap<String, RouteState>>>,
     http: Mutex<Option<(u16, reqwest::Client)>>,
     /// Routes waiting for their auth key: when it was last looked for, and why it was not there.
-    waiting: Mutex<HashMap<String, (Instant, String)>>,
+    waiting: Mutex<HashMap<String, (Instant, Down)>>,
+    /// Each route's last attempt to make its key or approve its device, and what came of it.
+    mint_attempts: Mutex<HashMap<String, (Instant, Option<Down>)>>,
+    /// Whether connect took the worker's Tailscale service.
+    connect_row: Mutex<crate::connect::Row>,
+    /// When keys that must go were last asked to be deleted again.
+    last_delete_retry: Mutex<Option<Instant>>,
+    /// Deletions are being asked again now.
+    deleting: std::sync::atomic::AtomicBool,
+    /// The routes' state folder and the lock on it this process holds while it runs them, so
+    /// no other worker shares the folder and loses this one's records.
+    state_lock: Mutex<Option<StateFolder>>,
+    /// The last error locking the state folder, said once.
+    lock_warned: Mutex<Option<String>>,
+    records_warned: Mutex<Option<String>>,
     /// Each running route's gate: open while the route is up. Closing it, or dropping it with
     /// the route, also cuts every connection the gate forwards.
     gates: Mutex<HashMap<String, Arc<Gate>>>,
     /// The routes whose `tailscaled` runs.
     daemons: Mutex<std::collections::HashSet<String>>,
 }
+
+/// Whether `tailscale up` failed because the control server refused the auth key. Its words for
+/// an expired, revoked, used or wrong key all start `backend error: invalid key:` ("API key does
+/// not exist" for an expired key, tailscale/tailscale#9514; "API key <id> not valid" for one
+/// revoked in the admin console, #9715; "unable to validate API key").
+pub fn refuses_key(error: &str) -> bool {
+    error.to_ascii_lowercase().contains("invalid key:")
+}
+
+/// The file in the routes' state folder whose lock says which process runs them.
+const STATE_LOCK: &str = ".egress.lock";
+
+struct StateFolder {
+    #[cfg(not(unix))]
+    path: PathBuf,
+    file: std::fs::File,
+}
+
+impl StateFolder {
+    fn matches(&self, folder: &Path) -> bool {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let Ok(current) = folder.join(STATE_LOCK).metadata() else {
+                return false;
+            };
+            self.file
+                .metadata()
+                .is_ok_and(|held| (held.dev(), held.ino()) == (current.dev(), current.ino()))
+        }
+        #[cfg(not(unix))]
+        {
+            self.path == folder && self.file.metadata().is_ok()
+        }
+    }
+}
+
+/// Times in a row a route's daemon may stop before it counts as not set up.
+const CRASH_LOOP: u32 = 3;
 
 /// How often a route that cannot start yet looks for its auth key again.
 const KEY_RECHECK: Duration = Duration::from_secs(60);
@@ -191,6 +413,8 @@ fn proxy_url(port: u16) -> String {
 impl Egress {
     pub fn new(config: SharedConfig, engine: EngineCall, emit: Emit) -> Self {
         Self {
+            api: Arc::new(Api::new(config.clone(), engine.clone())),
+            accounts: Mutex::new(HashMap::new()),
             config,
             engine,
             emit,
@@ -198,6 +422,13 @@ impl Egress {
             states: Arc::new(RwLock::new(BTreeMap::new())),
             http: Mutex::new(None),
             waiting: Mutex::new(HashMap::new()),
+            mint_attempts: Mutex::new(HashMap::new()),
+            connect_row: Mutex::new(crate::connect::Row::Unknown),
+            last_delete_retry: Mutex::new(None),
+            deleting: std::sync::atomic::AtomicBool::new(false),
+            state_lock: Mutex::new(None),
+            lock_warned: Mutex::new(None),
+            records_warned: Mutex::new(None),
             gates: Mutex::new(HashMap::new()),
             daemons: Mutex::new(std::collections::HashSet::new()),
         }
@@ -216,6 +447,8 @@ impl Egress {
                 .is_some_and(|gate| gate.is_open())
         {
             state.up = false;
+            state.state = Phase::Starting;
+            state.reason_code = None;
             state.reason = Some(
                 "the route's gate is closed: its node changed, or the worker has not read it lately"
                     .to_string(),
@@ -227,6 +460,93 @@ impl Egress {
     /// The engine calls the worker makes (settings, secrets).
     pub fn engine(&self) -> &EngineCall {
         &self.engine
+    }
+
+    /// Holds an exclusive lock on the routes' state folder for as long as this process runs its
+    /// routes. `Err(Some(code))` when another process holds it.
+    fn hold_state_folder(&self, settings: &WorkerConfig) -> Result<(), Option<ReasonCode>> {
+        let root = settings.egress.state_root();
+        let warn = |error: &dyn std::fmt::Display| {
+            let text = error.to_string();
+            let mut said = self.lock_warned.lock().unwrap();
+            if said.as_deref() != Some(text.as_str()) {
+                tracing::warn!(error = %text, "the routes' state folder cannot be locked");
+                *said = Some(text);
+            }
+            None
+        };
+        create_private_dir(&root).map_err(|error| warn(&error))?;
+        // By the folder itself, however its setting spells it: the same folder is never locked
+        // a second time by this process.
+        let folder = std::fs::canonicalize(&root).map_err(|error| warn(&error))?;
+        let mut held = self.state_lock.lock().unwrap();
+        if held.as_ref().is_some_and(|lock| lock.matches(&folder)) {
+            *self.lock_warned.lock().unwrap() = None;
+            return Ok(());
+        }
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(folder.join(STATE_LOCK))
+            .map_err(|error| warn(&error))?;
+        match file.try_lock() {
+            Ok(()) => {
+                // The folder of the settings now; one held before (the folder changed) goes.
+                *held = Some(StateFolder {
+                    #[cfg(not(unix))]
+                    path: folder,
+                    file,
+                });
+                *self.lock_warned.lock().unwrap() = None;
+                Ok(())
+            }
+            Err(std::fs::TryLockError::WouldBlock) => Err(Some(ReasonCode::StateFolderInUse)),
+            Err(std::fs::TryLockError::Error(error)) => Err(warn(&error)),
+        }
+    }
+
+    /// Keep the lock from being replaced between checking ownership and renaming a key file.
+    fn with_state_folder<T>(
+        &self,
+        settings: &WorkerConfig,
+        change: impl FnOnce(&Path) -> T,
+    ) -> Option<T> {
+        let folder = std::fs::canonicalize(settings.egress.state_root()).ok()?;
+        let held = self.state_lock.lock().unwrap();
+        held.as_ref().filter(|lock| lock.matches(&folder))?;
+        Some(change(&folder))
+    }
+
+    /// Lets go of the routes' state folder, as a process that ends does.
+    #[doc(hidden)]
+    pub fn release_state_folder(&self) {
+        *self.state_lock.lock().unwrap() = None;
+    }
+
+    /// What came of the worker's registration with connect.
+    pub fn set_connect_row(&self, row: crate::connect::Row) {
+        *self.connect_row.lock().unwrap() = row;
+    }
+
+    /// The tailnet admin API as a route's account: its own provider when it names one, else
+    /// the worker's own credential. Accounts never share a token.
+    pub fn api_for(&self, route: &RouteConfig) -> Arc<Api> {
+        let Some(provider) = route.provider() else {
+            return self.api.clone();
+        };
+        self.accounts
+            .lock()
+            .unwrap()
+            .entry(route.account.clone())
+            .or_insert_with(|| {
+                Arc::new(Api::for_provider(
+                    self.config.clone(),
+                    self.engine.clone(),
+                    provider,
+                ))
+            })
+            .clone()
     }
 
     pub fn settings(&self) -> WorkerConfig {
@@ -254,6 +574,26 @@ impl Egress {
     /// read each daemon, steer its exit node, and publish what changed.
     pub async fn tick(&self) {
         let settings = self.settings();
+        if !settings.egress.routes.is_empty()
+            && let Err(refusal) = self.hold_state_folder(&settings)
+        {
+            // Another worker runs routes from this folder: nothing starts here.
+            let mut runtimes = self.runtimes.lock().await;
+            for (_, runtime) in runtimes.drain() {
+                runtime.stop().await;
+            }
+            self.gates.lock().unwrap().clear();
+            self.daemons.lock().unwrap().clear();
+            for (name, route) in &settings.egress.routes {
+                let down = match &refusal {
+                    Some(code) => Down::coded(Phase::NotSetUp, *code, &route.tag),
+                    None => Down::at(Phase::NotSetUp, "the routes' state folder cannot be locked"),
+                };
+                self.publish(name, route, None, Some(down), Hint::default());
+            }
+            return;
+        }
+        self.retry_deletes(&settings, false).await;
         let mut runtimes = self.runtimes.lock().await;
         let restarted: Vec<String> = runtimes
             .iter()
@@ -284,15 +624,34 @@ impl Egress {
                     // Its daemon went with its runtime.
                     state.daemon = false;
                     state.up = false;
+                    state.state = Phase::Starting;
+                    state.reason_code = None;
                     state.reason =
                         Some("the route's settings changed; it is starting again".to_string());
                     state.since = now_unix();
-                    (self.emit)(state.clone());
+                    (self.emit)(RouteState {
+                        account: None,
+                        ..state.clone()
+                    });
                 }
             }
         }
         for (name, route) in &settings.egress.routes {
             if !runtimes.contains_key(name) {
+                if !route.account.is_empty() && !config::valid_account(&route.account) {
+                    self.publish(
+                        name,
+                        route,
+                        None,
+                        Some(Down::coded(
+                            Phase::NotSetUp,
+                            ReasonCode::BadAccount,
+                            &route.tag,
+                        )),
+                        Hint::default(),
+                    );
+                    continue;
+                }
                 // A route whose node has never joined starts nothing (no daemon, no ports) until
                 // its auth key is there.
                 let joined = settings
@@ -301,8 +660,8 @@ impl Egress {
                     .join(name)
                     .join("tailscaled.state")
                     .exists();
-                if !joined && let Err(reason) = self.key_ready(name, route).await {
-                    self.publish(name, route, None, false, Some(reason), Hint::default());
+                if !joined && let Err(down) = self.key_ready(&settings, name, route).await {
+                    self.publish(name, route, None, Some(down), Hint::default());
                     continue;
                 }
                 match self.start_runtime(&settings, name, route).await {
@@ -310,7 +669,13 @@ impl Egress {
                         runtimes.insert(name.clone(), runtime);
                     }
                     Err(reason) => {
-                        self.publish(name, route, None, false, Some(reason), Hint::default());
+                        self.publish(
+                            name,
+                            route,
+                            None,
+                            Some(Down::at(Phase::NotSetUp, reason)),
+                            Hint::default(),
+                        );
                         continue;
                     }
                 }
@@ -320,45 +685,34 @@ impl Egress {
         }
     }
 
-    /// Whether the route's auth key resolves, asked at most once a minute and logged only when
-    /// the answer changes.
-    async fn key_ready(&self, name: &str, route: &RouteConfig) -> Result<(), String> {
+    /// Whether the route has a key its node can join with, asked at most once a minute and
+    /// logged only when the answer changes. Without one, the route makes it ([`mint`]).
+    async fn key_ready(
+        &self,
+        settings: &WorkerConfig,
+        name: &str,
+        route: &RouteConfig,
+    ) -> Result<(), Down> {
         let previous = self.waiting.lock().unwrap().get(name).cloned();
-        if let Some((at, reason)) = &previous
+        if let Some((at, down)) = &previous
             && at.elapsed() < KEY_RECHECK
         {
-            return Err(reason.clone());
+            return Err(down.clone());
         }
-        let outcome = if route.auth_key.is_empty() {
-            Err(
-                "the route's node has not joined and the route has no auth_key: nothing is started"
-                    .to_string(),
-            )
-        } else {
-            crate::api::secrets::resolve(&self.engine, &route.auth_key)
-                .await
-                .map(|_| ())
-                .map_err(|_| {
-                    format!(
-                        "the route's node has not joined and its auth key {} is not available: nothing is started",
-                        route.auth_key
-                    )
-                })
-        };
-        match outcome {
+        match self.ensure_key(settings, name, route).await {
             Ok(()) => {
                 self.waiting.lock().unwrap().remove(name);
                 Ok(())
             }
-            Err(reason) => {
-                if previous.as_ref().map(|(_, r)| r) != Some(&reason) {
-                    tracing::warn!(route = name, %reason, "egress route waits for its auth key");
+            Err(down) => {
+                if previous.as_ref().map(|(_, d)| &d.reason) != Some(&down.reason) {
+                    tracing::warn!(route = name, reason = %down.reason, "egress route waits for its auth key");
                 }
                 self.waiting
                     .lock()
                     .unwrap()
-                    .insert(name.to_string(), (Instant::now(), reason.clone()));
-                Err(reason)
+                    .insert(name.to_string(), (Instant::now(), down.clone()));
+                Err(down)
             }
         }
     }
@@ -413,7 +767,12 @@ impl Egress {
             probe: Probe::default(),
             next_start: Instant::now(),
             failures: 0,
+            crashes: 0,
+            spawn_failed: false,
+            sign_in_failures: 0,
             last_login: None,
+            sign_in_failed: None,
+            worker_key: false,
             online_since: OnlineSince::new(),
         })
     }
@@ -424,24 +783,18 @@ impl Egress {
         // Taken before the daemon is read: a close by the bus watch after this point means
         // what is read below may be stale.
         let epoch = runtime.gate.epoch();
-        if let Err(reason) = self.ensure_daemon(name, &dir, runtime).await {
-            return self.publish(name, &route, None, false, Some(reason), Hint::default());
+        if let Err(down) = self.ensure_daemon(name, &dir, runtime).await {
+            return self.publish(name, &route, None, Some(down), Hint::default());
         }
         let socket = dir.join("tailscaled.sock");
         let status = match cli(settings, &socket, &["status", "--json"]).await {
             Ok(text) => serde_json::from_str::<Value>(&text)
                 .map(|v| parse_status(&v))
-                .unwrap_or(Status {
-                    backend_state: String::new(),
-                    peers: vec![],
-                }),
+                .unwrap_or_default(),
             // `status` exits non-zero while the node is not signed in; its JSON may still say so.
             Err(text) => serde_json::from_str::<Value>(&text)
                 .map(|v| parse_status(&v))
-                .unwrap_or(Status {
-                    backend_state: String::new(),
-                    peers: vec![],
-                }),
+                .unwrap_or_default(),
         };
         if status.backend_state != "Running" {
             // Down at once, before anything else: a node that is not running, or one signing in
@@ -460,14 +813,19 @@ impl Egress {
                 online: false,
                 in_use: false,
             });
-            self.publish(
-                name,
-                &route,
-                held.clone(),
-                false,
-                choice.reason,
-                Hint::default(),
+            let mut down = Down::at(
+                choice.phase,
+                choice
+                    .reason
+                    .unwrap_or_else(|| "the route's node is not running".into()),
             );
+            if status.backend_state == "NeedsMachineAuth" {
+                down = match self.approve(settings, name, &route, &status).await {
+                    Ok(()) => Down::starting("the route's device was approved; it starts"),
+                    Err(down) => down,
+                };
+            }
+            self.publish(name, &route, held.clone(), Some(down), Hint::default());
             if status.backend_state == "NeedsLogin" {
                 match self.sign_in(settings, &dir, &socket, name, runtime).await {
                     Ok(()) => {
@@ -475,12 +833,18 @@ impl Egress {
                         runtime.last_set = None;
                         runtime.probe.passed_through = None;
                     }
-                    Err(reason) => {
-                        self.publish(name, &route, held, false, Some(reason), Hint::default())
-                    }
+                    Err(down) => self.publish(name, &route, held, Some(down), Hint::default()),
                 }
             }
             return;
+        }
+        // Running: the daemon is not crash-looping.
+        runtime.failures = 0;
+        runtime.crashes = 0;
+        // Signed in: a key the worker made is spent now, and a node that joined with one must
+        // carry exactly the route's tag.
+        if let Err(down) = self.joined(settings, name, &route, &status, &mut runtime.worker_key) {
+            return self.publish(name, &route, None, Some(down), Hint::default());
         }
         let current = status
             .peers
@@ -548,36 +912,40 @@ impl Egress {
             // already went): that is the worker's choice now.
             runtime.last_set = current.clone();
         }
-        let (mut up, mut reason) = (choice.up, choice.reason);
+        let mut down = choice.reason.map(|reason| Down::at(choice.phase, reason));
         let mut probe_failed = false;
-        if route.probe_seconds > 0 && up {
+        if route.probe_seconds > 0 && down.is_none() {
             probe_failed = self
                 .probe(settings, &route, &choice.node, runtime, now)
                 .await;
             if runtime.probe.passed_through.as_deref() != Some(choice.node.as_str()) {
-                up = false;
-                reason = Some(if probe_failed {
-                    format!(
-                        "exit node `{}` looks online but passes no traffic (the probe failed)",
-                        choice.node
+                down = Some(if probe_failed {
+                    Down::at(
+                        Phase::ProbeFailed,
+                        format!(
+                            "exit node `{}` looks online but passes no traffic (the probe failed)",
+                            choice.node
+                        ),
                     )
                 } else {
-                    format!("waiting for a probe through `{}` to pass", choice.node)
+                    Down::starting(format!(
+                        "waiting for a probe through `{}` to pass",
+                        choice.node
+                    ))
                 });
             }
         }
-        if up
+        if down.is_none()
             && !runtime.gate.open_if(
                 epoch,
                 gate::lease(settings.egress.check_seconds, settings.egress.routes.len()),
             )
         {
-            up = false;
-            reason = Some(if runtime.gate.watching() {
-                "the route's node changed while it was read; reading it again".to_string()
+            down = Some(Down::starting(if runtime.gate.watching() {
+                "the route's node changed while it was read; reading it again"
             } else {
-                "the worker does not follow the route daemon's IPN bus yet".to_string()
-            });
+                "the worker does not follow the route daemon's IPN bus yet"
+            }));
         }
         let peer = decide::find_peer(&status, &choice.node);
         self.publish(
@@ -588,8 +956,7 @@ impl Egress {
                 online: peer.is_some_and(|p| p.online),
                 in_use: peer.is_some_and(|p| p.in_use),
             }),
-            up,
-            reason,
+            down,
             Hint {
                 outside,
                 by_hand: by_hand.is_some(),
@@ -647,6 +1014,50 @@ impl Egress {
         false
     }
 
+    /// The exit nodes the route's own node sees, from its own daemon: on its own tailnet, which
+    /// for a route on another account is not the host's. Empty, with why, while its daemon does
+    /// not run or answer.
+    pub async fn route_exit_nodes(&self, name: &str) -> Result<Vec<RouteExitNode>, String> {
+        if !self.daemons.lock().unwrap().contains(name) {
+            return Err("the route's node is not running yet".to_string());
+        }
+        let settings = self.settings();
+        let socket = settings
+            .egress
+            .state_root()
+            .join(name)
+            .join("tailscaled.sock");
+        let text = cli(&settings, &socket, &["status", "--json"])
+            .await
+            .unwrap_or_else(|text| text);
+        let status = serde_json::from_str::<Value>(&text)
+            .map(|v| parse_status(&v))
+            .map_err(|_| "the route's node did not answer".to_string())?;
+        if status.backend_state != "Running" {
+            return Err("the route's node is not signed in yet".to_string());
+        }
+        Ok(status
+            .peers
+            .into_iter()
+            .filter(|p| p.exit_option)
+            .map(|p| RouteExitNode {
+                name: p.host_name,
+                dns_name: p.dns_name.trim_end_matches('.').to_string(),
+                addresses: p.addresses,
+                online: p.online,
+                in_use: p.in_use,
+            })
+            .collect())
+    }
+
+    /// Forgets when each route's node last signed in, so the next pass signs it in again.
+    #[doc(hidden)]
+    pub async fn forget_sign_in_waits(&self) {
+        for runtime in self.runtimes.lock().await.values_mut() {
+            runtime.last_login = None;
+        }
+    }
+
     /// Uses `node` for the route until `until`, whatever its order says; `None` hands the
     /// route back to its settings.
     pub async fn set_by_hand(
@@ -678,7 +1089,8 @@ impl Egress {
         name: &str,
         dir: &Path,
         runtime: &mut Runtime,
-    ) -> Result<(), String> {
+    ) -> Result<(), Down> {
+        let tag = runtime.config.tag.clone();
         if let Some(child) = runtime.child.as_mut() {
             match child.try_wait() {
                 Ok(None) => return Ok(()),
@@ -686,23 +1098,46 @@ impl Egress {
                     runtime.child = None;
                     self.daemons.lock().unwrap().remove(name);
                     runtime.failures += 1;
+                    runtime.crashes += 1;
                     runtime.next_start = Instant::now() + backoff(runtime.failures);
-                    return Err(format!(
-                        "the route's daemon stopped ({exit}); starting it again"
-                    ));
+                    tracing::warn!(route = name, %exit, crashes = runtime.crashes, "the route's daemon stopped");
+                    // Started and stopped this often in a row without ever running: it will not,
+                    // until a person looks.
+                    return Err(if runtime.crashes >= CRASH_LOOP {
+                        Down::coded(Phase::NotSetUp, ReasonCode::DaemonCrashing, &tag)
+                    } else {
+                        Down::starting(format!(
+                            "the route's daemon stopped ({exit}); starting it again"
+                        ))
+                    });
                 }
-                Err(error) => return Err(format!("the route's daemon cannot be read: {error}")),
+                Err(error) => {
+                    return Err(Down::starting(format!(
+                        "the route's daemon cannot be read: {error}"
+                    )));
+                }
             }
         }
         if Instant::now() < runtime.next_start {
-            return Err("the route's daemon is waiting to start again".to_string());
+            return Err(if runtime.spawn_failed {
+                Down::coded(Phase::NotSetUp, ReasonCode::DaemonUnavailable, &tag)
+            } else if runtime.crashes >= CRASH_LOOP {
+                Down::coded(Phase::NotSetUp, ReasonCode::DaemonCrashing, &tag)
+            } else {
+                Down::starting("the route's daemon is waiting to start again")
+            });
         }
-        create_private_dir(dir).map_err(|error| format!("the route's state folder: {error}"))?;
+        create_private_dir(dir).map_err(|error| {
+            Down::at(
+                Phase::NotSetUp,
+                format!("the route's state folder: {error}"),
+            )
+        })?;
         let log = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(dir.join("tailscaled.log"))
-            .map_err(|error| format!("the route's log: {error}"))?;
+            .map_err(|error| Down::at(Phase::NotSetUp, format!("the route's log: {error}")))?;
         // A daemon left running by a worker that was killed holds the socket and the old proxy
         // port; stop it first, or the new one cannot start.
         daemon::stop_stale(dir).await;
@@ -727,9 +1162,12 @@ impl Egress {
             .spawn()
             .map_err(|error| {
                 runtime.failures += 1;
+                runtime.spawn_failed = true;
                 runtime.next_start = Instant::now() + backoff(runtime.failures);
-                format!("could not start `{}`: {error}", runtime.binary)
+                tracing::warn!(route = name, binary = %runtime.binary, %error, "the route's daemon could not be started");
+                Down::coded(Phase::NotSetUp, ReasonCode::DaemonUnavailable, &tag)
             })?;
+        runtime.spawn_failed = false;
         if let Some(pid) = child.id() {
             daemon::remember(dir, pid);
         }
@@ -742,8 +1180,9 @@ impl Egress {
         Ok(())
     }
 
-    /// Signs the route's node in with its auth key, at most once a minute. The key reaches the
-    /// CLI as a file readable by this user only, removed straight after.
+    /// Signs the route's node in with its auth key, at most once a minute, making the key first
+    /// when the route has none it can use. The key reaches the CLI as a file readable by this
+    /// user only, removed straight after.
     async fn sign_in(
         &self,
         settings: &WorkerConfig,
@@ -751,21 +1190,28 @@ impl Egress {
         socket: &Path,
         name: &str,
         runtime: &mut Runtime,
-    ) -> Result<(), String> {
-        let route = &runtime.config;
-        if route.auth_key.is_empty() {
-            return Err("the route's node is not signed in: set its auth_key".to_string());
-        }
+    ) -> Result<(), Down> {
+        let route = runtime.config.clone();
         if runtime
             .last_login
             .is_some_and(|at| at.elapsed() < Duration::from_secs(60))
         {
-            return Err("the route's node is signing in".to_string());
+            return Err(runtime
+                .sign_in_failed
+                .clone()
+                .unwrap_or_else(|| Down::starting("the route's node is signing in")));
         }
+        self.ensure_key(settings, name, &route).await?;
         runtime.last_login = Some(Instant::now());
-        let key = crate::api::secrets::resolve(&self.engine, &route.auth_key).await?;
+        let key = crate::api::secrets::resolve(&self.engine, &route.key_reference(name))
+            .await
+            .map_err(|error| Down::at(Phase::NotSetUp, crate::api::secrets::scrub(&error)))?;
+        if let Some(owned) = self.made_key(settings, name, &key) {
+            runtime.worker_key = owned;
+        }
         let key_file = dir.join("auth-key");
-        write_private(&key_file, &key).map_err(|error| format!("the route's key file: {error}"))?;
+        write_private(&key_file, &key)
+            .map_err(|error| Down::starting(format!("the route's key file: {error}")))?;
         let hostname = if route.hostname.is_empty() {
             format!("iii-egress-{name}")
         } else {
@@ -788,11 +1234,53 @@ impl Egress {
         )
         .await;
         let _ = std::fs::remove_file(&key_file);
-        result.map(|_| ()).map_err(|error| {
-            format!(
-                "the route's node could not sign in: {}",
-                crate::api::secrets::scrub(&error)
-            )
+        let outcome = self.signed_in(
+            settings,
+            name,
+            &route,
+            &key,
+            result,
+            runtime.sign_in_failures,
+        );
+        runtime.sign_in_failures = match &outcome {
+            Err(down) if down.code != Some(ReasonCode::KeyRefused) => runtime.sign_in_failures + 1,
+            _ => 0,
+        };
+        runtime.sign_in_failed = outcome.clone().err();
+        outcome
+    }
+
+    /// What a sign-in's `up` came to.
+    fn signed_in(
+        &self,
+        settings: &WorkerConfig,
+        name: &str,
+        route: &RouteConfig,
+        key: &str,
+        result: Result<String, String>,
+        failed_before: u32,
+    ) -> Result<(), Down> {
+        let Err(error) = result else {
+            return Ok(());
+        };
+        let error = crate::api::secrets::scrub(&error);
+        tracing::warn!(route = name, %error, "the route's node could not sign in");
+        if refuses_key(&error) {
+            // A key the worker made is spent, and the next attempt makes another; a key of the
+            // person's needs them.
+            self.key_refused(settings, name, key);
+            return Err(Down::coded(
+                Phase::NotSetUp,
+                ReasonCode::KeyRefused,
+                &route.tag,
+            ));
+        }
+        // The daemon or the CLI, not the key: tried again, and a person is asked once it keeps
+        // failing.
+        Err(if failed_before + 1 >= CRASH_LOOP {
+            Down::coded(Phase::NotSetUp, ReasonCode::SignInFailing, &route.tag)
+        } else {
+            Down::starting(format!("the route's node could not sign in: {error}"))
         })
     }
 
@@ -801,10 +1289,10 @@ impl Egress {
         name: &str,
         route: &RouteConfig,
         exit_node: Option<ExitNodeState>,
-        up: bool,
-        reason: Option<String>,
+        down: Option<Down>,
         hint: Hint,
     ) {
+        let up = down.is_none();
         let exit_node = exit_node.unwrap_or_else(|| ExitNodeState {
             name: route.exit_nodes[0].clone(),
             online: false,
@@ -852,7 +1340,12 @@ impl Egress {
             route: name.to_string(),
             up,
             daemon: self.daemons.lock().unwrap().contains(name),
-            reason,
+            // A bad name is not repeated back; the reason says what is wrong with it.
+            account: Some(route.account.clone())
+                .filter(|a| !a.is_empty() && config::valid_account(a)),
+            state: down.as_ref().map_or(Phase::Up, |d| d.phase),
+            reason_code: down.as_ref().and_then(|d| d.code),
+            reason: down.map(|d| d.reason),
             proxy: proxy_url(route.socks5_port),
             http_proxy: (route.http_port != 0)
                 .then(|| format!("http://127.0.0.1:{}", route.http_port)),
@@ -865,7 +1358,11 @@ impl Egress {
         }
         states.insert(name.to_string(), next.clone());
         drop(states);
-        (self.emit)(next);
+        // The account is the person's own label: on the page and in status, never in the event.
+        (self.emit)(RouteState {
+            account: None,
+            ..next
+        });
     }
 
     /// A client that sends everything through the route's gate.
@@ -941,4 +1438,27 @@ fn write_private(path: &PathBuf, value: &str) -> std::io::Result<()> {
         options.mode(0o600);
     }
     options.open(path)?.write_all(value.as_bytes())
+}
+
+#[cfg(test)]
+mod refusal_tests {
+    use super::refuses_key;
+
+    #[test]
+    fn only_a_refused_key_reads_as_one() {
+        for refused in [
+            "backend error: invalid key: API key does not exist",
+            "backend error: invalid key: API key kAbc123CNTRL not valid",
+            "backend error: invalid key: unable to validate API key",
+        ] {
+            assert!(refuses_key(refused), "{refused}");
+        }
+        for other in [
+            "failed to connect to local tailscaled; it doesn't appear to be running",
+            "timeout waiting for Tailscale service to enter a Running state",
+            "the Tailscale CLI timed out",
+        ] {
+            assert!(!refuses_key(other), "{other}");
+        }
+    }
 }

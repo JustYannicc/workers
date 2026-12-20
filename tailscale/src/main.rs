@@ -118,6 +118,7 @@ async fn run() -> Result<()> {
 
     functions::register_all(&iii, config.clone());
     configuration::observe_config_changes(&iii, config);
+    configuration::register_configuration_id(&iii);
     ui::register(&iii);
 
     tracing::info!(

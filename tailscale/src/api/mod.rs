@@ -134,6 +134,8 @@ pub struct Api {
     engine: EngineCall,
     http: reqwest::Client,
     tokens: credentials::Tokens,
+    /// One named account's `auth::get_token` provider, in place of `api.auth_provider`.
+    provider: Option<String>,
 }
 
 impl Api {
@@ -147,11 +149,37 @@ impl Api {
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
                 .expect("reqwest client builds"),
+            provider: None,
+        }
+    }
+
+    /// The admin API as one named account: every token comes from `auth::get_token` with
+    /// `provider`, and never from the settings' OAuth client or API key, which are another
+    /// account's.
+    pub fn for_provider(config: SharedConfig, engine: EngineCall, provider: String) -> Self {
+        Self {
+            provider: Some(provider),
+            ..Self::new(config, engine)
         }
     }
 
     pub fn settings(&self) -> ApiConfig {
-        self.config.load().api.clone()
+        let mut settings = self.config.load().api.clone();
+        if let Some(provider) = &self.provider {
+            settings.auth_provider = provider.clone();
+            // A named account's own tailnet, never the worker's.
+            settings.tailnet = "-".to_string();
+            settings.oauth_client_id.clear();
+            settings.oauth_client_secret.clear();
+            settings.api_key.clear();
+        }
+        settings
+    }
+
+    /// Whether a credential is there: a token is had (or already held), and nothing else is
+    /// sent. For a caller that must not change anything without one.
+    pub async fn token_ready(&self) -> Result<(), String> {
+        self.tokens.token(&self.settings()).await.map(|_| ())
     }
 
     /// The worker's settings as they are now, for the node guard.

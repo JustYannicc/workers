@@ -3,186 +3,19 @@
 //! (`tests/egress_fakes/tailscale`), the engine's secrets in memory, and the check page on
 //! loopback. The gate between caller and daemon is the real one.
 
+mod egress_rig;
 mod stand_in;
 
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
+use egress_rig::*;
 use serde_json::json;
-use tailscale::config::WorkerConfig;
-use tailscale::egress::config::{OnDown, RouteConfig};
-use tailscale::egress::functions::{self, RouteInput};
-use tailscale::egress::{Egress, RouteState};
+use tailscale::egress::config::OnDown;
+use tailscale::egress::functions::{self, RouteInput, UseInput};
+use tailscale::egress::{Cause, Phase, ReasonCode};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use wiremock::matchers::{method, path};
-use wiremock::{Mock, MockServer, ResponseTemplate};
-
-fn fakes() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/egress_fakes")
-}
-
-/// Waits up to five seconds for a stand-in to write `file`, then reads it.
-async fn read_when_written(file: PathBuf) -> String {
-    for _ in 0..100 {
-        if let Ok(text) = std::fs::read_to_string(&file) {
-            return text;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-    panic!("{} was never written", file.display());
-}
-
-/// A free port below the ephemeral range, which the worker's daemons draw their own ports
-/// from: a route's port released during a restart must not be handed to another test.
-fn route_port() -> u16 {
-    static NEXT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
-    let base = 20_000 + (std::process::id() % 500) as u16 * 20;
-    loop {
-        let port = base + NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 10_000;
-        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
-            return port;
-        }
-    }
-}
-
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
-impl Drop for Rig {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
-    }
-}
-
-struct Rig {
-    egress: Arc<Egress>,
-    config: tailscale::config::SharedConfig,
-    events: Arc<Mutex<Vec<RouteState>>>,
-    dir: PathBuf,
-    root: PathBuf,
-    port: u16,
-    engine: stand_in::Shared,
-    check: MockServer,
-}
-
-async fn rig(on_down: OnDown, exit_nodes: &[&str]) -> Rig {
-    rig_with(on_down, exit_nodes, |_| {}).await
-}
-
-async fn rig_with(
-    on_down: OnDown,
-    exit_nodes: &[&str],
-    configure: impl FnOnce(&mut RouteConfig),
-) -> Rig {
-    stand_in::allow_loopback();
-    let check = MockServer::start().await;
-    Mock::given(method("GET"))
-        .and(path("/ip"))
-        .respond_with(ResponseTemplate::new(200).set_body_string("198.51.100.7\n"))
-        .mount(&check)
-        .await;
-    // A folder per rig: a port number freed by one test can be handed to the next.
-    static RIGS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let rig_number = RIGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let root = std::env::temp_dir().join(format!("ts-egress-{}-{rig_number}", std::process::id()));
-    let port = route_port();
-    let mut config = WorkerConfig {
-        tailscale_binary: fakes().join("tailscale").display().to_string(),
-        ..WorkerConfig::default()
-    };
-    config.egress.tailscaled_binary = fakes().join("tailscaled").display().to_string();
-    config.egress.state_dir = root.display().to_string();
-    config.egress.check_url = format!("{}/ip", check.uri());
-    let mut route = RouteConfig {
-        exit_nodes: exit_nodes.iter().map(|n| n.to_string()).collect(),
-        on_down,
-        socks5_port: port,
-        auth_key: "secret://HOME_EGRESS_KEY".into(),
-        ..RouteConfig::default()
-    };
-    configure(&mut route);
-    config.egress.routes.insert("home".into(), route);
-    config.validate().unwrap();
-    let engine: stand_in::Shared = Arc::new(Mutex::new(stand_in::Engine::default()));
-    engine.lock().unwrap().secrets.insert(
-        "HOME_EGRESS_KEY".into(),
-        ("tskey-auth-home-SECRET".into(), vec!["tailscale".into()]),
-    );
-    let events = Arc::new(Mutex::new(Vec::new()));
-    let sink = events.clone();
-    let shared = config.into_shared();
-    let egress = Arc::new(Egress::new(
-        shared.clone(),
-        stand_in::engine(engine.clone()),
-        Arc::new(move |state| sink.lock().unwrap().push(state)),
-    ));
-    Rig {
-        egress,
-        config: shared,
-        events,
-        dir: root.join("home"),
-        root,
-        port,
-        engine,
-        check,
-    }
-}
-
-/// Writes what the route's daemon reports, then gives its bus a moment to tell the worker.
-async fn write_status(dir: &Path, peers: &[(&str, bool, bool)]) {
-    let mut map = serde_json::Map::new();
-    for (i, (name, online, in_use)) in peers.iter().enumerate() {
-        map.insert(
-            format!("nodekey:{i}"),
-            json!({"HostName": name, "DNSName": format!("{name}.example.ts.net."),
-                   "TailscaleIPs": [format!("100.64.0.{}", i + 1)],
-                   "Online": online, "ExitNodeOption": true, "ExitNode": in_use}),
-        );
-    }
-    write_state(dir, json!({"BackendState": "Running", "Peer": map}));
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-}
-
-/// Replaces `status.json` in one step, so no reader sees half of it.
-fn write_state(dir: &Path, state: serde_json::Value) {
-    let next = dir.join("status.json.next");
-    std::fs::write(&next, state.to_string()).unwrap();
-    std::fs::rename(next, dir.join("status.json")).unwrap();
-}
-
-/// Whether the route's port carried a SOCKS5 greeting through to the daemon's proxy.
-async fn gate_forwards(port: u16) -> bool {
-    let Ok(mut stream) = tokio::net::TcpStream::connect(("127.0.0.1", port)).await else {
-        return false;
-    };
-    if stream.write_all(&[5, 1, 0]).await.is_err() {
-        return false;
-    }
-    let mut reply = [0u8; 2];
-    matches!(
-        tokio::time::timeout(
-            std::time::Duration::from_secs(2),
-            stream.read_exact(&mut reply)
-        )
-        .await,
-        Ok(Ok(_))
-    ) && reply == [5, 0]
-}
-
-fn status(rig: &Rig) -> RouteState {
-    functions::status(
-        &rig.egress,
-        RouteInput {
-            route: "home".into(),
-        },
-    )
-    .unwrap()
-}
+use wiremock::{Mock, ResponseTemplate};
 
 #[tokio::test]
 async fn a_route_signs_in_takes_its_exit_node_and_only_then_carries_traffic() {
@@ -305,54 +138,6 @@ async fn an_unknown_route_says_which_exist() {
     );
 }
 
-use tailscale::egress::Cause;
-use tailscale::egress::functions::UseInput;
-
-/// Ticks until the route's state passes `done`, for up to ten seconds.
-async fn tick_until(rig: &Rig, pause_ms: u64, done: impl Fn(&RouteState) -> bool) -> RouteState {
-    for _ in 0..(10_000 / pause_ms) {
-        rig.egress.tick().await;
-        if let Some(state) = rig.egress.state("home")
-            && done(&state)
-        {
-            return state;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(pause_ms)).await;
-    }
-    panic!(
-        "the route never reached the state: {:?}",
-        rig.egress.state("home")
-    );
-}
-
-/// Signs the route in and brings it up through `home`, in use and online.
-async fn bring_up(rig: &Rig, peers: &[(&str, bool, bool)]) {
-    start(rig).await;
-    write_status(&rig.dir, peers).await;
-    rig.egress.tick().await;
-}
-
-/// Passes until the route's daemon has started, and returns its arguments. A pass that could
-/// not start it is retried by the next, as the worker does: on macOS a process another test
-/// starts at that moment can inherit a just-closed listener for a while.
-async fn start(rig: &Rig) -> String {
-    let started = rig.dir.join("tailscaled.args");
-    // Started, and the worker follows its bus (a watch that begins closes the gate once).
-    let watched = rig.dir.join("bus.connected");
-    for _ in 0..100 {
-        rig.egress.tick().await;
-        for _ in 0..25 {
-            if watched.exists()
-                && let Ok(args) = std::fs::read_to_string(&started)
-            {
-                return args;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
-    }
-    panic!("the daemon never started: {:?}", rig.egress.state("home"));
-}
-
 #[tokio::test]
 async fn with_probes_on_a_route_is_up_only_after_one_passes_and_a_dead_node_is_left() {
     let rig = rig_with(OnDown::FailOver, &["home", "hub"], |r| {
@@ -373,6 +158,7 @@ async fn with_probes_on_a_route_is_up_only_after_one_passes_and_a_dead_node_is_l
         .await;
     let state = tick_until(&rig, 1100, |s| s.cause == Cause::ProbeFailed).await;
     assert!(!state.up);
+    assert_eq!(state.state, Phase::ProbeFailed, "{state:?}");
 
     // The next pass moves to hub.
     rig.egress.tick().await;
@@ -482,13 +268,20 @@ async fn a_route_without_its_key_starts_nothing_and_asks_once_a_minute() {
     let state = status(&rig);
     assert!(!state.up);
     assert!(!state.daemon, "no daemon runs");
+    // Without a key and without Tailscale connected, nothing can make one either.
+    assert_eq!(state.state, Phase::NeedsAccount, "{state:?}");
+    assert_eq!(state.reason_code, Some(ReasonCode::NoAccount));
     assert!(
         state
             .reason
             .as_deref()
             .unwrap_or("")
-            .contains("nothing is started"),
+            .contains("Connections page"),
         "{state:?}"
+    );
+    assert!(
+        rig.admin.received_requests().await.unwrap().is_empty(),
+        "no key was asked for"
     );
     assert!(
         !rig.dir.join("tailscaled.args").exists(),

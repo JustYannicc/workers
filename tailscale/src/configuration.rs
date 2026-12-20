@@ -82,6 +82,38 @@ struct OnConfigChangeOutput {
 /// registers `tailscale::on-config-change` and observes `configuration::on-updated`
 /// for this entry's `configuration:updated` events, delivered as output. The
 /// observer stays `pending` while the configuration source is not registered.
+pub const CONFIGURATION_ID_FN: &str = "tailscale::configuration-id";
+const CONFIGURATION_ID_DESC: &str = "This worker's configuration entry id (`tailscale`, or its III_CONFIG_NAME), for links into its settings: `#/configuration/workers/<id>/<field path>`.";
+
+#[derive(Debug, Default, serde::Deserialize, schemars::JsonSchema)]
+pub struct ConfigurationIdInput {}
+
+#[derive(Debug, serde::Serialize, schemars::JsonSchema)]
+pub struct ConfigurationIdOutput {
+    /// The configuration entry id.
+    pub id: String,
+}
+
+pub fn catalog() -> Vec<crate::functions::FunctionSpec> {
+    vec![crate::functions::spec::<
+        ConfigurationIdInput,
+        ConfigurationIdOutput,
+    >(CONFIGURATION_ID_FN, CONFIGURATION_ID_DESC)]
+}
+
+/// `tailscale::configuration-id`, which the console kit's `resolveConfigurationId` asks.
+pub fn register_configuration_id(iii: &IIIClient) {
+    iii.register_function(
+        CONFIGURATION_ID_FN,
+        RegisterFunction::new(|_: ConfigurationIdInput| {
+            Ok::<_, Error>(ConfigurationIdOutput {
+                id: config_id().to_string(),
+            })
+        })
+        .description(CONFIGURATION_ID_DESC),
+    );
+}
+
 pub fn observe_config_changes(iii: &IIIClient, config: SharedConfig) {
     let started = config.load_full();
     let shared = config.clone();
