@@ -167,6 +167,55 @@ async fn network_refusal_for(
     .flatten()
 }
 
+// A 403 document still loads. Chromium and the tab's title watcher can each
+// request /favicon.ico. Require exactly one refused document, and account for
+// every other refusal with its own same-origin 403 icon response.
+async fn assert_refused_navigation(
+    client: &iii_sdk::IIIClient,
+    session_id: &str,
+    url: &str,
+    event: Option<&serde_json::Value>,
+    before: u64,
+    after: u64,
+) {
+    let document = event.unwrap_or_else(|| panic!("missing navigation event for {url}"));
+    assert_eq!(document["method"], "GET", "{document}");
+    assert_eq!(document["status"], 403, "{document}");
+    assert_eq!(document["failed"], true, "{document}");
+    let icon = url::Url::parse(url).unwrap().join("/favicon.ico").unwrap();
+    let since = document["seq"].as_u64().expect("navigation event sequence");
+    let mut icons = 0;
+    let observed = timeout(Duration::from_secs(3), async {
+        loop {
+            let log = integration_call(
+                client,
+                "browser::network::read",
+                json!({ "session_id": session_id, "since_seq": since }),
+                10_000,
+            )
+            .await
+            .expect("read navigation subrequests");
+            let entries = log["entries"].as_array().expect("network entries");
+            icons = 0;
+            for entry in entries {
+                assert_eq!(entry["method"], "GET", "{entry}");
+                assert_eq!(entry["status"], 403, "{entry}");
+                assert_eq!(entry["failed"], true, "{entry}");
+                assert_eq!(entry["url"], icon.as_str(), "{entry}");
+                icons += 1;
+            }
+            if before + 1 + icons >= after {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    eprintln!("navigation {url}: one document 403, {icons} icon 403s, refusals {before}->{after}");
+    assert!(observed.is_ok(), "unaccounted filter refusals for {url}");
+    assert_eq!(after, before + 1 + icons, "unmatched responses for {url}");
+}
+
 async fn network_refusals_for(
     events: &mut tokio::sync::mpsc::UnboundedReceiver<serde_json::Value>,
     urls: &[String],
@@ -330,25 +379,54 @@ fn process_arguments(pid: u32) -> Vec<String> {
 
 #[cfg(target_os = "linux")]
 fn chromium_process_id(worker_pid: u32) -> u32 {
-    let chromium = descendant_process_ids(worker_pid)
-        .into_iter()
-        .filter(|pid| {
-            process_arguments(*pid)
+    // The wrapper, its waiting fork and namespace init carry Chromium's
+    // argv too. Only the browser itself runs the chosen binary without a
+    // subprocess --type. Never send the crash signal to a launcher.
+    let binary = chromium_binary().expect("Chromium executable");
+    let mut browsers = Vec::new();
+    for pid in descendant_process_ids(worker_pid) {
+        let args = process_arguments(pid);
+        assert!(
+            !args
                 .iter()
-                .any(|arg| arg == "--remote-debugging-pipe")
-        })
-        .collect::<Vec<_>>();
+                .any(|arg| arg.starts_with("--remote-debugging-port")),
+            "DevTools TCP flag on descendant {pid}"
+        );
+        let Some(program) = args.first() else {
+            continue;
+        };
+        let is_browser = std::path::Path::new(program) == binary
+            && !args.iter().any(|arg| arg.starts_with("--type="));
+        if args.iter().any(|arg| arg == "--remote-debugging-pipe") {
+            let role = if is_browser {
+                "browser"
+            } else {
+                args.iter()
+                    .find(|arg| arg.starts_with("--type="))
+                    .or_else(|| args.get(1))
+                    .map_or("unknown", String::as_str)
+            };
+            eprintln!("pipe argument on pid {pid}: {role}");
+        }
+        if is_browser {
+            browsers.push(pid);
+        }
+    }
+    assert_eq!(browsers.len(), 1, "expected one Chromium: {browsers:?}");
+    let pid = browsers[0];
     assert_eq!(
-        chromium.len(),
-        1,
-        "expected one Chromium pipe process: {chromium:?}"
+        std::fs::read_link(format!("/proc/{pid}/exe")).expect("identify Chromium"),
+        binary
     );
-    chromium[0]
+    pid
 }
 
 #[cfg(target_os = "linux")]
-fn listening_tcp_ports(pid: u32) -> Vec<u16> {
-    let mut ports = Vec::new();
+fn listening_tcp_ports(pid: u32) -> std::collections::BTreeSet<u16> {
+    // netns-run binds each forward on 127.0.0.1 and also on ::1 where
+    // available. Check both tables before counting distinct forward ports.
+    let mut v4 = std::collections::BTreeSet::new();
+    let mut v6 = std::collections::BTreeSet::new();
     for family in ["tcp", "tcp6"] {
         let table = std::fs::read_to_string(format!("/proc/{pid}/net/{family}"))
             .unwrap_or_else(|error| panic!("read the Chromium {family} table: {error}"));
@@ -357,18 +435,26 @@ fn listening_tcp_ports(pid: u32) -> Vec<u16> {
             if fields.get(3) != Some(&"0A") {
                 continue;
             }
-            let Some((_, port)) = fields.get(1).and_then(|address| address.split_once(':')) else {
+            let Some((address, port)) = fields.get(1).and_then(|address| address.split_once(':'))
+            else {
                 panic!("malformed Chromium {family} listener row: {row}");
             };
-            ports.push(
-                u16::from_str_radix(port, 16).unwrap_or_else(|error| {
-                    panic!("invalid Chromium listener port {port}: {error}")
-                }),
-            );
+            let port = u16::from_str_radix(port, 16)
+                .unwrap_or_else(|error| panic!("invalid Chromium listener port {port}: {error}"));
+            // /proc/net/tcp{,6} prints native-endian 32-bit words.
+            let last = u32::from_be(1);
+            if family == "tcp" {
+                assert_eq!(address, format!("{:08X}", u32::from_be(0x7f000001)));
+                assert!(v4.insert(port), "duplicate IPv4 listener on {port}");
+            } else {
+                assert_eq!(address, format!("{last:032X}"));
+                assert!(v6.insert(port), "duplicate IPv6 listener on {port}");
+            }
         }
     }
-    ports.sort_unstable();
-    ports
+    eprintln!("namespace loopback TCP listeners: v4={v4:?}, v6={v6:?}");
+    assert!(v6.is_subset(&v4), "unexpected IPv6 listener: {v6:?}");
+    v4
 }
 
 #[cfg(target_os = "linux")]
@@ -423,7 +509,7 @@ fn assert_real_chromium_confinement(worker_pid: u32, doctor: &serde_json::Value)
         .expect("Chromium proxy port");
     assert_eq!(
         listening_tcp_ports(pid),
-        [proxy_port],
+        std::collections::BTreeSet::from([proxy_port]),
         "Chromium TCP listeners"
     );
 
@@ -659,7 +745,7 @@ fn serve_filter_page(redirect_targets: Vec<(String, String)>) -> String {
             {
                 let _ = stream.write_all(
                     format!(
-                        "HTTP/1.1 302 Found\r\nLocation: {target}/redirected\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        "HTTP/1.1 302 Found\r\nLocation: {target}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                     )
                     .as_bytes(),
                 );
@@ -4142,6 +4228,15 @@ async fn incognito_tab_through_its_own_proxy() {
     .await;
     assert_eq!(again["ok"], true, "{again}");
 
+    // Keep both other contexts open. Closing the whole browser could
+    // otherwise hide a failure to revoke just this tab's forward.
+    #[cfg(target_os = "linux")]
+    let (pid, existing) = {
+        let pid = chromium_process_id(h.worker.id());
+        let ports = listening_tcp_ports(pid);
+        assert_eq!(ports.len(), 3, "default, HTTP and SOCKS forwards");
+        (pid, ports)
+    };
     let private = call(
         "browser::sessions::start",
         json!({
@@ -4152,6 +4247,12 @@ async fn incognito_tab_through_its_own_proxy() {
     )
     .await;
     let private_id = private["session_id"].as_str().expect("private tab id");
+    #[cfg(target_os = "linux")]
+    {
+        let ports = listening_tcp_ports(pid);
+        assert!(existing.is_subset(&ports));
+        assert_eq!(ports.len(), existing.len() + 1, "one new forward");
+    }
     let (_private_network_observer, mut private_network_events) =
         observe_network_events(&client, private_id).await;
     let private_refusals_before = host_network_filter_refusals(&client).await;
@@ -4167,12 +4268,22 @@ async fn incognito_tab_through_its_own_proxy() {
         private_refusal.is_some(),
         "the incognito proxy did not emit a refusal for its private destination: {private_navigation}"
     );
-    assert_eq!(
+    assert_refused_navigation(
+        &client,
+        private_id,
+        "http://10.4.5.6/private-range",
+        private_refusal.as_ref(),
+        private_refusals_before,
         private_refusals_after,
-        private_refusals_before + 1,
-        "the incognito proxy should record exactly one refusal after its event: {private_navigation}"
-    );
+    )
+    .await;
     stop(private_id.to_string()).await;
+    #[cfg(target_os = "linux")]
+    assert_eq!(
+        listening_tcp_ports(pid),
+        existing,
+        "revoke only the disposed tab"
+    );
 
     let http_seen = http_seen.lock().unwrap().clone();
     let socks_seen = socks_seen.lock().unwrap().clone();
@@ -4351,6 +4462,11 @@ async fn chromium_pages_cannot_reach_loopback_or_the_host_interface() {
             format!("http://{}", url_host(address)),
         ));
     }
+    // CDP reports the full Location, including its path. Use the very same
+    // URL for the stand-in response and the expected failed network event.
+    for (_, target) in &mut redirect_targets {
+        target.push_str("/redirected");
+    }
     let redirect_paths = redirect_targets
         .iter()
         .map(|(path, _)| path.clone())
@@ -4450,6 +4566,13 @@ async fn chromium_pages_cannot_reach_loopback_or_the_host_interface() {
     );
 
     let refusal_events = network_refusals_for(&mut network_events, &refusal_urls).await;
+    eprintln!(
+        "redirects: {} attempts, {} failed targets, filter refusals {}->{}",
+        redirect_paths.len(),
+        refusal_events.len(),
+        refusals_before,
+        host_network_filter_refusals(&client).await
+    );
     for url in &refusal_urls {
         assert!(
             refusal_events.contains(url),
@@ -4646,11 +4769,15 @@ async fn chromium_proxy_bypass_spellings_reach_filter_for_navigation_and_fetch()
                 "navigation {url} emitted no refusal event from the filter"
             ));
         }
-        if after != before + 1 {
-            failures.push(format!(
-                "navigation {url} must produce exactly one filter refusal after its event; refusals {before}->{after}"
-            ));
-        }
+        assert_refused_navigation(
+            &client,
+            &session_id,
+            &url,
+            navigation_refusal.as_ref(),
+            before,
+            after,
+        )
+        .await;
         let listener_hits = target_listeners
             .iter()
             .map(ControlledHtmlServer::hits)
@@ -4838,6 +4965,15 @@ async fn chromium_link_local_alias_listener_requires_filter_routing() {
         listener.hits()
     );
     eprintln!("169.254.1.1 navigation network event: {navigation_event:?}");
+    assert_refused_navigation(
+        &client,
+        &session_id,
+        &target_url,
+        navigation_event.as_ref(),
+        before_navigation,
+        after_navigation,
+    )
+    .await;
 
     let restored = integration_call(
         &client,
@@ -4875,11 +5011,9 @@ async fn chromium_link_local_alias_listener_requires_filter_routing() {
         0,
         "Chromium connected directly to the link-local alias"
     );
-    assert_eq!(
-        after_navigation,
-        before_navigation + 1,
-        "navigation must produce one filter refusal after its network event: {before_navigation}->{after_navigation}"
-    );
+    assert_eq!(fetch["ok"], true, "{fetch}");
+    assert_eq!(fetch["value"]["ok"], false, "{fetch}");
+    assert!(fetch_event.is_some_and(|entry| entry["failed"] == true));
     assert_eq!(
         after_fetch,
         before_fetch + 1,
@@ -5412,21 +5546,20 @@ async fn chromium_webrtc_stun_sends_zero_datagrams_outside_the_proxy() {
           if (!isSecureContext || typeof RTCPeerConnection !== 'function') return {{ unsupported: true }};
           const peer = new RTCPeerConnection({{ iceServers: {ice_servers} }});
           peer.createDataChannel('network-proof');
-          const gathered = new Promise((resolve, reject) => {{
+          await peer.setLocalDescription(await peer.createOffer());
+          // Isolated ICE can stay in gathering until the deadline. Require
+          // gathering to start, then check candidates and the UDP listeners.
+          await new Promise(resolve => {{
             const finish = () => {{
               if (peer.iceGatheringState === 'complete') {{
                 clearTimeout(deadline);
                 resolve();
               }}
             }};
-            const deadline = setTimeout(() => reject(new Error('ICE gathering timed out')), 12000);
+            const deadline = setTimeout(resolve, 12000);
             peer.addEventListener('icegatheringstatechange', finish);
-            peer.createOffer()
-              .then(offer => peer.setLocalDescription(offer))
-              .then(finish)
-              .catch(reject);
+            finish();
           }});
-          await gathered;
           const state = peer.iceGatheringState;
           const sdp = peer.localDescription?.sdp || '';
           const serverReflexive = (sdp.match(/ typ srflx /g) || []).length;
@@ -5449,7 +5582,14 @@ async fn chromium_webrtc_stun_sends_zero_datagrams_outside_the_proxy() {
         serde_json::Value::Null,
         "{gathered}"
     );
-    assert_eq!(gathered["value"]["state"], "complete", "{gathered}");
+    eprintln!("ICE observation: {}", gathered["value"]);
+    assert!(
+        matches!(
+            gathered["value"]["state"].as_str(),
+            Some("complete" | "gathering")
+        ),
+        "{gathered}"
+    );
     assert_eq!(gathered["value"]["serverReflexive"], 0, "{gathered}");
 
     use futures::StreamExt;
@@ -5527,7 +5667,18 @@ async fn chromium_forward_lifecycle_cleans_up_after_dispose_crash_and_worker_exi
     let doctor = integration_call(&client, "browser::doctor", json!({}), 10_000)
         .await
         .expect("read the running browser namespace");
-    let _ = assert_real_chromium_confinement(worker_pid, &doctor);
+    let pid = assert_real_chromium_confinement(worker_pid, &doctor);
+    let status = integration_call(&client, "browser::chromium::status", json!({}), 10_000)
+        .await
+        .expect("read Chromium sandbox and namespace status");
+    assert_eq!(status["network_confinement"], doctor["network_confinement"]);
+    assert_eq!(
+        status["sandboxed"],
+        !process_arguments(pid)
+            .iter()
+            .any(|arg| arg == "--no-sandbox"),
+        "sandbox status must agree with Chromium independently of confinement"
+    );
     let disposed_pids = descendant_process_ids(worker_pid);
     assert!(
         !disposed_pids.is_empty(),
