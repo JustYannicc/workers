@@ -2657,12 +2657,12 @@ fn register_doctor(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 }
                 let chromium_launch_prerequisite =
                     (cfg.engine == crate::config::BrowserEngine::Chromium)
-                        .then(crate::network_confinement::chromium_launch_prerequisite_issue)
+                        .then(|| sx.chromium_launch_issue())
                         .flatten();
                 if let Some(reason) = &chromium_launch_prerequisite {
                     issues.push(doctor::DoctorIssue {
                         what: format!("Chromium network confinement cannot start: {reason}"),
-                        enable_how: "run the worker on Linux as a non-root user with no effective or permitted capabilities and with unprivileged user namespaces enabled".to_string(),
+                        enable_how: "check the launch error, private HOME and namespace support, then retry as a non-root user with no capabilities and unprivileged user namespaces enabled".to_string(),
                     });
                 }
                 let (host_network_filter_running, host_network_filter_refusals) =

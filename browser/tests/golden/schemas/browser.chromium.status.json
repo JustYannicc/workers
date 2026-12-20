@@ -63,7 +63,7 @@
         ]
       },
       "network_confinement": {
-        "description": "The launcher's observed state for the running Chromium. This is inactive with reason `not running` when no confined Chromium process is alive.",
+        "description": "The running Chromium's network namespace, or the failed confinement check. An idle browser reports `not running`.",
         "allOf": [
           {
             "$ref": "#/definitions/NetworkConfinement"

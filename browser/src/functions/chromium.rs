@@ -52,8 +52,8 @@ pub struct ChromiumStatusOutput {
     /// SHA-256 recorded for the managed Chrome for Testing install, when one is present.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub installed_sha256: Option<String>,
-    /// The launcher's observed state for the running Chromium. This is inactive with reason
-    /// `not running` when no confined Chromium process is alive.
+    /// The running Chromium's network namespace, or the failed confinement check.
+    /// An idle browser reports `not running`.
     pub network_confinement: NetworkConfinement,
     /// Where it came from: `configured`, `env`, `system`, `managed` (the
     /// download), `playwright`, or `puppeteer`.

@@ -5652,6 +5652,40 @@ async fn chromium_forward_lifecycle_cleans_up_after_dispose_crash_and_worker_exi
     };
     let client = register_worker(&h.engine_ws, InitOptions::default());
     let worker_pid = h.worker.id();
+
+    // A directory where the launcher's receipt file belongs prevents
+    // creating the gate. Refuse before exec, retain the reason for both
+    // diagnostics, then prove that a good launch clears it.
+    let receipt = h.data_dir.join("data/browser/gate-dir");
+    std::fs::create_dir_all(&receipt).expect("obstruct the test worker's namespace gate");
+    let error = integration_call(&client, "browser::sessions::start", json!({}), 60_000)
+        .await
+        .expect_err("no Chromium without the namespace gate");
+    assert!(format!("{error:?}").contains("namespace gate"), "{error:?}");
+    assert!(descendant_process_ids(worker_pid).is_empty());
+    let refused = integration_call(&client, "browser::doctor", json!({}), 10_000)
+        .await
+        .expect("read failed launch diagnostics");
+    let status = integration_call(&client, "browser::chromium::status", json!({}), 10_000)
+        .await
+        .expect("read failed launch status");
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(refused["browser_running"], false, "{refused}");
+    assert_eq!(refused["host_network_filter_running"], false, "{refused}");
+    assert_eq!(refused["network_confinement"]["active"], false, "{refused}");
+    assert_eq!(
+        status["network_confinement"],
+        refused["network_confinement"]
+    );
+    assert!(
+        status["network_confinement"]["reason"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("namespace gate")),
+        "{status}"
+    );
+    std::fs::remove_dir(receipt).expect("remove the test obstruction");
+    eprintln!("namespace gate failure: launch refused, no descendants, diagnostics agree");
+
     let disposed = integration_call(
         &client,
         "browser::sessions::start",
@@ -5667,6 +5701,7 @@ async fn chromium_forward_lifecycle_cleans_up_after_dispose_crash_and_worker_exi
     let doctor = integration_call(&client, "browser::doctor", json!({}), 10_000)
         .await
         .expect("read the running browser namespace");
+    assert_eq!(doctor["ok"], true, "{doctor}");
     let pid = assert_real_chromium_confinement(worker_pid, &doctor);
     let status = integration_call(&client, "browser::chromium::status", json!({}), 10_000)
         .await

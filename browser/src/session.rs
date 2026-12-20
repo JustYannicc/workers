@@ -1969,6 +1969,9 @@ pub struct Sessions {
     live: Mutex<HashMap<String, Arc<Session>>>,
     counter: AtomicU64,
     browser: tokio::sync::Mutex<Option<Arc<SharedBrowser>>>,
+    // Keep only the failed check. Raw launcher errors may include paths or
+    // subprocess output and belong to the initiating call.
+    last_confinement_failure: Mutex<Option<&'static str>>,
     /// Serializes wake-ups so two calls on one sleeping tab open one page.
     activate_lock: tokio::sync::Mutex<()>,
     /// Target ids of user tabs currently adopted by a session. Adoption is
@@ -1999,6 +2002,7 @@ impl Sessions {
             live: Mutex::new(HashMap::new()),
             counter: AtomicU64::new(0),
             browser: tokio::sync::Mutex::new(None),
+            last_confinement_failure: Mutex::new(None),
             activate_lock: tokio::sync::Mutex::new(()),
             adopted_targets: Mutex::new(std::collections::HashSet::new()),
             pending_handoffs: Mutex::new(HashMap::new()),
@@ -2219,11 +2223,33 @@ impl Sessions {
         }
     }
 
-    /// The launcher's live observation, or an explicit inactive result when Chromium is absent.
+    fn record_confinement_failure(&self, reason: Option<&'static str>) {
+        *self
+            .last_confinement_failure
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = reason;
+    }
+
+    pub(crate) fn chromium_launch_issue(&self) -> Option<String> {
+        crate::network_confinement::chromium_launch_prerequisite_issue().or_else(|| {
+            self.last_confinement_failure
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .map(str::to_owned)
+        })
+    }
+
+    /// The launcher's live observation, or the reason a launch was refused.
     pub async fn network_confinement_status(&self) -> NetworkConfinement {
         let shared = self.browser.lock().await.clone();
         match shared {
             Some(shared) => shared.network_confinement_status().await,
+            None if self.config.load().engine == BrowserEngine::Chromium => {
+                self.chromium_launch_issue().map_or_else(
+                    NetworkConfinement::not_running,
+                    NetworkConfinement::unreadable,
+                )
+            }
             None => NetworkConfinement::not_running(),
         }
     }
@@ -2693,16 +2719,31 @@ impl Sessions {
             BrowserEngine::Chromium => {
                 let filter =
                     NetworkFilter::start_shared(self.config.clone(), self.iii.clone(), None, None)
-                        .await?;
+                        .await
+                        .inspect_err(|_| {
+                            self.record_confinement_failure(Some(
+                                "the Chromium network filter could not start",
+                            ));
+                        })?;
                 #[cfg(target_os = "linux")]
                 {
                     let headless = match headful {
                         Some(headful) => !headful,
                         None => cfg.headless,
                     };
-                    let (browser, handler, network_forwarder, network_confinement) =
-                        launch_chromium(&cfg, headless, &self.profile_dir(), &filter.proxy_url())
-                            .await?;
+                    // The browser slot serializes attempts. Publish the last
+                    // incomplete check before releasing it on failure.
+                    let mut pending = None;
+                    let result = launch_chromium(
+                        &cfg,
+                        headless,
+                        &self.profile_dir(),
+                        &filter.proxy_url(),
+                        &mut pending,
+                    )
+                    .await;
+                    self.record_confinement_failure(pending);
+                    let (browser, handler, network_forwarder, network_confinement) = result?;
                     BrowserLaunch {
                         browser,
                         handler,
@@ -3974,6 +4015,7 @@ async fn launch_chromium(
     headless: bool,
     profile: &std::path::Path,
     proxy_url: &str,
+    pending: &mut Option<&'static str>,
 ) -> Result<
     (
         Browser,
@@ -4010,6 +4052,7 @@ async fn launch_chromium(
         headless,
         profile,
         proxy_url,
+        pending,
     )
     .await
     {
@@ -4024,9 +4067,17 @@ async fn launch_chromium(
                 error = %first,
                 "chromium aborted with \"No usable sandbox\"; relaunching once with --no-sandbox"
             );
-            launch_confined_attempt(cfg, &resolved.path, true, headless, profile, proxy_url)
-                .await
-                .map_err(|e| format!("failed to launch Chromium: {e}"))
+            launch_confined_attempt(
+                cfg,
+                &resolved.path,
+                true,
+                headless,
+                profile,
+                proxy_url,
+                pending,
+            )
+            .await
+            .map_err(|e| format!("failed to launch Chromium: {e}"))
         }
         Err(error) => Err(format!("failed to launch Chromium: {error}")),
     }
@@ -4040,6 +4091,7 @@ async fn launch_confined_attempt(
     headless: bool,
     profile: &std::path::Path,
     proxy_url: &str,
+    pending: &mut Option<&'static str>,
 ) -> Result<
     (
         Browser,
@@ -4051,17 +4103,21 @@ async fn launch_confined_attempt(
 > {
     use std::os::fd::AsRawFd;
 
+    *pending = Some("the worker network namespace could not be identified");
     let worker_namespace_inode = crate::network_confinement::worker_namespace_inode()
         .map_err(|error| format!("cannot read the worker's network namespace: {error}"))?;
+    *pending = Some("the Chromium namespace gate could not be created");
     let gate = crate::network_confinement::ExecGate::bind(
         profile
             .parent()
             .ok_or_else(|| "Chromium profile has no data directory".to_string())?,
     )
     .map_err(|error| format!("cannot create the Chromium namespace gate: {error}"))?;
+    *pending = Some("the filter forward channel could not be prepared");
     let (forwarder, namespace_socket) = NetworkForwarder::start_pair()
         .map_err(|error| format!("cannot create the Chromium forward channel: {error}"))?;
     let proxy_port = local_filter_port(proxy_url)?;
+    *pending = Some("the Chromium network namespace could not be verified");
     let browser_config = build_browser_config_confined(
         cfg,
         executable,
@@ -4097,6 +4153,7 @@ async fn launch_confined_attempt(
         ));
     }
 
+    *pending = Some("the Chromium filter forward was not acknowledged");
     tokio::select! {
         result = &mut launch => {
             return Err(match result {
@@ -4109,10 +4166,12 @@ async fn launch_confined_attempt(
         }
     }
     let confinement = report.status.clone();
+    *pending = Some("the verified Chromium namespace gate could not be released");
     report
         .release()
         .await
         .map_err(|error| format!("releasing the verified Chromium namespace failed: {error}"))?;
+    *pending = None;
     let (browser, handler) = launch
         .await
         .map_err(|error| format!("Chromium did not answer the CDP pipe handshake: {error}"))?;

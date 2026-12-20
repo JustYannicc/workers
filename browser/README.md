@@ -225,7 +225,11 @@ namespace creation. The worker's `allow_unsandboxed_chromium` setting does not
 override these requirements. `browser::doctor.ok` is false when the worker can
 already see a missing Linux, privilege, or user-namespace prerequisite; it
 cannot preflight a container's seccomp or AppArmor policy, so launch may still
-be refused there.
+be refused there. After a refused launch, `browser::doctor` and
+`browser::chromium::status` report the failed namespace or filter setup step
+in `network_confinement.reason`. A new launch checks these steps again.
+The Chromium sandbox setting is reported separately in
+`browser::chromium::status` as `sandboxed`.
 
 The filter also refuses every directly connected prefix derived from each
 interface's address and netmask. A router or NAS in a global IPv6 `/64` is
