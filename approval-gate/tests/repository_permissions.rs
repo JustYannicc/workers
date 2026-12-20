@@ -627,3 +627,42 @@ fn an_agent_waits_for_a_person_to_raise_an_objectives_budget() {
         Decision::NeedsApproval
     );
 }
+
+/// Voice's speech settings: reads are free, a write waits for a person, and
+/// the change event is the worker's own.
+#[test]
+fn voice_speech_settings_reads_are_free_and_writes_wait_for_a_person() {
+    let permissions = repository_permissions();
+    for id in [
+        "voice::settings::get",
+        "voice::presets::list",
+        "voice::presets::get",
+    ] {
+        assert!(
+            matches!(
+                permissions.check(id, &json!({}), PermissionMode::Manual),
+                Decision::Allow { .. }
+            ),
+            "{id} should be allowed"
+        );
+    }
+    for id in [
+        "voice::settings::set",
+        "voice::presets::set",
+        "voice::presets::remove",
+    ] {
+        assert_eq!(
+            permissions.check(id, &json!({}), PermissionMode::Manual),
+            Decision::NeedsApproval,
+            "{id} should wait for a person"
+        );
+    }
+    assert!(matches!(
+        permissions.check(
+            "voice::on-settings-changed",
+            &json!({}),
+            PermissionMode::Manual
+        ),
+        Decision::Deny { .. }
+    ));
+}
