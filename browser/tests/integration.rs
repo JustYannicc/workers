@@ -591,6 +591,8 @@ enum Lane {
     /// `engine: obscura` with no binary anywhere: the worker downloads it.
     /// Runs only with `BROWSER_TEST_OBSCURA_INSTALL=1` (a ~70 MB download).
     ObscuraInstall,
+    /// No engine needed. Use the exact seed and a private installer cache.
+    Isolation,
 }
 
 fn obscura_binary() -> Option<PathBuf> {
@@ -976,6 +978,7 @@ async fn boot_with_log(
     // configuration worker is around (the case here): the Lightpanda lane
     // points `engine`/`executable` at the binary through it.
     let seed = match lane {
+        Lane::Isolation => chromium_seed,
         Lane::Chromium => {
             if !chromium_present() {
                 return None;
@@ -1082,8 +1085,8 @@ async fn boot_with_log(
         // Linux binds its namespace gate socket under $HOME: a short private
         // home of its own keeps that socket path within the Unix limit.
         .env("HOME", short_private_home()?);
-    if lane == Lane::ObscuraInstall {
-        // A cold cache of its own, so the download really happens.
+    if matches!(lane, Lane::ObscuraInstall | Lane::Isolation) {
+        // Keep both the real download and the isolation fixture out of shared caches.
         worker_cmd.env(browser::chromium::CACHE_DIR_ENV, data_dir.join("cache"));
     }
     if seed.is_some() {
@@ -6601,6 +6604,137 @@ async fn listed_hub_paths_load_and_unlisted_paths_are_refused() {
         server.abort();
     }
     proof_marker("connect-hub-exception-allows-listed-paths");
+}
+
+#[tokio::test]
+async fn network_isolation_refuses_unconfined_browsers() {
+    check_browser_isolation(true).await;
+}
+
+#[tokio::test]
+async fn network_isolation_off_keeps_existing_browser_paths() {
+    check_browser_isolation(false).await;
+}
+
+async fn check_browser_isolation(required: bool) {
+    if which::which("iii").is_err() || !private_home::in_child() {
+        return;
+    }
+    for engine in ["lightpanda", "obscura"] {
+        // When off, reach the normal missing-executable error without starting a process.
+        let executable = match (required, engine) {
+            (true, "obscura") => "''", // Also cover the automatic install path.
+            (true, _) => "/bin/false",
+            (false, _) => "/missing/browser-engine",
+        };
+        let seed = format!(
+            "browser:\n  engine: {engine}\n  executable: {executable}\n  block_host_networks: false\n  allow_attach: true\n  require_network_isolation: {required}\n"
+        );
+        let h = boot_with(Lane::Isolation, Some(seed))
+            .await
+            .expect("boot isolation fixture");
+        let client = register_worker(&h.engine_ws, InitOptions::default());
+        await_browser_config_observer(&client).await;
+        let doctor = integration_call(&client, "browser::doctor", json!({}), 10_000)
+            .await
+            .unwrap();
+        let status = integration_call(&client, "browser::chromium::status", json!({}), 10_000)
+            .await
+            .unwrap();
+        let reason = format!("isolation required: {engine} is refused");
+        assert_eq!(doctor["engine"], engine);
+        assert_eq!(doctor["attach_enabled"], !required);
+        assert_eq!(doctor["network_confinement"], status["network_confinement"]);
+        if required {
+            assert_eq!(doctor["ok"], false);
+            assert_eq!(status["found"], false);
+            assert!(doctor.get("chromium_path").is_none());
+            assert_eq!(status["network_confinement"]["reason"], reason);
+            let issues = doctor["issues"].as_array().unwrap();
+            assert!(issues.iter().any(|issue| issue["what"] == reason));
+            assert!(
+                issues.iter().any(|issue| issue["what"]
+                    == "isolation required: external browser attach is refused")
+            );
+        } else {
+            assert_eq!(status["network_confinement"]["reason"], "not running");
+            assert!(!doctor.to_string().contains("isolation required"));
+        }
+        let start = integration_call(&client, "browser::sessions::start", json!({}), 10_000)
+            .await
+            .unwrap_err()
+            .to_string();
+        let expected = if required {
+            &reason
+        } else {
+            "configured executable '/missing/browser-engine' does not exist"
+        };
+        assert!(start.contains(expected), "{start}");
+
+        if engine == "lightpanda" {
+            check_external_browser_paths(&client, required).await;
+            // A cache hit exercises the installer without downloading or running Obscura.
+            let cache = h
+                .data_dir
+                .join("cache/obscura")
+                .join(browser::obscura::VERSION);
+            std::fs::create_dir_all(&cache).unwrap();
+            std::os::unix::fs::symlink(
+                "/bin/false",
+                cache.join(browser::functions::doctor::OBSCURA_BINARY),
+            )
+            .unwrap();
+            let install =
+                integration_call(&client, "browser::obscura::install", json!({}), 10_000).await;
+            if required {
+                let error = install.unwrap_err().to_string();
+                assert!(
+                    error.contains("isolation required: obscura is refused"),
+                    "{error}"
+                );
+            } else {
+                assert_eq!(install.unwrap()["status"], "already-installed");
+            }
+        }
+        client.shutdown_async().await;
+    }
+}
+
+async fn check_external_browser_paths(client: &iii_sdk::IIIClient, required: bool) {
+    let remote = "ws://127.0.0.1:0";
+    for id in ["browser::sessions::attach", "browser::tabs::list"] {
+        let error = integration_call(client, id, json!({"cdp_url": remote}), 10_000)
+            .await
+            .unwrap_err()
+            .to_string();
+        let expected = if required {
+            "isolation required: external browser attach is refused"
+        } else {
+            "failed to connect to 'ws://127.0.0.1:0'"
+        };
+        assert!(error.contains(expected), "{id}: {error}");
+    }
+    for (id, payload) in [
+        (
+            "browser::dynamic-fetch",
+            json!({"url":"https://example.test/", "cdp_url":remote}),
+        ),
+        (
+            "browser::session-open",
+            json!({"type":"dynamic", "cdp_url":remote}),
+        ),
+    ] {
+        let error = integration_call(client, id, payload, 10_000)
+            .await
+            .unwrap_err()
+            .to_string();
+        let expected = if required {
+            "isolation required: Scrapling remote cdp_url is refused"
+        } else {
+            "require browser.scrapling.security_mode=compat"
+        };
+        assert!(error.contains(expected), "{id}: {error}");
+    }
 }
 
 #[tokio::test]

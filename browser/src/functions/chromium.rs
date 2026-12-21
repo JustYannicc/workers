@@ -128,7 +128,11 @@ pub fn install_support() -> InstallSupport {
 /// from spawn_blocking.
 pub fn status(cfg: &WorkerConfig, network_confinement: NetworkConfinement) -> ChromiumStatusOutput {
     let env = chromium::SearchEnv::current(cfg);
-    let resolved = env.resolve();
+    // A refused engine's configured executable must not even be run for a version probe.
+    let resolved = cfg
+        .check_engine(cfg.engine)
+        .ok()
+        .and_then(|()| env.resolve());
     let version = resolved
         .as_ref()
         .and_then(|r| crate::functions::doctor::chromium_version(&r.path));

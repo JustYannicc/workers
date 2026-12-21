@@ -233,7 +233,9 @@ impl SearchEnv {
             system_paths.push(PathBuf::from(local).join("Google\\Chrome\\Application\\chrome.exe"));
         }
         Self {
-            configured: (!cfg.executable.is_empty()).then(|| PathBuf::from(&cfg.executable)),
+            // Chromium install checks must never probe a refused engine's binary.
+            configured: (!cfg.executable.is_empty() && cfg.check_engine(cfg.engine).is_ok())
+                .then(|| PathBuf::from(&cfg.executable)),
             chrome_env: non_empty_env("CHROME").map(PathBuf::from),
             path_dirs: non_empty_env("PATH")
                 .map(|p| std::env::split_paths(&p).collect())

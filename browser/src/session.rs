@@ -48,7 +48,7 @@ use crate::events::{
 };
 use crate::functions::frame::ViewerLease;
 use crate::functions::{doctor, resize};
-use crate::network_confinement::NetworkConfinement;
+use crate::network_confinement::{IsolationRefusal, NetworkConfinement};
 use crate::network_filter::NetworkFilter;
 #[cfg(target_os = "linux")]
 use crate::network_forwarder::NetworkForwarder;
@@ -1680,6 +1680,13 @@ impl Session {
         }
     }
 
+    pub(crate) fn check_isolation(&self, config: &WorkerConfig) -> Result<(), IsolationRefusal> {
+        match &self.backing {
+            Backing::Shared(shared) => config.check_engine(shared.engine),
+            Backing::Own(_) => config.check_attach_isolation(),
+        }
+    }
+
     /// True while `browser::resize` keeps the page in phone emulation.
     pub fn is_mobile(&self) -> bool {
         self.mobile.load(Ordering::Relaxed)
@@ -2337,22 +2344,43 @@ impl Sessions {
 
     /// The launcher's live observation, or the reason a launch was refused.
     pub async fn network_confinement_status(&self) -> NetworkConfinement {
-        let shared = match self.browser_for_diagnostics().await {
-            Ok(shared) => shared,
+        self.network_diagnostics(&self.config.load_full()).await.0
+    }
+
+    pub(crate) async fn network_diagnostics(
+        &self,
+        cfg: &WorkerConfig,
+    ) -> (NetworkConfinement, Option<IsolationRefusal>) {
+        let browser = self.browser_for_diagnostics().await;
+        let running = browser
+            .as_ref()
+            .ok()
+            .and_then(|slot| slot.as_ref())
+            .map(|b| b.engine);
+        let refusal = cfg.check_interactive(running).err();
+        let mut status = match browser {
             Err(LaunchInProgress) => {
-                return NetworkConfinement::unreadable("a Chromium launch is in progress");
+                NetworkConfinement::unreadable("a Chromium launch is in progress")
             }
-        };
-        match shared {
-            Some(shared) => shared.network_confinement_status().await,
-            None if self.config.load().engine == BrowserEngine::Chromium => {
+            Ok(Some(shared)) => shared.network_confinement_status().await,
+            Ok(None) if cfg.engine == BrowserEngine::Chromium => {
                 self.chromium_launch_issue().map_or_else(
                     NetworkConfinement::not_running,
                     NetworkConfinement::unreadable,
                 )
             }
-            None => NetworkConfinement::not_running(),
+            Ok(None) => NetworkConfinement::not_running(),
+        };
+        // Preserve the observation of a live Chromium across an engine change.
+        if let Some(error) = refusal {
+            status.reason = Some(error.to_string());
+        } else if cfg.allow_attach
+            && (status.active || status.reason.as_deref() == Some("not running"))
+            && let Err(error) = cfg.check_attach_isolation()
+        {
+            status.reason = Some(error.to_string());
         }
+        (status, refusal)
     }
 
     /// Whether any Chromium page filter is live, and the refusal count across
@@ -2478,6 +2506,7 @@ impl Sessions {
     /// Any function call on a tab counts as selecting it.
     pub async fn activate(self: &Arc<Self>, id: &str) -> Result<Arc<Session>, String> {
         if let Some(session) = self.get(id) {
+            session.check_isolation(&self.config.load())?;
             session.touch();
             return Ok(session);
         }
@@ -2523,14 +2552,18 @@ impl Sessions {
     ) -> Result<Arc<Session>, String> {
         let _guard = self.activate_lock.lock().await;
         if let Some(session) = self.get(&tab.id) {
+            session.check_isolation(&self.config.load())?;
             return Ok(session);
         }
-        // Refuse a proxy the engine cannot honour before making room puts
-        // another tab to sleep (or closes an idle incognito one): the engine
-        // that runs, or the configured one that would launch.
-        if tab.proxy.is_some() {
+        // Refuse an unconfined engine or unsupported proxy before making
+        // room can put another tab to sleep or close an incognito tab.
+        if tab.proxy.is_some() || self.config.load().require_network_isolation {
             let running = self.browser.lock().await.as_ref().map(|b| b.engine);
-            proxy_engine_check(running.unwrap_or(self.config.load().engine))?;
+            let config = self.config.load();
+            config.check_interactive(running)?;
+            if tab.proxy.is_some() {
+                proxy_engine_check(running.unwrap_or(config.engine))?;
+            }
         }
         self.make_room(&tab.id).await?;
         let shared = self.ensure_browser(headful).await?;
@@ -2767,6 +2800,7 @@ impl Sessions {
         // process that was launched without it.
         if let Some(shared) = self.browser.lock().await.as_ref() {
             let config = self.config.load();
+            config.check_interactive(Some(shared.engine))?;
             if (config.block_host_networks || config.route_resolver.is_some())
                 && (shared.engine != BrowserEngine::Chromium || shared.egress_filter.is_none())
             {
@@ -2789,6 +2823,7 @@ impl Sessions {
         // (the ~70 MB download), outside the browser slot so nothing else
         // waits on it.
         let cfg = self.config.load_full();
+        cfg.check_interactive(None)?;
         if (cfg.block_host_networks || cfg.route_resolver.is_some())
             && cfg.engine != BrowserEngine::Chromium
         {
@@ -2806,6 +2841,9 @@ impl Sessions {
                 .map_err(|e| format!("installing Obscura failed: {e}"))?;
         }
         let mut slot = self.browser.lock().await;
+        // An install or another launch may have raced a configuration reload.
+        let cfg = self.config.load_full();
+        cfg.check_interactive(slot.as_ref().map(|shared| shared.engine))?;
         if let Some(shared) = slot.as_ref() {
             if shared.engine == BrowserEngine::Chromium
                 && !shared.network_confinement_status().await.active
@@ -2817,7 +2855,6 @@ impl Sessions {
             }
             return Ok(shared.clone());
         }
-        let cfg = self.config.load_full();
         let frame_density = match cfg.engine {
             BrowserEngine::Chromium => cfg.frame_density(),
             BrowserEngine::Lightpanda | BrowserEngine::Obscura => 1.0,
@@ -3123,6 +3160,7 @@ impl Sessions {
         read_only: bool,
     ) -> Result<Arc<Session>, String> {
         let cfg = self.config.load_full();
+        cfg.check_attach_isolation()?;
         if self
             .tabs
             .lock()
@@ -3315,6 +3353,7 @@ impl Sessions {
     /// throwaway CDP connection, lists, and drops it without touching any
     /// tab. Used by `browser::tabs::list`.
     pub async fn remote_tabs(&self, cdp_url: &str) -> Result<Vec<TabInfo>, String> {
+        self.config.load().check_attach_isolation()?;
         let (browser, mut handler) = Browser::connect(cdp_url.to_string())
             .await
             .map_err(|e| format!("failed to connect to '{cdp_url}': {e}"))?;
@@ -4368,6 +4407,7 @@ async fn launch_server(
     cfg: &WorkerConfig,
     profile_dir: &std::path::Path,
 ) -> Result<(Browser, chromiumoxide::Handler, tokio::process::Child), String> {
+    cfg.check_engine(cfg.engine)?;
     let name = cfg.engine.as_str();
     let bin = doctor::detect_executable(cfg).ok_or_else(|| {
         let issue = doctor::missing_executable_issue(cfg);

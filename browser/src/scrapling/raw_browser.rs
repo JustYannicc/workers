@@ -402,6 +402,7 @@ impl RawBrowserOptions {
     }
 
     pub fn validate_host_filter(&self, config: &WorkerConfig) -> Result<(), String> {
+        config.check_scrapling_isolation(self.cdp_url.is_some())?;
         if (config.block_host_networks || config.route_resolver.is_some()) && self.cdp_url.is_some()
         {
             return Err(
@@ -669,6 +670,10 @@ pub struct RawBrowser {
 }
 
 impl RawBrowser {
+    pub(super) fn is_remote(&self) -> bool {
+        self.remote
+    }
+
     pub async fn start(
         config: &WorkerConfig,
         options: &RawBrowserOptions,

@@ -176,7 +176,12 @@ pub fn register_all(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                             arguments.get("ref").and_then(Value::as_str),
                         ) {
                             (Some(session_id), Some(reference)) => match sessions.get(session_id) {
-                                Some(session) if session.tab.host_exception.is_none() => {
+                                Some(session)
+                                    if session.tab.host_exception.is_none()
+                                        && session
+                                            .check_isolation(&sessions.config.load())
+                                            .is_ok() =>
+                                {
                                     resolve_target(&session, reference).await
                                 }
                                 _ => None,

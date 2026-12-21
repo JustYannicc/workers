@@ -203,6 +203,25 @@ filter, in every mode and with host blocking off. Its remote `cdp_url` path
 requires `scrapling.security_mode: compat` on a supported certified build,
 along with `block_host_networks: false` and `route_resolver: null`.
 
+### Require network isolation
+
+Set `require_network_isolation: true` to allow only browsers the worker
+launches in its private network namespace. The default is `false`. Local
+Chromium always requires its namespace, regardless of this setting.
+
+When required, the worker refuses to launch or reuse Lightpanda and Obscura,
+including automatic and explicit Obscura installation. It refuses
+`browser::sessions::attach`, `browser::tabs::list` and Scrapling remote
+`cdp_url`, even in compat mode. Neither `allow_attach: true` nor disabling
+host blocking and route resolution overrides this rule. There is no fallback
+to another engine. Set `engine: chromium` and `allow_attach: false`.
+
+For a refused engine, `browser::doctor` reports `ok: false`. Both doctor and
+`browser::chromium::status` give the reason in `network_confinement.reason`,
+for example `isolation required: obscura is refused`. A configuration reload
+blocks further use of unconfined browsers. Stop existing sessions to close
+their processes or release attached tabs.
+
 ### What the filter does
 
 Every interactive Chromium page uses a loopback-only HTTP/CONNECT filter,
@@ -923,6 +942,7 @@ browser:
       scripting: deny
   allow_history_access: true
   allow_cookie_import: true
+  require_network_isolation: false # only worker-launched, network-isolated Chromium when true
   allow_attach: false       # external CDP also requires block_host_networks: false and route_resolver: null
   block_host_networks: true # protected ranges and directly connected prefixes
   block_networks: []        # extra IPv4/IPv6 CIDRs to refuse, even when block_host_networks is false

@@ -207,6 +207,7 @@ describe('BrowserConfigEditor schema parity', () => {
       'origin_policies',
       'allow_history_access',
       'allow_cookie_import',
+      'require_network_isolation',
       'allow_attach',
       'allowed_proxies',
       'proxy_callers',
@@ -217,6 +218,19 @@ describe('BrowserConfigEditor schema parity', () => {
     ]) {
       expect(html).toContain(`data-field="${field}`)
     }
+  })
+
+  it('shows that required isolation overrides attach mode', () => {
+    const html = renderToStaticMarkup(
+      <BrowserConfigEditor
+        selection="launch"
+        value={{ ...value, require_network_isolation: true, allow_attach: true }}
+        errors={new Map()}
+        onChange={() => {}}
+      />,
+    )
+    expect(html).toContain('Network isolation blocks attach mode')
+    expect(html).not.toContain('Attach mode is enabled')
   })
 
   it('edits the proxies a private tab may use as a list, empty by default', () => {

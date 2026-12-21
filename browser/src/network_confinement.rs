@@ -5,6 +5,9 @@
 //! starting it. The worker keeps that observation with the process it launched; it never treats
 //! a config value as proof.
 
+mod isolation;
+pub(crate) use isolation::IsolationRefusal;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 #[cfg(target_os = "linux")]

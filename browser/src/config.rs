@@ -526,6 +526,11 @@ pub struct WorkerConfig {
     /// function refuses while `block_host_networks` or `route_resolver` is
     /// enabled because the external process cannot be forced through them.
     pub allow_attach: bool,
+    /// Require a worker-launched browser in a private network namespace.
+    /// Refuse Lightpanda, Obscura, external attach and remote Scrapling CDP
+    /// even when host blocking and route resolution are off. Defaults to false.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub require_network_isolation: bool,
     /// Proxies an incognito tab may be opened through
     /// (`browser::sessions::start` with `incognito: true` and `proxy`), as
     /// `scheme://host:port` with scheme `http`, `https`, `socks4` or
@@ -609,6 +614,7 @@ impl Default for WorkerConfig {
             allow_history_access: true,
             allow_cookie_import: true,
             allow_attach: false,
+            require_network_isolation: false,
             allowed_proxies: Vec::new(),
             proxy_callers: Vec::new(),
             host_exceptions: BTreeMap::new(),

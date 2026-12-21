@@ -72,6 +72,7 @@ const BROWSER_OWNED_TOP_LEVEL_FIELDS = [
   'origin_policies',
   'allow_history_access',
   'allow_cookie_import',
+  'require_network_isolation',
   'allow_attach',
   'allowed_proxies',
   'proxy_callers',
@@ -107,6 +108,7 @@ const DEFAULTS = {
   max_snapshot_nodes: 2_000,
   allow_history_access: true,
   allow_cookie_import: true,
+  require_network_isolation: false,
   allow_attach: false,
   allowed_proxies: [] as string[],
   proxy_callers: [] as string[],
@@ -154,6 +156,7 @@ const FIELD_SECTION: Record<string, SectionId> = {
   headless: 'launch',
   allow_unsandboxed_chromium: 'launch',
   max_sessions: 'launch',
+  require_network_isolation: 'launch',
   allow_attach: 'launch',
   viewport_width: 'viewport',
   viewport_height: 'viewport',
@@ -1161,6 +1164,15 @@ export function BrowserConfigEditor({
                   onChange={(next) => setBoolean('allow_unsandboxed_chromium', next)}
                 />
                 <CheckField
+                  field="require_network_isolation"
+                  label="Require browser network isolation"
+                  hint="Only allow Chromium launched in the worker’s private network namespace. Refuse Lightpanda, Obscura, attach and remote Scrapling CDP."
+                  value={value.require_network_isolation}
+                  fallback={DEFAULTS.require_network_isolation}
+                  error={fieldError(errors, 'require_network_isolation')}
+                  onChange={(next) => setBoolean('require_network_isolation', next)}
+                />
+                <CheckField
                   field="allow_attach"
                   label="Allow attaching to existing browsers"
                   hint="Attached tabs can access the real browser profile and its signed-in sessions."
@@ -1170,7 +1182,14 @@ export function BrowserConfigEditor({
                   onChange={(next) => setBoolean('allow_attach', next)}
                 />
               </SettingsList>
-              {booleanValue(value.allow_attach, DEFAULTS.allow_attach) ? (
+              {booleanValue(value.allow_attach, DEFAULTS.allow_attach) &&
+              booleanValue(value.require_network_isolation, DEFAULTS.require_network_isolation) ? (
+                <StatusPanel
+                  variant="warn"
+                  headline="Network isolation blocks attach mode"
+                  detail="Turn off attaching to existing browsers."
+                />
+              ) : booleanValue(value.allow_attach, DEFAULTS.allow_attach) ? (
                 <StatusPanel
                   variant="warn"
                   headline="Attach mode is enabled"

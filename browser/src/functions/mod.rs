@@ -484,7 +484,7 @@ pub fn register_all(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     register_doctor(iii, sessions);
     register_chromium_status(iii, sessions);
     register_chromium_install(iii, sessions);
-    register_obscura_install(iii);
+    register_obscura_install(iii, sessions);
     register_navigate(iii, sessions);
     register_snapshot(iii, sessions);
     register_elements(iii, sessions);
@@ -663,7 +663,13 @@ fn get_tab(sessions: &Sessions, id: &str) -> Result<Arc<Tab>, Error> {
 /// while the tab sleeps, an error for an unknown id.
 fn live_session(sessions: &Sessions, id: &str) -> Result<Option<Arc<Session>>, Error> {
     get_tab(sessions, id)?;
-    Ok(sessions.get(id))
+    let live = sessions.get(id);
+    if let Some(session) = &live {
+        session
+            .check_isolation(&sessions.config.load())
+            .map_err(handler_err)?;
+    }
+    Ok(live)
 }
 
 /// Read-only guard shared by every interaction function. Inspection and
@@ -833,9 +839,13 @@ fn register_sessions_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let headless_default = sx.config.load().headless;
                 let out = futures::future::join_all(sx.list_tabs().into_iter().map(|tab| {
                     let live = sx.get(&tab.id);
+                    // Keep refused tabs visible for stop, without querying their browser.
+                    let readable = live
+                        .as_ref()
+                        .is_some_and(|session| session.check_isolation(&sx.config.load()).is_ok());
                     async move {
                         let (headless, console_entries) = match &live {
-                            Some(session) => {
+                            Some(session) if readable => {
                                 // Chromium holds Runtime.evaluate while a
                                 // navigation is pending: a tab still loading
                                 // keeps its recorded title instead of
@@ -856,6 +866,7 @@ fn register_sessions_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                                     .len() as u64;
                                 (session.headless, entries)
                             }
+                            Some(session) => (session.headless, 0),
                             None => (headless_default, 0),
                         };
                         let title = tab.title();
@@ -918,6 +929,7 @@ fn register_sessions_attach(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
             let sx = sx.clone();
             async move {
                 let cfg = sx.config.load_full();
+                cfg.check_attach_isolation().map_err(handler_err)?;
                 if !cfg.allow_attach {
                     return Err(handler_err(
                         "attach mode is disabled; set `allow_attach: true` in the browser worker \
@@ -982,6 +994,8 @@ fn register_tabs_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         RegisterFunction::new_async(move |req: attach::TabsListInput| {
             let sx = sx.clone();
             async move {
+                let config = sx.config.load_full();
+                config.check_attach_isolation().map_err(handler_err)?;
                 if sx
                     .list_tabs()
                     .iter()
@@ -991,7 +1005,6 @@ fn register_tabs_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                         "browser::tabs::list is unavailable while a host-exception tab is open",
                     ));
                 }
-                let config = sx.config.load_full();
                 if !config.allow_attach {
                     return Err(handler_err(
                         "attach mode is disabled; set `allow_attach: true` in the browser worker \
@@ -2449,7 +2462,7 @@ fn register_chromium_status(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
             let sx = sx.clone();
             async move {
                 let cfg = sx.config.load_full();
-                let network_confinement = sx.network_confinement_status().await;
+                let (network_confinement, _) = sx.network_diagnostics(&cfg).await;
                 tokio::task::spawn_blocking(move || chromium::status(&cfg, network_confinement))
                     .await
                     .map_err(|e| handler_err(format!("chromium status failed: {e}")))
@@ -2524,23 +2537,31 @@ fn register_chromium_install(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     );
 }
 
-fn register_obscura_install(iii: &Arc<IIIClient>) {
+fn register_obscura_install(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
+    let config = sessions.config.clone();
     register_browser_function(
         iii,
         OBSCURA_INSTALL_ID,
-        RegisterFunction::new_async(move |req: obscura::ObscuraInstallInput| async move {
-            let done = crate::obscura::install(req.force)
-                .await
-                .map_err(|e| handler_err(format!("obscura install failed: {e}")))?;
-            Ok::<_, Error>(obscura::ObscuraInstallOutput {
-                status: if done.downloaded {
-                    obscura::ObscuraInstallStatus::Installed
-                } else {
-                    obscura::ObscuraInstallStatus::AlreadyInstalled
-                },
-                path: done.path.display().to_string(),
-                version: done.version,
-            })
+        RegisterFunction::new_async(move |req: obscura::ObscuraInstallInput| {
+            let config = config.clone();
+            async move {
+                config
+                    .load()
+                    .check_engine(crate::config::BrowserEngine::Obscura)
+                    .map_err(handler_err)?;
+                let done = crate::obscura::install(req.force)
+                    .await
+                    .map_err(|e| handler_err(format!("obscura install failed: {e}")))?;
+                Ok::<_, Error>(obscura::ObscuraInstallOutput {
+                    status: if done.downloaded {
+                        obscura::ObscuraInstallStatus::Installed
+                    } else {
+                        obscura::ObscuraInstallStatus::AlreadyInstalled
+                    },
+                    path: done.path.display().to_string(),
+                    version: done.version,
+                })
+            }
         })
         .description(OBSCURA_INSTALL_DESC),
     );
@@ -2567,7 +2588,21 @@ fn register_doctor(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     });
                 }
 
-                let detected = doctor::detect(&cfg);
+                let (network_confinement, refusal) = sx.network_diagnostics(&cfg).await;
+                if let Some(error) = refusal {
+                    issues.push(doctor::DoctorIssue {
+                        what: error.to_string(),
+                        enable_how: "stop the existing browser and set `engine: chromium`".to_string(),
+                    });
+                }
+                let attach_conflict = cfg.allow_attach && cfg.require_network_isolation;
+                if attach_conflict {
+                    issues.push(doctor::DoctorIssue {
+                        what: crate::network_confinement::IsolationRefusal::Attach.to_string(),
+                        enable_how: "set `allow_attach: false` and use worker-launched Chromium".to_string(),
+                    });
+                }
+                let detected = refusal.is_none().then(|| doctor::detect(&cfg)).flatten();
                 let chromium_source = detected.as_ref().and_then(|(_, source)| *source);
                 let chromium_path = detected.map(|(path, _)| path);
                 let chromium_version = match &chromium_path {
@@ -2586,6 +2621,7 @@ fn register_doctor(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let chromium_silent = cfg.engine == crate::config::BrowserEngine::Chromium
                     && chromium_version.is_none();
                 match &chromium_path {
+                    None if refusal.is_some() => {}
                     None => issues.push(doctor::missing_executable_issue(&cfg)),
                     Some(path) if chromium_silent => issues.push(doctor::DoctorIssue {
                         what: format!("executable '{}' printed no version", path.display()),
@@ -2648,7 +2684,7 @@ fn register_doctor(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let host_filter_unsupported = (cfg.block_host_networks
                     || cfg.route_resolver.is_some())
                     && cfg.engine != crate::config::BrowserEngine::Chromium;
-                if host_filter_unsupported {
+                if host_filter_unsupported && refusal.is_none() {
                     issues.push(doctor::DoctorIssue {
                         what: format!(
                             "host network filtering or route resolution is enabled but {} cannot use the Chromium filter",
@@ -2671,8 +2707,7 @@ fn register_doctor(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let (host_network_filter_running, host_network_filter_refusals) =
                     sx.host_filter_status().await;
                 let browser_running = sx.browser_running().await;
-                let network_confinement = sx.network_confinement_status().await;
-                let running_chromium_unconfined = browser_running
+                let running_chromium_unconfined = refusal.is_none() && browser_running
                     && cfg.engine == crate::config::BrowserEngine::Chromium
                     && !network_confinement.active;
                 if running_chromium_unconfined {
@@ -2690,7 +2725,9 @@ fn register_doctor(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 }
 
                 Ok::<_, Error>(doctor::DoctorOutput {
-                    ok: chromium_path.is_some()
+                    ok: refusal.is_none()
+                        && !attach_conflict
+                        && chromium_path.is_some()
                         && (!blocked || cfg.allow_unsandboxed_chromium)
                         && !host_filter_unsupported
                         && chromium_launch_prerequisite.is_none()
@@ -2718,6 +2755,7 @@ fn register_doctor(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     allow_history_access: cfg.allow_history_access,
                     allow_cookie_import: cfg.allow_cookie_import,
                     attach_enabled: cfg.allow_attach
+                        && !cfg.require_network_isolation
                         && !cfg.block_host_networks
                         && cfg.route_resolver.is_none(),
                     allowed_proxy_count: cfg.allowed_proxies.len() as u64,

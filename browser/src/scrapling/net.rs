@@ -233,7 +233,14 @@ pub async fn op_screenshot(ctx: &Ctx, payload: &Value) -> Result<Value, String> 
 
 pub async fn op_session_open(ctx: &Ctx, payload: &Value) -> Result<Value, String> {
     let stype = parse_type(payload)?;
-    let mode = ctx.config.load().scrapling.security_mode;
+    let config = ctx.config.load_full();
+    config.check_scrapling_isolation(
+        payload
+            .get("cdp_url")
+            .and_then(Value::as_str)
+            .is_some_and(|url| !url.is_empty()),
+    )?;
+    let mode = config.scrapling.security_mode;
     let compat_only = uses_compat_only_options(payload) || mode == SecurityMode::Compat;
     if compat_only && mode == SecurityMode::Safe {
         return Err(
@@ -309,10 +316,16 @@ pub async fn op_session_fetch(ctx: &Ctx, payload: &Value) -> Result<Value, Strin
             let include_html = page::include_html(&request);
             let security_mode = backend.security_mode;
             let max_timeout_ms = ctx.config.load().max_timeout_ms;
+            let config = ctx.config.clone();
             ctx.http
                 .run(
                     sid,
                     Box::pin(async move {
+                        // Check the actual browser when a queued job runs, even if
+                        // isolation was enabled after this session opened.
+                        config
+                            .load()
+                            .check_scrapling_isolation(backend.browser.is_remote())?;
                         let mut options = RawBrowserOptions::from_payload(&request)?;
                         options.clamp_durations(max_timeout_ms);
                         options.validate_policy(security_mode)?;
