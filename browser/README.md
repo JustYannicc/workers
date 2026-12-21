@@ -278,9 +278,11 @@ worker answers:
   (`--window-size`, `--force-device-scale-factor`, ...), are refused, as are
   the network service's sandbox and filters (`NetworkServiceSandbox`, ...)
   and site isolation (`IsolateOrigins`, `site-per-process`) in
-  `--disable-features` and, in this build, `AudioServiceOutOfProcess` and
-  `ThirdPartyStoragePartitioning` there too, `NetworkServiceInProcess` in
-  `--enable-features` and `--disable-ipc-flooding-protection`: a
+  `--disable-features`, and an in-process network service
+  (`NetworkServiceInProcess2`) in `--enable-features`, and, in this build,
+  `AudioServiceOutOfProcess` and `ThirdPartyStoragePartitioning` in
+  `--disable-features` too, the older `NetworkServiceInProcess` and
+  `--disable-ipc-flooding-protection`: a
   guard against a provider unsettling what the browser owns, not a sandbox
   for the build, which is code the provider chose.
 - **`args.drop`** names switches the browser passes by default

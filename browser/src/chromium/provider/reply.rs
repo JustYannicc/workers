@@ -89,6 +89,7 @@ const RESERVED_SWITCHES: &[&str] = &[
     "utility-and-browser",
     "utility-cmd-prefix",
     "window-size",
+    "zygote-cmd-prefix",
 ];
 
 /// Default switches whose values add up (`--disable-features=A,B`): a
@@ -103,9 +104,12 @@ const LIST_SWITCHES: &[&str] = &[
 
 /// Features a provider may not name in a list switch (`switch`, `feature`):
 /// they take apart a sandbox or the site isolation the browser relies on.
-/// Compared without regard to case. This build also keeps the network and
-/// audio services out of the browser process and third-party storage
-/// partitioned.
+/// Compared without regard to case. `NetworkServiceInProcess2` is the name
+/// Chromium reads for an in-process network service, with no sandbox (the
+/// `NetworkServiceInProcess` among chromiumoxide's defaults is an old name
+/// Chromium no longer reads; this build refuses both). This build also keeps
+/// the network and audio services out of the browser process and third-party
+/// storage partitioned.
 const RESERVED_FEATURES: &[(&str, &str)] = &[
     ("disable-features", "AudioServiceOutOfProcess"),
     ("disable-features", "IsolateOrigins"),
@@ -750,6 +754,9 @@ pub(super) mod tests {
             "--no-zygote-sandbox",
             "--in-process-gpu",
             "--allow-sandbox-debugging",
+            "--zygote-cmd-prefix=gdb",
+            "--enable-features=NetworkServiceInProcess2",
+            "--enable-features=A,NetworkServiceInProcess2.G",
         ] {
             let mut reply = good_reply();
             reply["args"]["add"] = json!([bad]);
