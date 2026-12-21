@@ -1443,6 +1443,90 @@ async fn chromium_profile_survives_browser_restart_under_worker_data_dir() {
     let _ = std::fs::remove_dir_all(long_data_dir.parent().unwrap().parent().unwrap());
 }
 
+/// What a crashed worker leaves in its scratch folders: one upload staging folder, one
+/// incognito download folder and one Scrapling profile, each with a file inside.
+#[cfg(target_os = "linux")]
+fn leave_scratch_leftovers(data_dir: &std::path::Path) -> Vec<PathBuf> {
+    let leftovers = vec![
+        data_dir.join("tmp/iii-browser-upload-41-s1-1-00ff"),
+        data_dir.join("tmp/iii-browser-dl-41-t3-00ff"),
+        data_dir.join("scrapling-profiles/browser-scrapling-0123456789abcdef"),
+    ];
+    for leftover in &leftovers {
+        std::fs::create_dir_all(leftover.join("Default")).expect("leave a scratch folder");
+        std::fs::write(leftover.join("Default/file"), b"left behind").expect("leave a file");
+    }
+    leftovers
+}
+
+/// Upload staging, incognito downloads and Scrapling profiles live under the worker's data
+/// directory, which no reboot empties: a worker removes what a crashed one left there when it
+/// starts, before any launch, and clearing all browser data removes them too. Nothing else
+/// there is touched, and a symlink there is never followed.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn scratch_leftovers_are_removed_at_startup_and_by_clear_browser_data() {
+    let root = scratch_root().join(format!("browser-scratch-{}", uuid::Uuid::new_v4().simple()));
+    let data_dir = root.join("data/browser");
+    let leftovers = leave_scratch_leftovers(&data_dir);
+    let foreign = data_dir.join("tmp/not-the-workers");
+    std::fs::create_dir_all(&foreign).expect("leave a folder the worker did not make");
+    let outside = root.join("outside");
+    std::fs::create_dir_all(&outside).expect("make a folder outside the data directory");
+    std::fs::write(outside.join("keep"), b"keep").expect("write a file outside");
+    let link = data_dir.join("scrapling-profiles/browser-scrapling-link");
+    std::os::unix::fs::symlink(&outside, &link).expect("leave a symlink with the worker's name");
+    let seed = format!(
+        "browser:\n  data_dir: {}\n",
+        serde_json::to_string(&data_dir.display().to_string()).expect("serialize data directory")
+    );
+    let Some(h) = boot_seeded(&seed).await else {
+        eprintln!("skipping: the browser integration harness could not start");
+        return;
+    };
+    let client = register_worker(&h.engine_ws, InitOptions::default());
+    // The worker registers its functions after it emptied its scratch folders.
+    let doctor = integration_call(&client, "browser::doctor", json!({}), 10_000)
+        .await
+        .expect("read the browser data directory");
+    assert_eq!(
+        PathBuf::from(doctor["data_dir"].as_str().expect("data directory")),
+        data_dir
+    );
+    let check = |when: &str| {
+        for leftover in &leftovers {
+            assert!(!leftover.exists(), "{} survived {when}", leftover.display());
+        }
+        assert!(
+            foreign.is_dir(),
+            "a folder the worker did not make was removed {when}"
+        );
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .expect("the symlink")
+                .file_type()
+                .is_symlink(),
+            "the symlink was removed {when}"
+        );
+        assert!(
+            outside.join("keep").is_file(),
+            "a symlink was followed {when}"
+        );
+    };
+    check("the worker's start");
+
+    let again = leave_scratch_leftovers(&data_dir);
+    assert_eq!(again, leftovers);
+    integration_call(&client, "browser::clear-browser-data", json!({}), 60_000)
+        .await
+        .expect("clear all browser data");
+    check("clearing all browser data");
+    proof_marker("scratch-leftovers-removed-at-startup-and-on-clear");
+    client.shutdown_async().await;
+    drop(h);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// The browser model: an incognito tab is listed as such, a page that fails
 /// to load is reported (not thrown) with the tab still usable, history moves
 /// back across that, and clearing all browser data puts the profile away.
@@ -5694,7 +5778,10 @@ async fn chromium_forward_lifecycle_cleans_up_after_dispose_crash_and_worker_exi
     eprintln!("namespace gate failure: launch refused, no descendants, diagnostics agree");
 
     // Diagnostics while a launch waits on its gate: doctor must never take the launch's one
-    // report, so the launch succeeds however many doctor calls overlap it.
+    // report, so the launch succeeds however many doctor calls overlap it. A doctor call counts
+    // only when the launch's gate receipt was there when it was sent and still there when it
+    // answered, before the launch answered: the receipt exists exactly while the gate does.
+    let gate_receipt = h.data_dir.join("data/browser/gate-dir");
     let start = integration_call(
         &client,
         "browser::sessions::start",
@@ -5702,18 +5789,39 @@ async fn chromium_forward_lifecycle_cleans_up_after_dispose_crash_and_worker_exi
         60_000,
     );
     tokio::pin!(start);
-    let mut overlapping_doctors = 0usize;
+    let mut doctors_during_launch = 0usize;
+    let mut launching_reported = false;
     let disposed = loop {
+        if !gate_receipt.exists() {
+            tokio::select! {
+                biased;
+                started = &mut start => break started,
+                () = tokio::task::yield_now() => continue,
+            }
+        }
         tokio::select! {
+            biased;
             started = &mut start => break started,
             doctor = integration_call(&client, "browser::doctor", json!({}), 10_000) => {
-                doctor.expect("doctor during a launch");
-                overlapping_doctors += 1;
+                let doctor = doctor.expect("doctor during a launch");
+                if gate_receipt.exists() {
+                    doctors_during_launch += 1;
+                    launching_reported |= doctor["network_confinement"]["reason"]
+                        == "a Chromium launch is in progress";
+                }
             }
         }
     }
     .expect("start a browser for dispose cleanup while doctor runs");
-    eprintln!("doctor calls completed while the launch ran: {overlapping_doctors}");
+    eprintln!("doctor calls completed while the launch held its gate: {doctors_during_launch}");
+    assert!(
+        doctors_during_launch >= 1,
+        "no doctor call completed while the launch held its gate"
+    );
+    assert!(
+        launching_reported,
+        "doctor during the launch did not report the launch in progress"
+    );
     proof_marker("doctor-during-launch-keeps-the-gate");
     let disposed_id = disposed["session_id"]
         .as_str()

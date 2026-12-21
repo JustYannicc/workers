@@ -50,6 +50,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # 1.97.1
         with:
           toolchain: 1.97.1
+          components: clippy
 
       - name: Set up pinned pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5
@@ -120,6 +121,11 @@ jobs:
       - name: Check that the browser compiles for Linux, tests included
         run: cargo check --locked --manifest-path browser/Cargo.toml --all-targets --target x86_64-unknown-linux-gnu
 
+      # The same invocation as ci.yml's browser clippy step (default features), on 1.97.1.
+      - name: Run clippy (default features)
+        working-directory: browser
+        run: cargo clippy --locked -p browser --all-targets -- -D warnings
+
       - name: Build browser
         run: cargo build --locked --manifest-path browser/Cargo.toml
 
@@ -169,9 +175,10 @@ jobs:
           browser-proof: upload-staging-visible-to-chromium
           browser-proof: incognito-download-under-worker-data
           browser-proof: scrapling-chromium-confined-with-zero-outside-hits
+          browser-proof: scratch-leftovers-removed-at-startup-and-on-clear
           MARKERS
-          if [[ "$marker_total" != 15 || "$missing" != 0 ]]; then
-            echo "::error::Expected 15 unique proof markers; found $marker_total"
+          if [[ "$marker_total" != 16 || "$missing" != 0 ]]; then
+            echo "::error::Expected 16 unique proof markers; found $marker_total"
             exit 1
           fi
           echo "Verified $marker_total required proof markers."
@@ -185,7 +192,8 @@ jobs:
           install -d -m 0700 "$RUNNER_TEMP/unit-home"
           HOME="$RUNNER_TEMP/unit-home" cargo test --locked --manifest-path browser/Cargo.toml \
             --lib -- network_confinement:: network_forwarder:: session::tests::a_failed_dispose \
-            session::tests::private_temp_dir
+            session::tests::private_temp_dir session::tests::launch_issues_label_each_source \
+            chromium_launcher:: confined_launch:: scratch::
 
       - name: Check that no namespace means no Chromium
         run: |

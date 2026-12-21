@@ -159,12 +159,13 @@ pub(crate) fn masked_folder_issue(label: &str, path: &Path) -> Option<String> {
 /// `browser::chromium::status`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum LaunchRefusal {
-    /// netns-run could not make the namespace: the step that failed and what it said.
-    CreationRefused { step: String, detail: String },
+    /// netns-run could not make the namespace: the step that failed and a fixed description.
+    CreationRefused {
+        step: &'static str,
+        detail: &'static str,
+    },
     /// A namespace was made, but it is not loopback-only (by netns-run's check or the worker's).
     NotLoopbackOnly(String),
-    /// Another stage of the launch: the gate, the forward channel, the release.
-    Stage(String),
 }
 
 impl std::fmt::Display for LaunchRefusal {
@@ -174,68 +175,83 @@ impl std::fmt::Display for LaunchRefusal {
                 write!(f, "namespace creation refused: {step}")
             }
             Self::CreationRefused { step, detail } => {
-                write!(f, "namespace creation refused: {step}: {detail}")
+                write!(f, "namespace creation refused: {step} ({detail})")
             }
             Self::NotLoopbackOnly(reason) => write!(f, "namespace not loopback-only: {reason}"),
-            Self::Stage(stage) => f.write_str(stage),
         }
     }
 }
 
-/// The longest launcher detail kept for diagnostics.
-const MAX_DETAIL: usize = 240;
+/// The steps the namespace launcher names before its first `": "`: netns-run's own, and the
+/// wrapper's. Each is fixed text, so a match can be shown as it is.
+const KNOWN_LAUNCHER_STEPS: &[&str] = &[
+    "no socket filter",
+    "no working folder",
+    "no channel into the namespace",
+    "no standard error for the namespace",
+    "no runtime",
+    "no pipe for the controls",
+    "no signal handling",
+    "the namespaces could not be made (new user, network, mount, IPC, UTS and pid namespaces with the caller's uid as their root)",
+    "the namespace could not be made",
+    "the child could not be started",
+    "lost the namespace's first child",
+    "invalid namespace launch request",
+    "the launcher could not watch the worker",
+];
 
-/// Sort what the namespace launcher reported into the kinds diagnostics tell apart. netns-run
-/// names the failed step before the first `": "`; its own refusal of a namespace that is not
-/// loopback-only says "was refused". Paths are replaced, since diagnostics carry no host paths.
+/// Sort what the namespace launcher reported into the kinds diagnostics tell apart. Only a known
+/// step name and a fixed description per error kind are kept: the rest of the launcher's text may
+/// hold host paths, which diagnostics never carry. netns-run's own refusal of a namespace that is
+/// not loopback-only says "was refused".
 pub(crate) fn classify_launcher_failure(kind: &str, message: &str) -> LaunchRefusal {
-    let message = redact_paths(message);
     if kind == "permission_denied" {
         return LaunchRefusal::CreationRefused {
-            step: "netns-run refused its caller".to_string(),
-            detail: cap(&message),
+            step: "netns-run refused its caller",
+            detail: "it runs as root or holds a capability",
         };
     }
-    let (step, detail) = message
-        .split_once(": ")
-        .map_or((message.as_str(), ""), |(step, detail)| (step, detail));
-    if let Some((_, reason)) = detail.split_once("was refused: ") {
-        let reason = reason
-            .split_once("; it and the namespace were stopped")
-            .map_or(reason, |(reason, _)| reason);
-        return LaunchRefusal::NotLoopbackOnly(cap(&format!(
-            "netns-run refused the namespace: {reason}"
-        )));
+    let first = message.split_once(": ").map_or(message, |(step, _)| step);
+    let step = KNOWN_LAUNCHER_STEPS
+        .iter()
+        .copied()
+        .find(|known| *known == first);
+    if step == Some("the namespace could not be made")
+        && message.contains("was refused: ")
+        && message.contains("it and the namespace were stopped")
+    {
+        return LaunchRefusal::NotLoopbackOnly(
+            "netns-run refused the namespace it made".to_string(),
+        );
     }
+    let detail = match kind {
+        "invalid_input" => "the launch request could not be followed",
+        "unsupported" => "this host cannot make the namespace",
+        _ => "",
+    };
     LaunchRefusal::CreationRefused {
-        step: cap(step),
-        detail: cap(detail),
+        step: step.unwrap_or("an unrecognised launcher step"),
+        detail,
     }
 }
 
-fn redact_paths(text: &str) -> String {
-    text.split(' ')
-        .map(|word| {
-            let trimmed = word.trim_start_matches(['(', '\'', '"', '`']);
-            if trimmed.starts_with('/') {
-                "<path>"
-            } else {
-                word
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
+/// Why the last local Scrapling Chromium launch failed, when it did, for `browser::doctor` and
+/// `browser::chromium::status`. Kept apart from the shared browser's, whose launches it never
+/// replaces; a later successful Scrapling launch clears it.
+static LAST_SCRAPLING_FAILURE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn record_scrapling_failure(reason: Option<String>) {
+    *LAST_SCRAPLING_FAILURE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = reason;
 }
 
-fn cap(text: &str) -> String {
-    if text.len() <= MAX_DETAIL {
-        return text.to_string();
-    }
-    let mut end = MAX_DETAIL;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{}…", &text[..end])
+pub(crate) fn last_scrapling_failure() -> Option<String> {
+    LAST_SCRAPLING_FAILURE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
 }
 
 #[cfg(target_os = "linux")]
@@ -463,14 +479,29 @@ impl ExecGate {
     /// `receipt_name` is the file under `data_dir` that names this gate's directory, so one a
     /// killed worker left behind can be found and removed: [`SHARED_RECEIPT`] for the shared
     /// browser, `gate-dir.<id>` for each local Scrapling launch.
+    ///
+    /// Every error it returns is free of host paths, so its text can go to diagnostics as it is.
     pub(crate) fn bind(data_dir: &Path, receipt_name: &str) -> io::Result<Self> {
+        Self::bind_with_home(data_dir, receipt_name, std::env::var_os("HOME"))
+    }
+
+    /// [`ExecGate::bind`] with `HOME`'s value given.
+    pub(crate) fn bind_with_home(
+        data_dir: &Path,
+        receipt_name: &str,
+        home: Option<std::ffi::OsString>,
+    ) -> io::Result<Self> {
         let receipt = data_dir.join(receipt_name);
         if let Some(path) = remove_recorded_gate_at(&receipt)? {
-            return Err(io::Error::other(format!(
-                "recorded Chromium gate directory was left in place: {path}"
-            )));
+            tracing::warn!(
+                path,
+                "a Chromium gate directory recorded by an earlier launch was left in place"
+            );
+            return Err(io::Error::other(
+                "a gate directory recorded by an earlier launch is still in place: it failed a safety check or a process still listens on it",
+            ));
         }
-        let home = checked_home()?;
+        let home = checked_home_value(home)?;
         if let Some(mask) = masked_in_namespace(&home) {
             return Err(io::Error::other(format!(
                 "HOME is under {mask}, which Chromium's network namespace replaces with an empty private folder, so the launcher inside could not reach its gate"
@@ -678,7 +709,7 @@ fn checked_home_value(home: Option<std::ffi::OsString>) -> io::Result<std::path:
 #[cfg(target_os = "linux")]
 fn checked_home_path(path: &Path, uid: u32) -> io::Result<std::path::PathBuf> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
-    let metadata = std::fs::metadata(&path)
+    let metadata = std::fs::metadata(path)
         .map_err(|error| io::Error::other(format!("HOME is invalid: {error}")))?;
     if !metadata.is_dir() {
         return Err(io::Error::other("HOME is not a directory"));
@@ -1002,6 +1033,17 @@ pub(crate) fn route_interfaces(proc_net: &Path) -> io::Result<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_scrapling_failure_is_kept_until_a_later_launch_clears_it() {
+        record_scrapling_failure(Some("namespace creation refused: no runtime".to_string()));
+        assert_eq!(
+            last_scrapling_failure().as_deref(),
+            Some("namespace creation refused: no runtime")
+        );
+        record_scrapling_failure(None);
+        assert_eq!(last_scrapling_failure(), None);
+    }
 
     #[cfg(target_os = "linux")]
     #[test]
@@ -1354,7 +1396,7 @@ mod tests {
         );
         assert_eq!(
             created.to_string(),
-            "namespace creation refused: the namespace could not be made: writing <path> Operation not permitted (os error 1)"
+            "namespace creation refused: the namespace could not be made"
         );
         let refused = classify_launcher_failure(
             "setup",
@@ -1362,19 +1404,78 @@ mod tests {
         );
         assert_eq!(
             refused.to_string(),
-            "namespace not loopback-only: netns-run refused the namespace: interface eth0 is up"
+            "namespace not loopback-only: netns-run refused the namespace it made"
         );
         let root = classify_launcher_failure("permission_denied", "it runs as root");
-        assert!(
-            matches!(root, LaunchRefusal::CreationRefused { .. }),
-            "{root:?}"
+        assert_eq!(
+            root.to_string(),
+            "namespace creation refused: netns-run refused its caller (it runs as root or holds a capability)"
         );
         assert_eq!(
             LaunchRefusal::NotLoopbackOnly("route uses interface eth0".to_string()).to_string(),
             "namespace not loopback-only: route uses interface eth0"
         );
         let long = classify_launcher_failure("setup", &format!("step: {}", "x".repeat(1000)));
-        assert!(long.to_string().len() < 400, "{long}");
+        assert_eq!(
+            long.to_string(),
+            "namespace creation refused: an unrecognised launcher step"
+        );
+    }
+
+    /// Diagnostics carry no host path, whatever shape the launcher's text gives one: a path with
+    /// spaces, one after `=`, a tab or a newline, or a path as the step itself.
+    #[test]
+    fn launcher_failures_never_carry_host_paths() {
+        let cases = [
+            (
+                "setup",
+                "the namespace could not be made: the working folder /home/a b/secret: Permission denied",
+            ),
+            (
+                "setup",
+                "the namespace could not be made: could not mask key=/home/a b/secret (os error 2)",
+            ),
+            (
+                "setup",
+                "the namespace could not be made: mount failed\t/home/user/secret",
+            ),
+            (
+                "setup",
+                "the namespace could not be made: mount failed\n/home/user/secret",
+            ),
+            (
+                "invalid_input",
+                "the working folder /home/a b/secret is under the mask /tmp",
+            ),
+            ("setup", "/home/a b/secret: no such file"),
+            (
+                "setup",
+                "lost the namespace's first child: /home/user/secret; it was stopped",
+            ),
+        ];
+        for (kind, message) in cases {
+            let shown = classify_launcher_failure(kind, message).to_string();
+            assert!(
+                !shown.contains("/home") && !shown.contains("secret") && !shown.contains('/'),
+                "{message:?} was shown as {shown:?}"
+            );
+        }
+        assert_eq!(
+            classify_launcher_failure(
+                "invalid_input",
+                "the working folder /home/a b/secret is under the mask /tmp"
+            )
+            .to_string(),
+            "namespace creation refused: an unrecognised launcher step (the launch request could not be followed)"
+        );
+        assert_eq!(
+            classify_launcher_failure(
+                "setup",
+                "lost the namespace's first child: /home/user/secret; it was stopped"
+            )
+            .to_string(),
+            "namespace creation refused: lost the namespace's first child"
+        );
     }
 
     #[test]
@@ -1487,7 +1588,7 @@ mod tests {
         let script = "import json,socket,struct,sys\n\
             s=socket.socket(socket.AF_UNIX)\n\
             s.connect(sys.argv[1])\n\
-            b=json.dumps({'launch_failed':{'kind':'setup','message':'launcher step: from the launch'}}).encode()\n\
+            b=json.dumps({'launch_failed':{'kind':'setup','message':'the namespace could not be made: from the launch'}}).encode()\n\
             s.sendall(struct.pack('>I',len(b))+b)\n\
             s.recv(1)\n";
         let mut launcher = std::process::Command::new("python3")
@@ -1503,7 +1604,7 @@ mod tests {
         match outcome {
             GateOutcome::Refused(refusal) => assert_eq!(
                 refusal.to_string(),
-                "namespace creation refused: launcher step: from the launch"
+                "namespace creation refused: the namespace could not be made"
             ),
             GateOutcome::Report(_) => panic!("expected the launcher's failure report"),
         }

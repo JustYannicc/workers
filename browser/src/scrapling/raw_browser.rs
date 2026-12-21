@@ -2664,10 +2664,31 @@ async fn launch_confined(
     arguments: Vec<std::ffi::OsString>,
     gate: &NetworkFilter,
 ) -> Result<(CdpClient, crate::network_forwarder::NetworkForwarder), String> {
-    let proxy_port = crate::confined_launch::local_filter_port(&gate.proxy_url())?;
     let mut pending = None;
+    let launched =
+        launch_confined_attempt(data_dir, profile, executable, arguments, gate, &mut pending).await;
+    // Like the shared browser's, the last check this launch did not pass goes to diagnostics:
+    // `pending` holds only path-free labels and refusals. A launch that started clears it.
+    crate::network_confinement::record_scrapling_failure(if launched.is_ok() {
+        None
+    } else {
+        pending
+    });
+    launched
+}
+
+#[cfg(target_os = "linux")]
+async fn launch_confined_attempt(
+    data_dir: &Path,
+    profile: &Path,
+    executable: &Path,
+    arguments: Vec<std::ffi::OsString>,
+    gate: &NetworkFilter,
+    pending: &mut Option<String>,
+) -> Result<(CdpClient, crate::network_forwarder::NetworkForwarder), String> {
+    let proxy_port = crate::confined_launch::local_filter_port(&gate.proxy_url())?;
     let receipt = format!("gate-dir.s-{}", uuid::Uuid::new_v4().simple());
-    let prepared = crate::confined_launch::prepare(data_dir, &receipt, profile, &mut pending)?;
+    let prepared = crate::confined_launch::prepare(data_dir, &receipt, profile, pending)?;
     let wrapper = prepared.wrapper();
     let argv = wrapper.command_line(executable, arguments);
     let mut command = Command::new(&argv[0]);
@@ -2687,7 +2708,7 @@ async fn launch_confined(
     };
     let admitted = tokio::time::timeout(
         Duration::from_secs(30),
-        prepared.admit(early_exit, proxy_port, &mut pending),
+        prepared.admit(early_exit, proxy_port, pending),
     )
     .await;
     let failure = match admitted {
@@ -2723,13 +2744,16 @@ async fn launch_confined(
 
 struct TempProfile {
     path: PathBuf,
+    // Dropped after the folder is removed, so a sweep never takes a profile in use.
+    _claim: crate::scratch::Claim,
 }
 
 impl TempProfile {
     /// A throwaway profile under the worker's data directory, which is the same folder inside
-    /// Chromium's namespace (unlike `/tmp`, which the namespace masks).
+    /// Chromium's namespace (unlike `/tmp`, which the namespace masks). The worker removes one a
+    /// crash left behind at its next start (`crate::scratch`).
     fn new(data_dir: &Path) -> Result<Self, String> {
-        let parent = data_dir.join("scrapling-profiles");
+        let parent = data_dir.join(crate::scratch::SCRAPLING_PROFILES_DIR);
         let mut builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
         {
@@ -2741,14 +2765,19 @@ impl TempProfile {
             .create(&parent)
             .map_err(|e| format!("creating browser profile folder: {e}"))?;
         let path = parent.join(format!(
-            "browser-scrapling-{}",
+            "{}-{}",
+            crate::scratch::SCRAPLING_PROFILE_PREFIX,
             uuid::Uuid::new_v4().simple()
         ));
+        let claim = crate::scratch::Claim::new(path.clone());
         builder
             .recursive(false)
             .create(&path)
             .map_err(|e| format!("creating browser profile: {e}"))?;
-        Ok(Self { path })
+        Ok(Self {
+            path,
+            _claim: claim,
+        })
     }
 }
 

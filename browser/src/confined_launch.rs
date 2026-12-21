@@ -43,6 +43,23 @@ pub(crate) fn prepare(
     profile: &Path,
     pending: &mut Option<String>,
 ) -> Result<Prepared, String> {
+    prepare_with_home(
+        data_dir,
+        receipt_name,
+        profile,
+        std::env::var_os("HOME"),
+        pending,
+    )
+}
+
+/// [`prepare`] with `HOME`'s value given, where the gate goes.
+fn prepare_with_home(
+    data_dir: &Path,
+    receipt_name: &str,
+    profile: &Path,
+    home: Option<std::ffi::OsString>,
+    pending: &mut Option<String>,
+) -> Result<Prepared, String> {
     use std::os::fd::AsRawFd;
 
     *pending = Some("the Chromium data directory is hidden inside the namespace".to_string());
@@ -58,12 +75,17 @@ pub(crate) fn prepare(
     *pending = Some("the worker network namespace could not be identified".to_string());
     let worker_namespace_inode = crate::network_confinement::worker_namespace_inode()
         .map_err(|error| format!("cannot read the worker's network namespace: {error}"))?;
-    *pending = Some("the Chromium namespace gate could not be created".to_string());
-    let gate = ExecGate::bind(data_dir, receipt_name)
-        .map_err(|error| format!("cannot create the Chromium namespace gate: {error}"))?;
+    // The gate's errors carry no host path, so the reason itself goes to diagnostics.
+    let gate = ExecGate::bind_with_home(data_dir, receipt_name, home).map_err(|error| {
+        *pending = Some(format!(
+            "the Chromium namespace gate could not be created: {error}"
+        ));
+        format!("cannot create the Chromium namespace gate: {error}")
+    })?;
     *pending = Some("the filter forward channel could not be prepared".to_string());
     let (forwarder, namespace_socket) = NetworkForwarder::start_pair()
         .map_err(|error| format!("cannot create the Chromium forward channel: {error}"))?;
+    *pending = Some("the Chromium namespace launcher could not be started".to_string());
     let wrapper =
         crate::chromium_launcher::process_wrapper(gate.path(), namespace_socket.as_raw_fd())?;
     Ok(Prepared {
@@ -175,4 +197,83 @@ pub(crate) fn local_filter_port(proxy_url: &str) -> Result<u16, String> {
     parsed.port().ok_or_else(|| {
         "the browser filter proxy URL did not include its listening port".to_string()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A data directory under the real HOME, which the namespace never masks (the system
+    /// temporary folder is masked, so `prepare` would refuse it before reaching the gate).
+    fn data_dir() -> std::path::PathBuf {
+        let home = std::path::PathBuf::from(std::env::var_os("HOME").expect("HOME"));
+        let data = home.join(format!(
+            ".iii-prepare-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir(&data).unwrap();
+        data
+    }
+
+    fn refusal(home: Option<std::ffi::OsString>, data: &Path) -> String {
+        let mut pending = None;
+        let result = prepare_with_home(
+            data,
+            "gate-dir.t",
+            &data.join("profile"),
+            home,
+            &mut pending,
+        );
+        assert!(result.is_err(), "the gate was created");
+        let reason = pending.expect("a pending reason");
+        assert!(
+            reason.starts_with("the Chromium namespace gate could not be created: "),
+            "{reason}"
+        );
+        let home = std::env::var("HOME").unwrap();
+        assert!(!reason.contains(&home), "{reason} names a host path");
+        reason
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn gate_creation_failures_reach_diagnostics_with_their_reason_and_no_path() {
+        use std::os::unix::fs::DirBuilderExt;
+        let data = data_dir();
+
+        assert!(refusal(None, &data).ends_with("HOME is unset"));
+
+        let masked = std::path::PathBuf::from("/tmp").join(format!(
+            "iii-prepare-home-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&masked)
+            .unwrap();
+        let reason = refusal(Some(masked.clone().into()), &data);
+        assert!(reason.contains("HOME is under /tmp"), "{reason}");
+        std::fs::remove_dir(&masked).unwrap();
+
+        let long = data.join("h".repeat(120));
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&long)
+            .unwrap();
+        let reason = refusal(Some(long.clone().into()), &data);
+        assert!(
+            reason.contains("Unix socket path limit is 108 bytes"),
+            "{reason}"
+        );
+        assert!(!reason.contains(&"h".repeat(120)), "{reason}");
+        std::fs::remove_dir(&long).unwrap();
+
+        std::fs::write(data.join("gate-dir.t"), "/elsewhere/.iii-gate.abcdef\n").unwrap();
+        let reason = refusal(std::env::var_os("HOME"), &data);
+        assert!(reason.contains("recorded by an earlier launch"), "{reason}");
+        assert!(!reason.contains("elsewhere"), "{reason}");
+        std::fs::remove_file(data.join("gate-dir.t")).unwrap();
+
+        std::fs::remove_dir_all(&data).unwrap();
+    }
 }

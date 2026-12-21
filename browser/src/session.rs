@@ -1371,8 +1371,9 @@ impl Session {
         }
         let sequence = self.upload_counter.fetch_add(1, Ordering::Relaxed) + 1;
         let owner = format!("{}-{sequence}", self.id);
-        let path = create_private_temp_dir(scratch, "iii-browser-upload", &owner, temp_nonce())
-            .map_err(|error| format!("create upload staging dir failed: {error}"))?;
+        let path =
+            create_private_temp_dir(scratch, crate::scratch::UPLOAD_PREFIX, &owner, temp_nonce())
+                .map_err(|error| format!("create upload staging dir failed: {error}"))?;
         upload_dirs.push(path.clone());
         Ok(path)
     }
@@ -2021,6 +2022,9 @@ pub struct Sessions {
     // observation's reason with host paths removed. The full launcher error belongs to the
     // initiating call.
     last_confinement_failure: Mutex<Option<String>>,
+    /// True while a Chromium launch holds the browser slot. Diagnostics then answer at once
+    /// instead of waiting the launch out (`browser_for_diagnostics`).
+    chromium_launching: std::sync::atomic::AtomicBool,
     /// Serializes wake-ups so two calls on one sleeping tab open one page.
     activate_lock: tokio::sync::Mutex<()>,
     /// Target ids of user tabs currently adopted by a session. Adoption is
@@ -2052,6 +2056,7 @@ impl Sessions {
             counter: AtomicU64::new(0),
             browser: tokio::sync::Mutex::new(None),
             last_confinement_failure: Mutex::new(None),
+            chromium_launching: std::sync::atomic::AtomicBool::new(false),
             activate_lock: tokio::sync::Mutex::new(()),
             adopted_targets: Mutex::new(std::collections::HashSet::new()),
             pending_handoffs: Mutex::new(HashMap::new()),
@@ -2061,6 +2066,14 @@ impl Sessions {
             emitter,
             iii,
         });
+        // Before any launch: what a crashed or killed worker left in its scratch folders.
+        match crate::scratch::sweep_data_dir(&sessions.data_dir, &[]) {
+            Ok(0) => {}
+            Ok(removed) => {
+                tracing::info!(removed, "removed scratch folders left by an earlier run")
+            }
+            Err(error) => tracing::warn!(%error, "could not empty the scratch folders"),
+        }
         sessions.restore();
         for tab in sessions.list_tabs() {
             sessions.arm_expiry(&tab);
@@ -2138,7 +2151,7 @@ impl Sessions {
     /// Owner-only scratch space under the data directory: upload staging and incognito
     /// downloads. It must be the same folder inside Chromium's namespace as outside it.
     pub fn scratch_dir(&self) -> PathBuf {
-        self.data_dir.join("tmp")
+        self.data_dir.join(crate::scratch::SCRATCH_DIR)
     }
 
     fn store_path(&self) -> PathBuf {
@@ -2270,11 +2283,28 @@ impl Sessions {
     /// Whether the browser process is running, apart from whether it is confined: doctor
     /// reports a running Chromium without loopback-only evidence as its own issue.
     pub async fn browser_running(&self) -> bool {
-        let shared = self.browser.lock().await.clone();
-        match shared {
-            Some(shared) => shared.process_running().await,
-            None => false,
+        match self.browser_for_diagnostics().await {
+            Ok(Some(shared)) => shared.process_running().await,
+            Ok(None) | Err(LaunchInProgress) => false,
         }
+    }
+
+    /// The shared browser for doctor and status. A Chromium launch holds the browser slot until
+    /// Chromium answers or the launch fails, which can take as long as the launch's own deadline:
+    /// diagnostics then report the launch in progress instead of waiting for it.
+    async fn browser_for_diagnostics(
+        &self,
+    ) -> Result<Option<Arc<SharedBrowser>>, LaunchInProgress> {
+        if let Ok(slot) = self.browser.try_lock() {
+            return Ok(slot.clone());
+        }
+        if self
+            .chromium_launching
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return Err(LaunchInProgress);
+        }
+        Ok(self.browser.lock().await.clone())
     }
 
     fn record_confinement_failure(&self, reason: Option<String>) {
@@ -2301,17 +2331,18 @@ impl Sessions {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .clone();
-        match (seen_before_launch, last_launch) {
-            (Some(prerequisite), Some(launch)) => {
-                Some(format!("{prerequisite}; last launch: {launch}"))
-            }
-            (prerequisite, launch) => prerequisite.or(launch),
-        }
+        let last_scrapling = crate::network_confinement::last_scrapling_failure();
+        combine_launch_issues(seen_before_launch, last_launch, last_scrapling)
     }
 
     /// The launcher's live observation, or the reason a launch was refused.
     pub async fn network_confinement_status(&self) -> NetworkConfinement {
-        let shared = self.browser.lock().await.clone();
+        let shared = match self.browser_for_diagnostics().await {
+            Ok(shared) => shared,
+            Err(LaunchInProgress) => {
+                return NetworkConfinement::unreadable("a Chromium launch is in progress");
+            }
+        };
         match shared {
             Some(shared) => shared.network_confinement_status().await,
             None if self.config.load().engine == BrowserEngine::Chromium => {
@@ -2328,7 +2359,7 @@ impl Sessions {
     /// the shared and per-tab filters without counting shared filters twice.
     pub async fn host_filter_status(&self) -> (bool, u64) {
         let mut filters = HashMap::<usize, Arc<NetworkFilter>>::new();
-        if let Some(shared) = self.browser.lock().await.as_ref()
+        if let Ok(Some(shared)) = self.browser_for_diagnostics().await
             && let Some(filter) = &shared.egress_filter
         {
             filters.insert(Arc::as_ptr(filter) as usize, filter.clone());
@@ -2367,10 +2398,13 @@ impl Sessions {
         let id = self.next_id();
         let downloads_dir = match downloads_dir {
             Some(dir) => Some(dir),
-            None => {
-                create_private_temp_dir(&self.scratch_dir(), "iii-browser-dl", &id, temp_nonce())
-                    .ok()
-            }
+            None => create_private_temp_dir(
+                &self.scratch_dir(),
+                crate::scratch::INCOGNITO_DOWNLOAD_PREFIX,
+                &id,
+                temp_nonce(),
+            )
+            .ok(),
         };
         let tab = Arc::new(Tab {
             id: id.clone(),
@@ -2807,6 +2841,7 @@ impl Sessions {
                     // The browser slot serializes attempts. Publish the last
                     // incomplete check before releasing it on failure.
                     let mut pending = None;
+                    let _launching = LaunchingFlag::raise(&self.chromium_launching);
                     let result = launch_chromium(
                         &cfg,
                         headless,
@@ -4040,6 +4075,16 @@ impl Sessions {
                 Err(e) => return Err(format!("removing {} failed: {e}", dir.display())),
             }
         }
+        // Upload staging, incognito downloads and Scrapling profiles no one is using: a tab that
+        // stays keeps its own download folder, and a running Scrapling launch claims its profile.
+        let keep = self
+            .list_tabs()
+            .iter()
+            .filter(|tab| tab.incognito)
+            .filter_map(|tab| tab.downloads_dir.clone())
+            .collect::<Vec<_>>();
+        crate::scratch::sweep_data_dir(&self.data_dir, &keep)
+            .map_err(|e| format!("emptying the scratch folders failed: {e}"))?;
         for tab in self.list_tabs() {
             tab.downloads
                 .lock()
@@ -4080,6 +4125,53 @@ async fn discovered_pages(browser: &Browser) -> Result<Vec<Page>, String> {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
     Ok(Vec::new())
+}
+
+/// Diagnostics found the browser slot held by a Chromium launch.
+struct LaunchInProgress;
+
+/// Raised while a Chromium launch runs, lowered however it ends, cancellation included.
+#[cfg(target_os = "linux")]
+struct LaunchingFlag<'a>(&'a std::sync::atomic::AtomicBool);
+
+#[cfg(target_os = "linux")]
+impl<'a> LaunchingFlag<'a> {
+    fn raise(flag: &'a std::sync::atomic::AtomicBool) -> Self {
+        flag.store(true, std::sync::atomic::Ordering::Release);
+        Self(flag)
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for LaunchingFlag<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+
+/// One line for diagnostics from a missing prerequisite, the shared browser's last refused
+/// launch and local Scrapling's, each labelled when more than one is present.
+fn combine_launch_issues(
+    prerequisite: Option<String>,
+    last_launch: Option<String>,
+    last_scrapling: Option<String>,
+) -> Option<String> {
+    let mut parts = Vec::new();
+    let labelled = prerequisite.is_some() || (last_launch.is_some() && last_scrapling.is_some());
+    if let Some(prerequisite) = prerequisite {
+        parts.push(prerequisite);
+    }
+    if let Some(launch) = last_launch {
+        parts.push(if labelled {
+            format!("last launch: {launch}")
+        } else {
+            launch
+        });
+    }
+    if let Some(scrapling) = last_scrapling {
+        parts.push(format!("last Scrapling launch: {scrapling}"));
+    }
+    (!parts.is_empty()).then(|| parts.join("; "))
 }
 
 /// Spawn the resolved Chromium behind the loopback-only namespace launcher.
@@ -6101,6 +6193,28 @@ mod tests {
         assert_eq!(
             after_context_dispose(false, None),
             DisposeFollowUp::RemoveForward
+        );
+    }
+
+    #[test]
+    fn launch_issues_label_each_source() {
+        let s = |text: &str| Some(text.to_string());
+        assert_eq!(combine_launch_issues(None, None, None), None);
+        assert_eq!(
+            combine_launch_issues(None, s("gate refused"), None),
+            s("gate refused")
+        );
+        assert_eq!(
+            combine_launch_issues(None, None, s("gate refused")),
+            s("last Scrapling launch: gate refused")
+        );
+        assert_eq!(
+            combine_launch_issues(s("AppArmor"), s("a"), s("b")),
+            s("AppArmor; last launch: a; last Scrapling launch: b")
+        );
+        assert_eq!(
+            combine_launch_issues(None, s("a"), s("b")),
+            s("last launch: a; last Scrapling launch: b")
         );
     }
 

@@ -93,78 +93,28 @@ fn run_wrapper(args: Vec<OsString>) -> ExitCode {
     }
     #[cfg(target_os = "linux")]
     {
-        use std::os::fd::RawFd;
-        use std::path::PathBuf;
-
-        let parsed = (|| -> Result<(PathBuf, RawFd, u32, Vec<OsString>), String> {
-            let mut args = args.into_iter();
-            let mut gate_path = None;
-            let mut dynamic_fd = None;
-            let mut worker_pid = None;
-            let mut chromium_args = None;
-            while let Some(arg) = args.next() {
-                match arg.to_str() {
-                    Some("--gate-path") => {
-                        if gate_path.is_some() {
-                            return Err("duplicate --gate-path".to_string());
-                        }
-                        gate_path = args.next().map(PathBuf::from);
-                        if gate_path.is_none() {
-                            return Err("missing --gate-path value".to_string());
-                        }
-                    }
-                    Some("--dynamic-fd") => {
-                        if dynamic_fd.is_some() {
-                            return Err("duplicate --dynamic-fd".to_string());
-                        }
-                        let value = args
-                            .next()
-                            .and_then(|value| value.to_str().map(str::to_owned))
-                            .ok_or_else(|| "missing --dynamic-fd value".to_string())?;
-                        let fd = value.parse::<RawFd>().map_err(|_| {
-                            "--dynamic-fd must be an open descriptor number".to_string()
-                        })?;
-                        if fd <= 2 {
-                            return Err("--dynamic-fd must be above standard error".to_string());
-                        }
-                        dynamic_fd = Some(fd);
-                    }
-                    Some("--worker-pid") => {
-                        if worker_pid.is_some() {
-                            return Err("duplicate --worker-pid".to_string());
-                        }
-                        let pid = args
-                            .next()
-                            .and_then(|value| value.to_str().and_then(|v| v.parse::<u32>().ok()))
-                            .filter(|pid| *pid > 1)
-                            .ok_or_else(|| "--worker-pid must be a process id".to_string())?;
-                        worker_pid = Some(pid);
-                    }
-                    Some("--") => {
-                        chromium_args = Some(args.collect::<Vec<_>>());
-                        break;
-                    }
-                    _ => return Err("unknown browser launcher argument".to_string()),
-                }
-            }
-            let gate_path = gate_path.ok_or_else(|| "missing --gate-path".to_string())?;
-            let dynamic_fd = dynamic_fd.ok_or_else(|| "missing --dynamic-fd".to_string())?;
-            let worker_pid = worker_pid.ok_or_else(|| "missing --worker-pid".to_string())?;
-            if !gate_path.is_absolute() {
-                return Err("--gate-path must be absolute".to_string());
-            }
-            let chromium_args = chromium_args
-                .ok_or_else(|| "missing `--` before Chromium arguments".to_string())?;
-            if chromium_args.is_empty() {
-                return Err("missing Chromium executable".to_string());
-            }
-            Ok((gate_path, dynamic_fd, worker_pid, chromium_args))
-        })();
-
-        let (gate_path, dynamic_fd, worker_pid, chromium_args) = match parsed {
+        let WrapperArgs {
+            gate_path,
+            dynamic_fd,
+            worker_pid,
+            chromium_args,
+        } = match parse_wrapper_args(args) {
             Ok(parsed) => parsed,
-            Err(error) => {
-                eprintln!("browser: invalid namespace launch request: {error}");
+            Err(refusal) => {
+                eprintln!(
+                    "browser: invalid namespace launch request: {}",
+                    refusal.reason
+                );
+                // Once the gate is known the worker is told why, instead of only seeing an exit.
+                if let Some(gate_path) = &refusal.gate_path {
+                    crate::network_confinement::report_launch_failure(
+                        gate_path,
+                        &std::io::Error::new(
+                            std::io::ErrorKind::InvalidInput,
+                            format!("invalid namespace launch request: {}", refusal.reason),
+                        ),
+                    );
+                }
                 return ExitCode::from(70);
             }
         };
@@ -217,6 +167,120 @@ fn run_wrapper(args: Vec<OsString>) -> ExitCode {
     }
 }
 
+/// What the outer wrapper was asked to do.
+#[cfg(target_os = "linux")]
+#[derive(Debug, PartialEq, Eq)]
+struct WrapperArgs {
+    gate_path: PathBuf,
+    dynamic_fd: std::os::fd::RawFd,
+    worker_pid: u32,
+    chromium_args: Vec<OsString>,
+}
+
+/// Why the wrapper's arguments were refused, with the gate when it was already known, so the
+/// refusal can be reported there.
+#[cfg(target_os = "linux")]
+#[derive(Debug, PartialEq, Eq)]
+struct ArgsRefusal {
+    gate_path: Option<PathBuf>,
+    reason: String,
+}
+
+#[cfg(target_os = "linux")]
+fn parse_wrapper_args(args: Vec<OsString>) -> Result<WrapperArgs, ArgsRefusal> {
+    let mut gate_path: Option<PathBuf> = None;
+    let parsed = parse_wrapper_args_into(args, &mut gate_path);
+    parsed.map_err(|reason| ArgsRefusal {
+        gate_path: gate_path.filter(|path| path.is_absolute()),
+        reason,
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn parse_wrapper_args_into(
+    args: Vec<OsString>,
+    gate_path: &mut Option<PathBuf>,
+) -> Result<WrapperArgs, String> {
+    use std::os::fd::RawFd;
+
+    let mut args = args.into_iter();
+    let mut dynamic_fd = None;
+    let mut worker_pid = None;
+    let mut chromium_args = None;
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("--gate-path") => {
+                if gate_path.is_some() {
+                    return Err("duplicate --gate-path".to_string());
+                }
+                *gate_path = args.next().map(PathBuf::from);
+                if gate_path.is_none() {
+                    return Err("missing --gate-path value".to_string());
+                }
+            }
+            Some("--dynamic-fd") => {
+                if dynamic_fd.is_some() {
+                    return Err("duplicate --dynamic-fd".to_string());
+                }
+                let value = args
+                    .next()
+                    .and_then(|value| value.to_str().map(str::to_owned))
+                    .ok_or_else(|| "missing --dynamic-fd value".to_string())?;
+                let fd = value
+                    .parse::<RawFd>()
+                    .map_err(|_| "--dynamic-fd must be an open descriptor number".to_string())?;
+                if fd <= 2 {
+                    return Err("--dynamic-fd must be above standard error".to_string());
+                }
+                dynamic_fd = Some(fd);
+            }
+            Some("--worker-pid") => {
+                if worker_pid.is_some() {
+                    return Err("duplicate --worker-pid".to_string());
+                }
+                // PID 1 is a real worker: a container entrypoint started without an init.
+                let pid = args
+                    .next()
+                    .and_then(|value| value.to_str().and_then(|v| v.parse::<u32>().ok()))
+                    .filter(|pid| *pid >= 1)
+                    .ok_or_else(|| "--worker-pid must be a process id".to_string())?;
+                worker_pid = Some(pid);
+            }
+            Some("--") => {
+                chromium_args = Some(args.collect::<Vec<_>>());
+                break;
+            }
+            _ => return Err("unknown browser launcher argument".to_string()),
+        }
+    }
+    let gate = gate_path
+        .clone()
+        .ok_or_else(|| "missing --gate-path".to_string())?;
+    let dynamic_fd = dynamic_fd.ok_or_else(|| "missing --dynamic-fd".to_string())?;
+    let worker_pid = worker_pid.ok_or_else(|| "missing --worker-pid".to_string())?;
+    if !gate.is_absolute() {
+        return Err("--gate-path must be absolute".to_string());
+    }
+    let chromium_args =
+        chromium_args.ok_or_else(|| "missing `--` before Chromium arguments".to_string())?;
+    if chromium_args.is_empty() {
+        return Err("missing Chromium executable".to_string());
+    }
+    Ok(WrapperArgs {
+        gate_path: gate,
+        dynamic_fd,
+        worker_pid,
+        chromium_args,
+    })
+}
+
+/// Whether a failed `pidfd_open` may fall back to watching for reparenting: kernels before 5.3
+/// have no such call (ENOSYS), and older container seccomp profiles refuse it (EPERM).
+#[cfg(target_os = "linux")]
+fn pidfd_fallback_allowed(errno: Option<i32>) -> bool {
+    matches!(errno, Some(libc::ENOSYS | libc::EPERM))
+}
+
 /// End this wrapper with SIGKILL as soon as the worker process exits, however it exits.
 ///
 /// `PR_SET_PDEATHSIG` would fire when the worker *thread* that spawned the wrapper exits, which a
@@ -235,7 +299,7 @@ fn watch_worker(worker_pid: u32) -> Result<(), String> {
         Some(unsafe { OwnedFd::from_raw_fd(raw as std::os::fd::RawFd) })
     } else {
         let error = std::io::Error::last_os_error();
-        if error.raw_os_error() != Some(libc::ENOSYS) {
+        if !pidfd_fallback_allowed(error.raw_os_error()) {
             return Err(format!("cannot watch the worker process: {error}"));
         }
         None
@@ -266,7 +330,8 @@ fn watch_worker(worker_pid: u32) -> Result<(), String> {
                         break;
                     }
                 },
-                // Kernels before 5.3 have no pidfd: watch for this process being reparented.
+                // No pidfd (an old kernel or a seccomp profile that refuses it): watch for this
+                // process being reparented.
                 // SAFETY: getppid(2) cannot fail.
                 None => {
                     while unsafe { libc::getppid() } == pid {
@@ -358,4 +423,142 @@ fn exec_chromium(mut args: Vec<OsString>) -> ExitCode {
     } else {
         126
     })
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    fn args(words: &[&str]) -> Vec<OsString> {
+        words.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn a_worker_running_as_pid_1_can_start_chromium() {
+        let parsed = parse_wrapper_args(args(&[
+            "--gate-path",
+            "/home/w/.iii-gate.abcdef/s",
+            "--dynamic-fd",
+            "198",
+            "--worker-pid",
+            "1",
+            "--",
+            "/opt/chrome/chrome",
+            "--headless",
+        ]))
+        .expect("pid 1 is a valid worker");
+        assert_eq!(parsed.worker_pid, 1);
+        assert_eq!(parsed.dynamic_fd, 198);
+        assert_eq!(
+            parsed.gate_path,
+            PathBuf::from("/home/w/.iii-gate.abcdef/s")
+        );
+        assert_eq!(
+            parsed.chromium_args,
+            args(&["/opt/chrome/chrome", "--headless"])
+        );
+    }
+
+    #[test]
+    fn a_refused_argument_names_the_gate_once_it_is_known() {
+        let refused = parse_wrapper_args(args(&[
+            "--gate-path",
+            "/home/w/.iii-gate.abcdef/s",
+            "--worker-pid",
+            "0",
+            "--",
+            "/opt/chrome/chrome",
+        ]))
+        .unwrap_err();
+        assert_eq!(
+            refused,
+            ArgsRefusal {
+                gate_path: Some(PathBuf::from("/home/w/.iii-gate.abcdef/s")),
+                reason: "--worker-pid must be a process id".to_string(),
+            }
+        );
+        let missing = parse_wrapper_args(args(&[
+            "--gate-path",
+            "/home/w/.iii-gate.abcdef/s",
+            "--dynamic-fd",
+            "198",
+            "--worker-pid",
+            "7",
+        ]))
+        .unwrap_err();
+        assert_eq!(
+            missing.gate_path,
+            Some(PathBuf::from("/home/w/.iii-gate.abcdef/s"))
+        );
+        assert!(missing.reason.contains("missing `--`"), "{missing:?}");
+        // Before the gate is known, or when it is relative, there is nowhere to report.
+        let early = parse_wrapper_args(args(&["--worker-pid", "x"])).unwrap_err();
+        assert_eq!(early.gate_path, None);
+        let relative = parse_wrapper_args(args(&[
+            "--gate-path",
+            "gate/s",
+            "--dynamic-fd",
+            "198",
+            "--worker-pid",
+            "7",
+            "--",
+            "chrome",
+        ]))
+        .unwrap_err();
+        assert_eq!(relative.gate_path, None);
+        assert_eq!(relative.reason, "--gate-path must be absolute");
+    }
+
+    #[test]
+    fn a_reported_argument_refusal_reaches_the_gate() {
+        use std::io::Read;
+        let directory = std::env::temp_dir().join(format!(
+            "launcher-args-gate-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir(&directory).unwrap();
+        let gate = directory.join("s");
+        let listener = std::os::unix::net::UnixListener::bind(&gate).unwrap();
+        let refused = parse_wrapper_args(args(&[
+            "--gate-path",
+            gate.to_str().unwrap(),
+            "--worker-pid",
+            "-3",
+        ]))
+        .unwrap_err();
+        crate::network_confinement::report_launch_failure(
+            refused.gate_path.as_deref().unwrap(),
+            &std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("invalid namespace launch request: {}", refused.reason),
+            ),
+        );
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut length = [0; 4];
+        stream.read_exact(&mut length).unwrap();
+        let mut bytes = vec![0; u32::from_be_bytes(length) as usize];
+        stream.read_exact(&mut bytes).unwrap();
+        let (kind, message) = match serde_json::from_slice(&bytes).unwrap() {
+            crate::network_confinement::GateMessage::LaunchFailed { kind, message } => {
+                (kind, message)
+            }
+            other => panic!("expected a launch failure, got {other:?}"),
+        };
+        assert_eq!(kind, "invalid_input");
+        assert_eq!(
+            crate::network_confinement::classify_launcher_failure(&kind, &message).to_string(),
+            "namespace creation refused: invalid namespace launch request (the launch request could not be followed)"
+        );
+        drop(listener);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn pidfd_open_refusals_from_old_kernels_and_seccomp_fall_back() {
+        assert!(pidfd_fallback_allowed(Some(libc::ENOSYS)));
+        assert!(pidfd_fallback_allowed(Some(libc::EPERM)));
+        assert!(!pidfd_fallback_allowed(Some(libc::ESRCH)));
+        assert!(!pidfd_fallback_allowed(Some(libc::EMFILE)));
+        assert!(!pidfd_fallback_allowed(None));
+    }
 }

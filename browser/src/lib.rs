@@ -22,6 +22,7 @@ pub mod network_filter;
 pub(crate) mod network_forwarder;
 pub mod obscura;
 pub mod scrapling;
+pub(crate) mod scratch;
 pub mod session;
 pub mod snapshot;
 pub mod ssrf;
