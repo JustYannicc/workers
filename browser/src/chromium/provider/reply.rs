@@ -37,6 +37,8 @@ const PASSED_ON: &[&str] = &[
 const RESERVED_SWITCHES: &[&str] = &[
     "allow-insecure-localhost",
     "allow-running-insecure-content",
+    "allow-sandbox-debugging",
+    "allow-third-party-modules",
     "allowlisted-extension-id",
     "browser-subprocess-path",
     "disable-extensions",
@@ -48,21 +50,25 @@ const RESERVED_SWITCHES: &[&str] = &[
     "disable-setuid-sandbox",
     "disable-site-isolation-trials",
     "disable-web-security",
+    "disable-webnn-compiler-sandbox",
     "disk-cache-dir",
     "force-device-scale-factor",
     "force-fieldtrials",
     "gpu-launcher",
+    "gpu-sandbox-allow-sysv-shm",
     "guest",
     "headless",
     "host-resolver-rules",
     "host-rules",
     "ignore-certificate-errors",
     "ignore-certificate-errors-spki-list",
+    "in-process-gpu",
     "incognito",
     "load-extension",
     "no-proxy-server",
     "no-sandbox",
     "no-zygote",
+    "no-zygote-sandbox",
     "password-store",
     "profile-directory",
     "proxy-auto-detect",
@@ -80,6 +86,7 @@ const RESERVED_SWITCHES: &[&str] = &[
     "unsafely-treat-insecure-origin-as-secure",
     "use-mock-keychain",
     "user-data-dir",
+    "utility-and-browser",
     "utility-cmd-prefix",
     "window-size",
 ];
@@ -95,10 +102,16 @@ const LIST_SWITCHES: &[&str] = &[
 ];
 
 /// Features a provider may not name in a list switch (`switch`, `feature`):
-/// they take apart a sandbox the browser relies on.
-/// This build also keeps the network service out of the browser process.
+/// they take apart a sandbox or the site isolation the browser relies on.
+/// Compared without regard to case. This build also keeps the network
+/// service out of the browser process.
 const RESERVED_FEATURES: &[(&str, &str)] = &[
+    ("disable-features", "IsolateOrigins"),
+    ("disable-features", "NetworkServiceFileAllowlist"),
     ("disable-features", "NetworkServiceSandbox"),
+    ("disable-features", "NetworkServiceSyscallFilter"),
+    ("disable-features", "site-per-process"),
+    ("disable-features", "SitePerProcess"),
     ("enable-features", "NetworkServiceInProcess"),
     ("enable-features", "NetworkServiceInProcess2"),
 ];
@@ -453,13 +466,21 @@ fn check_switch(arg: &str) -> Result<Switch, Refusal> {
             format!("args.add may not set --{name}, which the browser owns"),
         ));
     }
-    // A feature is the part of an item before its trial (`<`) or its
-    // parameters (`:`).
+    // A feature is the part of an item before its parameters (`:`), its
+    // group (`.`) or its trial (`<`), as Chromium reads it; a leading `*`
+    // only asks for the default.
     let reserved = value.as_deref().and_then(|value| {
         value
             .split(',')
-            .map(|item| item.split(['<', ':']).next().unwrap_or_default().trim())
-            .find(|feature| RESERVED_FEATURES.contains(&(name, *feature)))
+            .map(|item| {
+                let feature = item.split(['<', ':', '.']).next().unwrap_or_default();
+                feature.trim().trim_start_matches('*').trim()
+            })
+            .find(|feature| {
+                RESERVED_FEATURES.iter().any(|(switch, reserved)| {
+                    *switch == name && reserved.eq_ignore_ascii_case(feature)
+                })
+            })
     });
     if let Some(feature) = reserved {
         return Err(invalid(
@@ -713,6 +734,15 @@ pub(super) mod tests {
             "--disable-ipc-flooding-protection",
             "--enable-features=NetworkServiceInProcess",
             "--enable-features=A,NetworkServiceInProcess2",
+            "--disable-features=NetworkServiceSandbox.Group",
+            "--disable-features= networkservicesandbox ",
+            "--disable-features=*NetworkServiceSandbox",
+            "--disable-features=NetworkServiceSyscallFilter,NetworkServiceFileAllowlist",
+            "--disable-features=IsolateOrigins",
+            "--disable-features=site-per-process",
+            "--no-zygote-sandbox",
+            "--in-process-gpu",
+            "--allow-sandbox-debugging",
         ] {
             let mut reply = good_reply();
             reply["args"]["add"] = json!([bad]);
