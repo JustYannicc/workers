@@ -8,6 +8,7 @@ use iii_sdk::{CallAction, CallRequest, IIIClient, RegisterFunction};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::exit_address::{self, Expected, ExpectedBy};
 use super::mint::{self, KeysListInput, KeysListOutput};
 use super::routes::{
     self, ChooseInput, ListInput, ListOutput, RemoveInput, RemoveOutput, RouteSummary, SetInput,
@@ -23,7 +24,7 @@ pub const KEYS_LIST_ID: &str = "tailscale::egress::keys::list";
 pub const EXIT_NODES_ID: &str = "tailscale::egress::exit-nodes::list";
 
 const STATUS_DESC: &str = "Whether an egress route is up: its own userspace node runs, its exit node is in use and online. Returns the route's proxy (socks5h on loopback), which forwards only while the route is up and refuses otherwise, so traffic never leaves directly. Call it before sending through the route; when `up` is false, `reason` says why.";
-const VERIFY_DESC: &str = "Fetch the check page through an egress route and report the public address it saw, so a caller knows its traffic leaves at the exit node. `ok` is false when the route is down, the fetch fails, or the address is not one the route's settings expect.";
+const VERIFY_DESC: &str = "Fetch the check page through an egress route and report the public address it saw, so a caller knows its traffic leaves at the exit node. The address must be one of the route's `expect_addresses`, or, when that list is empty, a public endpoint the route's own node sees for its exit node; `expected_by` says which. `ok` is false when the route is down, the fetch fails, the address matches neither, or nothing can prove it (an empty list never passes on its own).";
 const USE_DESC: &str = "Send an egress route through one of its exit nodes by hand, whatever its order says, for hold_minutes (default 60); exit_node null hands the route back to its settings. The address the route's traffic leaves from changes; while that node is down the route stays down.";
 const KEYS_LIST_DESC: &str = "The auth keys this worker made for its egress routes' nodes, with their tags as the tailnet reports them and whether each carries only its route's tag. Never a key's value. For a check that no key is wider than its route's tag.";
 const EXIT_NODES_DESC: &str = "The exit nodes an egress route's own node sees, from its own daemon: on the route's own tailnet, with whether each is online and which one the route uses. Empty, with why, while the route's node is not running.";
@@ -59,7 +60,8 @@ pub struct ExitNodesOutput {
 
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct VerifyOutput {
-    /// Traffic through the route reached the check page from an expected address.
+    /// Traffic through the route reached the check page from an address that proves it left at
+    /// the exit node.
     pub ok: bool,
     /// Route name.
     pub route: String,
@@ -67,6 +69,10 @@ pub struct VerifyOutput {
     pub address_seen: Option<String>,
     /// The exit node the route uses.
     pub exit_node: String,
+    /// What the seen address was held against: `list` (the route's `expect_addresses`) or
+    /// `tailnet` (the exit node's public endpoints, as the route's own node sees them); null
+    /// when no address was seen or nothing could prove it.
+    pub expected_by: Option<ExpectedBy>,
     /// Why `ok` is false.
     pub reason: Option<String>,
 }
@@ -308,6 +314,7 @@ pub async fn verify(egress: &Egress, input: RouteInput) -> Result<VerifyOutput, 
         ok: false,
         route: input.route.clone(),
         address_seen: None,
+        expected_by: None,
         exit_node: state.exit_node.name.clone(),
         reason: Some(reason),
     };
@@ -322,6 +329,15 @@ pub async fn verify(egress: &Egress, input: RouteInput) -> Result<VerifyOutput, 
     if settings.egress.check_url.is_empty() {
         return Ok(fail("egress.check_url is empty".into()));
     }
+    let snapshot = || {
+        let gates = egress.gates.lock().unwrap();
+        let bound = gates.get(&input.route)?;
+        (bound.config == route && bound.gate.is_open())
+            .then(|| (bound.gate.clone(), bound.gate.epoch()))
+    };
+    let Some((gate, epoch)) = snapshot() else {
+        return Ok(fail("the route changed before verification".into()));
+    };
     let client = egress.client_for(route.socks5_port)?;
     let answer = match client.get(&settings.egress.check_url).send().await {
         Ok(answer) if answer.status().is_success() => answer.text().await.unwrap_or_default(),
@@ -333,14 +349,33 @@ pub async fn verify(egress: &Egress, input: RouteInput) -> Result<VerifyOutput, 
             )));
         }
     };
-    let seen: String = answer.trim().chars().take(64).collect();
-    let expected =
-        route.expect_addresses.is_empty() || route.expect_addresses.iter().any(|a| a == &seen);
+    let Ok(address) = answer.trim().parse::<std::net::IpAddr>() else {
+        return Ok(fail("the check page did not return an IP address".into()));
+    };
+    let seen = address.to_string();
+    let expected = if route.expect_addresses.is_empty() {
+        Expected::Tailnet(
+            egress
+                .exit_endpoints(&input.route, &state.exit_node.name)
+                .await,
+        )
+    } else {
+        Expected::List(route.expect_addresses.clone())
+    };
+    if !snapshot().is_some_and(|(current, now)| Arc::ptr_eq(&gate, &current) && epoch == now)
+        || !egress
+            .state(&input.route)
+            .is_some_and(|now| now.up && now.exit_node == state.exit_node)
+    {
+        return Ok(fail("the route changed during verification".into()));
+    }
+    let verdict = exit_address::judge(&seen, &expected, &state.exit_node.name);
     Ok(VerifyOutput {
-        ok: expected,
+        ok: verdict.ok,
         route: input.route,
-        address_seen: Some(seen.clone()),
+        address_seen: Some(seen),
         exit_node: state.exit_node.name,
-        reason: (!expected).then(|| format!("`{seen}` is not an address this route expects")),
+        expected_by: verdict.expected_by,
+        reason: verdict.reason,
     })
 }

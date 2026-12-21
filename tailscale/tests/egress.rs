@@ -19,7 +19,10 @@ use wiremock::{Mock, ResponseTemplate};
 
 #[tokio::test]
 async fn a_route_signs_in_takes_its_exit_node_and_only_then_carries_traffic() {
-    let rig = rig(OnDown::FailClosed, &["home"]).await;
+    let rig = rig_with(OnDown::FailClosed, &["home"], |route| {
+        route.expect_addresses = vec!["198.51.100.7".into()];
+    })
+    .await;
 
     // First pass: the daemon starts, its node is not signed in, the key goes in by file.
     let args = start(&rig).await;
@@ -80,6 +83,12 @@ async fn a_route_signs_in_takes_its_exit_node_and_only_then_carries_traffic() {
     .await
     .unwrap();
     assert!(verified.ok, "{verified:?}");
+    assert_eq!(
+        serde_json::to_value(&verified).unwrap()["expected_by"],
+        "list"
+    );
+    assert!(state.listening.socks);
+    assert_eq!(state.listening.http, None);
     assert_eq!(verified.address_seen.as_deref(), Some("198.51.100.7"));
 
     // The exit node goes offline: down, and the gate refuses. Nothing is sent directly.
@@ -255,6 +264,8 @@ async fn a_route_can_have_an_http_proxy_behind_the_same_gate() {
         Some(format!("http://127.0.0.1:{http_port}"))
     );
     assert!(gate_forwards(http_port).await);
+    assert!(state.listening.socks);
+    assert_eq!(state.listening.http, Some(true));
 }
 
 #[tokio::test]
@@ -268,6 +279,7 @@ async fn a_route_without_its_key_starts_nothing_and_asks_once_a_minute() {
     let state = status(&rig);
     assert!(!state.up);
     assert!(!state.daemon, "no daemon runs");
+    assert!(!state.listening.socks);
     // Without a key and without Tailscale connected, nothing can make one either.
     assert_eq!(state.state, Phase::NeedsAccount, "{state:?}");
     assert_eq!(state.reason_code, Some(ReasonCode::NoAccount));
@@ -316,6 +328,11 @@ async fn a_route_whose_settings_change_goes_down_before_it_comes_back() {
         .unwrap()
         .expect_addresses = vec!["198.51.100.7".into()];
     rig.config.store(Arc::new(changed));
+    assert!(
+        !status(&rig).up,
+        "a stale gate cannot attest to new settings"
+    );
+    assert!(!status(&rig).listening.socks);
     rig.egress.tick().await;
 
     let events = rig.events.lock().unwrap().clone();
@@ -537,4 +554,46 @@ async fn a_route_daemon_takes_the_wireguard_port_it_was_given_and_says_it_runs()
     assert!(args.contains("--port=41642"), "{args}");
     rig.egress.tick().await;
     assert!(status(&rig).daemon, "the route's daemon runs");
+}
+
+#[tokio::test]
+async fn only_the_active_exit_can_prove_an_unlisted_address() {
+    let rig = rig(OnDown::FailClosed, &["home"]).await;
+    bring_up(&rig, &[("home", true, true)]).await;
+    let verify = || {
+        functions::verify(
+            &rig.egress,
+            RouteInput {
+                route: "home".into(),
+            },
+        )
+    };
+    let unproven = verify().await.unwrap();
+    assert!(!unproven.ok);
+    assert!(unproven.expected_by.is_none());
+
+    rig.check.reset().await;
+    Mock::given(method("GET"))
+        .and(path("/ip"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("1.2.3.4"))
+        .mount(&rig.check)
+        .await;
+    let peer = |name: &str, endpoint: &str| {
+        json!({
+            "BackendState": "Running",
+            "Peer": {"a": {"HostName": name, "Online": true, "ExitNodeOption": true,
+                           "ExitNode": true, "CurAddr": endpoint}}
+        })
+    };
+    write_state(&rig.dir, peer("home", "1.2.3.4:41641"));
+    let proven = verify().await.unwrap();
+    assert!(proven.ok, "{proven:?}");
+    assert_eq!(
+        serde_json::to_value(&proven).unwrap()["expected_by"],
+        "tailnet"
+    );
+    write_state(&rig.dir, peer("home", "5.6.7.8:41641"));
+    assert!(!verify().await.unwrap().ok);
+    write_state(&rig.dir, peer("other", "1.2.3.4:41641"));
+    assert!(!verify().await.unwrap().ok);
 }

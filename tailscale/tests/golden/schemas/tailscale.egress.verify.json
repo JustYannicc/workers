@@ -1,5 +1,5 @@
 {
-  "description": "Fetch the check page through an egress route and report the public address it saw, so a caller knows its traffic leaves at the exit node. `ok` is false when the route is down, the fetch fails, or the address is not one the route's settings expect.",
+  "description": "Fetch the check page through an egress route and report the public address it saw, so a caller knows its traffic leaves at the exit node. The address must be one of the route's `expect_addresses`, or, when that list is empty, a public endpoint the route's own node sees for its exit node; `expected_by` says which. `ok` is false when the route is down, the fetch fails, the address matches neither, or nothing can prove it (an empty list never passes on its own).",
   "function_id": "tailscale::egress::verify",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -17,6 +17,27 @@
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "ExpectedBy": {
+        "description": "What the address the check page saw was held against.",
+        "oneOf": [
+          {
+            "description": "The route's `expect_addresses`.",
+            "enum": [
+              "list"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The public endpoints of the route's exit node, as the route's own node sees them.",
+            "enum": [
+              "tailnet"
+            ],
+            "type": "string"
+          }
+        ]
+      }
+    },
     "properties": {
       "address_seen": {
         "description": "The public address the check page saw.",
@@ -29,8 +50,19 @@
         "description": "The exit node the route uses.",
         "type": "string"
       },
+      "expected_by": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/ExpectedBy"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "What the seen address was held against: `list` (the route's `expect_addresses`) or `tailnet` (the exit node's public endpoints, as the route's own node sees them); null when no address was seen or nothing could prove it."
+      },
       "ok": {
-        "description": "Traffic through the route reached the check page from an expected address.",
+        "description": "Traffic through the route reached the check page from an address that proves it left at the exit node.",
         "type": "boolean"
       },
       "reason": {

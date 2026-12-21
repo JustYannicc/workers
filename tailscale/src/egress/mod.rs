@@ -13,6 +13,7 @@
 pub mod config;
 mod daemon;
 pub mod decide;
+mod exit_address;
 pub mod functions;
 mod gate;
 pub mod mint;
@@ -63,6 +64,8 @@ pub struct RouteState {
     pub proxy: String,
     /// The route's HTTP proxy, when it has one.
     pub http_proxy: Option<String>,
+    /// Whether this worker still holds the route's proxy ports.
+    pub listening: Listening,
     /// The exit node the route uses or is waiting for.
     pub exit_node: ExitNodeState,
     /// What caused the last change.
@@ -268,6 +271,40 @@ pub struct RouteExitNode {
 /// Publishes a change of a route (the `tailscale::egress::on-changed` event).
 pub type Emit = Arc<dyn Fn(RouteState) + Send + Sync>;
 
+/// Whether the worker holds a route's gate ports and accepts on them now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, JsonSchema)]
+pub struct Listening {
+    /// The worker holds the route's SOCKS5 port (`proxy`) and accepts on it now. Until the route
+    /// is up, what it accepts it refuses.
+    pub socks: bool,
+    /// The same for the route's HTTP proxy port (`http_proxy`); null when the route has none.
+    pub http: Option<bool>,
+}
+
+// The tasks own their bound listeners. A configured port alone proves nothing.
+struct BoundGate {
+    gate: Arc<Gate>,
+    config: RouteConfig,
+    socks: tokio::task::AbortHandle,
+    http: Option<tokio::task::AbortHandle>,
+}
+
+impl BoundGate {
+    fn listening(&self) -> Listening {
+        Listening {
+            socks: !self.socks.is_finished(),
+            http: self.http.as_ref().map(|task| !task.is_finished()),
+        }
+    }
+}
+
+fn listening(bound: Option<&BoundGate>, config: &RouteConfig) -> Listening {
+    bound.map(BoundGate::listening).unwrap_or(Listening {
+        socks: false,
+        http: (config.http_port != 0).then_some(false),
+    })
+}
+
 struct Runtime {
     config: RouteConfig,
     child: Option<Child>,
@@ -352,7 +389,7 @@ pub struct Egress {
     records_warned: Mutex<Option<String>>,
     /// Each running route's gate: open while the route is up. Closing it, or dropping it with
     /// the route, also cuts every connection the gate forwards.
-    gates: Mutex<HashMap<String, Arc<Gate>>>,
+    gates: Mutex<HashMap<String, BoundGate>>,
     /// The routes whose `tailscaled` runs.
     daemons: Mutex<std::collections::HashSet<String>>,
 }
@@ -436,15 +473,15 @@ impl Egress {
 
     pub fn state(&self, route: &str) -> Option<RouteState> {
         let mut state = self.states.read().unwrap().get(route).cloned()?;
-        // Up with its gate closed: the bus closed it since the last pass, or passes stopped
-        // renewing its lease. Either way nothing goes through it.
+        let settings = self.config.load();
+        let config = settings.egress.routes.get(route)?;
+        let gates = self.gates.lock().unwrap();
+        let bound = gates.get(route).filter(|bound| &bound.config == config);
+        state.listening = listening(bound, config);
         if state.up
-            && !self
-                .gates
-                .lock()
-                .unwrap()
-                .get(route)
-                .is_some_and(|gate| gate.is_open())
+            && (!state.listening.socks
+                || state.listening.http == Some(false)
+                || !bound.is_some_and(|b| b.gate.is_open()))
         {
             state.up = false;
             state.state = Phase::Starting;
@@ -623,6 +660,7 @@ impl Egress {
                 {
                     // Its daemon went with its runtime.
                     state.daemon = false;
+                    state.listening = Listening::default();
                     state.up = false;
                     state.state = Phase::Starting;
                     state.reason_code = None;
@@ -742,17 +780,24 @@ impl Egress {
         // Closed until a pass finds the route up and its bus says the node runs.
         let dir = settings.egress.state_root().join(name);
         let gate = Gate::new();
-        self.gates
-            .lock()
-            .unwrap()
-            .insert(name.to_string(), gate.clone());
+        let socks = tokio::spawn(gate::serve(listener, inner_port, gate.clone()));
+        let http = http_listener
+            .zip(inner_http_port)
+            .map(|(listener, inner)| tokio::spawn(gate::serve(listener, inner, gate.clone())));
+        self.gates.lock().unwrap().insert(
+            name.to_string(),
+            BoundGate {
+                gate: gate.clone(),
+                config: route.clone(),
+                socks: socks.abort_handle(),
+                http: http.as_ref().map(JoinHandle::abort_handle),
+            },
+        );
         let mut tasks = vec![
-            tokio::spawn(gate::serve(listener, inner_port, gate.clone())),
+            socks,
             tokio::spawn(gate::watch_bus(dir.join("tailscaled.sock"), gate.clone())),
         ];
-        if let (Some(listener), Some(inner)) = (http_listener, inner_http_port) {
-            tasks.push(tokio::spawn(gate::serve(listener, inner, gate.clone())));
-        }
+        tasks.extend(http);
         Ok(Runtime {
             config: route.clone(),
             child: None,
@@ -1300,8 +1345,8 @@ impl Egress {
         });
         // A pass opens the gate itself, checked against the bus (`Gate::open_if`); here it only
         // ever closes.
-        if !up && let Some(gate) = self.gates.lock().unwrap().get(name) {
-            gate.shut();
+        if !up && let Some(bound) = self.gates.lock().unwrap().get(name) {
+            bound.gate.shut();
         }
         let mut states = self.states.write().unwrap();
         let previous = states.get(name);
@@ -1346,6 +1391,7 @@ impl Egress {
             state: down.as_ref().map_or(Phase::Up, |d| d.phase),
             reason_code: down.as_ref().and_then(|d| d.code),
             reason: down.map(|d| d.reason),
+            listening: listening(self.gates.lock().unwrap().get(name), route),
             proxy: proxy_url(route.socks5_port),
             http_proxy: (route.http_port != 0)
                 .then(|| format!("http://127.0.0.1:{}", route.http_port)),
@@ -1363,6 +1409,33 @@ impl Egress {
             account: None,
             ..next
         });
+    }
+
+    async fn exit_endpoints(
+        &self,
+        name: &str,
+        exit: &str,
+    ) -> Result<Vec<std::net::IpAddr>, String> {
+        let settings = self.settings();
+        let socket = settings
+            .egress
+            .state_root()
+            .join(name)
+            .join("tailscaled.sock");
+        let text = cli(&settings, &socket, &["status", "--json"])
+            .await
+            .map_err(|_| "route daemon unavailable".to_string())?;
+        let raw: Value =
+            serde_json::from_str(&text).map_err(|_| "invalid daemon status".to_string())?;
+        let status = parse_status(&raw);
+        if status.backend_state != "Running"
+            || status.peers.iter().filter(|p| p.in_use).count() != 1
+            || !decide::find_peer(&status, exit)
+                .is_some_and(|p| p.online && p.exit_option && p.in_use)
+        {
+            return Err("the selected exit node is no longer in use".into());
+        }
+        Ok(exit_address::exit_endpoints(&raw))
     }
 
     /// A client that sends everything through the route's gate.
