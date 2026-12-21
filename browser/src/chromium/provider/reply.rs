@@ -42,6 +42,7 @@ const RESERVED_SWITCHES: &[&str] = &[
     "disable-extensions",
     "disable-extensions-except",
     "disable-gpu-sandbox",
+    "disable-ipc-flooding-protection",
     "disable-namespace-sandbox",
     "disable-seccomp-filter-sandbox",
     "disable-setuid-sandbox",
@@ -95,7 +96,12 @@ const LIST_SWITCHES: &[&str] = &[
 
 /// Features a provider may not name in a list switch (`switch`, `feature`):
 /// they take apart a sandbox the browser relies on.
-const RESERVED_FEATURES: &[(&str, &str)] = &[("disable-features", "NetworkServiceSandbox")];
+/// This build also keeps the network service out of the browser process.
+const RESERVED_FEATURES: &[(&str, &str)] = &[
+    ("disable-features", "NetworkServiceSandbox"),
+    ("enable-features", "NetworkServiceInProcess"),
+    ("enable-features", "NetworkServiceInProcess2"),
+];
 
 /// Environment variables a provider may not set: the dynamic loader's and
 /// C library's, and those that move traffic or log TLS keys. Compared
@@ -704,6 +710,9 @@ pub(super) mod tests {
             "--disable-features=NetworkServiceSandbox",
             "--disable-features=A, NetworkServiceSandbox<Trial",
             "--disable-features=B,NetworkServiceSandbox:p/v",
+            "--disable-ipc-flooding-protection",
+            "--enable-features=NetworkServiceInProcess",
+            "--enable-features=A,NetworkServiceInProcess2",
         ] {
             let mut reply = good_reply();
             reply["args"]["add"] = json!([bad]);

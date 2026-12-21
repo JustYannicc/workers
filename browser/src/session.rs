@@ -5545,6 +5545,28 @@ mod provider_launch_tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    #[test]
+    fn a_provided_launch_leaves_network_and_ipc_isolation_to_chromium() {
+        let path = std::path::Path::new("chromium");
+        let provided = launch(&["enable-automation"]);
+        for headless in [false, true] {
+            let config = build_browser_config(
+                &WorkerConfig::default(),
+                path,
+                false,
+                headless,
+                path,
+                Some(&provided),
+            )
+            .unwrap();
+            let debug = format!("{config:?}");
+            assert!(debug.contains("disable_default_args: true"));
+            assert!(debug.contains("fingerprint"), "{debug}");
+            assert!(!debug.contains("NetworkServiceInProcess"));
+            assert!(!debug.contains("disable-ipc-flooding-protection"));
+        }
+    }
+
     #[tokio::test]
     async fn a_provider_that_drops_nothing_keeps_chromiumoxides_defaults() {
         let dir = std::env::temp_dir().join(format!(

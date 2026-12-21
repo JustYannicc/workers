@@ -275,11 +275,13 @@ worker answers:
   `--profile-directory`, `--password-store`, `--use-mock-keychain`,
   `--no-sandbox` and the other sandbox switches, `--proxy-server`,
   `--load-extension`, `--headless`, ...), and those the browser sets itself
-  (`--window-size`, `--force-device-scale-factor`, ...), are refused, as is
-  `NetworkServiceSandbox` in `--disable-features`: a
+  (`--window-size`, `--force-device-scale-factor`, ...), are refused, as are
+  `NetworkServiceSandbox` in `--disable-features` and, in this build,
+  `NetworkServiceInProcess` in `--enable-features` and
+  `--disable-ipc-flooding-protection`: a
   guard against a provider unsettling what the browser owns, not a sandbox
   for the build, which is code the provider chose.
-- **`args.drop`** names switches chromiumoxide adds by default
+- **`args.drop`** names switches the browser passes by default
   (`enable-automation`, `disable-background-networking`, ...) to leave out;
   nothing else can be dropped, and neither can `password-store` and
   `use-mock-keychain`, which decide how the shared profile's saved logins
