@@ -149,7 +149,10 @@ pub async fn write_status(dir: &Path, peers: &[(&str, bool, bool)]) {
                    "Online": online, "ExitNodeOption": true, "ExitNode": in_use}),
         );
     }
-    write_state(dir, json!({"BackendState": "Running", "Peer": map}));
+    write_state(
+        dir,
+        json!({"BackendState": "Running", "Self": {"ID": "nRoute", "Tags": ["tag:egress"]}, "Peer": map}),
+    );
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
 }
 

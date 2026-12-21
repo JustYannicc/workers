@@ -296,7 +296,7 @@
         },
         "expect_addresses": {
           "default": [],
-          "description": "Addresses `egress::verify` must see; empty accepts any address the check page reports.",
+          "description": "Expected exit addresses. An empty list requires a public endpoint of the active exit node.",
           "items": {
             "type": "string"
           },
@@ -355,7 +355,7 @@
         },
         "tag": {
           "default": "tag:egress",
-          "description": "The one tag a key the worker makes for the route's node carries, and the tag the node must have once it joined with that key. The admin credential must own it in `tagOwners`.",
+          "description": "The only tag the route's node may carry, including after restart or manual sign-in. The admin credential must own it in `tagOwners`.",
           "type": "string"
         },
         "wireguard_port": {

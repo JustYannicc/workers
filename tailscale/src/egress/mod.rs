@@ -155,7 +155,7 @@ impl ReasonCode {
             Self::TagNotInPolicy => format!("The tailnet's access policy has no {tag}. Add {tag} to tagOwners, owned by the tag the connected OAuth client carries."),
             Self::TagNotOwned => format!("The connected Tailscale account may not use {tag}. Give its OAuth client the tag {tag}, or a tag that owns {tag} in tagOwners."),
             Self::ApprovalNeeded => "The route's device waits for approval in Tailscale. Approve it in the Tailscale admin console, or give the connected OAuth client the devices:core scope.".to_string(),
-            Self::TagMissing => format!("The route's device joined without the tag {tag}, so it stays off. Remove the device in the Tailscale admin console; the route then joins again with its own key."),
+            Self::TagMissing => format!("The route stays off until its device reports exactly {tag}. Check the device and its tags in the Tailscale admin console."),
             Self::KeyUnreadable => "The route's auth key is stored, but this worker may not read it. Delete that secret, or add tailscale to its consumers.".to_string(),
             Self::KeyNotMintable => "The route's auth_key does not name a secret:// the worker can keep a key in. Clear it, or name a secret://.".to_string(),
             Self::SecretsUnavailable => "The secrets worker did not answer, so the route's key could not be kept. The route tries again shortly.".to_string(),
@@ -334,8 +334,6 @@ struct Runtime {
     last_login: Option<Instant>,
     /// Why the last sign-in failed, said again while the next one waits.
     sign_in_failed: Option<Down>,
-    /// A later read failure must not undo a known requirement to check the node's tag.
-    worker_key: bool,
     online_since: OnlineSince,
 }
 
@@ -817,7 +815,6 @@ impl Egress {
             sign_in_failures: 0,
             last_login: None,
             sign_in_failed: None,
-            worker_key: false,
             online_since: OnlineSince::new(),
         })
     }
@@ -886,9 +883,8 @@ impl Egress {
         // Running: the daemon is not crash-looping.
         runtime.failures = 0;
         runtime.crashes = 0;
-        // Signed in: a key the worker made is spent now, and a node that joined with one must
-        // carry exactly the route's tag.
-        if let Err(down) = self.joined(settings, name, &route, &status, &mut runtime.worker_key) {
+        // Check the node's current tags on every pass, including after a restart.
+        if let Err(down) = self.joined(settings, name, &route, &status) {
             return self.publish(name, &route, None, Some(down), Hint::default());
         }
         let current = status
@@ -1251,9 +1247,6 @@ impl Egress {
         let key = crate::api::secrets::resolve(&self.engine, &route.key_reference(name))
             .await
             .map_err(|error| Down::at(Phase::NotSetUp, crate::api::secrets::scrub(&error)))?;
-        if let Some(owned) = self.made_key(settings, name, &key) {
-            runtime.worker_key = owned;
-        }
         let key_file = dir.join("auth-key");
         write_private(&key_file, &key)
             .map_err(|error| Down::starting(format!("the route's key file: {error}")))?;
@@ -1429,6 +1422,11 @@ impl Egress {
             serde_json::from_str(&text).map_err(|_| "invalid daemon status".to_string())?;
         let status = parse_status(&raw);
         if status.backend_state != "Running"
+            || !settings
+                .egress
+                .routes
+                .get(name)
+                .is_some_and(|route| status.has_route_tag(&route.tag))
             || status.peers.iter().filter(|p| p.in_use).count() != 1
             || !decide::find_peer(&status, exit)
                 .is_some_and(|p| p.online && p.exit_option && p.in_use)

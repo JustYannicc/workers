@@ -1452,3 +1452,41 @@ async fn overlapping_deletion_retries_ask_once() {
         rig.egress.retry_deletes_now()
     );
 }
+
+#[tokio::test]
+async fn a_manual_key_and_restored_state_need_exactly_the_route_tag() {
+    for restored in [false, true] {
+        let rig = rig(OnDown::FailClosed, &["home"]).await;
+        if restored {
+            std::fs::create_dir_all(&rig.dir).unwrap();
+            std::fs::write(rig.dir.join("tailscaled.state"), "{}").unwrap();
+            rig.engine.lock().unwrap().secrets.clear();
+            running_as(&rig, &["tag:other"], true);
+        }
+        start(&rig).await;
+        running_as(&rig, &["tag:egress"], true);
+        tick_until(&rig, 100, |state| state.up).await;
+        for identity in [
+            json!(null),
+            json!({"ID": "nRoute", "Tags": []}),
+            json!({"ID": "nRoute", "Tags": ["tag:other"]}),
+            json!({"ID": "nRoute", "Tags": ["tag:egress", "tag:extra"]}),
+            json!({"ID": "nRoute", "Tags": ["tag:egress", null]}),
+        ] {
+            write_state(
+                &rig.dir,
+                json!({
+                    "BackendState": "Running", "Self": identity,
+                    "Peer": {"nodekey:0": {"HostName": "home", "Online": true,
+                              "ExitNodeOption": true, "ExitNode": true}}
+                }),
+            );
+            rig.egress.tick().await;
+            let state = status(&rig);
+            assert!(!state.up);
+            assert_eq!(state.reason_code, Some(ReasonCode::TagMissing));
+            assert!(!gate_forwards(rig.port).await);
+        }
+        assert_eq!(key_requests(&rig).await, 0);
+    }
+}

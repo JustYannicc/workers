@@ -822,48 +822,32 @@ impl Egress {
         Ok(())
     }
 
-    pub(super) fn made_key(
-        &self,
-        settings: &WorkerConfig,
-        name: &str,
-        value: &str,
-    ) -> Option<bool> {
-        self.read_records(&record_file(settings))
-            .ok()
-            .map(|records| worker_record(&records, name, value).is_some())
-    }
-
-    /// The route's node is signed in. A key the worker made for it is spent now; a node that
-    /// joined with one stays down unless it carries exactly the route's tag.
+    /// Record a spent key independently of the identity check. A restored daemon and a
+    /// manually supplied key have no mint record, but must prove the same identity.
     pub(super) fn joined(
         &self,
         settings: &WorkerConfig,
         name: &str,
         route: &RouteConfig,
         status: &Status,
-        worker_key: &mut bool,
     ) -> Result<(), Down> {
-        if let Ok(mine) = update_records(self, settings, |records| {
-            let record = records
+        let _ = update_records(self, settings, |records| {
+            if let Some(record) = records
                 .iter_mut()
                 .rev()
-                .find(|m| m.route == name && !m.superseded && !m.rejected)?;
-            record.joined_at.get_or_insert_with(now_unix);
-            Some(())
-        }) {
-            *worker_key = mine.is_some();
-        }
-        if !*worker_key {
-            return Ok(());
-        }
-        match &status.me {
-            Some(me) if me.tags != [route.tag.as_str()] => Err(Down::coded(
+                .find(|m| m.route == name && !m.superseded && !m.rejected)
+            {
+                record.joined_at.get_or_insert_with(now_unix);
+            }
+        });
+        if !status.has_route_tag(&route.tag) {
+            return Err(Down::coded(
                 Phase::NotSetUp,
                 ReasonCode::TagMissing,
                 &route.tag,
-            )),
-            _ => Ok(()),
+            ));
         }
+        Ok(())
     }
 
     /// Moves every route's last key attempt `by` into the past, as if that time had passed.

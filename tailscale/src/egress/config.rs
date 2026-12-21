@@ -89,8 +89,8 @@ pub struct RouteConfig {
     /// Empty: `secret://TAILSCALE_EGRESS_<ROUTE>_AUTH_KEY`. While it does not resolve and the
     /// node has not joined, the worker makes the key itself with the admin credential.
     pub auth_key: String,
-    /// The one tag a key the worker makes for the route's node carries, and the tag the node
-    /// must have once it joined with that key. The admin credential must own it in `tagOwners`.
+    /// The only tag the route's node may carry, including after restart or manual sign-in.
+    /// The admin credential must own it in `tagOwners`.
     pub tag: String,
     /// Which connected Tailscale account the route's admin API calls use (minting its key, its
     /// device's approval, the policy read): `auth::get_token` with `tailscale::<account>`.
@@ -98,7 +98,7 @@ pub struct RouteConfig {
     pub account: String,
     /// Host name of the route's node on the tailnet. Empty: `iii-egress-<route>`.
     pub hostname: String,
-    /// Addresses `egress::verify` must see; empty accepts any address the check page reports.
+    /// Expected exit addresses. An empty list requires a public endpoint of the active exit node.
     pub expect_addresses: Vec<String>,
 }
 

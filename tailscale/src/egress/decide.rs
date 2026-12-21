@@ -68,6 +68,12 @@ pub struct Status {
     pub me: Option<SelfNode>,
 }
 
+impl Status {
+    pub(super) fn has_route_tag(&self, tag: &str) -> bool {
+        self.me.as_ref().is_some_and(|me| me.tags == [tag])
+    }
+}
+
 pub fn parse_status(value: &Value) -> Status {
     let text = |v: &Value, field: &str| {
         v.get(field)
@@ -102,14 +108,16 @@ pub fn parse_status(value: &Value) -> Status {
         .map(|me| SelfNode {
             id: text(me, "ID"),
             node_key: text(me, "PublicKey"),
+            // A malformed tag list cannot prove that the node carries just one tag.
             tags: me
                 .get("Tags")
                 .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .map(ToOwned::to_owned)
-                .collect(),
+                .and_then(|tags| {
+                    tags.iter()
+                        .map(|v| v.as_str().map(ToOwned::to_owned))
+                        .collect::<Option<Vec<_>>>()
+                })
+                .unwrap_or_default(),
         })
         .filter(|me| !me.id.is_empty() || !me.node_key.is_empty());
     Status {

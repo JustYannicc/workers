@@ -513,7 +513,7 @@ async fn an_exit_node_that_stops_offering_its_routes_closes_the_gate_at_once() {
     // daemon would dial directly. No pass runs.
     write_state(
         &rig.dir,
-        json!({"BackendState": "Running", "Peer": {"nodekey:0": {
+        json!({"BackendState": "Running", "Self": {"ID": "nRoute", "Tags": ["tag:egress"]}, "Peer": {"nodekey:0": {
             "HostName": "home", "DNSName": "home.example.ts.net.", "TailscaleIPs": ["100.64.0.1"],
             "Online": true, "ExitNodeOption": false, "ExitNode": true}}}),
     );
@@ -531,7 +531,7 @@ async fn an_exit_node_named_by_its_host_name_is_set_by_its_address() {
     // knows it only by the MagicDNS name or an address.
     write_state(
         &rig.dir,
-        json!({"BackendState": "Running", "Peer": {"nodekey:0": {
+        json!({"BackendState": "Running", "Self": {"ID": "nRoute", "Tags": ["tag:egress"]}, "Peer": {"nodekey:0": {
             "HostName": "raspberrypi", "DNSName": "home-router.example.ts.net.",
             "TailscaleIPs": ["100.64.0.9", "fd7a:115c:a1e0::9"],
             "Online": true, "ExitNodeOption": true, "ExitNode": false}}}),
@@ -581,6 +581,7 @@ async fn only_the_active_exit_can_prove_an_unlisted_address() {
     let peer = |name: &str, endpoint: &str| {
         json!({
             "BackendState": "Running",
+            "Self": {"ID": "nRoute", "Tags": ["tag:egress"]},
             "Peer": {"a": {"HostName": name, "Online": true, "ExitNodeOption": true,
                            "ExitNode": true, "CurAddr": endpoint}}
         })
