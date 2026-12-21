@@ -103,15 +103,18 @@ const LIST_SWITCHES: &[&str] = &[
 
 /// Features a provider may not name in a list switch (`switch`, `feature`):
 /// they take apart a sandbox or the site isolation the browser relies on.
-/// Compared without regard to case. This build also keeps the network
-/// service out of the browser process.
+/// Compared without regard to case. This build also keeps the network and
+/// audio services out of the browser process and third-party storage
+/// partitioned.
 const RESERVED_FEATURES: &[(&str, &str)] = &[
+    ("disable-features", "AudioServiceOutOfProcess"),
     ("disable-features", "IsolateOrigins"),
     ("disable-features", "NetworkServiceFileAllowlist"),
     ("disable-features", "NetworkServiceSandbox"),
     ("disable-features", "NetworkServiceSyscallFilter"),
     ("disable-features", "site-per-process"),
     ("disable-features", "SitePerProcess"),
+    ("disable-features", "ThirdPartyStoragePartitioning"),
     ("enable-features", "NetworkServiceInProcess"),
     ("enable-features", "NetworkServiceInProcess2"),
 ];
@@ -734,6 +737,10 @@ pub(super) mod tests {
             "--disable-ipc-flooding-protection",
             "--enable-features=NetworkServiceInProcess",
             "--enable-features=A,NetworkServiceInProcess2",
+            "--enable-features=NetworkServiceInProcess2.G",
+            "--enable-features=NetworkServiceInProcess2 .x",
+            "--disable-features=AudioServiceOutOfProcess",
+            "--disable-features=ThirdPartyStoragePartitioning",
             "--disable-features=NetworkServiceSandbox.Group",
             "--disable-features= networkservicesandbox ",
             "--disable-features=*NetworkServiceSandbox",
