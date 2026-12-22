@@ -1002,8 +1002,9 @@ dependencies = [
 
 [[package]]
 name = "iii-filter"
-version = "0.26.1-rc.1"
-source = "git+https://github.com/iii-hq/iii?rev=e95a4adb07d43816bc3dddb3dc5b26ef4e9e5f9a#e95a4adb07d43816bc3dddb3dc5b26ef4e9e5f9a"
+version = "0.28.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0205538b3ba98a0b14d250ef5128d53ab227167e4aee7513eb165fe68f3d7e44"
 dependencies = [
  "serde",
  "serde_json",
@@ -1011,8 +1012,9 @@ dependencies = [
 
 [[package]]
 name = "iii-helpers"
-version = "0.26.1-rc.1"
-source = "git+https://github.com/iii-hq/iii?rev=e95a4adb07d43816bc3dddb3dc5b26ef4e9e5f9a#e95a4adb07d43816bc3dddb3dc5b26ef4e9e5f9a"
+version = "0.28.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3075be8a96f6b36a34d8fe9d5958dace9125c6e481386e562dfef299e3d40133"
 dependencies = [
  "futures-util",
  "opentelemetry",
@@ -1031,11 +1033,13 @@ dependencies = [
 
 [[package]]
 name = "iii-sdk"
-version = "0.26.1-rc.1"
-source = "git+https://github.com/iii-hq/iii?rev=e95a4adb07d43816bc3dddb3dc5b26ef4e9e5f9a#e95a4adb07d43816bc3dddb3dc5b26ef4e9e5f9a"
+version = "0.28.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f8fc1812c876efaf102c4a007a5742040ff6910cab88cb3ca6d7703f64fe2f11"
 dependencies = [
  "arc-swap",
  "async-trait",
+ "base64 0.22.1",
  "bytes",
  "futures-util",
  "hostname",
