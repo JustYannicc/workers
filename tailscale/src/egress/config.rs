@@ -100,6 +100,10 @@ pub struct RouteConfig {
     pub hostname: String,
     /// Expected exit addresses. An empty list requires a public endpoint of the active exit node.
     pub expect_addresses: Vec<String>,
+    /// Keep the route as the worker started with it until it restarts: its exit nodes, its ports
+    /// and every other field, whoever changes the settings meanwhile. For a site that must never
+    /// see another address.
+    pub locked: bool,
 }
 
 impl Default for RouteConfig {
@@ -118,6 +122,7 @@ impl Default for RouteConfig {
             account: String::new(),
             hostname: String::new(),
             expect_addresses: Vec::new(),
+            locked: false,
         }
     }
 }

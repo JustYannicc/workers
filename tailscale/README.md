@@ -125,6 +125,7 @@ egress:
       account: ""                     # a connected Tailscale account by name; empty: the worker's own credential
       hostname: ""                    # empty: iii-egress-<route>
       expect_addresses: []            # expected exit addresses; empty requires a public exit endpoint
+      locked: false                   # true: the route stays as the worker started with it until it restarts
 ```
 
 The `listening` fields in `egress::status` report the worker's actual SOCKS and HTTP listeners. Wait for `up` and the listener you need. For address verification, `egress::verify` fetches the check page through the SOCKS gate. It requires the returned IP to match either a configured address (`expected_by: "list"`) or, with an empty list, a public endpoint of the active exit node reported by this route's daemon (`expected_by: "tailnet"`). The daemon's connection to the exit node decides. In an address family where that shows no public address (behind a relay, or connected over the other family), the endpoints the exit node reported to the tailnet count instead. When neither shows one, verification fails until an expected address is configured or an endpoint becomes visible.

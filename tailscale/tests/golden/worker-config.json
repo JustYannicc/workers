@@ -315,6 +315,11 @@
           "minimum": 0.0,
           "type": "integer"
         },
+        "locked": {
+          "default": false,
+          "description": "Keep the route as the worker started with it until it restarts: its exit nodes, its ports and every other field, whoever changes the settings meanwhile. For a site that must never see another address.",
+          "type": "boolean"
+        },
         "on_down": {
           "allOf": [
             {

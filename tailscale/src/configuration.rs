@@ -125,9 +125,12 @@ pub fn observe_config_changes(iii: &IIIClient, config: SharedConfig) {
             let engine = engine.clone();
             let started = started.clone();
             async move {
-                let ok = match fetch_config(&engine).await {
+                let next = fetch_config(&engine)
+                    .await
+                    .and_then(|next| crate::guard::on_reload(&started, next));
+                let ok = match next {
                     Ok(next) => {
-                        shared.store(std::sync::Arc::new(crate::guard::on_reload(&started, next)));
+                        shared.store(std::sync::Arc::new(next));
                         tracing::info!("tailscale configuration reloaded");
                         true
                     }

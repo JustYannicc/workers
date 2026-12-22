@@ -278,3 +278,48 @@ async fn choosing_an_exit_node_puts_it_first_in_the_routes_setting() {
     .unwrap_err();
     assert!(error.starts_with("unknown_route:"), "{error}");
 }
+
+#[tokio::test]
+async fn a_locked_route_is_not_set_chosen_or_removed() {
+    let rig = rig();
+    let mut config = (**rig.config.load()).clone();
+    config.egress.routes.get_mut("home").unwrap().locked = true;
+    rig.engine.lock().unwrap().config = Some(config.to_json());
+    rig.config.store(Arc::new(config));
+    let before = snapshot(&rig).config;
+
+    let answers = [
+        routes::set(&rig.egress, set_input("home", Some("tskey-auth-X")))
+            .await
+            .map(|_| ()),
+        routes::choose(
+            &rig.egress,
+            ChooseInput {
+                route: "home".into(),
+                exit_node: "server".into(),
+            },
+        )
+        .await
+        .map(|_| ()),
+        routes::remove(
+            &rig.egress,
+            RemoveInput {
+                route: "home".into(),
+                forget_key: true,
+            },
+        )
+        .await
+        .map(|_| ()),
+    ];
+    for answer in answers {
+        let error = answer.unwrap_err();
+        assert!(error.contains("route `home` is locked"), "{error}");
+    }
+    let engine = snapshot(&rig);
+    assert_eq!(engine.config, before, "nothing was saved");
+    assert!(engine.secrets.is_empty(), "no key was stored");
+    // Another route is still free to come.
+    routes::set(&rig.egress, set_input("office", None))
+        .await
+        .unwrap();
+}

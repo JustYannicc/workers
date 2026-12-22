@@ -595,8 +595,6 @@ async fn only_the_active_exit_can_prove_an_unlisted_address() {
     );
     write_state(&rig.dir, peer("home", "5.6.7.8:41641"));
     assert!(!verify().await.unwrap().ok);
-    write_state(&rig.dir, peer("other", "1.2.3.4:41641"));
-    assert!(!verify().await.unwrap().ok);
 
     // Reached through a relay: what the network map says of the exit node proves it instead.
     let map = |id: &str| json!({"Peers": [{"StableID": id, "Endpoints": ["1.2.3.4:41641"]}]});
@@ -616,5 +614,8 @@ async fn only_the_active_exit_can_prove_an_unlisted_address() {
     );
     // The connection says another address than the map: the map's proves nothing.
     write_state(&rig.dir, peer("home", "5.6.7.8:41641"));
+    assert!(!verify().await.unwrap().ok);
+    // Another exit node in use. Last: the bus watch closes the gate on it, until the next pass.
+    write_state(&rig.dir, peer("other", "1.2.3.4:41641"));
     assert!(!verify().await.unwrap().ok);
 }

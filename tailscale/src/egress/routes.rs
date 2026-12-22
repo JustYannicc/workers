@@ -201,6 +201,16 @@ async fn store_settings(egress: &Egress, value: Value) -> Result<(), String> {
     .map_err(|e| format!("unavailable: this worker's settings could not be saved: {e}"))
 }
 
+/// Refuses to change a route its settings lock.
+fn unlocked(name: &str, route: &RouteConfig) -> Result<(), String> {
+    if route.locked {
+        return Err(format!(
+            "refused: route `{name}` is locked in this worker's settings; it stays as it is until the worker restarts, whoever calls"
+        ));
+    }
+    Ok(())
+}
+
 pub async fn set(egress: &Egress, input: SetInput) -> Result<RouteSummary, String> {
     let name = input.route.trim().to_string();
     if !valid_route_name(&name) {
@@ -232,6 +242,7 @@ pub async fn set(egress: &Egress, input: SetInput) -> Result<RouteSummary, Strin
         .get(&name)
         .cloned()
         .unwrap_or_default();
+    unlocked(&name, &route)?;
     let others = settings.egress.routes.iter().filter(|(n, _)| **n != name);
     let mut proxy_ports = HashSet::new();
     let mut wireguard_ports = HashSet::new();
@@ -306,6 +317,7 @@ pub async fn choose(egress: &Egress, input: ChooseInput) -> Result<RouteSummary,
     let Some(mut route) = settings.egress.routes.get(&name).cloned() else {
         return Err(format!("unknown_route: no egress route `{name}`"));
     };
+    unlocked(&name, &route)?;
     route.exit_nodes.retain(|n| !n.eq_ignore_ascii_case(&node));
     route.exit_nodes.insert(0, node);
     let mut next = settings.clone();
@@ -323,6 +335,7 @@ pub async fn remove(egress: &Egress, input: RemoveInput) -> Result<RemoveOutput,
     let Some(route) = settings.egress.routes.get(&name).cloned() else {
         return Err(format!("unknown_route: no egress route `{name}`"));
     };
+    unlocked(&name, &route)?;
     let mut value = stored(egress).await?;
     if let Some(routes) = value["egress"]["routes"].as_object_mut() {
         routes.remove(&name);
