@@ -416,7 +416,7 @@ async fn floor(
             .as_ref()
             .is_some_and(|rules| rules.turns_on_arguments(ns, implicit, id, settings.mode))
     {
-        probe_hold.get_or_insert_with(|| hold_cause());
+        probe_hold.get_or_insert_with(&hold_cause);
     }
     if rules.is_none() {
         return Some(Outcome::Hold(hold_cause()));

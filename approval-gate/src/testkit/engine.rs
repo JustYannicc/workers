@@ -157,6 +157,7 @@ fn spawn_logged(
         // The engine and every SDK client write an `iii ps` marker under $HOME/.iii/run.
         .env("HOME", dir)
         .env("III_NAMESPACE", "default")
+        .env("III_GATE_TEST_LONG_VALUE", "x".repeat(4096))
         .env("III_COMPOSE_DIR", dir)
         .stdout(log.try_clone().expect("clone log"))
         .stderr(log);

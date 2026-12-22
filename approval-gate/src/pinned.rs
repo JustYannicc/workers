@@ -614,8 +614,8 @@ mod tests {
                     json!({ "policy": { "function_id": " rules::check ", "timeout_ms": 2000 } }),
                     json!({ "decider_keys": [{ "id": "x", "public_key": "junk" }] }),
                     json!({ "deciders": ["${III_GATE_TEST_UNSET_VARIABLE}"] }),
-                // Small when stored, past what a reply may carry once expanded.
-                json!({ "deciders": vec!["${PATH}"; 115_000] }),
+                    // Small when stored, past what a reply may carry once expanded.
+                    json!({ "deciders": vec!["${III_GATE_TEST_LONG_VALUE}"; 20_000] }),
                 ] {
                     call(
                         &stack.iii,
