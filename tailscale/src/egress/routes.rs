@@ -205,7 +205,7 @@ async fn store_settings(egress: &Egress, value: Value) -> Result<(), String> {
 fn unlocked(name: &str, route: &RouteConfig) -> Result<(), String> {
     if route.locked {
         return Err(format!(
-            "refused: route `{name}` is locked in this worker's settings; it stays as it is until the worker restarts, whoever calls"
+            "refused: route `{name}` is locked in this worker's settings, whoever calls"
         ));
     }
     Ok(())

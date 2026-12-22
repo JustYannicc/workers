@@ -102,7 +102,7 @@ pub struct RouteConfig {
     pub expect_addresses: Vec<String>,
     /// Keep the route as the worker started with it until it restarts: its exit nodes, its ports
     /// and every other field, whoever changes the settings meanwhile. For a site that must never
-    /// see another address.
+    /// see another address. A lock saved while the worker runs holds from its next start.
     pub locked: bool,
 }
 
