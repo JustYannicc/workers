@@ -1,0 +1,185 @@
+{
+  "function_id": "browser::logins::find",
+  "description": "Internal: the saved logins for the sign-in field that has the focus in this tab, from the login_provider worker, for the person looking at the tab to pick one. Names and usernames, never a password. Answers only the console and the iii app; an agent is refused.",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "FindInput",
+    "type": "object",
+    "required": [
+      "session_id"
+    ],
+    "properties": {
+      "session_id": {
+        "type": "string"
+      }
+    }
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "FindOutput",
+    "type": "object",
+    "required": [
+      "logins",
+      "provider"
+    ],
+    "properties": {
+      "form": {
+        "description": "Names this form to `fill`; it ends with the page.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "logins": {
+        "type": "array",
+        "items": {
+          "$ref": "#/definitions/Offer"
+        }
+      },
+      "origin": {
+        "description": "The site the logins are for, as Chromium names it.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "place": {
+        "description": "The focused sign-in field; absent when nothing is to be offered.",
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Place"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "provider": {
+        "description": "False: no `login_provider` is set, so there is nothing to ask again.",
+        "type": "boolean"
+      },
+      "unavailable": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Unavailable"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "definitions": {
+      "Offer": {
+        "type": "object",
+        "required": [
+          "id",
+          "parts",
+          "title"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "parts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/definitions/Part"
+            }
+          },
+          "sign_in_with": {
+            "description": "To show, not to fill: \"Google, sam@example.com\".",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/SignInWith"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": {
+            "type": "string"
+          },
+          "username": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "Part": {
+        "description": "What a login can fill, and what a form asks for.",
+        "type": "string",
+        "enum": [
+          "username",
+          "password",
+          "code"
+        ]
+      },
+      "Place": {
+        "description": "A place on the page, in viewport CSS pixels.",
+        "type": "object",
+        "required": [
+          "height",
+          "width",
+          "x",
+          "y"
+        ],
+        "properties": {
+          "height": {
+            "type": "number",
+            "format": "double"
+          },
+          "width": {
+            "type": "number",
+            "format": "double"
+          },
+          "x": {
+            "type": "number",
+            "format": "double"
+          },
+          "y": {
+            "type": "number",
+            "format": "double"
+          }
+        }
+      },
+      "SignInWith": {
+        "description": "The account a login without a password is signed in with.",
+        "type": "object",
+        "required": [
+          "provider"
+        ],
+        "properties": {
+          "account": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "provider": {
+            "type": "string"
+          }
+        }
+      },
+      "Unavailable": {
+        "description": "Why no login can be offered, for a page that has a sign-in form.",
+        "type": "object",
+        "required": [
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

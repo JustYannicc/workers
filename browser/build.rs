@@ -20,7 +20,8 @@ fn main() {
         std::env::var("TARGET").unwrap()
     );
 
-    ui_build::ensure_console_ui(&["dist/page.js", "dist/styles.css"]);
+    // dist/login-form.js is the sign-in form script src/logins.rs runs in a page.
+    ui_build::ensure_console_ui(&["dist/page.js", "dist/styles.css", "dist/login-form.js"]);
     ui_build::ensure_built(&ui_build::Frontend {
         dir: "native-ui",
         assets: &["dist/native.js"],

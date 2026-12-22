@@ -1,0 +1,138 @@
+{
+  "function_id": "browser::logins::fill",
+  "description": "Internal: type the login the person picked into the form browser::logins::find offered it for, and send it. The value is in no result. Answers only the console and the iii app; an agent is refused.",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "FillInput",
+    "type": "object",
+    "required": [
+      "form",
+      "login",
+      "session_id"
+    ],
+    "properties": {
+      "form": {
+        "description": "The `form` of the `find` the person picked from.",
+        "type": "string"
+      },
+      "login": {
+        "description": "The picked login's id.",
+        "type": "string"
+      },
+      "session_id": {
+        "type": "string"
+      }
+    }
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "FillOutput",
+    "type": "object",
+    "required": [
+      "submitted",
+      "typed"
+    ],
+    "properties": {
+      "needs_person": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Why"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "submitted": {
+        "description": "The form was sent and is gone. Not proof of being signed in: the person sees the page.",
+        "type": "boolean"
+      },
+      "typed": {
+        "description": "What was typed, in order.",
+        "type": "array",
+        "items": {
+          "$ref": "#/definitions/Part"
+        }
+      }
+    },
+    "definitions": {
+      "Part": {
+        "description": "What a login can fill, and what a form asks for.",
+        "type": "string",
+        "enum": [
+          "username",
+          "password",
+          "code"
+        ]
+      },
+      "Why": {
+        "description": "What the person has to do, when the sign-in could not be finished.",
+        "oneOf": [
+          {
+            "description": "The page changed before anything was typed.",
+            "type": "string",
+            "enum": [
+              "page_changed"
+            ]
+          },
+          {
+            "description": "The sign-in goes on at a site the login does not name.",
+            "type": "string",
+            "enum": [
+              "other_site"
+            ]
+          },
+          {
+            "description": "The form would send the login unprotected, or in the page's address.",
+            "type": "string",
+            "enum": [
+              "not_secure"
+            ]
+          },
+          {
+            "description": "A captcha is waiting. What was typed is still in the form.",
+            "type": "string",
+            "enum": [
+              "captcha"
+            ]
+          },
+          {
+            "description": "The site asks for a code the login does not hold.",
+            "type": "string",
+            "enum": [
+              "code"
+            ]
+          },
+          {
+            "description": "The site asks for something the login does not hold.",
+            "type": "string",
+            "enum": [
+              "missing"
+            ]
+          },
+          {
+            "description": "The site shows its form again: a wrong login, or something else to do.",
+            "type": "string",
+            "enum": [
+              "asked_again"
+            ]
+          },
+          {
+            "description": "The password manager did not give the login.",
+            "type": "string",
+            "enum": [
+              "provider"
+            ]
+          },
+          {
+            "description": "The page took too long.",
+            "type": "string",
+            "enum": [
+              "timed_out"
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

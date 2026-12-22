@@ -112,6 +112,7 @@ import { DownloadsPanel, useDownloadCount } from './DownloadsPanel'
 import { FindBar, type FindState } from './FindBar'
 import { HandoffBar } from './HandoffBar'
 import { HistoryPanel } from './HistoryPanel'
+import { LoginPicker, useLoginPicker } from './LoginPicker'
 import { NetworkPanel } from './NetworkPanel'
 import { PageMenu } from './PageMenu'
 import { type LiveFrame, useLiveFrames } from './useLiveFrames'
@@ -599,18 +600,33 @@ export function SessionView({
     },
   })
 
+  // The sign-in picker: after a click or a Tab, a sign-in field may have the
+  // focus. Anything else the person does closes it; while a login is typed
+  // the page takes no input.
+  const logins = useLoginPicker(host, sessionId, enabled && !session.read_only)
+  const { look: lookForLogins, dismiss: dismissLogins, filling: fillingLogin } = logins
+  // biome-ignore lint/correctness/useExhaustiveDependencies: another page has another form
+  useEffect(() => dismissLogins(), [shownUrl, dismissLogins])
+
   const handleClickAt = useCallback(
     (x: number, y: number, options?: BrowserClickOptions) => {
-      void runAction(() => clickBrowserAt(host.iii, sessionId, x, y, options))
+      if (fillingLogin) return
+      dismissLogins()
+      void runAction(async () => {
+        await clickBrowserAt(host.iii, sessionId, x, y, options)
+        if (options?.button !== 'right') lookForLogins()
+      })
     },
-    [host, sessionId, runAction],
+    [host, sessionId, runAction, fillingLogin, dismissLogins, lookForLogins],
   )
 
   const handleScrollAt = useCallback(
     (x: number, y: number, deltaY: number) => {
+      if (fillingLogin) return
+      dismissLogins()
       void runAction(() => scrollBrowserAt(host.iii, sessionId, x, y, deltaY))
     },
-    [host, sessionId, runAction],
+    [host, sessionId, runAction, fillingLogin, dismissLogins],
   )
 
   // Printable characters batch into one type act per idle window; a special
@@ -633,22 +649,27 @@ export function SessionView({
 
   const handleTextInput = useCallback(
     (text: string) => {
+      if (fillingLogin) return
+      dismissLogins()
       typeBufferRef.current += text
       window.clearTimeout(typeTimerRef.current)
       typeTimerRef.current = window.setTimeout(flushTypeBuffer, TYPE_FLUSH_MS)
     },
-    [flushTypeBuffer],
+    [flushTypeBuffer, fillingLogin, dismissLogins],
   )
 
   const handlePressKey = useCallback(
     (key: string) => {
+      if (fillingLogin) return
+      dismissLogins()
       const text = takeTypeBuffer()
       void runAction(async () => {
         if (text) await typeBrowserText(host.iii, sessionId, text)
         await pressBrowserKey(host.iii, sessionId, key)
+        if (key === 'Tab') lookForLogins()
       })
     },
-    [host, takeTypeBuffer, sessionId, runAction],
+    [host, takeTypeBuffer, sessionId, runAction, fillingLogin, dismissLogins, lookForLogins],
   )
 
   // Flush any buffered text before the component unmounts, so keystrokes
@@ -1304,6 +1325,20 @@ export function SessionView({
           </div>
         ) : null}
 
+        {fillingLogin || logins.notice ? (
+          <div className="br-ui-banner" role="status">
+            <StatusPanel
+              variant={fillingLogin || logins.notice?.done ? 'info' : 'warn'}
+              headline={fillingLogin ? 'Signing in…' : (logins.notice?.text ?? '')}
+            />
+            {fillingLogin ? null : (
+              <Button variant="ghost" size="sm" onClick={logins.clearNotice}>
+                Dismiss
+              </Button>
+            )}
+          </div>
+        ) : null}
+
         {find ? (
           <FindBar
             state={find}
@@ -1501,6 +1536,15 @@ export function SessionView({
             onTextInput={handleTextInput}
             onPressKey={handlePressKey}
             requestHint={requestHint}
+            anchor={
+              logins.found?.place
+                ? {
+                    place: logins.found.place,
+                    onDismiss: dismissLogins,
+                    content: <LoginPicker found={logins.found} onPick={logins.pick} onDismiss={dismissLogins} />,
+                  }
+                : null
+            }
           />
           {newTab ? (
             <div className="br-ui-ntp">

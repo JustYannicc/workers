@@ -717,6 +717,58 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* ── saved logins: a list under the sign-in field, over the picture ──── */
+
+[data-iii-ui="browser"] .br-ui-vp-anchor {
+  position: absolute;
+  visibility: hidden;
+  overflow: auto;
+  background: var(--color-surface);
+  border: 1px solid var(--color-control-edge);
+  border-radius: var(--radius-sm);
+}
+[data-iii-ui="browser"] .br-ui-logins {
+  display: flex;
+  flex-direction: column;
+  padding: 4px;
+  font-family: var(--font-sans);
+  font-size: 13px;
+}
+[data-iii-ui="browser"] .br-ui-logins-head {
+  margin: 0;
+  padding: 6px 8px 4px;
+  color: var(--color-ink-faint);
+  font-size: 12px;
+}
+[data-iii-ui="browser"] .br-ui-login {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-height: 44px;
+  justify-content: center;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+[data-iii-ui="browser"] .br-ui-login:hover,
+[data-iii-ui="browser"] .br-ui-login:focus-visible {
+  background: color-mix(in srgb, var(--color-accent) 15%, transparent);
+  outline: none;
+}
+[data-iii-ui="browser"] .br-ui-login-detail {
+  color: var(--color-ink-faint);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+[data-iii-ui="browser"] .br-ui-login.is-own {
+  color: var(--color-ink-faint);
+}
+
 /* ── developer tools: docked under the viewport when asked for ─────── */
 
 [data-iii-ui="browser"] .br-ui-dock {
@@ -1672,7 +1724,7 @@
   font-size: 13px;
 }
 [data-iii-ui="browser"] .br-ui-approval-what {
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   overflow-wrap: anywhere;
 }
 [data-iii-ui="browser"] .br-ui-call-head {

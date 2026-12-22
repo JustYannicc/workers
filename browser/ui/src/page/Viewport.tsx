@@ -1,7 +1,7 @@
 import * as ConsoleUi from '@iii-dev/console-ui'
 import uiClasses from '@iii-dev/console-ui/ui-classes'
 import { LoaderCircle } from '@iii-workers/icons'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { type BrowserClickOptions, type BrowserPickHint, elementLabel } from '../lib/browser'
 import { cn } from '../lib/cn'
 import type { Annotation } from './annotations'
@@ -137,6 +137,13 @@ function fillEdges(video: HTMLVideoElement, surface: HTMLElement) {
   } catch {}
 }
 
+/** Something drawn over the picture at a place on the page, such as a list under a field. */
+export interface ViewportAnchor {
+  place: { x: number; y: number; width: number; height: number }
+  content: ReactNode
+  onDismiss: () => void
+}
+
 interface ViewportProps {
   frame: LiveFrame | null
   loading: boolean
@@ -149,6 +156,7 @@ interface ViewportProps {
   onTextInput: (text: string) => void
   onPressKey: (key: string) => void
   requestHint: (x: number, y: number) => Promise<BrowserPickHint | null>
+  anchor?: ViewportAnchor | null
   /** Present while annotating; the frame shown is the frozen one. */
   annotation?: ViewportAnnotation | null
   /** The surface's CSS pixel size, reported as it changes, so the caller can
@@ -180,6 +188,7 @@ export function Viewport({
   onTextInput,
   onPressKey,
   requestHint,
+  anchor = null,
   annotation = null,
   onSurfaceResize,
   onEngage,
@@ -284,6 +293,46 @@ export function Viewport({
     }
   }, [])
 
+  /** A place on the page -> CSS pixels in this surface. */
+  const mapToSurface = useCallback(
+    (place: { x: number; y: number; width: number; height: number }) => {
+      const current = frameRef.current
+      const img = imgRef.current
+      const surface = surfaceRef.current
+      const rect = img ? renderedImageRect(img) : null
+      if (!current || !surface || !rect || current.width <= 0 || current.height <= 0) return null
+      const box = surface.getBoundingClientRect()
+      const scaleX = rect.width / current.width
+      const scaleY = rect.height / current.height
+      return {
+        left: rect.left - box.left + place.x * scaleX,
+        top: rect.top - box.top + place.y * scaleY,
+        width: place.width * scaleX,
+        height: place.height * scaleY,
+      }
+    },
+    [],
+  )
+
+  // The anchored list goes under its field, or over it when there is more room there.
+  const anchorRef = useRef<HTMLDivElement>(null)
+  const place = anchor?.place
+  useLayoutEffect(() => {
+    const el = anchorRef.current
+    const surface = surfaceRef.current
+    const at = place ? mapToSurface(place) : null
+    if (!el || !surface || !at) return
+    const under = surface.clientHeight - (at.top + at.height)
+    const below = under >= el.offsetHeight + 8 || under >= at.top
+    const width = Math.min(Math.max(at.width, 260), surface.clientWidth - 16)
+    el.style.width = `${width}px`
+    el.style.left = `${Math.min(Math.max(at.left, 8), surface.clientWidth - width - 8)}px`
+    el.style.top = below ? `${at.top + at.height + 4}px` : 'auto'
+    el.style.bottom = below ? 'auto' : `${surface.clientHeight - at.top + 4}px`
+    el.style.maxHeight = `${Math.max((below ? under : at.top) - 12, 96)}px`
+    el.style.visibility = 'visible'
+  }, [place, mapToSurface])
+
   // Single vs double click: a first click waits out the double-click window
   // so a dblclick can replace it with one click_count:2 act.
   const pendingClickRef = useRef<number | undefined>(undefined)
@@ -384,6 +433,14 @@ export function Viewport({
       return
     }
     if (e.metaKey || e.ctrlKey || e.altKey) return
+    // While a list is open under a field, Down goes into it and Escape closes it.
+    if (anchor && (e.key === 'ArrowDown' || e.key === 'Escape')) {
+      e.preventDefault()
+      e.stopPropagation()
+      if (e.key === 'Escape') anchor.onDismiss()
+      else anchorRef.current?.querySelector('button')?.focus()
+      return
+    }
     if (PRESS_KEYS.has(e.key)) {
       e.preventDefault()
       e.stopPropagation()
@@ -436,26 +493,13 @@ export function Viewport({
           setHint(null)
           return
         }
-        const current = frameRef.current
-        const img = imgRef.current
-        const surface = surfaceRef.current
-        if (!current || !img || !surface || current.width <= 0) {
+        const at = mapToSurface(res.bounds)
+        if (!at) {
           setHint(null)
           return
         }
-        const imgRect = renderedImageRect(img)
-        const surfaceRect = surface.getBoundingClientRect()
-        if (!imgRect) {
-          setHint(null)
-          return
-        }
-        const scaleX = imgRect.width / current.width
-        const scaleY = imgRect.height / current.height
         setHint({
-          left: imgRect.left - surfaceRect.left + res.bounds.x * scaleX,
-          top: imgRect.top - surfaceRect.top + res.bounds.y * scaleY,
-          width: res.bounds.width * scaleX,
-          height: res.bounds.height * scaleY,
+          ...at,
           label: elementLabel(res.tag, res.id, res.classes),
           dims: `${Math.round(res.bounds.width)}x${Math.round(res.bounds.height)}`,
         })
@@ -468,7 +512,7 @@ export function Viewport({
       if (hintSchedulerRef.current === scheduler) hintSchedulerRef.current = null
       setHint(null)
     }
-  }, [annotating, requestHint])
+  }, [annotating, requestHint, mapToSurface])
 
   return (
     <div
@@ -571,6 +615,24 @@ export function Viewport({
           </div>
         )
       )}
+      {anchor && !annotating ? (
+        // Its own surface: nothing done here is forwarded to the page.
+        // biome-ignore lint/a11y/noStaticElementInteractions: stops the events of the controls inside
+        <div
+          ref={anchorRef}
+          className="br-ui-vp-anchor"
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => e.stopPropagation()}
+          onDoubleClick={(e) => e.stopPropagation()}
+          onContextMenu={(e) => e.stopPropagation()}
+          onKeyDown={(e) => {
+            e.stopPropagation()
+            if (e.key === 'Escape') surfaceRef.current?.focus()
+          }}
+        >
+          {anchor.content}
+        </div>
+      ) : null}
       {hint ? (
         <div
           aria-hidden

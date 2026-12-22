@@ -1,0 +1,1100 @@
+//! The sign-in picker: which sign-in form the person is at, which logins
+//! their password manager has for it, and typing the one they picked.
+//!
+//! - **Who:** only a person in the console or the iii app (`person`). No
+//!   function an agent reaches lists, names or fills a login.
+//! - **Where:** the page's top document alone, on the origin Chromium reports
+//!   for it. The provider decides which logins that origin gets, at `find`
+//!   and again at each release, and the page script checks it once more in
+//!   the turn it types. A form in a frame is never offered anything.
+//! - **What is seen:** a value goes from the provider to the page. It is in
+//!   no result, log or event of this worker. While a fill runs the tab
+//!   refuses every other caller but the person's live view (`guard`). What
+//!   was typed is remembered, in memory alone, until the tab closes or
+//!   sleeps: before every read the page is asked whether it holds it, since
+//!   a page can bring it back (a form drawn again, "back"). No recording
+//!   runs while it does.
+//! - **What this cannot stop:** a script in the page sees what is typed into
+//!   the page, whoever put it there. A caller allowed to run script on a
+//!   site can plant one, so it is trusted with the logins of that site.
+//!
+//! The provider is a worker (`login_provider`) that serves
+//! `<worker>::logins::find { origin }` and
+//! `<worker>::logins::release { id, origin, parts }`; a failure is the reply
+//! `{ "error": { "code", "message" } }`. It answers only the worker named
+//! `browser`, and registers both unobservable.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use chromiumoxide::cdp::browser_protocol::page as cdp_page;
+use chromiumoxide::cdp::js_protocol::runtime as cdp_rt;
+use iii_sdk::errors::Error;
+use iii_sdk::{CallRequest, IIIClient};
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use tokio::time::{Instant, sleep};
+
+use crate::functions::logins::{FillOutput, FindOutput, Offer, Part, Place, Unavailable, Why};
+use crate::session::{Session, now_ms};
+
+/// Built from `ui/src/login-form` (build.rs), with DuckDuckGo's classifier.
+const LOGIN_FORM_JS: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/ui/dist/login-form.js"
+));
+/// The isolated world the script lives in: the page's own scripts see neither
+/// it nor what it keeps.
+const WORLD: &str = "iii-login-form";
+/// The connections the console opens for a page: `browser:` and a random part.
+const CONSOLE_PREFIX: &str = "browser:";
+
+/// A fill is running: the tab takes no other call until it ends.
+pub const FILL_RUNNING: &str = "LOGIN_FILL_RUNNING";
+/// A password or code the picker typed is still in the page.
+pub const LOGIN_ON_PAGE: &str = "LOGIN_ON_PAGE";
+const NOT_A_PERSON: &str = "LOGIN_PERSON_ONLY";
+
+const CALL_TIMEOUT_MS: u64 = 8_000;
+const LOOK_EVERY: Duration = Duration::from_millis(250);
+/// How long a fill waits for a script that was running when it began.
+const SCRIPT_WITHIN: Duration = Duration::from_secs(3);
+/// How long a page gets to begin sending a full code by itself.
+const ITSELF_WITHIN: Duration = Duration::from_millis(1500);
+/// How long a site gets to answer one submitted form.
+const ANSWER_WITHIN: Duration = Duration::from_secs(12);
+/// Looks in a row without a form before the sign-in counts as sent.
+const GONE_LOOKS: u32 = 6;
+/// Looks in a row that show the same next field before it is filled.
+const STEADY_LOOKS: u32 = 2;
+/// Most forms one sign-in goes through: the user, the password, the code.
+const MOST_STEPS: usize = 4;
+
+fn refused(code: &str, message: &str) -> Error {
+    Error::Remote {
+        code: code.to_string(),
+        message: message.to_string(),
+        stacktrace: None,
+    }
+}
+
+/// A form `find` offered logins for.
+struct Seen {
+    token: String,
+    loader: String,
+    origin: String,
+    /// What each offered login can fill.
+    parts: HashMap<String, Vec<Part>>,
+}
+
+/// A password or code a fill typed, and the origin it was typed at.
+struct Typed {
+    origin: String,
+    value: String,
+}
+
+/// A tab's sign-in state (`Session::login`). It lives as long as the page.
+#[derive(Default)]
+pub struct State {
+    seen: Mutex<Option<Seen>>,
+    filling: AtomicBool,
+    /// The page held a typed value when last asked: what a recording goes
+    /// by, which cannot ask at every frame. `guard` asks.
+    held: AtomicBool,
+    typed: Mutex<Vec<Typed>>,
+    /// The page has sent a request with the value typed last.
+    carried: AtomicBool,
+    /// When a picture of the tab last could show a typed value.
+    private_ms: AtomicI64,
+    /// Callers' scripts running in the document right now.
+    scripts: AtomicUsize,
+}
+
+impl State {
+    /// A login is being typed, or is still in the page: no recording then.
+    pub fn is_private(&self) -> bool {
+        self.filling.load(Ordering::SeqCst) || self.held.load(Ordering::SeqCst)
+    }
+
+    /// `text` without what was typed, plain or as an address or JSON writes
+    /// it: for what the page logs and requests. Before it is cut to length,
+    /// or the start of a value could stay.
+    pub fn without_login(&self, text: &str) -> String {
+        let typed = self.typed.lock().unwrap_or_else(|p| p.into_inner());
+        let text = typed
+            .iter()
+            .flat_map(|typed| spellings(&typed.value))
+            .fold(text.to_string(), |text, value| {
+                text.replace(&value, "[withheld]")
+            });
+        // Escaped in part, as a page that builds an address by hand leaves it.
+        let decoded = percent_decoded(&text);
+        let hidden = |typed: &Typed| {
+            decoded.contains(&typed.value) || decoded.replace('+', " ").contains(&typed.value)
+        };
+        if text.contains('%') && typed.iter().any(hidden) {
+            return "[withheld]".to_string();
+        }
+        text
+    }
+
+    /// Notes a request of the page that carries what was typed last: a form
+    /// that sends itself. `body` is as Chromium reports it, in base64.
+    pub fn saw_request<'a>(&self, url: &str, body: impl Iterator<Item = &'a [u8]>) {
+        if !self.filling.load(Ordering::SeqCst) {
+            return;
+        }
+        let typed = self.typed.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(last) = typed.last() else { return };
+        let body: Vec<u8> = body
+            .filter_map(|part| STANDARD.decode(part).ok())
+            .flatten()
+            .collect();
+        let body = String::from_utf8_lossy(&body);
+        if spellings(&last.value)
+            .iter()
+            .any(|value| url.contains(value) || body.contains(value))
+        {
+            self.carried.store(true, Ordering::SeqCst);
+        }
+    }
+
+    fn keep(&self, origin: &str, value: &str) {
+        let mut typed = self.typed.lock().unwrap_or_else(|p| p.into_inner());
+        typed.retain(|t| t.origin != origin || t.value != value);
+        typed.push(Typed {
+            origin: origin.to_string(),
+            value: value.to_string(),
+        });
+        self.carried.store(false, Ordering::SeqCst);
+    }
+
+    fn typed_any(&self) -> bool {
+        !self
+            .typed
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_empty()
+    }
+
+    /// What was typed at `origin`, as `clear` and `holds` take it.
+    /// Another origin's page is never given it.
+    fn values_at(&self, origin: &str) -> Option<Value> {
+        let typed = self.typed.lock().unwrap_or_else(|p| p.into_inner());
+        let values: Vec<&str> = typed
+            .iter()
+            .filter(|typed| typed.origin == origin)
+            .map(|typed| typed.value.as_str())
+            .collect();
+        (!values.is_empty()).then(|| json!({ "values": values }))
+    }
+}
+
+/// `text` with its `%xx` read as bytes.
+fn percent_decoded(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        let code = (bytes[at] == b'%')
+            .then(|| text.get(at + 1..at + 3))
+            .flatten()
+            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
+        out.push(code.unwrap_or(bytes[at]));
+        at += if code.is_some() { 3 } else { 1 };
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// `value` as text, in an address (percent-encoded, or as a form does it)
+/// and in JSON.
+fn spellings(value: &str) -> Vec<String> {
+    let form: String = url::form_urlencoded::byte_serialize(value.as_bytes()).collect();
+    let percent = form.replace('+', "%20");
+    // `encodeURIComponent` leaves these as they are.
+    let component = [
+        ("%21", "!"),
+        ("%27", "'"),
+        ("%28", "("),
+        ("%29", ")"),
+        ("%7E", "~"),
+    ]
+    .iter()
+    .fold(percent.clone(), |text, (code, plain)| {
+        text.replace(code, plain)
+    });
+    let json = Value::from(value).to_string();
+    let mut all = vec![
+        json[1..json.len() - 1].to_string(),
+        value.to_string(),
+        component,
+        percent,
+        form,
+    ];
+    all.dedup();
+    all
+}
+
+/// A caller's script running in a tab, which no fill starts beside.
+pub struct Script<'a>(&'a State);
+
+impl Drop for Script<'_> {
+    fn drop(&mut self) {
+        self.0.scripts.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Marks a caller's script as running, unless a login is being typed.
+pub fn script(session: &Session) -> Result<Script<'_>, Error> {
+    let state = &session.login;
+    state.scripts.fetch_add(1, Ordering::SeqCst);
+    let script = Script(state);
+    if state.filling.load(Ordering::SeqCst) {
+        return Err(running());
+    }
+    Ok(script)
+}
+
+/// Set while a fill runs, and cleared however it ends.
+struct Filling<'a>(&'a State);
+
+impl<'a> Filling<'a> {
+    fn start(state: &'a State) -> Result<Self, Error> {
+        if state.filling.swap(true, Ordering::SeqCst) {
+            return Err(running());
+        }
+        Ok(Self(state))
+    }
+
+    /// Lets a caller's script that is already running finish: none starts
+    /// any more.
+    async fn alone(&self) -> Result<(), Error> {
+        let until = Instant::now() + SCRIPT_WITHIN;
+        while self.0.scripts.load(Ordering::SeqCst) > 0 {
+            if Instant::now() >= until {
+                return Err(busy());
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Filling<'_> {
+    fn drop(&mut self) {
+        self.0.private_ms.store(now_ms(), Ordering::SeqCst);
+        self.0.filling.store(false, Ordering::SeqCst);
+    }
+}
+
+fn running() -> Error {
+    refused(
+        FILL_RUNNING,
+        "the person is signing in on this tab right now; try again in a few seconds",
+    )
+}
+
+fn busy() -> Error {
+    refused(
+        "TAB_BUSY",
+        "a script or a page load is still running in this tab; try again",
+    )
+}
+
+/// What a caller is about to do with a tab.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Use {
+    /// Read the document, picture it, or run script in it.
+    Read,
+    /// Click and type in it: could turn a password field readable.
+    Act,
+    /// Navigation, cookies: nothing that shows a field's value.
+    Drive,
+}
+
+/// Refuses `what` while a login is being typed. While the page holds one, it
+/// refuses reading to everyone and input to all but the person.
+pub async fn guard(session: &Session, what: Use) -> Result<(), Error> {
+    let filling = || session.login.filling.load(Ordering::SeqCst);
+    if filling() {
+        return Err(running());
+    }
+    let closed = match what {
+        Use::Read => true,
+        Use::Act => person().is_err(),
+        Use::Drive => false,
+    };
+    if closed && holds(session).await {
+        return Err(on_page());
+    }
+    // One may have begun while the page was asked.
+    if filling() { Err(running()) } else { Ok(()) }
+}
+
+/// Refuses the live picture of the tab to all but the person while it may
+/// show what was typed. `taken_ms` is when the newest one was.
+pub async fn guard_picture(session: &Session, taken_ms: Option<i64>) -> Result<(), Error> {
+    if person().is_ok() {
+        return Ok(());
+    }
+    guard(session, Use::Read).await?;
+    let private_ms = session.login.private_ms.load(Ordering::SeqCst);
+    if taken_ms.is_some_and(|taken| taken <= private_ms) {
+        return Err(on_page());
+    }
+    Ok(())
+}
+
+fn on_page() -> Error {
+    refused(
+        LOGIN_ON_PAGE,
+        "the page holds a login the person had filled in; read it once they have moved on from \
+         this page, or load it again with browser::history reload",
+    )
+}
+
+/// The page may be another one, or one brought back: asks it again whether it
+/// holds what was typed.
+/// Never waited for: the page may be busy loading.
+pub fn navigated(session: &Arc<Session>) {
+    if session.login.typed_any() {
+        session.login.held.store(true, Ordering::SeqCst);
+        let session = session.clone();
+        tokio::spawn(async move { holds(&session).await });
+    }
+}
+
+/// Whether the page holds something typed at its origin, by asking it now. A
+/// page that does not answer counts as holding it.
+async fn holds(session: &Session) -> bool {
+    let state = &session.login;
+    if !state.typed_any() {
+        return false;
+    }
+    let held = match document(session).await {
+        Err(_) => true,
+        Ok(doc) => match state.values_at(&doc.origin) {
+            None => false,
+            Some(values) => ask_page(session, &doc, "holds", values)
+                .await
+                .unwrap_or(true),
+        },
+    };
+    state.held.store(held, Ordering::SeqCst);
+    if held {
+        state.private_ms.store(now_ms(), Ordering::SeqCst);
+    }
+    held
+}
+
+/// The page's top document, by what Chromium says of it.
+struct Document {
+    context: cdp_rt::ExecutionContextId,
+    loader: String,
+    origin: String,
+}
+
+async fn document(session: &Session) -> Result<Document, String> {
+    let tree = session
+        .page
+        .execute(cdp_page::GetFrameTreeParams::default())
+        .await
+        .map_err(|e| e.to_string())?;
+    let frame = &tree.result.frame_tree.frame;
+    let world = cdp_page::CreateIsolatedWorldParams::builder()
+        .frame_id(frame.id.clone())
+        .world_name(WORLD)
+        .build()?;
+    let made = session
+        .page
+        .execute(world)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(Document {
+        context: made.result.execution_context_id,
+        loader: frame.loader_id.inner().clone(),
+        origin: frame.security_origin.clone(),
+    })
+}
+
+/// Calls a function of the page script in `doc`. It fails, and nothing runs
+/// anywhere else, once that document is gone: its world goes with it. An
+/// error never quotes `arg`.
+async fn ask_page<T: DeserializeOwned>(
+    session: &Session,
+    doc: &Document,
+    name: &str,
+    arg: Value,
+) -> Result<T, String> {
+    let argument = |value| cdp_rt::CallArgument {
+        value: Some(value),
+        unserializable_value: None,
+        object_id: None,
+    };
+    let call = cdp_rt::CallFunctionOnParams::builder()
+        .function_declaration(
+            "function (name, arg) { const form = globalThis.__iiiLoginForm; \
+             return form ? { answer: form[name](arg) } : null }",
+        )
+        .execution_context_id(doc.context)
+        .argument(argument(json!(name)))
+        .argument(argument(arg))
+        .return_by_value(true)
+        .build()?;
+    for _ in 0..2 {
+        let out = session
+            .page
+            .execute(call.clone())
+            .await
+            .map_err(|_| format!("the page did not answer {name}"))?;
+        if out.result.exception_details.is_some() {
+            return Err(format!("{name} failed in the page"));
+        }
+        if let Some(answer) = out
+            .result
+            .result
+            .value
+            .as_ref()
+            .and_then(|v| v.get("answer"))
+        {
+            return serde_json::from_value(answer.clone())
+                .map_err(|_| format!("{name} answered something else"));
+        }
+        let install = cdp_rt::EvaluateParams::builder()
+            .expression(format!(
+                "{LOGIN_FORM_JS};globalThis.__iiiLoginForm = iiiLoginForm;0"
+            ))
+            .context_id(doc.context)
+            .return_by_value(true)
+            .build()?;
+        session
+            .page
+            .execute(install)
+            .await
+            .map_err(|_| "the sign-in script did not start".to_string())?;
+    }
+    Err(format!("{name} is not there"))
+}
+
+/// The page script's `look`.
+#[derive(Debug, Deserialize)]
+struct Look {
+    captcha: bool,
+    fields: Vec<Part>,
+    focus: Option<Place>,
+    origin: String,
+    /// The form was submitted since it was last filled.
+    sent: bool,
+    stopped: bool,
+    /// A field that was filled in is there, but takes no input.
+    waiting: bool,
+}
+
+/// Whether the SDK keeps payloads out of traces: a release carries a password.
+fn payloads_off() -> bool {
+    std::env::var("III_DISABLE_TRACE_PAYLOADS")
+        .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+}
+
+/// Refuses a caller that is not the console or the iii app, by the name the
+/// engine stamped on the call: an agent's comes from the harness or an MCP
+/// door. A name is what a connection says it is, so this holds as far as only
+/// trusted programs reach the engine's port.
+pub fn person() -> Result<(), Error> {
+    let named = iii_sdk::current_invocation()
+        .and_then(|call| call.caller)
+        .and_then(|caller| caller.worker_name);
+    if is_person(named.as_deref()) {
+        return Ok(());
+    }
+    Err(refused(
+        NOT_A_PERSON,
+        "only the person looking at the tab picks a login",
+    ))
+}
+
+fn is_person(worker: Option<&str>) -> bool {
+    worker.is_some_and(|name| name.starts_with(CONSOLE_PREFIX))
+}
+
+/// One call to the provider. Its message is shown to the person; what does
+/// not parse is dropped, since it may hold a value.
+async fn ask_provider<T: DeserializeOwned>(
+    iii: &IIIClient,
+    provider: &str,
+    op: &str,
+    payload: Value,
+) -> Result<T, Unavailable> {
+    let away = |code: &str, message: &str| Unavailable {
+        code: code.to_string(),
+        message: message.to_string(),
+    };
+    if !payloads_off() {
+        return Err(away(
+            "TRACE_PAYLOADS_ON",
+            "Set III_DISABLE_TRACE_PAYLOADS=1 on the browser worker first: a login must not end \
+             up in a trace.",
+        ));
+    }
+    let reply = iii
+        .call(CallRequest {
+            function_id: format!("{provider}::logins::{op}"),
+            payload,
+            action: None,
+            timeout_ms: Some(CALL_TIMEOUT_MS),
+        })
+        .await
+        .map_err(|_| {
+            away(
+                "PROVIDER_UNREACHABLE",
+                "The password manager did not answer.",
+            )
+        })?;
+    if let Some(error) = reply.get("error") {
+        let text = |key| error.get(key).and_then(Value::as_str).unwrap_or_default();
+        return Err(away(text("code"), text("message")));
+    }
+    serde_json::from_value(reply).map_err(|_| {
+        away(
+            "PROVIDER_ANSWER",
+            "The password manager's answer was not understood.",
+        )
+    })
+}
+
+/// An origin worth asking about. Which are safe is the provider's to say.
+fn is_web(origin: &str) -> bool {
+    origin.starts_with("https://") || origin.starts_with("http://")
+}
+
+/// The logins for the sign-in field that has the focus, if one has.
+pub async fn find(iii: &IIIClient, session: &Session, provider: &str) -> FindOutput {
+    #[derive(Deserialize)]
+    struct Found {
+        logins: Vec<Offer>,
+    }
+    let nothing = || FindOutput {
+        provider: true,
+        ..FindOutput::default()
+    };
+    if provider.is_empty() {
+        return FindOutput::default();
+    }
+    if session.login.filling.load(Ordering::SeqCst) {
+        return nothing();
+    }
+    let Ok(doc) = document(session).await else {
+        return nothing();
+    };
+    if !is_web(&doc.origin) {
+        return nothing();
+    }
+    let Ok(look) = ask_page::<Look>(session, &doc, "look", Value::Null).await else {
+        return nothing();
+    };
+    let Some(place) = look.focus.filter(|_| look.origin == doc.origin) else {
+        return nothing();
+    };
+    let asked = json!({ "origin": doc.origin });
+    let found = match ask_provider::<Found>(iii, provider, "find", asked).await {
+        Ok(found) => found.logins,
+        Err(unavailable) => {
+            return FindOutput {
+                place: Some(place),
+                origin: Some(doc.origin),
+                unavailable: Some(unavailable),
+                ..nothing()
+            };
+        }
+    };
+    let logins: Vec<Offer> = found
+        .into_iter()
+        .filter(|login| offers(login, &look.fields))
+        .collect();
+    if logins.is_empty() {
+        return nothing();
+    }
+    let token = uuid::Uuid::new_v4().simple().to_string();
+    let seen = Seen {
+        token: token.clone(),
+        loader: doc.loader,
+        origin: doc.origin.clone(),
+        parts: logins
+            .iter()
+            .map(|login| (login.id.clone(), login.parts.clone()))
+            .collect(),
+    };
+    *session.login.seen.lock().unwrap_or_else(|p| p.into_inner()) = Some(seen);
+    FindOutput {
+        place: Some(place),
+        form: Some(token),
+        origin: Some(doc.origin),
+        logins,
+        ..nothing()
+    }
+}
+
+/// Whether a login is of use at a form with these fields: it fills one, or
+/// it reminds of the account to use instead of a password.
+fn offers(login: &Offer, fields: &[Part]) -> bool {
+    fields.iter().any(|field| login.parts.contains(field))
+        || (login.sign_in_with.is_some() && fields != [Part::Code])
+}
+
+/// The parts of a login as released. Its `Debug` says nothing.
+#[derive(Deserialize)]
+struct Released(serde_json::Map<String, Value>);
+
+fn name_of(part: Part) -> &'static str {
+    match part {
+        Part::Username => "username",
+        Part::Password => "password",
+        Part::Code => "code",
+    }
+}
+
+/// How a fill ended, before what it means for the page is settled.
+type Ended = Result<(), Why>;
+
+/// Types the login the person picked into the form they picked it at, sends
+/// it, and goes on through the site's next forms (a password after the user,
+/// a one-time code). Each is typed once: a site that asks again gets the
+/// person, never a second try.
+pub async fn fill(
+    iii: &IIIClient,
+    session: &Session,
+    provider: &str,
+    form: &str,
+    login: &str,
+) -> Result<FillOutput, Error> {
+    let seen = session
+        .login
+        .seen
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .take();
+    let Some((seen, parts)) = seen
+        .filter(|seen| seen.token == form)
+        .and_then(|seen| seen.parts.get(login).cloned().map(|parts| (seen, parts)))
+    else {
+        return Ok(ended(Err(Why::PageChanged), Vec::new()));
+    };
+    // A script an agent started may still be running in the page.
+    let Ok(_navigation) = session.navigation_lock.try_lock() else {
+        return Err(busy());
+    };
+    let filling = Filling::start(&session.login)?;
+    filling.alone().await?;
+    let mut typed = Vec::new();
+    let how = steps(iii, session, provider, &seen, login, &parts, &mut typed).await;
+    // What the person would only find in their way does not stay in the
+    // page. A captcha is the exception: they solve it and press the button.
+    // After a sent form nothing is touched: the site may still need it.
+    if !matches!(how, Ok(()) | Err(Why::Captcha))
+        && let Ok(doc) = document(session).await
+        && let Some(values) = session.login.values_at(&doc.origin)
+    {
+        let _ = ask_page::<Value>(session, &doc, "clear", values).await;
+    }
+    holds(session).await;
+    drop(filling);
+    Ok(ended(how, typed))
+}
+
+fn ended(how: Ended, typed: Vec<Part>) -> FillOutput {
+    FillOutput {
+        submitted: how.is_ok(),
+        needs_person: how.err(),
+        typed,
+    }
+}
+
+async fn steps(
+    iii: &IIIClient,
+    session: &Session,
+    provider: &str,
+    seen: &Seen,
+    login: &str,
+    parts: &[Part],
+    typed: &mut Vec<Part>,
+) -> Ended {
+    let mut doc = document(session).await.map_err(|_| Why::PageChanged)?;
+    if doc.loader != seen.loader || doc.origin != seen.origin {
+        return Err(Why::PageChanged);
+    }
+    let mut look: Look = ask_page(session, &doc, "look", Value::Null)
+        .await
+        .map_err(|_| Why::PageChanged)?;
+    for _ in 0..MOST_STEPS {
+        let asked: Vec<Part> = left(&look.fields, typed);
+        let now: Vec<Part> = asked
+            .iter()
+            .copied()
+            .filter(|part| parts.contains(part))
+            .collect();
+        // A form is only sent whole: a password it asks for and the login lacks is the person's.
+        if now.is_empty() || (asked.contains(&Part::Password) && !now.contains(&Part::Password)) {
+            return Err(if asked == [Part::Code] {
+                Why::Code
+            } else {
+                Why::Missing
+            });
+        }
+        let since = type_into(iii, session, provider, &doc, login, &now).await?;
+        typed.extend(&now);
+        if look.captcha {
+            return Err(Why::Captcha);
+        }
+        send(session, &doc, &now, since).await?;
+        match answer(session, &doc.loader, since, typed).await? {
+            Some((next, seen)) => (doc, look) = (next, seen),
+            None => return Ok(()),
+        }
+    }
+    Err(Why::AskedAgain)
+}
+
+fn left(fields: &[Part], typed: &[Part]) -> Vec<Part> {
+    fields
+        .iter()
+        .copied()
+        .filter(|field| !typed.contains(field))
+        .collect()
+}
+
+/// What the page script says of a fill or a submit.
+#[derive(Deserialize)]
+struct Did {
+    #[serde(default)]
+    refused: Option<String>,
+    #[serde(default)]
+    pressed: Option<String>,
+}
+
+fn allowed(did: Did) -> Result<Did, Why> {
+    match did.refused.as_deref() {
+        None => Ok(did),
+        Some("not_secure") => Err(Why::NotSecure),
+        Some(_) => Err(Why::PageChanged),
+    }
+}
+
+/// Types `parts` of the login into the form, and says from when on.
+async fn type_into(
+    iii: &IIIClient,
+    session: &Session,
+    provider: &str,
+    doc: &Document,
+    login: &str,
+    parts: &[Part],
+) -> Result<i64, Why> {
+    let asked = json!({ "id": login, "origin": doc.origin, "parts": parts });
+    let Released(mut values) = ask_provider(iii, provider, "release", asked)
+        .await
+        .map_err(|unavailable| {
+            tracing::info!(code = %unavailable.code, "no login released");
+            match unavailable.code.as_str() {
+                "LOGIN_NOT_FOR_PAGE" | "PAGE_NOT_SAFE" => Why::OtherSite,
+                "LOGIN_PART_MISSING" if parts == [Part::Code] => Why::Code,
+                "LOGIN_PART_MISSING" => Why::Missing,
+                _ => Why::Provider,
+            }
+        })?;
+    // Exactly what was asked for reaches the page, and nothing beside it.
+    values.retain(|name, value| {
+        value.as_str().is_some_and(|value| !value.is_empty())
+            && parts.iter().any(|part| name_of(*part) == name.as_str())
+    });
+    if values.len() != parts.len() {
+        return Err(Why::Provider);
+    }
+    for (name, value) in &values {
+        if name != "username" {
+            let value = value.as_str().unwrap_or_default();
+            session.login.keep(&doc.origin, value);
+        }
+    }
+    let since = now_ms();
+    let did = ask_page(
+        session,
+        doc,
+        "fill",
+        json!({ "origin": doc.origin, "values": values }),
+    )
+    .await
+    .map_err(|_| Why::PageChanged)?;
+    allowed(did).map(|_| since)
+}
+
+async fn send(session: &Session, doc: &Document, parts: &[Part], since: i64) -> Ended {
+    if parts == [Part::Code] {
+        if sends_itself(session, doc, since).await {
+            return Ok(());
+        }
+    } else {
+        // A page that turns its button on once the fields are filled does so now.
+        sleep(LOOK_EVERY).await;
+    }
+    let did = ask_page(
+        session,
+        doc,
+        "submit",
+        json!({ "fields": parts, "origin": doc.origin }),
+    )
+    .await;
+    let did = match did {
+        Ok(did) => allowed(did)?,
+        // A page that sent itself while being typed into is gone by now.
+        Err(_) => return Ok(()),
+    };
+    if did.pressed.as_deref() == Some("enter") {
+        crate::functions::press_key(session, "Enter")
+            .await
+            .map_err(|_| Why::PageChanged)?;
+    }
+    Ok(())
+}
+
+/// Whether the page sends a full code by itself: it has requested something
+/// with the code, its form is submitted or goes. A page that only began some
+/// request gets longer. Pressing the button as well would send it twice.
+async fn sends_itself(session: &Session, doc: &Document, since: i64) -> bool {
+    let began = Instant::now();
+    loop {
+        sleep(LOOK_EVERY).await;
+        if session.login.carried.load(Ordering::SeqCst) {
+            return true;
+        }
+        match ask_page::<Look>(session, doc, "look", Value::Null).await {
+            Ok(look) if !look.sent && look.fields.contains(&Part::Code) => {}
+            _ => return true,
+        }
+        let waited = began.elapsed();
+        let asking = session.pending_requests_since(since) > 0;
+        if waited >= ITSELF_WITHIN && (!asking || waited >= ANSWER_WITHIN / 2) {
+            return false;
+        }
+    }
+}
+
+/// Waits for the site's answer to a sent form: its next form (a field not
+/// typed yet), or `None` once no sign-in form is left.
+async fn answer(
+    session: &Session,
+    sent_from: &str,
+    since: i64,
+    typed: &[Part],
+) -> Result<Option<(Document, Look)>, Why> {
+    let until = Instant::now() + ANSWER_WITHIN;
+    let (mut gone, mut steady, mut again) = (0, 0, 0);
+    let mut asked_again = false;
+    while Instant::now() < until {
+        sleep(LOOK_EVERY).await;
+        // Between two pages there is no answer: that says nothing either way.
+        let Ok(doc) = document(session).await else {
+            continue;
+        };
+        let Ok(look) = ask_page::<Look>(session, &doc, "look", Value::Null).await else {
+            continue;
+        };
+        if look.stopped {
+            return Err(Why::NotSecure);
+        }
+        if look.fields.is_empty() {
+            (steady, again) = (0, 0);
+            if look.captcha {
+                return Err(Why::Captcha);
+            }
+            gone = if look.waiting { 0 } else { gone + 1 };
+            // "One moment" is not the end: the site may yet ask for a code.
+            if gone >= GONE_LOOKS && session.pending_requests_since(since) == 0 {
+                return Ok(None);
+            }
+            continue;
+        }
+        gone = 0;
+        if left(&look.fields, typed).is_empty() {
+            steady = 0;
+            asked_again = true;
+            // The same fields in a new document: the site sent its form back.
+            again = if doc.loader == sent_from {
+                0
+            } else {
+                again + 1
+            };
+            if again >= STEADY_LOOKS {
+                return Err(if look.captcha {
+                    Why::Captcha
+                } else {
+                    Why::AskedAgain
+                });
+            }
+            continue;
+        }
+        steady += 1;
+        if steady >= STEADY_LOOKS {
+            return Ok(Some((doc, look)));
+        }
+    }
+    // A page that never stops requesting is judged by what it shows.
+    if gone >= GONE_LOOKS {
+        return Ok(None);
+    }
+    Err(if asked_again {
+        Why::AskedAgain
+    } else {
+        Why::TimedOut
+    })
+}
+
+/// The provider's name from the setting: a plain worker name, or none.
+pub fn provider_name(setting: &str) -> Result<&str, String> {
+    let name = setting.trim();
+    if name.contains("::") || name.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("login_provider must be a worker name, without `::` or spaces".to_string());
+    }
+    Ok(name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn login(parts: &[Part], hint: bool) -> Offer {
+        Offer {
+            id: "i".into(),
+            title: "t".into(),
+            username: None,
+            parts: parts.to_vec(),
+            sign_in_with: hint.then(|| crate::functions::logins::SignInWith {
+                provider: "Google".into(),
+                account: None,
+            }),
+        }
+    }
+
+    #[test]
+    fn only_a_connection_named_as_the_console_is_a_person() {
+        assert!(is_person(Some("browser:3f")));
+        for other in [
+            None,
+            Some(""),
+            Some("browser"),
+            Some("harness"),
+            Some("mcp-server"),
+        ] {
+            assert!(!is_person(other), "{other:?}");
+        }
+        assert!(person().is_err(), "outside any call there is no person");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_fill_waits_for_a_running_script_and_not_for_ever() {
+        let state = State::default();
+        state.scripts.fetch_add(1, Ordering::SeqCst);
+        let script = Script(&state);
+        let stuck = Filling::start(&state).unwrap_or_else(|_| panic!("free"));
+        assert!(stuck.alone().await.is_err());
+        drop(stuck);
+        assert!(!state.is_private());
+        let filling = Filling::start(&state).unwrap_or_else(|_| panic!("free"));
+        let (ready, ()) = tokio::join!(filling.alone(), async {
+            sleep(Duration::from_millis(500)).await;
+            drop(script);
+        });
+        assert!(ready.is_ok());
+        assert!(state.is_private());
+        drop(filling);
+        assert!(!state.is_private());
+    }
+
+    #[test]
+    fn what_was_typed_is_taken_out_however_it_is_written() {
+        let state = State::default();
+        let plain = "a line of the page".to_string();
+        assert_eq!(state.without_login(&plain), plain);
+        state.keep("https://a.example", "p&ss \"w(rd)");
+        for line in [
+            "typed p&ss \"w(rd)",
+            "https://a.example/?q=p%26ss%20%22w(rd)&x=1",
+            "https://a.example/?q=p%26ss%20%22w%28rd%29",
+            "https://a.example/?q=p%26ss+%22w%28rd%29",
+            "{\"q\":\"p&ss \\\"w(rd)\"}",
+            "https://a.example/?q=p&ss%20%22w(rd)",
+        ] {
+            let kept = state.without_login(line);
+            assert!(
+                kept.contains("[withheld]") && !kept.contains("rd"),
+                "{kept}"
+            );
+        }
+        assert_eq!(state.without_login(&plain), plain);
+    }
+
+    #[test]
+    fn a_request_with_the_value_typed_last_is_noticed_while_it_is_filled_in() {
+        let state = State::default();
+        state.keep("https://a.example", "hunter22");
+        let body = STANDARD.encode("{\"code\":\"424242\"}");
+        let ask = |url: &str| state.saw_request(url, [body.as_bytes()].into_iter());
+        ask("https://a.example/verify");
+        assert!(!state.carried.load(Ordering::SeqCst), "no fill is running");
+        let _filling = Filling::start(&state).unwrap_or_else(|_| panic!("free"));
+        ask("https://a.example/verify");
+        assert!(!state.carried.load(Ordering::SeqCst), "another value");
+        state.keep("https://a.example", "424242");
+        ask("https://a.example/verify");
+        assert!(state.carried.load(Ordering::SeqCst));
+        state.keep("https://a.example", "777777");
+        assert!(!state.carried.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn a_page_is_only_asked_about_what_was_typed_at_its_own_origin() {
+        let state = State::default();
+        state.keep("https://a.example", "one1");
+        state.keep("https://b.example", "two2");
+        state.keep("https://a.example", "one1");
+        let at = |origin| state.values_at(origin);
+        assert_eq!(at("https://a.example"), Some(json!({ "values": ["one1"] })));
+        assert_eq!(at("https://b.example"), Some(json!({ "values": ["two2"] })));
+        assert_eq!(at("https://c.example"), None);
+    }
+
+    #[test]
+    fn a_login_is_offered_where_it_fills_something_or_reminds() {
+        let both = [Part::Username, Part::Password];
+        assert!(offers(&login(&both, false), &[Part::Username]));
+        assert!(!offers(&login(&both, false), &[Part::Code]));
+        assert!(offers(&login(&[], true), &both));
+        assert!(!offers(&login(&[], true), &[Part::Code]));
+        assert!(!offers(&login(&[], false), &both));
+    }
+
+    #[test]
+    fn one_fill_at_a_time_and_the_mark_goes_however_it_ends() {
+        let state = State::default();
+        let first = Filling::start(&state).unwrap_or_else(|_| panic!("free"));
+        state.held.store(true, Ordering::SeqCst);
+        assert!(Filling::start(&state).is_err());
+        assert!(state.filling.load(Ordering::SeqCst));
+        drop(first);
+        assert!(!state.filling.load(Ordering::SeqCst));
+        // Until the page is asked, it counts as holding the login.
+        assert!(state.held.load(Ordering::SeqCst));
+        assert!(Filling::start(&state).is_ok());
+    }
+
+    #[test]
+    fn the_provider_is_a_plain_worker_name() {
+        assert_eq!(provider_name(" onepassword ").unwrap(), "onepassword");
+        assert_eq!(provider_name("").unwrap(), "");
+        assert!(provider_name("a::b").is_err());
+        assert!(provider_name("a b").is_err());
+    }
+}

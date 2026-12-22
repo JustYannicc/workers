@@ -565,6 +565,37 @@ describe('the page menu', () => {
     expect(host.toasts.at(-1)?.text).toMatch(/^Saved to Downloads\/iii\/screenshot-example\.com-/)
   })
 
+  it('fills the saved login the person picks for the field they tapped', async () => {
+    const fake = new FakeBrowser(TABS)
+    fake.logins = { provider: true, logins: [] }
+    const { host } = await opened('t1', { fake, ui: answers(11, 0, 11, 1, 11) })
+    fake.logins = {
+      provider: true,
+      form: 'f1',
+      logins: [
+        { id: 'sam', title: 'Shop', username: 'sam@example.com', parts: ['username', 'password'] },
+        { id: 'g', title: 'Shop with Google', parts: [], sign_in_with: { provider: 'Google', account: 'sam@example.com' } },
+      ],
+    }
+    await host.press('tab-menu')
+    expect(host.menus.at(-1)).toMatchObject({
+      title: 'Saved logins',
+      actions: [
+        { label: 'Shop', hint: 'sam@example.com' },
+        { label: 'Shop with Google', hint: 'Sign in with Google, sam@example.com' },
+      ],
+    })
+    expect(callsOf(host, 'browser::logins::fill')).toEqual([{ session_id: 't1', form: 'f1', login: 'sam' }])
+    expect(host.toasts.at(-1)?.text).toBe('The site wants a code or an approval')
+    // A reminder fills nothing.
+    await host.press('tab-menu')
+    expect(callsOf(host, 'browser::logins::fill')).toHaveLength(1)
+    expect(host.toasts.at(-1)?.text).toMatch(/^Sign in with Google, sam@example.com/)
+    fake.logins = { provider: true, logins: [] }
+    await host.press('tab-menu')
+    expect(host.toasts.at(-1)?.text).toMatch(/^No saved login here/)
+  })
+
   it('clearing site data asks first (destructive), then reloads', async () => {
     let ok = false
     const { host } = await opened('t1', { ui: { actionMenu: () => 11, confirm: () => ok } })

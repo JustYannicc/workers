@@ -80,6 +80,7 @@ const BROWSER_OWNED_TOP_LEVEL_FIELDS = [
   'allowed_proxies',
   'blocked_hosts',
   'allowed_hosts',
+  'login_provider',
   'scrapling',
   // Legacy projection fields remain accepted by the Rust parser.
   'allow_loopback',
@@ -113,6 +114,7 @@ const DEFAULTS = {
   allow_cookie_import: true,
   allow_attach: false,
   allowed_proxies: [] as string[],
+  login_provider: '',
   scrapling: {
     security_mode: 'safe',
     chromium_executable: '',
@@ -176,6 +178,7 @@ const FIELD_SECTION: Record<string, SectionId> = {
   allow_history_access: 'access',
   allow_cookie_import: 'access',
   allowed_proxies: 'access',
+  login_provider: 'access',
   scrapling: 'scraping',
 }
 
@@ -1428,6 +1431,15 @@ export function BrowserConfigEditor({
                   fallback={DEFAULTS.allow_cookie_import}
                   error={fieldError(errors, 'allow_cookie_import')}
                   onChange={(next) => setBoolean('allow_cookie_import', next)}
+                />
+                <TextField
+                  field="login_provider"
+                  label="Saved logins from"
+                  value={stringValue(value.login_provider)}
+                  placeholder="onepassword"
+                  hint="The worker of your password manager. Its logins for a site are suggested at that site's sign-in form in this browser, and only you can pick one. Leave empty to suggest none. This worker needs III_DISABLE_TRACE_PAYLOADS=1."
+                  error={fieldError(errors, 'login_provider')}
+                  onChange={(next) => setString('login_provider', next)}
                 />
               </SettingsList>
             </ConfigSection>

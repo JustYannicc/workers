@@ -14,6 +14,7 @@ pub mod html_render;
 pub mod judge;
 pub mod live;
 pub mod logging;
+pub mod logins;
 pub mod manifest;
 pub mod native_ui;
 pub mod obscura;
