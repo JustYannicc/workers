@@ -14,6 +14,8 @@ pub mod logging;
 pub mod manifest;
 pub mod native_ui;
 pub mod obscura;
+pub mod own_group;
+pub mod profile;
 pub mod scrapling;
 pub mod session;
 pub mod snapshot;
