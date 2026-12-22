@@ -26,6 +26,7 @@ fn manager(host: &Arc<FakeHost>, target: Value) -> Arc<Manager> {
         host.clone(),
         ManagerOptions {
             public_url: None,
+            return_url: None,
             stdio_enabled: false,
             timings: fast_timings(),
             worker_cwd: std::env::current_dir().unwrap(),

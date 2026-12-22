@@ -189,6 +189,16 @@ impl SessionRequest {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct LoginStartRequest {
+    #[serde(flatten)]
+    pub session: SessionRequest,
+    /// Where the browser goes once the sign-in is over: the address in
+    /// III_MCP_CLIENT_RETURN_URL with the caller's own `attempt` after it. Any
+    /// other address is refused. Ignored while that setting is empty.
+    pub return_to: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct ApproveRequest {
     pub server: String,
     /// The fingerprint `config::validate` gave for the entry; without it, the
@@ -272,6 +282,16 @@ pub enum CallbackOutcome {
 }
 
 impl CallbackOutcome {
+    /// The one word the return page gets.
+    pub fn word(self) -> &'static str {
+        match self {
+            CallbackOutcome::Connected => "connected",
+            CallbackOutcome::NotConfirmed => "unconfirmed",
+            CallbackOutcome::Denied => "denied",
+            CallbackOutcome::Failed => "failed",
+        }
+    }
+
     /// The fixed heading and next step of the outcome's page.
     pub fn texts(self) -> (&'static str, &'static str) {
         match self {
@@ -312,8 +332,30 @@ pub fn callback_page(outcome: CallbackOutcome) -> HttpReply {
     }
 }
 
+/// Sends the browser on to the return page. The address holds the setting, the
+/// caller's attempt and the outcome's word: nothing of the provider's answer.
+/// The empty fragment at its end keeps a browser from carrying over the
+/// callback's own (RFC 9110, 10.2.2), which this worker never sees. Without a
+/// content type the http worker would send the empty body as JSON.
+pub fn callback_return(address: &str, outcome: CallbackOutcome) -> HttpReply {
+    HttpReply {
+        status_code: 303,
+        headers: BTreeMap::from([
+            ("cache-control".into(), "no-store".into()),
+            ("content-type".into(), "text/plain; charset=utf-8".into()),
+            (
+                "location".into(),
+                format!("{address}outcome={}#", outcome.word()),
+            ),
+            ("referrer-policy".into(), "no-referrer".into()),
+        ]),
+        body: String::new(),
+    }
+}
+
 /// The callback route: finishes the sign-in the request's `state` started
-/// and answers the page of its outcome. The wait for the connection ends
+/// and answers the page of its outcome, or sends the browser back to whoever
+/// started it (`Manager::login_finish`). The wait for the connection ends
 /// `Timings::callback_wait` after the request arrived. Of `error` only the
 /// comparison with `access_denied` is read, `error_description` never, and
 /// nothing about the request is logged.
@@ -330,16 +372,17 @@ pub async fn handle_callback(
     let redirect_uri = manager.redirect_uri(host.http_port().await);
     let url = callback_url_from(query, &redirect_uri);
     let wait_until = arrived + manager.callback_wait();
-    let outcome = match manager
-        .login_finish(&url, Some(wait_until), conflicting)
-        .await
-    {
+    let (finished, back) = manager.login_finish(&url, wait_until, conflicting).await;
+    let outcome = match finished {
         Ok((_, State::Ready)) => CallbackOutcome::Connected,
         Ok(_) => CallbackOutcome::NotConfirmed,
         Err(failure) if denied && failure.answered_without_code => CallbackOutcome::Denied,
         Err(_) => CallbackOutcome::Failed,
     };
-    callback_page(outcome)
+    match back {
+        Some(address) => callback_return(&address, outcome),
+        None => callback_page(outcome),
+    }
 }
 
 /// The callback route's `http::on-request` args. With `public`, it is also
@@ -560,7 +603,7 @@ pub fn catalog() -> Vec<(&'static str, Value, Value)> {
         ),
         (
             LOGIN_START,
-            schema_value::<SessionRequest>(),
+            schema_value::<LoginStartRequest>(),
             schema_value::<LoginStart>(),
         ),
         (
@@ -761,11 +804,13 @@ pub fn register_all(iii: &Arc<IIIClient>, manager: &Arc<Manager>) {
         iii,
         LOGIN_START,
         "Start the sign-in of an MCP server that asks for one: the authorize URL to open in a browser, the redirect URI and when the sign-in expires. Starting again replaces the pending one.",
-        RegisterFunction::new_async(move |request: SessionRequest| {
+        RegisterFunction::new_async(move |request: LoginStartRequest| {
             let m = m.clone();
             async move {
-                let (name, _guard) = request.select(&m).await?;
-                m.login_start(name).await.map_err(Error::Handler)
+                let (name, _guard) = request.session.select(&m).await?;
+                m.login_start_returning(name, request.return_to.as_deref())
+                    .await
+                    .map_err(Error::Handler)
             }
         }),
     );
@@ -819,7 +864,7 @@ pub fn register_all(iii: &Arc<IIIClient>, manager: &Arc<Manager>) {
     register(
         iii,
         OAUTH_CALLBACK,
-        "Internal: the sign-in callback route on the http worker; finishes the sign-in the address's state started and answers one of four fixed pages: connected, not confirmed, access denied or could not complete.",
+        "Internal: the sign-in callback route on the http worker; finishes the sign-in the address's state started, then answers one of four fixed pages (connected, not confirmed, access denied or could not complete) or, for a sign-in started with a return page and for one no longer waiting while a return page is configured, sends the browser on to that page with the outcome.",
         RegisterFunction::new_async(move |request: CallbackRequest| {
             let m = m.clone();
             async move {

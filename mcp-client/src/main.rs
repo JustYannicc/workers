@@ -56,6 +56,14 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         }
         _ => None,
     };
+    // Where a finished sign-in may send the browser on to. A bad value stops
+    // the worker for the same reason.
+    let return_url = match std::env::var("III_MCP_CLIENT_RETURN_URL") {
+        Ok(value) if !value.trim().is_empty() => {
+            Some(mcp_client::auth::return_url_from(&value).map_err(anyhow::Error::msg)?)
+        }
+        _ => None,
+    };
     // The callback route on the restricted listener too, only with a public
     // URL: without one, no sign-in comes back through it.
     let mut public_callback = public_callback_allowed(
@@ -101,6 +109,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         ManagerOptions {
             stdio_enabled: stdio_allowed(std::env::var("III_MCP_CLIENT_STDIO").ok().as_deref()),
             public_url,
+            return_url,
             timings: Timings::default(),
             worker_cwd: std::env::current_dir()?,
         },

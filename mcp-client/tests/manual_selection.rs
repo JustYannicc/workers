@@ -1,7 +1,7 @@
 mod support;
 use mcp_client::{
     config::fingerprint,
-    functions::{ServerRequest, SessionRequest},
+    functions::{LoginStartRequest, ServerRequest, SessionRequest},
     server::State,
 };
 use serde_json::json;
@@ -26,6 +26,16 @@ async fn selected_session_checks_the_live_configuration_and_approval() {
     m.reload().await.unwrap();
     let request = json!({"_caller_worker_id":"test","manual_server":"srv","manual_fingerprint":fp});
     assert!(serde_json::from_value::<ServerRequest>(request.clone()).is_err());
+    // The start of a sign-in takes the same selection, with or without a way back.
+    let mut start = request.clone();
+    let plain: LoginStartRequest = serde_json::from_value(start.clone()).unwrap();
+    assert!(plain.return_to.is_none());
+    start["return_to"] = json!("https://auth.example.com/back?attempt=attempt-1");
+    let starting: LoginStartRequest = serde_json::from_value(start).unwrap();
+    assert_eq!(
+        starting.return_to.as_deref(),
+        Some("https://auth.example.com/back?attempt=attempt-1")
+    );
     let selected: SessionRequest = serde_json::from_value(request).unwrap();
     assert!(selected.select(&m).await.is_err());
     m.approve("srv", Some(&fp)).await.unwrap();
@@ -33,6 +43,7 @@ async fn selected_session_checks_the_live_configuration_and_approval() {
     assert_eq!(server(&m, "srv").await["manual"], true);
     assert_eq!(server(&m, "srv").await["auth"], "oauth");
     assert_eq!(selected.select(&m).await.unwrap().0, "srv");
+    assert_eq!(starting.session.select(&m).await.unwrap().0, "srv");
     for value in [
         json!({"manual_server":"srv"}),
         json!({"manual_server":"srv","manual_fingerprint":"wrong"}),

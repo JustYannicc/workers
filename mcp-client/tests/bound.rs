@@ -61,6 +61,7 @@ async fn a_read_follows_one_sign_in_across_restart_but_never_another_sign_in() {
             host.clone(),
             ManagerOptions {
                 public_url: None,
+                return_url: None,
                 stdio_enabled: false,
                 timings: fast_timings(),
                 worker_cwd: std::env::current_dir().unwrap(),

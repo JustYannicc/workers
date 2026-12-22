@@ -5,9 +5,11 @@ use std::time::Duration;
 
 use mcp_client::config::RawConfig;
 use mcp_client::functions::{
-    CallbackOutcome, CallbackRequest, HttpReply, SecretChange, callback_page, handle_callback,
+    CallbackOutcome, CallbackRequest, HttpReply, SecretChange, SessionRequest, callback_page,
+    handle_callback,
 };
 use mcp_client::host::EventKind;
+use mcp_client::managed::Policy;
 use mcp_client::server::{Manager, State};
 use serde_json::{Value, json};
 use support::as_mock::{
@@ -815,6 +817,7 @@ async fn with_a_public_url_every_sign_in_returns_there_and_completes_from_the_ro
     host.set_http_port(Some(4321));
     let options = mcp_client::server::ManagerOptions {
         public_url: Some("https://engine.example.com".into()),
+        return_url: None,
         stdio_enabled: true,
         timings: support::fast_timings(),
         worker_cwd: std::env::temp_dir(),
@@ -849,4 +852,194 @@ async fn with_a_public_url_every_sign_in_returns_there_and_completes_from_the_ro
         "{}",
         token[0]
     );
+}
+
+const RETURN: &str = "https://auth.example.com/connect/callback";
+const ATTEMPT: &str = "3f0c1d9e-7a55-4b1e-9d64-0a1b2c3d4e5f";
+
+fn returning_options() -> mcp_client::server::ManagerOptions {
+    mcp_client::server::ManagerOptions {
+        return_url: Some(RETURN.into()),
+        public_url: None,
+        stdio_enabled: true,
+        timings: support::fast_timings(),
+        worker_cwd: std::env::temp_dir(),
+    }
+}
+
+/// A server that asks for a sign-in, on a worker with a return page.
+async fn returning() -> (McpMock, AsMock, Arc<FakeHost>, Arc<Manager>) {
+    let mock = echo_mock().await;
+    let as_mock = AsMock::start(&mock).await;
+    let host = FakeHost::new();
+    let open = support::as_mock::open(&mock);
+    let m = support::connect_opts(&host, &open, returning_options()).await;
+    assert!(m.wait_for("srv", State::NeedsLogin, WAIT).await);
+    (mock, as_mock, host, m)
+}
+
+fn return_to() -> String {
+    format!("{RETURN}?attempt={ATTEMPT}")
+}
+
+/// A redirect to exactly `address`, with nothing else in it. Its empty fragment
+/// replaces the callback's own, and a content type keeps the body empty.
+fn sent_to(reply: &HttpReply, address: &str) {
+    assert_eq!(reply.status_code, 303);
+    assert_eq!(reply.headers["location"], format!("{address}#"));
+    assert_eq!(reply.headers["cache-control"], "no-store");
+    assert_eq!(reply.headers["referrer-policy"], "no-referrer");
+    assert_eq!(reply.headers["content-type"], "text/plain; charset=utf-8");
+    assert_eq!((reply.headers.len(), reply.body.as_str()), (4, ""));
+}
+
+#[tokio::test]
+async fn a_finished_sign_in_goes_back_to_the_attempt_that_started_it() {
+    let (_mock, as_mock, host, m) = returning().await;
+    let start = m.login_start_returning("srv", Some(&return_to())).await;
+    let good = as_mock.authorize_redirect(&start.unwrap().authorize_url);
+    let reply = handle_callback(&m, host.as_ref(), frame(&good)).await;
+    sent_to(
+        &reply,
+        &format!("{RETURN}?attempt={ATTEMPT}&outcome=connected"),
+    );
+    assert_eq!(server(&m, "srv").await["state"], "ready");
+    // The same address again: that sign-in is spent, so its attempt is gone.
+    let again = handle_callback(&m, host.as_ref(), frame(&good)).await;
+    sent_to(&again, &format!("{RETURN}?outcome=failed"));
+}
+
+#[tokio::test]
+async fn an_unconfirmed_and_a_denied_sign_in_say_so_in_one_word() {
+    let (mock, as_mock, host, m) = returning().await;
+    let start = m.login_start_returning("srv", Some(&return_to())).await;
+    let no = denial(&as_mock, &start.unwrap().authorize_url);
+    let reply = handle_callback(&m, host.as_ref(), frame(&no)).await;
+    sent_to(
+        &reply,
+        &format!("{RETURN}?attempt={ATTEMPT}&outcome=denied"),
+    );
+
+    let start = m.login_start_returning("srv", Some(&return_to())).await;
+    let good = as_mock.authorize_redirect(&start.unwrap().authorize_url);
+    mock.http_status("initialize", 503, &[]).await;
+    let reply = handle_callback(&m, host.as_ref(), frame(&good)).await;
+    sent_to(
+        &reply,
+        &format!("{RETURN}?attempt={ATTEMPT}&outcome=unconfirmed"),
+    );
+}
+
+#[tokio::test]
+async fn of_two_callbacks_at_once_only_the_one_that_finishes_names_the_attempt() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let mock = echo_mock().await;
+    let as_mock = AsMock::start(&mock).await;
+    let host = FakeHost::new();
+    // Only a worker with managed accounts takes a server's lock for a callback.
+    let policy = json!({"accounts": {"books-": "https://books.example.com/mcp"}});
+    let m = Manager::new_with_policy(
+        Policy::parse(&policy.to_string()).unwrap(),
+        host.clone(),
+        returning_options(),
+    );
+    support::apply(&m, support::as_mock::open(&mock)).await;
+    assert!(m.wait_for("srv", State::NeedsLogin, WAIT).await);
+    let start = m.login_start_returning("srv", Some(&return_to())).await;
+    let good = as_mock.authorize_redirect(&start.unwrap().authorize_url);
+    // Both callbacks see the waiting sign-in, then queue for the lock held here.
+    let session: SessionRequest = serde_json::from_value(json!({"server": "srv"})).unwrap();
+    let (_, held) = session.select(&m).await.unwrap();
+    let held = held.expect("the server's lock");
+    let (one, two, ()) = tokio::join!(
+        handle_callback(&m, host.as_ref(), frame(&good)),
+        handle_callback(&m, host.as_ref(), frame(&good)),
+        async {
+            tokio::task::yield_now().await;
+            assert_ne!(
+                server(&m, "srv").await["login"],
+                Value::Null,
+                "still waiting"
+            );
+            drop(held);
+        },
+    );
+    let connected = format!("{RETURN}?attempt={ATTEMPT}&outcome=connected#");
+    let (first, second) = if one.headers["location"] == connected {
+        (one, two)
+    } else {
+        (two, one)
+    };
+    sent_to(&first, connected.trim_end_matches('#'));
+    sent_to(&second, &format!("{RETURN}?outcome=failed"));
+}
+
+#[tokio::test]
+async fn a_denial_with_a_code_names_the_attempt_only_when_it_ends_the_sign_in() {
+    let (_mock, as_mock, host, m) = returning().await;
+    let start = m.login_start_returning("srv", Some(&return_to())).await;
+    let good = as_mock.authorize_redirect(&start.unwrap().authorize_url);
+    let both = with(&good, "error", Some("access_denied"));
+    // From another issuer: refused, and the sign-in goes on waiting.
+    let foreign = with(&both, "iss", Some("https://evil.example"));
+    let reply = handle_callback(&m, host.as_ref(), frame(&foreign)).await;
+    sent_to(&reply, &format!("{RETURN}?outcome=failed"));
+    assert_ne!(server(&m, "srv").await["login"], Value::Null);
+    let reply = handle_callback(&m, host.as_ref(), frame(&both)).await;
+    sent_to(
+        &reply,
+        &format!("{RETURN}?attempt={ATTEMPT}&outcome=failed"),
+    );
+    assert_eq!(server(&m, "srv").await["login"], Value::Null);
+}
+
+#[tokio::test]
+async fn nothing_from_the_request_reaches_the_way_back() {
+    let (_mock, _as_mock, host, m) = returning().await;
+    let hostile = "https://e.example/?state=unknown&code=SECRET&attempt=mine-mine&outcome=connected\
+                   &return_to=https%3A%2F%2Fevil.example&error=x&error_description=%0d%0aSet-Cookie";
+    for address in [hostile, "https://e.example/"] {
+        let reply = handle_callback(&m, host.as_ref(), frame(address)).await;
+        sent_to(&reply, &format!("{RETURN}?outcome=failed"));
+    }
+}
+
+#[tokio::test]
+async fn a_sign_in_started_without_a_return_keeps_this_workers_page() {
+    let (_mock, as_mock, host, m) = returning().await;
+    let start = m.login_start("srv").await.unwrap();
+    let good = as_mock.authorize_redirect(&start.authorize_url);
+    let reply = handle_callback(&m, host.as_ref(), frame(&good)).await;
+    assert_eq!(whole(&reply), page(CallbackOutcome::Connected));
+    // Used up, it is like any other unknown one.
+    let again = handle_callback(&m, host.as_ref(), frame(&good)).await;
+    sent_to(&again, &format!("{RETURN}?outcome=failed"));
+}
+
+#[tokio::test]
+async fn a_foreign_return_starts_nothing_and_no_setting_ignores_it() {
+    let (_mock, as_mock, host, m) = returning().await;
+    for foreign in [
+        format!("https://evil.example/connect/callback?attempt={ATTEMPT}"),
+        format!("{RETURN}?attempt={ATTEMPT}&code=x"),
+        RETURN.to_string(),
+    ] {
+        let refused = m.login_start_returning("srv", Some(&foreign)).await;
+        assert!(
+            refused.unwrap_err().starts_with("return_to must be"),
+            "{foreign}"
+        );
+    }
+    assert!(
+        as_mock.registered().await.is_empty(),
+        "nothing was registered"
+    );
+    assert_eq!(server(&m, "srv").await["login"], Value::Null);
+    drop((host, m));
+
+    let (_mock, as_mock, host, m) = challenged().await;
+    let start = m.login_start_returning("srv", Some(&return_to())).await;
+    let good = as_mock.authorize_redirect(&start.unwrap().authorize_url);
+    let reply = handle_callback(&m, host.as_ref(), frame(&good)).await;
+    assert_eq!(whole(&reply), page(CallbackOutcome::Connected));
 }

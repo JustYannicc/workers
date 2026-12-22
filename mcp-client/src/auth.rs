@@ -43,6 +43,46 @@ pub fn public_url_from(value: &str) -> Result<String, String> {
     Ok(url.origin().ascii_serialization())
 }
 
+/// `III_MCP_CLIENT_RETURN_URL`: the one page a finished sign-in may send the
+/// browser on to. An `https` address (or `http` on a loopback host) with a path
+/// of its own and nothing after it. Anything else is refused, with why.
+pub fn return_url_from(value: &str) -> Result<String, String> {
+    let url = url::Url::parse(value.trim())
+        .map_err(|e| format!("III_MCP_CLIENT_RETURN_URL is not a URL: {e}"))?;
+    let secure = url.scheme() == "https"
+        || (url.scheme() == "http" && crate::config::is_loopback(url.host()));
+    if !secure {
+        return Err("III_MCP_CLIENT_RETURN_URL must be https, or http on a loopback host".into());
+    }
+    if url.path() == "/"
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err(
+            "III_MCP_CLIENT_RETURN_URL is a page's address, with a path and no query, fragment, user or password".into(),
+        );
+    }
+    Ok(url.into())
+}
+
+/// The attempt a caller's `return_to` names. The address must be the configured
+/// page with `attempt` alone after it. Only the attempt is kept: the way back is
+/// built from the setting, never from what a request brought.
+pub fn attempt_of(return_to: &str, page: &str) -> Result<String, String> {
+    let refused = || {
+        "return_to must be III_MCP_CLIENT_RETURN_URL with `attempt` alone after it: 8 to 64 letters, digits, `-` or `_`".to_string()
+    };
+    let (address, query) = return_to.split_once('?').ok_or_else(refused)?;
+    let attempt = query.strip_prefix("attempt=").ok_or_else(refused)?;
+    let plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+    if address != page || !(8..=64).contains(&attempt.len()) || !attempt.chars().all(plain) {
+        return Err(refused());
+    }
+    Ok(attempt.into())
+}
+
 /// The redirect URI of a sign-in: on the public address the browser reaches
 /// the http worker at, when one is set, so the browser comes straight back
 /// to the engine; else on the engine's own http port.
@@ -213,6 +253,12 @@ impl<S> PendingLogins<S> {
             .unwrap()
             .get(state)
             .map(|p| p.server.clone())
+    }
+
+    /// Reads something of the session `state` started, spending nothing.
+    pub(crate) fn peek<T>(&self, state: &str, read: impl FnOnce(&S) -> T) -> Option<T> {
+        let by_state = self.by_state.lock().unwrap();
+        by_state.get(state).map(|p| read(&p.session))
     }
 
     /// The server and session `state` started; once.
@@ -456,6 +502,80 @@ mod tests {
         assert!(p.pending("linear", t0).is_some(), "a refused take keeps it");
         assert_eq!(p.take_if("s2", t0, |_| true), Some(("linear".into(), 8)));
         assert_eq!(p.take_if("s2", t0, |_| true), None, "a replay");
+    }
+
+    #[test]
+    fn the_return_page_is_one_exact_address() {
+        let ok = |v: &str| return_url_from(v).unwrap();
+        assert_eq!(
+            ok(" https://auth.example.com/connect/callback "),
+            "https://auth.example.com/connect/callback"
+        );
+        assert_eq!(
+            ok("https://auth.example.com:443/back"),
+            "https://auth.example.com/back"
+        );
+        assert_eq!(
+            ok("http://127.0.0.1:3111/back"),
+            "http://127.0.0.1:3111/back"
+        );
+        for bad in [
+            "",
+            "auth.example.com/back",
+            "http://auth.example.com/back",
+            "ftp://127.0.0.1/back",
+            "https://auth.example.com",
+            "https://auth.example.com/",
+            "https://auth.example.com/back?a=1",
+            "https://auth.example.com/back#x",
+            "https://user@auth.example.com/back",
+            "https://u:p@auth.example.com/back",
+        ] {
+            assert!(return_url_from(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_return_names_an_attempt_at_the_configured_page_only() {
+        const PAGE: &str = "https://auth.example.com/connect/callback";
+        let id = "3f0c1d9e-7a55-4b1e-9d64-0a1b2c3d4e5f";
+        assert_eq!(
+            attempt_of(&format!("{PAGE}?attempt={id}"), PAGE).unwrap(),
+            id
+        );
+        for bad in [
+            PAGE.to_string(),
+            format!("{PAGE}?attempt="),
+            format!("{PAGE}?attempt=short"),
+            format!("{PAGE}?attempt={}", "a".repeat(65)),
+            format!("{PAGE}?attempt={id}&next=https://evil.example"),
+            format!("{PAGE}?attempt={id}#x"),
+            format!("{PAGE}?attempt={id}%0d%0aX"),
+            format!("{PAGE}?state={id}"),
+            format!("{PAGE}/?attempt={id}"),
+            format!("{PAGE}/../other?attempt={id}"),
+            format!("https://evil.example/connect/callback?attempt={id}"),
+            format!("https://auth.example.com.evil.example/connect/callback?attempt={id}"),
+            format!("https://auth.example.com@evil.example/connect/callback?attempt={id}"),
+            format!("http://auth.example.com/connect/callback?attempt={id}"),
+            format!("https://auth.example.com:8443/connect/callback?attempt={id}"),
+            format!("//auth.example.com/connect/callback?attempt={id}"),
+        ] {
+            assert!(attempt_of(&bad, PAGE).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn peeking_spends_nothing() {
+        let (p, t0) = (PendingLogins::new(), Instant::now());
+        p.insert("s1".into(), "linear", 7u32, t0);
+        assert_eq!(p.peek("wrong", |v| *v), None);
+        assert_eq!(p.peek("s1", |v| *v), Some(7));
+        assert_eq!(p.take("s1", t0), Some(("linear".into(), 7)));
+        assert_eq!(p.peek("s1", |v| *v), None);
+        p.insert("s2".into(), "linear", 8, t0);
+        assert_eq!(p.take_if("s2", t0 + LOGIN_TTL, |_| false), None);
+        assert_eq!(p.peek("s2", |v| *v), None, "an expired take drops it");
     }
 
     #[test]

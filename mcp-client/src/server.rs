@@ -177,6 +177,10 @@ pub struct ManagerOptions {
     /// `III_MCP_CLIENT_PUBLIC_URL`, checked: the origin browsers reach the
     /// http worker at, which sign-ins return to. `None`: `127.0.0.1`.
     pub public_url: Option<String>,
+    /// `III_MCP_CLIENT_RETURN_URL`, checked: the page a finished sign-in sends
+    /// the browser on to when its caller asked for that. `None`: every sign-in
+    /// ends on this worker's own page.
+    pub return_url: Option<String>,
     pub timings: Timings,
     pub worker_cwd: PathBuf,
 }
@@ -290,6 +294,9 @@ impl std::fmt::Debug for LoginStart {
 /// provider's metadata.
 struct Login {
     managed: bool,
+    /// The caller's attempt at the return page; `None` for a sign-in that ends
+    /// on this worker's own page.
+    attempt: Option<String>,
     session: AuthorizationSession,
     store: VaultCredentialStore,
     url: String,
@@ -2999,6 +3006,22 @@ impl Manager {
     /// Starts a sign-in: discovery, registration unless a client id is
     /// configured, and the authorize URL, for the operator only.
     pub async fn login_start(&self, server: &str) -> Result<LoginStart, String> {
+        self.login_start_returning(server, None).await
+    }
+
+    /// `login_start` for a caller that takes the browser back afterwards:
+    /// `return_to` is the return page with the caller's attempt. Without
+    /// `III_MCP_CLIENT_RETURN_URL` it is ignored; any other address is refused
+    /// before anything starts.
+    pub async fn login_start_returning(
+        &self,
+        server: &str,
+        return_to: Option<&str>,
+    ) -> Result<LoginStart, String> {
+        let attempt = match (return_to, self.opts.return_url.as_deref()) {
+            (Some(return_to), Some(page)) => Some(auth::attempt_of(return_to, page)?),
+            _ => None,
+        };
         let s = self.servers.lock().await.get(server).cloned();
         let s = s.ok_or_else(|| format!("no server named `{server}`"))?;
         let spec = s.spec();
@@ -3088,6 +3111,7 @@ impl Manager {
         let now = std::time::Instant::now();
         let login = Login {
             managed: s.storage_key != s.name,
+            attempt,
             session,
             store,
             url,
@@ -3106,18 +3130,45 @@ impl Manager {
     /// Finishes the sign-in the callback's `state` started, whichever server
     /// that is, and connects it. The pending login is spent whatever the outcome.
     pub async fn login_complete(&self, callback_url: &str) -> Result<(String, State), String> {
-        let finished = self.login_finish(callback_url, None, false).await;
+        let finished = self.finish(callback_url, None, false, &mut None).await;
         finished.map_err(|failure| failure.message)
     }
 
-    /// `login_complete` with its failure typed. The wait for the connection
-    /// ends by `wait_until` when one is given; `refuse_code` ends the live
-    /// sign-in without sending its code.
+    /// `login_complete` for the callback route: its failure typed, and where
+    /// the browser goes afterwards, before the outcome is added. That is the
+    /// return page, with the attempt of the sign-in this very callback spent,
+    /// or alone when it spent none. `None`: this worker's own page, without a
+    /// return page or for a sign-in started without one.
     pub async fn login_finish(
+        &self,
+        callback_url: &str,
+        wait_until: Instant,
+        refuse_code: bool,
+    ) -> (Result<(String, State), LoginFailure>, Option<String>) {
+        let own_page = auth::state_of(callback_url)
+            .and_then(|state| self.logins.peek(&state, |login| login.attempt.is_none()))
+            .unwrap_or(false);
+        let mut attempt = None;
+        let finished = self
+            .finish(callback_url, Some(wait_until), refuse_code, &mut attempt)
+            .await;
+        let page = self.opts.return_url.as_deref().filter(|_| !own_page);
+        let back = page.map(|page| match attempt {
+            Some(attempt) => format!("{page}?attempt={attempt}&"),
+            None => format!("{page}?"),
+        });
+        (finished, back)
+    }
+
+    /// Finishes a sign-in. The wait for the connection ends by `wait_until`
+    /// when one is given; `refuse_code` ends the live sign-in without sending
+    /// its code; `attempt` becomes the spent sign-in's.
+    async fn finish(
         &self,
         callback_url: &str,
         wait_until: Option<Instant>,
         refuse_code: bool,
+        attempt: &mut Option<String>,
     ) -> Result<(String, State), LoginFailure> {
         let state = auth::state_of(callback_url).ok_or_else(|| {
             LoginFailure::new(
@@ -3143,10 +3194,11 @@ impl Manager {
             // Spent only when its issuer passes, as rmcp spends a code's state.
             let issuer = auth::issuer_of(callback_url);
             let pass = |login: &Login| allowed(login) && login.issuer.accepts(issuer.as_deref());
-            let (name, _) = self
+            let (name, login) = self
                 .logins
                 .take_if(&state, now, pass)
                 .ok_or_else(|| LoginFailure::new(NONE_WAITING))?;
+            *attempt = login.attempt;
             self.emit_login(&name);
             let refused = AuthError::AuthorizationFailed(String::new());
             return Err(LoginFailure::new(auth::login_error_text(&refused)));
@@ -3155,6 +3207,7 @@ impl Manager {
             .logins
             .take_if(&state, now, allowed)
             .ok_or_else(|| LoginFailure::new(NONE_WAITING))?;
+        attempt.clone_from(&login.attempt);
         self.emit_login(&name);
         let answered_without_code = auth::answered_without_code(callback_url, &login.issuer);
         let exchanged = {
