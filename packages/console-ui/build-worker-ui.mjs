@@ -4,7 +4,7 @@
  *   page.tsx   → dist/page.js    (observed as a `ade::ui::asset` with `{ kind: 'script', path }`)
  *   styles.css → dist/styles.css (observed as a `ade::ui::asset` with `{ kind: 'style', path }`)
  *
- * The six shared specifiers stay EXTERNAL — they resolve at runtime through
+ * The five shared specifiers stay EXTERNAL — they resolve at runtime through
  * the console's import map (a bundled React copy surfaces as a cryptic
  * "Invalid hook call"). Everything else, including this package's own
  * `/format` and `/hooks` subpaths, is bundled in. After every build the
@@ -24,14 +24,17 @@ import { tokenNames } from './token-names.mjs'
 const ASSET_CAP = 8 * 1024 * 1024
 const TOKEN_PREFIX = /^--(color|shadow|radius|motion|font|spacing|ease)-/
 
-/** Served by the console's import map; never bundled into a worker asset. */
+/**
+ * Served by the console's import map; never bundled into a worker asset.
+ * Not `@iii-workers/icons`: ADE before 1.16 does not map it, and one unmapped
+ * name keeps the whole page from loading. Each page bundles the icons instead.
+ */
 export const workerUiExternals = Object.freeze([
   'react',
   'react-dom',
   'react-dom/client',
   'react/jsx-runtime',
   '@iii-dev/console-ui',
-  '@iii-workers/icons',
 ])
 
 /**

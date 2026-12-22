@@ -192,7 +192,7 @@ if (host.panels?.openScreen) {
 
 Everything above is imported from the package root, which stays external in
 the build — `buildWorkerUi` (see *Building a worker UI* below) does that for
-all six import-map specifiers.
+the five specifiers every console maps, and bundles the icons.
 
 Two subpaths DO bundle (React-free helpers and hooks the Console itself
 uses): `@iii-dev/console-ui/format` — `formatRelative`, `formatDuration`,
@@ -264,7 +264,7 @@ await buildWorkerUi({ scope: 'state' })
 `scope` is the `data-iii-ui` value the console wraps the render in — the first
 segment of the asset path, normally the worker name. The driver bundles
 `page.tsx` + `styles.css` into `dist/` (`--watch` rebuilds on change,
-unminified), keeps the six import-map specifiers external (only the exact
+unminified), keeps the five specifiers every console maps external (only the exact
 `@iii-dev/console-ui` root — `/format` and `/hooks` bundle), and after each
 build fails on an unscoped selector, an unprefixed `@keyframes`, `@font-face`,
 an asset over 8 MiB or a `var(--color-…)` token the console does not define,

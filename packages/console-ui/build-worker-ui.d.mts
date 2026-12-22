@@ -1,7 +1,7 @@
 import type { BuildContext, BuildResult, Plugin } from 'esbuild'
 import type { LintWorkerUiOptions } from './lint-worker-ui.mjs'
 
-/** The six specifiers the console's import map serves; never bundled. */
+/** The five specifiers every console's import map serves; never bundled. */
 export const workerUiExternals: readonly string[]
 
 /** Exact-match externals plugin (`external` would also externalize this package's bundleable subpaths). */
