@@ -127,7 +127,7 @@ pub fn observe_config_changes(iii: &IIIClient, config: SharedConfig) {
             async move {
                 let next = fetch_config(&engine)
                     .await
-                    .and_then(|next| crate::guard::on_reload(&started, next));
+                    .and_then(|next| crate::guard::on_reload(&started, &shared.load(), next));
                 let ok = match next {
                     Ok(next) => {
                         shared.store(std::sync::Arc::new(next));

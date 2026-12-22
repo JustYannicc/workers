@@ -552,7 +552,7 @@
         "type": "boolean"
       },
       "locked": {
-        "description": "The worker keeps the route as it started with it until it restarts.",
+        "description": "The worker keeps the route as it is until it restarts.",
         "type": "boolean"
       },
       "on_down": {

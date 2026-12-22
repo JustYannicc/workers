@@ -48,7 +48,7 @@ pub struct RouteSummary {
     pub exit_nodes: Vec<String>,
     /// What the route does while its exit node is down.
     pub on_down: OnDown,
-    /// The worker keeps the route as it started with it until it restarts.
+    /// The worker keeps the route as it is until it restarts.
     pub locked: bool,
     /// The route's SOCKS5 proxy on loopback (`socks5h`).
     pub proxy: String,
@@ -208,7 +208,7 @@ async fn store_settings(egress: &Egress, value: Value) -> Result<(), String> {
 fn unlocked(name: &str, route: &RouteConfig) -> Result<(), String> {
     if route.locked {
         return Err(format!(
-            "refused: route `{name}` is locked in the settings this worker runs with, whoever calls; a change to the lock counts from its next start"
+            "refused: route `{name}` is locked until this worker restarts, whoever calls"
         ));
     }
     Ok(())

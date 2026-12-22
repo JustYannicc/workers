@@ -184,21 +184,26 @@ fn settle(mut config: WorkerConfig, required: bool) -> WorkerConfig {
 /// `allow_funnel`, the programs it runs (`tailscale_binary`, `egress.tailscaled_binary`), the
 /// folder its routes write in (`egress.state_dir`), and what limits the admin API
 /// (`api.policy_required_tests`, `api.body_secrets`): a runtime change to any of them would undo
-/// the guard (run another program, write elsewhere, drop the lockout tests). A `locked` egress
-/// route stays as it started with or without a guard.
+/// the guard (run another program, write elsewhere, drop the lockout tests). An egress
+/// route that is `locked` in `running` stays as it is there, with or without a guard.
 ///
 /// # Errors
 /// Settings that do not fit beside a locked route (another route on its port).
-pub fn on_reload(started: &WorkerConfig, next: WorkerConfig) -> Result<WorkerConfig, String> {
-    hold(started, next, required())
+pub fn on_reload(
+    started: &WorkerConfig,
+    running: &WorkerConfig,
+    next: WorkerConfig,
+) -> Result<WorkerConfig, String> {
+    hold(started, running, next, required())
 }
 
 fn hold(
     started: &WorkerConfig,
+    running: &WorkerConfig,
     mut next: WorkerConfig,
     required: bool,
 ) -> Result<WorkerConfig, String> {
-    for (name, route) in started.egress.routes.iter().filter(|(_, r)| r.locked) {
+    for (name, route) in running.egress.routes.iter().filter(|(_, r)| r.locked) {
         if next
             .egress
             .routes
@@ -359,7 +364,7 @@ mod tests {
         next.egress.state_dir = "/home".into();
         next.api.body_secrets = vec!["secret://OTHER".into()];
         next.command_timeout_ms = 5000;
-        let next = hold(&config, next, true).unwrap();
+        let next = hold(&config, &config, next, true).unwrap();
         assert_eq!(next.node_guard, Some(NodeGuard::default()));
         assert!(!next.allow_funnel);
         assert_eq!(next.tailscale_binary, "tailscale");
@@ -371,7 +376,8 @@ mod tests {
             allow_funnel: true,
             ..WorkerConfig::default()
         };
-        let free = hold(&WorkerConfig::default(), free, false).unwrap();
+        let start = WorkerConfig::default();
+        let free = hold(&start, &start, free, false).unwrap();
         assert!(free.allow_funnel);
     }
 
@@ -390,33 +396,33 @@ mod tests {
     }
 
     #[test]
-    fn a_locked_route_stays_as_it_started_whatever_is_stored() {
-        let started = with_route("home", "home-router", 1055, true);
-        // Guard required or not: the route asks for it itself.
-        for required in [true, false] {
-            // Another exit node, and the lock taken off with it.
-            let next = with_route("home", "server", 1055, false);
-            let held = hold(&started, next, required).unwrap();
-            assert_eq!(held.egress.routes, started.egress.routes);
-            // Taken out altogether.
-            let held = hold(&started, WorkerConfig::default(), required).unwrap();
-            assert_eq!(held.egress.routes, started.egress.routes);
-            // Another route may come beside it.
-            let next = with_route("office", "router", 1057, false);
-            let held = hold(&started, next, required).unwrap();
-            assert_eq!(held.egress.routes["home"], started.egress.routes["home"]);
-            assert_eq!(held.egress.routes["office"].exit_nodes, ["router"]);
-            // Not on its port: such settings are not taken.
-            let next = with_route("office", "server", 1055, false);
-            assert!(hold(&started, next, required).is_err());
+    fn a_locked_route_stays_as_it_is_whatever_is_stored() {
+        let locked = with_route("home", "home-router", 1055, true);
+        // Locked at the start, or by a save since. Guard required or not: the route asks for it.
+        for started in [locked.clone(), with_route("home", "server", 1055, false)] {
+            for required in [true, false] {
+                let hold = |next| hold(&started, &locked, next, required);
+                // Another exit node, and the lock taken off with it.
+                let held = hold(with_route("home", "server", 1055, false)).unwrap();
+                assert_eq!(held.egress.routes, locked.egress.routes);
+                // Taken out altogether.
+                let held = hold(WorkerConfig::default()).unwrap();
+                assert_eq!(held.egress.routes, locked.egress.routes);
+                // Another route may come beside it.
+                let held = hold(with_route("office", "router", 1057, false)).unwrap();
+                assert_eq!(held.egress.routes["home"], locked.egress.routes["home"]);
+                assert_eq!(held.egress.routes["office"].exit_nodes, ["router"]);
+                // Not on its port: such settings are not taken.
+                assert!(hold(with_route("office", "server", 1055, false)).is_err());
+            }
         }
     }
 
     #[test]
-    fn a_route_that_is_not_locked_reloads() {
-        let started = with_route("home", "home-router", 1055, false);
+    fn a_route_that_is_not_locked_reloads_and_takes_a_lock() {
+        let running = with_route("home", "home-router", 1055, false);
         let next = with_route("home", "server", 1055, true);
-        let held = hold(&started, next.clone(), true).unwrap();
+        let held = hold(&running, &running, next.clone(), true).unwrap();
         assert_eq!(held.egress.routes, next.egress.routes);
     }
 
