@@ -21,6 +21,7 @@ fn manager(host: &Arc<FakeHost>) -> Arc<Manager> {
         host.clone(),
         ManagerOptions {
             public_url: None,
+            return_url: None,
             stdio_enabled: false,
             timings: fast_timings(),
             worker_cwd: std::env::current_dir().unwrap(),
@@ -218,6 +219,7 @@ async fn managed_login_uses_only_the_native_callback_and_its_own_session_slot() 
         host.clone(),
         ManagerOptions {
             public_url: None,
+            return_url: None,
             stdio_enabled: false,
             timings: fast_timings(),
             worker_cwd: std::env::current_dir().unwrap(),
@@ -311,6 +313,7 @@ async fn retired_owner_does_not_reserve_a_console_name() {
         host.clone(),
         ManagerOptions {
             public_url: None,
+            return_url: None,
             stdio_enabled: false,
             timings: fast_timings(),
             worker_cwd: std::env::current_dir().unwrap(),

@@ -106,7 +106,7 @@ fn login_and_callback_functions_have_typed_schemas() {
     let rows: [(&str, Keys, Keys); 5] = [
         (
             "mcp-client::login::start",
-            Some(&["manual_fingerprint", "manual_server", "server"]),
+            Some(&["manual_fingerprint", "manual_server", "return_to", "server"]),
             Some(&["authorize_url", "expires_at", "redirect_uri"]),
         ),
         (
