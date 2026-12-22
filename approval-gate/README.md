@@ -428,10 +428,19 @@ arguments by design. The two purges, `approval::on-turn-completed` and
 through the gate's own observers of `harness::on-turn-completed` and
 `session::on-deleted`: a direct call, one through an observer another worker
 set up, and one through the gate's observer by the source's host are refused.
-Those sources are private to the harness and session-manager only while they
-are the ones registered: a worker that registers one while its owner is away
-can make purges run, which drops holds and receipts (failing closed) and
-forges nothing.
+One direct call is taken: `approval::on-session-deleted` from a connection
+named `harness`, since `harness::delete-session-tree` purges a session here
+before it deletes it, and stops the deletion when it cannot. The gate knows
+that caller by its name alone: a worker connected as `harness` while the
+harness is away, or in another namespace, can purge any session. The harness's
+own record of a deletion would prove no more, since anything with `state::set`
+can write one. The two events are private to the harness and session-manager
+only while those are the ones registered: a worker that registers one while
+its owner is away can make purges run too.
+
+A purge forges nothing, and the holds and receipts it drops fail closed. A
+session purge also clears the session's settings, so a session that still
+exists goes back to `default_mode`: looser, when it was stricter than that.
 
 A record of another kind under the key of a call the gate holds (a
 folder-access request) shows `held_by_gate: false` while the gate has its

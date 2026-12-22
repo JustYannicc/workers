@@ -25,7 +25,7 @@ operational contract).
 | `approval::receipt::consume` | the released function's own worker (an agent's worker gets `no_allow`) | `{ session_id, function_id, arguments, namespace?, nonce? }` → `{ approved, decided_at?, refused?, consumed_at?, signature? }` (`refused`: `no_allow` \| `used` \| `arguments_changed`): take, once, the receipt a person's `allow` through `approval::resolve` left for exactly these arguments. See [Approval receipts](#approval-receipts). |
 | `approval::get-settings` | console | Effective settings + `source: "stored" \| "defaults"`. Never writes. |
 | `approval::clear-settings` | a caller `deciders` names (default `iii call`; the console only when listed) | Drop the stored record; revert to deployment defaults. |
-| `approval::on-config-change` / `on-session-deleted` / `on-turn-completed` | targets of this worker's observers of `configuration::on-updated`, `session::on-deleted`, `harness::on-turn-completed` | Internal — never call directly. |
+| `approval::on-config-change` / `on-session-deleted` / `on-turn-completed` | targets of this worker's observers of `configuration::on-updated`, `session::on-deleted`, `harness::on-turn-completed` | Internal — never call directly; only the harness calls `on-session-deleted` itself, before it deletes a session. |
 
 Errors use `code: message` with codes `approval/invalid_payload`,
 `approval/state_unavailable`, `approval/harness_unavailable` and

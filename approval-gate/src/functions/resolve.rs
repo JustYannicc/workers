@@ -904,24 +904,32 @@ mod tests {
         .await;
     }
 
-    /// A purge takes only the engine's delivery of the event it observes: a
-    /// worker that calls it with a made-up event drops nothing.
+    /// A worker that calls a purge with a made-up event drops nothing. The
+    /// harness is one of them for the turn purge.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_direct_call_to_a_purge_is_refused() {
         with_stack(BootOpts::needs_approval(), |stack| async move {
             seed_record(&stack.iii).await;
-            for (function_id, output) in [
+            let harness = connected(&stack.url, "harness").await;
+            for (client, function_id, output) in [
                 (
+                    &*stack.iii,
                     "approval::on-turn-completed",
                     json!({ "session_id": "s_1", "turn_id": "t_9" }),
                 ),
                 (
+                    &harness,
+                    "approval::on-turn-completed",
+                    json!({ "session_id": "s_1", "turn_id": "t_9" }),
+                ),
+                (
+                    &*stack.iii,
                     "approval::on-session-deleted",
                     json!({ "session_id": "s_1" }),
                 ),
             ] {
                 let refused = crate::testkit::call(
-                    &stack.iii,
+                    client,
                     function_id,
                     crate::observed::envelope("harness::on-turn-completed", output),
                 )
@@ -929,14 +937,48 @@ mod tests {
                 .unwrap_err()
                 .to_string();
                 assert!(
-                    refused.contains("takes only the engine's delivery"),
+                    refused.contains("does not take this caller's calls"),
                     "{refused}"
                 );
             }
+            harness.shutdown();
             assert!(
                 state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1")
                     .await
                     .is_object()
+            );
+        })
+        .await;
+    }
+
+    /// A connection under `name` that the engine already knows by it.
+    async fn connected(url: &str, name: &str) -> iii_sdk::IIIClient {
+        let client = iii_sdk::register_worker(url, crate::testkit::named(name));
+        crate::testkit::call(&client, "approval::list-pending", json!({}))
+            .await
+            .unwrap();
+        client
+    }
+
+    /// `harness::delete-session-tree` calls the session purge itself, before
+    /// it deletes the session, and stops when the call fails.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_harness_purges_a_session_it_deletes() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            seed_record(&stack.iii).await;
+            let harness = connected(&stack.url, "harness").await;
+            crate::testkit::call(
+                &harness,
+                "approval::on-session-deleted",
+                crate::observed::envelope("session::on-deleted", json!({ "session_id": "s_1" })),
+            )
+            .await
+            .unwrap();
+            harness.shutdown();
+            assert!(
+                state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1")
+                    .await
+                    .is_null()
             );
         })
         .await;

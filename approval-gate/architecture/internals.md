@@ -276,10 +276,14 @@ the operator set it. The two purges
 `functions::observe_purges` created (`Deps::purge_observers`), delivered
 by the engine itself (caller `iii-engine`): a direct call, a delivery
 through an observer another worker set up, and a call through the gate's
-observer by the source's host are refused. That the sources are private to
-session-manager and the harness rests on who registers them first: a worker
-that registers one while its owner is away can deliver purges, which drop
-holds and receipts (failing closed) and forge nothing.
+observer by the source's host are refused. The one direct call taken is that
+of `on-session-deleted` by a connection named `harness`
+(`harness_deletes_session`), which `harness::delete-session-tree` makes before
+it deletes a session; the name is all that is checked. That the sources are
+private to session-manager and the harness rests on who registers them first:
+a worker that registers one while its owner is away can deliver purges. Those
+drop holds and receipts (failing closed) and forge nothing; a session purge
+also puts a session that still exists back on `default_mode`.
 `list-pending` and `get-pending` pass each record through `HeldCalls::shown`,
 which takes the excerpt, summary, `arguments_complete` and `held_by` from the
 copy and sets `held_by_gate`; with `full_arguments`, which

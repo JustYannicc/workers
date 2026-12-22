@@ -277,16 +277,27 @@ pub const UNOBSERVABLE_IDS: &[&str] = &[
     challenge::CHALLENGE_ID,
 ];
 
-/// The purges the engine delivers as observer activations. A direct call
-/// would let any worker forge an event and drop live pending calls, their
-/// receipts and the gate's copies.
+/// The purges the engine delivers as observer activations. A direct call by
+/// any worker would let it forge an event and drop live pending calls, their
+/// receipts and the gate's copies; only the harness makes one
+/// ([`harness_deletes_session`]).
 pub const EVENT_IDS: &[&str] = &[ON_TURN_COMPLETED_ID, ON_SESSION_DELETED_ID];
 
 /// The caller name the engine stamps on an observer's delivery.
 const ENGINE_CALLER: &str = "iii-engine";
 
-/// Refuse a call to an event function that is not the engine delivering an
-/// event through one of this worker's own observers of it. Any worker can
+/// Whether this is the harness's own direct call of the session purge:
+/// `harness::delete-session-tree` purges a session here, and checks that it
+/// did, before it deletes the session.
+fn harness_deletes_session(function_id: &str) -> bool {
+    function_id == ON_SESSION_DELETED_ID
+        && crate::deciders::caller_name().as_deref() == Some(crate::held::HOLDER)
+        && iii_sdk::current_invocation().is_some_and(|ctx| ctx.activation.is_none())
+}
+
+/// Refuse a call to an event function that is neither the engine delivering
+/// an event through one of this worker's own observers of it nor the harness
+/// deleting a session ([`harness_deletes_session`]). Any worker can
 /// set up an observer aimed at a purge, or call through one with a payload
 /// of its choosing: only the gate's own observers, of sources private to
 /// their workers, carry real events.
@@ -310,15 +321,15 @@ fn require_activation(deps: &Deps, function_id: &str) -> Result<(), ApprovalErro
                 .as_ref()
                 .is_some_and(|activation| ours.contains(&activation.observer_id))
     });
-    if activated {
+    if activated || harness_deletes_session(function_id) {
         Ok(())
     } else {
         tracing::warn!(
             function_id,
-            "approval-gate refused a direct call to an event function"
+            "approval-gate refused a call to an event function"
         );
         Err(ApprovalError::InvalidPayload(format!(
-            "{function_id} takes only the engine's delivery of the event it observes"
+            "{function_id} does not take this caller's calls: it runs for the event it observes"
         )))
     }
 }

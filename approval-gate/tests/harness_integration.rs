@@ -192,6 +192,59 @@ async fn a_real_session_deletion_purges_through_the_gate_s_observer() {
     .await;
 }
 
+/// The harness's own deletion purges the session's approval records with a
+/// direct call to the gate, and fails when the gate refuses it.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_harness_deletes_a_session_with_a_pending_approval() {
+    with_harness_stack(
+        BootOpts::needs_approval_with_harness(),
+        |stack| async move {
+            let iii = &stack.iii;
+            call(iii, "session::ensure", json!({"session_id":"s_tree"}))
+                .await
+                .expect("ensure session");
+            let pending = json!({
+                "session_id": "s_tree",
+                "turn_id": "t_1",
+                "function_call_id": "c_1",
+                "function_id": "shell::run",
+                "kind": "function",
+                "pending_at": 1,
+            });
+            state_set(iii, "approval_pending", "s_tree/c_1", pending).await;
+
+            // The harness defines its deletion queue late in its boot: a
+            // deletion it could not enqueue yet is asked for again.
+            let mut deletion = json!(null);
+            for _ in 0..200 {
+                deletion = call(
+                    iii,
+                    "harness::delete-session-tree",
+                    json!({"session_id":"s_tree"}),
+                )
+                .await
+                .expect("delete session tree");
+                let unqueued = deletion["error"]
+                    .as_str()
+                    .is_some_and(|error| error.contains("enqueue deletion"));
+                if deletion["status"] != json!("deleting") && !unqueued {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+            assert_eq!(deletion["status"], json!("completed"), "{deletion}");
+            assert_eq!(deletion["deleted_session_ids"], json!(["s_tree"]));
+            // No observer of the gate runs here: the harness's call did it.
+            assert!(
+                state_get(iii, "approval_pending", "s_tree/c_1")
+                    .await
+                    .is_null()
+            );
+        },
+    )
+    .await;
+}
+
 /// A call the harness's hook holds names the harness as the worker that put
 /// it in the inbox, from the gate's own copy.
 #[tokio::test(flavor = "multi_thread")]
