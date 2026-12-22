@@ -1,6 +1,6 @@
 #!/bin/sh
 # Stand-in for the `tailscale` CLI against one route's daemon: answers `status --json` from
-# status.json beside the socket (written by the test), and records `up` and `set`; `up` refuses the key while up.refuse is there, and fails otherwise while up.fail is.
+# status.json and `debug netmap` from netmap.json beside the socket (written by the test), and records `up` and `set`; `up` refuses the key while up.refuse is there, and fails otherwise while up.fail is.
 socket=""
 for arg in "$@"; do
   case "$arg" in --socket=*) socket="${arg#--socket=}" ;; esac
@@ -10,6 +10,8 @@ shift
 case "$1" in
   status)
     if [ -f "$dir/status.json" ]; then cat "$dir/status.json"; else echo '{"BackendState":"NeedsLogin"}'; exit 1; fi ;;
+  debug)
+    if [ -f "$dir/netmap.json" ]; then cat "$dir/netmap.json"; else exit 1; fi ;;
   up)
     # A test that writes up.refuse plays a control server refusing the key.
     if [ -f "$dir/up.refuse" ]; then echo "backend error: invalid key: unable to validate API key" >&2; exit 1; fi

@@ -582,8 +582,8 @@ async fn only_the_active_exit_can_prove_an_unlisted_address() {
         json!({
             "BackendState": "Running",
             "Self": {"ID": "nRoute", "Tags": ["tag:egress"]},
-            "Peer": {"a": {"HostName": name, "Online": true, "ExitNodeOption": true,
-                           "ExitNode": true, "CurAddr": endpoint}}
+            "Peer": {"a": {"ID": "nExit", "HostName": name, "Online": true,
+                           "ExitNodeOption": true, "ExitNode": true, "CurAddr": endpoint}}
         })
     };
     write_state(&rig.dir, peer("home", "1.2.3.4:41641"));
@@ -596,5 +596,25 @@ async fn only_the_active_exit_can_prove_an_unlisted_address() {
     write_state(&rig.dir, peer("home", "5.6.7.8:41641"));
     assert!(!verify().await.unwrap().ok);
     write_state(&rig.dir, peer("other", "1.2.3.4:41641"));
+    assert!(!verify().await.unwrap().ok);
+
+    // Reached through a relay: what the network map says of the exit node proves it instead.
+    let map = |id: &str| json!({"Peers": [{"StableID": id, "Endpoints": ["1.2.3.4:41641"]}]});
+    let write_map = |map: serde_json::Value| {
+        std::fs::write(rig.dir.join("netmap.json"), map.to_string()).unwrap();
+    };
+    write_state(&rig.dir, peer("home", ""));
+    assert!(!verify().await.unwrap().ok);
+    write_map(map("nOther"));
+    assert!(!verify().await.unwrap().ok);
+    write_map(map("nExit"));
+    let relayed = verify().await.unwrap();
+    assert!(relayed.ok, "{relayed:?}");
+    assert_eq!(
+        serde_json::to_value(&relayed).unwrap()["expected_by"],
+        "tailnet"
+    );
+    // The connection says another address than the map: the map's proves nothing.
+    write_state(&rig.dir, peer("home", "5.6.7.8:41641"));
     assert!(!verify().await.unwrap().ok);
 }

@@ -1433,7 +1433,12 @@ impl Egress {
         {
             return Err("the selected exit node is no longer in use".into());
         }
-        Ok(exit_address::exit_endpoints(&raw))
+        // Without the map only the connection's own address can prove the exit.
+        let netmap = cli(&settings, &socket, &["debug", "netmap"])
+            .await
+            .ok()
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok());
+        Ok(exit_address::exit_endpoints(&raw, netmap.as_ref()))
     }
 
     /// A client that sends everything through the route's gate.

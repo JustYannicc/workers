@@ -2,7 +2,7 @@
 //! held against the route's `expect_addresses`, or, when that list is empty, against the public
 //! endpoints the route's own node sees for its exit node. An empty list proves nothing on its
 //! own. Pure: `tailscale::egress::verify` feeds it the check page's answer and the route
-//! daemon's `status --json`.
+//! daemon's `status --json` and network map.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
@@ -83,11 +83,19 @@ fn public_v6(ip: Ipv6Addr) -> bool {
     global_unicast && !documentation && !benchmarking && !six_to_four && !teredo
 }
 
-/// The public addresses of the exit node the route's node uses, from its `status --json`: the
-/// peer whose `ExitNode` is true, its `CurAddr` and `Addrs` (`ip:port` each), without ports and
-/// without any address that is not global. Empty when no peer is the exit node, or it shows no
-/// public endpoint (it is reached only through a relay, and never told its own).
-pub fn exit_endpoints(status: &Value) -> Vec<IpAddr> {
+/// The public addresses of the exit node the route's node uses, without ports and without any
+/// address that is not global.
+///
+/// - `status --json` names the exit node (the peer whose `ExitNode` is true) and, in `CurAddr`
+///   and `Addrs`, where the daemon talks to it now. That is empty while it is reached through a
+///   relay, and holds one address family at a time.
+/// - `netmap` (`debug netmap`) lists the endpoints the exit node last reported to the tailnet,
+///   under the same stable id. They can be older than the connection, so they count only for an
+///   address family in which `status` shows no public address: where the two disagree, the
+///   connection decides.
+///
+/// Empty when no peer is the exit node, or neither shows a public endpoint for it.
+pub fn exit_endpoints(status: &Value, netmap: Option<&Value>) -> Vec<IpAddr> {
     let Some(peer) = status
         .get("Peer")
         .and_then(Value::as_object)
@@ -97,23 +105,44 @@ pub fn exit_endpoints(status: &Value) -> Vec<IpAddr> {
     else {
         return Vec::new();
     };
-    let current = peer.get("CurAddr").and_then(Value::as_str);
-    let known = peer
-        .get("Addrs")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str);
-    let mut endpoints = Vec::new();
-    for text in current.into_iter().chain(known) {
-        let Some(ip) = address_of(text) else {
-            continue;
-        };
-        if is_public(ip) && !endpoints.contains(&ip) {
-            endpoints.push(ip);
+    let connected = public_addresses(
+        peer.get("CurAddr")
+            .into_iter()
+            .chain(values(peer.get("Addrs"))),
+    );
+    let reported = public_addresses(
+        peer.get("ID")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .and_then(|id| {
+                values(netmap?.get("Peers"))
+                    .find(|peer| peer.get("StableID").and_then(Value::as_str) == Some(id))
+            })
+            .into_iter()
+            .flat_map(|peer| values(peer.get("Endpoints"))),
+    );
+    let mut endpoints = connected.clone();
+    endpoints.extend(reported.into_iter().filter(|ip| {
+        !connected
+            .iter()
+            .any(|known| known.is_ipv4() == ip.is_ipv4())
+    }));
+    endpoints
+}
+
+fn values(list: Option<&Value>) -> impl Iterator<Item = &Value> {
+    list.and_then(Value::as_array).into_iter().flatten()
+}
+
+/// The global addresses among `ip:port` texts, each once.
+fn public_addresses<'a>(texts: impl Iterator<Item = &'a Value>) -> Vec<IpAddr> {
+    let mut found = Vec::new();
+    for ip in texts.filter_map(Value::as_str).filter_map(address_of) {
+        if is_public(ip) && !found.contains(&ip) {
+            found.push(ip);
         }
     }
-    endpoints
+    found
 }
 
 /// The IP of `ip:port` (`[v6]:port` for IPv6), or of a bare address; an IPv4-mapped one as its
@@ -239,7 +268,7 @@ mod tests {
                           "[fd7a:115c:a1e0::9]:41641", "100.64.0.9:41641", "not an address"]}
         }});
         assert_eq!(
-            exit_endpoints(&status),
+            exit_endpoints(&status, None),
             vec![ip("1.2.3.4"), ip("2a00:1450::1")]
         );
     }
@@ -247,14 +276,71 @@ mod tests {
     #[test]
     fn no_exit_node_or_a_relayed_one_shows_no_endpoint() {
         assert!(
-            exit_endpoints(&json!({"Peer": {"k": {"ExitNode": false, "CurAddr": "1.2.3.4:1"}}}))
-                .is_empty()
+            exit_endpoints(
+                &json!({"Peer": {"k": {"ExitNode": false, "CurAddr": "1.2.3.4:1"}}}),
+                None
+            )
+            .is_empty()
         );
         // Reached through a relay: no current address, and only private candidates.
         let relayed = json!({"Peer": {"k": {"ExitNode": true, "CurAddr": "",
             "Addrs": ["10.0.0.5:41641"]}}});
-        assert!(exit_endpoints(&relayed).is_empty());
-        assert!(exit_endpoints(&json!({"BackendState": "Running"})).is_empty());
+        assert!(exit_endpoints(&relayed, None).is_empty());
+        assert!(exit_endpoints(&json!({"BackendState": "Running"}), None).is_empty());
+    }
+
+    /// The exit node `nHome` connected at `current`, beside another peer.
+    fn connected(current: &str) -> Value {
+        json!({"Peer": {
+            "a": {"ID": "nOther", "ExitNode": false, "CurAddr": "5.6.7.8:41641"},
+            "b": {"ID": "nHome", "ExitNode": true, "CurAddr": current}
+        }})
+    }
+
+    fn map(id: &str, endpoints: &[&str]) -> Value {
+        json!({"Peers": [
+            {"StableID": "nOther", "Endpoints": ["5.6.7.8:41641"]},
+            {"StableID": id, "Endpoints": endpoints}
+        ]})
+    }
+
+    #[test]
+    fn a_relayed_exit_nodes_reported_endpoints_count() {
+        let map = map("nHome", &["192.168.1.20:41641", "1.2.3.4:41641"]);
+        assert_eq!(
+            exit_endpoints(&connected(""), Some(&map)),
+            vec![ip("1.2.3.4")]
+        );
+    }
+
+    #[test]
+    fn the_connection_decides_where_the_map_disagrees() {
+        let stale = map("nHome", &["9.9.9.9:41641", "[2a00:1450::1]:41641"]);
+        // The map's old IPv4 address proves nothing; its IPv6 one is all there is to go by.
+        assert_eq!(
+            exit_endpoints(&connected("1.2.3.4:41641"), Some(&stale)),
+            vec![ip("1.2.3.4"), ip("2a00:1450::1")]
+        );
+        // Connected over IPv6 while the check page is asked over IPv4.
+        assert_eq!(
+            exit_endpoints(&connected("[2a00:1450::2]:41641"), Some(&stale)),
+            vec![ip("2a00:1450::2"), ip("9.9.9.9")]
+        );
+        // A connection on the local network shows no public address, so the map counts.
+        assert_eq!(
+            exit_endpoints(&connected("192.168.1.20:41641"), Some(&stale)),
+            vec![ip("9.9.9.9"), ip("2a00:1450::1")]
+        );
+    }
+
+    #[test]
+    fn only_the_exit_nodes_own_map_entry_counts() {
+        let elsewhere = map("nThird", &["1.2.3.4:41641"]);
+        assert!(exit_endpoints(&connected(""), Some(&elsewhere)).is_empty());
+        // Without an id nothing ties the peer to an entry, not even one without an id.
+        let nameless = json!({"Peer": {"b": {"ID": "", "ExitNode": true, "CurAddr": ""}}});
+        assert!(exit_endpoints(&nameless, Some(&map("", &["1.2.3.4:41641"]))).is_empty());
+        assert!(exit_endpoints(&connected(""), Some(&json!({"Peers": null}))).is_empty());
     }
 
     #[test]
