@@ -26,7 +26,7 @@ import {
   StatusPanel,
 } from '@iii-dev/native-ui'
 import { hostOf, isWebUrl, tabTitle } from '../address'
-import { browser, EVENT, forSession, type HandoffRequested, type HandoffResolved, listen, WIRE } from '../api'
+import { browser, EVENT, forSession, type HandoffRequested, type HandoffResolved, listen, type SavedLogin, WIRE } from '../api'
 import { readable, stamp } from '../format'
 import {
   answerHandoff,
@@ -61,6 +61,8 @@ export function TabPage(props: { id: string }) {
   const [live, setLive] = createSignal(true)
   const [viewError, setViewError] = createSignal<string | null>(null)
   let menuButton: NodeRef | undefined
+  /** A password manager is set up; without one the menu says nothing of logins. */
+  let hasLogins = false
 
   // A handoff is for the person looking at the tab: observed while it is on
   // screen, then one read for what was asked, or ended, before that.
@@ -89,6 +91,12 @@ export function TabPage(props: { id: string }) {
   // The zoom of an awake page (a waking one reloads at 100 %).
   onMount(() => {
     if (!tab.waking) browser.zoom(tab.id, 'read').then(tab.setZoom, () => {})
+    browser.logins(tab.id).then(
+      (found) => {
+        hasLogins = found?.provider === true
+      },
+      () => {},
+    )
   })
 
   const handoff = () => tab.handoffs()[0] ?? null
@@ -168,6 +176,25 @@ export function TabPage(props: { id: string }) {
     await history(tab, 'reload')
   }
 
+  // The saved logins for the sign-in field the person tapped, from the page menu.
+  const savedLogins = async () => {
+    const found = await browser.logins(tab.id)
+    if (found?.unavailable) return iii.ui.toast(found.unavailable.message, 'error')
+    const logins = found?.logins ?? []
+    if (logins.length === 0) return iii.ui.toast('No saved login here. Tap the sign-in field first.')
+    const choice = await iii.ui.actionMenu(menuButton ?? null, {
+      title: 'Saved logins',
+      subtitle: hostOf(tab.url()) || undefined,
+      actions: logins.map((login) => ({ label: login.title, hint: loginDetail(login) })),
+    })
+    const login = logins[choice]
+    if (!login) return
+    if (login.parts.length === 0 || !found.form) return iii.ui.toast(`${loginDetail(login)}: use that button on the page`)
+    const filled = await browser.fillLogin(tab.id, found.form, login.id)
+    if (filled.submitted) iii.ui.toast(`Filled in ${login.title} and sent the form`, 'success')
+    else iii.ui.toast(needsYou(filled.needs_person), 'error')
+  }
+
   const devtools = (page: 'console' | 'network') => iii.nav.push(page, { session: tab.id })
 
   const visits = async () => {
@@ -198,6 +225,7 @@ export function TabPage(props: { id: string }) {
       [{ label: 'Copy URL', icon: 'copy' }, copyUrl],
       [{ label: 'Share URL', icon: 'share-2' }, () => iii.share({ text: tab.url(), title: title() })],
       [{ label: 'Open in browser', icon: 'external-link' }, openOutside],
+      ...(hasLogins ? [[{ label: 'Saved logins', icon: 'key' }, savedLogins] as [MenuAction, () => unknown]] : []),
       [{ label: 'Clear site data…', icon: 'trash', destructive: true }, clearSiteData],
       [{ label: 'Close tab', icon: 'x' }, () => closeTab(tab.id)],
     ]
@@ -354,6 +382,21 @@ export function TabPage(props: { id: string }) {
       </Show>
     </Page>
   )
+}
+
+function loginDetail(login: SavedLogin): string {
+  const other = login.sign_in_with
+  if (!other) return login.username ?? ''
+  return `Sign in with ${other.provider}${other.account ? `, ${other.account}` : ''}`
+}
+
+/** What is left for the person after a login was typed. */
+function needsYou(why: string | undefined): string {
+  if (why === 'captcha') return 'Filled in. Solve the check on the page, then sign in'
+  if (why === 'code') return 'The site wants a code or an approval'
+  if (why === 'asked_again') return 'The site is asking again: check the login'
+  if (why === 'not_secure') return 'Not sent: this form would send the login unprotected'
+  return 'Finish the sign-in on the page'
 }
 
 /** Runs a menu choice; a failure is a toast in words. */

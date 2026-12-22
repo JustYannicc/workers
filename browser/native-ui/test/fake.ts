@@ -27,6 +27,8 @@ export interface Held {
 }
 
 export class FakeBrowser {
+  /** What `logins::find` answers. */
+  logins: unknown = { logins: [] }
   tabs: FakeTab[]
   next = 1
   chromium: { found: boolean; job?: Payload; supported?: boolean } = { found: true }
@@ -76,6 +78,8 @@ export class FakeBrowser {
       'clear-data',
       'act',
       'handoff::confirm',
+      'logins::find',
+      'logins::fill',
       'chromium::status',
       'chromium::install',
     ]
@@ -162,6 +166,10 @@ export class FakeBrowser {
         return { ok: true, cleared: ['cookies', 'cache', 'storage'] }
       case 'browser::act':
         return { ok: true, detail: '' }
+      case 'browser::logins::find':
+        return this.logins
+      case 'browser::logins::fill':
+        return { submitted: false, needs_person: 'code', typed: ['username', 'password'] }
       case 'browser::handoff::confirm':
         return { ok: true, handoff_id: p.handoff_id }
       case 'browser::chromium::status':

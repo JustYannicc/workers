@@ -1022,6 +1022,8 @@ pub struct Session {
     upload_dirs: Mutex<Vec<PathBuf>>,
     upload_counter: AtomicU64,
     tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+    /// The sign-in picker's form, and whether a login is being typed.
+    pub login: crate::logins::State,
 }
 
 impl Session {
@@ -2369,6 +2371,7 @@ impl Sessions {
             navigation_error: Mutex::new(None),
             upload_dirs: Mutex::new(Vec::new()),
             upload_counter: AtomicU64::new(0),
+            login: crate::logins::State::default(),
             tasks: Mutex::new(Vec::new()),
         });
 
@@ -2805,6 +2808,7 @@ impl Sessions {
             navigation_error: Mutex::new(None),
             upload_dirs: Mutex::new(Vec::new()),
             upload_counter: AtomicU64::new(0),
+            login: crate::logins::State::default(),
             tasks: Mutex::new(vec![handler_task]),
         });
 
@@ -4623,7 +4627,7 @@ async fn spawn_event_pumps(
                     seq: s.next_seq(),
                     timestamp: now_ms(),
                     level: console_level(&event.r#type),
-                    text: truncate(&text, MAX_TEXT_LEN),
+                    text: truncate(&s.login.without_login(&text), MAX_TEXT_LEN),
                     source: None,
                 };
                 push_and_emit(&sx, &s, entry).await;
@@ -4651,7 +4655,7 @@ async fn spawn_event_pumps(
                     seq: s.next_seq(),
                     timestamp: now_ms(),
                     level: "exception".to_string(),
-                    text: truncate(&description, MAX_TEXT_LEN),
+                    text: truncate(&s.login.without_login(&description), MAX_TEXT_LEN),
                     source,
                 };
                 push_and_emit(&sx, &s, entry).await;
@@ -4674,7 +4678,7 @@ async fn spawn_event_pumps(
                     seq: s.next_seq(),
                     timestamp: now_ms(),
                     level: log_level(&entry.level),
-                    text: truncate(&entry.text, MAX_TEXT_LEN),
+                    text: truncate(&s.login.without_login(&entry.text), MAX_TEXT_LEN),
                     source,
                 };
                 push_and_emit(&sx, &s, entry).await;
@@ -4706,6 +4710,12 @@ async fn spawn_event_pumps(
                         }
                         inflight.insert(event.request_id.inner().to_string(), now_ms());
                         drop(inflight);
+                        let body = event.request.post_data_entries.iter().flatten();
+                        s.login.saw_request(
+                            &event.request.url,
+                            body.filter_map(|part| part.bytes.as_ref())
+                                .map(AsRef::<[u8]>::as_ref),
+                        );
                         s.inflight_changed.notify_waiters();
                         continue;
                     }
@@ -4769,7 +4779,7 @@ async fn spawn_event_pumps(
                             seq: s.next_seq(),
                             timestamp: now_ms(),
                             method: method.unwrap_or_else(|| "GET".to_string()),
-                            url: truncate(&event.response.url, MAX_TEXT_LEN),
+                            url: truncate(&s.login.without_login(&event.response.url), MAX_TEXT_LEN),
                             status: Some(event.response.status),
                             mime_type: Some(event.response.mime_type.clone()),
                             failed: event.response.status >= 400,
@@ -4791,7 +4801,7 @@ async fn spawn_event_pumps(
                             seq: s.next_seq(),
                             timestamp: now_ms(),
                             method,
-                            url: truncate(&url, MAX_TEXT_LEN),
+                            url: truncate(&s.login.without_login(&url), MAX_TEXT_LEN),
                             status: None,
                             mime_type: None,
                             failed: true,
@@ -4815,6 +4825,7 @@ async fn spawn_event_pumps(
                     continue; // subframes don't invalidate top-document refs
                 }
                 s.clear_refs();
+                crate::logins::navigated(&s);
                 // A cross-process navigation kills a running screencast with
                 // the old renderer; restart it so the stream never blanks.
                 sx.nudge_screencast(&s).await;
@@ -4955,7 +4966,10 @@ async fn spawn_event_pumps(
                 // I/O, and frames are dropped rather than backing up if the
                 // encoder falls behind.
                 let rec = s.recording.lock().await;
-                if let Some(recording) = rec.as_ref() {
+                // The live view goes on while a login is typed; a file does not.
+                if let Some(recording) = rec.as_ref()
+                    && !s.login.is_private()
+                {
                     let _ = recording.tx.try_send(bytes);
                 }
             }
@@ -5108,7 +5122,8 @@ async fn emit_download_changed(sessions: &Arc<Sessions>, session: &Arc<Session>)
         .await;
 }
 
-async fn push_and_emit(sessions: &Arc<Sessions>, session: &Arc<Session>, entry: ConsoleEntry) {
+async fn push_and_emit(sessions: &Arc<Sessions>, session: &Arc<Session>, mut entry: ConsoleEntry) {
+    entry.source = entry.source.map(|at| session.login.without_login(&at));
     session.push_console(entry.clone());
     sessions
         .emitter

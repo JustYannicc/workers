@@ -373,6 +373,13 @@ pub struct WorkerConfig {
     /// Hosts that stay reachable although `blocked_hosts` covers them, as
     /// `host` or `host:port`, without wildcards.
     pub allowed_hosts: Vec<String>,
+    /// The worker that knows the person's website logins (a password
+    /// manager's), such as `onepassword`. When a sign-in field of a tab has
+    /// the focus, the person looking at it is offered the logins for that
+    /// site and the picked one is typed in. Empty (the default) offers none.
+    /// The worker serves `<name>::logins::find` and `<name>::logins::release`,
+    /// and this one must run with `III_DISABLE_TRACE_PAYLOADS=1`.
+    pub login_provider: String,
     /// Native Scrapling compatibility settings. These are isolated from the
     /// interactive browser runtime above.
     pub scrapling: ScraplingConfig,
@@ -417,6 +424,7 @@ impl Default for WorkerConfig {
             allowed_proxies: Vec::new(),
             blocked_hosts: Vec::new(),
             allowed_hosts: Vec::new(),
+            login_provider: String::new(),
             scrapling: ScraplingConfig::default(),
             allow_loopback: false,
             max_bulk_concurrency: 5,
@@ -475,6 +483,7 @@ impl WorkerConfig {
                     .to_string(),
             );
         }
+        crate::logins::provider_name(&self.login_provider)?;
         Ok(())
     }
 

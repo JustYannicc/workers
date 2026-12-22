@@ -21,6 +21,7 @@ pub mod handoff;
 pub mod hint;
 pub mod history;
 pub mod history_list;
+pub mod logins;
 pub mod navigate;
 pub mod network;
 pub mod obscura;
@@ -60,6 +61,7 @@ use tokio::time::timeout;
 
 use crate::config::{WorkerConfig, origin_label, origin_policy_config_key_for, origin_policy_for};
 use crate::events::{EventKind, HandoffRequestedEvent, HandoffResolvedEvent, SessionStartedEvent};
+use crate::logins::Use;
 use crate::session::{OpenRequest, Session, Sessions, Tab, now_ms};
 
 pub const SESSIONS_START_ID: &str = "browser::sessions::start";
@@ -294,6 +296,14 @@ pub const RESIZE_DESC: &str = "Set the session's live viewport size (CSS pixels)
      pane resizes so the streamed frame fills the pane with no letterboxing and clicks map \
      1:1; the device toolbar calls it with a preset. Clamped 200..4000. mobile=true emulates a \
      phone (touch input, an Android Chrome user agent); reload once when mode_changed.";
+pub const LOGINS_FIND_ID: &str = "browser::logins::find";
+pub const LOGINS_FIND_DESC: &str = "Internal: the saved logins for the sign-in field that has the focus in this tab, from the \
+     login_provider worker, for the person looking at the tab to pick one. Names and usernames, \
+     never a password. Answers only the console and the iii app; an agent is refused.";
+pub const LOGINS_FILL_ID: &str = "browser::logins::fill";
+pub const LOGINS_FILL_DESC: &str = "Internal: type the login the person picked into the form browser::logins::find offered it \
+     for, and send it. The value is in no result. Answers only the console and the iii app; an \
+     agent is refused.";
 pub const COOKIES_LIST_ID: &str = "browser::cookies::list";
 pub const COOKIES_LIST_DESC: &str = "List the cookies on the session's current page (name, value, domain, path, flags). Cookie \
      values are credentials (logged-in sessions), so the function is not observable.";
@@ -444,6 +454,8 @@ pub fn catalog() -> Vec<FunctionSpec> {
             COOKIES_CLEAR_ID,
             COOKIES_CLEAR_DESC,
         ),
+        spec::<logins::FindInput, logins::FindOutput>(LOGINS_FIND_ID, LOGINS_FIND_DESC),
+        spec::<logins::FillInput, logins::FillOutput>(LOGINS_FILL_ID, LOGINS_FILL_DESC),
     ]
 }
 
@@ -497,6 +509,8 @@ pub fn register_all(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     register_cookies_list(iii, sessions);
     register_cookies_set(iii, sessions);
     register_cookies_clear(iii, sessions);
+    register_logins_find(iii, sessions);
+    register_logins_fill(iii, sessions);
     tracing::info!("all functions registered");
 }
 
@@ -529,9 +543,25 @@ fn origin_of(url: &str) -> Option<String> {
 }
 
 /// The tab's live session, waking it if it sleeps: any call is a selection.
-async fn get_session(sessions: &Arc<Sessions>, id: &str) -> Result<Arc<Session>, Error> {
+async fn wake_session(sessions: &Arc<Sessions>, id: &str) -> Result<Arc<Session>, Error> {
     not_while_waiting(sessions, id)?;
     sessions.activate(id).await.map_err(handler_err)
+}
+
+/// The session for a call that reads the document or runs script in it:
+/// refused while the page holds a login the person had filled in.
+async fn get_session(sessions: &Arc<Sessions>, id: &str) -> Result<Arc<Session>, Error> {
+    let session = wake_session(sessions, id).await?;
+    crate::logins::guard(&session, Use::Read).await?;
+    Ok(session)
+}
+
+/// The session for input, navigation and cookies: refused only while a login
+/// is being typed.
+async fn drive_session(sessions: &Arc<Sessions>, id: &str) -> Result<Arc<Session>, Error> {
+    let session = wake_session(sessions, id).await?;
+    crate::logins::guard(&session, Use::Drive).await?;
+    Ok(session)
 }
 
 /// The workers that carry agents' calls: the harness, the doors for MCP
@@ -930,7 +960,7 @@ fn register_navigate(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let cfg = sx.config.load_full();
                 sessions::check_scheme(&cfg, &req.url).map_err(handler_err)?;
                 ensure_origin_permission(&cfg, &req.url, OriginPermission::Access)?;
-                let session = get_session(&sx, &req.session_id).await?;
+                let session = drive_session(&sx, &req.session_id).await?;
                 session.touch();
                 let wait = Duration::from_millis(cfg.clamp_timeout(req.timeout_ms));
                 let _navigation = session.navigation_lock.lock().await;
@@ -1302,6 +1332,8 @@ async fn settle(session: &Session, typed: bool) {
 
 /// The `browser::elements` table for the session's current page.
 async fn observe(session: &Session) -> Result<elements::ElementsOutput, Error> {
+    // Also inside a `browser::run` that began before the person signed in.
+    crate::logins::guard(session, Use::Read).await?;
     let script = elements::observe_script(session.next_element_id());
     let value = evaluate_json(session, script, "elements").await?;
     if let Some(next) = value.get("next").and_then(serde_json::Value::as_u64) {
@@ -1596,7 +1628,7 @@ fn register_act(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         RegisterFunction::new_async(move |req: act::ActInput| {
             let sx = sx.clone();
             async move {
-                let session = get_session(&sx, &req.session_id).await?;
+                let session = drive_session(&sx, &req.session_id).await?;
                 ensure_writable(&session, "browser::act")?;
                 session.touch();
                 // No navigation of ours between the check and the input.
@@ -1786,6 +1818,7 @@ async fn perform(
     req: &act::ActInput,
     told: Option<&approval::Asked>,
 ) -> Result<String, Error> {
+    crate::logins::guard(session, Use::Act).await?;
     let group = object_group();
     let done = perform_in(session, req, &group, told).await;
     if req.r#ref.is_some() {
@@ -1795,7 +1828,7 @@ async fn perform(
 }
 
 /// Key down + up for a `press` key name (`act::key_spec`).
-async fn press_key(session: &Session, name: &str) -> Result<(), Error> {
+pub(crate) async fn press_key(session: &Session, name: &str) -> Result<(), Error> {
     let spec =
         act::key_spec(name).ok_or_else(|| handler_err(format!("unsupported key '{name}'")))?;
     use input::{DispatchKeyEventParams, DispatchKeyEventType};
@@ -2254,6 +2287,7 @@ fn register_evaluate(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let cfg = sx.config.load();
                 let wait = Duration::from_millis(cfg.clamp_timeout(req.timeout_ms));
 
+                let _script = crate::logins::script(&session)?;
                 let evaluated = timeout(wait, session.page.evaluate(req.expression.as_str())).await;
                 let output = match evaluated {
                     Err(_) => evaluate::EvaluateOutput {
@@ -2292,6 +2326,8 @@ fn register_execute(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let cfg = sx.config.load_full();
                 let wait = Duration::from_millis(cfg.clamp_timeout(req.timeout_ms));
                 let _navigation = session.navigation_lock.lock().await;
+                // A login may have been typed while this waited.
+                crate::logins::guard(&session, Use::Read).await?;
                 let page_url = session.page.url().await.ok().flatten().unwrap_or_default();
                 ensure_origin_permission(&cfg, &page_url, OriginPermission::Scripting)?;
                 session.clear_navigation_error();
@@ -2452,6 +2488,7 @@ fn register_handoff(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     not_while_waiting(&sx, &req.session_id)?;
                 }
                 let session = sx.activate(&req.session_id).await.map_err(handler_err)?;
+                crate::logins::guard(&session, Use::Drive).await?;
                 session.touch();
                 let cfg = sx.config.load_full();
                 let wait = Duration::from_millis(cfg.clamp_timeout(req.timeout_ms));
@@ -2906,7 +2943,7 @@ fn register_pick_start(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         RegisterFunction::new_async(move |req: pick::PickStartInput| {
             let sx = sx.clone();
             async move {
-                let session = get_session(&sx, &req.session_id).await?;
+                let session = drive_session(&sx, &req.session_id).await?;
                 session.touch();
                 // Enable the DOM domain so getNodeForLocation can hit-test.
                 // The pick itself is resolved by browser::pick::resolve from
@@ -3040,7 +3077,7 @@ fn register_zoom(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         RegisterFunction::new_async(move |req: zoom::ZoomInput| {
             let sx = sx.clone();
             async move {
-                let session = get_session(&sx, &req.session_id).await?;
+                let session = drive_session(&sx, &req.session_id).await?;
                 let action = req.action.as_deref().unwrap_or(if req.level.is_some() {
                     "set"
                 } else {
@@ -3156,7 +3193,7 @@ fn register_cookies_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         RegisterFunction::new_async(move |req: cookies::CookiesListInput| {
             let sx = sx.clone();
             async move {
-                let session = get_session(&sx, &req.session_id).await?;
+                let session = drive_session(&sx, &req.session_id).await?;
                 let result = session
                     .page
                     .execute(cdp_network::GetCookiesParams::default())
@@ -3197,7 +3234,7 @@ fn register_cookies_set(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         RegisterFunction::new_async(move |req: cookies::CookiesSetInput| {
             let sx = sx.clone();
             async move {
-                let session = get_session(&sx, &req.session_id).await?;
+                let session = drive_session(&sx, &req.session_id).await?;
                 ensure_writable(&session, "browser::cookies::set")?;
                 if !sx.config.load().allow_cookie_import {
                     return Err(handler_err(
@@ -3269,7 +3306,7 @@ fn register_cookies_clear(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         RegisterFunction::new_async(move |req: cookies::CookiesClearInput| {
             let sx = sx.clone();
             async move {
-                let session = get_session(&sx, &req.session_id).await?;
+                let session = drive_session(&sx, &req.session_id).await?;
                 ensure_writable(&session, "browser::cookies::clear")?;
                 session.touch();
                 delete_site_cookies(&session).await?;
@@ -3280,6 +3317,60 @@ fn register_cookies_clear(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     );
 }
 
+fn register_logins_find(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
+    let sx = sessions.clone();
+    let client = iii.clone();
+    iii.register_function(
+        LOGINS_FIND_ID,
+        RegisterFunction::new_async(move |req: logins::FindInput| {
+            let (sx, client) = (sx.clone(), client.clone());
+            async move {
+                crate::logins::person()?;
+                let config = sx.config.load_full();
+                // Never wakes a tab: a sleeping one has no field with the focus.
+                let found = match live_session(&sx, &req.session_id)? {
+                    Some(session) if !session.read_only => {
+                        crate::logins::find(&client, &session, config.login_provider.trim()).await
+                    }
+                    _ => logins::FindOutput {
+                        provider: !config.login_provider.trim().is_empty(),
+                        ..logins::FindOutput::default()
+                    },
+                };
+                Ok::<_, Error>(found)
+            }
+        })
+        .description(LOGINS_FIND_DESC)
+        // The output names the person's accounts.
+        .observable(false),
+    );
+}
+
+fn register_logins_fill(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
+    let sx = sessions.clone();
+    let client = iii.clone();
+    iii.register_function(
+        LOGINS_FILL_ID,
+        RegisterFunction::new_async(move |req: logins::FillInput| {
+            let (sx, client) = (sx.clone(), client.clone());
+            async move {
+                crate::logins::person()?;
+                let config = sx.config.load_full();
+                let session = drive_session(&sx, &req.session_id).await?;
+                ensure_writable(&session, "browser::logins::fill")?;
+                session.touch();
+                let provider = config.login_provider.trim();
+                let filled =
+                    crate::logins::fill(&client, &session, provider, &req.form, &req.login).await;
+                session.touch();
+                filled
+            }
+        })
+        .description(LOGINS_FILL_DESC)
+        .observable(false),
+    );
+}
+
 fn register_resize(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
     iii.register_function(
@@ -3287,7 +3378,7 @@ fn register_resize(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         RegisterFunction::new_async(move |req: resize::ResizeInput| {
             let sx = sx.clone();
             async move {
-                let session = get_session(&sx, &req.session_id).await?;
+                let session = wake_session(&sx, &req.session_id).await?;
                 ensure_writable(&session, "browser::resize")?;
                 session.touch();
                 let width = resize::clamp(req.width);
@@ -3372,7 +3463,7 @@ fn register_clear_data(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         RegisterFunction::new_async(move |req: clear_data::ClearDataInput| {
             let sx = sx.clone();
             async move {
-                let session = get_session(&sx, &req.session_id).await?;
+                let session = drive_session(&sx, &req.session_id).await?;
                 ensure_writable(&session, "browser::clear-data")?;
                 session.touch();
                 let _navigation = session.navigation_lock.lock().await;
@@ -3703,7 +3794,7 @@ fn register_history(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         RegisterFunction::new_async(move |req: history::HistoryInput| {
             let sx = sx.clone();
             async move {
-                let session = get_session(&sx, &req.session_id).await?;
+                let session = drive_session(&sx, &req.session_id).await?;
                 session.touch();
                 // Not in the middle of an approved action, nor under a person
                 // who was asked for something meanwhile.
@@ -4189,7 +4280,7 @@ fn register_screencast_start(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
             let sx = sx.clone();
             async move {
                 let lease = req.lease().map_err(handler_err)?;
-                let session = get_session(&sx, &req.session_id).await?;
+                let session = wake_session(&sx, &req.session_id).await?;
                 session.touch();
                 let preview = req.preview.unwrap_or(false);
                 // Register the viewer as a screencast consumer; the CDP
@@ -4330,6 +4421,8 @@ fn register_frame(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     slot.as_ref()
                         .map(|l| (l.frame.clone(), l.seq, l.timestamp, l.width(), l.height()))
                 };
+                let taken = latest.as_ref().map(|(_, _, timestamp, ..)| *timestamp);
+                crate::logins::guard_picture(&session, taken).await?;
                 let output = match latest {
                     Some((frame, seq, timestamp, width, height)) => {
                         let unchanged = req.since_frame == Some(seq);

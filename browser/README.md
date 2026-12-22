@@ -418,6 +418,56 @@ gets a banner in the page; a headless one does not, so nothing covers the
 site. Human acknowledgment is not proof, so the caller verifies the
 expected page state after it returns.
 
+**Saved logins.** With `login_provider` set to a password manager's worker,
+clicking a sign-in field in the console's live view lists the saved logins
+for that site, and the one the person picks is typed in and sent. A password
+on the site's next page and a one-time code follow by themselves; a captcha,
+an approval on a phone or a form the site shows again is left to the person,
+and nothing is typed twice.
+
+- Only a person is answered: `browser::logins::find` and
+  `browser::logins::fill` refuse every caller the engine does not name as the
+  console (`LOGIN_PERSON_ONLY`). **This is not a guarantee:** the engine does
+  not make a worker prove who it is, so a program that reaches the engine's
+  port can call itself the console.
+- The provider decides which logins a site gets, from the origin Chromium
+  reports for the top document. A form inside a frame is never offered one.
+- The password is in no result, event or log of this worker, whatever
+  `RUST_LOG` says, and a page's console lines are kept without it. While a
+  login is typed, calls that read, script or drive the tab are refused with
+  `LOGIN_FILL_RUNNING` (try again). Whenever the page holds what was typed,
+  also when it brings it back later, reading, picturing, scripting and
+  recording it are refused with `LOGIN_ON_PAGE`, and only the person clicks in
+  it. After a sign-in a page can keep the login in a form it only hides:
+  loading it again ends that. A recording already running leaves out what is
+  known to show a login; it does not ask the page at every frame. The live view goes on
+  throughout: a password shows as dots there, a one-time code as it is. Its
+  frames go to whoever observes `browser::on-frame-event`, so let no agent
+  observe it.
+- What was typed is remembered in the worker's memory until the tab closes or
+  sleeps, to find it again. It is written nowhere.
+- **A script in the page sees what is typed into the page**, as in any
+  browser. Whoever may call `browser::evaluate` or `browser::execute` on a
+  site can leave one there or in another window of the site, so trust them
+  with the logins of that site, or do not let them run script.
+- The worker must run with `III_DISABLE_TRACE_PAYLOADS=1`, or no login is
+  asked for: the engine would keep the provider's answer in its traces.
+
+The provider serves two functions. It must answer only the worker named
+`browser` and register both with `observable: false`: `release` answers a
+password. A failure of either is the reply
+`{ "error": { "code", "message" } }`; the message is shown to the person.
+
+| Function | Input | Reply |
+|---|---|---|
+| `<provider>::logins::find` | `{ origin }` | `{ logins: [{ id, title, username?, parts, sign_in_with? }] }`; `parts` lists what it holds of `username`, `password` and `code`; `sign_in_with: { provider, account? }` is a reminder for a login that has no password |
+| `<provider>::logins::release` | `{ id, origin, parts }` | exactly the asked parts, such as `{ username, password }`, or `{ code }` with the current one |
+
+Which fields are a sign-in form is decided by the classifier of
+[DuckDuckGo Autofill](https://github.com/duckduckgo/duckduckgo-autofill)
+(Apache-2.0, copyright Duck Duck Go, Inc.), vendored under
+`ui/src/login-form/vendor`.
+
 `browser::recording::start` / `browser::recording::stop` capture a session's
 live viewport to a webm or mp4 file by piping the screencast through ffmpeg
 (turning screencast on if needed); stop returns the path, duration, and
@@ -661,6 +711,7 @@ browser:
   allow_history_access: true
   allow_cookie_import: true
   allow_attach: false       # true = allow sessions::attach into a running browser's real profile
+  login_provider: ''        # worker with the person's website logins, e.g. onepassword; empty = none
   allowed_proxies: []       # proxies an incognito tab may use, e.g. ['socks5://127.0.0.1:1080']; empty = none
   blocked_hosts: []         # hosts no tab may reach, e.g. ['*.internal.example', '127.*', '::1', '::ffff:*', '*:3113']; see below
   allowed_hosts: []         # exceptions to blocked_hosts, e.g. ['auth.internal.example:443']

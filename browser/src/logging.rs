@@ -31,6 +31,22 @@ pub fn env_filter(rust_log: Option<&str>) -> EnvFilter {
                 .expect("static directive parses"),
         );
     }
+    // These print whole messages to and from Chromium and the engine below
+    // `info`, a typed password among them. Whatever RUST_LOG asks for, they
+    // do not.
+    for module in [
+        "chromiumoxide::conn",
+        "chromiumoxide::conn::raw_ws::parse_errors",
+        "tungstenite::protocol",
+        "tungstenite::protocol::frame",
+        "tungstenite::protocol::frame::frame",
+    ] {
+        filter = filter.add_directive(
+            format!("{module}=info")
+                .parse()
+                .expect("static directive parses"),
+        );
+    }
     filter
 }
 
@@ -66,6 +82,9 @@ mod tests {
             tracing::warn!(target: "chromiumoxide::handler", "WS Invalid message");
             tracing::error!(target: "chromiumoxide::handler", "WS Connection error");
             tracing::warn!(target: "browser::session", "worker warn passes");
+            tracing::trace!(target: "chromiumoxide::conn", "Sending a command");
+            tracing::debug!(target: "chromiumoxide::conn::raw_ws::parse_errors", "raw message");
+            tracing::trace!(target: "tungstenite::protocol::frame", "writing frame");
         });
         let bytes = buffer.0.lock().unwrap().clone();
         String::from_utf8(bytes).unwrap()
@@ -95,5 +114,19 @@ mod tests {
             out.contains("WS Invalid message"),
             "operator's explicit directive was overridden:\n{out}"
         );
+    }
+
+    #[test]
+    fn no_directive_prints_whole_messages() {
+        for asked in [
+            None,
+            Some("trace"),
+            Some("chromiumoxide=trace,tungstenite=trace"),
+        ] {
+            let out = captured(env_filter(asked));
+            for line in ["Sending a command", "raw message", "writing frame"] {
+                assert!(!out.contains(line), "{asked:?}:\n{out}");
+            }
+        }
     }
 }

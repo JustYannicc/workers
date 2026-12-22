@@ -12,6 +12,7 @@ pub mod events;
 pub mod functions;
 pub mod judge;
 pub mod logging;
+pub mod logins;
 pub mod manifest;
 pub mod native_ui;
 pub mod obscura;

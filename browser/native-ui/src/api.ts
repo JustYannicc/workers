@@ -259,12 +259,37 @@ export interface HandoffResolved {
   handoff_id: string
 }
 
+/** A saved login for the sign-in field that has the focus (browser/src/functions/logins.rs). */
+export interface SavedLogin {
+  id: string
+  title: string
+  username?: string
+  /** What it can fill; none for a reminder. */
+  parts: string[]
+  sign_in_with?: { provider: string; account?: string }
+}
+
+export interface FoundLogins {
+  /** False: no password manager is set up. */
+  provider?: boolean
+  form?: string
+  logins: SavedLogin[]
+  unavailable?: { code: string; message: string }
+}
+
+export interface FilledLogin {
+  submitted: boolean
+  needs_person?: string
+}
+
 // ── Calls ───────────────────────────────────────────────────────────────────
 
 /** Every call the app waits on (a list read, a new tab, a find…). */
 export const CALL_TIMEOUT_MS = 30_000
 /** navigate and history block until the page loads (the worker caps it at 30 s by default). */
 const LOAD_TIMEOUT = 45_000
+/** A sign-in goes through up to four forms. */
+const FILL_TIMEOUT = 90_000
 
 /**
  * Calls `browser::<fn>` with an explicit timeout, and settles at that
@@ -330,6 +355,9 @@ export const browser = {
     call<{ ok: boolean }>('act', { session_id: session, action: 'click', x, y, button }),
   handoffDone: (session: string, handoff: string) =>
     call<{ ok: boolean }>('handoff::confirm', { session_id: session, handoff_id: handoff }),
+  logins: (session: string) => call<FoundLogins>('logins::find', { session_id: session }),
+  fillLogin: (session: string, form: string, login: string) =>
+    call<FilledLogin>('logins::fill', { session_id: session, form, login }, FILL_TIMEOUT),
   chromiumStatus: () => call<ChromiumStatus>('chromium::status', {}),
   chromiumInstall: () => call<InstallResult>('chromium::install', {}),
 }
