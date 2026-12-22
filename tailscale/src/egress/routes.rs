@@ -48,6 +48,8 @@ pub struct RouteSummary {
     pub exit_nodes: Vec<String>,
     /// What the route does while its exit node is down.
     pub on_down: OnDown,
+    /// The worker keeps the route as it started with it until it restarts.
+    pub locked: bool,
     /// The route's SOCKS5 proxy on loopback (`socks5h`).
     pub proxy: String,
     /// The route's HTTP proxy on loopback, when it has one.
@@ -141,6 +143,7 @@ fn summary(egress: &Egress, name: &str, route: &RouteConfig) -> RouteSummary {
         route: name.to_string(),
         exit_nodes: route.exit_nodes.clone(),
         on_down: route.on_down,
+        locked: route.locked,
         proxy: format!("socks5h://127.0.0.1:{}", route.socks5_port),
         http_proxy: (route.http_port != 0).then(|| format!("http://127.0.0.1:{}", route.http_port)),
         wireguard_port: route.wireguard_port,
@@ -205,7 +208,7 @@ async fn store_settings(egress: &Egress, value: Value) -> Result<(), String> {
 fn unlocked(name: &str, route: &RouteConfig) -> Result<(), String> {
     if route.locked {
         return Err(format!(
-            "refused: route `{name}` is locked in this worker's settings, whoever calls"
+            "refused: route `{name}` is locked in the settings this worker runs with, whoever calls; a change to the lock counts from its next start"
         ));
     }
     Ok(())

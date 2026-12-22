@@ -391,7 +391,7 @@ mod tests {
 
     #[test]
     fn a_locked_route_stays_as_it_started_whatever_is_stored() {
-        let started = with_route("home", "sk1", 1055, true);
+        let started = with_route("home", "home-router", 1055, true);
         // Guard required or not: the route asks for it itself.
         for required in [true, false] {
             // Another exit node, and the lock taken off with it.
@@ -414,7 +414,7 @@ mod tests {
 
     #[test]
     fn a_route_that_is_not_locked_reloads() {
-        let started = with_route("home", "sk1", 1055, false);
+        let started = with_route("home", "home-router", 1055, false);
         let next = with_route("home", "server", 1055, true);
         let held = hold(&started, next.clone(), true).unwrap();
         assert_eq!(held.egress.routes, next.egress.routes);

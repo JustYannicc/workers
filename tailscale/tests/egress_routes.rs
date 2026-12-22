@@ -23,7 +23,7 @@ fn rig() -> Rig {
     config.egress.routes.insert(
         "home".into(),
         RouteConfig {
-            exit_nodes: vec!["sk1".into()],
+            exit_nodes: vec!["home-router".into()],
             socks5_port: 1055,
             http_port: 1056,
             wireguard_port: 41642,
@@ -318,6 +318,8 @@ async fn a_locked_route_is_not_set_chosen_or_removed() {
     let engine = snapshot(&rig);
     assert_eq!(engine.config, before, "nothing was saved");
     assert!(engine.secrets.is_empty(), "no key was stored");
+    let listed = routes::list(&rig.egress, ListInput {});
+    assert!(listed.routes[0].locked, "the list says so");
     // Another route is still free to come.
     routes::set(&rig.egress, set_input("office", None))
         .await

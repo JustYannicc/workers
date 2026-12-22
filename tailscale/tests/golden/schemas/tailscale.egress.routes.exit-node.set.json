@@ -470,6 +470,10 @@
         "description": "Its node has joined the tailnet (it keeps its identity, the key is not needed again).",
         "type": "boolean"
       },
+      "locked": {
+        "description": "The worker keeps the route as it started with it until it restarts.",
+        "type": "boolean"
+      },
       "on_down": {
         "allOf": [
           {
@@ -512,6 +516,7 @@
       "exit_nodes",
       "has_key",
       "joined",
+      "locked",
       "on_down",
       "proxy",
       "route",
