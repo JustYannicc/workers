@@ -7,10 +7,10 @@ import { z } from 'zod'
  * What "Approve always" covers, for each call that waits for a person. The
  * console grants it for one function in one chat, whatever its arguments, and
  * deleting the chat ends it. Deleting something is better asked every time,
- * which a deployment can set, and then the choice has no effect.
+ * which a deployment can set, and then the choice counts for this call alone.
  */
 const ENDS = 'It ends when you delete this chat.'
-const EACH_TIME = '“Approve always” may have no effect here: deleting can be set to ask every time.'
+const EACH_TIME = '“Approve always” may allow just this one call: deleting can be set to ask every time.'
 const ALWAYS: Record<string, string> = {
   'browser::act': `“Approve always” allows every click and all typing in this chat, on every page, also Send and Buy. ${ENDS}`,
   'browser::sessions::stop': `“Approve always” allows this chat to close any tab. ${ENDS}`,
