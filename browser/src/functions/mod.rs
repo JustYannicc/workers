@@ -3526,6 +3526,9 @@ fn register_logins_fill(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let filled =
                     crate::logins::fill(&client, &session, provider, &req.form, &req.login).await;
                 session.touch();
+                // The newest picture may be one from before the login was gone, and a page at
+                // rest sends no other.
+                sx.expect_fresh_frame(&session, true);
                 filled
             }
         })
@@ -4675,7 +4678,9 @@ fn register_frame(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     slot.as_ref()
                         .map(|l| (l.frame.clone(), l.seq, l.timestamp, l.width(), l.height()))
                 };
-                let taken = latest.as_ref().map(|(_, _, timestamp, ..)| *timestamp);
+                let taken = latest
+                    .as_ref()
+                    .map(|(frame, _, timestamp, ..)| crate::logins::taken_ms(frame, *timestamp));
                 crate::logins::guard_picture(&session, taken).await?;
                 let output = match latest {
                     Some((frame, seq, timestamp, width, height)) => {

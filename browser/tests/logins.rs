@@ -273,6 +273,15 @@ fn answer(path: &str, body: &str, other: &str) -> String {
              <form method=post action=/in><label>User <input id=u name=USER></label>\
              <label>Password <input id=p type=password name=PASSWORD></label><button>Sign in</button></form>",
         ),
+        // A form for the user alone, which is switched off while it is checked, beside a whole one.
+        "/beside" => page(
+            "<h1>Sign in</h1><form id=f><input id=a name=email type=email autocomplete=username>\
+             <button>Next</button></form><h1>Sign in</h1><form method=post action=/in>\
+             <input id=u name=user autocomplete=username><input id=p type=password name=password>\
+             <button>Sign in</button></form><script>f.addEventListener('submit', (e) => { \
+             e.preventDefault(); a.disabled = true })</script>",
+        ),
+        "/relay" => page(&BOTH.replace("/in", &format!("{other}/hidden"))),
         // Its password field has no name and no label, only its form.
         "/bare" => page(
             "<form id=f><button type=button>Menu</button><input id=u type=email aria-label=email \
@@ -291,7 +300,8 @@ fn answer(path: &str, body: &str, other: &str) -> String {
             "{BOTH}<input id=t><script>p.addEventListener('input', () => {{ t.value = p.value }})</script>"
         )),
         "/google" => page(&format!(
-            "{BOTH}<a id=g href=/with-google>Continue with Google</a>"
+            "{BOTH}<a id=g href=/with-google>Continue with Google</a>\
+             <footer><a href=/google-page>Google</a><a href=/facebook-page>Facebook</a></footer>"
         )),
         "/blank" => page(
             "<h1>Sign in</h1><form action=/in target=_blank><input id=u name=username autocomplete=username>\
@@ -856,7 +866,8 @@ async fn a_password_goes_into_the_one_field_that_is_surely_its_own() {
         eprintln!("skipping: `iii` or Chromium not available");
         return;
     };
-    let shop = site(String::new());
+    let other = site(String::new());
+    let shop = site(other.origin.clone());
     let vault = vault(&h.ws, &[&shop.origin], true);
     let person = connect(&h.ws, "browser:0f3a");
     let tab = Tab {
@@ -892,17 +903,49 @@ async fn a_password_goes_into_the_one_field_that_is_surely_its_own() {
     assert_eq!(posts().len(), 1);
     assert!(posts()[0].starts_with("POST /in ") && posts()[0].contains(PASSWORD));
 
-    // With the focus gone from both it is nobody's guess: nothing is released or typed.
+    // Also when the page has moved the focus to the other one since.
     tab.go(&at("/several")).await;
     tab.click("#u").await;
     let found = unlock().await;
-    tab.script("document.activeElement.blur()").await.unwrap();
+    tab.script("cu.focus()").await.unwrap();
+    let filled = tab.fill(&found["form"], "bare").await.expect("fill");
+    assert_eq!(filled["submitted"], true, "{filled}");
+    assert_eq!(posts().len(), 2);
+    assert!(posts()[1].starts_with("POST /in "));
+    // And when the page has drawn that form again, nothing is released or typed.
+    tab.go(&at("/several")).await;
+    tab.click("#u").await;
+    let found = unlock().await;
+    tab.script("document.forms[1].outerHTML += ''")
+        .await
+        .unwrap();
     vault.asked.lock().unwrap().clear();
     let filled = tab.fill(&found["form"], "bare").await.expect("fill");
-    assert_eq!(filled["needs_person"], "several_forms");
-    assert_eq!(filled["typed"], json!([]));
+    assert_eq!(filled["needs_person"], "page_changed");
     assert!(vault.asked.lock().unwrap().is_empty());
     assert_eq!(tab.script("cp.value + p.value").await.unwrap(), "");
+
+    // A form for the user alone is sent, and the site takes its time: the other form of the page
+    // is not its next step, and never gets the password.
+    tab.go(&at("/beside")).await;
+    tab.click("#a").await;
+    let found = unlock().await;
+    let filled = tab.fill(&found["form"], "bare").await.expect("fill");
+    assert_eq!(filled["typed"], json!(["username"]), "{filled}");
+    assert_eq!(filled["submitted"], false);
+    assert_eq!(tab.script("u.value + p.value").await.unwrap(), "");
+    assert_eq!(posts().len(), 2);
+
+    // The page a site posts the login to, on another origin, keeps it out of sight: no one reads it.
+    tab.go(&at("/relay")).await;
+    tab.click("#u").await;
+    let found = unlock().await;
+    let filled = tab.fill(&found["form"], "bare").await.expect("fill");
+    assert_eq!(filled["needs_person"], "code", "{filled}");
+    assert_eq!(
+        code(tab.script("document.forms[0].password.value").await),
+        "LOGIN_ON_PAGE"
+    );
 
     // A password field without any name in the one form there is.
     tab.go(&at("/bare")).await;
@@ -910,7 +953,7 @@ async fn a_password_goes_into_the_one_field_that_is_surely_its_own() {
     let found = unlock().await;
     let filled = tab.fill(&found["form"], "bare").await.expect("fill");
     assert_eq!(filled["submitted"], true, "{filled}");
-    assert_eq!(posts().len(), 2);
+    assert_eq!(posts().len(), 3);
 
     // A form that asks for more says why it gets nothing, before anything is unlocked.
     tab.go(&at("/more")).await;
@@ -925,7 +968,7 @@ async fn a_password_goes_into_the_one_field_that_is_surely_its_own() {
     let found = unlock().await;
     let filled = tab.fill(&found["form"], "bare").await.expect("fill");
     assert_eq!(filled["needs_person"], "typed_changed", "{filled}");
-    assert_eq!(posts().len(), 2);
+    assert_eq!(posts().len(), 3);
     assert_eq!(tab.script("p.value + t.value").await.unwrap(), "");
 
     // A login without a password presses the page's own button for its account.

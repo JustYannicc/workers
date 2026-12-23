@@ -406,6 +406,7 @@ function loginDetail(login: SavedLogin): string {
 /** What the person does with a login that has no password, where the page has no one button for it. */
 function reminder(login: SavedLogin): string {
   if (login.sign_in_with) return `${loginDetail(login)}: use that button on the page`
+  if (login.parts.includes('password')) return `${login.title} doesn't have everything this form asks for. Type it yourself`
   return `${login.title} has no password saved. Use the page's button for the account you sign in with`
 }
 

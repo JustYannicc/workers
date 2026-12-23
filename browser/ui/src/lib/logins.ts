@@ -91,14 +91,16 @@ export function loginDetail(login: SavedLogin): string {
   return `Sign in with ${provider}${account ? `, ${account}` : ''}`
 }
 
-/** A login that can only remind: it has no password, and the page no one button to press for it. */
+/** A login that can only remind: it lacks something the form asks for, and the page has no one button to press for it. */
 export const isReminder = (login: SavedLogin): boolean => !login.fills && !login.press
 
 /** What the person does with a login that can only remind. */
 export const reminder = (login: SavedLogin): string =>
   login.sign_in_with
     ? `${loginDetail(login)}: use that button on the page.`
-    : `${login.title} has no password saved. Use the page’s button for the account you sign in with, such as Google.`
+    : login.parts.includes('password')
+      ? `${login.title} doesn’t have everything this form asks for. Type it yourself.`
+      : `${login.title} has no password saved. Use the page’s button for the account you sign in with, such as Google.`
 
 const WHY: Record<string, string> = {
   page_changed: 'The page changed before anything was typed. Click the field and try again.',

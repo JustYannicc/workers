@@ -1623,6 +1623,8 @@ impl Session {
     /// viewport the worker set: a picture of the old size must never go out
     /// as a frame of the new one.
     async fn capture_frame(&self, quality: i64) -> Result<ScreencastFrameEvent, String> {
+        // What it shows is no older than this (`logins::taken_ms`).
+        let began = now_ms() as f64 / 1000.0;
         let metrics = self
             .page
             .execute(cdp_page::GetLayoutMetricsParams::default())
@@ -1703,7 +1705,7 @@ impl Session {
                 device_height: height,
                 scroll_offset_x: visual.page_x,
                 scroll_offset_y: visual.page_y,
-                timestamp: None,
+                timestamp: Some(cdp_network::TimeSinceEpoch::new(began)),
             },
             session_id: 0,
         };
@@ -3608,7 +3610,7 @@ impl Sessions {
     /// (the page may have changed); without it any frame of the current
     /// viewport will do (a viewer joining a running cast). A burst of
     /// restarts (a resize per animation step) checks once, after the last.
-    fn expect_fresh_frame(&self, session: &Arc<Session>, newer: bool) {
+    pub(crate) fn expect_fresh_frame(&self, session: &Arc<Session>, newer: bool) {
         if matches!(&session.backing, Backing::Shared(shared) if shared.engine == BrowserEngine::Lightpanda)
         {
             return;
@@ -5940,6 +5942,7 @@ async fn spawn_event_pumps(
                     continue;
                 };
                 last_push_ms = now_ms();
+                let taken = crate::logins::taken_ms(&event, last_push_ms);
                 // Offer it to the pusher (the console observes
                 // `browser::on-frame-event`); the in-memory slot stays as the
                 // seed for a fresh viewer's first paint.
@@ -5951,7 +5954,7 @@ async fn spawn_event_pumps(
                 let rec = s.recording.lock().await;
                 // The live view goes on while a login is typed; a file does not.
                 if let Some(recording) = rec.as_ref()
-                    && !s.login.is_private()
+                    && !s.login.pictured(Some(taken))
                 {
                     let _ = recording.tx.try_send(bytes);
                 }
