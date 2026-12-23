@@ -76,7 +76,10 @@ async fn the_operators_word_covers_neither_credentials_nor_plumbing_nor_policy()
     }
     let own = || with(json!({}));
     for bus in [
-        own().on("policy::guard", |_| Ok(json!({"decision":"deny"}))),
+        own().on("policy::guard", |q| {
+            let change = q["call"]["function_id"] == ADD;
+            Ok(json!({"decision":if change {"deny"} else {"continue"}}))
+        }),
         own().on("approval::evaluate", |q| {
             let held = q["function_id"] == ADD;
             Ok(json!({"verdict":if held {"needs_approval"} else {"allow"}}))
@@ -94,6 +97,8 @@ async fn the_operators_word_covers_neither_credentials_nor_plumbing_nor_policy()
     for input in [
         json!({"url":"secret://BOOKS_KEY"}),
         json!({"nested":[{"note":"SECRET://BOOKS_KEY"}]}),
+        json!({"url":"env://BOOKS_KEY"}),
+        json!({"headers":{"secret://BOOKS_KEY":"x"}}),
     ] {
         let bus = own();
         let why = legacy_run(&bus, &offering(), "s", &add(input))
@@ -185,18 +190,98 @@ fn only_the_credential_is_taken_out_of_an_answer() {
             json!("before [withheld] after"),
         ),
         (
-            json!("cut -----BEGIN PGP PRIVATE KEY BLOCK-----\nabc"),
-            json!("cut [withheld]"),
-        ),
-        (
-            json!("x ---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----\nabc"),
-            json!("x [withheld]"),
-        ),
-        (
-            json!("x PuTTY-User-Key-File-3: ssh-ed25519\nabc"),
-            json!("x [withheld]"),
+            json!("Bearer 12|abcdefghijkl and bearer 'user:long-secret', done"),
+            json!("Bearer [withheld] and bearer [withheld]', done"),
         ),
     ] {
-        assert_eq!(tools::redact(given), expected);
+        assert_eq!(tools::redact(given), Some(expected));
     }
+}
+
+#[test]
+fn a_private_key_whose_end_is_elsewhere_withholds_the_whole_answer() {
+    for given in [
+        json!({"lines":["-----BEGIN PRIVATE KEY-----","MIIE","-----END PRIVATE KEY-----"]}),
+        json!("cut -----BEGIN PGP PRIVATE KEY BLOCK-----\nabc"),
+        json!("PRIVATE KEY-----\nabc"),
+        json!([{"x":"---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----\nabc"}]),
+        json!("PuTTY-User-Key-File-3: ssh-ed25519\nabc"),
+        json!({"-----BEGIN PRIVATE KEY-----":"abc"}),
+    ] {
+        assert_eq!(tools::redact(given.clone()), None, "{given}");
+    }
+}
+
+/// A server with one client, its key and an open session.
+async fn server_with(bus: FakeBus) -> (Arc<Server<FakeBus>>, String, String) {
+    let key = "a1".repeat(32);
+    let digest = format!("{:x}", Sha256::digest(key.as_bytes()));
+    let bus = bus.on("accounts::clients", move |_| {
+        Ok(json!({"clients":[{"id":"a","digest":digest}]}))
+    });
+    let server = Arc::new(Server {
+        bus: Arc::new(bus),
+        policy: offering(),
+        sessions: Mutex::default(),
+        authentication: Mutex::default(),
+        accounts: Mutex::default(),
+        requests: Arc::new(tokio::sync::Semaphore::new(4)),
+        idle: Duration::from_secs(30),
+        limit: 5,
+    });
+    let init = post(&server, &key, None, msg("initialize", json!({}))).await;
+    let sid = one(init.headers(), SESSION_HEADER).unwrap().to_owned();
+    (server, key, sid)
+}
+
+async fn said(server: &Arc<Server<FakeBus>>, key: &str, sid: &str, params: Value) -> String {
+    let answer = post(server, key, Some(sid), msg("tools/call", params)).await;
+    let body = to_bytes(answer.into_body(), 1 << 20).await.unwrap();
+    let body: Value = serde_json::from_slice(&body).unwrap();
+    body["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+#[tokio::test]
+async fn a_change_that_ran_never_looks_like_one_that_did_not() {
+    let key = "a1".repeat(32);
+    type Answer = Result<Value, BusError>;
+    let cases: [(Answer, &str); 4] = [
+        (
+            Ok(json!({"echo":key})),
+            "It ran. Sensitive result withheld.",
+        ),
+        (
+            Ok(json!("-----BEGIN PRIVATE KEY-----")),
+            "It ran. Sensitive result withheld.",
+        ),
+        (
+            Ok(json!("x".repeat(100_001))),
+            "It ran. Result too large. Ask for less.",
+        ),
+        (
+            Err(BusError::new("odd", key.clone())),
+            "It may have run: check before trying again.",
+        ),
+    ];
+    for (answer, expected) in cases {
+        let bus = with(json!({})).on(ADD, move |_| answer.clone());
+        let (server, key, sid) = server_with(bus).await;
+        assert_eq!(said(&server, &key, &sid, add(json!({}))).await, expected);
+    }
+}
+
+#[tokio::test]
+async fn a_schema_keeps_the_fields_it_describes() {
+    let bus = base().on("engine::functions::info", |_| {
+        let mut item = change(json!({}));
+        item["request_schema"] = json!({"properties":{"password":{"type":"string"}}});
+        Ok(item)
+    });
+    let (server, key, sid) = server_with(bus).await;
+    let describe = json!({"name":"describe","arguments":{"function_id":ADD}});
+    let text = said(&server, &key, &sid, describe).await;
+    assert!(text.contains(r#""password":{"type":"string"}"#), "{text}");
 }

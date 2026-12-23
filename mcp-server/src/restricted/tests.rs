@@ -262,7 +262,7 @@ async fn credentials_stop_at_transport_and_sessions_require_the_same_active_acco
         sessions: Mutex::default(),
         authentication: Mutex::default(),
         accounts: Mutex::default(),
-        requests: tokio::sync::Semaphore::new(4),
+        requests: Arc::new(tokio::sync::Semaphore::new(4)),
         idle: Duration::from_secs(30),
         limit: 5,
     });
@@ -336,7 +336,7 @@ async fn a_guards_reason_is_cut_and_never_holds_the_bearer() {
             sessions: Mutex::default(),
             authentication: Mutex::default(),
             accounts: Mutex::default(),
-            requests: tokio::sync::Semaphore::new(4),
+            requests: Arc::new(tokio::sync::Semaphore::new(4)),
             idle: Duration::from_secs(30),
             limit: 5,
         });
@@ -577,7 +577,7 @@ async fn skills_ignore_project_overrides_disabled_files_and_ungranted_ids() {
         });
         fs::write(&seed, policy.to_string()).unwrap();
         let error = skills::load(&seed, &fixture(&bundle)).err().unwrap();
-        assert_eq!(error.to_string(), "skill outside the read map");
+        assert_eq!(error.to_string(), "skill of a worker that is not offered");
     }
     fs::remove_dir_all(root).unwrap();
 }

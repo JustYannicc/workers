@@ -454,7 +454,7 @@ III_ENGINE_HTTP_URL=http://127.0.0.1:3111/mcp \
 The BDD harness connects straight to the engine, so it runs in the mode
 `III_MCP_DANGEROUSLY_RUN_WITHOUT_RBAC` would select.
 
-## Restricted reads
+## Restricted mode
 
 Use `--restricted seed.yaml --bundle-sha256 <digest>` on Unix for a coding client that should only
 reach the functions you list, reads unless you say otherwise. This is an alternative transport in the same binary.
@@ -506,10 +506,12 @@ returns `{clients: [{id, digest}]}` for active clients only. The digest is
 the lowercase SHA-256 hex string of the ASCII bearer. Authentication runs
 on every request, including DELETE. A session belongs to the client id and
 digest that opened it. Revocation takes effect on the next fresh lookup (three-second timeout).
-In-flight reads can complete. An unavailable client list refuses access.
+In-flight calls can complete. An unavailable client list refuses access.
 Concurrent authentication attempts share a single lookup. Each account
 can occupy at most half the shared session limit, rounded up, and 16 of
-32 simultaneous requests. Two busy accounts can fill either pool. Apply
+128 simultaneous requests. A call keeps its place until it ends, up to
+`call_timeout_secs`, even when the client hangs up: a change under way is not
+undone by that. Past a limit a request gets 429. Apply
 connection and rate limits at the trusted proxy as well.
 The audit log records the account id, tool, known function id and outcome.
 Policies see an opaque per-session id. Use non-sensitive account ids.
@@ -555,14 +557,16 @@ access and administrative functions out of all lists. No `approval::` function
 can be in `calls`: a client must never decide on its own calls.
 
 In an answer, the value of a field named like a credential (`token`,
-`password`, `api_key` and similar), a bearer token and a private key are
-replaced by `[withheld]`. This is a backstop: it cannot detect arbitrary
-secrets in free text or prevent indirect calls made by an allowed function.
-An input to a read is refused when it holds a credential, and any input when
-it holds a `secret://` reference, which a worker would resolve.
+`password`, `api_key` and similar), a bearer token of eight characters or
+more and a private key are replaced by `[withheld]`. A private key whose end
+is not in the same string withholds the whole answer. This is a backstop: it
+cannot detect arbitrary secrets in free text or prevent indirect calls made by
+an allowed function. An input to a read is refused when it holds a credential,
+and any input when it holds a `secret://` or `env://` reference, which a worker
+would resolve.
 
 A failed call returns the function's own error code and message, with the same
-replacements. For a function in `calls` it also says that the call may have
+replacements. A worker can put a path or a host name in its message. For a function in `calls` it also says that the call may have
 run, since a lost answer does not mean that nothing happened.
 
 This mode supports a specific two-hook policy. The guard must observe

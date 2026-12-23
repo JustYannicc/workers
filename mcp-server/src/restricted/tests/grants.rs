@@ -204,7 +204,7 @@ async fn session_uses_the_current_grant_and_ignores_other_clients_bad_records() 
         sessions: Mutex::default(),
         authentication: Mutex::default(),
         accounts: Mutex::default(),
-        requests: tokio::sync::Semaphore::new(4),
+        requests: Arc::new(tokio::sync::Semaphore::new(4)),
         idle: Duration::from_secs(30),
         limit: 5,
     });

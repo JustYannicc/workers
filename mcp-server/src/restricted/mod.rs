@@ -79,7 +79,7 @@ struct Server<B> {
     policy: Policy,
     sessions: Mutex<HashMap<String, (Principal, Instant)>>,
     authentication: Mutex<Option<(Instant, Arc<Value>)>>,
-    requests: tokio::sync::Semaphore,
+    requests: Arc<tokio::sync::Semaphore>,
     accounts: Mutex<HashMap<String, std::sync::Weak<tokio::sync::Semaphore>>>,
     idle: Duration,
     limit: usize,
@@ -229,7 +229,10 @@ async fn endpoint<B: Bus + 'static>(
             slots
         })
     };
-    let (Ok(_local), Ok(_global)) = (account.try_acquire(), server.requests.try_acquire()) else {
+    let (Ok(local), Ok(global)) = (
+        account.try_acquire_owned(),
+        server.requests.clone().try_acquire_owned(),
+    ) else {
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     };
     let bytes =
@@ -314,48 +317,22 @@ async fn endpoint<B: Bus + 'static>(
         "mcp::status" => tools::status(server.bus.as_ref(), &server.policy).await,
         "tools/list" => tools::list(&server.policy, &grant),
         "tools/call" => {
-            let result = tools::run(
-                server.bus.as_ref(),
-                &server.policy,
-                &grant,
-                &session,
-                &rpc.params,
-            )
-            .await;
-            // Without its answer, a change must not look like one that failed.
-            let changed = rpc.params["name"] == "call"
-                && rpc.params["arguments"]["function_id"]
-                    .as_str()
-                    .is_some_and(|id| server.policy.calls.contains_key(id));
-            let ran = if changed { "It ran. " } else { "" };
-            let (text, error) = match result {
-                Ok(value) => {
-                    let text = tools::redact(value).to_string();
-                    if text.contains(token) {
-                        (format!("{ran}Sensitive result withheld."), true)
-                    } else if text.len() > 100_000 {
-                        (format!("{ran}Result too large. Ask for less."), true)
-                    } else {
-                        (text, false)
-                    }
+            // A client that hangs up ends its request, not a change already
+            // under way. So the call has a task of its own, which keeps its
+            // place among the limits and writes the audit line at its end.
+            let task = tokio::spawn({
+                let (server, token) = (server.clone(), token.to_owned());
+                async move {
+                    let answer = answer(&server, &principal, &grant, &session, &rpc.params, &token);
+                    let answer = answer.await;
+                    drop((local, global));
+                    answer
                 }
-                // A refusal can hold the guard's own words. Cut them last, so
-                // that no part of the bearer is left.
-                Err(reason) if reason.contains(token) => (tools::DENIED.to_string(), true),
-                Err(reason) => (reason.chars().take(500).collect(), true),
-            };
-            // Only the operator-supplied account id and manifest ids are
-            // safe to log. Unknown names and arbitrary input stay out.
-            let tool = rpc.params["name"]
-                .as_str()
-                .filter(|name| matches!(*name, "search" | "describe" | "skills" | "call"))
-                .unwrap_or("unknown");
-            let function = rpc.params["arguments"]["function_id"]
-                .as_str()
-                .filter(|id| server.policy.owner(id).is_some())
-                .unwrap_or_default();
-            tracing::info!(client_id=%principal.id,tool,function,error,"restricted tool request");
-            json!({"content":[{"type":"text","text":text}],"isError":error})
+            });
+            match task.await {
+                Ok(value) => value,
+                Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+            }
         }
         _ => {
             return Json(json_rpc_error(
@@ -367,6 +344,61 @@ async fn endpoint<B: Bus + 'static>(
         }
     };
     Json(json_rpc_success(id, value)).into_response()
+}
+
+/// The result of one tool, as a client may see it, with its audit line.
+async fn answer<B: Bus>(
+    server: &Server<B>,
+    principal: &Principal,
+    grant: &Grant,
+    session: &str,
+    params: &Value,
+    token: &str,
+) -> Value {
+    let result = tools::run(server.bus.as_ref(), &server.policy, grant, session, params).await;
+    let id = params["arguments"]["function_id"].as_str();
+    // Without its answer, a change must not look like one that failed.
+    let called = params["name"] == "call";
+    let changed = called && id.is_some_and(|id| server.policy.calls.contains_key(id));
+    let withheld = |what: &str| {
+        let ran = if changed { "It ran. " } else { "" };
+        (format!("{ran}{what}"), true)
+    };
+    let (text, error) = match result {
+        Ok(value) => {
+            // Schemas and instructions name fields such as `password`.
+            let value = if called {
+                tools::redact(value)
+            } else {
+                Some(value)
+            };
+            match value.map(|value| value.to_string()) {
+                Some(text) if text.contains(token) => withheld("Sensitive result withheld."),
+                Some(text) if text.len() > 100_000 => withheld("Result too large. Ask for less."),
+                Some(text) => (text, false),
+                None => withheld("Sensitive result withheld."),
+            }
+        }
+        // The reason can hold words of the guard or the function. Cut them
+        // last, so that no part of the bearer is left.
+        Err(reason) if reason.contains(token) => {
+            let known = [tools::MAY_HAVE_RUN, tools::FAILED];
+            let said = known.into_iter().find(|said| reason.starts_with(said));
+            (said.unwrap_or(tools::DENIED).to_string(), true)
+        }
+        Err(reason) => (reason.chars().take(500).collect(), true),
+    };
+    // Only the operator-supplied account id and manifest ids are safe to
+    // log. Unknown names and arbitrary input stay out.
+    let tool = params["name"]
+        .as_str()
+        .filter(|name| matches!(*name, "search" | "describe" | "skills" | "call"))
+        .unwrap_or("unknown");
+    let function = id
+        .filter(|id| server.policy.owner(id).is_some())
+        .unwrap_or_default();
+    tracing::info!(client_id=%principal.id,tool,function,error,"restricted tool request");
+    json!({"content":[{"type":"text","text":text}],"isError":error})
 }
 
 /// Only the verified, in-memory snapshot can be served.
@@ -416,7 +448,8 @@ pub async fn serve(
         sessions: Mutex::default(),
         authentication: Mutex::default(),
         accounts: Mutex::default(),
-        requests: tokio::sync::Semaphore::new(32),
+        // A call can take minutes: room for eight busy accounts.
+        requests: Arc::new(tokio::sync::Semaphore::new(128)),
         idle: Duration::from_secs(cfg.session_idle_ttl_secs),
         limit: cfg.max_sessions,
     });

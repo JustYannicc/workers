@@ -181,7 +181,7 @@ mod bundle {
         let mut policy: Policy = serde_yaml_ng::from_slice(&seed)?;
         let workers = policy
             .offered()
-            .map(|(_, owner)| owner)
+            .map(|(_, owner)| owner.clone())
             .collect::<BTreeSet<_>>();
         for (id, _, bytes) in snapshot {
             ensure!(

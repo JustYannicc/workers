@@ -16,6 +16,8 @@ const HELD: &str =
 const INFO: &str = "engine::functions::info";
 const PRE: &str = "harness::hook::on-pre-call";
 const WITHHELD: &str = "[withheld]";
+pub(super) const MAY_HAVE_RUN: &str = "It may have run: check before trying again.";
+pub(super) const FAILED: &str = "Failed or timed out.";
 
 /// Text from elsewhere as one line without control characters.
 fn one_line(text: &str) -> String {
@@ -47,15 +49,11 @@ fn refused(guard: &Value) -> Refusal {
 /// Why a function gave no result. Its own words help a client correct its
 /// input. After a change, trying again could do it twice.
 fn failed(error: &BusError, may_change: bool) -> Refusal {
-    let why = redact(json!(one_line(&format!(
-        "{}: {}",
-        error.code, error.message
-    ))));
-    let why = why.as_str().unwrap_or_default();
-    if may_change {
-        format!("It may have run: check before trying again. {why}").into()
-    } else {
-        format!("Failed or timed out. {why}").into()
+    let said = if may_change { MAY_HAVE_RUN } else { FAILED };
+    let why = one_line(&format!("{}: {}", error.code, error.message));
+    match redact(json!(why)).as_ref().and_then(Value::as_str) {
+        Some(why) => format!("{said} {why}").into(),
+        None => said.into(),
     }
 }
 
@@ -147,50 +145,61 @@ pub(super) fn sensitive(v: &Value) -> bool {
     }
 }
 
-/// A `secret://` reference names a secret that a worker would resolve, so a
-/// client could have it sent somewhere of its choosing.
+/// A `secret://` or `env://` reference names a secret that a worker would
+/// resolve, so a client could have it sent somewhere of its choosing.
 fn refers_to_secret(v: &Value) -> bool {
+    let named = |s: &str| {
+        let s = s.to_ascii_lowercase();
+        s.contains("secret://") || s.contains("env://")
+    };
     match v {
-        Value::Object(m) => m.values().any(refers_to_secret),
+        Value::Object(m) => m.iter().any(|(k, v)| named(k) || refers_to_secret(v)),
         Value::Array(a) => a.iter().any(refers_to_secret),
-        Value::String(s) => s.to_ascii_lowercase().contains("secret://"),
+        Value::String(s) => named(s),
         _ => false,
     }
 }
 
 /// An answer without the credentials in it: the value of a field named like
-/// one, a bearer and a private key. The rest of the answer stays, since a
-/// message or a file that mentions one is still worth reading.
-pub(super) fn redact(v: Value) -> Value {
+/// one, a bearer and a private key. The rest stays, since a message or a file
+/// that mentions one is still worth reading. `None` when a private key starts
+/// and its end is not in the same text: the rest of it can be anywhere.
+pub(super) fn redact(v: Value) -> Option<Value> {
     static BEARER: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?i)\b(bearer)\s+[a-z0-9._~+/=-]{16,}").unwrap());
+        LazyLock::new(|| Regex::new(r#"(?i)\b(bearer)\s+["']?[^\s"'<>\\,]{8,}"#).unwrap());
     static KEY: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
             r"(?s)-{4,5} ?BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)? ?-{4,5}",
-            r".*?(?:-{4,5} ?END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)? ?-{4,5}|\z)",
-            r"|PuTTY-User-Key-File-.*\z",
+            r".*?-{4,5} ?END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)? ?-{4,5}",
         ))
         .unwrap()
     });
+    let holds_key = |s: &str| PRIVATE_KEYS.iter().any(|header| s.contains(header));
     match v {
         Value::Object(m) => m
             .into_iter()
             .map(|(k, v)| {
                 let empty = matches!(v, Value::Null | Value::Bool(_)) || v == "";
-                let v = if credential_name(&k) && !empty {
-                    json!(WITHHELD)
+                if holds_key(&k) {
+                    None
+                } else if credential_name(&k) && !empty {
+                    Some((k, json!(WITHHELD)))
                 } else {
-                    redact(v)
-                };
-                (k, v)
+                    Some((k, redact(v)?))
+                }
             })
-            .collect(),
-        Value::Array(a) => a.into_iter().map(redact).collect(),
+            .collect::<Option<serde_json::Map<_, _>>>()
+            .map(Value::Object),
+        Value::Array(a) => a
+            .into_iter()
+            .map(redact)
+            .collect::<Option<Vec<_>>>()
+            .map(Value::Array),
         Value::String(s) => {
-            let s = BEARER.replace_all(&s, format!("$1 {WITHHELD}"));
-            json!(KEY.replace_all(&s, WITHHELD))
+            let s = KEY.replace_all(&s, WITHHELD);
+            (!holds_key(&s)).then(|| json!(BEARER.replace_all(&s, format!("$1 {WITHHELD}"))))
         }
-        other => other,
+        other => Some(other),
     }
 }
 
@@ -473,7 +482,7 @@ pub(super) async fn run<B: Bus>(
         .as_str()
         .is_some_and(|id| policy.calls.contains_key(id));
     if refers_to_secret(args) || (!operator_call && sensitive(args)) {
-        return Err("The input holds a credential or a secret:// reference. Nothing ran.".into());
+        return Err("The input holds a credential or a reference to a secret. Nothing ran.".into());
     }
     match params["name"].as_str() {
         Some("search") => r.search(args).await,

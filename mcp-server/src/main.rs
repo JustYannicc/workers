@@ -38,7 +38,7 @@ struct Cli {
     #[arg(long)]
     url: Option<String>,
 
-    /// Serve only authenticated, policy-checked reads on loopback. Requires RBAC.
+    /// Serve only the functions a policy lists, to authenticated clients on loopback. Requires RBAC.
     #[arg(long, value_name = "POLICY", requires = "bundle_sha256")]
     restricted: Option<std::path::PathBuf>,
 
