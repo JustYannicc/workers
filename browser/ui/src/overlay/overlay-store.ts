@@ -81,17 +81,22 @@ export function browserPageShows(sessionId: string | null): () => void {
   }
 }
 
-/** A session started: it lands on top. */
+/** A session started: it lands on top, but under the tabs that wait for a
+ * person, whose button only the front card shows. */
 export function showBrowserOverlay(sessionId: string): void {
-  if ([...pages.values()].includes(sessionId)) return
-  if (order[order.length - 1] === sessionId) return
-  set([...order.filter((id) => id !== sessionId), sessionId])
+  if (order.includes(sessionId) || [...pages.values()].includes(sessionId)) return
+  const waiting = new Set(waitingHandoffs().map((h) => h.session_id))
+  const next = [...order]
+  let at = next.length
+  while (!waiting.has(sessionId) && at > 0 && waiting.has(next[at - 1])) at -= 1
+  next.splice(at, 0, sessionId)
+  set(next)
 }
 
 /** The user picked a card from the deck: it comes to the front. */
 export function bringBrowserOverlayToFront(sessionId: string): void {
-  if (!order.includes(sessionId)) return
-  showBrowserOverlay(sessionId)
+  if (!order.includes(sessionId) || order[order.length - 1] === sessionId) return
+  set([...order.filter((id) => id !== sessionId), sessionId])
 }
 
 /** Drop the card for this session (hidden, expanded, or stopped). */

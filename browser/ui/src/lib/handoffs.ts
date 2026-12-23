@@ -129,9 +129,19 @@ export function useWaitingHandoffs(host: Host): readonly WaitingHandoff[] {
     fnId: 'iii::browser-ui::handoff-stopped',
     onEvent: tabStopped,
   })
-  // What was asked before anyone listened here.
+  // What was asked before anyone listened here, or while a locked phone or a
+  // lost connection kept the events away.
   useEffect(() => {
-    readBrowserSessions(host.iii).catch(() => {})
+    const read = () => {
+      if (!document.hidden) readBrowserSessions(host.iii).catch(() => {})
+    }
+    read()
+    document.addEventListener('visibilitychange', read)
+    window.addEventListener('online', read)
+    return () => {
+      document.removeEventListener('visibilitychange', read)
+      window.removeEventListener('online', read)
+    }
   }, [host])
   return all
 }

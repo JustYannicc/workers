@@ -3,7 +3,7 @@ import { watchInView } from './on-screen'
 
 describe('watchInView', () => {
   it('follows a column that is swiped off the screen and back, until it ends', () => {
-    let tell: (entries: { isIntersecting: boolean }[]) => void = () => {}
+    let tell: (entries: { isIntersecting: boolean; intersectionRatio: number }[]) => void = () => {}
     let watched: Element | null = null
     class Fake {
       constructor(callback: typeof tell) {
@@ -16,14 +16,17 @@ describe('watchInView', () => {
         watched = null
       }
     }
+    const at = (intersectionRatio: number) => ({ isIntersecting: true, intersectionRatio })
     const el = {} as Element
     const seen: boolean[] = []
     const end = watchInView(el, (inView) => seen.push(inView), Fake)
     expect(watched).toBe(el)
-    tell([{ isIntersecting: true }])
-    tell([{ isIntersecting: true }, { isIntersecting: false }])
-    tell([{ isIntersecting: true }])
-    expect(seen).toEqual([true, false, true])
+    tell([at(1)])
+    tell([at(0.4), { isIntersecting: false, intersectionRatio: 0 }])
+    tell([at(1)])
+    // One swipe away: it still touches the edge of the screen.
+    tell([at(0)])
+    expect(seen).toEqual([true, false, true, false])
     end()
     expect(watched).toBeNull()
   })

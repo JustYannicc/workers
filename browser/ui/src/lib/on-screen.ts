@@ -1,14 +1,20 @@
 import { useEffect, useState } from 'react'
 
 type ObserverClass = new (
-  callback: (entries: readonly { isIntersecting: boolean }[]) => void,
+  callback: (entries: readonly { intersectionRatio: number }[]) => void,
+  options: { threshold: number },
 ) => { observe(el: Element): void; disconnect(): void }
 
 const observerClass = () =>
   (globalThis as { IntersectionObserver?: ObserverClass }).IntersectionObserver
 
+/** Less of it than this in view is none. */
+const SOME = 0.01
+
 /** Tells `changed` whether any of `el` is in view, now and whenever that
- * changes; true where it cannot be known. Returns what ends it. */
+ * changes; true where it cannot be known. Returns what ends it. A column one
+ * swipe away touches the screen's edge, which `isIntersecting` counts as in
+ * view: only area does here. */
 export function watchInView(
   el: Element,
   changed: (inView: boolean) => void,
@@ -18,10 +24,13 @@ export function watchInView(
     changed(true)
     return () => {}
   }
-  const observer = new Observer((entries) => {
-    const last = entries[entries.length - 1]
-    if (last) changed(last.isIntersecting)
-  })
+  const observer = new Observer(
+    (entries) => {
+      const last = entries[entries.length - 1]
+      if (last) changed(last.intersectionRatio >= SOME)
+    },
+    { threshold: SOME },
+  )
   observer.observe(el)
   return () => observer.disconnect()
 }

@@ -89,6 +89,15 @@ describe('browser overlay store', () => {
     expect(browserOverlaySessions()).toEqual(['s2', 's1', 's3'])
   })
 
+  it('a tab opened later does not bury one that waits, and a picked card still comes first', () => {
+    ask('s1', 'h1')
+    showBrowserOverlay('s2')
+    showBrowserOverlay('s3')
+    expect(browserOverlaySessions()).toEqual(['s2', 's3', 's1'])
+    bringBrowserOverlayToFront('s2')
+    expect(browserOverlaySessions()).toEqual(['s3', 's1', 's2'])
+  })
+
   it('a request the page leaves unanswered gets its card back, whichever tab it is on', () => {
     showBrowserOverlay('s1')
     ask('s1', 'h1')
