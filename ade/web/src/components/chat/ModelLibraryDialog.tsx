@@ -1,9 +1,9 @@
 import {
   ArrowLeft,
-  Check,
   GripVertical,
   Plus,
   Search,
+  Star,
   X,
 } from '@iii-workers/icons'
 import { motion, useReducedMotion } from 'motion/react'
@@ -31,13 +31,7 @@ import {
   discoveryBlocksModels,
   type ProviderListEntry,
 } from '@/lib/models-catalog'
-import {
-  isPinned,
-  PINNED_MODELS_MAX,
-  type PinnedModel,
-  pinModel,
-  unpinModel,
-} from '@/lib/pinned-models'
+import { isPinned, type PinnedModel, pinModel } from '@/lib/pinned-models'
 import { accountOf } from '@/lib/provider-accounts'
 import { connectionKindOf } from '@/lib/provider-connection'
 import { bundledProviderMark } from '@/lib/provider-marks'
@@ -71,7 +65,10 @@ interface ModelLibraryDialogProps {
   providers: ProviderListEntry[]
   pinned: PinnedModel[]
   thinkingLevel: ThinkingLevel
+  /** The favorites in a new order, or with a model dropped among them. */
   onPinnedChange: (next: PinnedModel[]) => void
+  /** Star a model, or take its star away. */
+  onToggleFavorite: (id: ModelId, effort: ThinkingLevel) => void
   disabled?: boolean
   /** The page the dialog opens on (⌘K opens a provider's settings directly). */
   initialView?: LibraryView
@@ -121,13 +118,14 @@ function providerColumns(
 }
 
 /**
- * The library behind the quick menu's All models: the five pinned slots
- * across the top (the first is the default; putting a model there makes the
- * next chat start on it, then new chats follow the last chat's model; they stay
+ * The library behind the quick menu's Manage models: the favorites across
+ * the top (the first is the default; putting a model there makes the next
+ * chat start on it, then new chats follow the last chat's model; they stay
  * stuck to the top while the catalog scrolls, so every drag ends on screen),
- * every provider's catalog in columns below. Drag a model onto a slot to pin it there, drag
- * a slot onto another to reorder, drag a slot down into the library (or
- * click its X) to unpin; a click on a library row pins or unpins it too.
+ * every provider's catalog in columns below. Drag a model onto a favorite to
+ * star it there, drag a favorite onto another to reorder, drag one down into
+ * the library (or click its X) to take its star; a click on a library row
+ * stars or unstars it too.
  * A provider that still needs setup offers its configuration in place.
  */
 export function ModelLibraryDialog({
@@ -139,6 +137,7 @@ export function ModelLibraryDialog({
   pinned,
   thinkingLevel,
   onPinnedChange,
+  onToggleFavorite,
   disabled,
   initialView,
   initialQuery,
@@ -172,7 +171,7 @@ export function ModelLibraryDialog({
   const guard = useUnsavedGuard()
 
   // A drag ends somewhere this dialog may not hear about: outside the
-  // window, on a slot whose source card just unmounted (it was unpinned by
+  // window, on a slot whose source card just unmounted (it lost its star by
   // the drop), with Escape. The window hears all of them, so the
   // highlight and the faded source never outlive the drag.
   useEffect(() => {
@@ -237,10 +236,8 @@ export function ModelLibraryDialog({
           aria-pressed={pinnedHere}
           title={
             pinnedHere
-              ? `Unpin ${label}`
-              : full
-                ? `Pin ${label} in place of the last pin`
-                : `Pin ${label}`
+              ? `Remove ${label} from favorites`
+              : `Add ${label} to favorites`
           }
           onClick={() => togglePin(option.id)}
           className="flex h-full min-w-0 flex-1 items-center gap-2 text-left text-sm text-ink disabled:cursor-default"
@@ -255,9 +252,13 @@ export function ModelLibraryDialog({
               className="mr-auto"
             />
           ) : null}
-          {pinnedHere ? (
-            <Check className="size-4 shrink-0 text-ink" aria-hidden />
-          ) : null}
+          <Star
+            className={cn(
+              'ml-auto size-4 shrink-0',
+              pinnedHere ? 'text-warn' : 'text-ink-ghost',
+            )}
+            aria-hidden
+          />
         </Pressable>
         <GripVertical
           className="size-4 shrink-0 text-ink-ghost @max-md:hidden"
@@ -310,22 +311,15 @@ export function ModelLibraryDialog({
     setOverSlot(null)
     if (!id || !isPinned(pinned, id)) return
     event.preventDefault()
-    onPinnedChange(unpinModel(pinned, id))
+    onToggleFavorite(id, effortFor(id))
   }
   const togglePin = (id: ModelId) => {
     if (disabled) return
-    onPinnedChange(
-      isPinned(pinned, id)
-        ? unpinModel(pinned, id)
-        : pinModel(pinned, { id, effort: effortFor(id) }),
-    )
+    onToggleFavorite(id, effortFor(id))
   }
 
-  const slots: Array<PinnedModel | null> = Array.from(
-    { length: PINNED_MODELS_MAX },
-    (_, index) => pinned[index] ?? null,
-  )
-  const full = pinned.length >= PINNED_MODELS_MAX
+  // One card per favorite, then an empty one to drop the next model on.
+  const slots: Array<PinnedModel | null> = [...pinned, null]
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
@@ -352,14 +346,14 @@ export function ModelLibraryDialog({
               <DialogHeader className="min-w-[min(100%,24rem)] flex-1">
                 <DialogTitle>Models</DialogTitle>
                 <DialogDescription>
-                  Pin up to five models for the quick menu.{' '}
+                  Star the models you use: the model menu lists them first.{' '}
                   {/* Touch has no drag: a narrow dialog says what a tap does. */}
                   <span className="@max-md:hidden">
                     Drag to arrange them. A new chat starts on your last
                     chat&apos;s model, or the first one here.
                   </span>
                   <span className="@md:hidden">
-                    Tap a model to pin or unpin it.
+                    Tap a model to add it or take it out.
                   </span>
                 </DialogDescription>
               </DialogHeader>
@@ -423,7 +417,8 @@ export function ModelLibraryDialog({
               className="min-h-0 flex-1 overflow-y-auto px-6 pb-6 @max-md:px-4"
               onScroll={onCatalogScroll}
             >
-              {/* The slots stay put while the catalog scrolls under them:
+              {/* The favorites stay put while the catalog scrolls under them
+ (two rows of them, the rest scroll):
  a model found far down a long column is still one drag
  up to a slot that is on screen. The sticky block wears
  the dialog's own surface, full-bleed, so the rows pass
@@ -436,15 +431,15 @@ export function ModelLibraryDialog({
                   'sticky top-0 z-10 -mx-6 bg-dialog-surface px-6 pt-4 pb-4',
                   /* Narrow: five tall cards would fill the screen and leave
                      the catalog a sliver, and touch cannot drag anyway, so
-                     the pins are a short list that scrolls away. */
+                     the favorites are a short list that scrolls away. */
                   '@max-md:static @max-md:-mx-4 @max-md:px-4',
                   scrolled &&
                     'shadow-[0_1px_0_var(--color-edge)] @max-md:shadow-none',
                 )}
               >
                 <ul
-                  aria-label="pinned models"
-                  className="grid grid-cols-1 gap-2 @md:grid-cols-3 @md:gap-3 @3xl:grid-cols-5"
+                  aria-label="favorite models"
+                  className="grid grid-cols-1 gap-2 @md:max-h-68 @md:grid-cols-3 @md:gap-3 @md:overflow-y-auto @3xl:grid-cols-5"
                 >
                   {slots.map((slot, index) => {
                     const option = slot ? optionsById.get(slot.id) : undefined
@@ -483,7 +478,7 @@ export function ModelLibraryDialog({
                           !slot && '@max-md:hidden',
                         )}
                       >
-                        {/* The card is what moves: a pin that changes slot
+                        {/* The card is what moves: a favorite that changes place
  slides to its new place. */}
                         <motion.div
                           layoutId={slot ? `pinned-${slot.id}` : undefined}
@@ -498,7 +493,7 @@ export function ModelLibraryDialog({
                           }}
                           className={cn(
                             'group absolute inset-0 flex flex-col items-center justify-center gap-1.5 rounded-xl p-3 text-center transition-colors',
-                            // Narrow: one row (mark, name, effort, Default, unpin).
+                            // Narrow: one row (mark, name, effort, Default, remove).
                             '@max-md:flex-row @max-md:justify-start @max-md:gap-3 @max-md:rounded-lg @max-md:py-0 @max-md:pr-1.5 @max-md:pl-3 @max-md:text-left',
                             slot
                               ? 'cursor-grab bg-panel-raised border border-border active:cursor-grabbing dark:border-edge'
@@ -507,7 +502,7 @@ export function ModelLibraryDialog({
                             slot && dragId === slot.id && 'opacity-50',
                           )}
                         >
-                          {index === 0 ? (
+                          {slot && index === 0 ? (
                             <span
                               className={cn(
                                 eyebrowClassName,
@@ -551,17 +546,13 @@ export function ModelLibraryDialog({
                                 className="max-w-full text-xs @max-md:hidden"
                               />
                               {!disabled ? (
-                                // Unpin shows on the slot's hover or when the
+                                // Remove shows on the slot's hover or when the
                                 // keyboard lands on it.
                                 <span className="absolute top-1.5 right-1.5 flex opacity-0 transition-opacity group-hover:opacity-100 has-focus-visible:opacity-100 @max-md:static @max-md:order-4 @max-md:opacity-100">
                                   <IconButton
-                                    label={`Unpin ${formatModelLabel(option.label)}`}
+                                    label={`Remove ${formatModelLabel(option.label)} from favorites`}
                                     size="sm"
-                                    onClick={() =>
-                                      onPinnedChange(
-                                        unpinModel(pinned, slot.id),
-                                      )
-                                    }
+                                    onClick={() => togglePin(slot.id)}
                                   >
                                     <X className="size-4" aria-hidden />
                                   </IconButton>

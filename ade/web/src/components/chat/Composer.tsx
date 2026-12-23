@@ -1333,6 +1333,7 @@ export function Composer({
       disabled={optionsDisabled}
       selected={model}
       options={modelOptions}
+      harness={harness}
       loading={catalogLoading}
       providers={modelProviders}
       openRequest={modelPickerOpenRequest}
@@ -1687,6 +1688,7 @@ export function Composer({
         onOpenChange={setMobileSettingsOpen}
         model={model}
         modelOptions={modelOptions}
+        harness={harness}
         catalogLoading={catalogLoading}
         permissionMode={permissionMode}
         permissionModeLoading={permissionModeLoading}

@@ -13,6 +13,11 @@
 
 ### Added
 
+- **A star on every model.** A click on it adds the model to the favorites or takes it out, in the
+  model menu, its search, the phone's list and Manage models. There is no limit of five any more, and
+  the phone's list shows the favorites first. A favorite belongs to the harness it was starred in; the
+  ones you already have stay, in every harness that offers the model. Until you star something the menu
+  opens on all models instead of five it picked itself.
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
   was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
   Open a new chat to change things." (session metadata `held_to_reads`, the

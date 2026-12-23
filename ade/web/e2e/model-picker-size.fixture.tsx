@@ -46,6 +46,16 @@ const providers = [
   },
 ]
 
+// Favorites from before they had a harness; `?stars=none` starts without any.
+if (new URLSearchParams(window.location.search).get('stars') !== 'none') {
+  localStorage.setItem(
+    'iii-chat-pinned-models',
+    JSON.stringify(
+      options.slice(0, 5).map(({ id }) => ({ id, effort: 'default' })),
+    ),
+  )
+}
+
 function Fixture() {
   const [value, setValue] = useState('acme::model-1')
   const [effort, setEffort] = useState<ThinkingLevel>('medium')

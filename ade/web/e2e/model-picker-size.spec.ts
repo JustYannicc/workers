@@ -199,6 +199,59 @@ test('opening All models scrolls the list, not the picker', async ({
   ).toBeInViewport({ ratio: 1 })
 })
 
+test('starring leaves the row under the pointer where it is', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 900 })
+  await openPicker(page, '?stars=none')
+  const box = await boxOf(page, DESKTOP_BOX)
+  // Nothing is starred: All models is open, and the list is at its top.
+  for (const id of ['acme::model-2', 'acme::model-5', 'borealis::model-3']) {
+    const row = page.locator(`[data-model-row="all:${id}"]`)
+    const star = row.locator('xpath=..').locator('[data-model-star]')
+    await star.scrollIntoViewIfNeeded()
+    await star.hover()
+    const before = await row.boundingBox()
+    await star.click()
+    await expect(star).toHaveAttribute('data-model-star', 'on')
+    await expect(page.locator(`[data-model-row="fav:${id}"]`)).toHaveCount(1)
+    expect(await boxOf(page, DESKTOP_BOX)).toEqual(box)
+    expect(await row.boundingBox()).toEqual(before)
+    await star.click()
+    await expect(page.locator(`[data-model-row="fav:${id}"]`)).toHaveCount(0)
+    expect(await row.boundingBox()).toEqual(before)
+    await star.click()
+  }
+})
+
+test('starring does not scroll back to the current model', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 })
+  await openPicker(page, '?stars=none')
+  // Across the row to its star, as a hand does: the row is highlighted. The
+  // chat's model is at the top of the list, out of view.
+  const row = page.locator('[data-model-row="all:cobalt::model-2"]')
+  await row.scrollIntoViewIfNeeded()
+  await row.hover()
+  const before = await row.boundingBox()
+  const star = row.locator('xpath=..').locator('[data-model-star]')
+  await star.click()
+  await expect(star).toHaveAttribute('data-model-star', 'on')
+  await boxOf(page, DESKTOP_BOX)
+  expect(await row.boundingBox()).toEqual(before)
+  // By keyboard: the star keeps the focus and both keys work on it.
+  for (const [key, state] of [
+    ['Enter', 'off'],
+    ['Space', 'on'],
+  ]) {
+    await page.keyboard.press(key)
+    await expect(star).toHaveAttribute('data-model-star', state)
+    await expect(star).toBeFocused()
+    await boxOf(page, DESKTOP_BOX)
+    expect(await row.boundingBox()).toEqual(before)
+  }
+  await expect(page.locator(DESKTOP_BOX)).toBeVisible()
+})
+
 test('the picker opens at one size whatever effort the model takes', async ({
   page,
 }) => {

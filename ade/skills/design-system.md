@@ -187,22 +187,23 @@ for the same family tell apart), the agent, memory and permission pickers; then 
 actions, the `+` attach button and send on the right. The model menu (`PinnedModelMenu`) is a
 400px shadcn-canon popover of one height on every page (lists scroll inside it, so it never
 resizes or moves while open): a search over the whole catalog, the favorites
-(up to five starred models, `lib/pinned-models`; motion `Reorder` on the grip, so the list
+(the starred models, as many as the person likes, each a harness plus a model,
+`lib/pinned-models`; motion `Reorder` on the grip, so the list
 slides as a row is dragged; the current one checked; each with the effort it was last used
 at; the first is what a new chat starts on), the reasoning-effort slider for the current
 model (`ReasoningEffortSlider`, stacked: label and value above a full-width track, the
 model's own levels named under it, the current one in ink — a model with one level shows
 "Fixed for this model"), and a footer with All models and Add provider. All models opens the
-library dialog (`ModelLibraryDialog`): five slots across the top (the first is badged Default
+library dialog (`ModelLibraryDialog`): the favorites across the top (the first is badged Default
 and is what a new chat starts on; the row is sticky, so it stays in view while the long
 catalog columns scroll under it and a drag always ends on screen), the providers' catalogs in
 columns below with drag-and-drop or click to pin, and a dashed Configure card for a provider that still needs
 setup. Typing a filter turns the list into the matching models grouped under the provider's
 mark and `display_name`, with a Configure link per provider. Every row carries a star
-(`Star`, filled for a favorite, hollow and revealed on hover otherwise) as its own button
-beside the select button, so starring never selects and selecting never stars; a sixth star
-does not swap a favorite out — it shows a `role="status"` notice naming the five-of-five
-limit. Add provider and Configure push the picker's provider pages into the same popover
+(`FavoriteStar`, `text-warn` for a favorite, `ink-ghost` and revealed on hover otherwise,
+always shown on touch) as its own button beside the select button, so starring never selects
+and selecting never stars. Starring keeps the row under the pointer where it is. Add provider
+and Configure push the picker's provider pages into the same popover
 (the sheet does the same); the effort chord `⌘⇧/` still cycles levels from the composer. Provider marks take a brand tint from `lib/provider-brand` (Anthropic
 terracotta, Codex purple, Copilot blue); brands whose mark is black keep the ink. Do not pair
 `ring-edge` with `ring-dashed`: tailwind-merge drops the colour and the ring turns ink —

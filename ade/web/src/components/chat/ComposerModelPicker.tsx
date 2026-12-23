@@ -5,6 +5,8 @@ import { ModelPicker } from './ModelPicker'
 
 interface ComposerModelPickerProps
   extends Omit<ComposerModelsHost, 'harnessPicker'> {
+  /** The conversation's harness; absent while there is no harness catalogue. */
+  harness?: string
   /** What the conversation's harness takes: no `model`, no picker. */
   capabilities: HarnessCapabilities
   disabled?: boolean
@@ -16,6 +18,7 @@ interface ComposerModelPickerProps
 export function ComposerModelPicker({
   selected,
   options,
+  harness,
   loading,
   providers,
   openRequest,
@@ -52,6 +55,7 @@ export function ComposerModelPicker({
     <ModelPicker
       value={selected}
       options={options}
+      harness={harness}
       openRequest={openRequest}
       thinkingLevel={thinkingLevel}
       onChange={onSelect}
