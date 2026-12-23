@@ -2,6 +2,7 @@ import { LoaderCircle } from '@iii-workers/icons'
 import type * as React from 'react'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { DeviceSignIn } from '@/components/chat/DeviceSignIn'
+import { ProviderIcon } from '@/components/chat/ProviderIcon'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { KEY_PROVIDERS, SUBSCRIPTION_PROVIDERS } from '@/lib/onboarding/catalog'
 import { ownersOf } from '@/lib/onboarding/functions'
@@ -19,7 +20,6 @@ import { cn } from '@/lib/utils'
 import { fetchRegistryProviders } from '@/lib/workers-registry'
 import { Button, Checkbox } from './controls'
 import { DetectedProviders, detectedProviders } from './DetectedProviders'
-import { ProviderMark } from './ProviderMark'
 import {
   CommandLine,
   defaultKeyInput,
@@ -555,10 +555,10 @@ function DeviceRow({
       )}
     >
       <div className="flex items-start gap-3">
-        <ProviderMark
-          id={choice.providerId}
+        <ProviderIcon
+          providerId={choice.providerId}
           label={choice.title}
-          className="mt-0.5 size-4 shrink-0 text-ink"
+          className="mt-0.5 size-4 shrink-0"
         />
         <label
           htmlFor={id}
@@ -682,10 +682,10 @@ function KeyCard({
         className="flex h-10 flex-row-reverse px-3"
         label={
           <span className="flex min-w-0 items-center gap-2.5">
-            <ProviderMark
-              id={choice.providerId}
+            <ProviderIcon
+              providerId={choice.providerId}
               label={choice.title}
-              className="size-4 shrink-0 text-ink"
+              className="size-4 shrink-0"
             />
             <span className="min-w-0 flex-1 truncate text-body font-medium text-ink">
               {choice.title}
@@ -789,10 +789,10 @@ function ProviderTile({
       )}
       label={
         <span className="flex min-w-0 items-center gap-2.5">
-          <ProviderMark
-            id={choice.providerId}
+          <ProviderIcon
+            providerId={choice.providerId}
             label={choice.title}
-            className="size-4 shrink-0 text-ink"
+            className="size-4 shrink-0"
           />
           <span className="min-w-0 flex-1 truncate text-body font-medium text-ink">
             {choice.title}
@@ -844,10 +844,10 @@ function SubscriptionRow({
       )}
     >
       <div className="flex items-start gap-3">
-        <ProviderMark
-          id={choice.providerId}
+        <ProviderIcon
+          providerId={choice.providerId}
           label={choice.title}
-          className="mt-0.5 size-4 shrink-0 text-ink"
+          className="mt-0.5 size-4 shrink-0"
         />
         <label
           htmlFor={id}

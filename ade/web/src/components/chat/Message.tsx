@@ -81,7 +81,6 @@ import {
 import { Eyebrow, eyebrowClassName } from '@/components/ui/Eyebrow'
 import { rememberedProvider } from '@/lib/models-catalog'
 import { connectionKindOf } from '@/lib/provider-connection'
-import { bundledProviderMark } from '@/lib/provider-marks'
 import { cn } from '@/lib/utils'
 
 // viewport: phone chrome — the sm and md utilities here are the console's
@@ -830,18 +829,6 @@ function AssistantMessage({
         <header className="chat-agent-header flex flex-wrap items-center font-sans">
           {showHeader ? (
             <>
-              {/* The model's mark leads the line so a reader can tell replies
- from different models apart at a glance. */}
-              <span className="chat-agent-mark" aria-hidden="true">
-                <ModelMark
-                  modelId={message.model ?? null}
-                  modelLabel={message.model ?? null}
-                  providerId={replyProviderId}
-                  providerIconSvg={bundledProviderMark(replyProviderId)}
-                  providerLabel={message.model ?? 'model'}
-                  className="size-4"
-                />
-              </span>
               <span className="chat-agent-name">{agentLabel}</span>
               {message.model && modelLabel ? (
                 <ReplyModel
@@ -1222,6 +1209,13 @@ function ReplyModel({
   })
   return (
     <span className="chat-agent-model" title={`${title}\n${model}`}>
+      <ModelMark
+        modelId={model}
+        modelLabel={name}
+        providerId={providerId}
+        providerIconSvg={provider?.icon_svg}
+        providerLabel={providerLabel ?? name}
+      />
       <Badge>
         <span className="truncate">{name}</span>
       </Badge>
