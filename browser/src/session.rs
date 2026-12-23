@@ -2081,6 +2081,8 @@ pub struct Sessions {
     /// Handoffs currently paused, keyed by handoff id. A confirm removes and
     /// fires the sender; the parked `browser::handoff` handler then returns.
     pending_handoffs: Mutex<HashMap<String, PendingHandoff>>,
+    /// What a person was told about calls that wait for their approval.
+    pub asked: Mutex<crate::functions::approval::AskedCalls>,
     handoff_counter: AtomicU64,
     /// Held while `tabs.json` is written.
     saving: Mutex<()>,
@@ -2112,6 +2114,7 @@ impl Sessions {
             activate_lock: tokio::sync::Mutex::new(()),
             adopted_targets: Mutex::new(std::collections::HashSet::new()),
             pending_handoffs: Mutex::new(HashMap::new()),
+            asked: Mutex::default(),
             handoff_counter: AtomicU64::new(0),
             saving: Mutex::new(()),
             stopping: AtomicBool::new(false),

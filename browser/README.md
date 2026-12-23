@@ -1431,6 +1431,23 @@ No frames cross the iii bus, so the worker and the engine do nothing while
 a person watches; Chromium encodes in hardware and stops paying for JPEG
 compression and base64.
 
+## Approving a call
+
+A person who is asked about `browser::act { "ref": "n4" }` cannot tell what it
+does. `browser::act`, `browser::sessions::stop`, `browser::clear-data`,
+`browser::clear-browser-data` and `browser::download::remove` therefore name a
+describer in their metadata (`approval_describe`), which an approval gate calls
+with `{ arguments }` when it holds the call: `Click “Buy now” (button) on
+shop.example`. The site comes from the browser; the element's name is the
+page's own text, cut and made plain. The console's card shows the line, the
+arguments and what "Approve always" would cover.
+
+The worker keeps what it said about an action, a closed tab and a site's
+cleared data. If the tab's address or the element is no longer the same when
+the approved call arrives, nothing is done and the call fails. A call nobody
+was asked about is not checked. A click by coordinates into an embedded frame
+names the outer site and the frame, not what is inside it.
+
 ## Element picking
 
 `browser::pick::start` puts the page in DevTools inspect mode (native hover

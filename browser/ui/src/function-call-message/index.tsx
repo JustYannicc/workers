@@ -39,6 +39,7 @@ import {
   StylesReadView,
   StylesWriteView,
 } from './BrowserViews'
+import { renderApproval } from './approval'
 import { decodeBrowserResult } from './parsers'
 
 /** The injected page's route — where "open in browser tab" navigates. */
@@ -221,7 +222,7 @@ export function createBrowserRenderer(host: Host): FunctionCallRenderer {
     isMatch: isBrowserFunction,
     tryRender: (message) => renderCall(host, message),
     tryRenderRunning: (message) => renderCall(host, message),
-    tryRenderPreview: () => null,
+    tryRenderPreview: (message) => renderApproval(host, message),
     FunctionIdLabel,
   }
 }
