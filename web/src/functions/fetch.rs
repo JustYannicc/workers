@@ -17,7 +17,8 @@ use crate::fetch::{execute_fetch, resolve_timeout, timeout_envelope};
 use crate::functions::describe::describe;
 use crate::page_reader::{self, FunctionCaller, Origin, Outcome};
 use crate::schemas::{
-    FetchPayload, SEND_DESCRIPTION, TOOL_DESCRIPTION, request_schema, response_schema, send_schema,
+    FetchPayload, SEND_DESCRIPTION, SENT_HEADERS, TOOL_DESCRIPTION, request_schema,
+    response_schema, send_schema,
 };
 
 /// Parse + validate + execute. Always returns an envelope (never errors).
@@ -98,18 +99,12 @@ pub(crate) fn to_send(mut parsed: FetchPayload) -> Result<FetchPayload, String> 
                 .to_string(),
         );
     }
-    if parsed.overrides_method() {
-        return Err(
-            "headers: one names another method; give the method that is meant as `method`"
-                .to_string(),
-        );
-    }
-    if parsed.overrides_address_or_body() {
-        return Err(
-            "headers: one can make a server read another address or body than the ones given; \
-             leave it out, the length is set for you"
-                .to_string(),
-        );
+    if !parsed.sends_only_known_headers() {
+        return Err(format!(
+            "headers: web::send sends only {}; another could make the server read something else \
+             than what is approved",
+            SENT_HEADERS.join(", ")
+        ));
     }
     if parsed.follow_redirects == Some(true) {
         return Err(

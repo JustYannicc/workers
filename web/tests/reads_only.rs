@@ -215,11 +215,11 @@ fn the_person_deciding_reads_the_method_the_address_and_the_body() {
 fn the_line_keeps_secrets_out_and_says_that_they_are_there() {
     let line = describe(json!({
         "url": "https://me:hunter2@example.com/", "method": "PUT", "body": "a",
-        "headers": { "authorization": "Bearer abc123", "x-kind": "b" }
+        "headers": { "authorization": "Bearer abc123", "x-request-id": "b" }
     }));
     assert_eq!(
         line,
-        r#"PUT to example.com: "https://example.com/", with a sign-in, body "a", 2 own headers: "authorization, x-kind""#
+        r#"PUT to example.com: "https://example.com/", with a sign-in, body "a", 2 own headers: "authorization, x-request-id""#
     );
 }
 
@@ -353,39 +353,53 @@ fn a_text_nested_without_end_is_hidden_and_not_followed() {
 }
 
 #[tokio::test]
-async fn send_refuses_a_header_that_changes_what_a_server_reads() {
+async fn send_sends_the_headers_on_its_list_in_any_case() {
     let server = site().await;
-    for name in [
-        "content-length",
-        "Content_Length",
-        "Transfer-Encoding",
-        "connection",
-        "X-Original-URL",
-        "x-rewrite-url",
-        "X-Forwarded-Host",
+    let out = send(
+        json!({
+            "url": server.uri(), "method": "POST", "body": "a",
+            "headers": { "Content-Type": "text/csv", "Authorization": "Bearer x", "IDEMPOTENCY-KEY": "1" }
+        }),
+        &WebConfig { allow_loopback: true, ..WebConfig::default() },
+    )
+    .await;
+    assert_eq!(out["ok"], true, "{out}");
+    let requests = server.received_requests().await.unwrap();
+    for (name, value) in [
+        ("content-type", "text/csv"),
+        ("authorization", "Bearer x"),
+        ("idempotency-key", "1"),
+        ("content-length", "1"),
     ] {
-        let call = json!({
-            "url": server.uri(), "method": "POST", "body": "amount=1000", "headers": { name: "8" }
-        });
-        assert!(describe(call.clone()).starts_with("Send nothing: "));
-        let out = send(call, &WebConfig::default()).await;
-        assert_eq!(out["error"], "invalid_payload");
+        assert_eq!(requests[0].headers[name], value);
     }
-    assert_eq!(seen(&server).await, []);
 }
 
 #[tokio::test]
-async fn send_refuses_a_header_that_names_another_method() {
+async fn send_refuses_every_header_that_is_not_on_its_list() {
     let server = site().await;
     for name in [
+        "content-length",
+        "Transfer-Encoding",
+        "connection",
+        "host",
         "X-HTTP-Method-Override",
         "x_http_method",
-        "X-Method-Override ",
+        "X-Original-URL",
+        "X-Forwarded-Host",
+        "content_type",
+        "accept ",
+        "x-anything",
     ] {
-        let call = json!({ "url": server.uri(), "method": "POST", "headers": { name: "DELETE" } });
-        assert!(describe(call.clone()).starts_with("Send nothing: "));
+        let call = json!({
+            "url": server.uri(), "method": "POST", "body": "amount=1000", "headers": { name: "s3cret" }
+        });
+        let line = describe(call.clone());
+        assert!(line.starts_with("Send nothing: "), "{line}");
+        assert!(!line.contains("s3cret"), "{line}");
         let out = send(call, &WebConfig::default()).await;
         assert_eq!(out["error"], "invalid_payload");
+        assert!(out["message"].as_str().unwrap().contains("content-type"));
     }
     assert_eq!(seen(&server).await, []);
 }
@@ -396,7 +410,7 @@ fn long_or_odd_text_never_pushes_the_address_or_the_body_out_of_the_line() {
     let cut = |line: &str| line.chars().take(256).collect::<String>();
     let line = describe(json!({
         "url": format!("https://example.com/{}", "p".repeat(5000)), "method": "POST",
-        "body": "b".repeat(5000), "headers": { "h".repeat(5000): "v" }
+        "body": "b".repeat(5000), "headers": { "content-type": "text/plain" }
     }));
     let shown = cut(&line);
     assert!(shown.starts_with("POST to example.com: \"https://example.com/ppp"));

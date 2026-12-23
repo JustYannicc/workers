@@ -18,26 +18,32 @@ const METHOD_OVERRIDES: [&str; 3] = [
     "x-method-override",
 ];
 
-/// Headers that say how much of a request arrives, or which connection it is
-/// for: with a `content-length` of its own a server reads a shorter body than
-/// the one given.
-const FRAMING: [&str; 8] = [
-    "connection",
-    "content-length",
-    "expect",
-    "keep-alive",
-    "te",
-    "trailer",
-    "transfer-encoding",
-    "upgrade",
-];
-/// Headers some servers take the address from instead of the request's own.
-const ADDRESS_OVERRIDES: [&str; 5] = [
-    "x-forwarded-host",
-    "x-host",
-    "x-original-uri",
-    "x-original-url",
-    "x-rewrite-url",
+/// The headers `web::send` sends: who asks, what the body is and what comes
+/// back. Any other could make a server read another method, address or body
+/// than the ones a person approved, and which do differs by server, so the
+/// list holds what is known not to.
+pub const SENT_HEADERS: [&str; 21] = [
+    "accept",
+    "accept-language",
+    "api-key",
+    "authorization",
+    "content-language",
+    "content-type",
+    "cookie",
+    "idempotency-key",
+    "if-match",
+    "if-modified-since",
+    "if-none-match",
+    "if-unmodified-since",
+    "origin",
+    "prefer",
+    "referer",
+    "user-agent",
+    "x-api-key",
+    "x-auth-token",
+    "x-csrf-token",
+    "x-request-id",
+    "x-requested-with",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
@@ -171,22 +177,21 @@ impl FetchPayload {
     }
 
     /// Whether a header asks a server to treat the request as another method.
-    pub fn overrides_method(&self) -> bool {
-        self.has_header_of(&METHOD_OVERRIDES)
-    }
-
-    /// Whether a header can make a server read another address or another
-    /// body than the ones given.
-    pub fn overrides_address_or_body(&self) -> bool {
-        self.has_header_of(&ADDRESS_OVERRIDES) || self.has_header_of(&FRAMING)
-    }
-
-    fn has_header_of(&self, names: &[&str]) -> bool {
+    fn overrides_method(&self) -> bool {
         self.headers.as_ref().is_some_and(|headers| {
             headers.keys().any(|name| {
                 let name = name.trim().to_ascii_lowercase().replace('_', "-");
-                names.contains(&name.as_str())
+                METHOD_OVERRIDES.contains(&name.as_str())
             })
+        })
+    }
+
+    /// Whether every header is one `web::send` sends.
+    pub fn sends_only_known_headers(&self) -> bool {
+        self.headers.as_ref().is_none_or(|headers| {
+            headers
+                .keys()
+                .all(|name| SENT_HEADERS.contains(&name.to_ascii_lowercase().as_str()))
         })
     }
 
@@ -278,6 +283,8 @@ pub fn send_schema() -> serde_json::Value {
         "type": "string",
         "description": "POST, PUT, PATCH, DELETE or OPTIONS. Case-insensitive.",
     });
+    schema["properties"]["headers"]["description"] =
+        format!("Only these are sent: {}.", SENT_HEADERS.join(", ")).into();
     schema["required"] = serde_json::json!(["url", "method"]);
     schema
 }
