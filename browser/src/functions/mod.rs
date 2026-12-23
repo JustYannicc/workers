@@ -1426,20 +1426,26 @@ async fn still_as_told(
     let Some(told) = told else {
         return Ok(());
     };
-    let spawned = session.engine().is_spawned_server();
-    let point = at.filter(|_| !spawned);
-    let first = hit_at(session, point).await;
+    let point = at.filter(|_| !session.engine().is_spawned_server());
+    let hit = hit_at(session, point).await;
     let group = object_group();
-    let target = landing(session, at, &group).await;
+    let target = match (point, hit.clone()) {
+        (Some(_), Some((node, frame))) => node_target(session, node, frame, &group).await,
+        (Some(_), None) => None,
+        (None, _) => landing(session, at, &group).await,
+    };
     release_group(session, &group).await;
-    // The answers before it have passed on every navigation.
-    let url = session.page.url().await.ok().flatten();
     let same = match (&told.target, &target) {
         (Some(told), Some(now)) => told.still(now),
         (told, now) => told == now,
     };
-    // Last, so that as little as possible lies between it and the press.
-    if same && url.as_deref() == Some(told.url.as_str()) && hit_at(session, point).await == first {
+    // The node just judged lies there still, and the address last: another
+    // site's nodes can have the same numbers. The lookup's answer has passed on
+    // every navigation before it, and nothing is asked of Chromium after it.
+    if same
+        && hit_at(session, point).await == hit
+        && session.page.url().await.ok().flatten().as_deref() == Some(told.url.as_str())
+    {
         return Ok(());
     }
     Err(handler_err(
