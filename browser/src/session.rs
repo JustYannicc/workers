@@ -863,6 +863,14 @@ impl SharedBrowser {
     }
 }
 
+async fn lock_if_no_tabs(
+    activate_lock: &tokio::sync::Mutex<()>,
+    has_live_tab: impl FnOnce() -> bool,
+) -> Option<tokio::sync::MutexGuard<'_, ()>> {
+    let guard = activate_lock.lock().await;
+    (!has_live_tab()).then_some(guard)
+}
+
 /// SIGTERM, a short grace period, then SIGKILL — the sequence that lets a
 /// spawned `serve` child write its cookie jar on the way out.
 async fn terminate_child(child: &mut tokio::process::Child) {
@@ -2552,13 +2560,17 @@ impl Sessions {
     /// Close the shared browser once no launched tab has a page open, which
     /// also flushes the profile (cookies, storage) to disk.
     async fn shutdown_browser_if_idle(&self) {
-        let still_live = self
-            .live_sessions()
-            .iter()
-            .any(|s| s.kind == SessionKind::Launched);
-        if still_live {
+        // Under the lock a waking tab holds until it is live: a check without
+        // it would miss that tab and close the browser under it.
+        let Some(_activation) = lock_if_no_tabs(&self.activate_lock, || {
+            self.live_sessions()
+                .iter()
+                .any(|s| s.kind == SessionKind::Launched)
+        })
+        .await
+        else {
             return;
-        }
+        };
         // The slot stays locked until the process is gone: a tab woken
         // meanwhile waits in `ensure_browser` instead of launching a second
         // Chromium on the profile this one still holds (it exits at once,
@@ -5231,6 +5243,19 @@ fn log_level(l: &cdp_log::LogEntryLevel) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn idle_shutdown_waits_for_a_waking_tab_to_go_live() {
+        let lock = tokio::sync::Mutex::new(());
+        let waking = lock.lock().await;
+        let live = AtomicBool::new(false);
+        let shutdown = lock_if_no_tabs(&lock, || live.load(Ordering::SeqCst));
+        tokio::pin!(shutdown);
+        assert!(futures::poll!(&mut shutdown).is_pending());
+        live.store(true, Ordering::SeqCst);
+        drop(waking);
+        assert!(shutdown.await.is_none());
+    }
 
     #[test]
     fn interactive_launch_leaves_network_and_ipc_isolation_to_chromium() {
