@@ -64,7 +64,7 @@ use tokio::time::timeout;
 
 use crate::config::{WorkerConfig, origin_label, origin_policy_config_key_for, origin_policy_for};
 use crate::events::{EventKind, HandoffRequestedEvent, HandoffResolvedEvent, SessionStartedEvent};
-use crate::logins::Use;
+use crate::logins::{Reading, Use};
 use crate::session::{OpenRequest, Session, Sessions, Tab, now_ms};
 
 pub const SESSIONS_START_ID: &str = "browser::sessions::start";
@@ -1079,12 +1079,15 @@ fn register_snapshot(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 session.touch();
                 let cfg = sx.config.load_full();
 
+                let reading = Reading::begin(&session);
                 let _ = session.page.execute(cdp_ax::EnableParams::default()).await;
                 let tree = session
                     .page
                     .execute(cdp_ax::GetFullAxTreeParams::default())
                     .await
                     .map_err(|e| handler_err(format!("accessibility tree failed: {e}")))?;
+                // Before the lines become the baseline of the next diff, which names those gone.
+                reading.done(&session).await?;
 
                 let result = crate::snapshot::serialize(
                     &tree.nodes,
@@ -1184,6 +1187,7 @@ fn register_screenshot(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let params = params.build();
                 let full_page = req.full_page.unwrap_or(false);
                 let emulation = session.emulation.lock().await;
+                let reading = Reading::begin(&session);
                 let engine = session.engine();
                 let shot = if full_page && engine == crate::config::BrowserEngine::Obscura {
                     clipped_full_page(&session.page, png, cfg.screenshot_quality).await
@@ -1203,6 +1207,7 @@ fn register_screenshot(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 }
                 drop(emulation);
                 let bytes = shot.map_err(|e| handler_err(format!("screenshot failed: {e}")))?;
+                reading.done(&session).await?;
 
                 let url = session.page.url().await.ok().flatten().unwrap_or_default();
                 let size = bytes.len();
@@ -1389,8 +1394,10 @@ async fn settle(session: &Session, typed: bool) {
 async fn observe(session: &Session) -> Result<elements::ElementsOutput, Error> {
     // Also inside a `browser::run` that began before the person signed in.
     crate::logins::guard(session, Use::Read).await?;
+    let reading = Reading::begin(session);
     let script = elements::observe_script(session.next_element_id());
     let value = evaluate_json(session, script, "elements").await?;
+    reading.done(session).await?;
     if let Some(next) = value.get("next").and_then(serde_json::Value::as_u64) {
         session.saw_element_ids(next);
     }
@@ -3118,7 +3125,9 @@ fn register_find_in_page(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     action,
                     req.case_sensitive.unwrap_or(false),
                 );
+                let reading = Reading::begin(&session);
                 let value = evaluate_json(&session, script, "find").await?;
+                reading.done(&session).await?;
                 let count = value.get("count").and_then(|v| v.as_u64()).unwrap_or(0);
                 let index = value.get("index").and_then(|v| v.as_u64()).unwrap_or(0);
                 let query = value
@@ -3303,11 +3312,13 @@ fn register_pdf(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 if let Some(scale) = req.scale {
                     params = params.scale(scale.clamp(0.1, 2.0));
                 }
+                let reading = Reading::begin(&session);
                 let bytes = session
                     .page
                     .pdf(params.build())
                     .await
                     .map_err(|e| handler_err(format!("print to pdf failed: {e}")))?;
+                reading.done(&session).await?;
                 if bytes.len() > pdf::MAX_PDF_BYTES {
                     return Err(handler_err(format!(
                         "pdf is {} bytes, over the {} byte cap; print a narrower page",
@@ -4178,6 +4189,7 @@ fn register_dom_read(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 session.touch();
                 let depth = i64::from(req.depth.unwrap_or(dom::DEFAULT_DEPTH).clamp(1, 20));
 
+                let reading = Reading::begin(&session);
                 let node = match &req.r#ref {
                     Some(r) => {
                         let backend_id = ref_backend_id(&session, r).await?;
@@ -4208,6 +4220,7 @@ fn register_dom_read(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                         .root
                         .clone(),
                 };
+                reading.done(&session).await?;
 
                 let mut budget = dom::MAX_DOM_NODES;
                 let root = convert_dom_node(&session, &node, &mut budget)

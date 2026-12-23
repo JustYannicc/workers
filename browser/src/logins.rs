@@ -402,6 +402,38 @@ pub async fn guard(session: &Session, what: Use) -> Result<(), Error> {
     if filling() { Err(running()) } else { Ok(()) }
 }
 
+/// A read of the page under way. `guard` lets it begin; a login typed before
+/// it ends could be in what it read.
+pub struct Reading(i64);
+
+impl Reading {
+    pub fn begin(session: &Session) -> Self {
+        Self::of(&session.login)
+    }
+
+    fn of(state: &State) -> Self {
+        Self(state.private_ms.load(Ordering::SeqCst))
+    }
+
+    /// Whether the page was free of a login all along. Every end of a fill,
+    /// and every look that finds a login on the page, moves the mark.
+    fn undisturbed(&self, state: &State) -> bool {
+        state.private_ms.load(Ordering::SeqCst) == self.0
+    }
+
+    /// Refuses what was read when the page held a login meanwhile, also one
+    /// that is gone again. Asked as soon as the page has answered, before
+    /// anything of the answer is kept.
+    pub async fn done(self, session: &Session) -> Result<(), Error> {
+        guard(session, Use::Read).await?;
+        if self.undisturbed(&session.login) {
+            Ok(())
+        } else {
+            Err(running())
+        }
+    }
+}
+
 /// Refuses the live picture of the tab to all but the person while it may
 /// show what was typed. `taken_ms` is when the newest one was.
 pub async fn guard_picture(session: &Session, taken_ms: Option<i64>) -> Result<(), Error> {
@@ -1369,6 +1401,21 @@ mod tests {
         let ended = state.private_ms.load(Ordering::SeqCst);
         assert!(state.pictured(Some(ended)));
         assert!(!state.pictured(Some(ended + 1)));
+    }
+
+    #[test]
+    fn a_read_counts_only_when_no_login_was_there_from_its_start_to_its_end() {
+        let state = State::default();
+        let read = Reading::of(&state);
+        assert!(read.undisturbed(&state));
+        // One typed, sent and gone again before the read ended.
+        drop(Filling::start(&state).unwrap_or_else(|_| panic!("free")));
+        assert!(!read.undisturbed(&state));
+        // One the page brought back meanwhile.
+        state.private_ms.store(0, Ordering::SeqCst);
+        let read = Reading::of(&state);
+        state.note(true);
+        assert!(!read.undisturbed(&state));
     }
 
     #[test]

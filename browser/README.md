@@ -587,7 +587,7 @@ person clicks for them.
   `LOGIN_FILL_RUNNING` (try again). Whenever the page holds what was typed,
   also when it brings it back later, reading, picturing, scripting and
   recording it are refused with `LOGIN_ON_PAGE`, and only the person clicks in
-  it. After a sign-in a page can keep the login in a form it only hides:
+  it. A read already under way when a login is typed is refused at its end. After a sign-in a page can keep the login in a form it only hides:
   loading it again ends that. A recording already running leaves out every
   picture that may show a login, and goes on within about a second of the page
   letting go of it.
