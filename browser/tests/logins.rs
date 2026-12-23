@@ -325,6 +325,26 @@ fn answer(path: &str, body: &str, other: &str) -> String {
              autocomplete=current-password><button>Sign in</button></form></div></div><script>a.onsubmit = (e) => { \
              e.preventDefault(); t.style.transform = 'translateX(-400px)' }</script>",
         ),
+        // Its only button stands beside the form, and sends it to another host over http.
+        "/plain-beside" => page(
+            "<h1>Sign in</h1><form id=f method=post action=/in><input id=u name=username autocomplete=username>\
+             <input id=p type=password name=password autocomplete=current-password></form>\
+             <input type=image alt=Go form=f formaction=http://localhost:9/plain style='width:50px;height:20px'>",
+        ),
+        // Its button is switched on by typing, and only then says where it sends.
+        "/plain-late" => page(
+            "<h1>Sign in</h1><form method=post action=/in><input id=u name=username autocomplete=username>\
+             <input id=p type=password name=password autocomplete=current-password>\
+             <button id=s disabled>Sign in</button></form><script>p.oninput = () => { s.disabled = false; \
+             s.setAttribute('formaction', 'http://localhost:9/plain') }</script>",
+        ),
+        // Its button looks right until it is pressed.
+        "/plain-pressed" => page(
+            "<h1>Sign in</h1><form id=f method=post action=/in><input id=u name=username autocomplete=username>\
+             <input id=p type=password name=password autocomplete=current-password>\
+             <button id=s>Sign in</button></form><script>\
+             s.onclick = () => { f.action = 'http://localhost:9/plain' }</script>",
+        ),
         // Its page scrolls inside a box that does not, and the password is below the fold.
         "/shell" => page(
             "<style>body{margin:0}#root{height:100vh;overflow:hidden}main{height:100%;overflow:auto}</style>\
@@ -1056,6 +1076,18 @@ async fn a_password_goes_into_the_one_field_that_is_surely_its_own() {
     assert_eq!(filled["needs_person"], "typed_changed", "{filled}");
     assert_eq!(posts().len(), 7);
     assert_eq!(tab.script("p.value + t.value").await.unwrap(), "");
+
+    // Nothing goes to another host over http, whichever button would send it and when that shows.
+    for path in ["/plain-beside", "/plain-late", "/plain-pressed"] {
+        tab.go(&at(path)).await;
+        tab.click("#u").await;
+        let found = unlock().await;
+        let filled = tab.fill(&found["form"], "bare").await.expect("fill");
+        assert_eq!(filled["needs_person"], "not_secure", "{path}: {filled}");
+        let here = tab.script("location.pathname").await.unwrap();
+        assert_eq!(here, path, "the page went nowhere");
+    }
+    assert_eq!(posts().len(), 7);
 
     // A login without a password presses the page's own button for its account.
     tab.go(&at("/google")).await;
