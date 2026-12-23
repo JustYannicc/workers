@@ -456,8 +456,8 @@ The BDD harness connects straight to the engine, so it runs in the mode
 
 ## Restricted reads
 
-Use `--restricted seed.yaml --bundle-sha256 <digest>` on Unix for a coding client that should only make
-synchronous reads. This is an alternative transport in the same binary.
+Use `--restricted seed.yaml --bundle-sha256 <digest>` on Unix for a coding client that should only
+reach the functions you list, reads unless you say otherwise. This is an alternative transport in the same binary.
 It binds `127.0.0.1` at the specified port, accepts JSON responses over
 Streamable HTTP at `/mcp` and never registers the usual http routes or
 observer sink. Keep the listener private. Without `public_host`, Host must
@@ -483,9 +483,20 @@ clients_function: accounts::active-clients
 guard_function: policy::check
 reads:
   "books::list": books
+calls:  # optional
+  "books::add": books
+call_timeout_secs: 60  # optional, 1 to 600, 15 by default
 hints:
   library: ["books::list"]
 ```
+
+`reads` holds functions whose own registration marks them as a read. `calls`
+holds the ones you offer on your own word: a function that changes
+something, or a read whose worker sets no mark. Both take exact ids with the
+expected worker name, and an id can be in only one of them. The guard and the
+approval gate decide on every call from either map. `search` and `describe`
+say `read_only: true` for a function marked so. With any `calls`, the `call`
+tool no longer carries the read-only hint, so a client can ask its user first.
 
 Give each client a different cryptographically random 32-byte bearer,
 encoded as 64 lowercase hex characters. Keep it in the client's credential
@@ -505,8 +516,8 @@ Policies see an opaque per-session id. Use non-sensitive account ids.
 
 Clients may have an optional `functions` list of up to 256 exact function ids.
 For example, `functions: ["books::list"]` restricts a client to that one
-read if the operator also included it in `reads`. Omitting the field keeps
-the full operator list for legacy clients. An empty list permits no reads.
+function if the operator also included it in `reads` or `calls`. Omitting the field keeps
+the full operator list for legacy clients. An empty list permits nothing.
 Each id must match `^[a-z0-9][a-z0-9_-]*(::[a-z0-9][a-z0-9_-]*)+$` and
 be at most 128 characters. A malformed list or an unsupported `scope`
 field refuses authentication for that client.
@@ -530,25 +541,36 @@ these limits. Keep restricted records out of any legacy store that
 could drop the field on rollback. Never remove a restriction in place.
 
 Restricted mode requires rbac-proxy even in local development. Give the
-worker only exact `allowed_functions` for the reads, both configured
+worker only exact `allowed_functions` for the reads and calls, both configured
 functions, `engine::functions::info`, `engine::observers::list`,
 `harness::hook::on-pre-call`, `approval::gate`, `approval::evaluate`
 and `directory::search_functions`. Keep `expose_functions` empty, scope the grants to
-the default namespace, and disable function registration. The read map pairs
-each exact function id with its expected worker name. At call time the
-function must also have `metadata.read_only: true`, be model-visible,
-and have no `on_behalf` or `returns_credential` marker. Only include
-trusted reads whose output is safe for the client. A content filter cannot
-detect arbitrary secrets in free text or prevent indirect calls made by
-an allowed function. Keep raw dispatch, credential access and administrative
-functions out of both lists.
+the default namespace, and disable function registration. Each map pairs
+an exact function id with its expected worker name. At call time every
+function must be model-visible, neither internal nor private, and have no
+`returns_credential` marker. One in `reads` must also have
+`metadata.read_only: true` and no `on_behalf` marker. Only include
+functions whose output is safe for the client. Keep raw dispatch, credential
+access and administrative functions out of all lists. No `approval::` function
+can be in `calls`: a client must never decide on its own calls.
+
+In an answer, the value of a field named like a credential (`token`,
+`password`, `api_key` and similar), a bearer token and a private key are
+replaced by `[withheld]`. This is a backstop: it cannot detect arbitrary
+secrets in free text or prevent indirect calls made by an allowed function.
+An input to a read is refused when it holds a credential, and any input when
+it holds a `secret://` reference, which a worker would resolve.
+
+A failed call returns the function's own error code and message, with the same
+replacements. For a function in `calls` it also says that the call may have
+run, since a lost answer does not mean that nothing happened.
 
 This mode supports a specific two-hook policy. The guard must observe
 `harness::hook::on-pre-call` ahead of `approval::gate`, both active,
 unfiltered, fail-closed, for every session and function. Any additional
-pre-call observer visible through the proxy stops reads. The guard accepts
+pre-call observer visible through the proxy stops every call. The guard accepts
 `{session_id, call: {function_id, namespace}}` and must return
-`{decision: "continue"}` without mutations. Each read, including a
+`{decision: "continue"}` without mutations. Each call, including a
 directory or schema lookup, then needs `approval::evaluate` to return
 `{verdict: "allow"}` for that session, function and arguments. An approval
 requirement refuses the call without opening a pending approval. A missing
@@ -576,7 +598,7 @@ A checksum cannot protect against someone who can replace the verifier itself.
 
 The bundle contains `mcp-server` (up to 256 MiB), `seed.yaml` (4 MiB) and
 `skills/` with up to 1,024 worker directories. Each worker in that folder
-must occur in the read map and contain only `SKILL.md` (64 KiB). Worker
+must occur in one of the two maps and contain only `SKILL.md` (64 KiB). Worker
 names use ASCII letters, digits, hyphens and underscores. The policy path
 must not traverse symlinks or contain `..`. To compute the digest at build
 time, hash the following UTF-8 records in order, each ending in one LF.

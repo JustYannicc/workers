@@ -57,7 +57,7 @@ impl Grant {
         {
             return None;
         }
-        policy.reads.get(id)
+        policy.owner(id)
     }
 
     // Worker-wide instructions may name reads outside the client's grant.

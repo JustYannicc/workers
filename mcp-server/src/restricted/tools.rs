@@ -1,19 +1,32 @@
-//! Each tool has a closed input shape. Only a read from the operator's
+//! Each tool has a closed input shape. Only a function in the operator's
 //! manifest can be a target. Discovery cannot grant permission to call it.
 use super::{Grant, Policy};
-use crate::bus::Bus;
+use crate::bus::{Bus, BusError};
+use regex::Regex;
 use serde_json::{Value, json};
-use std::{borrow::Cow, collections::HashSet};
+use std::{borrow::Cow, collections::HashSet, sync::LazyLock};
 
 pub(super) type Refusal = Cow<'static, str>;
 type Reply = Result<Value, Refusal>;
 pub(super) const DENIED: &str =
-    "Not an available read. This client cannot perform writes or approve calls.";
-const CLOSED: &str = "Required agent policy unavailable. No read was made.";
+    "Not available to this client. It cannot approve calls. Nothing ran.";
+const CLOSED: &str = "Required agent policy unavailable. Nothing ran.";
 const HELD: &str =
     "This call needs a person's approval. This client cannot resume approvals. Nothing ran.";
 const INFO: &str = "engine::functions::info";
 const PRE: &str = "harness::hook::on-pre-call";
+const WITHHELD: &str = "[withheld]";
+
+/// Text from elsewhere as one line without control characters.
+fn one_line(text: &str) -> String {
+    let line: String = text
+        .chars()
+        .map(|c| if c.is_whitespace() { ' ' } else { c })
+        .filter(|c| !c.is_control())
+        .collect();
+    let words = line.split(' ').filter(|word| !word.is_empty());
+    words.collect::<Vec<_>>().join(" ")
+}
 
 /// Why the guard refused, in its own words, such as which limit was reached
 /// and when it resets. Anything else it answers is a plain refusal.
@@ -24,23 +37,35 @@ fn refused(guard: &Value) -> Refusal {
         .unwrap_or_default();
     // One line of text first, then the check: dropping a character can put
     // together what the check looks for.
-    let line: String = reason
-        .chars()
-        .map(|c| if c.is_whitespace() { ' ' } else { c })
-        .filter(|c| !c.is_control())
-        .collect();
-    let why = line.split(' ').filter(|word| !word.is_empty());
-    let why = why.collect::<Vec<_>>().join(" ");
+    let why = one_line(reason);
     if why.is_empty() || sensitive(&json!(why)) {
         return DENIED.into();
     }
     format!("Refused by this server's policy. {why}").into()
 }
 
-pub(super) fn list(grant: &Grant) -> Value {
+/// Why a function gave no result. Its own words help a client correct its
+/// input. After a change, trying again could do it twice.
+fn failed(error: &BusError, may_change: bool) -> Refusal {
+    let why = redact(json!(one_line(&format!(
+        "{}: {}",
+        error.code, error.message
+    ))));
+    let why = why.as_str().unwrap_or_default();
+    if may_change {
+        format!("It may have run: check before trying again. {why}").into()
+    } else {
+        format!("Failed or timed out. {why}").into()
+    }
+}
+
+pub(super) fn list(policy: &Policy, grant: &Grant) -> Value {
+    // A client may run a tool marked read-only without asking its user.
+    let reads_only = policy.calls.is_empty();
     let tool = |name: &str, description: &str, properties: Value, required: &[&str]| {
+        let read_only = name != "call" || reads_only;
         json!({
-            "name":name,"description":description,"annotations":{"readOnlyHint":true},
+            "name":name,"description":description,"annotations":{"readOnlyHint":read_only},
             "inputSchema":{"type":"object","additionalProperties":false,"properties":properties,"required":required}
         })
     };
@@ -48,7 +73,7 @@ pub(super) fn list(grant: &Grant) -> Value {
     let mut tools = vec![
         tool(
             "search",
-            "Find reads by capability or worker name. Returns exact function ids and input fields.",
+            "Find functions by capability or worker name. Returns exact function ids and input fields.",
             json!({"query":string,"namespace":string,"offset":{"type":"integer","minimum":0}}),
             &[],
         ),
@@ -60,7 +85,11 @@ pub(super) fn list(grant: &Grant) -> Value {
         ),
         tool(
             "call",
-            "Call one read by exact function id. No writes, observers, background calls or credentials.",
+            if reads_only {
+                "Call one read by exact function id. No writes, observers, background calls or credentials."
+            } else {
+                "Call one function by exact id. It can change things: describe it first. No observers, background calls or credentials."
+            },
             json!({"function_id":string,"input":{"type":"object"}}),
             &["function_id"],
         ),
@@ -86,26 +115,28 @@ const PRIVATE_KEYS: [&str; 4] = [
     "PuTTY-User-Key-File-",
 ];
 
+fn credential_name(key: &str) -> bool {
+    let key = key.to_ascii_lowercase().replace(['_', '-'], "");
+    matches!(
+        key.as_str(),
+        "authorization"
+            | "cookie"
+            | "setcookie"
+            | "token"
+            | "accesstoken"
+            | "refreshtoken"
+            | "password"
+            | "apikey"
+            | "privatekey"
+            | "secret"
+            | "clientsecret"
+            | "idtoken"
+    )
+}
+
 pub(super) fn sensitive(v: &Value) -> bool {
     match v {
-        Value::Object(m) => m.iter().any(|(k, v)| {
-            let key = k.to_ascii_lowercase().replace(['_', '-'], "");
-            matches!(
-                key.as_str(),
-                "authorization"
-                    | "cookie"
-                    | "setcookie"
-                    | "token"
-                    | "accesstoken"
-                    | "refreshtoken"
-                    | "password"
-                    | "apikey"
-                    | "privatekey"
-                    | "secret"
-                    | "clientsecret"
-                    | "idtoken"
-            ) || sensitive(v)
-        }),
+        Value::Object(m) => m.iter().any(|(k, v)| credential_name(k) || sensitive(v)),
         Value::Array(a) => a.iter().any(sensitive),
         Value::String(s) => {
             s.to_ascii_lowercase().contains("bearer ")
@@ -113,6 +144,53 @@ pub(super) fn sensitive(v: &Value) -> bool {
                 || s.contains("secret://")
         }
         _ => false,
+    }
+}
+
+/// A `secret://` reference names a secret that a worker would resolve, so a
+/// client could have it sent somewhere of its choosing.
+fn refers_to_secret(v: &Value) -> bool {
+    match v {
+        Value::Object(m) => m.values().any(refers_to_secret),
+        Value::Array(a) => a.iter().any(refers_to_secret),
+        Value::String(s) => s.to_ascii_lowercase().contains("secret://"),
+        _ => false,
+    }
+}
+
+/// An answer without the credentials in it: the value of a field named like
+/// one, a bearer and a private key. The rest of the answer stays, since a
+/// message or a file that mentions one is still worth reading.
+pub(super) fn redact(v: Value) -> Value {
+    static BEARER: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)\b(bearer)\s+[a-z0-9._~+/=-]{16,}").unwrap());
+    static KEY: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"(?s)-{4,5} ?BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)? ?-{4,5}",
+            r".*?(?:-{4,5} ?END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)? ?-{4,5}|\z)",
+            r"|PuTTY-User-Key-File-.*\z",
+        ))
+        .unwrap()
+    });
+    match v {
+        Value::Object(m) => m
+            .into_iter()
+            .map(|(k, v)| {
+                let empty = matches!(v, Value::Null | Value::Bool(_)) || v == "";
+                let v = if credential_name(&k) && !empty {
+                    json!(WITHHELD)
+                } else {
+                    redact(v)
+                };
+                (k, v)
+            })
+            .collect(),
+        Value::Array(a) => a.into_iter().map(redact).collect(),
+        Value::String(s) => {
+            let s = BEARER.replace_all(&s, format!("$1 {WITHHELD}"));
+            json!(KEY.replace_all(&s, WITHHELD))
+        }
+        other => other,
     }
 }
 
@@ -209,12 +287,23 @@ impl<B: Bus> Reader<'_, B> {
         }
     }
 
+    /// A lookup this server makes for its own answer.
     async fn read(&self, id: &str, input: Value) -> Reply {
         self.check(id, &input).await?;
         self.bus
             .call(id, input, Some(15000))
             .await
             .map_err(|_| "Read failed or timed out.".into())
+    }
+
+    /// The function a client asked for.
+    async fn call(&self, id: &str, input: Value) -> Reply {
+        self.check(id, &input).await?;
+        let timeout = self.policy.call_timeout_secs * 1000;
+        self.bus
+            .call(id, input, Some(timeout))
+            .await
+            .map_err(|error| failed(&error, self.policy.calls.contains_key(id)))
     }
 
     fn visible(&self, row: &Value) -> bool {
@@ -225,11 +314,11 @@ impl<B: Bus> Reader<'_, B> {
             return false;
         };
         let m = &row["metadata"];
+        let plain_read = m["read_only"] == true && m.get("on_behalf").is_none();
         row["namespace"] == "default"
             && row["worker_name"] == *owner
-            && m["read_only"] == true
+            && (plain_read || self.policy.calls.contains_key(id))
             && m.get("returns_credential").is_none()
-            && m.get("on_behalf").is_none()
             && m["internal"] != true
             && row["private"] != true
             && (m["ui"]["visibility"].is_null()
@@ -247,13 +336,13 @@ impl<B: Bus> Reader<'_, B> {
             return Err(DENIED.into());
         }
         Ok(
-            json!({"function_id":id,"description":row["description"],"input":row["request_schema"],"output":row["response_schema"]}),
+            json!({"function_id":id,"description":row["description"],"read_only":row["metadata"]["read_only"] == true,"input":row["request_schema"],"output":row["response_schema"]}),
         )
     }
 
     async fn search(&self, args: &Value) -> Reply {
         if let Grant::Only(ids) = self.grant
-            && !ids.iter().any(|id| self.policy.reads.contains_key(id))
+            && !ids.iter().any(|id| self.policy.owner(id).is_some())
         {
             return Ok(json!({"items":[],"next_offset":null}));
         }
@@ -273,7 +362,7 @@ impl<B: Bus> Reader<'_, B> {
         if !q.is_empty() {
             add(&q);
             // Operator vocabulary supplements directory ranking. A hint can
-            // only promote a read already present in the manifest.
+            // only promote a function already present in the manifest.
             for (phrase, preferred) in &self.policy.hints {
                 if !phrase.is_empty() && q.contains(&phrase.to_lowercase()) {
                     for id in preferred {
@@ -299,7 +388,7 @@ impl<B: Bus> Reader<'_, B> {
                 }
             }
         }
-        for (id, worker) in &self.policy.reads {
+        for (id, worker) in self.policy.offered() {
             if q.is_empty() || ns.is_some() || id.contains(&q) || q.contains(worker) {
                 add(id)
             }
@@ -322,7 +411,7 @@ impl<B: Bus> Reader<'_, B> {
                         .flatten()
                         .map(|(name, field)| (name.clone(), field["type"].clone()))
                         .collect::<serde_json::Map<_, _>>();
-                    items.push(json!({"function_id":id,"description":row["description"],"input":fields,"required":schema["required"]}))
+                    items.push(json!({"function_id":id,"description":row["description"],"read_only":row["metadata"]["read_only"] == true,"input":fields,"required":schema["required"]}))
                 }
             }
         }
@@ -360,7 +449,7 @@ pub(super) async fn run<B: Bus>(
     let empty = json!({});
     let args = params.get("arguments").unwrap_or(&empty);
     let raw = args.as_object().ok_or(DENIED)?;
-    let shape = list(grant);
+    let shape = list(policy, grant);
     let tool = shape["tools"]
         .as_array()
         .unwrap()
@@ -376,9 +465,15 @@ pub(super) async fn run<B: Bus>(
             Some("object") => !v.is_object(),
             _ => true,
         },
-    ) || sensitive(args)
-    {
+    ) {
         return Err(DENIED.into());
+    }
+    // What a client writes in someone's name may well mention a password.
+    let operator_call = args["function_id"]
+        .as_str()
+        .is_some_and(|id| policy.calls.contains_key(id));
+    if refers_to_secret(args) || (!operator_call && sensitive(args)) {
+        return Err("The input holds a credential or a secret:// reference. Nothing ran.".into());
     }
     match params["name"].as_str() {
         Some("search") => r.search(args).await,
@@ -388,7 +483,7 @@ pub(super) async fn run<B: Bus>(
             let id = args["function_id"].as_str().ok_or(DENIED)?;
             let input = args.get("input").unwrap_or(&empty);
             r.info(id).await?;
-            r.read(id, input.clone()).await
+            r.call(id, input.clone()).await
         }
         _ => Err(DENIED.into()),
     }

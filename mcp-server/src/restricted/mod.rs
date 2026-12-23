@@ -1,4 +1,4 @@
-//! An opt-in read-only transport. The client bearer terminates here, before
+//! An opt-in transport for exactly the functions an operator lists. The client bearer terminates here, before
 //! any engine request. The normal gateway and observer routes are never
 //! registered in this mode.
 mod grant;
@@ -42,9 +42,30 @@ struct Policy {
     clients_function: String,
     guard_function: String,
     // Exact function id -> expected worker name. No wildcard grants.
+    // A read must also be marked as one in its own registration.
+    #[serde(default)]
     reads: BTreeMap<String, String>,
+    // Offered on the operator's word alone, writes among them.
+    #[serde(default)]
+    calls: BTreeMap<String, String>,
+    #[serde(default = "default_call_timeout_secs")]
+    call_timeout_secs: u64,
     #[serde(default)]
     hints: BTreeMap<String, Vec<String>>,
+}
+
+fn default_call_timeout_secs() -> u64 {
+    15
+}
+
+impl Policy {
+    fn owner(&self, id: &str) -> Option<&String> {
+        self.reads.get(id).or_else(|| self.calls.get(id))
+    }
+
+    fn offered(&self) -> impl Iterator<Item = (&String, &String)> {
+        self.reads.iter().chain(&self.calls)
+    }
 }
 
 #[derive(PartialEq, Eq)]
@@ -273,9 +294,9 @@ async fn endpoint<B: Bus + 'static>(
         tracing::info!(client_id=%principal.id,"restricted MCP session opened");
         sessions.insert(sid.clone(), (principal, Instant::now()));
         let instructions = if grant.offers_skills() {
-            "Search for available reads, describe an exact id before calling, and use skills for worker guidance. A refusal is final unless it says when to try again. Never supply credentials."
+            "Search for available functions, describe an exact id before calling, and use skills for worker guidance. A refusal is final unless it says when to try again. Never supply credentials."
         } else {
-            "Search for available reads and describe an exact id before calling. A refusal is final unless it says when to try again. Never supply credentials."
+            "Search for available functions and describe an exact id before calling. A refusal is final unless it says when to try again. Never supply credentials."
         };
         return ([(SESSION_HEADER,sid)],Json(json_rpc_success(id,json!({
             "protocolVersion":PROTOCOL_VERSION,"capabilities":{"tools":{}},
@@ -291,7 +312,7 @@ async fn endpoint<B: Bus + 'static>(
     let value = match rpc.method.as_str() {
         "ping" => json!({}),
         "mcp::status" => tools::status(server.bus.as_ref(), &server.policy).await,
-        "tools/list" => tools::list(&grant),
+        "tools/list" => tools::list(&server.policy, &grant),
         "tools/call" => {
             let result = tools::run(
                 server.bus.as_ref(),
@@ -301,18 +322,23 @@ async fn endpoint<B: Bus + 'static>(
                 &rpc.params,
             )
             .await;
+            // Without its answer, a change must not look like one that failed.
+            let changed = rpc.params["name"] == "call"
+                && rpc.params["arguments"]["function_id"]
+                    .as_str()
+                    .is_some_and(|id| server.policy.calls.contains_key(id));
+            let ran = if changed { "It ran. " } else { "" };
             let (text, error) = match result {
-                Ok(value) if !tools::sensitive(&value) => {
-                    let text = value.to_string();
+                Ok(value) => {
+                    let text = tools::redact(value).to_string();
                     if text.contains(token) {
-                        ("Sensitive result withheld.".to_string(), true)
+                        (format!("{ran}Sensitive result withheld."), true)
                     } else if text.len() > 100_000 {
-                        ("Result too large. Narrow the read.".to_string(), true)
+                        (format!("{ran}Result too large. Ask for less."), true)
                     } else {
                         (text, false)
                     }
                 }
-                Ok(_) => ("Sensitive result withheld.".to_string(), true),
                 // A refusal can hold the guard's own words. Cut them last, so
                 // that no part of the bearer is left.
                 Err(reason) if reason.contains(token) => (tools::DENIED.to_string(), true),
@@ -326,7 +352,7 @@ async fn endpoint<B: Bus + 'static>(
                 .unwrap_or("unknown");
             let function = rpc.params["arguments"]["function_id"]
                 .as_str()
-                .filter(|id| server.policy.reads.contains_key(*id))
+                .filter(|id| server.policy.owner(id).is_some())
                 .unwrap_or_default();
             tracing::info!(client_id=%principal.id,tool,function,error,"restricted tool request");
             json!({"content":[{"type":"text","text":text}],"isError":error})
@@ -356,10 +382,13 @@ pub fn verify_bundle(cfg: &McpConfig, path: &Path, digest: &str) -> anyhow::Resu
             && policy.guard_function != "approval::evaluate"
             && !policy.guard_function.is_empty()
             && !policy.clients_function.is_empty()
-            && !policy.reads.is_empty()
+            && policy.offered().next().is_some()
+            && policy.reads.keys().all(|id| !policy.calls.contains_key(id))
+            // An approval must never be within reach of the client that needs it.
+            && policy.calls.keys().all(|id| !id.starts_with("approval::"))
+            && (1..=600).contains(&policy.call_timeout_secs)
             && policy
-                .reads
-                .iter()
+                .offered()
                 .all(|(id, owner)| skills::valid_id(owner)
                     && id.contains("::")
                     && !id.contains(['*', '/'])

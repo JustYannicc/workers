@@ -179,9 +179,15 @@ mod bundle {
             "restricted bundle checksum mismatch"
         );
         let mut policy: Policy = serde_yaml_ng::from_slice(&seed)?;
-        let workers = policy.reads.values().collect::<BTreeSet<_>>();
+        let workers = policy
+            .offered()
+            .map(|(_, owner)| owner)
+            .collect::<BTreeSet<_>>();
         for (id, _, bytes) in snapshot {
-            ensure!(workers.contains(&id), "skill outside the read map");
+            ensure!(
+                workers.contains(&id),
+                "skill of a worker that is not offered"
+            );
             let doc = String::from_utf8(bytes)?.replace("\r\n", "\n");
             if let Some(body) = enabled_body(&doc) {
                 policy.skills.insert(id, body.to_owned());

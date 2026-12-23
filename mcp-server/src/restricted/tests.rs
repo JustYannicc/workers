@@ -3,6 +3,7 @@ use crate::bus::{BusError, fake::FakeBus};
 use axum::body::Body;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+mod calls;
 mod grants;
 
 async fn legacy_run(
@@ -22,6 +23,8 @@ fn policy() -> Policy {
         clients_function: "accounts::clients".into(),
         guard_function: "policy::guard".into(),
         reads: BTreeMap::from([("books::list".into(), "books".into())]),
+        calls: BTreeMap::new(),
+        call_timeout_secs: 15,
         hints: BTreeMap::from([("Library".into(), vec!["books::list".into()])]),
     }
 }
@@ -148,7 +151,7 @@ async fn the_guards_reason_reaches_the_client_and_nothing_else_it_says_does() {
     ] {
         assert_eq!(
             ask(answer.clone()).await,
-            "Not an available read. This client cannot perform writes or approve calls.",
+            "Not available to this client. It cannot approve calls. Nothing ran.",
             "{answer}"
         );
     }
@@ -193,7 +196,7 @@ async fn discovery_intersects_ranked_ids_and_hints_with_live_grants() {
     assert_eq!(found["items"][0]["input"]["page"], "integer");
     assert!(!found.to_string().contains("hidden"));
     assert_eq!(
-        tools::list(&Grant::Legacy)["tools"]
+        tools::list(&policy(), &Grant::Legacy)["tools"]
             .as_array()
             .unwrap()
             .len(),
@@ -283,7 +286,7 @@ async fn credentials_stop_at_transport_and_sessions_require_the_same_active_acco
     let good = post(&s, &a, Some(id), call.clone()).await;
     let body = to_bytes(good.into_body(), 4096).await.unwrap();
     let text = std::str::from_utf8(&body).unwrap();
-    assert!(text.contains("withheld"));
+    assert!(text.contains("[withheld]"));
     assert!(!text.contains("private detail"));
     let invocations = format!("{:?}", s.bus.calls());
     for forbidden in [&a, &b, id] {
@@ -312,7 +315,7 @@ async fn a_guards_reason_is_cut_and_never_holds_the_bearer() {
     for (reason, expected) in [
         (
             format!("{}{key}", "b".repeat(440)),
-            "Not an available read. This client cannot perform writes or approve calls.".into(),
+            "Not available to this client. It cannot approve calls. Nothing ran.".into(),
         ),
         (
             "b".repeat(900),
