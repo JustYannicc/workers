@@ -132,7 +132,8 @@ pub const FOCUSED_JS: &str = r#"(() => {
 /// Runs with `this` = a node. The control an input on it goes to, or the
 /// element itself.
 pub const CONTROL_FN: &str = r#"function () {
-  const at = this.nodeType === 1 ? this : this.parentElement;
+  // `element`: a hit on a ::before or ::after, such as a card's stretched link.
+  const at = this.nodeType === 1 ? this : this.parentElement || this.element;
   if (!at) return null;
   const roles = ['button', 'link', 'checkbox', 'radio', 'switch', 'tab', 'menuitem', 'option', 'combobox', 'textbox',
     'searchbox', 'slider'].map((role) => `[role="${role}"]`).join();

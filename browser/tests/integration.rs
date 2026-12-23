@@ -3984,6 +3984,7 @@ async fn an_approved_action_goes_where_the_card_says() {
          <input id=other class=at style='top:100px' aria-label=Other>\
          <iframe role=button aria-label='Play' class=at style='top:150px;border:0' src='{framed}'></iframe>\
          <button id=go class=at style='top:200px' onclick=\"this.textContent = 'Pay all'; document.title += 'G'\">Go on</button>\
+         <div class=at style='top:250px'><style>.all::after{{content:'';position:absolute;inset:0}}</style><a class=all href='#card' onclick=\"document.title += 'L'\">Open</a></div>\
          <button id=far class=at style='top:3000px' onclick=\"document.title += 'F'\">Far down</button>"
     );
     let url = serve_html(Box::leak(page.into_boxed_str()));
@@ -4051,6 +4052,14 @@ async fn an_approved_action_goes_where_the_card_says() {
     let press = json!({ "session_id": id, "action": "press", "key": "Enter" });
     assert!(ask(press).await.contains("“Other”"));
     script("delete document.elementFromPoint; delete document.activeElement").await;
+    // A link stretched over its card by a pseudo-element.
+    let stretched = point(280, json!({}));
+    assert!(ask(stretched.clone()).await.contains("“Open” (link)"));
+    try_call(&agent, "browser::act", stretched)
+        .await
+        .expect("a stretched link");
+    assert_eq!(script("document.title").await, "tL");
+    script("document.title = 't'").await;
     // Another site's frame, whatever it calls itself.
     let frame = ask(point(170, json!({}))).await;
     assert!(frame.contains("can't be checked"), "{frame}");
@@ -4171,6 +4180,16 @@ async fn an_agent_keeps_off_a_tab_that_waits_for_a_person() {
             "{function_id}: {refused}"
         );
     }
+    // Nor does a question about a click move the page under the person.
+    let click = json!({ "session_id": tab["session_id"], "action": "click", "x": 5, "y": 5 });
+    let card = try_call(
+        &person,
+        "browser::approval::act",
+        json!({ "arguments": click }),
+    )
+    .await
+    .expect("describe");
+    assert!(card.to_string().contains("waiting for you"), "{card}");
     // Nor can it answer in the person's place, by the tab or by the request.
     let handoff = listed(person.clone()).await["handoffs"][0]["handoff_id"].clone();
     for answer in [id.clone(), json!({ "handoff_id": handoff })] {
