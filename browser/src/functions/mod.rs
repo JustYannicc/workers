@@ -1096,6 +1096,10 @@ fn register_snapshot(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 );
                 session.append_refs(result.refs);
 
+                // Somebody may have asked the person for something meanwhile. Before
+                // the baseline: a later diff would list what it holds.
+                not_while_waiting(&sx, &req.session_id)?;
+
                 // Swap in this snapshot's keys as the next diff baseline,
                 // taking the previous baseline out in the same lock.
                 let previous_keys = {
@@ -1124,7 +1128,6 @@ fn register_snapshot(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
 
                 let url = session.page.url().await.ok().flatten().unwrap_or_default();
                 let title = session.page.get_title().await.ok().flatten();
-                // Somebody may have asked the person for something meanwhile.
                 not_while_waiting(&sx, &req.session_id)?;
                 Ok::<_, Error>(snapshot::SnapshotOutput {
                     url,
@@ -2397,6 +2400,7 @@ fn register_execute(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let cfg = sx.config.load_full();
                 let wait = Duration::from_millis(cfg.clamp_timeout(req.timeout_ms));
                 let _navigation = session.navigation_lock.lock().await;
+                not_while_waiting(&sx, &req.session_id)?;
                 // A login may have been typed while this waited.
                 crate::logins::guard(&session, Use::Read).await?;
                 let page_url = session.page.url().await.ok().flatten().unwrap_or_default();
@@ -3133,6 +3137,7 @@ fn register_find_in_page(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let reading = Reading::begin(&session);
                 let value = evaluate_json(&session, script, "find").await?;
                 reading.done(&session).await?;
+                not_while_waiting(&sx, &req.session_id)?;
                 let count = value.get("count").and_then(|v| v.as_u64()).unwrap_or(0);
                 let index = value.get("index").and_then(|v| v.as_u64()).unwrap_or(0);
                 let query = value
@@ -3839,6 +3844,7 @@ fn register_upload(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 upload::validate_files(&req.files).map_err(handler_err)?;
                 session.touch();
                 let _navigation = session.navigation_lock.lock().await;
+                not_while_waiting(&sx, &req.session_id)?;
                 let config = sx.config.load_full();
                 let url = session.page.url().await.ok().flatten().unwrap_or_default();
                 ensure_origin_permission(&config, &url, OriginPermission::Uploads)?;

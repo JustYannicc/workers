@@ -22,7 +22,7 @@ describe('a browser call that waits for a person', () => {
   it('says what "Approve always" covers for a click, and shows the arguments', () => {
     const html = render('browser::act')
     expect(html).toContain('every click and all typing in this chat, on every page, also Send and Buy.')
-    expect(html).toContain('It ends when you delete this chat.')
+    expect(html).toContain('It ends when you delete this chat, or when the approval gate restarts.')
     expect(html).toContain('n4')
   })
 
