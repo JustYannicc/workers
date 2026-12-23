@@ -596,7 +596,17 @@ const AGENT_CALLERS: &[&str] = &["harness", "mcp-server", "mcp-apps", "fp"];
 fn from_an_agent() -> bool {
     iii_sdk::current_invocation()
         .and_then(|call| call.caller?.worker_name)
-        .is_some_and(|name| AGENT_CALLERS.contains(&name.as_str()))
+        .is_some_and(|name| carries_agents(&name))
+}
+
+/// A worker that connects through rbac-proxy, as a door does, can be named
+/// `rbac-proxy:<session>:<name>`, after a reconnect for example.
+fn carries_agents(worker: &str) -> bool {
+    let own = match worker.strip_prefix("rbac-proxy:") {
+        Some(proxied) => proxied.rsplit(':').next().unwrap_or_default(),
+        None => worker,
+    };
+    AGENT_CALLERS.contains(&own)
 }
 
 /// While a tab waits for a person, who may be signing in there, agents neither
@@ -4588,6 +4598,27 @@ fn register_frame(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
 mod tests {
     use super::*;
     use crate::config::{OriginPolicy, OriginPolicyDecision};
+
+    #[test]
+    fn a_door_carries_agents_under_every_name_it_gets() {
+        for name in [
+            "harness",
+            "mcp-server",
+            "rbac-proxy:0b5e6f0a-1c1f-4a55-9a0e-3f3c9f1d2b11:mcp-server",
+            "rbac-proxy:laptop::mcp-server",
+        ] {
+            assert!(carries_agents(name), "{name}");
+        }
+        for name in [
+            "",
+            "ade",
+            "rbac-proxy",
+            "rbac-proxy:laptop::ade",
+            "my-mcp-server",
+        ] {
+            assert!(!carries_agents(name), "{name}");
+        }
+    }
 
     #[test]
     fn origin_denial_names_the_origin_source_and_permission() {
