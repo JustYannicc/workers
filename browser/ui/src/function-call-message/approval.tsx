@@ -5,15 +5,18 @@ import { z } from 'zod'
 
 /**
  * What "Approve always" covers, for each call that waits for a person. The
- * console grants it for one function in one chat, whatever its arguments.
+ * console grants it for one function in one chat, whatever its arguments, and
+ * deleting the chat ends it. Deleting something is better asked every time,
+ * which a deployment can set, and then the choice has no effect.
  */
+const ENDS = 'It ends when you delete this chat.'
+const EACH_TIME = '“Approve always” may have no effect here: deleting can be set to ask every time.'
 const ALWAYS: Record<string, string> = {
-  'browser::act': 'every click and all typing in this chat, on every page, also Send and Buy.',
-  'browser::sessions::stop': 'this chat to close any tab.',
-  'browser::clear-data': 'this chat to sign out of any site and delete what it stored.',
-  'browser::clear-browser-data':
-    'this chat to sign out of every site and delete everything the browser stored.',
-  'browser::download::remove': 'this chat to delete any downloaded file.',
+  'browser::act': `“Approve always” allows every click and all typing in this chat, on every page, also Send and Buy. ${ENDS}`,
+  'browser::sessions::stop': `“Approve always” allows this chat to close any tab. ${ENDS}`,
+  'browser::clear-data': EACH_TIME,
+  'browser::clear-browser-data': EACH_TIME,
+  'browser::download::remove': EACH_TIME,
 }
 
 const summarySchema = z.object({ summary: z.string() })
@@ -39,7 +42,7 @@ function ApprovalView({ host, message }: { host: Host; message: FunctionCallMess
   return (
     <div className="br-ui-approval">
       <p className="br-ui-approval-what">{summary}</p>
-      <p>“Approve always” allows {ALWAYS[functionId]}</p>
+      <p>{ALWAYS[functionId]}</p>
       <JsonHighlight code={JSON.stringify(input, null, 2) ?? 'null'} />
     </div>
   )

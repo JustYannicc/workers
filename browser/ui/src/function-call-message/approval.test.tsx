@@ -22,7 +22,15 @@ describe('a browser call that waits for a person', () => {
   it('says what "Approve always" covers for a click, and shows the arguments', () => {
     const html = render('browser::act')
     expect(html).toContain('every click and all typing in this chat, on every page, also Send and Buy.')
+    expect(html).toContain('It ends when you delete this chat.')
     expect(html).toContain('n4')
+  })
+
+  it('promises nothing lasting for what deletes', () => {
+    for (const id of ['browser::clear-data', 'browser::clear-browser-data', 'browser::download::remove']) {
+      expect(render(id)).toContain('may have no effect here')
+      expect(render(id)).not.toContain('It ends when')
+    }
   })
 
   it("leaves the console's own card for other calls and for calls that ran", () => {
