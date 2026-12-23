@@ -2679,9 +2679,10 @@ impl Sessions {
         }
         let origin_gate_enabled = origin_gate_configured(&cfg);
 
-        let (browser, mut handler) = Browser::connect(cdp_url.clone())
-            .await
-            .map_err(|e| format!("failed to connect to '{cdp_url}': {e}"))?;
+        let (browser, mut handler) =
+            Browser::connect_with_config(cdp_url.clone(), checking_certificates())
+                .await
+                .map_err(|e| format!("failed to connect to '{cdp_url}': {e}"))?;
         let handler_task = tokio::spawn(async move {
             while let Some(event) = handler.next().await {
                 if let Err(e) = event {
@@ -2841,9 +2842,10 @@ impl Sessions {
     /// throwaway CDP connection, lists, and drops it without touching any
     /// tab. Used by `browser::tabs::list`.
     pub async fn remote_tabs(&self, cdp_url: &str) -> Result<Vec<TabInfo>, String> {
-        let (browser, mut handler) = Browser::connect(cdp_url.to_string())
-            .await
-            .map_err(|e| format!("failed to connect to '{cdp_url}': {e}"))?;
+        let (browser, mut handler) =
+            Browser::connect_with_config(cdp_url.to_string(), checking_certificates())
+                .await
+                .map_err(|e| format!("failed to connect to '{cdp_url}': {e}"))?;
         let pump = tokio::spawn(async move { while handler.next().await.is_some() {} });
         let pages = discovered_pages(&browser).await?;
         let mut tabs = Vec::new();
@@ -3878,7 +3880,7 @@ async fn launch_server(
                 height: cfg.viewport_height,
                 ..Default::default()
             }),
-            ..Default::default()
+            ..checking_certificates()
         };
         match Browser::connect_with_config(endpoint.clone(), handler_config).await {
             Ok((browser, handler)) => {
@@ -3894,6 +3896,14 @@ async fn launch_server(
                 return Err(format!("{name} did not accept CDP on {endpoint}: {e}"));
             }
         }
+    }
+}
+
+/// chromiumoxide's own default takes any certificate.
+fn checking_certificates() -> chromiumoxide::handler::HandlerConfig {
+    chromiumoxide::handler::HandlerConfig {
+        ignore_https_errors: false,
+        ..Default::default()
     }
 }
 
@@ -3992,6 +4002,9 @@ fn build_browser_config(
             device_scale_factor: Some(1.0),
             ..Default::default()
         })
+        // chromiumoxide takes any certificate unless told not to, and then a
+        // stranger on the way can be the site the person is signed in to.
+        .respect_https_errors()
         .user_data_dir(profile_dir);
     if let Some(rules) = crate::blocked_hosts::resolver_rules(cfg) {
         builder = builder.arg(("host-resolver-rules", rules.as_str()));

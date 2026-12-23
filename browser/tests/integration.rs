@@ -3301,6 +3301,79 @@ async fn a_blocked_host_never_reaches_a_tabs_proxy() {
     );
 }
 
+/// A page behind a certificate nobody trusts does not open, in a tab with the
+/// person's sign-ins and in one without.
+#[tokio::test]
+async fn an_untrusted_certificate_opens_no_page() {
+    let Some(h) = boot().await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let Ok(openssl) = which::which("openssl") else {
+        eprintln!("skipping: `openssl` not available");
+        return;
+    };
+    let dir = h.data_dir.join("site");
+    std::fs::create_dir_all(&dir).expect("site dir");
+    let made = std::process::Command::new(&openssl)
+        .args([
+            "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2",
+        ])
+        .args([
+            "-subj",
+            "/CN=localhost",
+            "-keyout",
+            "key.pem",
+            "-out",
+            "cert.pem",
+        ])
+        .current_dir(&dir)
+        .output()
+        .expect("openssl req");
+    assert!(made.status.success(), "{made:?}");
+    let port = {
+        let free = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        free.local_addr().expect("local addr").port()
+    };
+    let mut site = std::process::Command::new(&openssl)
+        .args([
+            "s_server", "-www", "-quiet", "-key", "key.pem", "-cert", "cert.pem",
+        ])
+        .args(["-accept", &port.to_string()])
+        .current_dir(&dir)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("openssl s_server");
+    timeout(Duration::from_secs(20), async {
+        while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+            sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("the site listens");
+    let client = register_worker(&h.engine_ws, InitOptions::default());
+    sleep(Duration::from_millis(500)).await;
+    let mut opened = Vec::new();
+    for incognito in [false, true] {
+        let call = client.call(CallRequest {
+            function_id: "browser::sessions::start".into(),
+            payload: json!({ "url": format!("https://localhost:{port}/"), "incognito": incognito }),
+            action: None,
+            timeout_ms: Some(60_000),
+        });
+        let tab = timeout(Duration::from_secs(60), call).await;
+        opened.push(tab.expect("call timed out").expect("start failed"));
+    }
+    let _ = site.kill();
+    let _ = site.wait();
+    client.shutdown_async().await;
+    for tab in opened {
+        assert!(!tab["error"].is_null(), "{tab}");
+    }
+}
+
 /// An approved click does what the person was told, or nothing: the describer
 /// names the button and the site, and a click whose button says something
 /// else by the time it arrives is refused.
