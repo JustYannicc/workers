@@ -188,6 +188,32 @@ Remove accounts before retiring a manager. Otherwise its records remain
 dormant. The console can use those names with separate credentials. To clear
 the old records, restore the original manager and prefix first.
 
+### Check that an account still works
+
+`mcp-client::servers::check` takes what `servers::reconnect` takes: `{server}`,
+or `{manual_server, manual_fingerprint}` for a console entry, from a worker
+named in `III_MCP_CLIENT_MANAGERS` and nobody else. It sends one
+`tools/list` on the live session and calls no tool. The
+answer is `{outcome, at, retry_after_secs}`, with `at` in Unix milliseconds:
+
+| `outcome` | The server |
+|---|---|
+| `answered` | listed its tools for this sign-in |
+| `sign_in_refused` | refused the credential, also after it was renewed, or there is none |
+| `account_refused` | answered 403 and named a missing permission |
+| `forbidden` | answered 403 and nothing more, as a firewall also does |
+| `unpaid` | answered 402 |
+| `unanswered` | gave no usable answer: a timeout, 429, 5xx, a session that is not up |
+
+For an entry with a sign-in the session stays as it is, and only
+`sign_in_refused` changes the server's state. An entry whose credential is
+minted or kept in the vault gets it again on a 401, on a new session, as a call
+does. A server that refused the entry while connecting stays `sign_in_refused`
+until it connects again. Read nothing about the account into `unanswered`, and ask again before believing `forbidden`.
+`retry_after_secs` is set when a 429 named a number of seconds. A server that
+became `ready` listed its tools then, so `since` in `servers::list` is the time
+of a first successful check.
+
 ### Read a tool on one sign-in
 
 Set `III_MCP_CLIENT_BINDING_READERS` to a JSON array of trusted broker

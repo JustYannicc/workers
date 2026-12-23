@@ -378,6 +378,7 @@ fn approve_and_reconnect_are_in_the_catalog() {
     for id in [
         "mcp-client::servers::approve",
         "mcp-client::servers::reconnect",
+        "mcp-client::servers::check",
     ] {
         assert!(ids.contains(&id), "{id} missing from {ids:?}");
     }

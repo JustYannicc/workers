@@ -508,6 +508,8 @@ pub enum CallFailure {
     Timeout { secs: u64 },
     RateLimited { retry_after: Option<String> },
     InsufficientScope { scope: Option<String> },
+    Forbidden,
+    PaymentRequired(String),
     CredentialRejected { reference: String },
     NoSignIn,
     LoginRequired,
@@ -533,7 +535,7 @@ pub fn failure_text(server: &str, failure: &CallFailure) -> String {
         CallFailure::InsufficientScope { scope: Some(s) } => {
             format!("insufficient scope: {server} requires scope `{s}`")
         }
-        CallFailure::InsufficientScope { scope: None } => {
+        CallFailure::InsufficientScope { scope: None } | CallFailure::Forbidden => {
             format!("insufficient scope: {server} refused the call")
         }
         CallFailure::CredentialRejected { reference } => {
@@ -546,7 +548,7 @@ pub fn failure_text(server: &str, failure: &CallFailure) -> String {
         CallFailure::Unavailable { state, for_secs } => {
             format!("`{server}` MCP unavailable (`{state}`), for {for_secs} s")
         }
-        CallFailure::Transport(t) | CallFailure::Rejected(t) => {
+        CallFailure::Transport(t) | CallFailure::Rejected(t) | CallFailure::PaymentRequired(t) => {
             format!("{server} MCP request failed: {t}")
         }
     }

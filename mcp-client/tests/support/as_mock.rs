@@ -19,7 +19,7 @@ use super::{FakeHost, WAIT, connect, server};
 /// Part of every code and token the mock issues.
 pub const MARK: &str = "7f3a9c-do-not-print";
 
-const VAULT_REF: &str = "secret://MCP_CLIENT_SRV_OAUTH";
+pub const VAULT_REF: &str = "secret://MCP_CLIENT_SRV_OAUTH";
 
 #[derive(Default)]
 struct Tokens {
@@ -27,7 +27,10 @@ struct Tokens {
     grant: Option<String>,
     current: Option<String>,
     expired: bool,
+    /// The gate's 401 carries no challenge.
+    bare: bool,
     reject_refresh: bool,
+    forgot_client: bool,
     reject_code: bool,
     hold_refresh: Option<Duration>,
     hold_metadata: Option<Duration>,
@@ -76,9 +79,16 @@ impl AsMock {
         let tokens = Arc::new(Mutex::new(Tokens::default()));
         let challenge =
             format!(r#"Bearer resource_metadata="{base}/.well-known/oauth-protected-resource""#);
+        let gate = tokens.clone();
         Mock::given(path("/mcp"))
             .and(Gate(tokens.clone()))
-            .respond_with(ResponseTemplate::new(401).insert_header("WWW-Authenticate", challenge))
+            .respond_with(move |_: &Request| {
+                let refused = ResponseTemplate::new(401);
+                match gate.lock().unwrap().bare {
+                    true => refused,
+                    false => refused.insert_header("WWW-Authenticate", challenge.as_str()),
+                }
+            })
             .with_priority(1)
             .mount(mcp.server())
             .await;
@@ -148,6 +158,10 @@ impl AsMock {
                     == Some("refresh_token");
                 let mut t = t.lock().unwrap();
                 t.requests.push((Instant::now(), body, sent));
+                if refresh && t.forgot_client {
+                    return ResponseTemplate::new(401)
+                        .set_body_json(json!({"error": "invalid_client"}));
+                }
                 if (refresh && t.reject_refresh) || (!refresh && t.reject_code) {
                     return ResponseTemplate::new(400)
                         .set_body_json(json!({"error": "invalid_grant"}));
@@ -196,9 +210,20 @@ impl AsMock {
         self.tokens.lock().unwrap().expired = true;
     }
 
+    /// The gate refuses from now on without saying how to sign in.
+    pub async fn refuse_barely(&self) {
+        self.tokens.lock().unwrap().bare = true;
+    }
+
     /// Every later refresh is answered `400 invalid_grant`.
     pub async fn reject_refresh(&self) {
         self.tokens.lock().unwrap().reject_refresh = true;
+    }
+
+    /// Every later refresh is answered `401 invalid_client`, as by a provider
+    /// whose registration of this client ran out.
+    pub async fn forget_client(&self) {
+        self.tokens.lock().unwrap().forgot_client = true;
     }
 
     /// Every later code exchange is answered `400 invalid_grant`.

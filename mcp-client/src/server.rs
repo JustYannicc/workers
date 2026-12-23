@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::error::Error;
 use std::path::PathBuf;
 use std::pin::pin;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -14,7 +14,7 @@ use http::{HeaderName, HeaderValue};
 use rmcp::model::{
     CallToolRequestParams, ClientCapabilities, ClientConfig, GetPromptRequestParams,
     GetPromptResponse, Implementation, PaginatedRequestParams, ProtocolVersion,
-    ReadResourceRequestParams,
+    ReadResourceRequestParams, Tool,
 };
 use rmcp::service::{
     ClientCacheConfig, ClientInitializeError, NotificationContext, RunningService,
@@ -470,13 +470,30 @@ fn client_config() -> ClientConfig {
 }
 
 mod bound;
+pub mod check;
 
 type Session = RunningService<RoleClient, Notifier>;
+
+/// What a signed-in session takes its tokens from: rmcp's manager, and how
+/// often this client had it renew one.
+struct SessionAuth {
+    manager: Arc<tokio::sync::Mutex<AuthorizationManager>>,
+    renewals: AtomicU64,
+}
+
+impl SessionAuth {
+    fn renewals(&self) -> u64 {
+        self.renewals.load(Ordering::SeqCst)
+    }
+}
+
+type SharedAuth = Arc<SessionAuth>;
 
 /// A session's peer. A call holds it while in flight, and the last holder
 /// ends the session: a reconnect never cuts off a call on the old one.
 struct Conn {
     generation: Option<String>,
+    auth: Option<SharedAuth>,
     peer: Peer<RoleClient>,
     end: Option<RunningServiceCancellationToken>,
 }
@@ -485,6 +502,7 @@ impl Conn {
     fn new(session: &Session, server: &Server) -> Arc<Conn> {
         Arc::new(Conn {
             generation: server.generation.lock().unwrap().clone(),
+            auth: server.auth.lock().unwrap().clone(),
             peer: session.peer().clone(),
             end: Some(session.cancellation_token()),
         })
@@ -642,10 +660,13 @@ fn challenge_in(chain: &[&(dyn Error + 'static)]) -> Option<String> {
 /// Whether a handshake was answered 401, with a challenge or without. The
 /// text of a bare 401 carries the response body: matched, never passed on.
 fn unauthorized(e: &ClientInitializeError) -> bool {
-    let chain = init_chain(e);
-    let bare = matches!(chain.first().and_then(|x| x.downcast_ref::<HttpError>()),
-        Some(HttpError::UnexpectedServerResponse(t)) if t.starts_with("HTTP 401"));
-    bare || chain.iter().any(|x| x.is::<AuthRequiredError>())
+    bare_401(e) || init_chain(e).iter().any(|x| x.is::<AuthRequiredError>())
+}
+
+/// A handshake's 401 without `WWW-Authenticate`.
+fn bare_401(e: &ClientInitializeError) -> bool {
+    matches!(init_chain(e).first().and_then(|x| x.downcast_ref::<HttpError>()),
+        Some(HttpError::UnexpectedServerResponse(t)) if t.starts_with("HTTP 401"))
 }
 
 /// The wait a 429 at connect asks for.
@@ -726,6 +747,7 @@ fn classify_call_error(error: &ServiceError, entry: &Entry) -> CallFailure {
         Some(HttpError::Auth(AuthError::AuthorizationRequired)) => {
             return CallFailure::LoginRequired;
         }
+        Some(HttpError::Auth(e)) if ends_sign_in(e) => return CallFailure::LoginRequired,
         // A store outage or a refresh not sent: this request fails, the
         // session stays (`Rejected` leaves the server `ready`).
         Some(HttpError::Auth(_)) => return CallFailure::Rejected(SESSION_UNREADABLE.into()),
@@ -762,10 +784,83 @@ fn classify_call_error(error: &ServiceError, entry: &Entry) -> CallFailure {
         };
     }
     match status {
-        Some(403) => CallFailure::InsufficientScope { scope: None },
+        Some(402) => CallFailure::PaymentRequired(transport_text(e)),
+        // One with a challenge returned above. This may be a firewall's.
+        Some(403) => CallFailure::Forbidden,
         // A 404 is a lost session: an outage like a 5xx.
         Some(s) if (400..500).contains(&s) && s != 404 => CallFailure::Rejected(transport_text(e)),
         _ => CallFailure::Transport(transport_text(e)),
+    }
+}
+
+/// A 401 without `WWW-Authenticate`, as rmcp reports one.
+fn unchallenged_401(error: &ServiceError) -> bool {
+    let ServiceError::TransportSend(e) = error else {
+        return false;
+    };
+    matches!(
+        e.error.downcast_ref::<HttpError>(),
+        Some(HttpError::UnexpectedServerResponse(t)) if t.starts_with("HTTP 401")
+    )
+}
+
+/// Why a server's tools are not known.
+enum Unlisted {
+    Silent,
+    /// With the text of the error itself.
+    Failed(CallFailure, String),
+}
+
+/// Whether a failed renewal means a new sign-in. rmcp tells only
+/// `invalid_grant` apart; a provider that forgot the client, as after its
+/// registration ran out, will not renew either.
+fn ends_sign_in(error: &AuthError) -> bool {
+    match error {
+        AuthError::AuthorizationRequired | AuthError::TokenRefreshRejected(_) => true,
+        AuthError::TokenRefreshFailed(text) => text
+            .strip_prefix("Server returned error response: ")
+            .and_then(|t| t.split([':', ' ']).next())
+            .is_some_and(|code| matches!(code, "invalid_client" | "unauthorized_client")),
+        _ => false,
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Renew {
+    /// Only a token at its end.
+    IfDue,
+    /// The one sent after this many renewals was refused. A request that went
+    /// out beside it may have had it renewed since: renewed again, a provider
+    /// can take back the token that one is being sent with.
+    Refused(u64),
+}
+
+/// Makes sure a sign-in has a token to send. `LoginRequired`: there is none
+/// and none can be had. In a task of its own, which runs on when `limit` is
+/// over: a renewal cut off after the provider replaced the refresh token
+/// would lose the new one, and with it the sign-in.
+async fn renewed(auth: SharedAuth, when: Renew, limit: Duration) -> Result<(), CallFailure> {
+    let task = tokio::spawn(async move {
+        let manager = auth.manager.lock().await;
+        match when {
+            Renew::IfDue => manager.get_access_token().await.map(drop),
+            Renew::Refused(after) if auth.renewals() != after => Ok(()),
+            Renew::Refused(_) => {
+                let renewed = manager.refresh_token().await.map(drop);
+                if renewed.is_ok() {
+                    auth.renewals.fetch_add(1, Ordering::SeqCst);
+                }
+                renewed
+            }
+        }
+    });
+    match timeout(limit, task).await {
+        Ok(Ok(Ok(()))) => Ok(()),
+        Ok(Ok(Err(e))) if ends_sign_in(&e) => Err(CallFailure::LoginRequired),
+        Ok(_) => Err(CallFailure::Rejected(SESSION_UNREADABLE.into())),
+        Err(_) => Err(CallFailure::Timeout {
+            secs: limit.as_secs(),
+        }),
     }
 }
 
@@ -891,6 +986,10 @@ struct Server {
     handoff: Mutex<Option<Handoff>>,
     // Written only by the server task as it selects an OAuth manager.
     generation: Mutex<Option<String>>,
+    /// Of the session `open_http` opened last, for its `Conn`.
+    auth: Mutex<Option<SharedAuth>>,
+    /// The last connection's first list was refused as not signed in.
+    list_refused: AtomicBool,
     peer: RwLock<Option<Arc<Conn>>>,
     /// Each session's `Notifier` holds a clone; the server task reads them.
     notes: mpsc::UnboundedSender<ListChanged>,
@@ -975,6 +1074,8 @@ impl Server {
             store: Mutex::default(),
             handoff: Mutex::default(),
             generation: Mutex::default(),
+            auth: Mutex::default(),
+            list_refused: AtomicBool::default(),
             peer: RwLock::default(),
             notes,
             notes_rx: tokio::sync::Mutex::new(notes_rx),
@@ -1358,19 +1459,56 @@ impl Server {
         }
     }
 
+    /// The tools as `peer` lists them now. Not `ask`: the server task, which
+    /// would answer its `recover`, is what waits here.
+    async fn listed(
+        &self,
+        peer: &Peer<RoleClient>,
+        auth: Option<&SharedAuth>,
+    ) -> Result<Vec<Tool>, Unlisted> {
+        let limit = self.timings.list;
+        let mut renewal = auth.cloned();
+        loop {
+            let sent = auth.map_or(0, |a| a.renewals());
+            let error = match timeout(limit, peer.list_all_tools()).await {
+                Ok(Ok(tools)) => return Ok(tools),
+                Ok(Err(e)) => e,
+                Err(_) => return Err(Unlisted::Silent),
+            };
+            let Some(auth) = renewal.take().filter(|_| unchallenged_401(&error)) else {
+                let failure = self.refusal(auth, &error);
+                return Err(Unlisted::Failed(failure, service_text(&error)));
+            };
+            if let Err(failure) = renewed(auth, Renew::Refused(sent), limit).await {
+                let text = failure_text(&self.name, &failure);
+                return Err(Unlisted::Failed(failure, text));
+            }
+        }
+    }
+
+    /// `classify`, for a session someone signed in to: a 401 without a
+    /// challenge refuses that sign-in, whatever the entry says of itself.
+    fn refusal(&self, auth: Option<&SharedAuth>, error: &ServiceError) -> CallFailure {
+        match auth.is_some() && unchallenged_401(error) {
+            true => CallFailure::LoginRequired,
+            false => self.classify(error),
+        }
+    }
+
     /// `tools/list` again on the live session, then the reconcile. A failure
     /// leaves the registry as it was. A first rejected credential returns the
     /// session it was refused on, for the recovery a call would get.
     async fn relist_tools(self: &Arc<Self>, retried: bool) -> Option<Arc<Conn>> {
         let conn = self.peer.read().unwrap().clone()?;
-        let limit = self.timings.list;
-        let listed = match timeout(limit, conn.peer.list_all_tools()).await {
-            Ok(Ok(tools)) => listing::<ToolInfo>(tools),
-            Ok(Err(e)) => match self.classify(&e) {
-                CallFailure::CredentialRejected { .. } if !retried => return Some(conn),
-                failure => Err(failure_text(&self.name, &self.request_failed(failure))),
-            },
-            Err(_) => Err(self.no_answer(limit)),
+        let listed = match self.listed(&conn.peer, conn.auth.as_ref()).await {
+            Ok(tools) => listing::<ToolInfo>(tools),
+            Err(Unlisted::Silent) => Err(self.no_answer(self.timings.list)),
+            Err(Unlisted::Failed(CallFailure::CredentialRejected { .. }, _)) if !retried => {
+                return Some(conn);
+            }
+            Err(Unlisted::Failed(failure, _)) => {
+                Err(failure_text(&self.name, &self.request_failed(failure)))
+            }
         };
         let tools = match listed {
             Ok(tools) => tools,
@@ -1648,6 +1786,8 @@ impl Server {
             }
             self.set(State::Connecting, Some(Stage::Secret), None);
         }
+        // Of the connection before, which may have been another kind of entry.
+        *self.auth.lock().unwrap() = None;
         // Resolved again on every attempt.
         self.progress(Stage::Secret);
         let Some(resolved) = self.resolve(entry).await else {
@@ -1725,19 +1865,33 @@ impl Server {
             .unwrap_or_default();
 
         self.progress(Stage::Tools);
-        let limit = self.timings.list;
-        let listed = match timeout(limit, peer.list_all_tools()).await {
-            Ok(Ok(tools)) => listing::<ToolInfo>(tools),
-            Ok(Err(e)) => {
+        let auth = self.auth.lock().unwrap().clone();
+        let listed = match self.listed(&peer, auth.as_ref()).await {
+            Ok(tools) => {
+                self.list_refused.store(false, Ordering::SeqCst);
+                listing::<ToolInfo>(tools)
+            }
+            // Its token refused, and the renewed one, on a second connection
+            // too: rmcp's stream beside this list can renew at the same time,
+            // and a provider then takes back the token the list was sent with.
+            Err(Unlisted::Failed(CallFailure::LoginRequired, _))
+                if auth.is_some() && self.list_refused.swap(true, Ordering::SeqCst) =>
+            {
+                self.list_refused.store(false, Ordering::SeqCst);
+                self.needs_login();
+                self.close(session).await;
+                return Err(None);
+            }
+            Err(Unlisted::Failed(failure, text)) => {
                 // The next attempt mints a token instead of reusing the refused one.
                 if let Some((_, m)) = minter.as_ref()
-                    && matches!(self.classify(&e), CallFailure::CredentialRejected { .. })
+                    && matches!(failure, CallFailure::CredentialRejected { .. })
                 {
                     m.invalidate().await;
                 }
-                Err(service_text(&e))
+                Err(text)
             }
-            Err(_) => Err(self.no_answer(limit)),
+            Err(Unlisted::Silent) => Err(self.no_answer(self.timings.list)),
         };
         let tools = match listed {
             Ok(tools) => tools,
@@ -2106,10 +2260,50 @@ impl Server {
         let served = match signed {
             Some(manager) => {
                 let client = AuthClient::new(auth::http_client(), manager);
-                let transport = StreamableHttpClientTransport::with_client(client, config);
-                timeout(limit, self.handshake(transport)).await
+                let auth = Arc::new(SessionAuth {
+                    manager: client.auth_manager.clone(),
+                    renewals: AtomicU64::new(0),
+                });
+                // Without a token rmcp asks as nobody, and a server that
+                // answers anyone would look signed in.
+                if let Err(CallFailure::LoginRequired) =
+                    renewed(auth.clone(), Renew::IfDue, limit).await
+                {
+                    self.needs_login();
+                    return Err(None);
+                }
+                *self.auth.lock().unwrap() = Some(auth.clone());
+                let shake = || {
+                    let (client, config) = (client.clone(), config.clone());
+                    let transport = StreamableHttpClientTransport::with_client(client, config);
+                    timeout(limit, self.handshake(transport))
+                };
+                let served = shake().await;
+                // As for a call: rmcp renews only on a 401 with a challenge.
+                if matches!(&served, Ok(Err(e)) if bare_401(e)) {
+                    match renewed(auth, Renew::Refused(0), limit).await {
+                        Ok(()) => shake().await,
+                        Err(CallFailure::LoginRequired) => {
+                            self.needs_login();
+                            return Err(None);
+                        }
+                        // The renewal's trouble, not the server's no.
+                        Err(failure) => {
+                            self.fail(
+                                State::Unavailable,
+                                Stage::Connect,
+                                ErrorCode::HandshakeFailed,
+                                failure_text(&self.name, &failure),
+                            );
+                            return Err(None);
+                        }
+                    }
+                } else {
+                    served
+                }
             }
             None => {
+                *self.auth.lock().unwrap() = None;
                 let transport = StreamableHttpClientTransport::from_config(config);
                 timeout(limit, self.handshake(transport)).await
             }
@@ -2249,8 +2443,10 @@ impl Server {
             "none" => challenged,
             "oauth" => challenged || bare_401,
             _ => false,
-        };
-        if let Some(HttpError::Auth(e)) = http_error {
+        } || matches!(http_error, Some(HttpError::Auth(e)) if ends_sign_in(e));
+        if let Some(HttpError::Auth(e)) = http_error
+            && !ends_sign_in(e)
+        {
             let stage = match e {
                 AuthError::CredentialStoreError(_) => Stage::Secret,
                 _ => Stage::Connect,
@@ -2384,14 +2580,37 @@ impl Server {
     where
         F: Future<Output = Result<T, ServiceError>>,
     {
+        let failure = match self.ask(&mut conn, limit, request).await {
+            Ok(result) => return Ok(result),
+            Err(failure) => self.request_failed(failure),
+        };
+        if let (CallFailure::JsonRpc { code: -32602, .. }, Some(relist)) = (&failure, relist) {
+            relist.notify_one();
+        }
+        Err(failure_text(&self.name, &failure))
+    }
+
+    /// The request, sent once more with a renewed credential when a 401
+    /// refused it, and how it failed. `conn` becomes the session it ended on. What that means
+    /// for the server is the caller's to say (`request_failed`).
+    async fn ask<T, F>(
+        &self,
+        conn: &mut Arc<Conn>,
+        limit: Duration,
+        request: impl Fn(Peer<RoleClient>) -> F,
+    ) -> Result<T, CallFailure>
+    where
+        F: Future<Output = Result<T, ServiceError>>,
+    {
         let mut retried = false;
-        let failure = loop {
+        loop {
+            let sent = conn.auth.as_ref().map_or(0, |a| a.renewals());
             let error = match timeout(limit, request(conn.peer.clone())).await {
                 Ok(Ok(result)) => return Ok(result),
                 Ok(Err(e)) => e,
                 Err(_) => {
                     let secs = limit.as_secs();
-                    break CallFailure::Timeout { secs };
+                    return Err(CallFailure::Timeout { secs });
                 }
             };
             let state = self.status.borrow().state;
@@ -2399,22 +2618,24 @@ impl Server {
                 // Set while this request was out (a refused refresh token):
                 // the request's own error, a closed session, says less.
                 State::NeedsLogin => CallFailure::LoginRequired,
-                _ => self.classify(&error),
+                _ => self.refusal(conn.auth.as_ref(), &error),
             };
             if !retried && matches!(failure, CallFailure::CredentialRejected { .. }) {
                 retried = true;
-                match self.recover(conn).await {
-                    Ok(fresh) => conn = fresh,
-                    Err(failure) => break failure,
-                }
+                *conn = self.recover(conn.clone()).await?;
                 continue;
             }
-            if let (CallFailure::JsonRpc { code: -32602, .. }, Some(relist)) = (&failure, relist) {
-                relist.notify_one();
+            // rmcp renews a sign-in only on a 401 that carries a challenge.
+            if !retried
+                && unchallenged_401(&error)
+                && let Some(auth) = conn.auth.clone()
+            {
+                retried = true;
+                renewed(auth, Renew::Refused(sent), limit).await?;
+                continue;
             }
-            break self.request_failed(failure);
-        };
-        Err(failure_text(&self.name, &failure))
+            return Err(failure);
+        }
     }
 
     /// Asks the server task for a session after a 401 on `seen`. A task
