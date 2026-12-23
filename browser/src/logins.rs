@@ -40,7 +40,7 @@ use iii_sdk::{CallRequest, IIIClient};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use tokio::time::{Instant, sleep};
+use tokio::time::{Instant, sleep, timeout};
 
 use crate::functions::logins::{
     FillOutput, FindOutput, Locked, Offer, Part, Place, SignInWith, Unavailable, Why,
@@ -70,6 +70,9 @@ const UNLOCK_TIMEOUT_MS: u64 = 75_000;
 const LOOK_EVERY: Duration = Duration::from_millis(250);
 /// How long a fill waits for a script that was running when it began.
 const SCRIPT_WITHIN: Duration = Duration::from_secs(3);
+/// How long a fill waits for what has the tab to itself, such as an agent's
+/// input, which waits for the page to come to rest.
+const TAB_WITHIN: Duration = Duration::from_secs(8);
 /// How long a page gets to begin sending a full code by itself.
 const ITSELF_WITHIN: Duration = Duration::from_millis(1500);
 /// How long a site gets to answer one submitted form.
@@ -909,6 +912,14 @@ pub async fn fill(
     form: &str,
     login: &str,
 ) -> Result<FillOutput, Error> {
+    if session.login.filling.load(Ordering::SeqCst) {
+        return Err(running());
+    }
+    // A script an agent started may still be running in the page. The offer is
+    // used up only after this: the person can pick from it again.
+    let Ok(_navigation) = timeout(TAB_WITHIN, session.navigation_lock.lock()).await else {
+        return Err(busy());
+    };
     let seen = session
         .login
         .seen
@@ -920,10 +931,6 @@ pub async fn fill(
         .and_then(|seen| seen.does.get(login).cloned().map(|does| (seen, does)))
     else {
         return Ok(ended(Err(Why::PageChanged), Vec::new()));
-    };
-    // A script an agent started may still be running in the page.
-    let Ok(_navigation) = session.navigation_lock.try_lock() else {
-        return Err(busy());
     };
     let filling = Filling::start(&session.login)?;
     filling.alone().await?;

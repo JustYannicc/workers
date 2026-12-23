@@ -1631,6 +1631,9 @@ fn register_act(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let session = drive_session(&sx, &req.session_id).await?;
                 ensure_writable(&session, "browser::act")?;
                 session.touch();
+                // Said here with its reason: the check of what was approved below names nothing
+                // while the page holds a login, and could only say so.
+                crate::logins::guard(&session, Use::Act).await?;
                 // No navigation of ours between the check and the input.
                 let _navigation = agents_turn(&session).await;
                 not_while_waiting(&sx, &req.session_id)?;
@@ -1652,6 +1655,9 @@ fn register_act(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
 /// focused one, or the ref's own where the input goes to that. None when there
 /// is none. Scrolls a ref into view, as the action would.
 async fn act_target(session: &Session, req: &act::ActInput) -> Option<approval::Target> {
+    // Its words could be the login or the code itself. What has no name is not
+    // done (`approval::act_as_asked`), and `perform` refuses it as well.
+    crate::logins::guard(session, Use::Read).await.ok()?;
     if session.engine().is_spawned_server() && req.action != "scroll" {
         return Some(approval::Target::unseen(None));
     }

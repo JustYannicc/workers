@@ -1059,6 +1059,89 @@ async fn a_password_goes_into_the_one_field_that_is_surely_its_own() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_sign_in_and_an_agents_input_keep_out_of_each_others_way() {
+    let Some(h) = boot("1") else {
+        return;
+    };
+    let other = site(String::new());
+    let shop = site(other.origin.clone());
+    let _vault = vault(&h.ws, &[&shop.origin], false);
+    let person = connect(&h.ws, "browser:0f3a");
+    let agent = connect(&h.ws, "harness");
+    let tab = Tab {
+        id: ready(&person).await,
+        person: &person,
+        agent: &agent,
+    };
+    let at = |path: &str| format!("{}{path}", shop.origin);
+    let click = json!({ "session_id": tab.id, "action": "click", "x": 40, "y": 40 });
+    let card = async || {
+        let asked = json!({ "arguments": click });
+        let said = call(&person, "browser::approval::act", asked).await;
+        said.expect("the card")["summary"].to_string()
+    };
+
+    // What an agent's click would hit is named to the person who approves it.
+    tab.go(&at("/captcha")).await;
+    let before = card().await;
+    assert!(before.contains("Click"), "{before}");
+    // Not while the page holds a login: its words could be the login. Approved all the same,
+    // before or after, the click is not done.
+    let filled = tab.pick(&at("/captcha"), "#u", "sam").await;
+    assert_eq!(filled["needs_person"], "captcha");
+    let during = card().await;
+    assert!(during.contains("can't tell"), "{during}");
+    assert!(!during.contains(PASSWORD));
+    assert_eq!(
+        code(call(&agent, "browser::act", click.clone()).await),
+        "LOGIN_ON_PAGE"
+    );
+
+    // While a login is typed an agent's input is refused at once, not done late.
+    tab.go(&at("/slow")).await;
+    tab.click("#u").await;
+    let form = tab.find().await["form"].clone();
+    let (filled, (refused, waited)) = tokio::join!(tab.fill(&form, "sam"), async {
+        sleep(Duration::from_millis(500)).await;
+        let began = Instant::now();
+        let refused = call(&agent, "browser::act", click.clone()).await;
+        (code(refused), began.elapsed())
+    });
+    assert_eq!(filled.expect("fill")["submitted"], true);
+    assert_eq!(refused, "LOGIN_FILL_RUNNING");
+    assert!(waited < Duration::from_secs(2), "{waited:?}");
+
+    // The other way round the sign-in waits for its turn.
+    let hold = async |ms: u32| {
+        let wait = format!("await new Promise((done) => setTimeout(done, {ms})); return 1");
+        let payload = json!({ "session_id": tab.id, "code": wait, "timeout_ms": 20_000 });
+        call(&agent, "browser::execute", payload).await
+    };
+    tab.go(&at("/login")).await;
+    tab.click("#u").await;
+    let form = tab.find().await["form"].clone();
+    let (held, filled) = tokio::join!(hold(3_000), async {
+        sleep(Duration::from_millis(300)).await;
+        tab.fill(&form, "bare").await
+    });
+    held.expect("the agent's script");
+    assert_eq!(filled.expect("fill")["submitted"], true);
+
+    // Not for ever; and what the person was offered is still theirs to pick.
+    tab.go(&at("/login")).await;
+    tab.click("#u").await;
+    let form = tab.find().await["form"].clone();
+    let (held, busy) = tokio::join!(hold(11_000), async {
+        sleep(Duration::from_millis(300)).await;
+        tab.fill(&form, "bare").await
+    });
+    held.expect("the agent's script");
+    assert_eq!(code(busy), "TAB_BUSY");
+    let filled = tab.fill(&form, "bare").await.expect("fill");
+    assert_eq!(filled["submitted"], true, "{filled}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_picture_from_while_the_password_showed_is_never_an_agents() {
     let Some(h) = boot("1") else {
         return;
