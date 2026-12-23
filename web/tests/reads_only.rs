@@ -219,7 +219,7 @@ fn the_line_keeps_secrets_out_and_says_that_they_are_there() {
     }));
     assert_eq!(
         line,
-        r#"PUT to example.com: "https://example.com/", with a sign-in in the address, body "a", 2 own headers: "authorization, x-kind""#
+        r#"PUT to example.com: "https://example.com/", with a sign-in, body "a", 2 own headers: "authorization, x-kind""#
     );
 }
 
@@ -269,15 +269,109 @@ fn a_value_under_a_credential_name_is_hidden_wherever_it_is_sent() {
 #[test]
 fn a_long_host_shows_its_end_which_says_whose_it_is() {
     let host = format!("{}evil.example", "bank.example.".repeat(12));
-    let line =
-        describe(json!({ "url": format!("https://{host}/"), "method": "POST", "body": "b" }));
+    let line = describe(json!({
+        "url": format!("https://me:s3cret@{host}/{}", "p".repeat(500)), "method": "POST",
+        "body": "b".repeat(500)
+    }));
     assert!(line.starts_with("POST to …"), "{line}");
     assert!(
         line.contains("evil.example (a host of 168 characters): "),
         "{line}"
     );
-    // Where approval-gate cuts a summary.
-    assert!(line.chars().count() <= 256, "{line}");
+    assert!(line.contains("\"https://…/ppp"), "{line}");
+    // Where approval-gate cuts a summary: the body's start is still there.
+    let cut: String = line.chars().take(256).collect();
+    assert!(
+        cut.contains("with a sign-in, body \"bbbbbbbbbbbbbbbb"),
+        "{cut}"
+    );
+}
+
+#[test]
+fn a_text_that_may_hold_a_credential_is_hidden_in_json_and_in_the_query() {
+    for json in [
+        json!("password=s3cret"),
+        json!({ "h": "Authorization: Bearer s3cret" }),
+        json!({ "query": "mutation{login(password:\"s3cret\")}" }),
+        json!({ "password1": "s3cret", "password2": "s3cret" }),
+        json!({ "nested": "{\"pin\":\"s3cret\"}" }),
+        json!(["jwt: s3cret", "<AccessKey>s3cret</AccessKey>"]),
+    ] {
+        let line =
+            describe(json!({ "url": "https://example.com/", "method": "POST", "json": json }));
+        assert!(!line.contains("s3cret"), "{line}");
+        assert!(line.contains("<hidden>"), "{line}");
+    }
+    for query in [
+        "password1=s3cret",
+        "a=1;token=s3cret",
+        "next=https%3A%2F%2Fexample.com%2F%3Fa%3D1%26sig%3Ds3cret",
+        "Bearer%20s3cret",
+        "user%5Bpassword%5D=s3cret",
+    ] {
+        let line =
+            describe(json!({ "url": format!("https://example.com/?{query}"), "method": "POST" }));
+        assert!(!line.contains("s3cret"), "{line}");
+    }
+    for body in [
+        "<pwd>s3cret</pwd>",
+        "pin: s3cret",
+        "{\"pin\":\"s3cret\"}\n{\"pin\":\"s3cret\"}",
+    ] {
+        let line =
+            describe(json!({ "url": "https://example.com/", "method": "POST", "body": body }));
+        assert!(!line.contains("s3cret"), "{line}");
+    }
+    // What only sounds like one stays readable.
+    let line = describe(json!({
+        "url": "https://example.com/?q=shipping&page=2", "method": "POST",
+        "json": { "max_tokens": 5, "text": "the shipping is late" }
+    }));
+    assert!(line.contains("?q=shipping&page=2"), "{line}");
+    assert!(line.contains("the shipping is late"), "{line}");
+}
+
+#[test]
+fn a_text_nested_without_end_is_hidden_and_not_followed() {
+    let nested = "a=".repeat(500_000);
+    let line = describe(json!({
+        "url": format!("https://example.com/?{}", &nested[..5000]), "method": "POST",
+        "json": { "text": nested }
+    }));
+    assert_eq!(
+        line,
+        r#"POST to example.com: "https://example.com/?a=<hidden>", body "{\"text\":\"<hidden>\"}""#
+    );
+    let line = describe(json!({ "url": "https://example.com/", "method": "POST", "body": nested }));
+    assert!(line.contains("not shown here"), "{line}");
+    // Padding is no nesting.
+    let line = describe(json!({
+        "url": "https://example.com/?data=aGk==&n=1", "method": "POST", "body": "aGVsbG8="
+    }));
+    assert!(line.contains("?data=aGk==&n=1"), "{line}");
+    assert!(line.ends_with(r#"body "aGVsbG8=""#), "{line}");
+}
+
+#[tokio::test]
+async fn send_refuses_a_header_that_changes_what_a_server_reads() {
+    let server = site().await;
+    for name in [
+        "content-length",
+        "Content_Length",
+        "Transfer-Encoding",
+        "connection",
+        "X-Original-URL",
+        "x-rewrite-url",
+        "X-Forwarded-Host",
+    ] {
+        let call = json!({
+            "url": server.uri(), "method": "POST", "body": "amount=1000", "headers": { name: "8" }
+        });
+        assert!(describe(call.clone()).starts_with("Send nothing: "));
+        let out = send(call, &WebConfig::default()).await;
+        assert_eq!(out["error"], "invalid_payload");
+    }
+    assert_eq!(seen(&server).await, []);
 }
 
 #[tokio::test]

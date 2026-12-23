@@ -104,6 +104,13 @@ pub(crate) fn to_send(mut parsed: FetchPayload) -> Result<FetchPayload, String> 
                 .to_string(),
         );
     }
+    if parsed.overrides_address_or_body() {
+        return Err(
+            "headers: one can make a server read another address or body than the ones given; \
+             leave it out, the length is set for you"
+                .to_string(),
+        );
+    }
     if parsed.follow_redirects == Some(true) {
         return Err(
             "follow_redirects: web::send follows none; send to the 3xx's `location` in a new call"

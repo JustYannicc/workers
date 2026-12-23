@@ -18,6 +18,28 @@ const METHOD_OVERRIDES: [&str; 3] = [
     "x-method-override",
 ];
 
+/// Headers that say how much of a request arrives, or which connection it is
+/// for: with a `content-length` of its own a server reads a shorter body than
+/// the one given.
+const FRAMING: [&str; 8] = [
+    "connection",
+    "content-length",
+    "expect",
+    "keep-alive",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+];
+/// Headers some servers take the address from instead of the request's own.
+const ADDRESS_OVERRIDES: [&str; 5] = [
+    "x-forwarded-host",
+    "x-host",
+    "x-original-uri",
+    "x-original-url",
+    "x-rewrite-url",
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum ResponseFormat {
@@ -150,10 +172,20 @@ impl FetchPayload {
 
     /// Whether a header asks a server to treat the request as another method.
     pub fn overrides_method(&self) -> bool {
+        self.has_header_of(&METHOD_OVERRIDES)
+    }
+
+    /// Whether a header can make a server read another address or another
+    /// body than the ones given.
+    pub fn overrides_address_or_body(&self) -> bool {
+        self.has_header_of(&ADDRESS_OVERRIDES) || self.has_header_of(&FRAMING)
+    }
+
+    fn has_header_of(&self, names: &[&str]) -> bool {
         self.headers.as_ref().is_some_and(|headers| {
             headers.keys().any(|name| {
                 let name = name.trim().to_ascii_lowercase().replace('_', "-");
-                METHOD_OVERRIDES.contains(&name.as_str())
+                names.contains(&name.as_str())
             })
         })
     }

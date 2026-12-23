@@ -12,10 +12,15 @@ use crate::ssrf::parse_target;
 /// The most characters of a host, an address, a body and the headers' names.
 const SHOWN_HOST: usize = 50;
 const SHOWN_ADDRESS: usize = 100;
+/// Beside a long host, so that the body still has room in the line.
+const SHOWN_SHORT_ADDRESS: usize = 60;
 const SHOWN_BODY: usize = 60;
 const SHOWN_HEADERS: usize = 60;
 
 const HIDDEN: &str = "<hidden>";
+/// How many texts inside one another are looked at: an address in a query, a
+/// form or JSON in a string. What lies deeper is taken to hold a credential.
+const LAYERS: u8 = 4;
 
 /// Endings that name a credential, of a name in small letters and digits
 /// alone: approval-gate's list, so the line hides what its card hides, and
@@ -65,7 +70,7 @@ const CREDENTIAL_ENDINGS: [&str; 40] = [
 /// Names too short to look for at the end of another.
 const CREDENTIAL_NAMES: [&str; 6] = ["key", "sig", "pwd", "pass", "pin", "otp"];
 /// Words that say a text may hold a credential, wherever they stand in it.
-const CREDENTIAL_WORDS: [&str; 12] = [
+const CREDENTIAL_WORDS: [&str; 16] = [
     "password",
     "passwd",
     "passphrase",
@@ -78,7 +83,13 @@ const CREDENTIAL_WORDS: [&str; 12] = [
     "credential",
     "authorization",
     "cookie",
+    "accesskey",
+    "signature",
+    "jwt",
+    "pwd",
 ];
+/// The same, but only as words of their own: `pin` is in `shipping`.
+const CREDENTIAL_WHOLE_WORDS: [&str; 4] = ["pin", "otp", "sig", "pass"];
 
 /// A name in small letters and digits alone: `user[api_key]` is `userapikey`.
 fn plain(name: &str) -> String {
@@ -90,16 +101,19 @@ fn plain(name: &str) -> String {
 
 fn names_credential(name: &str) -> bool {
     let name = plain(name);
-    CREDENTIAL_NAMES.contains(&name.as_str())
+    // `password2` names one as `password` does.
+    let name = name.trim_end_matches(|c: char| c.is_ascii_digit());
+    CREDENTIAL_NAMES.contains(&name)
         || (!name.ends_with("pagetoken")
             && CREDENTIAL_ENDINGS.iter().any(|end| name.ends_with(end)))
 }
 
-/// JSON with the values under a credential's name hidden. A switch stays, as
-/// on approval-gate's card: `skip_auth: true` is no credential.
-fn hide(value: &Value) -> Value {
+/// JSON with the values under a credential's name hidden, and every text that
+/// may hold one. A switch stays, as on approval-gate's card: `skip_auth: true`
+/// is no credential.
+fn hide(value: &Value, layers: u8) -> Value {
     match value {
-        Value::Array(items) => items.iter().map(hide).collect(),
+        Value::Array(items) => items.iter().map(|item| hide(item, layers)).collect(),
         Value::Object(fields) => fields
             .iter()
             .map(|(name, value)| {
@@ -107,37 +121,63 @@ fn hide(value: &Value) -> Value {
                 let kept = if names_credential(name) && !switch {
                     Value::from(HIDDEN)
                 } else {
-                    hide(value)
+                    hide(value, layers)
                 };
                 (name.clone(), kept)
             })
             .collect::<serde_json::Map<_, _>>()
             .into(),
+        Value::String(text) if may_hold_credential(text, layers) => Value::from(HIDDEN),
         other => other.clone(),
     }
 }
 
-/// `a=1&b=2`, of a query or a form, with a credential's value hidden.
-fn hide_pairs(pairs: &str) -> String {
-    let hidden = |pair: &str| {
-        let (name, _) = pair.split_once('=')?;
-        // Percent signs and `+` read as the server reads them.
-        let (read, _) = url::form_urlencoded::parse(name.as_bytes()).next()?;
-        names_credential(&read).then(|| format!("{name}={HIDDEN}"))
-    };
-    pairs
-        .split('&')
-        .map(|pair| hidden(pair).unwrap_or_else(|| pair.to_string()))
-        .collect::<Vec<_>>()
-        .join("&")
+/// Whether a text speaks of a credential.
+fn mentions_credential(text: &str) -> bool {
+    let words = plain(text);
+    CREDENTIAL_WORDS.iter().any(|word| words.contains(word))
+        || text
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|word| CREDENTIAL_WHOLE_WORDS.contains(&word.to_lowercase().as_str()))
 }
 
-/// Whether a body given as text may hold a credential.
-fn may_hold_credential(body: &str) -> bool {
-    let words = plain(body);
-    CREDENTIAL_WORDS.iter().any(|word| words.contains(word))
-        || hide_pairs(body) != body
-        || serde_json::from_str::<Value>(body).is_ok_and(|fields| hide(&fields) != fields)
+/// `a=1&b=2`, of a query or a form, with every value hidden that is under a
+/// credential's name or may hold one itself, as an address in it can.
+fn hide_pairs(pairs: &str, layers: u8) -> String {
+    // Percent signs and `+` read as the server reads them.
+    let read = |text: &str| -> String {
+        url::form_urlencoded::parse(text.replace('=', "%3D").as_bytes())
+            .map(|(name, _)| name)
+            .collect()
+    };
+    pairs
+        .split_inclusive(['&', ';'])
+        .map(|pair| {
+            let end = pair.len() - usize::from(pair.ends_with(['&', ';']));
+            let (pair, separator) = pair.split_at(end);
+            match pair.split_once('=') {
+                Some((name, value))
+                    if names_credential(&read(name))
+                        || may_hold_credential(&read(value), layers) =>
+                {
+                    format!("{name}={HIDDEN}{separator}")
+                }
+                None if mentions_credential(&read(pair)) => format!("{HIDDEN}{separator}"),
+                _ => format!("{pair}{separator}"),
+            }
+        })
+        .collect()
+}
+
+/// Whether a text may hold a credential: it speaks of one, or has a field of
+/// its name, as a form or as JSON.
+fn may_hold_credential(text: &str, layers: u8) -> bool {
+    let Some(inside) = layers.checked_sub(1) else {
+        return true;
+    };
+    mentions_credential(text)
+        || (text.contains('=') && hide_pairs(text, inside) != text)
+        || serde_json::from_str::<Value>(text).is_ok_and(|fields| hide(&fields, inside) != fields)
 }
 
 /// What is sent, as the line shows it. `json` is sent as it is written here,
@@ -146,8 +186,11 @@ fn may_hold_credential(body: &str) -> bool {
 /// one value where a server may take the other.
 fn shown_body(request: &FetchPayload) -> String {
     match (&request.json, &request.body) {
-        (Some(json), _) => format!("body {}", shown(&hide(json).to_string(), SHOWN_BODY)),
-        (None, Some(body)) if may_hold_credential(body) => format!(
+        (Some(json), _) => format!(
+            "body {}",
+            shown(&hide(json, LAYERS).to_string(), SHOWN_BODY)
+        ),
+        (None, Some(body)) if may_hold_credential(body, LAYERS) => format!(
             "a body of {} characters, not shown here since it may hold a credential",
             body.chars().count()
         ),
@@ -187,15 +230,16 @@ fn shown(text: &str, most: usize) -> String {
     line
 }
 
-/// Whose address it is. The end of a host says that, so a long one loses its
-/// beginning.
-fn shown_host(host: &str) -> String {
+/// Whose address it is, and the address. The end of a host says whose it is,
+/// so a long one loses its beginning, and stands in the line once.
+fn shown_address(host: &str, address: &str) -> String {
     let length = host.chars().count();
     if length <= SHOWN_HOST {
-        return host.to_string();
+        return format!("{host}: {}", shown(address, SHOWN_ADDRESS));
     }
     let end: String = host.chars().skip(length - SHOWN_HOST).collect();
-    format!("…{end} (a host of {length} characters)")
+    let rest = shown(&address.replacen(host, "…", 1), SHOWN_SHORT_ADDRESS);
+    format!("…{end} (a host of {length} characters): {rest}")
 }
 
 /// One line for the person who decides on a `web::send`. Headers are named
@@ -217,7 +261,7 @@ fn describe_sent(payload: Value) -> Result<String, String> {
     let signed_in = !url.username().is_empty() || url.password().is_some();
     url.set_username("").map_err(|()| refused())?;
     url.set_password(None).map_err(|()| refused())?;
-    let query = url.query().map(hide_pairs);
+    let query = url.query().map(|query| hide_pairs(query, LAYERS));
     // A fragment is never sent.
     url.set_fragment(None);
     url.set_query(None);
@@ -228,13 +272,12 @@ fn describe_sent(payload: Value) -> Result<String, String> {
         .flat_map(|h| h.keys().map(String::as_str))
         .collect();
     let mut line = format!(
-        "{} to {}: {}",
+        "{} to {}",
         parsed.normalized_method(),
-        shown_host(url.host_str().ok_or_else(refused)?),
-        shown(&address, SHOWN_ADDRESS),
+        shown_address(url.host_str().ok_or_else(refused)?, &address),
     );
     if signed_in {
-        line.push_str(", with a sign-in in the address");
+        line.push_str(", with a sign-in");
     }
     line.push_str(", ");
     line.push_str(&shown_body(&parsed));
