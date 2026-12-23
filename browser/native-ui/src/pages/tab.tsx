@@ -90,7 +90,15 @@ export function TabPage(props: { id: string }) {
   })
 
   const handoff = () => tab.handoffs()[0] ?? null
+  // The next request takes the button's place: the second half of a double
+  // tap must not answer it unread.
+  let justAnswered = false
   const done = (id: string) => {
+    if (justAnswered) return
+    justAnswered = true
+    setTimeout(() => {
+      justAnswered = false
+    }, 600)
     heardHandoff(tab, (queue) => queue.filter((h) => h.id !== id))
     browser.handoffDone(tab.id, id).catch((err) => iii.ui.toast(readable(err), 'error'))
   }

@@ -9,7 +9,7 @@
  * beside it, whatever opened the page, and the tab it shows loses its card,
  * as if the card itself had been expanded. A tab that waits for a person is
  * never without a place: the page says so while there is one, and a card
- * comes up as soon as there is none.
+ * comes up as soon as there is none, and goes again with the request.
  */
 
 import type { Host } from '@iii-dev/console-ui'
@@ -22,6 +22,8 @@ let order: readonly string[] = []
 const pages = new Map<symbol, string | null>()
 /** The requests a card came up for: one the person hid stays away. */
 const raised = new Set<string>()
+/** The tabs with a card only because they wait. */
+const guests = new Set<string>()
 const listeners = new Set<() => void>()
 
 function notify() {
@@ -33,21 +35,29 @@ function set(next: readonly string[]) {
   notify()
 }
 
-/** Every request without a page to show it brings its tab to the front, once. */
-function raiseWaiting() {
+/** Every request without a page to show it brings its tab to the front, once;
+ * a card that came up only for a request goes when nothing is asked there. */
+function followWaiting() {
+  const before = order
   const waiting = waitingHandoffs()
   const keys = new Set(waiting.map(handoffKey))
   for (const key of raised) if (!keys.has(key)) raised.delete(key)
-  if (pages.size > 0) return
-  const fresh = waiting.filter((h) => !raised.has(handoffKey(h)))
-  if (fresh.length === 0) return
-  for (const h of fresh) {
-    raised.add(handoffKey(h))
-    order = [...order.filter((id) => id !== h.session_id), h.session_id]
+  for (const id of guests) {
+    if (waiting.some((h) => h.session_id === id)) continue
+    guests.delete(id)
+    order = order.filter((other) => other !== id)
   }
-  notify()
+  if (pages.size === 0) {
+    for (const h of waiting) {
+      if (raised.has(handoffKey(h))) continue
+      raised.add(handoffKey(h))
+      if (!order.includes(h.session_id)) guests.add(h.session_id)
+      order = [...order.filter((id) => id !== h.session_id), h.session_id]
+    }
+  }
+  if (order !== before) notify()
 }
-subscribeHandoffs(raiseWaiting)
+subscribeHandoffs(followWaiting)
 
 export function subscribeBrowserOverlay(listener: () => void): () => void {
   listeners.add(listener)
@@ -76,7 +86,7 @@ export function browserPageShows(sessionId: string | null): () => void {
   notify()
   return () => {
     if (!pages.delete(page)) return
-    raiseWaiting()
+    followWaiting()
     notify()
   }
 }
@@ -84,6 +94,7 @@ export function browserPageShows(sessionId: string | null): () => void {
 /** A session started: it lands on top, but under the tabs that wait for a
  * person, whose button only the front card shows. */
 export function showBrowserOverlay(sessionId: string): void {
+  guests.delete(sessionId)
   if (order.includes(sessionId) || [...pages.values()].includes(sessionId)) return
   const waiting = new Set(waitingHandoffs().map((h) => h.session_id))
   const next = [...order]
@@ -132,4 +143,5 @@ export function resetBrowserOverlayStore(): void {
   order = []
   pages.clear()
   raised.clear()
+  guests.clear()
 }

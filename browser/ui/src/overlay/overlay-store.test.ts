@@ -116,6 +116,28 @@ describe('browser overlay store', () => {
     expect(browserOverlaySessions()).toEqual([])
   })
 
+  it('a card that came up only for a request goes with it; an older one stays', () => {
+    const end = (session_id: string, handoff_id: string) =>
+      handoffResolved({ session_id, handoff_id, via: 'timeout', timestamp: 2 })
+    showBrowserOverlay('s1')
+    ask('s1', 'h1')
+    ask('s2', 'h2')
+    expect(browserOverlaySessions()).toEqual(['s1', 's2'])
+    end('s1', 'h1')
+    end('s2', 'h2')
+    expect(browserOverlaySessions()).toEqual(['s1'])
+  })
+
+  it('a request that ends behind a page leaves no card, also when the page changed tabs', () => {
+    const first = browserPageShows('s1')
+    ask('s2', 'h1')
+    first()
+    const second = browserPageShows('s3')
+    handoffResolved({ session_id: 's2', handoff_id: 'h1', via: 'timeout', timestamp: 2 })
+    second()
+    expect(browserOverlaySessions()).toEqual([])
+  })
+
   it('a card the person hid stays away until something new is asked', () => {
     ask('s1', 'h1')
     hideBrowserOverlay('s1')
