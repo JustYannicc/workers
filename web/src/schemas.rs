@@ -145,13 +145,17 @@ impl FetchPayload {
     /// Whether the request only reads: GET or HEAD, and no header that asks a
     /// server to treat it as another method. A body on these is never sent.
     pub fn only_reads(&self) -> bool {
-        matches!(self.normalized_method().as_str(), "GET" | "HEAD")
-            && self.headers.as_ref().is_none_or(|headers| {
-                headers.keys().all(|name| {
-                    let name = name.trim().to_ascii_lowercase().replace('_', "-");
-                    !METHOD_OVERRIDES.contains(&name.as_str())
-                })
+        matches!(self.normalized_method().as_str(), "GET" | "HEAD") && !self.overrides_method()
+    }
+
+    /// Whether a header asks a server to treat the request as another method.
+    pub fn overrides_method(&self) -> bool {
+        self.headers.as_ref().is_some_and(|headers| {
+            headers.keys().any(|name| {
+                let name = name.trim().to_ascii_lowercase().replace('_', "-");
+                METHOD_OVERRIDES.contains(&name.as_str())
             })
+        })
     }
 
     /// Post-parse validation that serde can't express (positivity, method

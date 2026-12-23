@@ -170,9 +170,11 @@ with `bytes_truncated: true`.
 something: POST, PUT, PATCH, DELETE and OPTIONS. `method` is required there, GET and HEAD are
 refused, and no page reader is asked. It follows no redirect: a 3xx comes back with its `location`,
 and sending there is a call of its own. It takes no `offset` either, since each window would send the
-request again. An approval gate that asks before it shows one line (`web::send::describe`): the
-method, the address and the start of the body, with how much is missing. Headers are named without
-their values.
+request again, and refuses a header that names another method. An approval gate that asks before it
+shows one line (`web::send::describe`): the method, whose address, the address and the start of the
+body, with how much is missing. Values under a credential's name are hidden in the address and in
+`json`; a `body` that may hold one is not shown at all. Headers are named without their values. A
+credential in a path, or under a name that says nothing, is not recognised.
 
 By default `web::fetch` takes every method. Started with `--fetch-reads-only`
 (`WEB_FETCH_READS_ONLY=true`) it takes only GET and HEAD, whose body is never sent, and refuses a

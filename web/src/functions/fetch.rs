@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 
 use crate::config::{SharedConfig, WebConfig};
 use crate::fetch::{execute_fetch, resolve_timeout, timeout_envelope};
+use crate::functions::describe::describe;
 use crate::page_reader::{self, FunctionCaller, Origin, Outcome};
 use crate::schemas::{
     FetchPayload, SEND_DESCRIPTION, TOOL_DESCRIPTION, request_schema, response_schema, send_schema,
@@ -87,13 +88,19 @@ pub async fn handle_reads(
     handle(payload, cfg, caller, origin).await
 }
 
-/// What `web::send` was asked to send, or why it sends nothing.
-fn to_send(payload: Value) -> Result<FetchPayload, String> {
-    let mut parsed: FetchPayload = serde_json::from_value(payload).map_err(|e| e.to_string())?;
+/// What `web::send` sends of a request, or why it sends nothing. The reason
+/// names fields and never repeats what they hold.
+pub(crate) fn to_send(mut parsed: FetchPayload) -> Result<FetchPayload, String> {
     parsed.validate()?;
     if matches!(parsed.normalized_method().as_str(), "GET" | "HEAD") {
         return Err(
             "method: required, one of POST, PUT, PATCH, DELETE, OPTIONS; to read, use web::fetch"
+                .to_string(),
+        );
+    }
+    if parsed.overrides_method() {
+        return Err(
+            "headers: one names another method; give the method that is meant as `method`"
                 .to_string(),
         );
     }
@@ -115,90 +122,11 @@ fn to_send(payload: Value) -> Result<FetchPayload, String> {
 /// and no other. A policy that asks a person before it shows them that
 /// address, so a redirect comes back as the answer instead of being followed.
 pub async fn send(payload: Value, cfg: &WebConfig) -> Value {
-    match to_send(payload) {
+    let parsed = serde_json::from_value(payload).map_err(|e| e.to_string());
+    match parsed.and_then(to_send) {
         Ok(parsed) => execute_fetch(parsed, cfg).await,
         Err(message) => json!({ "ok": false, "error": "invalid_payload", "message": message }),
     }
-}
-
-/// The most characters of an address, and of a body, the line shows.
-const SHOWN_ADDRESS: usize = 100;
-const SHOWN_BODY: usize = 60;
-
-/// Text as the line shows it: in quotes, cut with the number of characters
-/// left out, and with what nobody sees, or what turns the line round, written
-/// out, so it cannot pass for the end of the text or hide what follows.
-fn shown(text: &str, most: usize) -> String {
-    let length = text.chars().count();
-    let mut line = String::from("\"");
-    for c in text.chars().take(most) {
-        let unseen = c.is_control()
-            || matches!(c,
-                '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
-                    | '\u{2060}'..='\u{206f}' | '\u{feff}');
-        match c {
-            '"' | '\\' => line.extend(['\\', c]),
-            c if unseen => line.push_str(&format!("\\u{{{:x}}}", u32::from(c))),
-            c => line.push(c),
-        }
-    }
-    line.push('"');
-    if length > most {
-        line.push_str(&format!(" ({} more characters)", length - most));
-    }
-    line
-}
-
-/// One line for the person who decides on a `web::send`: the method, whose
-/// address, the address, and what is sent. Headers are named without their
-/// values, and a sign-in in the address is left out and said, since the line
-/// goes wherever the approval is shown.
-pub fn describe(payload: Value) -> String {
-    let parsed = match to_send(payload) {
-        Ok(parsed) => parsed,
-        Err(why) => return format!("Send nothing: web::send refuses this call ({why})"),
-    };
-    let Ok(mut url) = url::Url::parse(&parsed.url) else {
-        return "Send nothing: web::send refuses this call (url: not an address)".to_string();
-    };
-    let signed_in = !url.username().is_empty() || url.password().is_some();
-    // Neither fails for an http address, and a sign-in is never shown.
-    if signed_in && (url.set_username("").is_err() || url.set_password(None).is_err()) {
-        return "Send nothing: web::send refuses this call (url: not an address)".to_string();
-    }
-    let body = match (&parsed.json, &parsed.body) {
-        (Some(json), _) => Some(json.to_string()),
-        (None, body) => body.clone(),
-    };
-    let headers: Vec<&str> = parsed
-        .headers
-        .iter()
-        .flat_map(|h| h.keys().map(String::as_str))
-        .collect();
-    format!(
-        "{} to {}: {}{}, {}{}",
-        parsed.normalized_method(),
-        url.host_str().unwrap_or("no host"),
-        shown(url.as_str(), SHOWN_ADDRESS),
-        if signed_in {
-            ", with a sign-in in the address"
-        } else {
-            ""
-        },
-        body.map_or_else(
-            || "without a body".to_string(),
-            |body| format!("body {}", shown(&body, SHOWN_BODY))
-        ),
-        if headers.is_empty() {
-            String::new()
-        } else {
-            format!(
-                ", {} own headers: {}",
-                headers.len(),
-                shown(&headers.join(", "), 60)
-            )
-        },
-    )
 }
 
 /// The stock fetch's answer, with why the reader failed beside it when it

@@ -5,7 +5,8 @@ use futures::future::BoxFuture;
 use iii_sdk::errors::Error;
 use serde_json::{Value, json};
 use web::config::WebConfig;
-use web::functions::fetch::{describe, handle, handle_reads, send};
+use web::functions::describe::describe;
+use web::functions::fetch::{handle, handle_reads, send};
 use web::page_reader::{FunctionCaller, Origin};
 use wiremock::matchers::any;
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -223,6 +224,79 @@ fn the_line_keeps_secrets_out_and_says_that_they_are_there() {
 }
 
 #[test]
+fn a_value_under_a_credential_name_is_hidden_wherever_it_is_sent() {
+    let line = describe(json!({
+        "url": "https://example.com/a?token=s3cret&page=2&api%5Fkey=s3cret&next_page_token=9#s3cret",
+        "method": "POST",
+        "json": { "user": { "newPassword": "s3cret", "name": "x" }, "keys": [{ "x-api-key": 5 }], "skip_auth": true }
+    }));
+    assert!(!line.contains("s3cret"), "{line}");
+    assert!(
+        line.contains(
+            r#""https://example.com/a?token=<hidden>&page=2&api%5Fkey=<hidden>&next_page_token=9""#
+        ),
+        "{line}"
+    );
+    assert!(line.contains(r#"\"x-api-key\":\"<hidden>\""#), "{line}");
+
+    for body in [
+        r#"{"password":"s3cret"}"#,
+        r#"{"amount":9000,"amount":1,"pin":"s3cret"}"#,
+        "grant=x&client_secret=s3cret",
+        "a=1&sig=s3cret",
+        "Authorization: Bearer s3cret",
+    ] {
+        let line =
+            describe(json!({ "url": "https://example.com/", "method": "POST", "body": body }));
+        assert_eq!(
+            line,
+            format!(
+                "POST to example.com: \"https://example.com/\", a body of {} characters, not shown here since it may hold a credential",
+                body.len()
+            )
+        );
+    }
+
+    // Shown as it is sent, a field named twice included.
+    let twice = r#"{"amount":9000,"amount":1}"#;
+    let line = describe(json!({ "url": "https://example.com/", "method": "POST", "body": twice }));
+    assert!(
+        line.ends_with(r#"body "{\"amount\":9000,\"amount\":1}""#),
+        "{line}"
+    );
+}
+
+#[test]
+fn a_long_host_shows_its_end_which_says_whose_it_is() {
+    let host = format!("{}evil.example", "bank.example.".repeat(12));
+    let line =
+        describe(json!({ "url": format!("https://{host}/"), "method": "POST", "body": "b" }));
+    assert!(line.starts_with("POST to …"), "{line}");
+    assert!(
+        line.contains("evil.example (a host of 168 characters): "),
+        "{line}"
+    );
+    // Where approval-gate cuts a summary.
+    assert!(line.chars().count() <= 256, "{line}");
+}
+
+#[tokio::test]
+async fn send_refuses_a_header_that_names_another_method() {
+    let server = site().await;
+    for name in [
+        "X-HTTP-Method-Override",
+        "x_http_method",
+        "X-Method-Override ",
+    ] {
+        let call = json!({ "url": server.uri(), "method": "POST", "headers": { name: "DELETE" } });
+        assert!(describe(call.clone()).starts_with("Send nothing: "));
+        let out = send(call, &WebConfig::default()).await;
+        assert_eq!(out["error"], "invalid_payload");
+    }
+    assert_eq!(seen(&server).await, []);
+}
+
+#[test]
 fn long_or_odd_text_never_pushes_the_address_or_the_body_out_of_the_line() {
     // Where approval-gate cuts a summary.
     let cut = |line: &str| line.chars().take(256).collect::<String>();
@@ -236,10 +310,10 @@ fn long_or_odd_text_never_pushes_the_address_or_the_body_out_of_the_line() {
     assert!(shown.contains("(4940 more characters)"));
 
     let line = describe(json!({
-        "url": "https://example.com/", "method": "POST", "body": "a\"\n\u{202e}\u{200b}z"
+        "url": "https://example.com/", "method": "POST", "body": "a\"\n\u{202e}\u{200b}\u{3164}\u{e0041}z"
     }));
     assert!(
-        line.ends_with(r#"body "a\"\u{a}\u{202e}\u{200b}z""#),
+        line.ends_with(r#"body "a\"\u{a}\u{202e}\u{200b}\u{3164}\u{e0041}z""#),
         "{line}"
     );
 }
@@ -251,7 +325,13 @@ fn a_call_that_sends_nothing_is_described_as_that() {
         json!({ "url": "https://example.com/", "method": "POST", "follow_redirects": true }),
         json!({ "url": "not an address", "method": "POST" }),
         json!({ "method": "POST" }),
+        json!({ "url": "ftp://example.com/", "method": "POST" }),
+        json!({ "url": "https://example.com/", "method": "POST", "headers": "Bearer s3cret" }),
+        json!({ "url": "https://example.com/", "method": "Bearer s3cret" }),
+        json!("s3cret"),
     ] {
-        assert!(describe(call).starts_with("Send nothing: "));
+        let line = describe(call);
+        assert!(line.starts_with("Send nothing: "), "{line}");
+        assert!(!line.contains("s3cret"), "{line}");
     }
 }

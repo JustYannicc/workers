@@ -6,6 +6,7 @@ use iii_sdk::{IIIClient, RegisterFunction};
 
 use crate::config::SharedConfig;
 
+pub mod describe;
 pub mod fetch;
 pub mod inject_guidance;
 
