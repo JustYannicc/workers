@@ -2034,6 +2034,10 @@ pub struct PendingHandoff {
     pub confirm: tokio::sync::oneshot::Sender<()>,
 }
 
+/// How long a tab stays the person's after a request ran out of time. One-time
+/// codes are worthless by then.
+const UNANSWERED_FOR: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+
 /// A per-tab proxy is set on a CDP browser context, which only Chromium
 /// takes; refuse it on any other engine.
 pub fn proxy_engine_check(engine: BrowserEngine) -> Result<(), String> {
@@ -2081,6 +2085,8 @@ pub struct Sessions {
     /// Handoffs currently paused, keyed by handoff id. A confirm removes and
     /// fires the sender; the parked `browser::handoff` handler then returns.
     pending_handoffs: Mutex<HashMap<String, PendingHandoff>>,
+    /// Tabs whose last request to the person ran out of time unanswered.
+    unanswered: Mutex<HashMap<String, std::time::Instant>>,
     /// What a person was told about calls that wait for their approval.
     pub asked: Mutex<crate::functions::approval::AskedCalls>,
     handoff_counter: AtomicU64,
@@ -2114,6 +2120,7 @@ impl Sessions {
             activate_lock: tokio::sync::Mutex::new(()),
             adopted_targets: Mutex::new(std::collections::HashSet::new()),
             pending_handoffs: Mutex::new(HashMap::new()),
+            unanswered: Mutex::default(),
             asked: Mutex::default(),
             handoff_counter: AtomicU64::new(0),
             saving: Mutex::new(()),
@@ -2490,6 +2497,13 @@ impl Sessions {
         }
         // Before `wake`: the blank page it opens reports its own address.
         let url = tab.url();
+        // Saved while files could be opened, which no longer is so.
+        let schemes = &self.config.load().allowed_schemes;
+        if url.starts_with("file:") && !schemes.iter().any(|scheme| scheme == "file") {
+            return Err(format!(
+                "session '{id}' shows a file, and `allowed_schemes` no longer has `file`; close it"
+            ));
+        }
         let session = self.wake(&tab, None).await?;
         if url != "about:blank" && !url.is_empty() {
             session.clear_navigation_error();
@@ -3302,6 +3316,7 @@ impl Sessions {
             .unwrap_or_else(|p| p.into_inner())
             .remove(id);
         let tab = self.remove_tab(id);
+        self.person_is_done(id);
         if let Some(session) = &session {
             self.release_adopted_page(session);
             // Drop any handoff parked on this session so its call unblocks
@@ -3360,6 +3375,43 @@ impl Sessions {
                 },
             );
         (waiting, rx)
+    }
+
+    /// Whether a tab is the person's for now: a request to them is open there,
+    /// or the last one ran out of time a short while ago and they may still be
+    /// at it.
+    pub fn is_the_persons(&self, session_id: &str) -> bool {
+        !self.waiting_handoffs(session_id).is_empty()
+            || self
+                .unanswered
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .get(session_id)
+                .is_some_and(|since| since.elapsed() < UNANSWERED_FOR)
+    }
+
+    pub fn any_tab_is_the_persons(&self) -> bool {
+        self.list_tabs()
+            .iter()
+            .any(|tab| self.is_the_persons(&tab.id))
+    }
+
+    /// A request ran out of time: the tab stays the person's for a while. Not
+    /// among `pending_handoffs`, which viewers show as open.
+    pub fn went_unanswered(&self, session_id: &str) {
+        self.unanswered
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(session_id.to_string(), std::time::Instant::now());
+    }
+
+    /// The person is done with the tab: they answered, or somebody who is no
+    /// agent opened another page there, or it closed.
+    pub fn person_is_done(&self, session_id: &str) {
+        self.unanswered
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(session_id);
     }
 
     /// The handoffs a session waits on, oldest first.

@@ -1439,7 +1439,10 @@ an agent's work (from `harness`, `mcp-server`, `mcp-apps` or `fp`, as the engine
 names the caller) cannot read, move or close that tab, nor confirm the request,
 and `browser::sessions::list` gives them neither its address nor its title. The
 tab is not put to sleep to make room for another. The person's own controls and
-other workers go on as before. The time before the request and after the answer
+other workers go on as before. After a request that ran out of time the tab
+stays closed to them for 15 minutes, since the person may still be typing, or
+until a later request is answered, the person opens another page there or the
+tab closes; an agent may ask again. The time before the request and after the answer
 is not covered: what was recorded meanwhile stays readable afterwards through
 `browser::network::read`, `browser::console::read` and `browser::history::list`,
 addresses with codes included, so keep those from agents.
@@ -1457,9 +1460,12 @@ arguments and what "Approve always" would cover.
 
 The worker keeps what it said about an action, a closed tab and a site's
 cleared data. If the tab's address or the element is no longer the same when
-the approved call arrives, nothing is done and the call fails. A call nobody
-was asked about is not checked. A click by coordinates into an embedded frame
-names the outer site and the frame, not what is inside it.
+the approved call arrives, nothing is done and the call fails. If the worker no
+longer knows what it said, because it restarted for example, it asks the gate
+(`approval::evaluate`) and goes on only when nobody had to be asked: the gate's
+rules allow the call, or the person chose "Approve always". Without a gate
+nothing is checked, and people and other workers are never held up. What is
+inside a frame of another site cannot be checked, and the card says so.
 
 ## Element picking
 

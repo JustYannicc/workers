@@ -112,6 +112,35 @@ pub fn settle_script(typed: bool) -> String {
     )
 }
 
+/// The element an input lands on: the one at `point`, or the focused one,
+/// looked up through open shadow roots and frames of the same site.
+pub fn landing_script(point: Option<(f64, f64)>) -> String {
+    let (x, y) = point.unwrap_or_default();
+    let pick = match point {
+        Some(_) => "root.elementFromPoint(x, y)",
+        None => "root.activeElement",
+    };
+    format!(
+        r#"(() => {{
+  let root = document, x = {x}, y = {y}, found = null;
+  for (let depth = 0; depth < 20; depth++) {{
+    const e = {pick};
+    if (!e || e === found) break;
+    found = e;
+    if (e.shadowRoot) {{ root = e.shadowRoot; continue; }}
+    let inner = null;
+    try {{ inner = e.contentDocument; }} catch {{}}
+    if (!inner) break;
+    const box = e.getBoundingClientRect();
+    x -= box.left + e.clientLeft;
+    y -= box.top + e.clientTop;
+    root = inner;
+  }}
+  return found;
+}})()"#
+    )
+}
+
 /// Runs with `this` = a node. What a person is told an action lands on: the
 /// role and name of the control the node belongs to, never a field's value.
 pub const TARGET_FN: &str = r#"function () {
@@ -128,13 +157,13 @@ pub const TARGET_FN: &str = r#"function () {
       : type === 'checkbox' || type === 'radio' ? type
       : type === 'password' ? 'password field'
       : type || tag === 'TEXTAREA' || e.isContentEditable ? 'text field'
-      : tag === 'IFRAME' ? 'frame'
+      : tag === 'IFRAME' || tag === 'FRAME' ? 'frame'
       : 'element');
   const by = (e.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean)
     .map((id) => document.getElementById(id)?.innerText || '').join(' ');
   const field = ['INPUT', 'SELECT', 'TEXTAREA'].includes(tag) || e.isContentEditable;
   const words = [by, e.getAttribute('aria-label'), [...(e.labels || [])].map((l) => l.innerText).join(' '),
-    button ? e.value : '', field ? '' : e.innerText, e.getAttribute('alt'),
+    button ? e.value : '', field ? '' : e.innerText || e.shadowRoot?.textContent, e.getAttribute('alt'),
     e.querySelector('img[alt]')?.alt, e.getAttribute('title'), e.getAttribute('placeholder')];
   const name = words.map((w) => String(w || '').replace(/\s+/g, ' ').trim()).find(Boolean) || '';
   return { role: role.slice(0, 40), name: name.slice(0, 200) };
