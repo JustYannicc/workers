@@ -1,6 +1,6 @@
 {
   "function_id": "browser::sessions::start",
-  "description": "Open a browser tab (a session) and return its session_id. Tabs share one browser profile (cookies, logins) and stay open until stopped or until an optional ttl_ms; an unused tab sleeps and wakes on the next call. incognito=true opens a PRIVATE tab: nothing it does is saved, and inactivity closes it for good; with `proxy` (one the operator allowed) that tab's traffic leaves through that proxy while other tabs are unaffected.",
+  "description": "Open a browser tab (a session) and return its session_id. Tabs share one browser profile (cookies, logins) and stay open until stopped or until an optional ttl_ms; an unused tab sleeps and wakes on the next call. Agents: open a tab of your own for your work, and use one that is already open only when asked to; it may be the person's. incognito=true opens a PRIVATE tab: nothing it does is saved, and inactivity closes it for good; with `proxy` (one the operator allowed) that tab's traffic leaves through that proxy while other tabs are unaffected.",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "title": "StartInput",

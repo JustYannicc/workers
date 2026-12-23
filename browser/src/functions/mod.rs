@@ -65,7 +65,8 @@ use crate::session::{OpenRequest, Session, Sessions, Tab, now_ms};
 pub const SESSIONS_START_ID: &str = "browser::sessions::start";
 pub const SESSIONS_START_DESC: &str = "Open a browser tab (a session) and return its session_id. Tabs share one browser \
      profile (cookies, logins) and stay open until stopped or until an optional ttl_ms; an \
-     unused tab sleeps and wakes on the next call. incognito=true opens a PRIVATE tab: nothing \
+     unused tab sleeps and wakes on the next call. Agents: open a tab of your own for your work, \
+     and use one that is already open only when asked to; it may be the person's. incognito=true opens a PRIVATE tab: nothing \
      it does is saved, and inactivity closes it for good; with `proxy` (one the operator \
      allowed) that tab's traffic leaves through that proxy while other tabs are unaffected.";
 pub const SESSIONS_LIST_ID: &str = "browser::sessions::list";
@@ -202,7 +203,8 @@ pub const HANDOFF_DESC: &str = "Pause a session for a step only a human can do (
      expected page state after it returns.";
 pub const HANDOFF_CONFIRM_ID: &str = "browser::handoff::confirm";
 pub const HANDOFF_CONFIRM_DESC: &str = "Resolve a paused browser::handoff by handoff_id, or the one pending handoff for a \
-     session_id. The console calls this when the human confirms outside the page.";
+     session_id. The console calls this when the human confirms outside the page. Only the person \
+     answers: an agent's call is refused.";
 pub const CONSOLE_READ_ID: &str = "browser::console::read";
 pub const CONSOLE_READ_DESC: &str = "Read the session's captured console: console.* calls, uncaught exceptions, and \
      browser-level log entries. Filter with pattern/level and page with since_seq instead of \
@@ -528,11 +530,39 @@ fn origin_of(url: &str) -> Option<String> {
 
 /// The tab's live session, waking it if it sleeps: any call is a selection.
 async fn get_session(sessions: &Arc<Sessions>, id: &str) -> Result<Arc<Session>, Error> {
+    not_while_waiting(sessions, id)?;
     sessions.activate(id).await.map_err(handler_err)
+}
+
+/// The workers that carry agents' calls: the harness, the doors for MCP
+/// clients, and the pipes, which make the calls they are given themselves.
+/// The engine names the caller.
+const AGENT_CALLERS: &[&str] = &["harness", "mcp-server", "mcp-apps", "fp"];
+
+/// Whether the current call is an agent's.
+fn from_an_agent() -> bool {
+    iii_sdk::current_invocation()
+        .and_then(|call| call.caller?.worker_name)
+        .is_some_and(|name| AGENT_CALLERS.contains(&name.as_str()))
+}
+
+/// While a tab waits for a person, who may be signing in there, agents neither
+/// read it nor move it: a one-time code stands in plain text. An agent that
+/// asked for the person itself waits for the answer like any other.
+fn not_while_waiting(sessions: &Sessions, id: &str) -> Result<(), Error> {
+    if !sessions.waiting_handoffs(id).is_empty() && from_an_agent() {
+        return Err(handler_err(format!(
+            "session '{id}' is waiting for the person, who may be signing in there: agents cannot \
+             read or use it until they have answered. Open a tab of your own with \
+             browser::sessions::start."
+        )));
+    }
+    Ok(())
 }
 
 /// The tab record, live or asleep.
 fn get_tab(sessions: &Sessions, id: &str) -> Result<Arc<Tab>, Error> {
+    not_while_waiting(sessions, id)?;
     sessions.tab(id).ok_or_else(|| {
         handler_err(format!(
             "unknown session '{id}'; list tabs with browser::sessions::list"
@@ -747,8 +777,15 @@ fn register_sessions_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 .await;
                 // Read last: a slow tab holds the answer up, and what waits
                 // for a human must be as of the answer.
+                let agent = from_an_agent();
                 for tab in &mut out {
                     tab.handoffs = sx.waiting_handoffs(&tab.session_id);
+                    // A sign-in's address can hold its code (`not_while_waiting`).
+                    if agent && !tab.handoffs.is_empty() {
+                        tab.url = String::new();
+                        tab.title = None;
+                        tab.favicon = None;
+                    }
                 }
                 Ok::<_, Error>(sessions::ListOutput { sessions: out })
             }
@@ -764,6 +801,7 @@ fn register_sessions_stop(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         RegisterFunction::new_async(move |req: sessions::StopInput| {
             let sx = sx.clone();
             async move {
+                not_while_waiting(&sx, &req.session_id)?;
                 approval::tab_as_asked(&sx, SESSIONS_STOP_ID, &req.session_id, &req)
                     .map_err(handler_err)?;
                 let was_running = sx.stop(&req.session_id, "stopped").await;
@@ -2269,6 +2307,11 @@ fn register_handoff_confirm(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
             async move {
                 if req.handoff_id.is_none() && req.session_id.is_none() {
                     return Err(handler_err("pass handoff_id or session_id"));
+                }
+                if from_an_agent() {
+                    return Err(handler_err(
+                        "only the person answers a request to the person: wait for them",
+                    ));
                 }
                 let resolved =
                     sx.confirm_handoff(req.handoff_id.as_deref(), req.session_id.as_deref());

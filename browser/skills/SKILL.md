@@ -73,7 +73,10 @@ on navigation; re-snapshot before acting after any page change.
   every other function needs. Tabs share one browser profile (cookies,
   logins) and stay open until stopped: an unused tab sleeps after a while
   and wakes on the next call, so keep using the same session_id instead of
-  opening new ones. `read_only: true` opens an inspection-only tab. `ttl_ms`
+  opening new ones. Work in a tab you opened yourself; take over one that is
+  already open only when asked to, since it may be the person's. While a tab
+  waits for a person (`handoffs` in `browser::sessions::list`), agents cannot
+  read or use it. `read_only: true` opens an inspection-only tab. `ttl_ms`
   gives the tab a lifetime. `incognito: true` opens a PRIVATE tab: its own
   browser context, no shared logins, nothing saved to disk, no history, and
   inactivity closes it for good — use it when a login must not be kept.
@@ -146,6 +149,7 @@ on navigation; re-snapshot before acting after any page change.
   elapses. Verify the expected page state after it returns.
 - `browser::handoff::confirm` — resolve a paused handoff from outside the
   page (by handoff_id, or the one pending handoff for a session_id).
+  Only the person answers a request: an agent's call is refused.
 - `browser::console::read` — captured console entries; filter with
   pattern/level and page with since_seq.
 - `browser::network::read` — captured requests; failed_only=true is the fast

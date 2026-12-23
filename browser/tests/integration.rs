@@ -13,8 +13,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use iii_sdk::{
-    CallRequest, Capture, InitOptions, ObserverHandle, ObserverOptions, RegisterFunction, Source,
-    register_worker,
+    CallRequest, Capture, IIIClient, InitOptions, ObserverHandle, ObserverOptions,
+    RegisterFunction, Source, register_worker,
 };
 use serde_json::json;
 use tokio::time::{sleep, timeout};
@@ -3393,6 +3393,128 @@ async fn an_approved_click_does_what_the_person_was_told() {
     try_call("browser::act", click).await.expect("act");
     assert_eq!(title().await, "before++");
     client.shutdown_async().await;
+}
+
+/// While a tab waits for a person, an agent's calls neither read nor move it,
+/// and the tab list does not say where it is; other callers go on, and once the
+/// person has answered the agent does too.
+#[tokio::test]
+async fn an_agent_keeps_off_a_tab_that_waits_for_a_person() {
+    let Some(h) = boot().await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let url = serve_html("<!doctype html><title>sign in</title><p>code 123456");
+    let person = register_worker(&h.engine_ws, InitOptions::default());
+    let agent = register_worker(
+        &h.engine_ws,
+        InitOptions {
+            metadata: Some(iii_sdk::runtime::WorkerMetadata {
+                name: "harness".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    );
+    sleep(Duration::from_millis(500)).await;
+    let try_call = |client: &IIIClient, function_id: &str, payload: serde_json::Value| {
+        let call = CallRequest {
+            function_id: function_id.into(),
+            payload,
+            action: None,
+            timeout_ms: Some(60_000),
+        };
+        let client = client.clone();
+        async move {
+            timeout(Duration::from_secs(60), client.call(call))
+                .await
+                .expect("call timed out")
+        }
+    };
+    let tab = try_call(&person, "browser::sessions::start", json!({ "url": url }))
+        .await
+        .expect("start");
+    let id = json!({ "session_id": tab["session_id"] });
+    try_call(&agent, "browser::snapshot", id.clone())
+        .await
+        .expect("an agent reads a tab that waits for nobody");
+
+    let asked = tokio::spawn(try_call(
+        &person,
+        "browser::handoff",
+        json!({ "session_id": tab["session_id"], "instructions": "Sign in", "timeout_ms": 30_000 }),
+    ));
+    let listed = |client: IIIClient| {
+        let try_call = &try_call;
+        async move {
+            let out = try_call(&client, "browser::sessions::list", json!({}))
+                .await
+                .expect("list");
+            out["sessions"][0].clone()
+        }
+    };
+    timeout(Duration::from_secs(20), async {
+        while listed(person.clone()).await["handoffs"]
+            .as_array()
+            .is_none_or(|waiting| waiting.is_empty())
+        {
+            sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("the request shows in the list");
+
+    for function_id in [
+        "browser::snapshot",
+        "browser::elements",
+        "browser::screenshot",
+        "browser::downloads::list",
+        "browser::sessions::stop",
+    ] {
+        let refused = try_call(&agent, function_id, id.clone())
+            .await
+            .expect_err(function_id);
+        assert!(
+            refused.to_string().contains("waiting for the person"),
+            "{function_id}: {refused}"
+        );
+    }
+    // Nor can it answer in the person's place, by the tab or by the request.
+    let handoff = listed(person.clone()).await["handoffs"][0]["handoff_id"].clone();
+    for answer in [id.clone(), json!({ "handoff_id": handoff })] {
+        let refused = try_call(&agent, "browser::handoff::confirm", answer)
+            .await
+            .expect_err("an agent must not confirm");
+        assert!(refused.to_string().contains("only the person"), "{refused}");
+    }
+    // Tabs it opens until there is no room put others to sleep, never this one.
+    for _ in 0..5 {
+        try_call(&agent, "browser::sessions::start", json!({ "url": url }))
+            .await
+            .expect("a tab of its own");
+    }
+    let waiting = listed(person.clone()).await;
+    assert_eq!(waiting["session_id"], tab["session_id"], "{waiting}");
+    assert_eq!(waiting["active"], true, "{waiting}");
+    let moved = json!({ "session_id": tab["session_id"], "url": "about:blank" });
+    assert!(try_call(&agent, "browser::navigate", moved).await.is_err());
+    let seen = listed(agent.clone()).await;
+    assert_eq!(seen["url"], "", "{seen}");
+    assert!(seen["title"].is_null(), "{seen}");
+    assert_eq!(listed(person.clone()).await["title"], "sign in");
+    try_call(&person, "browser::snapshot", id.clone())
+        .await
+        .expect("the person's own controls go on");
+
+    try_call(&person, "browser::handoff::confirm", id.clone())
+        .await
+        .expect("confirm");
+    asked.await.expect("task").expect("handoff");
+    try_call(&agent, "browser::snapshot", id)
+        .await
+        .expect("after the answer the agent goes on");
+    agent.shutdown_async().await;
+    person.shutdown_async().await;
 }
 
 /// A site with a login: `/login` sets a cookie with an expiry and one

@@ -2399,6 +2399,8 @@ impl Sessions {
             for session in self.live_sessions() {
                 if session.id != for_id
                     && !session.screencast_on()
+                    // Someone may be signing in there, or about to.
+                    && self.waiting_handoffs(&session.id).is_empty()
                     && session.recording.lock().await.is_none()
                 {
                     candidates.push(session);
@@ -2407,7 +2409,7 @@ impl Sessions {
             candidates.sort_by_key(|s| s.last_used_ms());
             let Some(victim) = candidates.first() else {
                 return Err(format!(
-                    "tab limit reached ({cap}) and every live tab is being watched; close one \
+                    "tab limit reached ({cap}) and every live tab is in use by a person; close one \
                      with browser::sessions::stop or raise max_sessions"
                 ));
             };
