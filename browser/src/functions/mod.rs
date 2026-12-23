@@ -824,6 +824,8 @@ fn register_sessions_stop(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 approval::tab_as_asked(&sx, SESSIONS_STOP_ID, &req.session_id, &req)
                     .await
                     .map_err(handler_err)?;
+                // The gate can take a while to answer.
+                not_while_waiting(&sx, &req.session_id)?;
                 let was_running = sx.stop(&req.session_id, "stopped").await;
                 Ok::<_, Error>(sessions::StopOutput {
                     ok: true,
@@ -969,6 +971,8 @@ fn register_navigate(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     }
                 }
                 session.touch();
+                // The page can take long, and its address can hold a code by now.
+                not_while_waiting(&sx, &req.session_id)?;
                 Ok::<_, Error>(navigate::NavigateOutput {
                     ok: error.is_none(),
                     url,
@@ -1613,6 +1617,8 @@ fn register_act(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let told = approval::act_as_asked(&sx, &req)
                     .await
                     .map_err(handler_err)?;
+                // The gate can take a while to answer.
+                not_while_waiting(&sx, &req.session_id)?;
                 let detail = perform(&session, &req, told.as_ref()).await?;
                 session.touch();
                 Ok::<_, Error>(act::ActOutput { ok: true, detail })
@@ -3128,6 +3134,7 @@ fn register_pdf(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     .ok()
                     .flatten()
                     .unwrap_or_default();
+                not_while_waiting(&sx, &req.session_id)?;
                 Ok::<_, Error>(pdf::PdfOutput {
                     ok: true,
                     size_bytes: bytes.len() as u64,
@@ -3390,6 +3397,7 @@ fn register_clear_data(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 approval::tab_as_asked(&sx, CLEAR_DATA_ID, &req.session_id, &req)
                     .await
                     .map_err(handler_err)?;
+                not_while_waiting(&sx, &req.session_id)?;
                 let mut cleared = Vec::new();
                 if req.cookies.unwrap_or(true) {
                     delete_site_cookies(&session).await?;
