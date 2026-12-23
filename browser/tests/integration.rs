@@ -2389,6 +2389,96 @@ fn serve_page_and_attachment() -> String {
     format!("http://{addr}/")
 }
 
+/// An agent's reload and a file's address opened in a tab that shows the answer
+/// to a form do not send the form again.
+#[tokio::test]
+async fn an_agent_never_sends_a_form_again() {
+    use std::io::{Read, Write};
+    let Some(h) = boot().await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let site = format!("http://{}/", listener.local_addr().expect("local addr"));
+    let orders = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let placed = orders.clone();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let placed = placed.clone();
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let request = String::from_utf8_lossy(&buf[..n]).to_string();
+                if request.starts_with("POST ") {
+                    placed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
+                let (kind, extra, body) = if request.starts_with("GET /report.csv") {
+                    let extra = "Content-Disposition: attachment; filename=\"report.csv\"\r\n";
+                    ("application/octet-stream", extra, "a,b\n")
+                } else {
+                    let form = "<title>shop</title><form method=post action=/order><button id=b>Order</button></form>";
+                    ("text/html", "", form)
+                };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            });
+        }
+    });
+    let person = register_worker(&h.engine_ws, InitOptions::default());
+    let agent = an_agent(&h);
+    sleep(Duration::from_millis(500)).await;
+    let call = |client: &IIIClient, function_id: &str, payload: serde_json::Value| {
+        let request = CallRequest {
+            function_id: function_id.into(),
+            payload,
+            action: None,
+            timeout_ms: Some(50_000),
+        };
+        let client = client.clone();
+        async move {
+            timeout(Duration::from_secs(60), client.call(request))
+                .await
+                .expect("call timed out")
+                .expect("call")
+        }
+    };
+    let tab = call(&person, "browser::sessions::start", json!({ "url": site })).await;
+    let id = &tab["session_id"];
+    let order = json!({ "session_id": id, "expression": "b.click()" });
+    call(&person, "browser::evaluate", order).await;
+    timeout(Duration::from_secs(20), async {
+        while orders.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+            sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("the person's own order");
+    let address = json!({ "session_id": id, "expression": "location.pathname" });
+    timeout(Duration::from_secs(20), async {
+        while call(&person, "browser::evaluate", address.clone()).await["value"] != "/order" {
+            sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("the shop's answer");
+
+    let file =
+        json!({ "session_id": id, "url": format!("{site}report.csv"), "timeout_ms": 20_000 });
+    let nav = call(&agent, "browser::navigate", file).await;
+    assert_eq!(nav["download"]["file_name"], "report.csv", "{nav}");
+    let reload = json!({ "session_id": id, "action": "reload" });
+    let again = call(&agent, "browser::history", reload.clone()).await;
+    assert_eq!(again["url"], format!("{site}order"), "{again}");
+    // A form sent again would arrive by now.
+    sleep(Duration::from_secs(1)).await;
+    assert_eq!(orders.load(std::sync::atomic::Ordering::SeqCst), 1);
+    agent.shutdown_async().await;
+    person.shutdown_async().await;
+}
+
 /// QA 2026-11-16: typing a file's url in the address bar spun for 30 s and
 /// said nothing. A url that downloads loads no page, so chromiumoxide held
 /// the navigation to its own 30 s deadline (and every later one behind it).

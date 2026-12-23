@@ -165,7 +165,7 @@ on navigation; re-snapshot before acting after any page change.
   pattern/level and page with since_seq.
 - `browser::network::read` — captured requests; failed_only=true is the fast
   path for what broke.
-- `browser::history` — back, forward, or reload; the tab's history survives
+- `browser::history` — back, forward, or reload (which never sends a form again); the tab's history survives
   it sleeping and the worker restarting.
 - `browser::clear-data` — clear the cookies, storage and cache of the site the
   tab is on; other sites stay signed in. `browser::clear-browser-data` wipes

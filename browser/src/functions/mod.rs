@@ -1124,6 +1124,8 @@ fn register_snapshot(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
 
                 let url = session.page.url().await.ok().flatten().unwrap_or_default();
                 let title = session.page.get_title().await.ok().flatten();
+                // Somebody may have asked the person for something meanwhile.
+                not_while_waiting(&sx, &req.session_id)?;
                 Ok::<_, Error>(snapshot::SnapshotOutput {
                     url,
                     title,
@@ -1151,7 +1153,9 @@ fn register_elements(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
             async move {
                 let session = get_session(&sx, &req.session_id).await?;
                 session.touch();
-                observe(&session).await
+                let read = observe(&session).await?;
+                not_while_waiting(&sx, &req.session_id)?;
+                Ok::<_, Error>(read)
             }
         })
         .description(ELEMENTS_DESC),
@@ -1208,6 +1212,7 @@ fn register_screenshot(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 drop(emulation);
                 let bytes = shot.map_err(|e| handler_err(format!("screenshot failed: {e}")))?;
                 reading.done(&session).await?;
+                not_while_waiting(&sx, &req.session_id)?;
 
                 let url = session.page.url().await.ok().flatten().unwrap_or_default();
                 let size = bytes.len();
@@ -3991,6 +3996,14 @@ fn register_history(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 // below.
                 let mut committed = None;
                 let moved = match req.action.as_str() {
+                    // An agent must not send a form again (`open_again`).
+                    "reload" if from_an_agent() => {
+                        session
+                            .open_again()
+                            .await
+                            .map_err(|e| handler_err(format!("reload failed: {e}")))?;
+                        true
+                    }
                     "reload" => {
                         session
                             .page
