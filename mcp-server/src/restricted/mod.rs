@@ -1,6 +1,7 @@
 //! An opt-in transport for exactly the functions an operator lists. The client bearer terminates here, before
 //! any engine request. The normal gateway and observer routes are never
 //! registered in this mode.
+mod credentials;
 mod grant;
 mod skills;
 #[cfg(test)]
@@ -355,8 +356,21 @@ async fn answer<B: Bus>(
     params: &Value,
     token: &str,
 ) -> Value {
-    let result = tools::run(server.bus.as_ref(), &server.policy, grant, session, params).await;
     let id = params["arguments"]["function_id"].as_str();
+    // Only the operator-supplied account id and manifest ids are safe to
+    // log. Unknown names and arbitrary input stay out.
+    let tool = params["name"]
+        .as_str()
+        .filter(|name| matches!(*name, "search" | "describe" | "skills" | "call"))
+        .unwrap_or("unknown");
+    let function = id
+        .filter(|id| server.policy.owner(id).is_some())
+        .unwrap_or_default();
+    // Before it runs too: a server that is stopped meanwhile writes no second line.
+    if tool == "call" {
+        tracing::info!(client_id=%principal.id,tool,function,"restricted call started");
+    }
+    let result = tools::run(server.bus.as_ref(), &server.policy, grant, session, params).await;
     // Without its answer, a change must not look like one that failed.
     let called = params["name"] == "call";
     let changed = called && id.is_some_and(|id| server.policy.calls.contains_key(id));
@@ -368,7 +382,7 @@ async fn answer<B: Bus>(
         Ok(value) => {
             // Schemas and instructions name fields such as `password`.
             let value = if called {
-                tools::redact(value)
+                credentials::redact(value)
             } else {
                 Some(value)
             };
@@ -388,18 +402,12 @@ async fn answer<B: Bus>(
         }
         Err(reason) => (reason.chars().take(500).collect(), true),
     };
-    // Only the operator-supplied account id and manifest ids are safe to
-    // log. Unknown names and arbitrary input stay out.
-    let tool = params["name"]
-        .as_str()
-        .filter(|name| matches!(*name, "search" | "describe" | "skills" | "call"))
-        .unwrap_or("unknown");
-    let function = id
-        .filter(|id| server.policy.owner(id).is_some())
-        .unwrap_or_default();
     tracing::info!(client_id=%principal.id,tool,function,error,"restricted tool request");
     json!({"content":[{"type":"text","text":text}],"isError":error})
 }
+
+/// Requests at once. A call can take minutes: room for eight busy accounts.
+const REQUESTS: u32 = 128;
 
 /// Only the verified, in-memory snapshot can be served.
 pub struct Bundle(Policy);
@@ -448,8 +456,7 @@ pub async fn serve(
         sessions: Mutex::default(),
         authentication: Mutex::default(),
         accounts: Mutex::default(),
-        // A call can take minutes: room for eight busy accounts.
-        requests: Arc::new(tokio::sync::Semaphore::new(128)),
+        requests: Arc::new(tokio::sync::Semaphore::new(REQUESTS as usize)),
         idle: Duration::from_secs(cfg.session_idle_ttl_secs),
         limit: cfg.max_sessions,
     });
@@ -462,11 +469,31 @@ pub async fn serve(
     }
     let app = Router::new()
         .route("/mcp", any(endpoint))
-        .with_state(server);
+        .with_state(server.clone());
     axum::serve(listener, app)
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
-        })
+        .with_graceful_shutdown(stopped())
         .await?;
+    finish(&server.requests, server.policy.call_timeout_secs).await;
     Ok(())
+}
+
+/// Ctrl-C, or SIGTERM as a supervisor sends it.
+async fn stopped() {
+    #[cfg(unix)]
+    if let Ok(mut term) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+    {
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = term.recv() => {}
+        }
+        return;
+    }
+    let _ = tokio::signal::ctrl_c().await;
+}
+
+/// Waits for the calls whose client hung up: each keeps its place among the
+/// requests until it has written its audit line. No call takes longer.
+async fn finish(requests: &tokio::sync::Semaphore, call_timeout_secs: u64) {
+    let longest = Duration::from_secs(call_timeout_secs);
+    let _ = tokio::time::timeout(longest, requests.acquire_many(REQUESTS)).await;
 }

@@ -513,7 +513,11 @@ can occupy at most half the shared session limit, rounded up, and 16 of
 `call_timeout_secs`, even when the client hangs up: a change under way is not
 undone by that. Past a limit a request gets 429. Apply
 connection and rate limits at the trusted proxy as well.
-The audit log records the account id, tool, known function id and outcome.
+The audit log records the account id, tool, known function id and outcome. A
+call has a line before it starts and one at its end, so a change under way when
+the server is stopped is on record. On Ctrl-C or SIGTERM the server takes no new
+requests and waits for the calls under way, up to `call_timeout_secs`; a
+supervisor that kills it earlier cuts them short.
 Policies see an opaque per-session id. Use non-sensitive account ids.
 
 Clients may have an optional `functions` list of up to 256 exact function ids.
@@ -556,18 +560,23 @@ functions whose output is safe for the client. Keep raw dispatch, credential
 access and administrative functions out of all lists. No `approval::` function
 can be in `calls`: a client must never decide on its own calls.
 
-In an answer, the value of a field named like a credential (`token`,
-`password`, `api_key` and similar), a bearer token of eight characters or
-more and a private key are replaced by `[withheld]`. A private key whose end
+In an answer, `[withheld]` replaces the value of a field named like a credential
+(`token`, `password`, `api_key` and similar), the `value` beside a `name`, `key`
+or `header` that names one, a bearer token of eight characters or more, what
+follows `Authorization: Basic` or a cookie's name in a header line, and a private
+key. JSON text inside a string is searched the same way. A private key whose end
 is not in the same string withholds the whole answer. This is a backstop: it
-cannot detect arbitrary secrets in free text or prevent indirect calls made by
-an allowed function. An input to a read is refused when it holds a credential,
+cannot detect arbitrary secrets in free text, a token that is a field's name or
+stands apart from the word `Bearer`, or prevent indirect calls made by an allowed
+function. An input to a read is refused when it holds a credential,
 and any input when it holds a `secret://` or `env://` reference, which a worker
 would resolve.
 
 A failed call returns the function's own error code and message, with the same
 replacements. A worker can put a path or a host name in its message. For a function in `calls` it also says that the call may have
-run, since a lost answer does not mean that nothing happened.
+run or may still run. A lost answer does not mean that nothing happened, and when
+the connection to the engine drops just before a call is sent, the SDK sends it
+after reconnecting, even if the client was told by then that it timed out.
 
 This mode supports a specific two-hook policy. The guard must observe
 `harness::hook::on-pre-call` ahead of `approval::gate`, both active,

@@ -99,6 +99,8 @@ async fn the_operators_word_covers_neither_credentials_nor_plumbing_nor_policy()
         json!({"nested":[{"note":"SECRET://BOOKS_KEY"}]}),
         json!({"url":"env://BOOKS_KEY"}),
         json!({"headers":{"secret://BOOKS_KEY":"x"}}),
+        json!({"body":r#"{"url":"secret:\/\/BOOKS_KEY"}"#}),
+        json!({"body":r#"{"url":"secret:\u002f\u002fBOOKS_KEY"}"#}),
     ] {
         let bus = own();
         let why = legacy_run(&bus, &offering(), "s", &add(input))
@@ -164,7 +166,7 @@ async fn a_failure_says_why_and_whether_a_change_may_have_happened() {
         .unwrap_err();
     assert_eq!(
         said,
-        "It may have run: check before trying again. invalid_input: title is missing, sent with Bearer [withheld]"
+        "It may have run, or still run: check before trying again. invalid_input: title is missing, sent with Bearer [withheld]"
     );
     let read = base().on("books::list", |_| Err(BusError::new("TIMEOUT", "too slow")));
     let said = legacy_run(&read, &offering(), "s", &request())
@@ -193,9 +195,79 @@ fn only_the_credential_is_taken_out_of_an_answer() {
             json!("Bearer 12|abcdefghijkl and bearer 'user:long-secret', done"),
             json!("Bearer [withheld] and bearer [withheld]', done"),
         ),
+        (
+            json!(r#"say \"Bearer \"abcdefghijkl\" or Bearer <abcdefghijkl>"#),
+            json!(r#"say \"Bearer [withheld]\" or Bearer [withheld]>"#),
+        ),
+        (
+            json!({"aws":{"secret_access_key":"x","session_token":"y"},"auth_token":"z","x-api-key":"k","signing_secret":"s","passwd":"p"}),
+            json!({"aws":{"secret_access_key":"[withheld]","session_token":"[withheld]"},"auth_token":"[withheld]","x-api-key":"[withheld]","signing_secret":"[withheld]","passwd":"[withheld]"}),
+        ),
+        (
+            json!({"headers":[{"name":"Authorization","value":"Basic dTpw"},{"name":"Accept","value":"text/html"}],"env":[{"key":"API_KEY","value":"x"}]}),
+            json!({"headers":[{"name":"Authorization","value":"[withheld]"},{"name":"Accept","value":"text/html"}],"env":[{"key":"API_KEY","value":"[withheld]"}]}),
+        ),
+        (
+            json!("GET /\nAuthorization: Basic dTpw\nCookie: sid=abc; b=c\nAccept: */*"),
+            json!("GET /\nAuthorization: Basic [withheld]\nCookie: sid= [withheld]\nAccept: */*"),
+        ),
+        (
+            json!("A cookie: small, sweet. Set the Authorization: header yourself."),
+            json!("A cookie: small, sweet. Set the Authorization: header yourself."),
+        ),
     ] {
-        assert_eq!(tools::redact(given), Some(expected));
+        assert_eq!(credentials::redact(given), Some(expected));
     }
+}
+
+#[test]
+fn json_text_inside_an_answer_is_searched_too() {
+    let inner = |v: Value| json!({"text":v.to_string()});
+    assert_eq!(
+        credentials::redact(inner(json!({"password":"x","note":"kept"}))),
+        Some(inner(json!({"password":"[withheld]","note":"kept"})))
+    );
+    let twice = |v: Value| inner(inner(v));
+    assert_eq!(
+        credentials::redact(twice(json!([{"token":"x"}]))),
+        Some(twice(json!([{"token":"[withheld]"}])))
+    );
+    assert_eq!(
+        credentials::redact(inner(json!(["-----BEGIN PRIVATE KEY-----", "MIIE"]))),
+        None
+    );
+    // Text without a credential keeps its spaces and the order of its fields.
+    for text in [r#"{ "b": 1,  "a": [ ] }"#, "{not json", "[1, 2"] {
+        assert_eq!(credentials::redact(json!(text)), Some(json!(text)));
+    }
+}
+
+/// A call that hangs in its function until the test lets it go.
+#[tokio::test]
+async fn a_server_that_stops_waits_for_a_call_whose_client_hung_up() {
+    let requests = Arc::new(tokio::sync::Semaphore::new(REQUESTS as usize));
+    let place = requests.clone().acquire_owned().await.unwrap();
+    let done = Arc::new(AtomicBool::new(false));
+    let call = tokio::spawn({
+        let done = done.clone();
+        async move {
+            tokio::task::yield_now().await;
+            done.store(true, Ordering::SeqCst);
+            drop(place);
+        }
+    });
+    finish(&requests, 30).await;
+    assert!(done.load(Ordering::SeqCst));
+    call.await.unwrap();
+}
+
+#[tokio::test]
+async fn a_server_that_stops_waits_no_longer_than_a_call_may_take() {
+    let requests = tokio::sync::Semaphore::new(REQUESTS as usize);
+    let _place = requests.acquire().await.unwrap();
+    // Would never return if it waited for the place.
+    finish(&requests, 0).await;
+    assert_eq!(requests.available_permits(), REQUESTS as usize - 1);
 }
 
 #[test]
@@ -208,7 +280,7 @@ fn a_private_key_whose_end_is_elsewhere_withholds_the_whole_answer() {
         json!("PuTTY-User-Key-File-3: ssh-ed25519\nabc"),
         json!({"-----BEGIN PRIVATE KEY-----":"abc"}),
     ] {
-        assert_eq!(tools::redact(given.clone()), None, "{given}");
+        assert_eq!(credentials::redact(given.clone()), None, "{given}");
     }
 }
 
@@ -263,7 +335,7 @@ async fn a_change_that_ran_never_looks_like_one_that_did_not() {
         ),
         (
             Err(BusError::new("odd", key.clone())),
-            "It may have run: check before trying again.",
+            "It may have run, or still run: check before trying again.",
         ),
     ];
     for (answer, expected) in cases {

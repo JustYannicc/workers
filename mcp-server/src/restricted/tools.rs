@@ -1,10 +1,10 @@
 //! Each tool has a closed input shape. Only a function in the operator's
 //! manifest can be a target. Discovery cannot grant permission to call it.
+use super::credentials::{redact, refers_to_secret, sensitive};
 use super::{Grant, Policy};
 use crate::bus::{Bus, BusError};
-use regex::Regex;
 use serde_json::{Value, json};
-use std::{borrow::Cow, collections::HashSet, sync::LazyLock};
+use std::{borrow::Cow, collections::HashSet};
 
 pub(super) type Refusal = Cow<'static, str>;
 type Reply = Result<Value, Refusal>;
@@ -15,8 +15,7 @@ const HELD: &str =
     "This call needs a person's approval. This client cannot resume approvals. Nothing ran.";
 const INFO: &str = "engine::functions::info";
 const PRE: &str = "harness::hook::on-pre-call";
-const WITHHELD: &str = "[withheld]";
-pub(super) const MAY_HAVE_RUN: &str = "It may have run: check before trying again.";
+pub(super) const MAY_HAVE_RUN: &str = "It may have run, or still run: check before trying again.";
 pub(super) const FAILED: &str = "Failed or timed out.";
 
 /// Text from elsewhere as one line without control characters.
@@ -102,105 +101,6 @@ pub(super) fn list(policy: &Policy, grant: &Grant) -> Value {
         tools.retain(|tool| tool["name"] != "skills");
     }
     json!({"tools":tools})
-}
-
-/// How a private key's header ends in PEM, OpenPGP and SSH2 files, and how a
-/// PuTTY file starts.
-const PRIVATE_KEYS: [&str; 4] = [
-    "PRIVATE KEY-----",
-    "PRIVATE KEY BLOCK-----",
-    "PRIVATE KEY ----",
-    "PuTTY-User-Key-File-",
-];
-
-fn credential_name(key: &str) -> bool {
-    let key = key.to_ascii_lowercase().replace(['_', '-'], "");
-    matches!(
-        key.as_str(),
-        "authorization"
-            | "cookie"
-            | "setcookie"
-            | "token"
-            | "accesstoken"
-            | "refreshtoken"
-            | "password"
-            | "apikey"
-            | "privatekey"
-            | "secret"
-            | "clientsecret"
-            | "idtoken"
-    )
-}
-
-pub(super) fn sensitive(v: &Value) -> bool {
-    match v {
-        Value::Object(m) => m.iter().any(|(k, v)| credential_name(k) || sensitive(v)),
-        Value::Array(a) => a.iter().any(sensitive),
-        Value::String(s) => {
-            s.to_ascii_lowercase().contains("bearer ")
-                || PRIVATE_KEYS.iter().any(|header| s.contains(header))
-                || s.contains("secret://")
-        }
-        _ => false,
-    }
-}
-
-/// A `secret://` or `env://` reference names a secret that a worker would
-/// resolve, so a client could have it sent somewhere of its choosing.
-fn refers_to_secret(v: &Value) -> bool {
-    let named = |s: &str| {
-        let s = s.to_ascii_lowercase();
-        s.contains("secret://") || s.contains("env://")
-    };
-    match v {
-        Value::Object(m) => m.iter().any(|(k, v)| named(k) || refers_to_secret(v)),
-        Value::Array(a) => a.iter().any(refers_to_secret),
-        Value::String(s) => named(s),
-        _ => false,
-    }
-}
-
-/// An answer without the credentials in it: the value of a field named like
-/// one, a bearer and a private key. The rest stays, since a message or a file
-/// that mentions one is still worth reading. `None` when a private key starts
-/// and its end is not in the same text: the rest of it can be anywhere.
-pub(super) fn redact(v: Value) -> Option<Value> {
-    static BEARER: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r#"(?i)\b(bearer)\s+["']?[^\s"'<>\\,]{8,}"#).unwrap());
-    static KEY: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(concat!(
-            r"(?s)-{4,5} ?BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)? ?-{4,5}",
-            r".*?-{4,5} ?END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)? ?-{4,5}",
-        ))
-        .unwrap()
-    });
-    let holds_key = |s: &str| PRIVATE_KEYS.iter().any(|header| s.contains(header));
-    match v {
-        Value::Object(m) => m
-            .into_iter()
-            .map(|(k, v)| {
-                let empty = matches!(v, Value::Null | Value::Bool(_)) || v == "";
-                if holds_key(&k) {
-                    None
-                } else if credential_name(&k) && !empty {
-                    Some((k, json!(WITHHELD)))
-                } else {
-                    Some((k, redact(v)?))
-                }
-            })
-            .collect::<Option<serde_json::Map<_, _>>>()
-            .map(Value::Object),
-        Value::Array(a) => a
-            .into_iter()
-            .map(redact)
-            .collect::<Option<Vec<_>>>()
-            .map(Value::Array),
-        Value::String(s) => {
-            let s = KEY.replace_all(&s, WITHHELD);
-            (!holds_key(&s)).then(|| json!(BEARER.replace_all(&s, format!("$1 {WITHHELD}"))))
-        }
-        other => Some(other),
-    }
 }
 
 async fn hooks<B: Bus>(bus: &B, policy: &Policy) -> Result<(), &'static str> {
@@ -302,7 +202,7 @@ impl<B: Bus> Reader<'_, B> {
         self.bus
             .call(id, input, Some(15000))
             .await
-            .map_err(|_| "Read failed or timed out.".into())
+            .map_err(|_| "Lookup failed or timed out. Nothing ran.".into())
     }
 
     /// The function a client asked for.
