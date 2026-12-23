@@ -1111,6 +1111,44 @@ async fn a_sign_in_and_an_agents_input_keep_out_of_each_others_way() {
     assert_eq!(refused, "LOGIN_FILL_RUNNING");
     assert!(waited < Duration::from_secs(2), "{waited:?}");
 
+    // A read that began before the login was typed does not answer with it. The page keeps the
+    // code in plain sight until the fill gives up.
+    tab.go(&at("/checks")).await;
+    tab.click("#c").await;
+    let form = tab.find().await["form"].clone();
+    let over = std::sync::atomic::AtomicBool::new(false);
+    let reads = async |function: &str| {
+        let mut answers = Vec::new();
+        while !over.load(std::sync::atomic::Ordering::SeqCst) {
+            answers.push(call(&agent, function, json!({ "session_id": tab.id })).await);
+        }
+        answers
+    };
+    let (filled, snapshots, elements, nodes) = tokio::join!(
+        async {
+            sleep(Duration::from_millis(300)).await;
+            let filled = tab.fill(&form, "sam").await;
+            over.store(true, std::sync::atomic::Ordering::SeqCst);
+            filled
+        },
+        reads("browser::snapshot"),
+        reads("browser::elements"),
+        reads("browser::dom::read"),
+    );
+    assert_eq!(filled.expect("fill")["needs_person"], "asked_again");
+    for answers in [snapshots, elements, nodes] {
+        assert!(answers.iter().any(Result::is_ok), "before it was typed");
+        for answer in answers {
+            match answer {
+                Ok(read) => assert!(!read.to_string().contains(CODE), "{read}"),
+                refused => {
+                    let said = code(refused);
+                    assert!(said.starts_with("LOGIN_"), "{said}");
+                }
+            }
+        }
+    }
+
     // The other way round the sign-in waits for its turn.
     let hold = async |ms: u32| {
         let wait = format!("await new Promise((done) => setTimeout(done, {ms})); return 1");
