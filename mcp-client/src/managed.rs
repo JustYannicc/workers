@@ -137,6 +137,12 @@ impl Snapshot {
 }
 
 impl Manager {
+    /// Whether a worker may ask how accounts are: only a configured manager,
+    /// for console entries too. Each question goes out to the server.
+    pub fn may_check(&self, caller: Option<&str>) -> bool {
+        caller.is_some_and(|c| self.control.policy.manager(c))
+    }
+
     async fn snapshot(&self, caller: Option<&str>) -> Result<Snapshot, Code> {
         if !caller.is_some_and(|c| self.control.policy.manager(c)) {
             return Err(Code::NotOwner);

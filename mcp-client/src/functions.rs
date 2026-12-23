@@ -16,7 +16,7 @@ use crate::auth;
 use crate::config::{Effects, Issue, check_entry};
 use crate::host::{EventKind, Host, ServerEvent};
 use crate::managed;
-use crate::server::{LoginStart, Logs, Manager, ServersList, State};
+use crate::server::{LoginStart, Logs, Manager, ServersList, State, check::Checked};
 
 pub const MANAGED_BINDING: &str = "mcp-client::managed::binding";
 pub const MANAGED_INVOKE: &str = "mcp-client::managed::invoke";
@@ -26,6 +26,7 @@ pub const MANAGED_LIST: &str = "mcp-client::managed::list";
 pub const SERVERS_LIST: &str = "mcp-client::servers::list";
 pub const SERVERS_APPROVE: &str = "mcp-client::servers::approve";
 pub const SERVERS_RECONNECT: &str = "mcp-client::servers::reconnect";
+pub const SERVERS_CHECK: &str = "mcp-client::servers::check";
 pub const PROCESS_LOGS: &str = "mcp-client::process::logs";
 pub const CONFIG_VALIDATE: &str = "mcp-client::config::validate";
 pub const ON_SERVERS_CHANGED: &str = "mcp-client::on-servers-changed";
@@ -51,7 +52,7 @@ const OPERATOR: Flags = Flags {
 
 /// One row per function `register_all` registers. A function whose payloads
 /// carry a credential is `observable: false`; an event source is `private`.
-const FLAGS: [(&str, Flags); 17] = [
+const FLAGS: [(&str, Flags); 18] = [
     (
         MANAGED_BINDING,
         Flags {
@@ -90,6 +91,7 @@ const FLAGS: [(&str, Flags); 17] = [
     (SERVERS_LIST, OPERATOR),
     (SERVERS_APPROVE, OPERATOR),
     (SERVERS_RECONNECT, OPERATOR),
+    (SERVERS_CHECK, OPERATOR),
     (
         PROCESS_LOGS,
         Flags {
@@ -582,6 +584,11 @@ pub fn catalog() -> Vec<(&'static str, Value, Value)> {
             schema_value::<StateResponse>(),
         ),
         (
+            SERVERS_CHECK,
+            schema_value::<SessionRequest>(),
+            schema_value::<Checked>(),
+        ),
+        (
             PROCESS_LOGS,
             schema_value::<ServerRequest>(),
             schema_value::<Logs>(),
@@ -753,6 +760,24 @@ pub fn register_all(iii: &Arc<IIIClient>, manager: &Arc<Manager>) {
                 let (name, _guard) = request.select(&m).await?;
                 let state = m.reconnect(name).await.map_err(Error::Handler)?;
                 Ok::<StateResponse, Error>(StateResponse { state })
+            }
+        }),
+    );
+    let m = manager.clone();
+    register(
+        iii,
+        SERVERS_CHECK,
+        "Ask an MCP server for its list of tools on the live session and say what came of it: answered, sign_in_refused, account_refused, forbidden, unpaid or unanswered. Calls no tool and never reconnects. Only a refused sign-in changes the server's state.",
+        RegisterFunction::new_async(move |request: SessionRequest| {
+            let m = m.clone();
+            async move {
+                if !m.may_check(managed::caller().as_deref()) {
+                    return Err(Error::Handler("only a configured manager may check".into()));
+                }
+                let (name, guard) = request.select(&m).await?;
+                // The answer may take a while, and nothing here writes.
+                drop(guard);
+                m.check(name).await.map_err(Error::Handler)
             }
         }),
     );

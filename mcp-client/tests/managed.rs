@@ -361,3 +361,10 @@ async fn one_session_does_not_serialize_other_accounts() {
     assert_eq!(server(&m, "one").await["state"], "disabled");
     m.shutdown().await;
 }
+
+#[tokio::test]
+async fn only_a_configured_manager_may_ask_how_accounts_are() {
+    let m = manager(&FakeHost::new());
+    assert!(m.may_check(OWNER) && m.may_check(Some("other")));
+    assert!(!m.may_check(Some("reader")) && !m.may_check(None));
+}
