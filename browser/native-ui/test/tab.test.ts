@@ -698,6 +698,20 @@ describe('handoff and closed tabs', () => {
     expect(callsOf(host, 'browser::handoff::confirm')).toHaveLength(2)
   })
 
+  it('a tap does not answer a handoff that just took the place of one that ended', async () => {
+    const { host } = await opened('t1')
+    const ask = (id: string) =>
+      host.emitObserved('browser::on-handoff-requested', { session_id: 't1', handoff_id: id, instructions: id })
+    await ask('h1')
+    await host.emitObserved('browser::on-handoff-resolved', { session_id: 't1', handoff_id: 'h1', via: 'timeout' })
+    await ask('h2')
+    await host.press('handoff-done')
+    expect(callsOf(host, 'browser::handoff::confirm')).toEqual([])
+    await host.tick(600)
+    await host.press('handoff-done')
+    expect(callsOf(host, 'browser::handoff::confirm')).toEqual([{ session_id: 't1', handoff_id: 'h2' }])
+  })
+
   it('a list read that began before a handoff does not take it away', async () => {
     const { host, fake } = await opened('t1')
     fake.tabs[0].handoffs = []

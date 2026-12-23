@@ -90,15 +90,23 @@ export function TabPage(props: { id: string }) {
   })
 
   const handoff = () => tab.handoffs()[0] ?? null
-  // The next request takes the button's place: the second half of a double
-  // tap must not answer it unread.
-  let justAnswered = false
-  const done = (id: string) => {
-    if (justAnswered) return
-    justAnswered = true
-    setTimeout(() => {
-      justAnswered = false
+  // A request that takes another one's place, whoever ended that, must not be
+  // answered unread by a tap meant for the first.
+  let last: string | null = null
+  let unread = false
+  createEffect(() => {
+    const id = handoff()?.id
+    if (!id || id === last) return
+    unread = last !== null
+    last = id
+    if (!unread) return
+    const timer = setTimeout(() => {
+      unread = false
     }, 600)
+    onCleanup(() => clearTimeout(timer))
+  })
+  const done = (id: string) => {
+    if (unread) return
     heardHandoff(tab, (queue) => queue.filter((h) => h.id !== id))
     browser.handoffDone(tab.id, id).catch((err) => iii.ui.toast(readable(err), 'error'))
   }

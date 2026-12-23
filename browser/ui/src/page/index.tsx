@@ -82,7 +82,11 @@ export function BrowserPage({
   // then back again.
   const pendingIdRef = useRef<string | null>(null)
 
-  // Fall back to the first tab when nothing (or a closed tab) is selected.
+  const waiting = useWaitingHandoffs(host)
+  const waitingIds = useMemo(() => new Set(waiting.map((h) => h.session_id)), [waiting])
+
+  // Fall back to the first tab when nothing (or a closed tab) is selected. A
+  // tab that waits for a person may be selected before the list has it.
   useEffect(() => {
     if (loading) return
     setSelectedId((current) => {
@@ -90,11 +94,11 @@ export function BrowserPage({
         pendingIdRef.current = null
         return current
       }
-      if (current && current === pendingIdRef.current) return current
+      if (current && (current === pendingIdRef.current || waitingIds.has(current))) return current
       pendingIdRef.current = null
       return tabs[0]?.session_id ?? null
     })
-  }, [loading, tabs, setSelectedId])
+  }, [loading, tabs, waitingIds, setSelectedId])
 
   const selected = useMemo(
     () => tabs.find((t) => t.session_id === selectedId) ?? null,
@@ -108,8 +112,6 @@ export function BrowserPage({
     [onScreen, shownId],
   )
 
-  const waiting = useWaitingHandoffs(host)
-  const waitingIds = useMemo(() => new Set(waiting.map((h) => h.session_id)), [waiting])
   const elsewhere = waiting.find((h) => h.session_id !== selectedId)
   const elsewhereTab = tabs.find((t) => t.session_id === elsewhere?.session_id)
 
@@ -482,8 +484,6 @@ export function BrowserPage({
           <OtherTabBar
             label={elsewhereTab ? tabLabel(elsewhereTab) : elsewhere.instructions}
             onShow={() => {
-              // The strip may not list it yet.
-              if (!elsewhereTab) pendingIdRef.current = elsewhere.session_id
               setSelectedId(elsewhere.session_id)
               refresh()
             }}
