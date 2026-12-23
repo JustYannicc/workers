@@ -49,13 +49,22 @@ impl Drop for Harness {
     }
 }
 
+/// `None` where the test has nothing to do: without `iii` or a Chromium, which
+/// alone is said as a skip, and in the parent, whose child ran the test.
 fn boot(payloads: &str) -> Option<Harness> {
-    let iii_bin = which::which("iii").ok()?;
     let config = browser::config::WorkerConfig::default();
-    browser::chromium::resolve_executable(&config)?;
+    let chromium = browser::chromium::resolve_executable(&config);
+    let (Ok(iii_bin), Some(_)) = (which::which("iii"), chromium) else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return None;
+    };
     if !private_home::in_child() {
         return None;
     }
+    Some(start(&iii_bin, payloads).expect("the engine and the worker start"))
+}
+
+fn start(iii_bin: &std::path::Path, payloads: &str) -> Option<Harness> {
     let port = TcpListener::bind("127.0.0.1:0")
         .ok()?
         .local_addr()
@@ -508,7 +517,6 @@ async fn ready(client: &IIIClient) -> String {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_person_picks_a_login_and_nobody_else_sees_it() {
     let Some(h) = boot("1") else {
-        eprintln!("skipping: `iii` or Chromium not available");
         return;
     };
     let other = site(String::new());
@@ -863,7 +871,6 @@ async fn a_person_picks_a_login_and_nobody_else_sees_it() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_password_goes_into_the_one_field_that_is_surely_its_own() {
     let Some(h) = boot("1") else {
-        eprintln!("skipping: `iii` or Chromium not available");
         return;
     };
     let other = site(String::new());
@@ -993,7 +1000,6 @@ async fn a_password_goes_into_the_one_field_that_is_surely_its_own() {
 #[tokio::test(flavor = "multi_thread")]
 async fn without_private_traces_no_login_is_asked_for() {
     let Some(h) = boot("0") else {
-        eprintln!("skipping: `iii` or Chromium not available");
         return;
     };
     let shop = site(String::new());
