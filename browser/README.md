@@ -1454,18 +1454,25 @@ does. `browser::act`, `browser::sessions::stop`, `browser::clear-data`,
 `browser::clear-browser-data` and `browser::download::remove` therefore name a
 describer in their metadata (`approval_describe`), which an approval gate calls
 with `{ arguments }` when it holds the call: `Click “Buy now” (button) on
-shop.example`. The site comes from the browser; the element's name is the
-page's own text, cut and made plain. The console's card shows the line, the
-arguments and what "Approve always" would cover.
+shop.example`. The site comes from the browser, and so does the element: it is
+the one the input really goes to. Its name is the page's own text, cut and made
+plain; digits in a box that offers a code are dotted, since the gate keeps the
+line. Asking scrolls the element into view. The console's card shows the line,
+the arguments and what "Approve always" would cover.
 
 The worker keeps what it said about an action, a closed tab and a site's
 cleared data. If the tab's address or the element is no longer the same when
-the approved call arrives, nothing is done and the call fails. If the worker no
-longer knows what it said, because it restarted for example, it asks the gate
-(`approval::evaluate`) and goes on only when nobody had to be asked: the gate's
-rules allow the call, or the person chose "Approve always". Without a gate
-nothing is checked, and people and other workers are never held up. What is
-inside a frame of another site cannot be checked, and the card says so.
+the approved call arrives, nothing is done and the call fails. It looks again
+before each press and before text goes in, and stops there if the page moved
+on. If the worker no longer knows what it said, because it restarted for
+example, it asks the gate (`approval::evaluate`) and goes on only when nobody
+had to be asked: the gate's rules allow the call, or the person chose "Approve
+always". Without a gate nothing is checked, and people and other workers are
+never held up.
+
+What is inside a frame of another site or a closed shadow root cannot be
+checked, and the card says so; neither can anything in Lightpanda or Obscura.
+An MCP client's call belongs to no chat, so "Approve always" never covers it.
 
 ## Element picking
 

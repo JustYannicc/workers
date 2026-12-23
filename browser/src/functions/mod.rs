@@ -613,6 +613,15 @@ fn not_while_waiting(sessions: &Sessions, id: &str) -> Result<(), Error> {
     Ok(())
 }
 
+/// An agent's call has the tab to itself. A person's own click or "back" does
+/// not wait for a page to load.
+async fn agents_turn(session: &Session) -> Option<tokio::sync::MutexGuard<'_, ()>> {
+    match from_an_agent() {
+        true => Some(session.navigation_lock.lock().await),
+        false => None,
+    }
+}
+
 /// The tab record, live or asleep.
 fn get_tab(sessions: &Sessions, id: &str) -> Result<Arc<Tab>, Error> {
     not_while_waiting(sessions, id)?;
@@ -1356,36 +1365,69 @@ async fn observe(session: &Session) -> Result<elements::ElementsOutput, Error> {
 
 /// Resolve the target point for a ref- or coordinate-addressed action. A
 /// ref is first checked by `elements::GUARD_FN` (scrolled into view; for
-/// click/type/select refused when disabled, hidden or covered).
+/// click/type/select refused when disabled, hidden or covered). Whole pixels:
+/// `landing` can look up no others.
 async fn action_point(
     session: &Session,
     req: &act::ActInput,
     group: &str,
 ) -> Result<(f64, f64), Error> {
-    if let Some(r) = &req.r#ref {
-        let object = ref_object(session, r, group).await?;
-        guard(session, &object, r, &req.action, None).await?;
-        let model = session
-            .page
-            .execute(
-                cdp_dom::GetBoxModelParams::builder()
-                    .object_id(object)
-                    .build(),
-            )
-            .await
-            .map_err(|e| handler_err(format!("element has no box model: {e}")))?;
-        let quad = model.model.content.inner();
-        let xs: Vec<f64> = quad.iter().step_by(2).copied().collect();
-        let ys: Vec<f64> = quad.iter().skip(1).step_by(2).copied().collect();
-        let cx = xs.iter().sum::<f64>() / xs.len().max(1) as f64;
-        let cy = ys.iter().sum::<f64>() / ys.len().max(1) as f64;
-        Ok((cx, cy))
-    } else {
-        match (req.x, req.y) {
-            (Some(x), Some(y)) => Ok((x, y)),
-            _ => Err(handler_err("pass either ref or both x and y")),
-        }
+    match (&req.r#ref, req.x, req.y) {
+        (Some(r), ..) => ref_point(session, r, &req.action, group).await,
+        (None, Some(x), Some(y)) => Ok((x.floor(), y.floor())),
+        _ => Err(handler_err("pass either ref or both x and y")),
     }
+}
+
+async fn ref_point(
+    session: &Session,
+    r: &str,
+    kind: &str,
+    group: &str,
+) -> Result<(f64, f64), Error> {
+    let object = ref_object(session, r, group).await?;
+    guard(session, &object, r, kind, None).await?;
+    let model = session
+        .page
+        .execute(
+            cdp_dom::GetBoxModelParams::builder()
+                .object_id(object)
+                .build(),
+        )
+        .await
+        .map_err(|e| handler_err(format!("element has no box model: {e}")))?;
+    let quad = model.model.content.inner();
+    let xs: Vec<f64> = quad.iter().step_by(2).copied().collect();
+    let ys: Vec<f64> = quad.iter().skip(1).step_by(2).copied().collect();
+    let cx = xs.iter().sum::<f64>() / xs.len().max(1) as f64;
+    let cy = ys.iter().sum::<f64>() / ys.len().max(1) as f64;
+    Ok((cx.floor(), cy.floor()))
+}
+
+/// An agent's input goes to the element it was asked about, or stops here.
+/// Checked right before each press, since what comes before it (the pointer
+/// moving there, a first click) can change the page. `at` is a point, or None
+/// for the focused element. `told` is None for everybody else's input.
+async fn still_as_told(
+    session: &Session,
+    told: Option<&approval::Asked>,
+    at: Option<(f64, f64)>,
+) -> Result<(), Error> {
+    let Some(told) = told else {
+        return Ok(());
+    };
+    let group = object_group();
+    let target = landing(session, at, &group).await;
+    release_group(session, &group).await;
+    // The address last: the answers before it have passed on every navigation.
+    let url = session.page.url().await.ok().flatten();
+    if url.as_deref() == Some(told.url.as_str()) && target == told.target {
+        return Ok(());
+    }
+    Err(handler_err(
+        "stopped: the page changed under the action, so the rest of it was not done. Re-read it \
+         (browser::elements or browser::snapshot) before you go on.",
+    ))
 }
 
 async fn dispatch_click(
@@ -1394,6 +1436,7 @@ async fn dispatch_click(
     y: f64,
     button: &str,
     click_count: i64,
+    told: Option<&approval::Asked>,
 ) -> Result<(), Error> {
     use input::{DispatchMouseEventParams, DispatchMouseEventType, MouseButton};
     let button = match button {
@@ -1414,6 +1457,7 @@ async fn dispatch_click(
         .await
         .map_err(|e| handler_err(format!("mouse event failed: {e}")))?;
     for count in 1..=click_count.max(1) {
+        still_as_told(session, told, Some((x, y))).await?;
         let pressed = DispatchMouseEventParams::builder()
             .r#type(DispatchMouseEventType::MousePressed)
             .x(x)
@@ -1468,9 +1512,16 @@ impl chromiumoxide::types::Command for TouchRelease {
 /// events even under touch emulation, so a page listening for touch would
 /// never hear the press. Two taps in a row also give the page its
 /// `dblclick`.
-async fn dispatch_tap(session: &Session, x: f64, y: f64, count: i64) -> Result<(), Error> {
+async fn dispatch_tap(
+    session: &Session,
+    x: f64,
+    y: f64,
+    count: i64,
+    told: Option<&approval::Asked>,
+) -> Result<(), Error> {
     use input::{DispatchTouchEventParams, DispatchTouchEventType, TouchPoint};
     for _ in 0..count.max(1) {
+        still_as_told(session, told, Some((x, y))).await?;
         let start = DispatchTouchEventParams::builder()
             .r#type(DispatchTouchEventType::TouchStart)
             .touch_point(TouchPoint::new(x, y))
@@ -1517,6 +1568,7 @@ async fn dispatch_drag(
     session: &Session,
     (x1, y1): (f64, f64),
     (x2, y2): (f64, f64),
+    told: Option<&approval::Asked>,
 ) -> Result<(), Error> {
     use input::{DispatchMouseEventParams, DispatchMouseEventType, MouseButton};
     let send = |params| async {
@@ -1534,6 +1586,7 @@ async fn dispatch_drag(
         .build()
         .map_err(handler_err)?;
     send(moved).await?;
+    still_as_told(session, told, Some((x1, y1))).await?;
     let pressed = DispatchMouseEventParams::builder()
         .r#type(DispatchMouseEventType::MousePressed)
         .x(x1)
@@ -1577,17 +1630,13 @@ fn register_act(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let session = get_session(&sx, &req.session_id).await?;
                 ensure_writable(&session, "browser::act")?;
                 session.touch();
-                // No navigation of ours between the check and the input. A
-                // person's own click does not wait for a page to load.
-                let _navigation = match from_an_agent() {
-                    true => Some(session.navigation_lock.lock().await),
-                    false => None,
-                };
+                // No navigation of ours between the check and the input.
+                let _navigation = agents_turn(&session).await;
                 not_while_waiting(&sx, &req.session_id)?;
-                approval::act_as_asked(&sx, &req)
+                let told = approval::act_as_asked(&sx, &req)
                     .await
                     .map_err(handler_err)?;
-                let detail = perform(&session, &req).await?;
+                let detail = perform(&session, &req, told.as_ref()).await?;
                 session.touch();
                 Ok::<_, Error>(act::ActOutput { ok: true, detail })
             }
@@ -1598,65 +1647,169 @@ fn register_act(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
 }
 
 /// The element an action would land on, in the page's own words, for the
-/// person who approves it (`approval`): the ref's, the one at the
-/// coordinates, or the focused one. None when the page names none.
+/// person who approves it (`approval`): the one at the point it goes to, the
+/// focused one, or the ref's own where the input goes to that. None when there
+/// is none. Scrolls a ref into view, as the action would.
 async fn act_target(session: &Session, req: &act::ActInput) -> Option<approval::Target> {
-    if req.action == "scroll" {
-        return None;
+    if session.engine().is_spawned_server() && req.action != "scroll" {
+        return Some(approval::Target::unseen(None));
     }
-    // Where `perform_in` sends it: a key press goes to the focused element
-    // whatever else is given, and so does text without a ref.
-    let r = req.r#ref.as_deref().filter(|_| req.action != "press");
-    let point = match (req.x, req.y) {
-        (Some(x), Some(y)) if !matches!(req.action.as_str(), "press" | "type") => Some((x, y)),
-        _ => None,
-    };
     let group = object_group();
     let found = async {
-        let object = match (r, point) {
-            (Some(r), _) => ref_object(session, r, &group).await.ok()?,
-            (None, point) => {
-                let params = cdp_rt::EvaluateParams::builder()
-                    .expression(elements::landing_script(point))
-                    .object_group(&group)
-                    .return_by_value(false)
-                    .build()
-                    .ok()?;
-                let at = session.page.execute(params).await.ok()?;
-                at.result.result.object_id.clone()?
+        match (req.action.as_str(), &req.r#ref) {
+            ("scroll", _) => None,
+            // Where `perform_in` sends it: a key goes to the focused element
+            // whatever else is given, and so does text without a ref.
+            ("press", _) | ("type", None) => landing(session, None, &group).await,
+            ("type" | "select", Some(r)) => {
+                let node = cdp_dom::BackendNodeId::new(ref_backend_id(session, r).await.ok()?);
+                let frame = session.page.mainframe().await.ok()??;
+                node_target(session, node, frame, &group).await
             }
-        };
-        let node = session
-            .page
-            .execute(
-                cdp_dom::DescribeNodeParams::builder()
-                    .object_id(object.clone())
-                    .build(),
-            )
-            .await
-            .ok()?;
-        let call = cdp_rt::CallFunctionOnParams::builder()
-            .function_declaration(elements::TARGET_FN)
-            .object_id(object)
-            .return_by_value(true)
-            .build()
-            .ok()?;
-        let answer = session.page.execute(call).await.ok()?;
-        let mut target: approval::Target =
-            serde_json::from_value(answer.result.result.value.clone()?).ok()?;
-        target.node = Some(*node.node.backend_node_id.inner());
-        Some(target)
+            (_, Some(r)) => {
+                let point = ref_point(session, r, "hover", &group).await.ok()?;
+                landing(session, Some(point), &group).await
+            }
+            _ => landing(session, Some((req.x?, req.y?)), &group).await,
+        }
     }
     .await;
     release_group(session, &group).await;
     found
 }
 
+/// A world of ours in a frame: the page's scripts cannot change what the
+/// document answers there. The same one every time.
+async fn own_world(
+    session: &Session,
+    frame: cdp_page::FrameId,
+) -> Option<cdp_rt::ExecutionContextId> {
+    let world = cdp_page::CreateIsolatedWorldParams::builder()
+        .frame_id(frame)
+        .world_name("iii-approval")
+        .build()
+        .ok()?;
+    let world = session.page.execute(world).await.ok()?;
+    Some(world.result.execution_context_id)
+}
+
+/// The element an input goes to: the one at a viewport point, as the browser
+/// itself finds it, or the focused one.
+async fn landing(
+    session: &Session,
+    at: Option<(f64, f64)>,
+    group: &str,
+) -> Option<approval::Target> {
+    // Lightpanda and Obscura have no such lookup.
+    if session.engine().is_spawned_server() {
+        return Some(approval::Target::unseen(None));
+    }
+    let Some((x, y)) = at else {
+        let world = own_world(session, session.page.mainframe().await.ok()??).await?;
+        let params = cdp_rt::EvaluateParams::builder()
+            .expression(elements::FOCUSED_JS)
+            .context_id(world)
+            .object_group(group)
+            .return_by_value(false)
+            .build()
+            .ok()?;
+        let focused = session.page.execute(params).await.ok()?;
+        return target_at(session, focused.result.result.object_id.clone()?, group).await;
+    };
+    // The lookup counts from the document's corner, the input from the view's.
+    let metrics = session
+        .page
+        .execute(cdp_page::GetLayoutMetricsParams::default())
+        .await
+        .ok()?;
+    let view = &metrics.result.css_visual_viewport;
+    let hit = session
+        .page
+        .execute(cdp_dom::GetNodeForLocationParams::new(
+            (x + view.page_x).floor() as i64,
+            (y + view.page_y).floor() as i64,
+        ))
+        .await
+        .ok()?;
+    let (node, frame) = (hit.result.backend_node_id, hit.result.frame_id.clone());
+    node_target(session, node, frame, group).await
+}
+
+/// `target_at` for a node of `frame`, looked at from our own world there.
+async fn node_target(
+    session: &Session,
+    node: cdp_dom::BackendNodeId,
+    frame: cdp_page::FrameId,
+    group: &str,
+) -> Option<approval::Target> {
+    let node = cdp_dom::ResolveNodeParams::builder()
+        .backend_node_id(node)
+        .execution_context_id(own_world(session, frame).await?)
+        .object_group(group)
+        .build();
+    let object = session.page.execute(node).await.ok()?;
+    target_at(session, object.result.object.object_id.clone()?, group).await
+}
+
+/// What a person is told about a node: the control it belongs to. What is in
+/// a frame that has to be seen from outside, or in a closed shadow root, is
+/// not known, and nothing the page says about it counts.
+async fn target_at(
+    session: &Session,
+    object: cdp_rt::RemoteObjectId,
+    group: &str,
+) -> Option<approval::Target> {
+    let node = |object: cdp_rt::RemoteObjectId| async move {
+        let described = session
+            .page
+            .execute(
+                cdp_dom::DescribeNodeParams::builder()
+                    .object_id(object)
+                    .build(),
+            )
+            .await;
+        Some(described.ok()?.result.node)
+    };
+    let at = node(object.clone()).await?;
+    let closed = at
+        .shadow_roots
+        .iter()
+        .flatten()
+        .any(|root| matches!(root.shadow_root_type, Some(cdp_dom::ShadowRootType::Closed)));
+    let tag = at.node_name.to_ascii_uppercase();
+    if closed || ["IFRAME", "FRAME", "OBJECT", "EMBED"].contains(&tag.as_str()) {
+        return Some(approval::Target::unseen(Some(*at.backend_node_id.inner())));
+    }
+    let run = |function: &str, on: cdp_rt::RemoteObjectId, by_value: bool| {
+        cdp_rt::CallFunctionOnParams::builder()
+            .function_declaration(function)
+            .object_id(on)
+            .object_group(group)
+            .return_by_value(by_value)
+            .build()
+    };
+    let control = run(elements::CONTROL_FN, object, false).ok()?;
+    let control = session.page.execute(control).await.ok()?;
+    let control = control.result.result.object_id.clone()?;
+    let of = node(control.clone()).await?;
+    let said = run(elements::TARGET_FN, control, true).ok()?;
+    let said = session.page.execute(said).await.ok()?;
+    let mut target: approval::Target =
+        serde_json::from_value(said.result.result.value.clone()?).ok()?;
+    target.node = Some(*of.backend_node_id.inner());
+    Some(target)
+}
+
 /// One `browser::act` action; shared with `browser::run`. Page handles the
-/// action takes are released before it returns.
-async fn perform(session: &Session, req: &act::ActInput) -> Result<String, Error> {
+/// action takes are released before it returns. `told` is what the person was
+/// told about an agent's action.
+async fn perform(
+    session: &Session,
+    req: &act::ActInput,
+    told: Option<&approval::Asked>,
+) -> Result<String, Error> {
     let group = object_group();
-    let done = perform_in(session, req, &group).await;
+    let done = perform_in(session, req, &group, told).await;
     if req.r#ref.is_some() {
         release_group(session, &group).await;
     }
@@ -1698,7 +1851,12 @@ async fn press_key(session: &Session, name: &str) -> Result<(), Error> {
     Ok(())
 }
 
-async fn perform_in(session: &Session, req: &act::ActInput, group: &str) -> Result<String, Error> {
+async fn perform_in(
+    session: &Session,
+    req: &act::ActInput,
+    group: &str,
+    told: Option<&approval::Asked>,
+) -> Result<String, Error> {
     let detail = match req.action.as_str() {
         "click" => {
             let (x, y) = action_point(session, req, group).await?;
@@ -1710,9 +1868,9 @@ async fn perform_in(session: &Session, req: &act::ActInput, group: &str) -> Resu
             let tap =
                 button == "left" && session.is_mobile() && !session.engine().is_spawned_server();
             if tap {
-                dispatch_tap(session, x, y, clicks).await?;
+                dispatch_tap(session, x, y, clicks, told).await?;
             } else {
-                dispatch_click(session, x, y, button, clicks).await?;
+                dispatch_click(session, x, y, button, clicks, told).await?;
             }
             settle(session, false).await;
             if tap {
@@ -1738,6 +1896,9 @@ async fn perform_in(session: &Session, req: &act::ActInput, group: &str) -> Resu
                 let object = ref_object(session, r, group).await?;
                 replaced = guard(session, &object, r, "type", None).await?["replaced"] == true;
             }
+            // An element that takes no focus leaves it where it was, and the
+            // text would go there.
+            still_as_told(session, told, None).await?;
             session
                 .page
                 .execute(
@@ -1782,6 +1943,7 @@ async fn perform_in(session: &Session, req: &act::ActInput, group: &str) -> Resu
                 .key
                 .clone()
                 .ok_or_else(|| handler_err("press needs key"))?;
+            still_as_told(session, told, None).await?;
             press_key(session, &name).await?;
             settle(session, false).await;
             format!("pressed {name}")
@@ -1822,7 +1984,7 @@ async fn perform_in(session: &Session, req: &act::ActInput, group: &str) -> Resu
                 (Some(x), Some(y)) => (x, y),
                 _ => return Err(handler_err("drag needs x2 and y2")),
             };
-            dispatch_drag(session, (x1, y1), (x2, y2)).await?;
+            dispatch_drag(session, (x1, y1), (x2, y2), told).await?;
             format!("dragged ({x1:.0}, {y1:.0}) to ({x2:.0}, {y2:.0})")
         }
         other => {
@@ -2056,7 +2218,7 @@ async fn drive(
             tokio::time::sleep(Duration::from_millis(150)).await;
             Ok(String::new())
         } else {
-            perform(session, &act).await
+            perform(session, &act, None).await
         };
         // Read the page only once what the action started has finished: a
         // submit shows "Signing in…" until its request answers, and a DONE
@@ -2348,14 +2510,16 @@ fn register_handoff(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     _ = in_page_confirm(&session, &waiting) => "in_page",
                 };
 
+                // Marked before the request goes, so the tab is never open to
+                // agents in between.
+                sx.went_unanswered(&req.session_id);
                 sx.drop_handoff(&handoff_id);
                 // A confirm that came as the wait ended was told it counts.
                 if via != "confirm_call" && confirm_rx.try_recv().is_ok() {
                     via = "confirm_call";
                 }
-                match via {
-                    "timeout" => sx.went_unanswered(&req.session_id),
-                    _ => sx.person_is_done(&req.session_id),
+                if via != "timeout" {
+                    sx.person_is_done(&req.session_id);
                 }
                 sx.emitter
                     .emit(
@@ -3346,6 +3510,7 @@ fn register_clear_data(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 ensure_writable(&session, "browser::clear-data")?;
                 session.touch();
                 let _navigation = session.navigation_lock.lock().await;
+                not_while_waiting(&sx, &req.session_id)?;
                 approval::tab_as_asked(&sx, CLEAR_DATA_ID, &req.session_id, &req)
                     .await
                     .map_err(handler_err)?;
@@ -3674,6 +3839,10 @@ fn register_history(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
             async move {
                 let session = get_session(&sx, &req.session_id).await?;
                 session.touch();
+                // Not in the middle of an approved action, nor under a person
+                // who was asked for something meanwhile.
+                let _navigation = agents_turn(&session).await;
+                not_while_waiting(&sx, &req.session_id)?;
 
                 // Set for a move within Chromium's own history: see the wait
                 // below.

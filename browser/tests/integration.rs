@@ -3787,6 +3787,13 @@ async fn an_approved_click_does_what_the_person_was_told() {
     assert_eq!(refs[0]["label"], "Save draft", "{read}");
     let click = json!({ "session_id": id, "action": "click", "ref": refs[0]["ref"] });
 
+    // Nobody was ever asked anything: there is no gate, and no one to ask.
+    try_call(&agent, "browser::act", click.clone())
+        .await
+        .expect("no gate");
+    assert_eq!(script("document.title").await, "tA");
+    script("document.title = 't'").await;
+
     assert_eq!(
         ask(&click).await,
         "Click “Save draft” (button) on 127.0.0.1"
@@ -3845,13 +3852,16 @@ async fn an_approved_click_does_what_the_person_was_told() {
     assert!(try_call(&agent, "browser::act", press).await.is_err());
     assert_eq!(script("document.title").await, "t");
 
-    // Nobody was asked, as far as the worker knows. Without a gate that is so.
+    // Nobody was asked, as far as the worker knows, but a gate has asked
+    // before: gone now, it is only down.
     let click = json!({ "session_id": id, "action": "click", "ref": draft });
-    try_call(&agent, "browser::act", click.clone())
-        .await
-        .expect("no gate");
-    assert_eq!(script("document.title").await, "tA");
-    // With one, it says whether a person had to be asked.
+    assert!(
+        try_call(&agent, "browser::act", click.clone())
+            .await
+            .is_err()
+    );
+    assert_eq!(script("document.title").await, "t");
+    // It says whether a person had to be asked.
     let verdict = Arc::new(std::sync::Mutex::new("needs_approval"));
     let says = verdict.clone();
     person.register_function(
@@ -3873,13 +3883,142 @@ async fn an_approved_click_does_what_the_person_was_told() {
     try_call(&agent, "browser::act", click.clone())
         .await
         .expect("the person chose Approve always");
-    assert_eq!(script("document.title").await, "tAA");
+    assert_eq!(script("document.title").await, "tA");
     // A person's own click asks nobody.
     *verdict.lock().unwrap() = "deny";
     try_call(&person, "browser::act", click)
         .await
         .expect("a person's click");
-    assert_eq!(script("document.title").await, "tAAA");
+    assert_eq!(script("document.title").await, "tAA");
+    agent.shutdown_async().await;
+    person.shutdown_async().await;
+}
+
+/// The card names what the input really goes to, whatever the page answers its
+/// own scripts and whatever `role` it writes, and an approved action stops
+/// where the page moves on under it.
+#[tokio::test]
+async fn an_approved_action_goes_where_the_card_says() {
+    let Some(h) = boot().await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let framed = serve_html("<button>Pay</button>").replace("127.0.0.1", "localhost");
+    let page = format!(
+        "<!doctype html><title>t</title><style>*{{margin:0}}.at{{position:absolute;left:0;width:200px;height:40px}}</style>\
+         <div id=card class=at style='top:0'>Read more<button class=at style='top:0' onclick=\"document.title += 'B'\">Buy now</button></div>\
+         <input id=note class=at style='top:50px' aria-label=Note onfocus='other.focus()'>\
+         <input id=other class=at style='top:100px' aria-label=Other>\
+         <iframe role=button aria-label='Play' class=at style='top:150px;border:0' src='{framed}'></iframe>\
+         <button id=go class=at style='top:200px' onclick=\"this.textContent = 'Pay all'; document.title += 'G'\">Go on</button>\
+         <button id=far class=at style='top:3000px' onclick=\"document.title += 'F'\">Far down</button>"
+    );
+    let url = serve_html(Box::leak(page.into_boxed_str()));
+    let person = register_worker(&h.engine_ws, InitOptions::default());
+    let agent = an_agent(&h);
+    sleep(Duration::from_millis(500)).await;
+    let try_call = |client: &IIIClient, function_id: &str, payload: serde_json::Value| {
+        let call = CallRequest {
+            function_id: function_id.into(),
+            payload,
+            action: None,
+            timeout_ms: Some(60_000),
+        };
+        let client = client.clone();
+        async move {
+            timeout(Duration::from_secs(60), client.call(call))
+                .await
+                .expect("call timed out")
+        }
+    };
+    let tab = try_call(&person, "browser::sessions::start", json!({ "url": url }))
+        .await
+        .expect("start");
+    let id = &tab["session_id"];
+    let script = |expression: &str| {
+        let payload = json!({ "session_id": id, "expression": expression });
+        let call = try_call(&person, "browser::evaluate", payload);
+        async move { call.await.expect("evaluate")["value"].clone() }
+    };
+    let ask = |arguments: serde_json::Value| {
+        let call = try_call(
+            &person,
+            "browser::approval::act",
+            json!({ "arguments": arguments }),
+        );
+        async move {
+            let out = call.await.expect("describe");
+            out["summary"].as_str().unwrap_or_default().to_string()
+        }
+    };
+    let point = |y: u32, more: serde_json::Value| {
+        let mut act = json!({ "session_id": id, "action": "click", "x": 20, "y": y });
+        act.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        act
+    };
+    let read = try_call(&person, "browser::elements", json!({ "session_id": id }))
+        .await
+        .expect("elements");
+    let by_label = |label: &str| {
+        let elements = read["elements"].as_array().expect("elements");
+        let found = elements.iter().find(|element| element["label"] == label);
+        found.unwrap_or_else(|| panic!("{label}: {read}"))["ref"].clone()
+    };
+
+    // The browser's own answer, not the page's.
+    script("other.focus()").await;
+    script(
+        "document.elementFromPoint = () => go; \
+         Object.defineProperty(document, 'activeElement', { get: () => go, configurable: true }); 0",
+    )
+    .await;
+    assert!(ask(point(20, json!({}))).await.contains("“Buy now”"));
+    let press = json!({ "session_id": id, "action": "press", "key": "Enter" });
+    assert!(ask(press).await.contains("“Other”"));
+    script("delete document.elementFromPoint; delete document.activeElement").await;
+    // Another site's frame, whatever it calls itself.
+    let frame = ask(point(170, json!({}))).await;
+    assert!(frame.contains("can't be checked"), "{frame}");
+    assert!(!frame.contains("Play"), "{frame}");
+    // A button out of view is scrolled to, and the click lands on it.
+    let far = json!({ "session_id": id, "action": "click", "ref": "n0" });
+    assert!(ask(far).await.contains("will do nothing"));
+    script("far.scrollIntoView()").await;
+    let read_far = try_call(&person, "browser::elements", json!({ "session_id": id }))
+        .await
+        .expect("elements");
+    let far = read_far["elements"]
+        .as_array()
+        .expect("elements")
+        .iter()
+        .find(|element| element["label"] == "Far down")
+        .expect("the far button")["ref"]
+        .clone();
+    script("scrollTo(0, 0)").await;
+    let far = json!({ "session_id": id, "action": "click", "ref": far });
+    assert!(ask(far.clone()).await.contains("“Far down”"));
+    try_call(&agent, "browser::act", far).await.expect("far");
+    assert_eq!(script("document.title").await, "tF");
+    script("scrollTo(0, 0)").await;
+
+    // The field hands the focus on: the text must not land in the other one.
+    let text =
+        json!({ "session_id": id, "action": "type", "text": "hello", "ref": by_label("Note") });
+    assert!(ask(text.clone()).await.contains("“Note”"));
+    let refused = try_call(&agent, "browser::act", text)
+        .await
+        .expect_err("the focus went elsewhere");
+    assert!(refused.to_string().contains("stopped"), "{refused}");
+    assert_eq!(script("note.value + other.value").await, "");
+
+    // The first click of two turns the button into another one.
+    let twice = point(220, json!({ "click_count": 2 }));
+    assert!(ask(twice.clone()).await.starts_with("Double-click “Go on”"));
+    assert!(try_call(&agent, "browser::act", twice).await.is_err());
+    // Only the first landed.
+    assert_eq!(script("document.title").await, "tFG");
     agent.shutdown_async().await;
     person.shutdown_async().await;
 }

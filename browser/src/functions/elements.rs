@@ -40,7 +40,7 @@ pub const GUARD_FN: &str = r#"function (kind, option) {
   const doc = e.ownerDocument, win = doc.defaultView;
   let r = e.getBoundingClientRect();
   if (r.bottom <= 0 || r.right <= 0 || r.top >= win.innerHeight || r.left >= win.innerWidth) {
-    e.scrollIntoView({ block: 'center', inline: 'nearest' });
+    e.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
     r = e.getBoundingClientRect();
   }
   if (kind !== 'click' && kind !== 'type' && kind !== 'select') return {};
@@ -112,58 +112,62 @@ pub fn settle_script(typed: bool) -> String {
     )
 }
 
-/// The element an input lands on: the one at `point`, or the focused one,
-/// looked up through open shadow roots and frames of the same site.
-pub fn landing_script(point: Option<(f64, f64)>) -> String {
-    let (x, y) = point.unwrap_or_default();
-    let pick = match point {
-        Some(_) => "root.elementFromPoint(x, y)",
-        None => "root.activeElement",
-    };
-    format!(
-        r#"(() => {{
-  let root = document, x = {x}, y = {y}, found = null;
-  for (let depth = 0; depth < 20; depth++) {{
-    const e = {pick};
+/// The focused element, looked up through open shadow roots and frames of the
+/// same site. Runs in a world of its own: a page can replace
+/// `document.activeElement` in its own.
+pub const FOCUSED_JS: &str = r#"(() => {
+  let root = document, found = null;
+  for (let depth = 0; depth < 20; depth++) {
+    const e = root.activeElement;
     if (!e || e === found) break;
     found = e;
-    if (e.shadowRoot) {{ root = e.shadowRoot; continue; }}
-    let inner = null;
-    try {{ inner = e.contentDocument; }} catch {{}}
+    let inner = e.shadowRoot;
+    if (!inner) { try { inner = e.contentDocument; } catch {} }
     if (!inner) break;
-    const box = e.getBoundingClientRect();
-    x -= box.left + e.clientLeft;
-    y -= box.top + e.clientTop;
     root = inner;
-  }}
+  }
   return found;
-}})()"#
-    )
-}
+})()"#;
 
-/// Runs with `this` = a node. What a person is told an action lands on: the
-/// role and name of the control the node belongs to, never a field's value.
-pub const TARGET_FN: &str = r#"function () {
+/// Runs with `this` = a node. The control an input on it goes to, or the
+/// element itself.
+pub const CONTROL_FN: &str = r#"function () {
   const at = this.nodeType === 1 ? this : this.parentElement;
   if (!at) return null;
-  const e = at.closest('button,a[href],input,select,textarea,summary,[role]') || at;
+  const roles = ['button', 'link', 'checkbox', 'radio', 'switch', 'tab', 'menuitem', 'option', 'combobox', 'textbox',
+    'searchbox', 'slider'].map((role) => `[role="${role}"]`).join();
+  const controls = 'button,a[href],input,select,textarea,summary,[contenteditable]:not([contenteditable="false"]),' + roles;
+  // Out of shadow roots too: an icon component inside a link is the link.
+  for (let e = at; e; e = e.getRootNode().host) {
+    const control = e.closest(controls) || e.closest('label')?.control;
+    if (control) return control;
+  }
+  return at;
+}"#;
+
+/// Runs with `this` = that element. What a person is told an action lands on:
+/// its role and name, never a field's value. The tab's site is on the card, so
+/// nothing is told of a frame that belongs to another one (`approval::UNSEEN`).
+pub const TARGET_FN: &str = r#"function () {
+  const e = this;
+  try { e.ownerDocument.defaultView.top.document; } catch { return { role: '(unseen)', name: '' }; }
   const tag = e.tagName;
   const type = tag === 'INPUT' ? e.type : '';
   const button = ['button', 'submit', 'reset', 'image'].includes(type);
-  const role = e.getAttribute('role') ||
+  const wordless = ['INPUT', 'SELECT', 'TEXTAREA', 'BODY', 'HTML'].includes(tag) || e.isContentEditable;
+  const role = (e.getAttribute('role') || '').replace(/^page$/, '') ||
     (tag === 'BUTTON' || tag === 'SUMMARY' || button ? 'button'
       : tag === 'A' ? 'link'
       : tag === 'SELECT' ? 'list'
       : type === 'checkbox' || type === 'radio' ? type
       : type === 'password' ? 'password field'
       : type || tag === 'TEXTAREA' || e.isContentEditable ? 'text field'
-      : tag === 'IFRAME' || tag === 'FRAME' ? 'frame'
+      : wordless ? 'page'
       : 'element');
   const by = (e.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean)
-    .map((id) => document.getElementById(id)?.innerText || '').join(' ');
-  const field = ['INPUT', 'SELECT', 'TEXTAREA'].includes(tag) || e.isContentEditable;
+    .map((id) => e.getRootNode().getElementById?.(id)?.innerText || '').join(' ');
   const words = [by, e.getAttribute('aria-label'), [...(e.labels || [])].map((l) => l.innerText).join(' '),
-    button ? e.value : '', field ? '' : e.innerText || e.shadowRoot?.textContent, e.getAttribute('alt'),
+    button ? e.value : '', wordless ? '' : e.innerText || e.shadowRoot?.textContent, e.getAttribute('alt'),
     e.querySelector('img[alt]')?.alt, e.getAttribute('title'), e.getAttribute('placeholder')];
   const name = words.map((w) => String(w || '').replace(/\s+/g, ' ').trim()).find(Boolean) || '';
   return { role: role.slice(0, 40), name: name.slice(0, 200) };
