@@ -308,6 +308,29 @@ fn answer(path: &str, body: &str, other: &str) -> String {
         "/shows" => page(&format!(
             "{BOTH}<input id=t><script>p.addEventListener('input', () => {{ t.value = p.value }})</script>"
         )),
+        // No `<form>`: the first button beside the password only shows it.
+        "/eye" => page(
+            "<h1>Sign in</h1><div><div><input id=u name=username autocomplete=username></div><div>\
+             <input id=p type=password name=password autocomplete=current-password>\
+             <button id=eye aria-label='Show password'>o</button></div><button id=n>Sign in</button></div>\
+             <script>eye.onclick = () => { p.type = 'text' }; n.onclick = () => { \
+             fetch('/in', { method: 'POST', body: p.type + ' ' + p.value }).then(() => { \
+             document.body.textContent = 'Welcome' }) }</script>",
+        ),
+        // Its steps lie side by side, and slide.
+        "/slide" => page(
+            "<h1>Sign in</h1><div style='width:400px;overflow:hidden'><div id=t style='display:flex;width:800px'>\
+             <form id=a style='width:400px'><input id=u name=username autocomplete=username><button>Next</button></form>\
+             <form id=b style='width:400px' method=post action=/in><input id=p type=password name=password \
+             autocomplete=current-password><button>Sign in</button></form></div></div><script>a.onsubmit = (e) => { \
+             e.preventDefault(); t.style.transform = 'translateX(-400px)' }</script>",
+        ),
+        // It asks for a captcha, shows the password for a moment, and drops the form where it is.
+        "/drops" => page(&format!(
+            "{BOTH}<iframe src={other}/hcaptcha.com/box width=300 height=80></iframe><script>\
+             p.addEventListener('input', () => {{ setTimeout(() => {{ p.type = 'text' }}, 1500); \
+             setTimeout(() => {{ document.forms[0].remove() }}, 3000) }})</script>"
+        )),
         "/google" => page(&format!(
             "{BOTH}<a id=g href=/with-google>Continue with Google</a>\
              <footer><a href=/google-page>Google</a><a href=/facebook-page>Facebook</a></footer>"
@@ -932,6 +955,44 @@ async fn a_password_goes_into_the_one_field_that_is_surely_its_own() {
     assert!(vault.asked.lock().unwrap().is_empty());
     assert_eq!(tab.script("cp.value + p.value").await.unwrap(), "");
 
+    // Nor once the person was offered logins at the other form; a second view that opens the tab
+    // while no field has the focus takes nothing from the first offer.
+    tab.go(&at("/several")).await;
+    tab.click("#cu").await;
+    let first = unlock().await;
+    tab.click("#u").await;
+    let second = unlock().await;
+    let filled = tab.fill(&first["form"], "bare").await.expect("fill");
+    assert_eq!(filled["needs_person"], "page_changed");
+    assert_eq!(tab.script("cp.value + p.value").await.unwrap(), "");
+    assert!(second["form"].is_string());
+    tab.click("#u").await;
+    let found = unlock().await;
+    tab.script("document.activeElement.blur()").await.unwrap();
+    assert!(unlock().await["form"].is_null());
+    tab.script("cu.focus()").await.unwrap();
+    let filled = tab.fill(&found["form"], "bare").await.expect("fill");
+    assert_eq!(filled["submitted"], true, "{filled}");
+    assert_eq!(posts().len(), 3);
+    assert!(posts()[2].starts_with("POST /in "));
+
+    // The button that shows the password is never taken for the one that sends it.
+    tab.go(&at("/eye")).await;
+    tab.click("#u").await;
+    let found = unlock().await;
+    let filled = tab.fill(&found["form"], "bare").await.expect("fill");
+    assert_eq!(filled["submitted"], true, "{filled}");
+    assert!(posts()[3].ends_with(&format!("password {PASSWORD}")));
+
+    // A next step that was there all along, but out of sight, is the next step.
+    tab.go(&at("/slide")).await;
+    tab.click("#u").await;
+    let found = unlock().await;
+    let filled = tab.fill(&found["form"], "bare").await.expect("fill");
+    assert_eq!(filled["typed"], json!(["username", "password"]), "{filled}");
+    assert_eq!(filled["submitted"], true, "{filled}");
+    assert_eq!(posts().len(), 5);
+
     // A form for the user alone is sent, and the site takes its time: the other form of the page
     // is not its next step, and never gets the password.
     tab.go(&at("/beside")).await;
@@ -941,7 +1002,7 @@ async fn a_password_goes_into_the_one_field_that_is_surely_its_own() {
     assert_eq!(filled["typed"], json!(["username"]), "{filled}");
     assert_eq!(filled["submitted"], false);
     assert_eq!(tab.script("u.value + p.value").await.unwrap(), "");
-    assert_eq!(posts().len(), 2);
+    assert_eq!(posts().len(), 5);
 
     // The page a site posts the login to, on another origin, keeps it out of sight: no one reads it.
     tab.go(&at("/relay")).await;
@@ -960,7 +1021,7 @@ async fn a_password_goes_into_the_one_field_that_is_surely_its_own() {
     let found = unlock().await;
     let filled = tab.fill(&found["form"], "bare").await.expect("fill");
     assert_eq!(filled["submitted"], true, "{filled}");
-    assert_eq!(posts().len(), 3);
+    assert_eq!(posts().len(), 6);
 
     // A form that asks for more says why it gets nothing, before anything is unlocked.
     tab.go(&at("/more")).await;
@@ -975,7 +1036,7 @@ async fn a_password_goes_into_the_one_field_that_is_surely_its_own() {
     let found = unlock().await;
     let filled = tab.fill(&found["form"], "bare").await.expect("fill");
     assert_eq!(filled["needs_person"], "typed_changed", "{filled}");
-    assert_eq!(posts().len(), 3);
+    assert_eq!(posts().len(), 6);
     assert_eq!(tab.script("p.value + t.value").await.unwrap(), "");
 
     // A login without a password presses the page's own button for its account.
@@ -995,6 +1056,63 @@ async fn a_password_goes_into_the_one_field_that_is_surely_its_own() {
         sleep(Duration::from_millis(100)).await;
     }
     assert!(pressed(), "the button was pressed");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_picture_from_while_the_password_showed_is_never_an_agents() {
+    let Some(h) = boot("1") else {
+        return;
+    };
+    let other = site(String::new());
+    let shop = site(other.origin.clone());
+    let _vault = vault(&h.ws, &[&shop.origin], false);
+    let person = connect(&h.ws, "browser:0f3a");
+    let agent = connect(&h.ws, "harness");
+    let tab = Tab {
+        id: ready(&person).await,
+        person: &person,
+        agent: &agent,
+    };
+    let cast = async |what: &str| {
+        let payload = json!({ "session_id": tab.id, "viewer_id": "console" });
+        call(&person, &format!("browser::screencast::{what}"), payload)
+            .await
+            .expect("screencast")
+    };
+    let frame =
+        async |who: &IIIClient| call(who, "browser::frame", json!({ "session_id": tab.id })).await;
+
+    cast("start").await;
+    let filled = tab
+        .pick(&format!("{}/drops", shop.origin), "#u", "bare")
+        .await;
+    assert_eq!(filled["needs_person"], "captcha");
+    let began = Instant::now();
+    assert_eq!(code(frame(&agent).await), "LOGIN_ON_PAGE");
+    // The person looks on while the password shows, and closes the view.
+    sleep(Duration::from_millis(2_200).saturating_sub(began.elapsed())).await;
+    assert!(frame(&person).await.expect("a frame")["frame"].is_string());
+    cast("stop").await;
+    // The page drops the form with nobody looking, and nobody asks it before the agent does.
+    sleep(Duration::from_millis(4_000).saturating_sub(began.elapsed())).await;
+    assert_eq!(code(frame(&agent).await), "LOGIN_ON_PAGE");
+    assert_eq!(tab.script("document.forms.length").await.unwrap(), 0);
+    assert_eq!(
+        code(frame(&agent).await),
+        "LOGIN_ON_PAGE",
+        "still the old one"
+    );
+
+    // A new picture is anyone's again.
+    cast("start").await;
+    let until = Instant::now() + Duration::from_secs(8);
+    let last = loop {
+        match frame(&agent).await {
+            Err(_) if Instant::now() < until => sleep(Duration::from_millis(100)).await,
+            last => break last,
+        }
+    };
+    assert!(last.expect("a frame")["frame"].is_string());
 }
 
 #[tokio::test(flavor = "multi_thread")]

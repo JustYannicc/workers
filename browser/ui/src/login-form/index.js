@@ -18,7 +18,7 @@ import { isLikelyASubmitButton, isPotentiallyViewable } from './vendor/duckduckg
 /** What this world did to the document. It lives as long as the document does. */
 const state = (globalThis.__iiiTyped ??= {
   armed: false,
-  /** The form the person picked a login at, until something is typed. */
+  /** The form the person was offered logins at, and that offer's token, until something is typed. */
   clicked: undefined,
   /** Where a password or code was typed; `touched` has the user's field too. */
   fields: new Set(),
@@ -83,13 +83,31 @@ const BUTTONS = 'button, input[type=submit], input[type=button], input[type=imag
 const OTHER_WAY =
   /google|apple|facebook|microsoft|github|gitlab|linkedin|twitter|slack|discord|amazon|okta|passkey|security key|\bsso\b|single sign|qr|forgot|create|sign ?up|register/i
 
+/** Cut off by an ancestor that shows no more than its box: the next step of a form that slides. */
+const clipped = (el, box) => {
+  let { bottom, left, right, top } = box
+  let { position } = getComputedStyle(el)
+  for (let up = el.parentElement ?? el.getRootNode().host; up && up !== document.body; up = up.parentElement ?? up.getRootNode().host) {
+    if (position === 'fixed') return false
+    const style = getComputedStyle(up)
+    // An absolute element is cut off only by an ancestor it is placed in.
+    if (position === 'absolute' && style.position === 'static') continue
+    position = style.position
+    const edge = up.getBoundingClientRect()
+    if (/hidden|clip/.test(style.overflowX)) [left, right] = [Math.max(left, edge.left), Math.min(right, edge.right)]
+    if (/hidden|clip/.test(style.overflowY)) [top, bottom] = [Math.max(top, edge.top), Math.min(bottom, edge.bottom)]
+    if (right - left < 2 || bottom - top < 2) return true
+  }
+  return false
+}
+
 /** Whether a person can see the element and reach it: in view of layout, not merely in the tree. */
 const shown = (el) => {
   const box = el.getBoundingClientRect()
   if (box.width < 2 || box.height < 2) return false
   // Moved off the page's top or left, where no scrolling reaches it.
   if (box.right + window.scrollX <= 0 || box.bottom + window.scrollY <= 0) return false
-  return el.checkVisibility({ opacityProperty: true, visibilityProperty: true })
+  return el.checkVisibility({ opacityProperty: true, visibilityProperty: true }) && !clipped(el, box)
 }
 
 /** Every element matching `selector`, open shadow trees included, in document order. */
@@ -111,13 +129,32 @@ const focused = () => {
   return el
 }
 
-/** The form, or for loose inputs the nearest ancestor that also holds a button. */
+const nameOf = (el) => (el.innerText || el.value || el.getAttribute('aria-label') || el.title || '').trim()
+
+/** What a sign-in button says, in the languages of the classifier we know. */
+const SIGN_IN = /sign ?in|log ?in|continue|anmeld|einlogg|weiter|fortfahren|se connecter|connexion|continuer|acced|iniciar|continua/i
+/** A button that shows or hides the password, by what it says and by what the page calls it. */
+const REVEAL =
+  /\b(show|hide|reveal|view|unmask|toggle)\b|visib|anzeigen|einblenden|ausblenden|verbergen|afficher|masquer|mostrar|ocultar|mostra|nascondi|👁|🙈/iu
+const REVEAL_MARK = /(show|hide|toggle|reveal|view|see).{0,3}(pass|pw)|pass(word)?.{0,3}(show|hide|toggle|reveal|view|visib|eye)|\beye\b|visibility/i
+
+/** A button that could send a form. One without a name may be anything, unless it says it submits. */
+const sends = (el) => {
+  const name = nameOf(el)
+  const said = `${name} ${el.getAttribute('aria-label') ?? ''} ${el.title}`
+  const marks = `${el.id} ${el.getAttribute('class') ?? ''} ${el.getAttribute('data-testid') ?? ''}`
+  if (el.hasAttribute('aria-pressed') || el.getAttribute('role') === 'switch') return false
+  if (!SIGN_IN.test(name) && (REVEAL.test(said) || REVEAL_MARK.test(marks))) return false
+  return name !== '' || el.getAttribute('type') === 'submit' || el.type === 'image'
+}
+
+/** The form, or for loose inputs the nearest ancestor that also holds a button that could send them. */
 const groupOf = (input) => {
   if (input.form) return input.form
   let el = input
   while (el.parentElement && el.parentElement !== document.body) {
     el = el.parentElement
-    if (el.querySelector(BUTTONS)) return el
+    if ([...el.querySelectorAll(BUTTONS)].some(sends)) return el
   }
   return el
 }
@@ -181,10 +218,11 @@ const classify = (group, inputs, matching) => {
  * password, else the only one. `unclear` is `several` when more than one could be meant.
  *
  * Between a pick and the first field typed, only the form the person clicked in is meant, wherever
- * the focus went. Once a form was filled, the next step is that form or fields that were not there
- * before: never another form of the page that was there all along.
+ * the focus went. Once a form was filled, the next step is that form, or one of fields that were
+ * filled or not there before: never another form of the page that was there all along. `anew`: the
+ * person is at a form now, and neither counts any more.
  */
-const forms = () => {
+const forms = (anew = false) => {
   const matching = createMatching()
   const groups = new Map()
   for (const input of all('input')) {
@@ -195,13 +233,13 @@ const forms = () => {
   }
   const active = focused()
   const found = [...groups].map(([group, inputs]) => classify(group, inputs, matching)).filter((form) => form !== null)
-  if (state.clicked) {
-    const form = found.find(({ group }) => group === state.clicked)
+  if (state.clicked && !anew) {
+    const form = found.find(({ group }) => group === state.clicked.group)
     return { active, form, matching, unclear: form?.unclear ?? null }
   }
-  const possible = state.filled
-    ? found.filter((form) => form.group === state.filled || fieldsOf(form).every(([, el]) => !state.seen.has(el)))
-    : found
+  const next = ([, el]) => state.touched.has(el) || !state.seen.has(el)
+  const possible =
+    state.filled && !anew ? found.filter((form) => form.group === state.filled || fieldsOf(form).every(next)) : found
   const at = possible.find((form) => fieldsOf(form).some(([, el]) => el === active) || form.boxes?.includes(active))
   const asking = possible.filter((form) => form.password)
   const meant = at ? [at] : asking.length > 0 ? asking : possible
@@ -230,17 +268,21 @@ const captcha = () =>
   })
 
 /**
- * The page's sign-in form as names, and where its focused field is on screen. `pick`: the person is
- * offered logins for the form they are at, so what was typed before and where no longer counts.
+ * The page's sign-in form as names, and where its focused field is on screen. `pick`, a token: the
+ * person is offered logins for the form they are at, which `fill` is then held to. Asked while they
+ * are at none, as by a second view that opens the tab, it leaves an earlier offer as it is.
  */
 export const look = (asked) => {
-  if (asked?.pick) state.clicked = state.filled = undefined
-  const { active, form, unclear } = forms()
+  const { active, form, unclear } = forms(asked?.pick !== undefined)
   const at = form && fieldsOf(form).find(([, el]) => el === active)
-  if (asked?.pick && at) state.clicked = form.group
+  if (asked?.pick !== undefined && at) {
+    state.clicked = { group: form.group, token: asked.pick }
+    state.filled = undefined
+  }
   const box = at?.[1].getBoundingClientRect()
   return {
     captcha: captcha(),
+    clicked: state.clicked?.token ?? null,
     sent: state.sent,
     // The form would have put the password in the address, and was stopped.
     stopped: state.stopped,
@@ -255,13 +297,9 @@ export const look = (asked) => {
   }
 }
 
-const nameOf = (el) => (el.innerText || el.value || el.getAttribute('aria-label') || el.title || '').trim()
-
 const PROVIDERS = [
   'Google', 'Apple', 'Microsoft', 'GitHub', 'GitLab', 'Facebook', 'Amazon', 'Discord', 'Slack', 'LinkedIn', 'Okta', 'X',
 ]
-/** What such a button says beside the provider's name, in the languages of the classifier we know. */
-const SIGN_IN = /sign ?in|log ?in|continue|anmeld|einlogg|weiter|fortfahren|se connecter|connexion|continuer|acced|iniciar|continua/i
 const NOT_SIGN_IN = /sign ?up|regist|create|google play|app store|(apple|google|amazon) ?pay|download|forgot|follow/i
 
 /** Google draws its button in a frame of its own. */
@@ -300,10 +338,18 @@ export const press = ({ origin, provider }) => {
 }
 
 const submitOf = (form, matching) => {
-  const near = all(BUTTONS, form.group).filter((el) => !el.disabled && shown(el) && !OTHER_WAY.test(nameOf(el)))
+  const near = all(BUTTONS, form.group).filter(
+    (el) => !el.disabled && shown(el) && !OTHER_WAY.test(nameOf(el)) && sends(el),
+  )
   const likely = near.filter((el) => isLikelyASubmitButton(el, matching))
   const own = (list) => list.find((el) => el.type === 'submit') ?? list[0]
-  return own(likely) ?? near.find((el) => el.type === 'submit')
+  const button = own(likely)
+  if (button) return button
+  if (form.group instanceof HTMLFormElement) return near.find((el) => el.type === 'submit')
+  // Outside a form every plain button calls itself "submit": only one that leaves no doubt.
+  if (near.length === 1) return near[0]
+  const named = near.filter((el) => el.getAttribute('type') === 'submit' || SIGN_IN.test(nameOf(el)))
+  return named.length === 1 ? named[0] : undefined
 }
 
 /** The form would open a new window at an address with its fields in it, where `arm` cannot stop it. */
@@ -319,9 +365,11 @@ const opensAddress = (form, matching) => {
  * Types `values` ({username?, password?, code?}) into the form's own fields and nothing else.
  * Refuses (`{refused}`) when the page is no longer on `origin`, when a field is gone, when it is
  * unclear which field is which, or when the form would send over plain http from an https page.
+ * `offer`: the token of the pick this is the first step of.
  */
-export const fill = ({ origin, values }) => {
+export const fill = ({ offer, origin, values }) => {
   if (location.origin !== origin) return { refused: 'moved' }
+  if (offer !== undefined && state.clicked?.token !== offer) return { refused: 'no_form' }
   const { form, matching, unclear } = forms()
   const wanted = PARTS.filter((name) => values[name] !== undefined).map((name) => [name, values[name]])
   if (unclear) return { refused: unclear }

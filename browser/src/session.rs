@@ -1320,6 +1320,11 @@ impl Session {
         )
     }
 
+    /// How many pictures of the tab have gone out.
+    pub(crate) fn pictures(&self) -> u64 {
+        self.tab.frame_seq.load(Ordering::Relaxed)
+    }
+
     /// Hand a frame to viewers as the newest: the next `frame_seq`, the
     /// `browser::frame` slot, and the `browser::on-frame-event` push. The one
     /// way a frame goes out, for the screencast pump and the worker's own
@@ -4827,7 +4832,7 @@ async fn spawn_event_pumps(
                     continue; // subframes don't invalidate top-document refs
                 }
                 s.clear_refs();
-                crate::logins::navigated(&s);
+                crate::logins::navigated(&sx, &s);
                 // A cross-process navigation kills a running screencast with
                 // the old renderer; restart it so the stream never blanks.
                 sx.nudge_screencast(&s).await;
@@ -4899,6 +4904,7 @@ async fn spawn_event_pumps(
             }));
         }
         let s = session.clone();
+        let sx = sessions.clone();
         tasks.push(tokio::spawn(async move {
             let mut last_push_ms = 0i64;
             // Trailing-edge throttle: a frame that arrives inside the
@@ -4975,6 +4981,8 @@ async fn spawn_event_pumps(
                 {
                     let _ = recording.tx.try_send(bytes);
                 }
+                drop(rec);
+                crate::logins::watch(&sx, &s, taken);
             }
         }));
     }
