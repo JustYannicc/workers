@@ -504,7 +504,6 @@ export function PinnedModelMenu({
           providerIconSvg={provider?.icon_svg}
           providerLabel={label}
           providerId={providerForModel(id)}
-          className="text-ink-faint"
         />
         <span className="min-w-0 truncate">
           {formatModelLabel(option.label)}
@@ -571,7 +570,6 @@ export function PinnedModelMenu({
                 iconSvg={provider?.icon_svg}
                 label={state.providerLabel}
                 providerId={group.label}
-                className="text-ink-faint"
               />
               <span className="min-w-0 truncate">{state.providerLabel}</span>
             </h3>
@@ -684,7 +682,6 @@ export function PinnedModelMenu({
             iconSvg={provider?.icon_svg}
             label={label}
             providerId={row.providerId}
-            className="text-ink-faint"
           />
           <span className="min-w-0 flex-1 truncate">Configure {label}</span>
           <ChevronRight
@@ -717,7 +714,6 @@ export function PinnedModelMenu({
             providerIconSvg={provider?.icon_svg}
             providerLabel={label}
             providerId={providerId}
-            className="text-ink-faint"
           />
           <span className="min-w-0 truncate">{name}</span>
           <ModelIdentityMeta
