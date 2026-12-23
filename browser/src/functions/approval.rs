@@ -22,7 +22,7 @@ use super::sessions::StopInput;
 use crate::session::Sessions;
 
 pub const DESCRIPTION: &str = "What a held browser call would do, in one line for the person who approves it. Reads the \
-     tab; changes nothing.";
+     tab, scrolling to what it is about; changes nothing else.";
 
 /// The functions with a describer: those that change something for good or
 /// act on a site.
@@ -34,11 +34,16 @@ pub const DESCRIBED: &[&str] = &[
     super::DOWNLOAD_REMOVE_ID,
 ];
 
+/// The role of what cannot be looked into: another site's frame, a closed
+/// shadow root. A page that writes this into `role` only makes its own card
+/// say so.
+pub const UNSEEN: &str = "(unseen)";
 /// Longest part of a page's own words that is shown.
 const NAME_CHARS: usize = 60;
 /// What is kept of calls somebody was asked about; older ones go first.
 const MOST_ASKED: usize = 64;
 const CHANGED: &str = "The page has changed since this was asked. Allowing it will do nothing.";
+const NOTHING_THERE: &str = "iii can't tell what this would act on. Allowing it will do nothing.";
 /// After a restart, or once many newer calls were asked about.
 const FORGOTTEN: &str =
     "iii no longer knows what this was asked for. Deny it; the agent can ask again.";
@@ -71,6 +76,17 @@ pub struct Target {
     pub node: Option<i64>,
 }
 
+impl Target {
+    /// What cannot be looked into.
+    pub fn unseen(node: Option<i64>) -> Self {
+        Self {
+            role: UNSEEN.to_string(),
+            name: String::new(),
+            node,
+        }
+    }
+}
+
 /// What a person was told about one call.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Asked {
@@ -80,20 +96,25 @@ pub struct Asked {
 
 /// The calls somebody was asked about and that have not run, oldest first.
 #[derive(Debug, Default)]
-pub struct AskedCalls(Vec<(String, Asked)>);
+pub struct AskedCalls {
+    calls: Vec<(String, Asked)>,
+    /// Whether anything was ever asked, so there is a gate.
+    ever: bool,
+}
 
 impl AskedCalls {
     /// The same call can be held twice at once, and each approval is checked:
     /// both questions are kept.
     fn put(&mut self, call: String, asked: Asked) {
-        if self.0.len() >= MOST_ASKED {
-            self.0.remove(0);
+        if self.calls.len() >= MOST_ASKED {
+            self.calls.remove(0);
         }
-        self.0.push((call, asked));
+        self.calls.push((call, asked));
+        self.ever = true;
     }
 
     fn get(&self, call: &str) -> Option<&Asked> {
-        self.0
+        self.calls
             .iter()
             .rev()
             .find_map(|(known, asked)| (known == call).then_some(asked))
@@ -104,16 +125,16 @@ impl AskedCalls {
     /// is not known either, so all of them must hold; then one is used up. If
     /// one does not, none is worth anything any more.
     fn settle(&mut self, call: &str, now: Option<&Asked>) -> Option<bool> {
-        let first = self.0.iter().position(|(known, _)| known == call)?;
+        let first = self.calls.iter().position(|(known, _)| known == call)?;
         let hold = self
-            .0
+            .calls
             .iter()
             .filter(|(known, _)| known == call)
             .all(|(_, asked)| Some(asked) == now);
         if hold {
-            self.0.remove(first);
+            self.calls.remove(first);
         } else {
-            self.0.retain(|(known, _)| known != call);
+            self.calls.retain(|(known, _)| known != call);
         }
         Some(hold)
     }
@@ -146,8 +167,32 @@ const ROLES: &[&str] = &[
     "slider",
     "text field",
     "password field",
-    "frame",
+    "page",
 ];
+
+/// A one-time code a page shows, in a "copy code" box say, is not repeated on
+/// a card, which the gate keeps. A price or an invoice number is: the person
+/// decides by it.
+fn without_codes(name: &str) -> String {
+    let digits = name.chars().filter(char::is_ascii_digit).count();
+    let bare = name
+        .chars()
+        .all(|c| c.is_ascii_digit() || c.is_whitespace() || c == '-');
+    let says_so = name
+        .to_lowercase()
+        .split(|c: char| !c.is_alphabetic())
+        .any(|word| {
+            [
+                "code", "codice", "códig", "passcode", "otp", "copy", "copi", "kopier",
+            ]
+            .iter()
+            .any(|start| word.starts_with(start))
+        });
+    if digits >= 4 && (says_so || (bare && digits >= 6)) {
+        return name.replace(|c: char| c.is_ascii_digit(), "•");
+    }
+    name.to_string()
+}
 
 /// Page text as one plain line: no control or reordering characters, cut.
 fn plain(text: &str, most: usize) -> String {
@@ -203,19 +248,34 @@ fn act_summary(req: &ActInput, asked: &Asked) -> String {
                 .iter()
                 .find(|role| **role == target.role)
                 .unwrap_or(&"element");
-            let name = plain(&target.name, NAME_CHARS);
-            if *role == "frame" {
-                "something inside a frame, which can't be checked,".to_string()
+            let name = plain(&without_codes(&target.name), NAME_CHARS);
+            if target.role == UNSEEN {
+                "something inside a frame or a sealed part, which can't be checked,".to_string()
+            } else if *role == "page" && name.is_empty() {
+                "the page".to_string()
             } else if name.is_empty() {
-                format!("a {role} without a name")
+                let a = if role.starts_with(['e', 'o']) {
+                    "an"
+                } else {
+                    "a"
+                };
+                format!("{a} {role} without a name")
             } else {
                 format!("“{name}” ({role})")
             }
         }
-        None => "something the page doesn't name".to_string(),
+        // Scrolling needs none; anything else is not done (`act_as_asked`).
+        None if req.action != "scroll" => return NOTHING_THERE.to_string(),
+        None => String::new(),
     };
     let what = match req.action.as_str() {
-        "click" => format!("Click {element}"),
+        "click" => {
+            let count = ["Click", "Double-click", "Triple-click"][req.clicks() as usize - 1];
+            match req.button.as_deref() {
+                None | Some("left") => format!("{count} {element}"),
+                Some(button) => format!("{count} {element} with the {} button", plain(button, 10)),
+            }
+        }
         "type" => format!("Type into {element}"),
         "select" => format!(
             "Choose “{}” in {element}",
@@ -342,13 +402,26 @@ async fn describe(
 }
 
 /// An agent's action does what the person who approved it was told, or
-/// nothing. Everybody else acts for themselves.
-pub async fn act_as_asked(sessions: &Sessions, req: &ActInput) -> Result<(), String> {
+/// nothing. Everybody else acts for themselves: None. For an agent, what the
+/// action goes to, which must stay so until the input is sent.
+pub async fn act_as_asked(sessions: &Sessions, req: &ActInput) -> Result<Option<Asked>, String> {
     if !super::from_an_agent() {
-        return Ok(());
+        return Ok(None);
     }
     let current = now(sessions, req).await;
-    as_asked(sessions, super::ACT_ID, req, current).await
+    // What nobody can name, nobody agreed to.
+    let known = current
+        .as_ref()
+        .filter(|asked| asked.target.is_some() || req.action == "scroll");
+    as_asked(sessions, super::ACT_ID, req, known).await?;
+    match known {
+        Some(known) => Ok(Some(known.clone())),
+        None => Err(
+            "nothing was done: there is nothing there to act on, or the page is still changing. \
+             Re-read it (browser::elements or browser::snapshot) and try again."
+                .to_string(),
+        ),
+    }
 }
 
 /// The same for a call on a whole tab.
@@ -362,20 +435,20 @@ pub async fn tab_as_asked(
         return Ok(());
     }
     let current = whole_tab(sessions, session_id).await;
-    as_asked(sessions, function_id, req, current).await
+    as_asked(sessions, function_id, req, current.as_ref()).await
 }
 
 async fn as_asked(
     sessions: &Sessions,
     function_id: &str,
     req: &impl Serialize,
-    current: Option<Asked>,
+    current: Option<&Asked>,
 ) -> Result<(), String> {
     let settled = sessions
         .asked
         .lock()
         .unwrap_or_else(|p| p.into_inner())
-        .settle(&key(function_id, req), current.as_ref());
+        .settle(&key(function_id, req), current);
     match settled {
         Some(true) => Ok(()),
         Some(false) => Err(
@@ -385,15 +458,15 @@ async fn as_asked(
         ),
         // Nobody had to be asked, or what they were told is lost (a restart,
         // too many questions): only the gate can tell.
-        None => nobody_had_to_be_asked(&sessions.iii, function_id, req).await,
+        None => nobody_had_to_be_asked(sessions, function_id, req).await,
     }
 }
 
 /// Ask the approval gate whether this call goes on without a person: its
 /// rules allow it, or they chose "Approve always". Without a gate nobody is
-/// ever asked.
+/// ever asked, but one that has asked before and is gone now is only down.
 async fn nobody_had_to_be_asked(
-    iii: &IIIClient,
+    sessions: &Sessions,
     function_id: &str,
     req: &impl Serialize,
 ) -> Result<(), String> {
@@ -405,7 +478,8 @@ async fn nobody_had_to_be_asked(
         .ok()
         .filter(|name| !name.is_empty())
         .unwrap_or_else(|| "default".to_string());
-    let answer = iii
+    let answer = sessions
+        .iii
         .call(CallRequest {
             function_id: "approval::evaluate".to_string(),
             payload: json!({
@@ -419,9 +493,14 @@ async fn nobody_had_to_be_asked(
             timeout_ms: Some(5_000),
         })
         .await;
+    let gate_expected = sessions
+        .asked
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .ever;
     match answer {
         Ok(answer) if answer.get("verdict").and_then(Value::as_str) == Some("allow") => Ok(()),
-        Err(Error::Remote { code, .. }) if code == "function_not_found" => Ok(()),
+        Err(Error::Remote { code, .. }) if code == "function_not_found" && !gate_expected => Ok(()),
         _ => Err(
             "nothing was done: iii no longer knows what the person was told about this call. Ask \
              again."
@@ -573,7 +652,7 @@ mod tests {
         for n in 0..100 {
             calls.put(n.to_string(), asked("https://a.example/", "x"));
         }
-        assert_eq!(calls.0.len(), MOST_ASKED);
+        assert_eq!(calls.calls.len(), MOST_ASKED);
         assert!(calls.get("99").is_some() && calls.get("0").is_none());
     }
 
@@ -584,8 +663,44 @@ mod tests {
             act_summary(&click(), &card),
             "Click “Pay 'now' on bank” (button) on shop.example"
         );
-        card.target.as_mut().unwrap().role = "frame".into();
+        card.target.as_mut().unwrap().role = UNSEEN.into();
         assert!(act_summary(&click(), &card).contains("can't be checked"));
+        card.target = None;
+        assert!(act_summary(&click(), &card).contains("will do nothing"));
+        let scroll = ActInput {
+            action: "scroll".into(),
+            ..click()
+        };
+        assert_eq!(act_summary(&scroll, &card), "Scroll on shop.example");
+    }
+
+    #[test]
+    fn a_card_says_how_often_and_with_which_button() {
+        let card = asked("https://shop.example/", "Buy now");
+        let twice = ActInput {
+            click_count: Some(2),
+            button: Some("right".into()),
+            ..click()
+        };
+        assert_eq!(
+            act_summary(&twice, &card),
+            "Double-click “Buy now” (button) with the right button on shop.example"
+        );
+    }
+
+    #[test]
+    fn a_code_is_not_repeated_but_a_price_is() {
+        for (name, shown) in [
+            ("Copy 123 456", "Copy ••• •••"),
+            ("123456", "••••••"),
+            ("Your Code: 4711", "Your Code: ••••"),
+            ("Pay CHF 12999", "Pay CHF 12999"),
+            ("Delete invoice 20261223", "Delete invoice 20261223"),
+            ("2026", "2026"),
+            ("$1,250.00", "$1,250.00"),
+        ] {
+            assert_eq!(without_codes(name), shown);
+        }
     }
 
     #[test]
