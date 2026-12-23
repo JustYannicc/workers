@@ -1209,11 +1209,37 @@ impl Session {
     /// chromiumoxide holds a tab's `Page.navigate` until the frame loads a new
     /// document or its own 30 s deadline passes, and queues every later
     /// navigation behind it. A navigation that became a download loads
-    /// nothing, so the next address typed would wait out those 30 s. Reloading
-    /// the page the tab stayed on gives the frame the new document the
+    /// nothing, so the next address typed would wait out those 30 s. Opening
+    /// the page the tab stayed on again gives the frame the new document the
     /// navigation waits for, and the tab is free again at once.
     async fn release_after_download(&self) {
-        let _ = self.page.execute(cdp_page::ReloadParams::default()).await;
+        let _ = self.open_again().await;
+    }
+
+    /// Open the tab's page again, by its address. A reload sends a submitted
+    /// form once more, and Chromium asks nobody here
+    /// (`disable-prompt-on-repost`): an order would be placed twice.
+    pub async fn open_again(&self) -> Result<(), CdpError> {
+        let tree = self
+            .page
+            .execute(cdp_page::GetFrameTreeParams::default())
+            .await?;
+        let frame = &tree.result.frame_tree.frame;
+        // On an error page, the address that failed.
+        let url = frame.unreachable_url.as_deref().unwrap_or(&frame.url);
+        let url = url.split('#').next().unwrap_or_default();
+        if !url.starts_with("http") {
+            // No form was sent to get this one, and a page may not go to all of them.
+            self.page.execute(cdp_page::ReloadParams::default()).await?;
+            return Ok(());
+        }
+        // Nothing on a page can replace `location.replace`. It adds nothing to
+        // the history, as a reload does not.
+        let open = format!("location.replace({})", serde_json::Value::from(url));
+        self.page
+            .execute(chromiumoxide::cdp::js_protocol::runtime::EvaluateParams::new(open))
+            .await?;
+        Ok(())
     }
 
     pub fn create_upload_dir(&self) -> Result<PathBuf, String> {
