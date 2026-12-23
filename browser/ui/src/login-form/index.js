@@ -84,35 +84,36 @@ const OTHER_WAY =
   /google|apple|facebook|microsoft|github|gitlab|linkedin|twitter|slack|discord|amazon|okta|passkey|security key|\bsso\b|single sign|qr|forgot|create|sign ?up|register/i
 
 /**
- * Cut off by an ancestor that shows no more than its box: the next step of a form that slides. In
- * one that scrolls it can be brought into view, so from there on that one's own box counts.
+ * What is left in view of an element's box, or none: an ancestor may show no more than its own box,
+ * as around a form whose steps slide. In one that scrolls down it can be brought into view, so from
+ * there on that one's height counts. Sideways it cannot: that is where a next step or a trap lies.
  */
-const clipped = (el, box) => {
+const inView = (el, box) => {
   let { bottom, left, right, top } = box
   let { position } = getComputedStyle(el)
   for (let up = el.parentElement ?? el.getRootNode().host; up && up !== document.body; up = up.parentElement ?? up.getRootNode().host) {
-    if (position === 'fixed') return false
+    if (position === 'fixed') break
     const style = getComputedStyle(up)
     // An absolute element is cut off only by an ancestor it is placed in.
     if (position === 'absolute' && style.position === 'static') continue
     position = style.position
     const edge = up.getBoundingClientRect()
-    if (/auto|scroll/.test(style.overflowX) && up.scrollWidth > up.clientWidth) [left, right] = [edge.left, edge.right]
-    else if (style.overflowX !== 'visible') [left, right] = [Math.max(left, edge.left), Math.min(right, edge.right)]
+    if (style.overflowX !== 'visible') [left, right] = [Math.max(left, edge.left), Math.min(right, edge.right)]
     if (/auto|scroll/.test(style.overflowY) && up.scrollHeight > up.clientHeight) [top, bottom] = [edge.top, edge.bottom]
     else if (style.overflowY !== 'visible') [top, bottom] = [Math.max(top, edge.top), Math.min(bottom, edge.bottom)]
-    if (right - left < 2 || bottom - top < 2) return true
+    if (right - left < 2 || bottom - top < 2) return undefined
   }
-  return false
+  return { bottom, left, right }
 }
 
 /** Whether a person can see the element and reach it: in view of layout, not merely in the tree. */
 const shown = (el) => {
   const box = el.getBoundingClientRect()
   if (box.width < 2 || box.height < 2) return false
-  // Moved off the page's top or left, where no scrolling reaches it.
-  if (box.right + window.scrollX <= 0 || box.bottom + window.scrollY <= 0) return false
-  return el.checkVisibility({ opacityProperty: true, visibilityProperty: true }) && !clipped(el, box)
+  if (!el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return false
+  const left = inView(el, box)
+  // Not beside the page or above its top, where no scrolling, or only one sideways, reaches it.
+  return left !== undefined && left.right > 0 && left.left < window.innerWidth && left.bottom + window.scrollY > 0
 }
 
 /** Every element matching `selector`, open shadow trees included, in document order. */
@@ -137,7 +138,12 @@ const focused = () => {
 const nameOf = (el) => (el.innerText || el.value || el.getAttribute('aria-label') || el.title || '').trim()
 
 /** What a sign-in button says, in the languages of the classifier we know. */
-const SIGN_IN = /sign ?in|log ?in|continue|anmeld|einlogg|weiter|fortfahren|se connecter|connexion|continuer|acced|iniciar|continua/i
+const SIGN_IN =
+  /sign ?in|log ?inn?\b|log ?ind\b|submit|continue|anmeld|einlogg|weiter|fortfahren|absenden|se connecter|connexion|continuer|valider|acced|iniciar|ingresar|continua|\bentrar\b|inloggen|logga in|kirjaudu|zaloguj|přihlás|prihlás|bejelentkez|giriş|войти|вход|увійти|ログイン|サインイン|登录|登入|로그인/iu
+/** A button that leaves the form, or asks for a code in the password's place. */
+const NOT_SENDING =
+  /cancel|abbrech|annul|avbryt|anuluj|zrušit|отмена|キャンセル|取消|취소|\bback\b|zurück|retour|voltar|volver|terug|\bclose\b|schließ|fermer|fechar|cerrar|\breset\b/iu
+const ASKS_CODE = /(send|get|receive|email|text|receber|recibir|enviar|recevoir|envoyer|anfordern|zusenden).{0,12}(code|c[oó]d)|code.{0,8}(senden|anfordern|zusenden)/iu
 /** A button that shows or hides the password, by what it says and by what the page calls it. */
 const REVEAL =
   /\b(show|hide|reveal|view|unmask|toggle)\b|visib|anzeigen|einblenden|ausblenden|verbergen|afficher|masquer|mostrar|ocultar|mostra|nascondi|👁|🙈/iu
@@ -146,13 +152,22 @@ const PASSWORD =
   /pass(word|wort|code|phrase)|kennwort|mot de passe|contrase|contrasinal|senha|palavra.passe|wachtwoord|lösenord|adgangskode|passord|salasana|hasło|heslo|parola|şifre|пароль|密码|密碼|パスワード|비밀번호/iu
 const REVEAL_MARK = /(show|hide|toggle|reveal|view|see).{0,3}(pass|pw)|pass(word)?.{0,3}(show|hide|toggle|reveal|view|visib|eye)|\beye\b|visibility/i
 
+const saidBy = (el) => `${nameOf(el)} ${el.getAttribute('aria-label') ?? ''} ${el.title}`
+
+/** The button that shows the password, as far as it can be told. */
+const reveals = (el) => {
+  const marks = `${el.id} ${el.getAttribute('class') ?? ''} ${el.getAttribute('data-testid') ?? ''}`
+  if (el.hasAttribute('aria-pressed') || el.getAttribute('role') === 'switch') return true
+  return !SIGN_IN.test(nameOf(el)) && (REVEAL.test(saidBy(el)) || REVEAL_MARK.test(marks))
+}
+
+/** It names the password and does not say that it signs in: it may show it, or be the one that sends it. */
+const namesPassword = (el) => !SIGN_IN.test(nameOf(el)) && PASSWORD.test(saidBy(el))
+
 /** A button that could send a form. One without a name may be anything, unless it says it submits. */
 const sends = (el) => {
   const name = nameOf(el)
-  const said = `${name} ${el.getAttribute('aria-label') ?? ''} ${el.title}`
-  const marks = `${el.id} ${el.getAttribute('class') ?? ''} ${el.getAttribute('data-testid') ?? ''}`
-  if (el.hasAttribute('aria-pressed') || el.getAttribute('role') === 'switch') return false
-  if (!SIGN_IN.test(name) && (REVEAL.test(said) || PASSWORD.test(said) || REVEAL_MARK.test(marks))) return false
+  if (reveals(el) || namesPassword(el)) return false
   return name !== '' || el.getAttribute('type') === 'submit' || el.type === 'image'
 }
 
@@ -347,10 +362,22 @@ export const press = ({ origin, provider }) => {
   return { at: { height: box.height, width: box.width, x: box.x, y: box.y } }
 }
 
+/** A button that does something else than send this form. */
+const elsewhere = (el, form) => {
+  const name = nameOf(el)
+  return OTHER_WAY.test(name) || NOT_SENDING.test(name) || (form.password !== undefined && ASKS_CODE.test(name))
+}
+
+/** The form's own button, or none when it is not certain which that is: never just one that is left. */
 const submitOf = (form, matching) => {
-  const near = all(BUTTONS, form.group).filter(
-    (el) => !el.disabled && shown(el) && !OTHER_WAY.test(nameOf(el)) && sends(el),
-  )
+  const inSight = all(BUTTONS, form.group).filter((el) => shown(el) && !elsewhere(el, form))
+  const near = inSight.filter((el) => !el.disabled && sends(el))
+  // The right one may be one of these, which are not pressed: then only one that says it signs in.
+  const maybe = inSight.some((el) => !reveals(el) && (namesPassword(el) || (el.disabled && SIGN_IN.test(nameOf(el)))))
+  if (maybe) {
+    const saying = near.filter((el) => SIGN_IN.test(nameOf(el)))
+    return saying.length === 1 ? saying[0] : undefined
+  }
   const likely = near.filter((el) => isLikelyASubmitButton(el, matching))
   const own = (list) => list.find((el) => el.type === 'submit') ?? list[0]
   const button = own(likely)
@@ -362,13 +389,23 @@ const submitOf = (form, matching) => {
   return named.length === 1 ? named[0] : undefined
 }
 
+/** What Enter presses in a form: the browser takes its first submit button, whatever that says. */
+const onEnter = (form) =>
+  form.group instanceof HTMLFormElement
+    ? [...form.group.elements, ...form.group.querySelectorAll('input[type=image]')].find((el) =>
+        /^(submit|image)$/.test(el.type),
+      )
+    : undefined
+
 /** The form would open a new window at an address with its fields in it, where `arm` cannot stop it. */
 const opensAddress = (form, matching) => {
   if (!(form.group instanceof HTMLFormElement)) return false
-  const button = submitOf(form, matching)
-  const said = (name) => button?.getAttribute(`form${name}`) ?? form.group.getAttribute(name)
-  const target = said('target') ?? document.querySelector('base[target]')?.target ?? ''
-  return !/^(post|dialog)$/i.test(said('method') ?? '') && !/^(_self|_top|_parent)?$/i.test(target)
+  // Through its button, or without one.
+  return [submitOf(form, matching) ?? onEnter(form), undefined].some((button) => {
+    const said = (name) => button?.getAttribute(`form${name}`) ?? form.group.getAttribute(name)
+    const target = said('target') ?? document.querySelector('base[target]')?.target ?? ''
+    return !/^(post|dialog)$/i.test(said('method') ?? '') && !/^(_self|_top|_parent)?$/i.test(target)
+  })
 }
 
 /**
@@ -384,9 +421,11 @@ export const fill = ({ offer, origin, values }) => {
   const wanted = PARTS.filter((name) => values[name] !== undefined).map((name) => [name, values[name]])
   if (unclear) return { refused: unclear }
   if (!form || !wanted.every(([name]) => form[name])) return { refused: 'no_form' }
-  const action = submitOf(form, matching)?.getAttribute('formaction') ?? form.group.getAttribute('action')
-  const to = action === null ? null : URL.parse(action, document.baseURI)
-  if (location.protocol === 'https:' && to?.protocol === 'http:') return { refused: 'not_secure' }
+  const button = submitOf(form, matching) ?? onEnter(form)
+  const plain = [button?.getAttribute('formaction'), form.group.getAttribute('action')].some(
+    (action) => URL.parse(action ?? '', document.baseURI)?.protocol === 'http:',
+  )
+  if (location.protocol === 'https:' && plain) return { refused: 'not_secure' }
   if (opensAddress(form, matching)) return { refused: 'not_secure' }
   const boxes = values.code === undefined ? undefined : form.boxes
   if (boxes && boxes.length !== values.code.length) return { refused: 'no_form' }
@@ -441,6 +480,12 @@ export const submit = ({ fields, origin }) => {
   const button = submitOf(form, matching)
   if (button) {
     button.click()
+    return { pressed: 'button' }
+  }
+  const first = onEnter(form)
+  if (first && (reveals(first) || elsewhere(first, form))) {
+    // Enter would press that one. The form goes without a button.
+    form.group.requestSubmit()
     return { pressed: 'button' }
   }
   form[fields.at(-1)].focus()

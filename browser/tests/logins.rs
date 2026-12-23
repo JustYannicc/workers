@@ -312,8 +312,8 @@ fn answer(path: &str, body: &str, other: &str) -> String {
         "/eye" => page(
             "<h1>Sign in</h1><div><div><input id=u name=username autocomplete=username></div><div>\
              <input id=p type=password name=password autocomplete=current-password>\
-             <button id=eye aria-label='Passwort sichtbar machen'></button></div><button id=n>Sign in</button></div>\
-             <script>eye.onclick = () => { p.type = 'text' }; n.onclick = () => { \
+             <button id=x1 aria-label='Passwort sichtbar machen'></button></div><button id=n>Sign in</button></div>\
+             <script>x1.onclick = () => { p.type = 'text' }; n.onclick = () => { \
              fetch('/in', { method: 'POST', body: p.type + ' ' + p.value }).then(() => { \
              document.body.textContent = 'Welcome' }) }</script>",
         ),
