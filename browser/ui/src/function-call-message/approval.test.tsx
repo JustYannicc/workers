@@ -28,7 +28,7 @@ describe('a browser call that waits for a person', () => {
 
   it('promises nothing lasting for what deletes', () => {
     for (const id of ['browser::clear-data', 'browser::clear-browser-data', 'browser::download::remove']) {
-      expect(render(id)).toContain('may have no effect here')
+      expect(render(id)).toContain('may allow just this one call')
       expect(render(id)).not.toContain('It ends when')
     }
   })
