@@ -169,7 +169,10 @@ with `bytes_truncated: true`.
 `web::send` takes the same fields and answers the same envelope, for the methods that may change
 something: POST, PUT, PATCH, DELETE and OPTIONS. `method` is required there, GET and HEAD are
 refused, and no page reader is asked. It follows no redirect: a 3xx comes back with its `location`,
-and sending there is a call of its own.
+and sending there is a call of its own. It takes no `offset` either, since each window would send the
+request again. An approval gate that asks before it shows one line (`web::send::describe`): the
+method, the address and the start of the body, with how much is missing. Headers are named without
+their values.
 
 By default `web::fetch` takes every method. Started with `--fetch-reads-only`
 (`WEB_FETCH_READS_ONLY=true`) it takes only GET and HEAD, whose body is never sent, and refuses a

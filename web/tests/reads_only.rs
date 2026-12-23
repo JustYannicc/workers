@@ -5,7 +5,7 @@ use futures::future::BoxFuture;
 use iii_sdk::errors::Error;
 use serde_json::{Value, json};
 use web::config::WebConfig;
-use web::functions::fetch::{handle, handle_reads, send};
+use web::functions::fetch::{describe, handle, handle_reads, send};
 use web::page_reader::{FunctionCaller, Origin};
 use wiremock::matchers::any;
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -182,4 +182,76 @@ async fn send_keeps_the_address_guard() {
         assert_eq!(out["error"], "blocked_host");
     }
     assert_eq!(seen(&server).await, []);
+}
+
+#[tokio::test]
+async fn send_reads_no_window_since_each_would_send_again() {
+    let server = site().await;
+    let out = send(
+        json!({ "url": server.uri(), "method": "POST", "format": "text", "offset": 0 }),
+        &WebConfig::default(),
+    )
+    .await;
+    assert_eq!(out["error"], "invalid_payload");
+    assert_eq!(seen(&server).await, []);
+}
+
+#[test]
+fn the_person_deciding_reads_the_method_the_address_and_the_body() {
+    assert_eq!(
+        describe(json!({
+            "url": "https://api.example.com/things?a=1", "method": "post", "json": { "name": "x" }
+        })),
+        r#"POST to api.example.com: "https://api.example.com/things?a=1", body "{\"name\":\"x\"}""#
+    );
+    assert_eq!(
+        describe(json!({ "url": "https://example.com/7", "method": "DELETE" })),
+        r#"DELETE to example.com: "https://example.com/7", without a body"#
+    );
+}
+
+#[test]
+fn the_line_keeps_secrets_out_and_says_that_they_are_there() {
+    let line = describe(json!({
+        "url": "https://me:hunter2@example.com/", "method": "PUT", "body": "a",
+        "headers": { "authorization": "Bearer abc123", "x-kind": "b" }
+    }));
+    assert_eq!(
+        line,
+        r#"PUT to example.com: "https://example.com/", with a sign-in in the address, body "a", 2 own headers: "authorization, x-kind""#
+    );
+}
+
+#[test]
+fn long_or_odd_text_never_pushes_the_address_or_the_body_out_of_the_line() {
+    // Where approval-gate cuts a summary.
+    let cut = |line: &str| line.chars().take(256).collect::<String>();
+    let line = describe(json!({
+        "url": format!("https://example.com/{}", "p".repeat(5000)), "method": "POST",
+        "body": "b".repeat(5000), "headers": { "h".repeat(5000): "v" }
+    }));
+    let shown = cut(&line);
+    assert!(shown.starts_with("POST to example.com: \"https://example.com/ppp"));
+    assert!(shown.contains("(4920 more characters), body \"bbb"));
+    assert!(shown.contains("(4940 more characters)"));
+
+    let line = describe(json!({
+        "url": "https://example.com/", "method": "POST", "body": "a\"\n\u{202e}\u{200b}z"
+    }));
+    assert!(
+        line.ends_with(r#"body "a\"\u{a}\u{202e}\u{200b}z""#),
+        "{line}"
+    );
+}
+
+#[test]
+fn a_call_that_sends_nothing_is_described_as_that() {
+    for call in [
+        json!({ "url": "https://example.com/" }),
+        json!({ "url": "https://example.com/", "method": "POST", "follow_redirects": true }),
+        json!({ "url": "not an address", "method": "POST" }),
+        json!({ "method": "POST" }),
+    ] {
+        assert!(describe(call).starts_with("Send nothing: "));
+    }
 }

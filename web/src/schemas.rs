@@ -229,6 +229,23 @@ pub fn request_schema() -> serde_json::Value {
         .expect("FetchPayload schema serializes")
 }
 
+/// The request `web::send` takes: `web::fetch`'s, without what only a read
+/// has (a redirect followed, a window read on, a page read again).
+pub fn send_schema() -> serde_json::Value {
+    let mut schema = request_schema();
+    if let Some(properties) = schema["properties"].as_object_mut() {
+        for only_read in ["follow_redirects", "fresh", "offset"] {
+            properties.remove(only_read);
+        }
+    }
+    schema["properties"]["method"] = serde_json::json!({
+        "type": "string",
+        "description": "POST, PUT, PATCH, DELETE or OPTIONS. Case-insensitive.",
+    });
+    schema["required"] = serde_json::json!(["url", "method"]);
+    schema
+}
+
 /// Typed schema for the `web::fetch` response envelope. The handler returns a
 /// raw `Value` (its shape is request-dependent), so this type exists only to
 /// publish a concrete response schema: the SDK would otherwise emit the
@@ -420,6 +437,18 @@ mod tests {
         let s = request_schema();
         assert_eq!(s["type"], "object");
         assert!(s["properties"].get("url").is_some());
+    }
+
+    #[test]
+    fn send_schema_asks_for_a_method_and_offers_nothing_of_a_read() {
+        let s = send_schema();
+        assert_eq!(s["required"], serde_json::json!(["url", "method"]));
+        for only_read in ["follow_redirects", "fresh", "offset"] {
+            assert!(s["properties"].get(only_read).is_none(), "{only_read}");
+        }
+        for kept in ["body", "json", "headers", "public_only"] {
+            assert!(s["properties"].get(kept).is_some(), "{kept}");
+        }
     }
 
     // The registry's publish gate rejects untyped (AnyValue/empty) schemas,
