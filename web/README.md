@@ -1,7 +1,7 @@
 # web
 
 Outbound HTTP(S) client on the [iii engine](https://github.com/iii-hq/iii)
-bus. A single bus function, `web::fetch`, performs a network request and
+bus. Its main bus function, `web::fetch`, performs a network request and
 returns a parsed `{ ok, status, headers, body }` envelope with enforced
 size/timeout caps and server-side SSRF protection. It is the network
 counterpart to the `shell` worker: use `web::fetch` instead of
@@ -155,6 +155,7 @@ default:
 | `invalid_payload` | Payload failed schema (bad `method`, wrong types) | Correct the named fields |
 | `invalid_url` | `url` isn't a parseable absolute `http(s)://` URL | Pass a full absolute URL incl. scheme |
 | `not_public` | A public destination could not be verified for `hop` (zero for the initial URL). | Stop. Do not retry with weaker settings. |
+| `read_only` | Where the operator keeps `web::fetch` to reads: a method other than GET and HEAD, or a header that names one. Nothing was sent | Call `web::send` with that `method`, without such a header |
 | `blocked_host` | Target resolves to a private / link-local / cloud-metadata IP | Don't target internal/metadata hosts; for dev loopback set `allow_loopback` |
 | `timeout` | Slower than `timeout_ms`; with `offset` past 0, a page reader that ran out of its share of it | Raise `timeout_ms` (up to ceiling), or without `offset` shrink work via `max_bytes` |
 | `too_many_redirects` | More than `max_redirects` hops | Use the final URL, or `follow_redirects: false` and read the `location` header |
@@ -162,6 +163,21 @@ default:
 
 There is **no `too_large` error** — oversize responses come back `ok: true`
 with `bytes_truncated: true`.
+
+### Reading and sending
+
+`web::send` takes the same fields and answers the same envelope, for the methods that may change
+something: POST, PUT, PATCH, DELETE and OPTIONS. `method` is required there, GET and HEAD are
+refused, and no page reader is asked. It follows no redirect: a 3xx comes back with its `location`,
+and sending there is a call of its own.
+
+By default `web::fetch` takes every method. Started with `--fetch-reads-only`
+(`WEB_FETCH_READS_ONLY=true`) it takes only GET and HEAD, whose body is never sent, and refuses a
+header that asks a server to treat the request as another method (`X-HTTP-Method`,
+`X-HTTP-Method-Override`, `X-Method-Override`). An approval policy decides by the function's name,
+so this lets one run reads and ask before `web::send`. It is a flag rather than a setting so that
+nothing that changes or loses the configuration turns it off. A read can still carry something in
+its address and headers, and a server can act on one: the flag keeps the methods apart, no more.
 
 ---
 

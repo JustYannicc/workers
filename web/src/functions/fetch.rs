@@ -1,4 +1,4 @@
-//! `web::fetch` registration + handler. Input is a raw `Value` (parsed
+//! `web::fetch` and `web::send`: registration + handlers. Input is a raw `Value` (parsed
 //! internally) so a malformed payload returns `invalid_payload` instead of
 //! an SDK-level error. The whole handler is wrapped in catch_unwind so a
 //! panic becomes a transport_error envelope rather than a dropped response.
@@ -15,7 +15,9 @@ use serde_json::{Value, json};
 use crate::config::{SharedConfig, WebConfig};
 use crate::fetch::{execute_fetch, resolve_timeout, timeout_envelope};
 use crate::page_reader::{self, FunctionCaller, Origin, Outcome};
-use crate::schemas::{FetchPayload, TOOL_DESCRIPTION, request_schema, response_schema};
+use crate::schemas::{
+    FetchPayload, SEND_DESCRIPTION, TOOL_DESCRIPTION, request_schema, response_schema,
+};
 
 /// Parse + validate + execute. Always returns an envelope (never errors).
 /// With a `page_reader` configured, a page-reading request asks it first;
@@ -62,6 +64,56 @@ pub async fn handle(
     }
 }
 
+/// `web::fetch` where the operator keeps it to reads (`--fetch-reads-only`):
+/// what may change something is refused before anything is sent.
+pub async fn handle_reads(
+    payload: Value,
+    cfg: &WebConfig,
+    caller: &dyn FunctionCaller,
+    origin: &Origin,
+) -> Value {
+    // What does not parse is answered by `handle`, as without the flag.
+    let sends = serde_json::from_value::<FetchPayload>(payload.clone())
+        .is_ok_and(|p| p.validate().is_ok() && !p.only_reads());
+    if sends {
+        return json!({
+            "ok": false,
+            "error": "read_only",
+            "message": "web::fetch only sends GET and HEAD here, and nothing was sent. For another \
+                        method, call web::send with that `method`; a header that names one is \
+                        taken by neither on a GET or HEAD",
+        });
+    }
+    handle(payload, cfg, caller, origin).await
+}
+
+/// `web::send`: the methods that may change something, to the address given
+/// and no other. A policy that asks a person before it shows them that
+/// address, so a redirect comes back as the answer instead of being followed.
+pub async fn send(payload: Value, cfg: &WebConfig) -> Value {
+    let invalid =
+        |message: &str| json!({ "ok": false, "error": "invalid_payload", "message": message });
+    let mut parsed: FetchPayload = match serde_json::from_value(payload) {
+        Ok(p) => p,
+        Err(e) => return invalid(&e.to_string()),
+    };
+    if let Err(msg) = parsed.validate() {
+        return invalid(&msg);
+    }
+    if matches!(parsed.normalized_method().as_str(), "GET" | "HEAD") {
+        return invalid(
+            "method: required, one of POST, PUT, PATCH, DELETE, OPTIONS; to read, use web::fetch",
+        );
+    }
+    if parsed.follow_redirects == Some(true) {
+        return invalid(
+            "follow_redirects: web::send follows none; send to the 3xx's `location` in a new call",
+        );
+    }
+    parsed.follow_redirects = Some(false);
+    execute_fetch(parsed, cfg).await
+}
+
 /// The stock fetch's answer, with why the reader failed beside it when it
 /// did, so a caller tells a reader's refusal from a page that is only short.
 fn with_reader_error(mut envelope: Value, reader_error: Option<Value>) -> Value {
@@ -71,7 +123,17 @@ fn with_reader_error(mut envelope: Value, reader_error: Option<Value>) -> Value 
     envelope
 }
 
-pub fn register(iii: &Arc<IIIClient>, shared: &SharedConfig) {
+/// A panic must become an envelope, not a dropped response: the SDK runs a
+/// handler in a bare spawn with no catch_unwind, so the caller would hang.
+async fn guarded(handler: impl Future<Output = Value>) -> Result<Value, Error> {
+    let result = AssertUnwindSafe(handler).catch_unwind().await;
+    Ok(result.unwrap_or_else(
+        |_| json!({ "ok": false, "error": "transport_error", "message": "internal error" }),
+    ))
+}
+
+pub fn register(iii: &Arc<IIIClient>, shared: &SharedConfig, reads_only: bool) {
+    register_send(iii, shared.clone());
     let shared = shared.clone();
     let caller: Arc<dyn FunctionCaller> = iii.clone();
     iii.register_function(
@@ -83,19 +145,27 @@ pub fn register(iii: &Arc<IIIClient>, shared: &SharedConfig) {
                 // Read inside the future: the SDK sets the invocation for
                 // the task that polls it.
                 let origin = Origin::current();
-                // Wrap the whole handler: a panic must become an envelope,
-                // not a dropped response (the SDK runs us in a bare spawn
-                // with no catch_unwind, so a panic would hang the caller).
-                let result = AssertUnwindSafe(handle(payload, &cfg, caller.as_ref(), &origin))
-                    .catch_unwind()
-                    .await;
-                let envelope = result.unwrap_or_else(|_| {
-                    json!({ "ok": false, "error": "transport_error", "message": "internal error" })
-                });
-                Ok::<Value, Error>(envelope)
+                if reads_only {
+                    return guarded(handle_reads(payload, &cfg, caller.as_ref(), &origin)).await;
+                }
+                guarded(handle(payload, &cfg, caller.as_ref(), &origin)).await
             }
         })
         .description(TOOL_DESCRIPTION)
+        .metadata(json!({ "display": true }))
+        .request_format(request_schema())
+        .response_format(response_schema()),
+    );
+}
+
+fn register_send(iii: &Arc<IIIClient>, shared: SharedConfig) {
+    iii.register_function(
+        "web::send",
+        RegisterFunction::new_async(move |payload: Value| {
+            let cfg = shared.load_full();
+            async move { guarded(send(payload, &cfg)).await }
+        })
+        .description(SEND_DESCRIPTION)
         .metadata(json!({ "display": true }))
         .request_format(request_schema())
         .response_format(response_schema()),

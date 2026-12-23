@@ -23,6 +23,12 @@ struct Cli {
     config: Option<String>,
     #[arg(long, env = "III_URL", default_value = "ws://127.0.0.1:49134")]
     url: String,
+    /// Keep `web::fetch` to requests that only read: GET and HEAD. `web::send` takes the rest, so an
+    /// approval policy, which sees the function called and not its arguments, can let reads run and
+    /// ask before a send. A flag and not a setting, so nothing that changes or loses the
+    /// configuration turns it off.
+    #[arg(long, env = "WEB_FETCH_READS_ONLY")]
+    fetch_reads_only: bool,
     #[arg(long)]
     manifest: bool,
 }
@@ -111,7 +117,7 @@ async fn main() -> Result<()> {
 
     let inject_guidance = cfg.inject_guidance;
     let shared = cfg.into_shared();
-    functions::register_all(&iii, &shared);
+    functions::register_all(&iii, &shared, cli.fetch_reads_only);
 
     // The web worker owns its rich chat presentation (notably viewable image
     // responses) through the console's injectable UI contract.
@@ -135,7 +141,8 @@ async fn main() -> Result<()> {
 
     tracing::info!(
         inject_guidance,
-        "web ready: web::fetch + injectable console UI + configuration hot-reload"
+        fetch_reads_only = cli.fetch_reads_only,
+        "web ready: web::fetch, web::send + injectable console UI + configuration hot-reload"
     );
     tokio::signal::ctrl_c().await?;
     tracing::info!("web shutting down");

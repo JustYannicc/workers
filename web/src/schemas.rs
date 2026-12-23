@@ -11,6 +11,13 @@ use serde::Deserialize;
 
 pub const METHODS: [&str; 7] = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"];
 
+/// Headers some servers take a request's method from instead, `_` read as `-`.
+const METHOD_OVERRIDES: [&str; 3] = [
+    "x-http-method",
+    "x-http-method-override",
+    "x-method-override",
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum ResponseFormat {
@@ -133,6 +140,18 @@ impl FetchPayload {
             .as_deref()
             .map(|m| m.to_uppercase())
             .unwrap_or_else(|| "GET".to_string())
+    }
+
+    /// Whether the request only reads: GET or HEAD, and no header that asks a
+    /// server to treat it as another method. A body on these is never sent.
+    pub fn only_reads(&self) -> bool {
+        matches!(self.normalized_method().as_str(), "GET" | "HEAD")
+            && self.headers.as_ref().is_none_or(|headers| {
+                headers.keys().all(|name| {
+                    let name = name.trim().to_ascii_lowercase().replace('_', "-");
+                    !METHOD_OVERRIDES.contains(&name.as_str())
+                })
+            })
     }
 
     /// Post-parse validation that serde can't express (positivity, method
@@ -278,8 +297,19 @@ pub const TOOL_DESCRIPTION: &str = concat!(
     "For JSON: pass `json: {...}` (auto-stringifies + sets content-type) and ",
     "`response_format: \"json\"` (auto-parses response into the `json` field). ",
     "Method is case-insensitive. On failure returns `{ok:false, error, message}` ",
-    "where `error` is one of: invalid_payload, invalid_url, blocked_host, not_public, timeout, ",
+    "where `error` is one of: invalid_payload, invalid_url, read_only (this deployment sends ",
+    "anything but GET and HEAD with `web::send`), blocked_host, not_public, timeout, ",
     "too_many_redirects, transport_error. Branch on `error`, not on text."
+);
+
+pub const SEND_DESCRIPTION: &str = concat!(
+    "Send a request that may change something at its destination: POST, PUT, PATCH, DELETE or ",
+    "OPTIONS. Same fields, limits, address guard and answer as `web::fetch`, but `method` is ",
+    "required and never GET or HEAD, and no page reader is asked. For reading, use `web::fetch`. ",
+    "It goes to the address given and nowhere else: a redirect is not followed but returned, a 3xx ",
+    "with its `location` header, and sending there is a call of its own. ",
+    "A sent request cannot be taken back: after a `timeout` or `transport_error` it may still ",
+    "have arrived, so look before sending it again."
 );
 
 #[cfg(test)]
@@ -303,6 +333,35 @@ mod tests {
         let p = payload(serde_json::json!({ "url": "https://x.test/", "method": "post" })).unwrap();
         assert_eq!(p.normalized_method(), "POST");
         p.validate().unwrap();
+    }
+
+    #[test]
+    fn only_get_and_head_without_an_override_read() {
+        let reads = |j: serde_json::Value| payload(j).unwrap().only_reads();
+        for method in ["GET", "get", "HEAD", "Head"] {
+            assert!(reads(
+                serde_json::json!({ "url": "https://x.test/", "method": method })
+            ));
+        }
+        assert!(reads(serde_json::json!({ "url": "https://x.test/" })));
+        assert!(reads(serde_json::json!({
+            "url": "https://x.test/", "headers": { "accept": "text/plain" }
+        })));
+        for method in ["POST", "put", "PATCH", "DELETE", "OPTIONS"] {
+            assert!(!reads(
+                serde_json::json!({ "url": "https://x.test/", "method": method })
+            ));
+        }
+        for name in [
+            "X-HTTP-Method-Override",
+            "x-http-method",
+            "X_HTTP_Method_Override",
+            "X-Method-Override ",
+        ] {
+            assert!(!reads(serde_json::json!({
+                "url": "https://x.test/", "headers": { name: "POST" }
+            })));
+        }
     }
 
     #[test]

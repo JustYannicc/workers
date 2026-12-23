@@ -4,6 +4,7 @@ title: web
 description: Outbound HTTP(S) client on the iii bus — the single web::fetch function. Use instead of shell::exec curl. Authoring guide for an agent calling it: the minimal call, the full request/response envelope, the ok:true-vs-ok:false rule (HTTP 4xx/5xx are ok:true), an error→cause→fix table, the json-vs-body and response_format rules, page-reading mode (format:"markdown" → HTML→Markdown, browser UA, viewable images), and the SSRF guard (blocked ranges, pin-to-IP, per-hop redirect re-check, cross-origin auth stripping). Self-contained — read once via directory::skills::get; do not re-fetch.
 functions:
   - web::fetch
+  - web::send
 ---
 
 > **Callable id:** `web::fetch` — pass to `agent_call { function: "web::fetch" }` (NOT the `iii://...` skill path; that's docs, not a function id). Use this **instead of** `shell::exec` with `curl`/`wget` for any HTTP request: you get a parsed `{ ok, status, headers, body }` envelope, enforced size/timeout caps, and server-side SSRF protection a shell `curl` doesn't have.
@@ -18,6 +19,7 @@ functions:
 | POST/PUT JSON | `{ "url": "…", "method": "post", "json": { … } }` |
 | Send a raw body / form | `{ "url": "…", "method": "post", "body": "…", "headers": { "content-type": "…" } }` |
 | Download binary | `{ "url": "…", "response_format": "base64" }` |
+| Send anything where `web::fetch` answers `read_only` | the same payload to `web::send` |
 | Run a shell `curl` | ❌ stop — use `web::fetch` |
 
 # Minimal call
@@ -116,6 +118,7 @@ When `content_filter` is set, `body` **is** the filtered output — no separate 
 | `invalid_payload` | Payload failed schema (bad `method`, wrong types). `message` lists the bad fields. | Correct the named fields. |
 | `invalid_url` | `url` isn't a parseable absolute `http(s)://` URL. | Pass a full absolute URL incl. scheme. |
 | `not_public` | A public destination could not be verified for `hop` (zero for the initial URL). | Stop. Do not retry with weaker settings. |
+| `read_only` | This deployment keeps `web::fetch` to GET and HEAD, and the request was another method, or had a header naming one. Nothing was sent. | Call `web::send` with that `method`, without such a header; a person may be asked first. |
 | `blocked_host` | Target resolves to a private / link-local / cloud-metadata IP (SSRF guard). | Don't target internal/metadata hosts. For loopback in dev, the operator sets `web.allow_loopback`. |
 | `timeout` | Slower than `timeout_ms` (30 s default; 120 s ceiling). A page reader the operator set also answers it while still reading a long page or transcript, and with `offset` past 0 a page reader that ran out of its share of `timeout_ms` leaves it. | A slow site: raise `timeout_ms` (up to the ceiling), with a call timeout of your own at least as long; without `offset`, a smaller `max_bytes` also shrinks the work (with `offset` it shrinks the window, and what is read only for an image). A page reader still reading: its read goes on, and calling again with the same payload, `timeout_ms` unchanged, picks it up. A page reader that ran out of its share past offset 0: raise `timeout_ms`, or follow the message. |
 | `too_many_redirects` | More than `max_redirects` (5) hops. | Use the final URL directly, or set `follow_redirects: false` and read the `location` header. |
@@ -185,7 +188,7 @@ On each 3xx the `Location` is re-resolved and **re-validated** before following,
 { "url": "https://api.example.com/status", "response_format": "json" }
 // → { ok:true, status:200, json:{ healthy:true } }
 
-// POST JSON (content-type set for you)
+// POST JSON (content-type set for you); to web::send where web::fetch only reads
 { "url": "https://api.example.com/things", "method": "post",
   "json": { "name": "x" }, "response_format": "json" }
 
