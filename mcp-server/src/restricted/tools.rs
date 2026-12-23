@@ -50,6 +50,7 @@ fn refused(guard: &Value) -> Refusal {
 fn failed(error: &BusError, may_change: bool) -> Refusal {
     let said = if may_change { MAY_HAVE_RUN } else { FAILED };
     let why = one_line(&format!("{}: {}", error.code, error.message));
+    // A worker's failure is often JSON text, which this searches as well.
     match redact(json!(why)).as_ref().and_then(Value::as_str) {
         Some(why) => format!("{said} {why}").into(),
         None => said.into(),

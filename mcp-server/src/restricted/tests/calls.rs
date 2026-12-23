@@ -101,6 +101,7 @@ async fn the_operators_word_covers_neither_credentials_nor_plumbing_nor_policy()
         json!({"headers":{"secret://BOOKS_KEY":"x"}}),
         json!({"body":r#"{"url":"secret:\/\/BOOKS_KEY"}"#}),
         json!({"body":r#"{"url":"secret:\u002f\u002fBOOKS_KEY"}"#}),
+        json!({"body":r#"send {"url":"secret:\u002F\u002FBOOKS_KEY"}"#}),
     ] {
         let bus = own();
         let why = legacy_run(&bus, &offering(), "s", &add(input))
@@ -168,6 +169,15 @@ async fn a_failure_says_why_and_whether_a_change_may_have_happened() {
         said,
         "It may have run, or still run: check before trying again. invalid_input: title is missing, sent with Bearer [withheld]"
     );
+    // As a worker's own failure arrives: JSON text behind the code.
+    let json = r#"{"_tag":"Refused","access_token":"abc123","status":401}"#;
+    let refused = with(json!({})).on(ADD, move |_| Err(BusError::new("http_401", json)));
+    let said = legacy_run(&refused, &offering(), "s", &add(json!({})))
+        .await
+        .unwrap_err();
+    assert!(!said.contains("abc123"), "{said}");
+    assert!(said.contains(r#""_tag":"Refused""#), "{said}");
+    assert!(said.contains(r#""status":401"#), "{said}");
     let read = base().on("books::list", |_| Err(BusError::new("TIMEOUT", "too slow")));
     let said = legacy_run(&read, &offering(), "s", &request())
         .await
@@ -209,11 +219,25 @@ fn only_the_credential_is_taken_out_of_an_answer() {
         ),
         (
             json!("GET /\nAuthorization: Basic dTpw\nCookie: sid=abc; b=c\nAccept: */*"),
-            json!("GET /\nAuthorization: Basic [withheld]\nCookie: sid= [withheld]\nAccept: */*"),
+            json!("GET /\nAuthorization: Basic [withheld]\nCookie: sid=[withheld]\nAccept: */*"),
         ),
         (
             json!("A cookie: small, sweet. Set the Authorization: header yourself."),
             json!("A cookie: small, sweet. Set the Authorization: header yourself."),
+        ),
+        (
+            json!("curl -H 'Authorization: Basic dTpw' -b 'Cookie: a=b; c=d' https://example.com"),
+            json!(
+                "curl -H 'Authorization: Basic [withheld]' -b 'Cookie: a=[withheld]' https://example.com"
+            ),
+        ),
+        (
+            json!("Authorization: Digest username=\"u\", response=\"abc\", then more"),
+            json!("Authorization: Digest [withheld], then more"),
+        ),
+        (
+            json!({"Name":"Authorization","Value":"Basic dTpw"}),
+            json!({"Name":"Authorization","Value":"[withheld]"}),
         ),
     ] {
         assert_eq!(credentials::redact(given), Some(expected));
@@ -236,38 +260,183 @@ fn json_text_inside_an_answer_is_searched_too() {
         credentials::redact(inner(json!(["-----BEGIN PRIVATE KEY-----", "MIIE"]))),
         None
     );
-    // Text without a credential keeps its spaces and the order of its fields.
-    for text in [r#"{ "b": 1,  "a": [ ] }"#, "{not json", "[1, 2"] {
+    // Text without a credential keeps its spaces, numbers and the order of its fields.
+    for text in [
+        r#"{ "b": 1.10,  "a": [ ] }"#,
+        "{not json",
+        "[1, 2",
+        "fn f() { [0][0] }",
+        r#"{"cookies": "are fine"}"#,
+    ] {
         assert_eq!(credentials::redact(json!(text)), Some(json!(text)));
+    }
+    for (text, expected) in [
+        (
+            "a { b\n{\"token\":\"x\"}\n{ \"n\": 1 }\n",
+            "a { b\n{\"token\":\"[withheld]\"}\n{ \"n\": 1 }\n",
+        ),
+        (
+            r#"said {"password":"x","n":[1]}, then ü"#,
+            r#"said {"n":[1],"password":"[withheld]"}, then ü"#,
+        ),
+        (
+            r#"{"Bearer abcdefgh1":"x","password":"p"}"#,
+            r#"{"Bearer [withheld]":"x","password":"[withheld]"}"#,
+        ),
+        (
+            r#"{"password":"x","password":""}"#,
+            r#"{"password":"[withheld]","password":""}"#,
+        ),
+        (
+            r#"{"api_key": "x\"y", "n": [1"#,
+            r#"{"api_key": "[withheld]", "n": [1"#,
+        ),
+        (
+            r#"{"log":"Cookie: a=b","token":"x","z":"kept"}"#,
+            r#"{"log":"Cookie: a=[withheld]","token":"[withheld]","z":"kept"}"#,
+        ),
+    ] {
+        assert_eq!(credentials::redact(json!(text)), Some(json!(expected)));
     }
 }
 
-/// A call that hangs in its function until the test lets it go.
-#[tokio::test]
-async fn a_server_that_stops_waits_for_a_call_whose_client_hung_up() {
+/// A server that is told to stop at once, with one call under way.
+async fn stopping(
+    longest: Duration,
+    client: impl AsyncFnOnce(std::net::SocketAddr),
+    place_freed: bool,
+) -> Duration {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
     let requests = Arc::new(tokio::sync::Semaphore::new(REQUESTS as usize));
     let place = requests.clone().acquire_owned().await.unwrap();
-    let done = Arc::new(AtomicBool::new(false));
-    let call = tokio::spawn({
-        let done = done.clone();
-        async move {
-            tokio::task::yield_now().await;
-            done.store(true, Ordering::SeqCst);
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let app = Router::new().route("/mcp", any(|| async { "" }));
+    let server = tokio::spawn(async move {
+        let stopped = async {
+            let _ = stopped.await;
+        };
+        serve_until(listener, app, &requests, longest, stopped).await
+    });
+    client(address).await;
+    let before = Instant::now();
+    stop.send(()).unwrap();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        if place_freed {
             drop(place);
+        } else {
+            std::mem::forget(place);
         }
     });
-    finish(&requests, 30).await;
-    assert!(done.load(Ordering::SeqCst));
-    call.await.unwrap();
+    server.await.unwrap().unwrap();
+    before.elapsed()
 }
 
 #[tokio::test]
-async fn a_server_that_stops_waits_no_longer_than_a_call_may_take() {
-    let requests = tokio::sync::Semaphore::new(REQUESTS as usize);
-    let _place = requests.acquire().await.unwrap();
-    // Would never return if it waited for the place.
-    finish(&requests, 0).await;
-    assert_eq!(requests.available_permits(), REQUESTS as usize - 1);
+async fn a_server_that_stops_waits_for_a_call_whose_client_hung_up() {
+    let took = stopping(Duration::from_secs(20), async |_| {}, true).await;
+    assert!(took >= Duration::from_millis(300), "{took:?}");
+    assert!(took < Duration::from_secs(20), "{took:?}");
+}
+
+#[tokio::test]
+async fn a_server_that_stops_waits_neither_for_a_stuck_call_nor_a_stuck_connection() {
+    let longest = Duration::from_millis(500);
+    let took = stopping(longest, async |_| {}, false).await;
+    assert!(
+        took >= longest && took < Duration::from_secs(10),
+        "{took:?}"
+    );
+    // Half a request: axum would wait for the rest of it for good.
+    let mut open = None;
+    let half = async |address| {
+        use tokio::io::AsyncWriteExt;
+        let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+        stream
+            .write_all(b"POST /mcp HTTP/1.1\r\nHost:")
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        open = Some(stream);
+    };
+    let took = stopping(longest, half, true).await;
+    assert!(
+        took >= longest && took < Duration::from_secs(10),
+        "{took:?}"
+    );
+    drop(open);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_supervisors_signal_stops_the_server() {
+    use tokio::signal::unix::{SignalKind, signal};
+    // Its own handler first, so the signal never ends the test process.
+    let _own = signal(SignalKind::terminate()).unwrap();
+    let waiting = tokio::spawn(stopped());
+    let pid = std::process::id().to_string();
+    for _ in 0..100 {
+        if waiting.is_finished() {
+            return;
+        }
+        let sent = std::process::Command::new("kill")
+            .args(["-TERM", &pid])
+            .status();
+        assert!(sent.unwrap().success());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("still serving after SIGTERM");
+}
+
+/// What the server logs, kept in memory.
+#[derive(Clone, Default)]
+struct Log(Arc<std::sync::Mutex<Vec<u8>>>);
+impl std::io::Write for Log {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+impl Log {
+    fn text(&self) -> String {
+        String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+    }
+}
+
+#[tokio::test]
+async fn a_change_is_on_record_before_it_runs() {
+    let log = Log::default();
+    let written = log.clone();
+    // The second one only has to exist: with a single subscriber, tracing asks
+    // the thread that reaches a line first, and a test beside this one has none.
+    let quiet = tracing_subscriber::fmt().with_writer(std::io::sink);
+    let _quiet = tracing::Dispatch::new(quiet.finish());
+    let writer = tracing_subscriber::fmt().with_ansi(false);
+    let kept = tracing::Dispatch::new(writer.with_writer(move || written.clone()).finish());
+    let _guard = tracing::dispatcher::set_default(&kept);
+    let seen = log.clone();
+    let bus = with(json!({})).on(ADD, move |_| {
+        let text = seen.text();
+        let started = text
+            .lines()
+            .find(|line| line.contains("restricted call started"));
+        let started = started.expect("a line before the call");
+        assert!(
+            started.contains("client_id=a") && started.contains(ADD),
+            "{started}"
+        );
+        assert!(!text.contains("restricted tool request"), "{text}");
+        Ok(json!({"id":"1"}))
+    });
+    let (server, key, sid) = server_with(bus).await;
+    said(&server, &key, &sid, add(json!({"title":"PRIVATE"}))).await;
+    let text = log.text();
+    assert!(text.contains("restricted tool request"), "{text}");
+    assert!(!text.contains("PRIVATE") && !text.contains(&key), "{text}");
 }
 
 #[test]

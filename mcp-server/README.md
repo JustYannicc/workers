@@ -516,8 +516,8 @@ connection and rate limits at the trusted proxy as well.
 The audit log records the account id, tool, known function id and outcome. A
 call has a line before it starts and one at its end, so a change under way when
 the server is stopped is on record. On Ctrl-C or SIGTERM the server takes no new
-requests and waits for the calls under way, up to `call_timeout_secs`; a
-supervisor that kills it earlier cuts them short.
+requests and waits for those under way, up to `call_timeout_secs` and 40 seconds
+for the checks before a call; a supervisor that kills it earlier cuts them short.
 Policies see an opaque per-session id. Use non-sensitive account ids.
 
 Clients may have an optional `functions` list of up to 256 exact function ids.
@@ -564,10 +564,13 @@ In an answer, `[withheld]` replaces the value of a field named like a credential
 (`token`, `password`, `api_key` and similar), the `value` beside a `name`, `key`
 or `header` that names one, a bearer token of eight characters or more, what
 follows `Authorization: Basic` or a cookie's name in a header line, and a private
-key. JSON text inside a string is searched the same way. A private key whose end
+key. JSON text inside a string is searched the same way, also after other words
+or line by line, and an object that held a credential is written anew, with its
+fields sorted. A private key whose end
 is not in the same string withholds the whole answer. This is a backstop: it
 cannot detect arbitrary secrets in free text, a token that is a field's name or
-stands apart from the word `Bearer`, or prevent indirect calls made by an allowed
+stands apart from the word `Bearer`, a header given as a list of two strings, or
+prevent indirect calls made by an allowed
 function. An input to a read is refused when it holds a credential,
 and any input when it holds a `secret://` or `env://` reference, which a worker
 would resolve.

@@ -409,6 +409,9 @@ async fn answer<B: Bus>(
 /// Requests at once. A call can take minutes: room for eight busy accounts.
 const REQUESTS: u32 = 128;
 
+/// What the lookups and policy checks before a call can take at most.
+const CHECKS: Duration = Duration::from_secs(40);
+
 /// Only the verified, in-memory snapshot can be served.
 pub struct Bundle(Policy);
 
@@ -470,11 +473,41 @@ pub async fn serve(
     let app = Router::new()
         .route("/mcp", any(endpoint))
         .with_state(server.clone());
-    axum::serve(listener, app)
-        .with_graceful_shutdown(stopped())
-        .await?;
-    finish(&server.requests, server.policy.call_timeout_secs).await;
-    Ok(())
+    let longest = Duration::from_secs(server.policy.call_timeout_secs) + CHECKS;
+    serve_until(listener, app, &server.requests, longest, stopped()).await
+}
+
+/// Serves until `stop`, then lets what is under way finish: open requests,
+/// and calls whose client hung up, which keep their place until they have
+/// written their audit line. `longest` ends both waits, since a client that
+/// never reads its answer would hold a connection open for good.
+async fn serve_until(
+    listener: tokio::net::TcpListener,
+    app: Router,
+    requests: &tokio::sync::Semaphore,
+    longest: Duration,
+    stop: impl Future<Output = ()> + Send + 'static,
+) -> anyhow::Result<()> {
+    let (tell, told) = tokio::sync::oneshot::channel();
+    let serving = axum::serve(listener, app).with_graceful_shutdown(async move {
+        stop.await;
+        let _ = tell.send(());
+    });
+    tokio::select! {
+        served = async {
+            serving.await?;
+            let _ = requests.acquire_many(REQUESTS).await;
+            anyhow::Ok(())
+        } => served,
+        Ok(()) = async {
+            told.await?;
+            tokio::time::sleep(longest).await;
+            anyhow::Ok(())
+        } => {
+            tracing::warn!("stopped with requests still open");
+            Ok(())
+        }
+    }
 }
 
 /// Ctrl-C, or SIGTERM as a supervisor sends it.
@@ -489,11 +522,4 @@ async fn stopped() {
         return;
     }
     let _ = tokio::signal::ctrl_c().await;
-}
-
-/// Waits for the calls whose client hung up: each keeps its place among the
-/// requests until it has written its audit line. No call takes longer.
-async fn finish(requests: &tokio::sync::Semaphore, call_timeout_secs: u64) {
-    let longest = Duration::from_secs(call_timeout_secs);
-    let _ = tokio::time::timeout(longest, requests.acquire_many(REQUESTS)).await;
 }
