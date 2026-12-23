@@ -210,6 +210,33 @@ export function pickMenuSide(trigger: HTMLElement | null): 'top' | 'bottom' {
   return rect.top >= MENU_MIN_ROOM_ABOVE || rect.top >= below ? 'top' : 'bottom'
 }
 
+/**
+ * Where the trigger was when the picker opened, for the menu to stay beside.
+ * The trigger's label grows and shrinks with the effort and the speed picked
+ * in the menu, and a menu tied to its edge slid along. A resized window
+ * measures again.
+ */
+export function heldAnchor(trigger: HTMLElement) {
+  const measure = () => ({
+    rect: trigger.getBoundingClientRect(),
+    width: window.innerWidth,
+    height: window.innerHeight,
+  })
+  let held = measure()
+  return {
+    contextElement: trigger,
+    getBoundingClientRect: () => {
+      if (
+        held.width !== window.innerWidth ||
+        held.height !== window.innerHeight
+      ) {
+        held = measure()
+      }
+      return held.rect
+    },
+  }
+}
+
 function stopMenuTabPropagation(event: KeyboardEvent<HTMLElement>) {
   if (event.key === 'Tab') event.stopPropagation()
 }
@@ -384,6 +411,9 @@ export function ModelPicker({
   // The library dialog behind Manage models: every model, the five slots.
   const [libraryOpen, setLibraryOpen] = useState(false)
   const [menuSide, setMenuSide] = useState<'top' | 'bottom'>('top')
+  const [menuAnchor, setMenuAnchor] = useState<ReturnType<
+    typeof heldAnchor
+  > | null>(null)
   // An add on the Add a provider page waiting to open the new provider's
   // settings holds the page's back button meanwhile.
   const [addProviderBusy, setAddProviderBusy] = useState(false)
@@ -476,6 +506,14 @@ export function ModelPicker({
           ? placeholder
           : 'No models'
 
+  // Both ways in place the menu: the trigger, and a request from elsewhere.
+  const openMenu = useCallback(() => {
+    const trigger = triggerRef.current
+    setMenuSide(pickMenuSide(trigger))
+    setMenuAnchor(trigger && heldAnchor(trigger))
+    setOpen(true)
+  }, [])
+
   useEffect(() => {
     if (
       openRequest === undefined ||
@@ -489,8 +527,8 @@ export function ModelPicker({
     }
     setConfigurationProvider(null)
     setAddProviderOpen(false)
-    setOpen(true)
-  }, [openRequest, pickerDisabled])
+    openMenu()
+  }, [openRequest, pickerDisabled, openMenu])
 
   useEffect(() => {
     if (pickerDisabled && open) setOpen(false)
@@ -555,8 +593,7 @@ export function ModelPicker({
   function handleOpenChange(nextOpen: boolean) {
     if (nextOpen) {
       playUiSound('tick')
-      setMenuSide(pickMenuSide(triggerRef.current))
-      setOpen(true)
+      openMenu()
       return
     }
     configurationGuard.tryNavigate(() => {
@@ -928,6 +965,7 @@ export function ModelPicker({
             />
 
             <DropdownMenuContent
+              anchor={menuAnchor}
               // The side is chosen once, when the picker opens (above the
               // trigger unless there is too little room there, as for a
               // quick-edit card near the top of the editor), and held while it

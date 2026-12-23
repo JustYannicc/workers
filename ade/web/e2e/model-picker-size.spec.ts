@@ -62,7 +62,7 @@ const TYPES: Record<string, string> = {
   svg: 'image/svg+xml',
 }
 
-async function openPicker(page: Page, query = '') {
+async function openPage(page: Page, query: string) {
   page.on('pageerror', (error) => {
     throw error
   })
@@ -77,6 +77,10 @@ async function openPicker(page: Page, query = '') {
     })
   })
   await page.goto(`${ADE}/${query}`)
+}
+
+async function openPicker(page: Page, query = '') {
+  await openPage(page, query)
   await page.locator('button[aria-label^="model"]').click()
   await expect(page.getByLabel('filter models')).toBeVisible()
 }
@@ -137,7 +141,7 @@ async function frameOf(page: Page) {
 const search = (page: Page, text: string) => () =>
   page.getByLabel('filter models').fill(text)
 const back = (page: Page) => () =>
-  page.getByRole('button', { name: 'back to models' }).click()
+  page.getByRole('button', { name: /^back to models$/i }).click()
 
 for (const [name, size, query] of [
   ['above the trigger', { width: 1280, height: 900 }, ''],
@@ -175,7 +179,9 @@ for (const [name, size, query] of [
   })
 }
 
-test('opening All models scrolls the list, not the picker', async ({ page }) => {
+test('opening All models scrolls the list, not the picker', async ({
+  page,
+}) => {
   await page.setViewportSize({ width: 1280, height: 900 })
   await openPicker(page)
   await boxOf(page, DESKTOP_BOX)
@@ -209,6 +215,53 @@ test('the picker opens at one size whatever effort the model takes', async ({
     y: withSlider.y,
     height: withSlider.height,
   })
+})
+
+for (const at of ['left', 'right']) {
+  test(`a longer label does not move the picker: trigger on the ${at}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 900 })
+    await openPicker(page, `?at=${at}`)
+    const trigger = page.locator('button[aria-label^="model"]')
+    const label = await trigger.boundingBox()
+    const effort = (name: string) => () =>
+      page.getByRole('button', { name: `${name} reasoning effort` }).click()
+    await walk(page, DESKTOP_BOX, [
+      ['the default effort', effort('Default')],
+      ['the longest effort', effort('Xhigh')],
+      ['fast', () => page.getByRole('switch').click()],
+    ])
+    // The label did change its size, or this would prove nothing.
+    expect((await trigger.boundingBox())?.width).not.toBe(label?.width)
+  })
+}
+
+test('the chat settings sheet keeps its box on the model pages', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await openPage(page, '?at=sheet')
+  await page.getByRole('button', { name: /Acme model 1/i }).click()
+  await expect(page.getByLabel('filter models')).toBeVisible()
+  await walk(page, PHONE_BOX, [
+    ['a search with one match', search(page, 'cobalt model 3')],
+    ['a search with none', search(page, 'nothing here')],
+    ['the search cleared', search(page, '')],
+    [
+      'add a provider',
+      () => page.getByRole('button', { name: 'Add a provider' }).click(),
+    ],
+    ['back from it', back(page)],
+    [
+      "a provider's settings",
+      () =>
+        page
+          .locator('[data-provider-group="acme"]')
+          .getByRole('button', { name: 'Configure' })
+          .click(),
+    ],
+  ])
 })
 
 test('the phone sheet keeps its box on every page', async ({ page }) => {
