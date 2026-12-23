@@ -181,7 +181,7 @@ fn redact_text(s: String) -> Option<String> {
                 "$1 [withheld]",
             ),
             (
-                r#"(?i)\b((?:proxy-)?authorization:\s*(?:basic|token|apikey))\s+[^\s"'<>\\,]+"#,
+                r#"(?i)\b((?:proxy-)?authorization:\s*(?:basic|token|apikey))\s+(?:[^\s"'<>\\,=]*=\\?"[^"\\]*\\?"|[^\s"'<>\\,]+)"#,
                 "$1 [withheld]",
             ),
             (
@@ -189,23 +189,32 @@ fn redact_text(s: String) -> Option<String> {
                 "$1 [withheld]",
             ),
             (
-                r#"(?i)\b((?:set-)?cookie:\s*[^\s=;"'\\]+=)[^\r\n"'\\]+"#,
-                "$1[withheld]",
+                concat!(
+                    r#"(?i)\b((?:set-)?cookie:\s*[^\s=;"'\\]+)=(?:\\?"[^"\\\r\n]*\\?"|[^\r\n"'\\;]*)"#,
+                    r#"(?:;\s*[^\s=;"'\\]+(?:=(?:\\?"[^"\\\r\n]*\\?"|[^\r\n"'\\;]*))?)*;?"#,
+                ),
+                "$1=[withheld]",
             ),
         ]
         .map(|(find, put)| (Regex::new(find).unwrap(), put))
     });
-    // JSON text cut short, or with a field twice, does not show it above.
-    static FIELD: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r#""([^"\\]{2,40})"(\s*:\s*)"(?:[^"\\]|\\.)+""#).unwrap());
+    // JSON text cut short, escaped or with a field twice does not show it above.
+    static FIELD: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r#"(\\?)"([^"\\]{2,40})\\?"(\s*:\s*)(?:\\"[^"\\]+(?:\\"|$)|"(?:[^"\\]|\\.)+(?:"|$))"#,
+        )
+        .unwrap()
+    });
     let s = redact_json(s)?;
     let s = KEY.replace_all(&s, WITHHELD);
     if holds_key(&s) {
         return None;
     }
     let s = FIELD.replace_all(&s, |found: &Captures| {
-        if credential_name(&found[1]) {
-            format!(r#""{}"{}"{WITHHELD}""#, &found[1], &found[2])
+        if credential_name(&found[2]) {
+            let quote = format!("{}\"", &found[1]);
+            let (name, colon) = (&found[2], &found[3]);
+            format!("{quote}{name}{quote}{colon}{quote}{WITHHELD}{quote}")
         } else {
             found[0].to_owned()
         }

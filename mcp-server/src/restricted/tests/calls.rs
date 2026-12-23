@@ -236,6 +236,18 @@ fn only_the_credential_is_taken_out_of_an_answer() {
             json!("Authorization: Digest [withheld], then more"),
         ),
         (
+            json!("Cookie: sid=\"abcdef123456\""),
+            json!("Cookie: sid=[withheld]"),
+        ),
+        (
+            json!("Cookie: a=1; sid=\"abcdef123456\"; b=2\nAccept: */*"),
+            json!("Cookie: a=[withheld]\nAccept: */*"),
+        ),
+        (
+            json!("Authorization: Token token=\"abcdef123456\""),
+            json!("Authorization: Token [withheld]"),
+        ),
+        (
             json!({"Name":"Authorization","Value":"Basic dTpw"}),
             json!({"Name":"Authorization","Value":"[withheld]"}),
         ),
@@ -290,6 +302,14 @@ fn json_text_inside_an_answer_is_searched_too() {
         (
             r#"{"api_key": "x\"y", "n": [1"#,
             r#"{"api_key": "[withheld]", "n": [1"#,
+        ),
+        (
+            r#"{"n":1,"password":"hunter2 cut o"#,
+            r#"{"n":1,"password":"[withheld]""#,
+        ),
+        (
+            r#""{\"password\":\"x\",\"n\":\"kept\"}""#,
+            r#""{\"password\":\"[withheld]\",\"n\":\"kept\"}""#,
         ),
         (
             r#"{"log":"Cookie: a=b","token":"x","z":"kept"}"#,
@@ -489,7 +509,7 @@ async fn said(server: &Arc<Server<FakeBus>>, key: &str, sid: &str, params: Value
 async fn a_change_that_ran_never_looks_like_one_that_did_not() {
     let key = "a1".repeat(32);
     type Answer = Result<Value, BusError>;
-    let cases: [(Answer, &str); 4] = [
+    let cases: [(Answer, &str); 5] = [
         (
             Ok(json!({"echo":key})),
             "It ran. Sensitive result withheld.",
@@ -500,6 +520,10 @@ async fn a_change_that_ran_never_looks_like_one_that_did_not() {
         ),
         (
             Ok(json!("x".repeat(100_001))),
+            "It ran. Result too large. Ask for less.",
+        ),
+        (
+            Ok(json!("{\"a\":".repeat(300_000))),
             "It ran. Result too large. Ask for less.",
         ),
         (

@@ -379,6 +379,10 @@ async fn answer<B: Bus>(
         (format!("{ran}{what}"), true)
     };
     let (text, error) = match result {
+        // Far too large already, so it is not searched for credentials first.
+        Ok(value) if value.to_string().len() > 10 * MOST_TEXT => {
+            withheld("Result too large. Ask for less.")
+        }
         Ok(value) => {
             // Schemas and instructions name fields such as `password`.
             let value = if called {
@@ -388,7 +392,7 @@ async fn answer<B: Bus>(
             };
             match value.map(|value| value.to_string()) {
                 Some(text) if text.contains(token) => withheld("Sensitive result withheld."),
-                Some(text) if text.len() > 100_000 => withheld("Result too large. Ask for less."),
+                Some(text) if text.len() > MOST_TEXT => withheld("Result too large. Ask for less."),
                 Some(text) => (text, false),
                 None => withheld("Sensitive result withheld."),
             }
@@ -405,6 +409,9 @@ async fn answer<B: Bus>(
     tracing::info!(client_id=%principal.id,tool,function,error,"restricted tool request");
     json!({"content":[{"type":"text","text":text}],"isError":error})
 }
+
+/// The longest answer a client gets, in bytes.
+const MOST_TEXT: usize = 100_000;
 
 /// Requests at once. A call can take minutes: room for eight busy accounts.
 const REQUESTS: u32 = 128;
