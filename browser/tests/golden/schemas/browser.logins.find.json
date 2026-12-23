@@ -11,6 +11,11 @@
     "properties": {
       "session_id": {
         "type": "string"
+      },
+      "unlock": {
+        "description": "The person asked to see the logins of a locked password manager: it may now ask them to unlock it, and the call waits for that.",
+        "default": false,
+        "type": "boolean"
       }
     }
   },
@@ -28,6 +33,17 @@
         "type": [
           "string",
           "null"
+        ]
+      },
+      "locked": {
+        "description": "The logins are to be had with `unlock`, when the person asks.",
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Locked"
+          },
+          {
+            "type": "null"
+          }
         ]
       },
       "logins": {
@@ -70,14 +86,37 @@
       }
     },
     "definitions": {
+      "Locked": {
+        "description": "What the person does before a locked password manager shows its logins.",
+        "type": "object",
+        "required": [
+          "message",
+          "title"
+        ],
+        "properties": {
+          "message": {
+            "description": "What it will ask of them, such as \"Touch ID on your Mac\".",
+            "type": "string"
+          },
+          "title": {
+            "description": "The button that asks for it, such as \"Show my logins\".",
+            "type": "string"
+          }
+        }
+      },
       "Offer": {
         "type": "object",
         "required": [
+          "fills",
           "id",
           "parts",
           "title"
         ],
         "properties": {
+          "fills": {
+            "description": "Picking it types something here.",
+            "type": "boolean"
+          },
           "id": {
             "type": "string"
           },
@@ -86,6 +125,13 @@
             "items": {
               "$ref": "#/definitions/Part"
             }
+          },
+          "press": {
+            "description": "Picking it presses the page's own button for this provider. With neither, it only tells the person which account they have.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "sign_in_with": {
             "description": "To show, not to fill: \"Google, sam@example.com\".",

@@ -178,7 +178,17 @@ export function TabPage(props: { id: string }) {
 
   // The saved logins for the sign-in field the person tapped, from the page menu.
   const savedLogins = async () => {
-    const found = await browser.logins(tab.id)
+    let found = await browser.logins(tab.id)
+    if (found?.locked) {
+      const { title, message } = found.locked
+      const choice = await iii.ui.actionMenu(menuButton ?? null, {
+        title: 'Saved logins',
+        subtitle: hostOf(tab.url()) || undefined,
+        actions: [{ label: title, hint: message }],
+      })
+      if (choice !== 0) return
+      found = await browser.unlockLogins(tab.id)
+    }
     if (found?.unavailable) return iii.ui.toast(found.unavailable.message, 'error')
     const logins = found?.logins ?? []
     if (logins.length === 0) return iii.ui.toast('No saved login here. Tap the sign-in field first.')
@@ -189,9 +199,11 @@ export function TabPage(props: { id: string }) {
     })
     const login = logins[choice]
     if (!login) return
-    if (login.parts.length === 0 || !found.form) return iii.ui.toast(`${loginDetail(login)}: use that button on the page`)
+    if (!login.fills && !login.press) return iii.ui.toast(reminder(login))
+    if (!found?.form) return
     const filled = await browser.fillLogin(tab.id, found.form, login.id)
     if (filled.submitted) iii.ui.toast(`Filled in ${login.title} and sent the form`, 'success')
+    else if (filled.needs_person === 'other_account') iii.ui.toast(`Pressed “Sign in with ${login.press}”`, 'success')
     else iii.ui.toast(needsYou(filled.needs_person), 'error')
   }
 
@@ -385,9 +397,16 @@ export function TabPage(props: { id: string }) {
 }
 
 function loginDetail(login: SavedLogin): string {
-  const other = login.sign_in_with
-  if (!other) return login.username ?? ''
-  return `Sign in with ${other.provider}${other.account ? `, ${other.account}` : ''}`
+  const provider = login.press ?? login.sign_in_with?.provider
+  if (!provider || login.fills) return login.username ?? ''
+  const account = login.sign_in_with?.account ?? login.username
+  return `Sign in with ${provider}${account ? `, ${account}` : ''}`
+}
+
+/** What the person does with a login that has no password, where the page has no one button for it. */
+function reminder(login: SavedLogin): string {
+  if (login.sign_in_with) return `${loginDetail(login)}: use that button on the page`
+  return `${login.title} has no password saved. Use the page's button for the account you sign in with`
 }
 
 /** What is left for the person after a login was typed. */
@@ -396,6 +415,10 @@ function needsYou(why: string | undefined): string {
   if (why === 'code') return 'The site wants a code or an approval'
   if (why === 'asked_again') return 'The site is asking again: check the login'
   if (why === 'not_secure') return 'Not sent: this form would send the login unprotected'
+  if (why === 'several_forms') return 'Several sign-in forms here: tap a field of the right one first'
+  if (why === 'asks_more') return 'This form asks for more than a saved login has. Type it yourself'
+  if (why === 'password_field') return 'Not clear which field is for the password. Type it yourself'
+  if (why === 'typed_changed') return 'Not sent: the page changed what was filled in. Type it yourself'
   return 'Finish the sign-in on the page'
 }
 

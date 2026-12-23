@@ -130,6 +130,41 @@
             "enum": [
               "timed_out"
             ]
+          },
+          {
+            "description": "Several sign-in forms, and none has the focus. Nothing was typed.",
+            "type": "string",
+            "enum": [
+              "several_forms"
+            ]
+          },
+          {
+            "description": "The form asks for more than a login holds. Nothing was typed.",
+            "type": "string",
+            "enum": [
+              "asks_more"
+            ]
+          },
+          {
+            "description": "It is unclear which field is for the password. It was not typed.",
+            "type": "string",
+            "enum": [
+              "password_field"
+            ]
+          },
+          {
+            "description": "The page changed what was typed, or shows the password. Not sent.",
+            "type": "string",
+            "enum": [
+              "typed_changed"
+            ]
+          },
+          {
+            "description": "The page's own button was pressed: the sign-in goes on with that other account.",
+            "type": "string",
+            "enum": [
+              "other_account"
+            ]
           }
         ]
       }

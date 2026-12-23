@@ -562,7 +562,11 @@ clicking a sign-in field in the console's live view lists the saved logins
 for that site, and the one the person picks is typed in and sent. A password
 on the site's next page and a one-time code follow by themselves; a captcha,
 an approval on a phone or a form the site shows again is left to the person,
-and nothing is typed twice.
+and nothing is typed twice. A login without a password presses the page's own
+"Sign in with Google" (or Apple, Microsoft, …) button, when the login names
+that account or the page has just one such button; the rest is the person's.
+A password manager that is locked is asked for its logins only when the
+person clicks for them.
 
 - Only a person is answered: `browser::logins::find` and
   `browser::logins::fill` refuse every caller the engine does not name as the
@@ -571,6 +575,12 @@ and nothing is typed twice.
   port can call itself the console.
 - The provider decides which logins a site gets, from the origin Chromium
   reports for the top document. A form inside a frame is never offered one.
+- The password goes only into a field that hides what is typed, is visible and
+  belongs to the same form as the user. With several sign-in forms the person's
+  click says which; a form that asks for more than a login holds, or leaves
+  unclear which field is for the password, gets nothing, and the person is told
+  why. The form is sent only when every field holds what was typed and the
+  password shows nowhere on the page.
 - The password is in no result, event or log of this worker, whatever
   `RUST_LOG` says, and a page's console lines are kept without it. While a
   login is typed, calls that read, script or drive the tab are refused with
@@ -599,7 +609,7 @@ password. A failure of either is the reply
 
 | Function | Input | Reply |
 |---|---|---|
-| `<provider>::logins::find` | `{ origin }` | `{ logins: [{ id, title, username?, parts, sign_in_with? }] }`; `parts` lists what it holds of `username`, `password` and `code`; `sign_in_with: { provider, account? }` is a reminder for a login that has no password |
+| `<provider>::logins::find` | `{ origin, unlock }` | `{ logins: [{ id, title, username?, parts, sign_in_with? }] }`; `parts` lists what it holds of `username`, `password` and `code`; `sign_in_with: { provider, account? }` names the account of a login that has no password. A locked provider replies `{ locked: { title, message } }`, a button and what it will ask for, and asks the person only with `unlock: true` (75 seconds) |
 | `<provider>::logins::release` | `{ id, origin, parts }` | exactly the asked parts, such as `{ username, password }`, or `{ code }` with the current one |
 
 Which fields are a sign-in form is decided by the classifier of
