@@ -112,6 +112,34 @@ pub fn settle_script(typed: bool) -> String {
     )
 }
 
+/// Runs with `this` = a node. What a person is told an action lands on: the
+/// role and name of the control the node belongs to, never a field's value.
+pub const TARGET_FN: &str = r#"function () {
+  const at = this.nodeType === 1 ? this : this.parentElement;
+  if (!at) return null;
+  const e = at.closest('button,a[href],input,select,textarea,summary,[role]') || at;
+  const tag = e.tagName;
+  const type = tag === 'INPUT' ? e.type : '';
+  const button = ['button', 'submit', 'reset', 'image'].includes(type);
+  const role = e.getAttribute('role') ||
+    (tag === 'BUTTON' || tag === 'SUMMARY' || button ? 'button'
+      : tag === 'A' ? 'link'
+      : tag === 'SELECT' ? 'list'
+      : type === 'checkbox' || type === 'radio' ? type
+      : type === 'password' ? 'password field'
+      : type || tag === 'TEXTAREA' || e.isContentEditable ? 'text field'
+      : tag === 'IFRAME' ? 'frame'
+      : 'element');
+  const by = (e.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean)
+    .map((id) => document.getElementById(id)?.innerText || '').join(' ');
+  const field = ['INPUT', 'SELECT', 'TEXTAREA'].includes(tag) || e.isContentEditable;
+  const words = [by, e.getAttribute('aria-label'), [...(e.labels || [])].map((l) => l.innerText).join(' '),
+    button ? e.value : '', field ? '' : e.innerText, e.getAttribute('alt'),
+    e.querySelector('img[alt]')?.alt, e.getAttribute('title'), e.getAttribute('placeholder')];
+  const name = words.map((w) => String(w || '').replace(/\s+/g, ' ').trim()).find(Boolean) || '';
+  return { role: role.slice(0, 40), name: name.slice(0, 200) };
+}"#;
+
 /// The registry id behind an `n` ref (`n12` → 12), or None for other refs.
 pub fn registry_id(r: &str) -> Option<u64> {
     r.strip_prefix('n')?.parse().ok()

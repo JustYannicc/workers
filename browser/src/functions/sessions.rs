@@ -120,7 +120,7 @@ pub struct ListOutput {
     pub sessions: Vec<SessionInfo>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct StopInput {
     /// Tab to close. Closing an unknown or already-closed id succeeds.
     pub session_id: String,

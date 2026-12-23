@@ -3301,6 +3301,100 @@ async fn a_blocked_host_never_reaches_a_tabs_proxy() {
     );
 }
 
+/// An approved click does what the person was told, or nothing: the describer
+/// names the button and the site, and a click whose button says something
+/// else by the time it arrives is refused.
+#[tokio::test]
+async fn an_approved_click_does_what_the_person_was_told() {
+    let Some(h) = boot().await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let url = serve_html(
+        "<!doctype html><title>before</title>\
+         <button onclick=\"document.title += '+'\">Save draft</button>",
+    );
+    let client = register_worker(&h.engine_ws, InitOptions::default());
+    sleep(Duration::from_millis(500)).await;
+    let try_call = |function_id: &'static str, payload: serde_json::Value| {
+        let client = &client;
+        async move {
+            timeout(
+                Duration::from_secs(60),
+                client.call(CallRequest {
+                    function_id: function_id.into(),
+                    payload,
+                    action: None,
+                    timeout_ms: Some(60_000),
+                }),
+            )
+            .await
+            .expect("call timed out")
+        }
+    };
+    let tab = try_call("browser::sessions::start", json!({ "url": url }))
+        .await
+        .expect("start");
+    let id = tab["session_id"].as_str().expect("id").to_string();
+    let title = || async {
+        let out = try_call(
+            "browser::evaluate",
+            json!({ "session_id": id, "expression": "document.title" }),
+        )
+        .await
+        .expect("evaluate");
+        out["value"].as_str().unwrap_or_default().to_string()
+    };
+    let read = try_call("browser::elements", json!({ "session_id": id }))
+        .await
+        .expect("elements");
+    let click = json!({ "session_id": id, "action": "click", "ref": read["elements"][0]["ref"] });
+
+    let told = try_call("browser::approval::act", json!({ "arguments": click }))
+        .await
+        .expect("describe");
+    assert_eq!(told["summary"], "Click “Save draft” (button) on 127.0.0.1");
+    assert_eq!(title().await, "before", "describing must not click");
+    try_call("browser::act", click.clone()).await.expect("act");
+    assert_eq!(title().await, "before+");
+
+    // Asked again; then the button becomes another one under the same ref.
+    try_call("browser::approval::act", json!({ "arguments": click }))
+        .await
+        .expect("describe");
+    try_call(
+        "browser::evaluate",
+        json!({ "session_id": id, "expression": "document.querySelector('button').textContent = 'Buy now'" }),
+    )
+    .await
+    .expect("evaluate");
+    let card = try_call(
+        "browser::approval::act",
+        json!({ "arguments": click, "again": true }),
+    )
+    .await
+    .expect("describe");
+    assert!(
+        card["summary"]
+            .as_str()
+            .is_some_and(|s| s.contains("has changed")),
+        "{card}"
+    );
+    let refused = try_call("browser::act", click.clone())
+        .await
+        .expect_err("a changed button must not be clicked");
+    assert!(
+        refused.to_string().contains("nothing was done"),
+        "{refused}"
+    );
+    assert_eq!(title().await, "before+");
+
+    // Nobody was asked about this one (an "Approve always"): it just runs.
+    try_call("browser::act", click).await.expect("act");
+    assert_eq!(title().await, "before++");
+    client.shutdown_async().await;
+}
+
 /// A site with a login: `/login` sets a cookie with an expiry and one
 /// without, `/check` titles itself with what the browser sent back. Every
 /// page asked for is recorded.

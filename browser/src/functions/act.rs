@@ -4,7 +4,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
 pub struct ActInput {
     pub session_id: String,
     /// `click`, `hover`, `type`, `select`, `press`, `scroll`, or `drag`.

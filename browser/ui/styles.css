@@ -1620,6 +1620,18 @@
   width: 56px;
   flex-shrink: 0;
 }
+[data-iii-ui="browser"] .br-ui-approval {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  color: var(--color-ink);
+  font-size: 13px;
+}
+[data-iii-ui="browser"] .br-ui-approval-what {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
 [data-iii-ui="browser"] .br-ui-call-head {
   display: flex;
   align-items: center;

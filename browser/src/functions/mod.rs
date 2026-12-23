@@ -3,6 +3,7 @@
 //! registration lives here so `register_all` reads as the product surface.
 
 pub mod act;
+pub mod approval;
 pub mod attach;
 pub mod chromium;
 pub mod clear_data;
@@ -445,6 +446,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
 }
 
 pub fn register_all(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
+    approval::register_all(iii, sessions);
     register_sessions_start(iii, sessions);
     register_sessions_list(iii, sessions);
     register_sessions_stop(iii, sessions);
@@ -762,6 +764,8 @@ fn register_sessions_stop(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         RegisterFunction::new_async(move |req: sessions::StopInput| {
             let sx = sx.clone();
             async move {
+                approval::tab_as_asked(&sx, SESSIONS_STOP_ID, &req.session_id, &req)
+                    .map_err(handler_err)?;
                 let was_running = sx.stop(&req.session_id, "stopped").await;
                 Ok::<_, Error>(sessions::StopOutput {
                     ok: true,
@@ -769,7 +773,8 @@ fn register_sessions_stop(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 })
             }
         })
-        .description(SESSIONS_STOP_DESC),
+        .description(SESSIONS_STOP_DESC)
+        .metadata(approval::described(SESSIONS_STOP_ID)),
     );
 }
 
@@ -1474,13 +1479,57 @@ fn register_act(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let session = get_session(&sx, &req.session_id).await?;
                 ensure_writable(&session, "browser::act")?;
                 session.touch();
+                approval::act_as_asked(&sx, &req)
+                    .await
+                    .map_err(handler_err)?;
                 let detail = perform(&session, &req).await?;
                 session.touch();
                 Ok::<_, Error>(act::ActOutput { ok: true, detail })
             }
         })
-        .description(ACT_DESC),
+        .description(ACT_DESC)
+        .metadata(approval::described(ACT_ID)),
     );
+}
+
+/// The element an action would land on, in the page's own words, for the
+/// person who approves it (`approval`): the ref's, the one at the
+/// coordinates, or the focused one. None when the page names none.
+async fn act_target(session: &Session, req: &act::ActInput) -> Option<approval::Target> {
+    if req.action == "scroll" {
+        return None;
+    }
+    let group = object_group();
+    let found = async {
+        let object = match (&req.r#ref, req.x, req.y) {
+            (Some(r), _, _) => ref_object(session, r, &group).await.ok()?,
+            (None, x, y) => {
+                let expression = match (x, y) {
+                    (Some(x), Some(y)) => format!("document.elementFromPoint({x}, {y})"),
+                    _ => "document.activeElement".to_string(),
+                };
+                let params = cdp_rt::EvaluateParams::builder()
+                    .expression(expression)
+                    .object_group(&group)
+                    .return_by_value(false)
+                    .build()
+                    .ok()?;
+                let at = session.page.execute(params).await.ok()?;
+                at.result.result.object_id.clone()?
+            }
+        };
+        let call = cdp_rt::CallFunctionOnParams::builder()
+            .function_declaration(elements::TARGET_FN)
+            .object_id(object)
+            .return_by_value(true)
+            .build()
+            .ok()?;
+        let answer = session.page.execute(call).await.ok()?;
+        serde_json::from_value(answer.result.result.value.clone()?).ok()
+    }
+    .await;
+    release_group(session, &group).await;
+    found
 }
 
 /// One `browser::act` action; shared with `browser::run`. Page handles the
@@ -3042,6 +3091,8 @@ fn register_clear_data(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let session = get_session(&sx, &req.session_id).await?;
                 ensure_writable(&session, "browser::clear-data")?;
                 session.touch();
+                approval::tab_as_asked(&sx, CLEAR_DATA_ID, &req.session_id, &req)
+                    .map_err(handler_err)?;
                 let mut cleared = Vec::new();
                 if req.cookies.unwrap_or(true) {
                     delete_site_cookies(&session).await?;
@@ -3070,7 +3121,8 @@ fn register_clear_data(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 Ok::<_, Error>(clear_data::ClearDataOutput { ok: true, cleared })
             }
         })
-        .description(CLEAR_DATA_DESC),
+        .description(CLEAR_DATA_DESC)
+        .metadata(approval::described(CLEAR_DATA_ID)),
     );
 }
 
@@ -3089,7 +3141,8 @@ fn register_clear_browser_data(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 })
             }
         })
-        .description(CLEAR_BROWSER_DATA_DESC),
+        .description(CLEAR_BROWSER_DATA_DESC)
+        .metadata(approval::described(CLEAR_BROWSER_DATA_ID)),
     );
 }
 
@@ -3194,7 +3247,8 @@ fn register_download_remove(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 Ok::<_, Error>(downloads::DownloadRemoveOutput { ok: true })
             }
         })
-        .description(DOWNLOAD_REMOVE_DESC),
+        .description(DOWNLOAD_REMOVE_DESC)
+        .metadata(approval::described(DOWNLOAD_REMOVE_ID)),
     );
 }
 
