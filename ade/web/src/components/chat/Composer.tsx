@@ -1630,6 +1630,7 @@ export function Composer({
                   <ModelPicker
                     value={model}
                     options={modelOptions}
+                    harness={harness}
                     openRequest={modelPickerOpenRequest}
                     thinkingLevel={thinkingLevel}
                     onChange={onModelChange}
@@ -1759,6 +1760,7 @@ export function Composer({
                 <ModelPicker
                   value={model}
                   options={modelOptions}
+                  harness={harness}
                   openRequest={modelPickerOpenRequest}
                   thinkingLevel={thinkingLevel}
                   onChange={onModelChange}
@@ -1815,6 +1817,7 @@ export function Composer({
         onOpenChange={setMobileSettingsOpen}
         model={model}
         modelOptions={modelOptions}
+        harness={harness}
         catalogLoading={catalogLoading}
         permissionMode={permissionMode}
         permissionModeLoading={permissionModeLoading}

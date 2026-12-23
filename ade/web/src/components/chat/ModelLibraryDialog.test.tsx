@@ -68,6 +68,7 @@ function render(pinned: PinnedModel[], onPinnedChange = vi.fn()) {
           pinned={pinned}
           thinkingLevel="default"
           onPinnedChange={onPinnedChange}
+          onToggleFavorite={() => {}}
         />
       </TooltipProvider>,
     ),
