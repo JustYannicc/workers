@@ -3353,13 +3353,42 @@ async fn an_untrusted_certificate_opens_no_page() {
     })
     .await
     .expect("the site listens");
+    // `s_server` serves one connection at a time, and Chromium opens spare ones
+    // it says nothing on: only those that speak get through to it.
+    let front = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let shown = front.local_addr().expect("local addr").port();
+    std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        for mut browser in front.incoming().flatten() {
+            std::thread::spawn(move || {
+                let mut hello = [0u8; 8192];
+                let n = browser.read(&mut hello).unwrap_or(0);
+                if n == 0 {
+                    return;
+                }
+                let Ok(mut site) = std::net::TcpStream::connect(("127.0.0.1", port)) else {
+                    return;
+                };
+                let _ = site.write_all(&hello[..n]);
+                let (Ok(mut from), Ok(mut to)) = (site.try_clone(), browser.try_clone()) else {
+                    return;
+                };
+                std::thread::spawn(move || {
+                    let _ = std::io::copy(&mut from, &mut to);
+                    let _ = to.shutdown(std::net::Shutdown::Both);
+                });
+                let _ = std::io::copy(&mut browser, &mut site);
+                let _ = site.shutdown(std::net::Shutdown::Both);
+            });
+        }
+    });
     let client = register_worker(&h.engine_ws, InitOptions::default());
     sleep(Duration::from_millis(500)).await;
     let mut opened = Vec::new();
     for incognito in [false, true] {
         let call = client.call(CallRequest {
             function_id: "browser::sessions::start".into(),
-            payload: json!({ "url": format!("https://localhost:{port}/"), "incognito": incognito }),
+            payload: json!({ "url": format!("https://localhost:{shown}/"), "incognito": incognito }),
             action: None,
             timeout_ms: Some(60_000),
         });
@@ -3370,7 +3399,8 @@ async fn an_untrusted_certificate_opens_no_page() {
     let _ = site.wait();
     client.shutdown_async().await;
     for tab in opened {
-        assert!(!tab["error"].is_null(), "{tab}");
+        let error = tab["error"].as_str().unwrap_or_default();
+        assert!(error.contains("ERR_CERT_"), "{tab}");
     }
 }
 
