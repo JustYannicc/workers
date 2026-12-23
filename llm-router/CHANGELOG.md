@@ -4,6 +4,12 @@
 
 ### Added
 
+- **Reasoning efforts for models whose provider does not list them.** The
+  router ships a model file (`model-manifest.json`) and fills
+  `reasoning_efforts`, `supports_xhigh` and `supports_thinking_off` from it
+  where a provider's row leaves them open, so a Claude model behind a gateway
+  that sends ids and limits only has its effort choices again. What a provider
+  reports always wins, and requests that name no level go out as before.
 - **`router::speak` always reports a duration it can measure.** When a
   provider leaves out `duration_secs`, the router reads it from the returned
   audio's container headers for PCM or float WAV, single-track Ogg Opus
