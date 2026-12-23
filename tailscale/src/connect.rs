@@ -28,23 +28,16 @@ pub const LIST_FN: &str = "connect::services::list";
 /// (https://tailscale.com/kb/1215/oauth-clients, "Setting up an OAuth client").
 const CREDENTIALS_PAGE: &str = "https://console.tailscale.com/admin/settings/trust-credentials";
 
-/// The steps on that page, in the console's words (kb/1215: Credential, OAuth, Generate
-/// credential; kb/1623/trust-credentials: Write is the scope without `:read`, a credential with
-/// `auth_keys` or `devices:core` must have tags, which its keys must carry exactly, and
-/// `policy_file:read` needs `devices:core:read` and `devices:posture_attributes:read`), then
-/// connect's row in its own words (connect's README, client_credentials: the client is linked
-/// as a key would be, its id as the account's user and its secret as the key).
-const CREDENTIALS_HOW: &str = "In the Tailscale admin console open Settings, then Trust credentials, select Credential, then OAuth. Choose Write for auth_keys and devices:core, Read for devices:posture_attributes and policy_file, tag tag:egress, then Generate credential. Enter the client ID and client secret in Connections.";
+/// The steps on that page, in the console's words (docs/features/oauth-clients, "Setting up an
+/// OAuth client"). One scope, `all`: the connected account can do what the person can, and it
+/// "grants all other scopes as well as all device tags" (same page), so no tag has to be picked
+/// and none has to own another. Then connect's own form takes the client's id and secret.
+const CREDENTIALS_HOW: &str = "Open the link, press Credential and choose OAuth. Under scopes tick All, both Read and Write, then press Generate credential. Paste the client ID and the client secret here.";
 
-/// What a token is asked for with. kb/1623 says `policy_file:read` needs `devices:core:read`
-/// (which `devices:core` includes) and `devices:posture_attributes:read` beside it, so a token
-/// asked for with these scopes alone carries all it needs.
-pub const SCOPES: [&str; 4] = [
-    "auth_keys",
-    "devices:core",
-    "devices:posture_attributes:read",
-    "policy_file:read",
-];
+/// What a token is asked for with: everything the client may do. docs/reference/trust-credentials
+/// has `all` as complete access to the tailnet, APIs added later included. A client made with
+/// fewer scopes is refused a token asked for with this one, and connect says so on the row.
+pub const SCOPES: [&str; 1] = ["all"];
 
 /// The service as connect's `ServiceDescription` has it (workers/connect/src/contracts.ts).
 /// Tailscale's token endpoint takes the client's id and secret in the form body

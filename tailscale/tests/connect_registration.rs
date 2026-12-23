@@ -74,13 +74,13 @@ async fn the_exact_description_is_sent_when_connect_serves_registrations() {
             "auth": {
                 "type": "client_credentials",
                 "token_endpoint": "https://api.tailscale.com/api/v2/oauth/token",
-                "scopes": ["auth_keys", "devices:core", "devices:posture_attributes:read", "policy_file:read"],
+                "scopes": ["all"],
                 "auth_method": "post",
                 "read_by": "owner",
             },
             "connecting": { "key_from": {
                 "url": "https://console.tailscale.com/admin/settings/trust-credentials",
-                "how": "In the Tailscale admin console open Settings, then Trust credentials, select Credential, then OAuth. Choose Write for auth_keys and devices:core, Read for devices:posture_attributes and policy_file, tag tag:egress, then Generate credential. Enter the client ID and client secret in Connections.",
+                "how": "Open the link, press Credential and choose OAuth. Under scopes tick All, both Read and Write, then press Generate credential. Paste the client ID and the client secret here.",
             }},
         })
     );

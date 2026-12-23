@@ -281,7 +281,7 @@ async fn a_credential_without_the_auth_keys_scope_says_so() {
     )
     .await;
     assert_coded(&rig, ReasonCode::MissingScopeAuthKeys);
-    assert!(status(&rig).reason.unwrap().contains("auth_keys"));
+    assert!(status(&rig).reason.unwrap().contains("the scope All"));
 }
 
 #[tokio::test]
