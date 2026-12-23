@@ -547,14 +547,14 @@ fn from_an_agent() -> bool {
 }
 
 /// While a tab waits for a person, who may be signing in there, agents neither
-/// read it nor move it: a one-time code stands in plain text. An agent that
-/// asked for the person itself waits for the answer like any other.
+/// read it nor move it: a one-time code stands in plain text. A request that
+/// ran out of time was not answered: the person may still be typing.
 fn not_while_waiting(sessions: &Sessions, id: &str) -> Result<(), Error> {
-    if !sessions.waiting_handoffs(id).is_empty() && from_an_agent() {
+    if sessions.is_the_persons(id) && from_an_agent() {
         return Err(handler_err(format!(
             "session '{id}' is waiting for the person, who may be signing in there: agents cannot \
              read or use it until they have answered. Open a tab of your own with \
-             browser::sessions::start."
+             browser::sessions::start, or ask them again with browser::handoff."
         )));
     }
     Ok(())
@@ -781,7 +781,7 @@ fn register_sessions_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 for tab in &mut out {
                     tab.handoffs = sx.waiting_handoffs(&tab.session_id);
                     // A sign-in's address can hold its code (`not_while_waiting`).
-                    if agent && !tab.handoffs.is_empty() {
+                    if agent && sx.is_the_persons(&tab.session_id) {
                         tab.url = String::new();
                         tab.title = None;
                         tab.favicon = None;
@@ -803,6 +803,7 @@ fn register_sessions_stop(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
             async move {
                 not_while_waiting(&sx, &req.session_id)?;
                 approval::tab_as_asked(&sx, SESSIONS_STOP_ID, &req.session_id, &req)
+                    .await
                     .map_err(handler_err)?;
                 let was_running = sx.stop(&req.session_id, "stopped").await;
                 Ok::<_, Error>(sessions::StopOutput {
@@ -914,6 +915,10 @@ fn register_navigate(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 session.touch();
                 let wait = Duration::from_millis(cfg.clamp_timeout(req.timeout_ms));
                 let _navigation = session.navigation_lock.lock().await;
+                not_while_waiting(&sx, &req.session_id)?;
+                if !from_an_agent() {
+                    sx.person_is_done(&req.session_id);
+                }
                 session.clear_navigation_error();
 
                 let allow_http = cfg.allowed_schemes.iter().any(|s| s == "http");
@@ -1517,6 +1522,13 @@ fn register_act(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let session = get_session(&sx, &req.session_id).await?;
                 ensure_writable(&session, "browser::act")?;
                 session.touch();
+                // No navigation of ours between the check and the input. A
+                // person's own click does not wait for a page to load.
+                let _navigation = match from_an_agent() {
+                    true => Some(session.navigation_lock.lock().await),
+                    false => None,
+                };
+                not_while_waiting(&sx, &req.session_id)?;
                 approval::act_as_asked(&sx, &req)
                     .await
                     .map_err(handler_err)?;
@@ -1537,17 +1549,20 @@ async fn act_target(session: &Session, req: &act::ActInput) -> Option<approval::
     if req.action == "scroll" {
         return None;
     }
+    // Where `perform_in` sends it: a key press goes to the focused element
+    // whatever else is given, and so does text without a ref.
+    let r = req.r#ref.as_deref().filter(|_| req.action != "press");
+    let point = match (req.x, req.y) {
+        (Some(x), Some(y)) if !matches!(req.action.as_str(), "press" | "type") => Some((x, y)),
+        _ => None,
+    };
     let group = object_group();
     let found = async {
-        let object = match (&req.r#ref, req.x, req.y) {
-            (Some(r), _, _) => ref_object(session, r, &group).await.ok()?,
-            (None, x, y) => {
-                let expression = match (x, y) {
-                    (Some(x), Some(y)) => format!("document.elementFromPoint({x}, {y})"),
-                    _ => "document.activeElement".to_string(),
-                };
+        let object = match (r, point) {
+            (Some(r), _) => ref_object(session, r, &group).await.ok()?,
+            (None, point) => {
                 let params = cdp_rt::EvaluateParams::builder()
-                    .expression(expression)
+                    .expression(elements::landing_script(point))
                     .object_group(&group)
                     .return_by_value(false)
                     .build()
@@ -1556,6 +1571,15 @@ async fn act_target(session: &Session, req: &act::ActInput) -> Option<approval::
                 at.result.result.object_id.clone()?
             }
         };
+        let node = session
+            .page
+            .execute(
+                cdp_dom::DescribeNodeParams::builder()
+                    .object_id(object.clone())
+                    .build(),
+            )
+            .await
+            .ok()?;
         let call = cdp_rt::CallFunctionOnParams::builder()
             .function_declaration(elements::TARGET_FN)
             .object_id(object)
@@ -1563,7 +1587,10 @@ async fn act_target(session: &Session, req: &act::ActInput) -> Option<approval::
             .build()
             .ok()?;
         let answer = session.page.execute(call).await.ok()?;
-        serde_json::from_value(answer.result.result.value.clone()?).ok()
+        let mut target: approval::Target =
+            serde_json::from_value(answer.result.result.value.clone()?).ok()?;
+        target.node = Some(*node.node.backend_node_id.inner());
+        Some(target)
     }
     .await;
     release_group(session, &group).await;
@@ -2224,7 +2251,12 @@ fn register_handoff(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         RegisterFunction::new_async(move |req: handoff::HandoffInput| {
             let sx = sx.clone();
             async move {
-                let session = get_session(&sx, &req.session_id).await?;
+                // An agent may ask again where a request ran out of time, not
+                // beside one that waits.
+                if !sx.waiting_handoffs(&req.session_id).is_empty() {
+                    not_while_waiting(&sx, &req.session_id)?;
+                }
+                let session = sx.activate(&req.session_id).await.map_err(handler_err)?;
                 session.touch();
                 let cfg = sx.config.load_full();
                 let wait = Duration::from_millis(cfg.clamp_timeout(req.timeout_ms));
@@ -2268,6 +2300,10 @@ fn register_handoff(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 if via != "confirm_call" && confirm_rx.try_recv().is_ok() {
                     via = "confirm_call";
                 }
+                match via {
+                    "timeout" => sx.went_unanswered(&req.session_id),
+                    _ => sx.person_is_done(&req.session_id),
+                }
                 sx.emitter
                     .emit(
                         EventKind::HandoffResolved,
@@ -2289,7 +2325,11 @@ fn register_handoff(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     .await;
                 }
                 session.touch();
-                let url = session.page.url().await.ok().flatten().unwrap_or_default();
+                let url = match via {
+                    // The person may still be typing there.
+                    "timeout" if from_an_agent() => String::new(),
+                    _ => session.page.url().await.ok().flatten().unwrap_or_default(),
+                };
                 Ok::<_, Error>(handoff::HandoffOutput {
                     confirmed: via == "confirm_call" || via == "in_page",
                     handoff_id,
@@ -3138,7 +3178,9 @@ fn register_clear_data(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let session = get_session(&sx, &req.session_id).await?;
                 ensure_writable(&session, "browser::clear-data")?;
                 session.touch();
+                let _navigation = session.navigation_lock.lock().await;
                 approval::tab_as_asked(&sx, CLEAR_DATA_ID, &req.session_id, &req)
+                    .await
                     .map_err(handler_err)?;
                 let mut cleared = Vec::new();
                 if req.cookies.unwrap_or(true) {
@@ -3180,6 +3222,12 @@ fn register_clear_browser_data(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         RegisterFunction::new_async(move |_req: clear_data::ClearBrowserDataInput| {
             let sx = sx.clone();
             async move {
+                if from_an_agent() && sx.any_tab_is_the_persons() {
+                    return Err(handler_err(
+                        "a tab is waiting for the person, who may be signing in there: this would \
+                         close it. Try again once they have answered.",
+                    ));
+                }
                 let closed_pages = sx.clear_browser_data().await.map_err(handler_err)?;
                 Ok::<_, Error>(clear_data::ClearBrowserDataOutput {
                     ok: true,

@@ -11,7 +11,7 @@
 use std::sync::Arc;
 
 use iii_sdk::errors::Error;
-use iii_sdk::{IIIClient, RegisterFunction};
+use iii_sdk::{CallRequest, IIIClient, RegisterFunction};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -65,6 +65,10 @@ pub struct DescribeOutput {
 pub struct Target {
     pub role: String,
     pub name: String,
+    /// The browser's id of the node, so another element of the same name is
+    /// not taken for it.
+    #[serde(skip)]
+    pub node: Option<i64>,
 }
 
 /// What a person was told about one call.
@@ -95,9 +99,23 @@ impl AskedCalls {
             .find_map(|(known, asked)| (known == call).then_some(asked))
     }
 
-    fn take(&mut self, call: &str) -> Option<Asked> {
-        let at = self.0.iter().rposition(|(known, _)| known == call)?;
-        Some(self.0.remove(at).1)
+    /// Whether the call still does what was said, or None when nobody was
+    /// asked, as far as is known here. Which of several questions was answered
+    /// is not known either, so all of them must hold; then one is used up. If
+    /// one does not, none is worth anything any more.
+    fn settle(&mut self, call: &str, now: Option<&Asked>) -> Option<bool> {
+        let first = self.0.iter().position(|(known, _)| known == call)?;
+        let hold = self
+            .0
+            .iter()
+            .filter(|(known, _)| known == call)
+            .all(|(_, asked)| Some(asked) == now);
+        if hold {
+            self.0.remove(first);
+        } else {
+            self.0.retain(|(known, _)| known != call);
+        }
+        Some(hold)
     }
 }
 
@@ -143,7 +161,12 @@ fn plain(text: &str, most: usize) -> String {
         .collect::<Vec<_>>()
         .join(" ")
         // The name stands in these quotes: it cannot close them itself.
-        .replace(['"', '“', '”'], "'");
+        .replace(
+            [
+                '"', '“', '”', '„', '‟', '″', '‶', '❝', '❞', '〝', '〞', '＂', '«', '»',
+            ],
+            "'",
+        );
     if line.chars().count() <= most {
         return line;
     }
@@ -153,7 +176,8 @@ fn plain(text: &str, most: usize) -> String {
 /// The site a tab is on, from the browser. A long host keeps its end, which
 /// says whose site it is.
 fn site(url: &str) -> String {
-    let parsed = url::Url::parse(url).ok();
+    // A page made by a page belongs to the site that made it.
+    let parsed = url::Url::parse(url.strip_prefix("blob:").unwrap_or(url)).ok();
     if parsed.as_ref().is_some_and(|url| url.scheme() == "file") {
         return "a file of this computer".to_string();
     }
@@ -180,7 +204,9 @@ fn act_summary(req: &ActInput, asked: &Asked) -> String {
                 .find(|role| **role == target.role)
                 .unwrap_or(&"element");
             let name = plain(&target.name, NAME_CHARS);
-            if name.is_empty() {
+            if *role == "frame" {
+                "something inside a frame, which can't be checked,".to_string()
+            } else if name.is_empty() {
                 format!("a {role} without a name")
             } else {
                 format!("“{name}” ({role})")
@@ -199,7 +225,11 @@ fn act_summary(req: &ActInput, asked: &Asked) -> String {
             "Press {} in {element}",
             plain(req.key.as_deref().unwrap_or_default(), 20)
         ),
-        "drag" => format!("Drag {element}"),
+        "drag" => format!(
+            "Drag {element} to the point ({:.0}, {:.0})",
+            req.x2.unwrap_or_default(),
+            req.y2.unwrap_or_default()
+        ),
         "hover" => format!("Point at {element}"),
         "scroll" => "Scroll".to_string(),
         _ => "Do something unknown".to_string(),
@@ -221,22 +251,34 @@ fn read<T: serde::de::DeserializeOwned>(arguments: &Value) -> Result<T, String> 
         .map_err(|_| "these are not the function's arguments".to_string())
 }
 
+/// The tab's address as the browser has it now; the recorded one, which can
+/// lag behind a navigation, only while the tab sleeps.
+async fn address(sessions: &Sessions, session_id: &str) -> Option<String> {
+    let recorded = sessions.tab(session_id)?.url();
+    match sessions.get(session_id) {
+        Some(session) => session.page.url().await.ok().flatten(),
+        None => Some(recorded),
+    }
+}
+
 /// What a call on a whole tab would act on now: its address alone.
-fn whole_tab(sessions: &Sessions, session_id: &str) -> Option<Asked> {
+async fn whole_tab(sessions: &Sessions, session_id: &str) -> Option<Asked> {
     Some(Asked {
-        url: sessions.tab(session_id)?.url(),
+        url: address(sessions, session_id).await?,
         target: None,
     })
 }
 
-/// What the call would act on now. A sleeping tab is not woken.
+/// What the call would act on now; None while the page is changing. A
+/// sleeping tab is not woken.
 async fn now(sessions: &Sessions, req: &ActInput) -> Option<Asked> {
-    let url = sessions.tab(&req.session_id)?.url();
+    let url = address(sessions, &req.session_id).await?;
     let target = match sessions.get(&req.session_id) {
         Some(session) => super::act_target(&session, req).await,
         None => None,
     };
-    Some(Asked { url, target })
+    let still = address(sessions, &req.session_id).await?;
+    (url == still).then_some(Asked { url, target })
 }
 
 /// Say what a call would do now and keep it, or, asked `again`, say it only
@@ -249,7 +291,7 @@ fn say(
     line: impl Fn(&Asked) -> String,
 ) -> String {
     let Some(current) = current else {
-        return "Nothing: this tab is closed.".to_string();
+        return "Nothing to act on: this tab is closed or still loading.".to_string();
     };
     let mut asked = sessions.asked.lock().unwrap_or_else(|p| p.into_inner());
     if again {
@@ -280,14 +322,14 @@ async fn describe(
         }
         super::SESSIONS_STOP_ID => {
             let req: StopInput = read(arguments)?;
-            let current = whole_tab(sessions, &req.session_id);
+            let current = whole_tab(sessions, &req.session_id).await;
             say(sessions, again, key(function_id, &req), current, |asked| {
                 format!("Close the tab on {}", site(&asked.url))
             })
         }
         super::CLEAR_DATA_ID => {
             let req: ClearDataInput = read(arguments)?;
-            let current = whole_tab(sessions, &req.session_id);
+            let current = whole_tab(sessions, &req.session_id).await;
             say(sessions, again, key(function_id, &req), current, |asked| {
                 format!("Sign out of {} and delete what it stored", site(&asked.url))
             })
@@ -299,45 +341,93 @@ async fn describe(
     })
 }
 
-/// Refuse a call somebody approved when it is no longer what they were told.
-/// A call nobody was asked about passes.
+/// An agent's action does what the person who approved it was told, or
+/// nothing. Everybody else acts for themselves.
 pub async fn act_as_asked(sessions: &Sessions, req: &ActInput) -> Result<(), String> {
-    match taken(sessions, &key(super::ACT_ID, req)) {
-        Some(before) => unchanged(&before, now(sessions, req).await),
-        None => Ok(()),
+    if !super::from_an_agent() {
+        return Ok(());
     }
+    let current = now(sessions, req).await;
+    as_asked(sessions, super::ACT_ID, req, current).await
 }
 
 /// The same for a call on a whole tab.
-pub fn tab_as_asked(
+pub async fn tab_as_asked(
     sessions: &Sessions,
     function_id: &str,
     session_id: &str,
     req: &impl Serialize,
 ) -> Result<(), String> {
-    match taken(sessions, &key(function_id, req)) {
-        Some(before) => unchanged(&before, whole_tab(sessions, session_id)),
-        None => Ok(()),
+    if !super::from_an_agent() {
+        return Ok(());
     }
+    let current = whole_tab(sessions, session_id).await;
+    as_asked(sessions, function_id, req, current).await
 }
 
-fn taken(sessions: &Sessions, call: &str) -> Option<Asked> {
-    sessions
+async fn as_asked(
+    sessions: &Sessions,
+    function_id: &str,
+    req: &impl Serialize,
+    current: Option<Asked>,
+) -> Result<(), String> {
+    let settled = sessions
         .asked
         .lock()
         .unwrap_or_else(|p| p.into_inner())
-        .take(call)
+        .settle(&key(function_id, req), current.as_ref());
+    match settled {
+        Some(true) => Ok(()),
+        Some(false) => Err(
+            "nothing was done: the page is no longer the one the person was asked about. Re-read \
+             it (browser::elements or browser::snapshot) and ask again."
+                .to_string(),
+        ),
+        // Nobody had to be asked, or what they were told is lost (a restart,
+        // too many questions): only the gate can tell.
+        None => nobody_had_to_be_asked(&sessions.iii, function_id, req).await,
+    }
 }
 
-fn unchanged(before: &Asked, current: Option<Asked>) -> Result<(), String> {
-    if current.as_ref() == Some(before) {
-        return Ok(());
+/// Ask the approval gate whether this call goes on without a person: its
+/// rules allow it, or they chose "Approve always". Without a gate nobody is
+/// ever asked.
+async fn nobody_had_to_be_asked(
+    iii: &IIIClient,
+    function_id: &str,
+    req: &impl Serialize,
+) -> Result<(), String> {
+    let chat = iii_sdk::current_invocation()
+        .and_then(|call| call.metadata)
+        .and_then(|metadata| Some(metadata.get("__harness_session")?.as_str()?.to_string()))
+        .unwrap_or_else(|| "browser-without-a-chat".to_string());
+    let namespace = std::env::var("III_NAMESPACE")
+        .ok()
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "default".to_string());
+    let answer = iii
+        .call(CallRequest {
+            function_id: "approval::evaluate".to_string(),
+            payload: json!({
+                "session_id": chat,
+                "function_id": function_id,
+                "namespace": namespace,
+                "implicit_namespace": namespace,
+                "arguments": req,
+            }),
+            action: None,
+            timeout_ms: Some(5_000),
+        })
+        .await;
+    match answer {
+        Ok(answer) if answer.get("verdict").and_then(Value::as_str) == Some("allow") => Ok(()),
+        Err(Error::Remote { code, .. }) if code == "function_not_found" => Ok(()),
+        _ => Err(
+            "nothing was done: iii no longer knows what the person was told about this call. Ask \
+             again."
+                .to_string(),
+        ),
     }
-    Err(
-        "nothing was done: the page is no longer the one the person was asked about. Re-read it \
-         (browser::elements or browser::snapshot) and ask again."
-            .to_string(),
-    )
 }
 
 fn downloaded_file(sessions: &Sessions, arguments: &Value) -> String {
@@ -396,6 +486,7 @@ mod tests {
             target: Some(Target {
                 role: "button".into(),
                 name: name.into(),
+                node: Some(7),
             }),
         }
     }
@@ -447,20 +538,54 @@ mod tests {
     }
 
     #[test]
-    fn each_question_is_used_once_the_newest_first() {
+    fn a_call_runs_only_while_every_question_about_it_holds() {
         let mut calls = AskedCalls::default();
         let call = key("browser::act", &click());
-        calls.put(call.clone(), asked("https://a.example/", "One"));
-        calls.put(call.clone(), asked("https://a.example/", "Two"));
-        assert_eq!(calls.get(&call), Some(&asked("https://a.example/", "Two")));
-        assert_eq!(calls.take(&call), Some(asked("https://a.example/", "Two")));
-        assert_eq!(calls.take(&call), Some(asked("https://a.example/", "One")));
-        assert_eq!(calls.take(&call), None);
+        let (draft, buy) = (
+            asked("https://a.example/", "Save draft"),
+            asked("https://a.example/", "Buy now"),
+        );
+        assert_eq!(calls.settle(&call, Some(&draft)), None);
+        // The same click held twice: each yes uses up one question.
+        calls.put(call.clone(), draft.clone());
+        calls.put(call.clone(), draft.clone());
+        assert_eq!(calls.settle(&call, Some(&draft)), Some(true));
+        assert_eq!(calls.settle(&call, Some(&draft)), Some(true));
+        assert_eq!(calls.settle(&call, Some(&draft)), None);
+        // Held again after the button changed: a yes may mean either card.
+        calls.put(call.clone(), draft.clone());
+        calls.put(call.clone(), buy.clone());
+        assert_eq!(calls.get(&call), Some(&buy));
+        assert_eq!(calls.settle(&call, Some(&buy)), Some(false));
+        assert_eq!(calls.settle(&call, Some(&buy)), None);
+        // The page was changing, or another element has the same name.
+        calls.put(call.clone(), draft.clone());
+        assert_eq!(calls.settle(&call, None), Some(false));
+        calls.put(call.clone(), draft.clone());
+        let mut twin = draft;
+        twin.target.as_mut().unwrap().node = Some(8);
+        assert_eq!(calls.settle(&call, Some(&twin)), Some(false));
+    }
+
+    #[test]
+    fn old_questions_go_first() {
+        let mut calls = AskedCalls::default();
         for n in 0..100 {
             calls.put(n.to_string(), asked("https://a.example/", "x"));
         }
         assert_eq!(calls.0.len(), MOST_ASKED);
         assert!(calls.get("99").is_some() && calls.get("0").is_none());
+    }
+
+    #[test]
+    fn what_cannot_be_checked_is_said() {
+        let mut card = asked("blob:https://shop.example/1-2", "Pay ＂now❞ on bank");
+        assert_eq!(
+            act_summary(&click(), &card),
+            "Click “Pay 'now' on bank” (button) on shop.example"
+        );
+        card.target.as_mut().unwrap().role = "frame".into();
+        assert!(act_summary(&click(), &card).contains("can't be checked"));
     }
 
     #[test]

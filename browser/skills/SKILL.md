@@ -75,8 +75,8 @@ on navigation; re-snapshot before acting after any page change.
   and wakes on the next call, so keep using the same session_id instead of
   opening new ones. Work in a tab you opened yourself; take over one that is
   already open only when asked to, since it may be the person's. While a tab
-  waits for a person (`handoffs` in `browser::sessions::list`), agents cannot
-  read or use it. `read_only: true` opens an inspection-only tab. `ttl_ms`
+  waits for a person (`handoffs` in `browser::sessions::list`), and for 15
+  minutes after a request nobody answered, agents cannot read or use it. `read_only: true` opens an inspection-only tab. `ttl_ms`
   gives the tab a lifetime. `incognito: true` opens a PRIVATE tab: its own
   browser context, no shared logins, nothing saved to disk, no history, and
   inactivity closes it for good — use it when a login must not be kept.
