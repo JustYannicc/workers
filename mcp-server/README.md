@@ -454,10 +454,10 @@ III_ENGINE_HTTP_URL=http://127.0.0.1:3111/mcp \
 The BDD harness connects straight to the engine, so it runs in the mode
 `III_MCP_DANGEROUSLY_RUN_WITHOUT_RBAC` would select.
 
-## Restricted reads
+## Restricted mode
 
-Use `--restricted seed.yaml --bundle-sha256 <digest>` on Unix for a coding client that should only make
-synchronous reads. This is an alternative transport in the same binary.
+Use `--restricted seed.yaml --bundle-sha256 <digest>` on Unix for a coding client that should only
+reach the functions you list, reads unless you say otherwise. This is an alternative transport in the same binary.
 It binds `127.0.0.1` at the specified port, accepts JSON responses over
 Streamable HTTP at `/mcp` and never registers the usual http routes or
 observer sink. Keep the listener private. Without `public_host`, Host must
@@ -483,9 +483,20 @@ clients_function: accounts::active-clients
 guard_function: policy::check
 reads:
   "books::list": books
+calls:  # optional
+  "books::add": books
+call_timeout_secs: 60  # optional, 1 to 600, 15 by default
 hints:
   library: ["books::list"]
 ```
+
+`reads` holds functions whose own registration marks them as a read. `calls`
+holds the ones you offer on your own word: a function that changes
+something, or a read whose worker sets no mark. Both take exact ids with the
+expected worker name, and an id can be in only one of them. The guard and the
+approval gate decide on every call from either map. `search` and `describe`
+say `read_only: true` for a function marked so. With any `calls`, the `call`
+tool no longer carries the read-only hint, so a client can ask its user first.
 
 Give each client a different cryptographically random 32-byte bearer,
 encoded as 64 lowercase hex characters. Keep it in the client's credential
@@ -495,18 +506,24 @@ returns `{clients: [{id, digest}]}` for active clients only. The digest is
 the lowercase SHA-256 hex string of the ASCII bearer. Authentication runs
 on every request, including DELETE. A session belongs to the client id and
 digest that opened it. Revocation takes effect on the next fresh lookup (three-second timeout).
-In-flight reads can complete. An unavailable client list refuses access.
+In-flight calls can complete. An unavailable client list refuses access.
 Concurrent authentication attempts share a single lookup. Each account
 can occupy at most half the shared session limit, rounded up, and 16 of
-32 simultaneous requests. Two busy accounts can fill either pool. Apply
+128 simultaneous requests. A call keeps its place until it ends, up to
+`call_timeout_secs`, even when the client hangs up: a change under way is not
+undone by that. Past a limit a request gets 429. Apply
 connection and rate limits at the trusted proxy as well.
-The audit log records the account id, tool, known function id and outcome.
+The audit log records the account id, tool, known function id and outcome. A
+call has a line before it starts and one at its end, so a change under way when
+the server is stopped is on record. On Ctrl-C or SIGTERM the server takes no new
+requests and waits for those under way, up to `call_timeout_secs` and 40 seconds
+for the checks before a call; a supervisor that kills it earlier cuts them short.
 Policies see an opaque per-session id. Use non-sensitive account ids.
 
 Clients may have an optional `functions` list of up to 256 exact function ids.
 For example, `functions: ["books::list"]` restricts a client to that one
-read if the operator also included it in `reads`. Omitting the field keeps
-the full operator list for legacy clients. An empty list permits no reads.
+function if the operator also included it in `reads` or `calls`. Omitting the field keeps
+the full operator list for legacy clients. An empty list permits nothing.
 Each id must match `^[a-z0-9][a-z0-9_-]*(::[a-z0-9][a-z0-9_-]*)+$` and
 be at most 128 characters. A malformed list or an unsupported `scope`
 field refuses authentication for that client.
@@ -530,25 +547,46 @@ these limits. Keep restricted records out of any legacy store that
 could drop the field on rollback. Never remove a restriction in place.
 
 Restricted mode requires rbac-proxy even in local development. Give the
-worker only exact `allowed_functions` for the reads, both configured
+worker only exact `allowed_functions` for the reads and calls, both configured
 functions, `engine::functions::info`, `engine::observers::list`,
 `harness::hook::on-pre-call`, `approval::gate`, `approval::evaluate`
 and `directory::search_functions`. Keep `expose_functions` empty, scope the grants to
-the default namespace, and disable function registration. The read map pairs
-each exact function id with its expected worker name. At call time the
-function must also have `metadata.read_only: true`, be model-visible,
-and have no `on_behalf` or `returns_credential` marker. Only include
-trusted reads whose output is safe for the client. A content filter cannot
-detect arbitrary secrets in free text or prevent indirect calls made by
-an allowed function. Keep raw dispatch, credential access and administrative
-functions out of both lists.
+the default namespace, and disable function registration. Each map pairs
+an exact function id with its expected worker name. At call time every
+function must be model-visible, neither internal nor private, and have no
+`returns_credential` marker. One in `reads` must also have
+`metadata.read_only: true` and no `on_behalf` marker. Only include
+functions whose output is safe for the client. Keep raw dispatch, credential
+access and administrative functions out of all lists. No `approval::` function
+can be in `calls`: a client must never decide on its own calls.
+
+In an answer, `[withheld]` replaces the value of a field named like a credential
+(`token`, `password`, `api_key` and similar), the `value` beside a `name`, `key`
+or `header` that names one, a bearer token of eight characters or more, what
+follows `Authorization: Basic` or a cookie's name in a header line, and a private
+key. JSON text inside a string is searched the same way, also after other words
+or line by line, and an object that held a credential is written anew, with its
+fields sorted. A private key whose end
+is not in the same string withholds the whole answer. This is a backstop: it
+cannot detect arbitrary secrets in free text, a token that is a field's name or
+stands apart from the word `Bearer`, a header given as a list of two strings, or
+prevent indirect calls made by an allowed
+function. An input to a read is refused when it holds a credential,
+and any input when it holds a `secret://` or `env://` reference, which a worker
+would resolve.
+
+A failed call returns the function's own error code and message, with the same
+replacements. A worker can put a path or a host name in its message. For a function in `calls` it also says that the call may have
+run or may still run. A lost answer does not mean that nothing happened, and when
+the connection to the engine drops just before a call is sent, the SDK sends it
+after reconnecting, even if the client was told by then that it timed out.
 
 This mode supports a specific two-hook policy. The guard must observe
 `harness::hook::on-pre-call` ahead of `approval::gate`, both active,
 unfiltered, fail-closed, for every session and function. Any additional
-pre-call observer visible through the proxy stops reads. The guard accepts
+pre-call observer visible through the proxy stops every call. The guard accepts
 `{session_id, call: {function_id, namespace}}` and must return
-`{decision: "continue"}` without mutations. Each read, including a
+`{decision: "continue"}` without mutations. Each call, including a
 directory or schema lookup, then needs `approval::evaluate` to return
 `{verdict: "allow"}` for that session, function and arguments. An approval
 requirement refuses the call without opening a pending approval. A missing
@@ -556,6 +594,16 @@ hook or unexpected response refuses the call as well. The startup log
 and the authenticated JSON-RPC method `mcp::status` report whether the
 expected hooks are active. This checks registrations only. The method
 requires a session and registers no engine function.
+
+A client is told why the guard refused when it answers `{decision: "deny",
+reason}`, for example which limit was reached and when it resets. Keep
+private details out of the reason. It becomes one line without control
+characters, and the whole refusal has at most 500 characters. A reason that
+contains `Bearer ` in any letter case, `secret://`, the header of a PEM,
+OpenPGP, SSH2 or PuTTY private key or the client's own bearer is replaced by
+the general refusal. This is only a backstop. The guard is also asked about
+the directory and schema lookups behind a read, so the reason can name one
+of those functions.
 
 Supply the expected lowercase SHA-256 from a trusted launch configuration
 outside the bundle. Add `--check-bundle` to verify offline. The worker hashes
@@ -566,7 +614,7 @@ A checksum cannot protect against someone who can replace the verifier itself.
 
 The bundle contains `mcp-server` (up to 256 MiB), `seed.yaml` (4 MiB) and
 `skills/` with up to 1,024 worker directories. Each worker in that folder
-must occur in the read map and contain only `SKILL.md` (64 KiB). Worker
+must occur in one of the two maps and contain only `SKILL.md` (64 KiB). Worker
 names use ASCII letters, digits, hyphens and underscores. The policy path
 must not traverse symlinks or contain `..`. To compute the digest at build
 time, hash the following UTF-8 records in order, each ending in one LF.

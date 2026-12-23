@@ -1,6 +1,7 @@
-//! An opt-in read-only transport. The client bearer terminates here, before
+//! An opt-in transport for exactly the functions an operator lists. The client bearer terminates here, before
 //! any engine request. The normal gateway and observer routes are never
 //! registered in this mode.
+mod credentials;
 mod grant;
 mod skills;
 #[cfg(test)]
@@ -42,9 +43,30 @@ struct Policy {
     clients_function: String,
     guard_function: String,
     // Exact function id -> expected worker name. No wildcard grants.
+    // A read must also be marked as one in its own registration.
+    #[serde(default)]
     reads: BTreeMap<String, String>,
+    // Offered on the operator's word alone, writes among them.
+    #[serde(default)]
+    calls: BTreeMap<String, String>,
+    #[serde(default = "default_call_timeout_secs")]
+    call_timeout_secs: u64,
     #[serde(default)]
     hints: BTreeMap<String, Vec<String>>,
+}
+
+fn default_call_timeout_secs() -> u64 {
+    15
+}
+
+impl Policy {
+    fn owner(&self, id: &str) -> Option<&String> {
+        self.reads.get(id).or_else(|| self.calls.get(id))
+    }
+
+    fn offered(&self) -> impl Iterator<Item = (&String, &String)> {
+        self.reads.iter().chain(&self.calls)
+    }
 }
 
 #[derive(PartialEq, Eq)]
@@ -58,7 +80,7 @@ struct Server<B> {
     policy: Policy,
     sessions: Mutex<HashMap<String, (Principal, Instant)>>,
     authentication: Mutex<Option<(Instant, Arc<Value>)>>,
-    requests: tokio::sync::Semaphore,
+    requests: Arc<tokio::sync::Semaphore>,
     accounts: Mutex<HashMap<String, std::sync::Weak<tokio::sync::Semaphore>>>,
     idle: Duration,
     limit: usize,
@@ -208,7 +230,10 @@ async fn endpoint<B: Bus + 'static>(
             slots
         })
     };
-    let (Ok(_local), Ok(_global)) = (account.try_acquire(), server.requests.try_acquire()) else {
+    let (Ok(local), Ok(global)) = (
+        account.try_acquire_owned(),
+        server.requests.clone().try_acquire_owned(),
+    ) else {
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     };
     let bytes =
@@ -273,9 +298,9 @@ async fn endpoint<B: Bus + 'static>(
         tracing::info!(client_id=%principal.id,"restricted MCP session opened");
         sessions.insert(sid.clone(), (principal, Instant::now()));
         let instructions = if grant.offers_skills() {
-            "Search for available reads, describe an exact id before calling, and use skills for worker guidance. Refusals are final. Never supply credentials."
+            "Search for available functions, describe an exact id before calling, and use skills for worker guidance. A refusal is final unless it says when to try again. Never supply credentials."
         } else {
-            "Search for available reads and describe an exact id before calling. Refusals are final. Never supply credentials."
+            "Search for available functions and describe an exact id before calling. A refusal is final unless it says when to try again. Never supply credentials."
         };
         return ([(SESSION_HEADER,sid)],Json(json_rpc_success(id,json!({
             "protocolVersion":PROTOCOL_VERSION,"capabilities":{"tools":{}},
@@ -291,42 +316,24 @@ async fn endpoint<B: Bus + 'static>(
     let value = match rpc.method.as_str() {
         "ping" => json!({}),
         "mcp::status" => tools::status(server.bus.as_ref(), &server.policy).await,
-        "tools/list" => tools::list(&grant),
+        "tools/list" => tools::list(&server.policy, &grant),
         "tools/call" => {
-            let result = tools::run(
-                server.bus.as_ref(),
-                &server.policy,
-                &grant,
-                &session,
-                &rpc.params,
-            )
-            .await;
-            let (text, error) = match result {
-                Ok(value) if !tools::sensitive(&value) => {
-                    let text = value.to_string();
-                    if text.contains(token) {
-                        ("Sensitive result withheld.".to_string(), true)
-                    } else if text.len() > 100_000 {
-                        ("Result too large. Narrow the read.".to_string(), true)
-                    } else {
-                        (text, false)
-                    }
+            // A client that hangs up ends its request, not a change already
+            // under way. So the call has a task of its own, which keeps its
+            // place among the limits and writes the audit line at its end.
+            let task = tokio::spawn({
+                let (server, token) = (server.clone(), token.to_owned());
+                async move {
+                    let answer = answer(&server, &principal, &grant, &session, &rpc.params, &token);
+                    let answer = answer.await;
+                    drop((local, global));
+                    answer
                 }
-                Ok(_) => ("Sensitive result withheld.".to_string(), true),
-                Err(reason) => (reason.to_string(), true),
-            };
-            // Only the operator-supplied account id and manifest ids are
-            // safe to log. Unknown names and arbitrary input stay out.
-            let tool = rpc.params["name"]
-                .as_str()
-                .filter(|name| matches!(*name, "search" | "describe" | "skills" | "call"))
-                .unwrap_or("unknown");
-            let function = rpc.params["arguments"]["function_id"]
-                .as_str()
-                .filter(|id| server.policy.reads.contains_key(*id))
-                .unwrap_or_default();
-            tracing::info!(client_id=%principal.id,tool,function,error,"restricted tool request");
-            json!({"content":[{"type":"text","text":text}],"isError":error})
+            });
+            match task.await {
+                Ok(value) => value,
+                Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+            }
         }
         _ => {
             return Json(json_rpc_error(
@@ -339,6 +346,78 @@ async fn endpoint<B: Bus + 'static>(
     };
     Json(json_rpc_success(id, value)).into_response()
 }
+
+/// The result of one tool, as a client may see it, with its audit line.
+async fn answer<B: Bus>(
+    server: &Server<B>,
+    principal: &Principal,
+    grant: &Grant,
+    session: &str,
+    params: &Value,
+    token: &str,
+) -> Value {
+    let id = params["arguments"]["function_id"].as_str();
+    // Only the operator-supplied account id and manifest ids are safe to
+    // log. Unknown names and arbitrary input stay out.
+    let tool = params["name"]
+        .as_str()
+        .filter(|name| matches!(*name, "search" | "describe" | "skills" | "call"))
+        .unwrap_or("unknown");
+    let function = id
+        .filter(|id| server.policy.owner(id).is_some())
+        .unwrap_or_default();
+    // Before it runs too: a server that is stopped meanwhile writes no second line.
+    if tool == "call" {
+        tracing::info!(client_id=%principal.id,tool,function,"restricted call started");
+    }
+    let result = tools::run(server.bus.as_ref(), &server.policy, grant, session, params).await;
+    // Without its answer, a change must not look like one that failed.
+    let called = params["name"] == "call";
+    let changed = called && id.is_some_and(|id| server.policy.calls.contains_key(id));
+    let withheld = |what: &str| {
+        let ran = if changed { "It ran. " } else { "" };
+        (format!("{ran}{what}"), true)
+    };
+    let (text, error) = match result {
+        // Far too large already, so it is not searched for credentials first.
+        Ok(value) if value.to_string().len() > 10 * MOST_TEXT => {
+            withheld("Result too large. Ask for less.")
+        }
+        Ok(value) => {
+            // Schemas and instructions name fields such as `password`.
+            let value = if called {
+                credentials::redact(value)
+            } else {
+                Some(value)
+            };
+            match value.map(|value| value.to_string()) {
+                Some(text) if text.contains(token) => withheld("Sensitive result withheld."),
+                Some(text) if text.len() > MOST_TEXT => withheld("Result too large. Ask for less."),
+                Some(text) => (text, false),
+                None => withheld("Sensitive result withheld."),
+            }
+        }
+        // The reason can hold words of the guard or the function. Cut them
+        // last, so that no part of the bearer is left.
+        Err(reason) if reason.contains(token) => {
+            let known = [tools::MAY_HAVE_RUN, tools::FAILED];
+            let said = known.into_iter().find(|said| reason.starts_with(said));
+            (said.unwrap_or(tools::DENIED).to_string(), true)
+        }
+        Err(reason) => (reason.chars().take(500).collect(), true),
+    };
+    tracing::info!(client_id=%principal.id,tool,function,error,"restricted tool request");
+    json!({"content":[{"type":"text","text":text}],"isError":error})
+}
+
+/// The longest answer a client gets, in bytes.
+const MOST_TEXT: usize = 100_000;
+
+/// Requests at once. A call can take minutes: room for eight busy accounts.
+const REQUESTS: u32 = 128;
+
+/// What the lookups and policy checks before a call can take at most.
+const CHECKS: Duration = Duration::from_secs(40);
 
 /// Only the verified, in-memory snapshot can be served.
 pub struct Bundle(Policy);
@@ -353,10 +432,13 @@ pub fn verify_bundle(cfg: &McpConfig, path: &Path, digest: &str) -> anyhow::Resu
             && policy.guard_function != "approval::evaluate"
             && !policy.guard_function.is_empty()
             && !policy.clients_function.is_empty()
-            && !policy.reads.is_empty()
+            && policy.offered().next().is_some()
+            && policy.reads.keys().all(|id| !policy.calls.contains_key(id))
+            // An approval must never be within reach of the client that needs it.
+            && policy.calls.keys().all(|id| !id.starts_with("approval::"))
+            && (1..=600).contains(&policy.call_timeout_secs)
             && policy
-                .reads
-                .iter()
+                .offered()
                 .all(|(id, owner)| skills::valid_id(owner)
                     && id.contains("::")
                     && !id.contains(['*', '/'])
@@ -384,7 +466,7 @@ pub async fn serve(
         sessions: Mutex::default(),
         authentication: Mutex::default(),
         accounts: Mutex::default(),
-        requests: tokio::sync::Semaphore::new(32),
+        requests: Arc::new(tokio::sync::Semaphore::new(REQUESTS as usize)),
         idle: Duration::from_secs(cfg.session_idle_ttl_secs),
         limit: cfg.max_sessions,
     });
@@ -397,11 +479,54 @@ pub async fn serve(
     }
     let app = Router::new()
         .route("/mcp", any(endpoint))
-        .with_state(server);
-    axum::serve(listener, app)
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
-        })
-        .await?;
-    Ok(())
+        .with_state(server.clone());
+    let longest = Duration::from_secs(server.policy.call_timeout_secs) + CHECKS;
+    serve_until(listener, app, &server.requests, longest, stopped()).await
+}
+
+/// Serves until `stop`, then lets what is under way finish: open requests,
+/// and calls whose client hung up, which keep their place until they have
+/// written their audit line. `longest` ends both waits, since a client that
+/// never reads its answer would hold a connection open for good.
+async fn serve_until(
+    listener: tokio::net::TcpListener,
+    app: Router,
+    requests: &tokio::sync::Semaphore,
+    longest: Duration,
+    stop: impl Future<Output = ()> + Send + 'static,
+) -> anyhow::Result<()> {
+    let (tell, told) = tokio::sync::oneshot::channel();
+    let serving = axum::serve(listener, app).with_graceful_shutdown(async move {
+        stop.await;
+        let _ = tell.send(());
+    });
+    tokio::select! {
+        served = async {
+            serving.await?;
+            let _ = requests.acquire_many(REQUESTS).await;
+            anyhow::Ok(())
+        } => served,
+        Ok(()) = async {
+            told.await?;
+            tokio::time::sleep(longest).await;
+            anyhow::Ok(())
+        } => {
+            tracing::warn!("stopped with requests still open");
+            Ok(())
+        }
+    }
+}
+
+/// Ctrl-C, or SIGTERM as a supervisor sends it.
+async fn stopped() {
+    #[cfg(unix)]
+    if let Ok(mut term) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+    {
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = term.recv() => {}
+        }
+        return;
+    }
+    let _ = tokio::signal::ctrl_c().await;
 }

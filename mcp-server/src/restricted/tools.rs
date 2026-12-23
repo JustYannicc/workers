@@ -1,22 +1,69 @@
-//! Each tool has a closed input shape. Only a read from the operator's
+//! Each tool has a closed input shape. Only a function in the operator's
 //! manifest can be a target. Discovery cannot grant permission to call it.
+use super::credentials::{redact, refers_to_secret, sensitive};
 use super::{Grant, Policy};
-use crate::bus::Bus;
+use crate::bus::{Bus, BusError};
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::{borrow::Cow, collections::HashSet};
 
-type Reply = Result<Value, &'static str>;
-const DENIED: &str = "Not an available read. This client cannot perform writes or approve calls.";
-const CLOSED: &str = "Required agent policy unavailable. No read was made.";
+pub(super) type Refusal = Cow<'static, str>;
+type Reply = Result<Value, Refusal>;
+pub(super) const DENIED: &str =
+    "Not available to this client. It cannot approve calls. Nothing ran.";
+const CLOSED: &str = "Required agent policy unavailable. Nothing ran.";
 const HELD: &str =
     "This call needs a person's approval. This client cannot resume approvals. Nothing ran.";
 const INFO: &str = "engine::functions::info";
 const PRE: &str = "harness::hook::on-pre-call";
+pub(super) const MAY_HAVE_RUN: &str = "It may have run, or still run: check before trying again.";
+pub(super) const FAILED: &str = "Failed or timed out.";
 
-pub(super) fn list(grant: &Grant) -> Value {
+/// Text from elsewhere as one line without control characters.
+fn one_line(text: &str) -> String {
+    let line: String = text
+        .chars()
+        .map(|c| if c.is_whitespace() { ' ' } else { c })
+        .filter(|c| !c.is_control())
+        .collect();
+    let words = line.split(' ').filter(|word| !word.is_empty());
+    words.collect::<Vec<_>>().join(" ")
+}
+
+/// Why the guard refused, in its own words, such as which limit was reached
+/// and when it resets. Anything else it answers is a plain refusal.
+fn refused(guard: &Value) -> Refusal {
+    let reason = guard["reason"]
+        .as_str()
+        .filter(|_| guard["decision"] == "deny")
+        .unwrap_or_default();
+    // One line of text first, then the check: dropping a character can put
+    // together what the check looks for.
+    let why = one_line(reason);
+    if why.is_empty() || sensitive(&json!(why)) {
+        return DENIED.into();
+    }
+    format!("Refused by this server's policy. {why}").into()
+}
+
+/// Why a function gave no result. Its own words help a client correct its
+/// input. After a change, trying again could do it twice.
+fn failed(error: &BusError, may_change: bool) -> Refusal {
+    let said = if may_change { MAY_HAVE_RUN } else { FAILED };
+    let why = one_line(&format!("{}: {}", error.code, error.message));
+    // A worker's failure is often JSON text, which this searches as well.
+    match redact(json!(why)).as_ref().and_then(Value::as_str) {
+        Some(why) => format!("{said} {why}").into(),
+        None => said.into(),
+    }
+}
+
+pub(super) fn list(policy: &Policy, grant: &Grant) -> Value {
+    // A client may run a tool marked read-only without asking its user.
+    let reads_only = policy.calls.is_empty();
     let tool = |name: &str, description: &str, properties: Value, required: &[&str]| {
+        let read_only = name != "call" || reads_only;
         json!({
-            "name":name,"description":description,"annotations":{"readOnlyHint":true},
+            "name":name,"description":description,"annotations":{"readOnlyHint":read_only},
             "inputSchema":{"type":"object","additionalProperties":false,"properties":properties,"required":required}
         })
     };
@@ -24,7 +71,7 @@ pub(super) fn list(grant: &Grant) -> Value {
     let mut tools = vec![
         tool(
             "search",
-            "Find reads by capability or worker name. Returns exact function ids and input fields.",
+            "Find functions by capability or worker name. Returns exact function ids and input fields.",
             json!({"query":string,"namespace":string,"offset":{"type":"integer","minimum":0}}),
             &[],
         ),
@@ -36,7 +83,11 @@ pub(super) fn list(grant: &Grant) -> Value {
         ),
         tool(
             "call",
-            "Call one read by exact function id. No writes, observers, background calls or credentials.",
+            if reads_only {
+                "Call one read by exact function id. No writes, observers, background calls or credentials."
+            } else {
+                "Call one function by exact id. It can change things: describe it first. No observers, background calls or credentials."
+            },
             json!({"function_id":string,"input":{"type":"object"}}),
             &["function_id"],
         ),
@@ -51,36 +102,6 @@ pub(super) fn list(grant: &Grant) -> Value {
         tools.retain(|tool| tool["name"] != "skills");
     }
     json!({"tools":tools})
-}
-
-pub(super) fn sensitive(v: &Value) -> bool {
-    match v {
-        Value::Object(m) => m.iter().any(|(k, v)| {
-            let key = k.to_ascii_lowercase().replace(['_', '-'], "");
-            matches!(
-                key.as_str(),
-                "authorization"
-                    | "cookie"
-                    | "setcookie"
-                    | "token"
-                    | "accesstoken"
-                    | "refreshtoken"
-                    | "password"
-                    | "apikey"
-                    | "privatekey"
-                    | "secret"
-                    | "clientsecret"
-                    | "idtoken"
-            ) || sensitive(v)
-        }),
-        Value::Array(a) => a.iter().any(sensitive),
-        Value::String(s) => {
-            s.to_ascii_lowercase().contains("bearer ")
-                || s.contains("PRIVATE KEY-----")
-                || s.contains("secret://")
-        }
-        _ => false,
-    }
 }
 
 async fn hooks<B: Bus>(bus: &B, policy: &Policy) -> Result<(), &'static str> {
@@ -140,7 +161,7 @@ struct Reader<'a, B> {
 }
 
 impl<B: Bus> Reader<'_, B> {
-    async fn check(&self, id: &str, input: &Value) -> Result<(), &'static str> {
+    async fn check(&self, id: &str, input: &Value) -> Result<(), Refusal> {
         hooks(self.bus, self.policy).await.map_err(|_| CLOSED)?;
         let guard = self
             .bus
@@ -152,7 +173,7 @@ impl<B: Bus> Reader<'_, B> {
             .await
             .map_err(|_| CLOSED)?;
         if guard["decision"] != "continue" || guard.get("mutations").is_some() {
-            return Err(DENIED);
+            return Err(refused(&guard));
         }
         // Outside a harness turn there is no owner for a pending approval.
         // Ask the same ladder without creating an orphaned pending record.
@@ -170,18 +191,29 @@ impl<B: Bus> Reader<'_, B> {
             .map_err(|_| CLOSED)?;
         match gate["verdict"].as_str() {
             Some("allow") => Ok(()),
-            Some("needs_approval") => Err(HELD),
-            Some("deny") => Err(DENIED),
-            _ => Err(CLOSED),
+            Some("needs_approval") => Err(HELD.into()),
+            Some("deny") => Err(DENIED.into()),
+            _ => Err(CLOSED.into()),
         }
     }
 
+    /// A lookup this server makes for its own answer.
     async fn read(&self, id: &str, input: Value) -> Reply {
         self.check(id, &input).await?;
         self.bus
             .call(id, input, Some(15000))
             .await
-            .map_err(|_| "Read failed or timed out.")
+            .map_err(|_| "Lookup failed or timed out. Nothing ran.".into())
+    }
+
+    /// The function a client asked for.
+    async fn call(&self, id: &str, input: Value) -> Reply {
+        self.check(id, &input).await?;
+        let timeout = self.policy.call_timeout_secs * 1000;
+        self.bus
+            .call(id, input, Some(timeout))
+            .await
+            .map_err(|error| failed(&error, self.policy.calls.contains_key(id)))
     }
 
     fn visible(&self, row: &Value) -> bool {
@@ -192,11 +224,11 @@ impl<B: Bus> Reader<'_, B> {
             return false;
         };
         let m = &row["metadata"];
+        let plain_read = m["read_only"] == true && m.get("on_behalf").is_none();
         row["namespace"] == "default"
             && row["worker_name"] == *owner
-            && m["read_only"] == true
+            && (plain_read || self.policy.calls.contains_key(id))
             && m.get("returns_credential").is_none()
-            && m.get("on_behalf").is_none()
             && m["internal"] != true
             && row["private"] != true
             && (m["ui"]["visibility"].is_null()
@@ -207,20 +239,20 @@ impl<B: Bus> Reader<'_, B> {
 
     async fn info(&self, id: &str) -> Reply {
         if self.grant.owner(self.policy, id).is_none() {
-            return Err(DENIED);
+            return Err(DENIED.into());
         }
         let row = self.read(INFO, json!({"function_id":id})).await?;
         if row["function_id"] != id || !self.visible(&row) {
-            return Err(DENIED);
+            return Err(DENIED.into());
         }
         Ok(
-            json!({"function_id":id,"description":row["description"],"input":row["request_schema"],"output":row["response_schema"]}),
+            json!({"function_id":id,"description":row["description"],"read_only":row["metadata"]["read_only"] == true,"input":row["request_schema"],"output":row["response_schema"]}),
         )
     }
 
     async fn search(&self, args: &Value) -> Reply {
         if let Grant::Only(ids) = self.grant
-            && !ids.iter().any(|id| self.policy.reads.contains_key(id))
+            && !ids.iter().any(|id| self.policy.owner(id).is_some())
         {
             return Ok(json!({"items":[],"next_offset":null}));
         }
@@ -240,7 +272,7 @@ impl<B: Bus> Reader<'_, B> {
         if !q.is_empty() {
             add(&q);
             // Operator vocabulary supplements directory ranking. A hint can
-            // only promote a read already present in the manifest.
+            // only promote a function already present in the manifest.
             for (phrase, preferred) in &self.policy.hints {
                 if !phrase.is_empty() && q.contains(&phrase.to_lowercase()) {
                     for id in preferred {
@@ -266,7 +298,7 @@ impl<B: Bus> Reader<'_, B> {
                 }
             }
         }
-        for (id, worker) in &self.policy.reads {
+        for (id, worker) in self.policy.offered() {
             if q.is_empty() || ns.is_some() || id.contains(&q) || q.contains(worker) {
                 add(id)
             }
@@ -289,7 +321,7 @@ impl<B: Bus> Reader<'_, B> {
                         .flatten()
                         .map(|(name, field)| (name.clone(), field["type"].clone()))
                         .collect::<serde_json::Map<_, _>>();
-                    items.push(json!({"function_id":id,"description":row["description"],"input":fields,"required":schema["required"]}))
+                    items.push(json!({"function_id":id,"description":row["description"],"read_only":row["metadata"]["read_only"] == true,"input":fields,"required":schema["required"]}))
                 }
             }
         }
@@ -327,7 +359,7 @@ pub(super) async fn run<B: Bus>(
     let empty = json!({});
     let args = params.get("arguments").unwrap_or(&empty);
     let raw = args.as_object().ok_or(DENIED)?;
-    let shape = list(grant);
+    let shape = list(policy, grant);
     let tool = shape["tools"]
         .as_array()
         .unwrap()
@@ -343,9 +375,15 @@ pub(super) async fn run<B: Bus>(
             Some("object") => !v.is_object(),
             _ => true,
         },
-    ) || sensitive(args)
-    {
-        return Err(DENIED);
+    ) {
+        return Err(DENIED.into());
+    }
+    // What a client writes in someone's name may well mention a password.
+    let operator_call = args["function_id"]
+        .as_str()
+        .is_some_and(|id| policy.calls.contains_key(id));
+    if refers_to_secret(args) || (!operator_call && sensitive(args)) {
+        return Err("The input holds a credential or a reference to a secret. Nothing ran.".into());
     }
     match params["name"].as_str() {
         Some("search") => r.search(args).await,
@@ -355,8 +393,8 @@ pub(super) async fn run<B: Bus>(
             let id = args["function_id"].as_str().ok_or(DENIED)?;
             let input = args.get("input").unwrap_or(&empty);
             r.info(id).await?;
-            r.read(id, input.clone()).await
+            r.call(id, input.clone()).await
         }
-        _ => Err(DENIED),
+        _ => Err(DENIED.into()),
     }
 }
