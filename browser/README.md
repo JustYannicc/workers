@@ -443,7 +443,8 @@ person clicks for them.
   click says which; a form that asks for more than a login holds, or leaves
   unclear which field is for the password, gets nothing, and the person is told
   why. The form is sent only when every field holds what was typed and the
-  password shows nowhere on the page.
+  password shows nowhere on the page. It never goes over http to another host: that is
+  asked before typing, before sending, and once more as the page sends it.
 - The password is in no result, event or log of this worker, whatever
   `RUST_LOG` says, and a page's console lines are kept without it. While a
   login is typed, calls that read, script or drive the tab are refused with

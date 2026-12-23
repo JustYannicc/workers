@@ -57,16 +57,35 @@ const inAddress = (url) => {
   return query ? [...query.values()].some((given) => state.values.some((value) => given.includes(value))) : false
 }
 
+/**
+ * An address the login would go to unprotected: over http, but for a page of this machine that
+ * sends it to this machine.
+ */
+const plain = (address) => {
+  const to = URL.parse(address ?? '', document.baseURI)
+  return to?.protocol === 'http:' && !(location.protocol === 'http:' && to.hostname === location.hostname)
+}
+
 const arm = () => {
   if (state.armed) return
   state.armed = true
-  window.addEventListener('submit', () => {
+  window.addEventListener('submit', (event) => {
     state.sent = true
+    // Whatever sends it, and wherever that points by now.
+    const said = (name) => event.submitter?.getAttribute(`form${name}`) ?? event.target.getAttribute(name)
+    const holds = [...(event.target.elements ?? [])].some((field) => state.fields.has(field) && field.value !== '')
+    if (holds && plain(said('action'))) {
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      state.stopped = true
+    }
   }, true)
   // A form without `method="post"` that no page script takes over would send the password in the
   // address, and so into the history and every log on the way.
   globalThis.navigation?.addEventListener('navigate', (event) => {
-    if (event.cancelable && inAddress(event.destination.url)) {
+    // The second: a page script that sends the form by itself, which no `submit` tells of.
+    const carried = event.formData && [...event.formData.values()].some((given) => state.values.includes(given))
+    if (event.cancelable && (inAddress(event.destination.url) || (carried && plain(event.destination.url)))) {
       event.preventDefault()
       state.stopped = true
     }
@@ -112,8 +131,11 @@ const shown = (el) => {
   if (box.width < 2 || box.height < 2) return false
   if (!el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return false
   const left = inView(el, box)
-  // Not beside the page or above its top, where no scrolling, or only one sideways, reaches it.
-  return left !== undefined && left.right > 0 && left.left < window.innerWidth && left.bottom + window.scrollY > 0
+  // Not left of the page or above its top, where no scrolling reaches it.
+  if (left === undefined || left.right + window.scrollX <= 0 || left.bottom + window.scrollY <= 0) return false
+  // A page can be wider than the window, on a phone above all. A text field out there may be a trap,
+  // a password field or a button is none.
+  return left.left < window.innerWidth || !(el instanceof HTMLInputElement && TEXT.has(el.type))
 }
 
 /** Every element matching `selector`, open shadow trees included, in document order. */
@@ -139,10 +161,10 @@ const nameOf = (el) => (el.innerText || el.value || el.getAttribute('aria-label'
 
 /** What a sign-in button says, in the languages of the classifier we know. */
 const SIGN_IN =
-  /sign ?in|log ?inn?\b|log ?ind\b|submit|continue|anmeld|einlogg|weiter|fortfahren|absenden|se connecter|connexion|continuer|valider|acced|iniciar|ingresar|continua|\bentrar\b|inloggen|logga in|kirjaudu|zaloguj|přihlás|prihlás|bejelentkez|giriş|войти|вход|увійти|ログイン|サインイン|登录|登入|로그인/iu
-/** A button that leaves the form, or asks for a code in the password's place. */
+  /sign ?in|logg? ?inn?\b|log ?ind\b|submit|continue|\bnext\b|verder|volgende|suivant|siguiente|avanti|próximo|nästa|\bneste\b|\bnæste\b|dalej|次へ|下一步|anmeld|einlogg|weiter|fortfahren|absenden|se connecter|connexion|continuer|valider|acced|iniciar|ingresar|continua|\bentrar\b|inloggen|logga in|kirjaudu|zaloguj|přihlás|prihlás|bejelentkez|giriş|войти|вход|увійти|ログイン|サインイン|登录|登入|로그인/iu
+/** A button that leaves the form, is for a forgotten password, or asks for a code in its place. */
 const NOT_SENDING =
-  /cancel|abbrech|annul|avbryt|anuluj|zrušit|отмена|キャンセル|取消|취소|\bback\b|zurück|retour|voltar|volver|terug|\bclose\b|schließ|fermer|fechar|cerrar|\breset\b/iu
+  /cancel|abbrech|annul|avbryt|anuluj|zrušit|отмена|キャンセル|取消|취소|\bback\b|zurück|retour|voltar|volver|terug|\bclose\b|schließ|fermer|fechar|cerrar|\breset\b|forgot|\blost\b|vergessen|vergeten|oubli|dimentic|esquec|olvid|glemt|glömt|unohd|zapomn|zabudn|elfelejt|unuttu|забыл|забули|忘|잊/iu
 const ASKS_CODE = /(send|get|receive|email|text|receber|recibir|enviar|recevoir|envoyer|anfordern|zusenden).{0,12}(code|c[oó]d)|code.{0,8}(senden|anfordern|zusenden)/iu
 /** A button that shows or hides the password, by what it says and by what the page calls it. */
 const REVEAL =
@@ -362,22 +384,25 @@ export const press = ({ origin, provider }) => {
   return { at: { height: box.height, width: box.width, x: box.x, y: box.y } }
 }
 
+/** "Continue with Binance": with another account, unless it is with what this form asks for. */
+const WITH = /\b(with|mit|avec|con|com|met|med|via)\b/i
+const WITH_THIS = /mail|user|phone|account|konto|compte|cuenta|conta|benutzer|usuario|usuário|gebruiker|\bid\b/i
+const withAnother = (name) => WITH.test(name) && !WITH_THIS.test(name) && !PASSWORD.test(name)
+
 /** A button that does something else than send this form. */
 const elsewhere = (el, form) => {
   const name = nameOf(el)
-  return OTHER_WAY.test(name) || NOT_SENDING.test(name) || (form.password !== undefined && ASKS_CODE.test(name))
+  return OTHER_WAY.test(name) || withAnother(name) || NOT_SENDING.test(name) || (form.password !== undefined && ASKS_CODE.test(name))
 }
 
 /** The form's own button, or none when it is not certain which that is: never just one that is left. */
 const submitOf = (form, matching) => {
   const inSight = all(BUTTONS, form.group).filter((el) => shown(el) && !elsewhere(el, form))
   const near = inSight.filter((el) => !el.disabled && sends(el))
-  // The right one may be one of these, which are not pressed: then only one that says it signs in.
-  const maybe = inSight.some((el) => !reveals(el) && (namesPassword(el) || (el.disabled && SIGN_IN.test(nameOf(el)))))
-  if (maybe) {
-    const saying = near.filter((el) => SIGN_IN.test(nameOf(el)))
-    return saying.length === 1 ? saying[0] : undefined
-  }
+  const saying = near.filter((el) => SIGN_IN.test(nameOf(el)))
+  if (saying.length === 1) return saying[0]
+  // The right one may be one of these, which are not pressed.
+  if (inSight.some((el) => !reveals(el) && (namesPassword(el) || (el.disabled && SIGN_IN.test(nameOf(el)))))) return undefined
   const likely = near.filter((el) => isLikelyASubmitButton(el, matching))
   const own = (list) => list.find((el) => el.type === 'submit') ?? list[0]
   const button = own(likely)
@@ -392,9 +417,8 @@ const submitOf = (form, matching) => {
 /** What Enter presses in a form: the browser takes its first submit button, whatever that says. */
 const onEnter = (form) =>
   form.group instanceof HTMLFormElement
-    ? [...form.group.elements, ...form.group.querySelectorAll('input[type=image]')].find((el) =>
-        /^(submit|image)$/.test(el.type),
-      )
+    ? // Also one that stands elsewhere on the page and names the form.
+      all('button, input').find((el) => el.form === form.group && /^(submit|image)$/.test(el.type))
     : undefined
 
 /** The form would open a new window at an address with its fields in it, where `arm` cannot stop it. */
@@ -406,6 +430,13 @@ const opensAddress = (form, matching) => {
     const target = said('target') ?? document.querySelector('base[target]')?.target ?? ''
     return !/^(post|dialog)$/i.test(said('method') ?? '') && !/^(_self|_top|_parent)?$/i.test(target)
   })
+}
+
+/** The form would send the login unprotected, as it stands now. */
+const notSecure = (form, matching) => {
+  const button = submitOf(form, matching) ?? onEnter(form)
+  const actions = [button?.getAttribute('formaction'), form.group.getAttribute('action')]
+  return actions.some(plain) || opensAddress(form, matching)
 }
 
 /**
@@ -421,16 +452,11 @@ export const fill = ({ offer, origin, values }) => {
   const wanted = PARTS.filter((name) => values[name] !== undefined).map((name) => [name, values[name]])
   if (unclear) return { refused: unclear }
   if (!form || !wanted.every(([name]) => form[name])) return { refused: 'no_form' }
-  const button = submitOf(form, matching) ?? onEnter(form)
-  const plain = [button?.getAttribute('formaction'), form.group.getAttribute('action')].some(
-    (action) => URL.parse(action ?? '', document.baseURI)?.protocol === 'http:',
-  )
-  if (location.protocol === 'https:' && plain) return { refused: 'not_secure' }
-  if (opensAddress(form, matching)) return { refused: 'not_secure' }
+  if (notSecure(form, matching)) return { refused: 'not_secure' }
   const boxes = values.code === undefined ? undefined : form.boxes
   if (boxes && boxes.length !== values.code.length) return { refused: 'no_form' }
   arm()
-  state.sent = false
+  state.sent = state.stopped = false
   state.typed = values
   state.clicked = undefined
   state.filled = form.group
@@ -477,6 +503,8 @@ export const submit = ({ fields, origin }) => {
   if (unclear) return { refused: unclear }
   if (!form || !fields.every((name) => form[name])) return { refused: 'no_form' }
   if (exposed() || !fields.every((name) => asTyped(form, name))) return { refused: 'changed' }
+  // Once more: a button may only now be switched on, or point elsewhere.
+  if (notSecure(form, matching)) return { refused: 'not_secure' }
   const button = submitOf(form, matching)
   if (button) {
     button.click()
