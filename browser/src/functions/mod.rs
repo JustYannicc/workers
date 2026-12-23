@@ -1371,12 +1371,20 @@ async fn still_as_told(
     let Some(told) = told else {
         return Ok(());
     };
+    let spawned = session.engine().is_spawned_server();
+    let point = at.filter(|_| !spawned);
+    let first = hit_at(session, point).await;
     let group = object_group();
     let target = landing(session, at, &group).await;
     release_group(session, &group).await;
-    // The address last: the answers before it have passed on every navigation.
+    // The answers before it have passed on every navigation.
     let url = session.page.url().await.ok().flatten();
-    if url.as_deref() == Some(told.url.as_str()) && target == told.target {
+    let same = match (&told.target, &target) {
+        (Some(told), Some(now)) => told.still(now),
+        (told, now) => told == now,
+    };
+    // Last, so that as little as possible lies between it and the press.
+    if same && url.as_deref() == Some(told.url.as_str()) && hit_at(session, point).await == first {
         return Ok(());
     }
     Err(handler_err(
@@ -1671,6 +1679,16 @@ async fn landing(
         let focused = session.page.execute(params).await.ok()?;
         return target_at(session, focused.result.result.object_id.clone()?, group).await;
     };
+    let (node, frame) = hit_at(session, Some((x, y))).await?;
+    node_target(session, node, frame, group).await
+}
+
+/// The node at a viewport point, and its frame, as the browser itself finds it.
+async fn hit_at(
+    session: &Session,
+    point: Option<(f64, f64)>,
+) -> Option<(cdp_dom::BackendNodeId, cdp_page::FrameId)> {
+    let (x, y) = point?;
     // The lookup counts from the document's corner, the input from the view's.
     let metrics = session
         .page
@@ -1686,8 +1704,7 @@ async fn landing(
         ))
         .await
         .ok()?;
-    let (node, frame) = (hit.result.backend_node_id, hit.result.frame_id.clone());
-    node_target(session, node, frame, group).await
+    Some((hit.result.backend_node_id, hit.result.frame_id.clone()))
 }
 
 /// `target_at` for a node of `frame`, looked at from our own world there.

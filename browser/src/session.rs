@@ -4192,10 +4192,10 @@ fn belongs_to_a_worker(pid: &str) -> bool {
 
 /// The `http://` twin of an `https://` url on a local host whose TLS
 /// handshake failed — `https://localhost:3000` against a plain dev server
-/// answers `net::ERR_SSL_PROTOCOL_ERROR`. Public hosts never downgrade.
+/// answers `net::ERR_SSL_PROTOCOL_ERROR`. Public hosts never downgrade, and a
+/// refused certificate is a server that does speak TLS.
 fn http_fallback_url(url: &str, error: &str) -> Option<String> {
     let tls_failure = error.starts_with("net::ERR_SSL_")
-        || error.starts_with("net::ERR_CERT_")
         || matches!(
             error,
             "net::ERR_CONNECTION_CLOSED" | "net::ERR_CONNECTION_RESET" | "net::ERR_EMPTY_RESPONSE"
@@ -5645,9 +5645,8 @@ mod fallback_tests {
             http_fallback_url("https://localhost:3000/app", "net::ERR_SSL_PROTOCOL_ERROR"),
             Some("http://localhost:3000/app".to_string())
         );
-        assert_eq!(
-            http_fallback_url("https://127.0.0.1/", "net::ERR_CERT_AUTHORITY_INVALID"),
-            Some("http://127.0.0.1/".to_string())
+        assert!(
+            http_fallback_url("https://127.0.0.1/", "net::ERR_CERT_AUTHORITY_INVALID").is_none()
         );
         assert_eq!(
             http_fallback_url("https://app.localhost:8443/", "net::ERR_SSL_PROTOCOL_ERROR"),

@@ -43,6 +43,8 @@ const NAME_CHARS: usize = 60;
 /// What is kept of calls somebody was asked about; older ones go first.
 const MOST_ASKED: usize = 64;
 const CHANGED: &str = "The page has changed since this was asked. Allowing it will do nothing.";
+/// Asking would scroll the page under a person who may be typing there.
+const THEIR_TAB: &str = "This tab is waiting for you. Allowing this will do nothing: iii refuses it until you are done.";
 const NOTHING_THERE: &str = "iii can't tell what this would act on. Allowing it will do nothing.";
 /// After a restart, or once many newer calls were asked about.
 const FORGOTTEN: &str =
@@ -84,6 +86,14 @@ impl Target {
             name: String::new(),
             node,
         }
+    }
+
+    /// Whether `now` is this element still. Pointing at a button can take its
+    /// `title` away, so the name may be gone, but not another one.
+    pub fn still(&self, now: &Self) -> bool {
+        self.node == now.node
+            && self.role == now.role
+            && (self.name == now.name || now.name.is_empty())
     }
 }
 
@@ -372,6 +382,10 @@ async fn describe(
     input: DescribeInput,
 ) -> Result<String, String> {
     let (again, arguments) = (input.again, &input.arguments);
+    let tab = arguments.get("session_id").and_then(Value::as_str);
+    if tab.is_some_and(|id| sessions.is_the_persons(id)) {
+        return Ok(THEIR_TAB.to_string());
+    }
     Ok(match function_id {
         super::ACT_ID => {
             let req: ActInput = read(arguments)?;
