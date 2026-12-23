@@ -34,6 +34,7 @@ import {
   stopBrowserSession,
 } from '../lib/browser'
 import { cn } from '../lib/cn'
+import { browserPageShows } from '../overlay/overlay-store'
 import { SavedSetsDialog } from './SavedSetsDialog'
 import { type SessionActions, SessionView } from './SessionView'
 import { TabStrip } from './TabStrip'
@@ -48,7 +49,8 @@ export function BrowserPage({
   onRequestClose,
   panelContext,
   commands,
-}: { host: Host } & Partial<PageRenderProps>) {
+  visible = true,
+}: { host: Host } & Partial<PageRenderProps> & { visible?: boolean }) {
   const {
     sessions: tabs,
     loading,
@@ -85,6 +87,13 @@ export function BrowserPage({
   const selected = useMemo(
     () => tabs.find((t) => t.session_id === selectedId) ?? null,
     [tabs, selectedId],
+  )
+
+  // One live view at a time: no preview floats while this page is on screen.
+  const shownId = selected?.session_id ?? null
+  useEffect(
+    () => (visible ? browserPageShows(shownId) : undefined),
+    [visible, shownId],
   )
 
   const [starting, setStarting] = useState(false)

@@ -656,6 +656,21 @@ describe('handoff and closed tabs', () => {
     expect(exists(host, 'handoff')).toBe(false)
   })
 
+  it('a handoff requested before the tab was opened shows, with the words asked for', async () => {
+    const fake = new FakeBrowser([
+      {
+        ...TABS[0],
+        handoffs: [
+          { handoff_id: 'h1', instructions: 'Sign in here', confirm_label: 'I’m signed in', timestamp: 1 },
+        ],
+      },
+    ])
+    const { host } = await opened('t1', { fake })
+    expect(host.find('handoff').props).toMatchObject({ detail: 'Sign in here' })
+    await host.press('handoff-done')
+    expect(callsOf(host, 'browser::handoff::confirm')).toEqual([{ session_id: 't1', handoff_id: 'h1' }])
+  })
+
   it('handoffs are heard only while visible', async () => {
     const { host } = await opened('t1')
     await host.env({ visible: false })

@@ -15,6 +15,7 @@ import {
   type SessionInfo,
   type SessionStopped,
   type SessionUpdated,
+  type WaitingHandoff,
 } from './api'
 import { readable } from './format'
 
@@ -143,6 +144,8 @@ function applyList(fresh: SessionInfo[]): void {
     if (!tab) continue
     if (s.url && tab.navigating === 0) tab.setUrl(s.url)
     tab.setTitle(s.title ?? '')
+    // A handoff requested before this app looked, or over since.
+    if (s.handoffs && !tab.closed()) tab.setHandoffs(s.handoffs.map(handoffOf))
   }
   for (const id of [...openTabs.keys()]) {
     if (ids.has(id) || id === sel) continue
@@ -274,7 +277,15 @@ export type HistoryAction = 'back' | 'forward' | 'reload'
 export interface Handoff {
   id: string
   instructions: string
+  /** The words on the button that confirms. */
+  label: string
 }
+
+export const handoffOf = (h: WaitingHandoff): Handoff => ({
+  id: h.handoff_id,
+  instructions: h.instructions ?? '',
+  label: h.confirm_label || 'I\'m done',
+})
 
 /** What the page of an open tab shows besides the live view. */
 export interface OpenTab {
@@ -329,7 +340,7 @@ export function openTab(id: string): OpenTab {
   const [find, setFind] = createSignal<{ query: string; count: number; index: number } | null>(null)
   const [editing, setEditing] = createSignal(false)
   const [keyboard, setKeyboard] = createSignal(false)
-  const [handoffs, setHandoffs] = createSignal<readonly Handoff[]>([])
+  const [handoffs, setHandoffs] = createSignal<readonly Handoff[]>((sessionOf(id)?.handoffs ?? []).map(handoffOf))
   const [error, setError] = createSignal<{ url: string; detail: string } | null>(null)
   const [closed, setClosed] = createSignal<string | null>(null)
   const [busy, setBusy] = createSignal<HistoryAction | null>(null)

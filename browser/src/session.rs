@@ -44,6 +44,7 @@ use crate::events::{
     NavigatedEvent, PickedElement, PickedEvent, SessionStoppedEvent, SessionUpdatedEvent,
 };
 use crate::functions::frame::ViewerLease;
+use crate::functions::handoff::WaitingHandoff;
 use crate::functions::{doctor, resize};
 
 /// Truncation caps for values that end up in ring buffers and event
@@ -1744,9 +1745,13 @@ impl Session {
 
 /// A paused handoff waiting for confirmation: the sender resolves the
 /// `browser::handoff` call that parked on it. `session_id` lets a confirm
-/// addressed to a session find its pending handoff.
+/// addressed to a session find its pending handoff, and `waiting` is what a
+/// viewer shows of it.
 pub struct PendingHandoff {
     pub session_id: String,
+    pub waiting: WaitingHandoff,
+    /// Registration order.
+    seq: u64,
     pub confirm: tokio::sync::oneshot::Sender<()>,
 }
 
@@ -2956,29 +2961,50 @@ impl Sessions {
         true
     }
 
-    /// Register a paused handoff and return its id plus the receiver the
-    /// caller awaits. A confirm addressed to the same session (or this id)
-    /// fires the sender.
+    /// Register a paused handoff and return what a viewer shows of it plus
+    /// the receiver the caller awaits. A confirm addressed to the same
+    /// session (or its id) fires the sender.
     pub fn register_handoff(
         &self,
         session_id: &str,
-    ) -> (String, tokio::sync::oneshot::Receiver<()>) {
-        let id = format!(
-            "h{}",
-            self.handoff_counter.fetch_add(1, Ordering::Relaxed) + 1
-        );
+        instructions: &str,
+        confirm_label: &str,
+    ) -> (WaitingHandoff, tokio::sync::oneshot::Receiver<()>) {
+        let seq = self.handoff_counter.fetch_add(1, Ordering::Relaxed) + 1;
+        let waiting = WaitingHandoff {
+            handoff_id: format!("h{seq}"),
+            instructions: instructions.to_string(),
+            confirm_label: confirm_label.to_string(),
+            timestamp: now_ms(),
+        };
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.pending_handoffs
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .insert(
-                id.clone(),
+                waiting.handoff_id.clone(),
                 PendingHandoff {
                     session_id: session_id.to_string(),
+                    waiting: waiting.clone(),
+                    seq,
                     confirm: tx,
                 },
             );
-        (id, rx)
+        (waiting, rx)
+    }
+
+    /// The handoffs a session waits on, oldest first.
+    pub fn waiting_handoffs(&self, session_id: &str) -> Vec<WaitingHandoff> {
+        let pending = self
+            .pending_handoffs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let mut of_session: Vec<_> = pending
+            .values()
+            .filter(|h| h.session_id == session_id)
+            .collect();
+        of_session.sort_by_key(|h| h.seq);
+        of_session.into_iter().map(|h| h.waiting.clone()).collect()
     }
 
     /// Drop a pending handoff without confirming (timeout or session stop).

@@ -27,7 +27,7 @@ import {
 import { hostOf, isWebUrl, tabTitle } from '../address'
 import { browser, EVENT, forSession, type HandoffRequested, type HandoffResolved, listen, WIRE } from '../api'
 import { readable, stamp } from '../format'
-import { closeTab, framed, type Handoff, history, navigate, type OpenTab, openTab, select, sessionOf } from '../state'
+import { closeTab, framed, type Handoff, handoffOf, history, navigate, type OpenTab, openTab, refreshSoon, select, sessionOf } from '../state'
 import { Bars } from './bars'
 
 /** Why a tab stopped, in words (own entries only: a reason is the worker's text). */
@@ -57,11 +57,16 @@ export function TabPage(props: { id: string }) {
         tab.setHandoffs((queue) =>
           queue.some((h) => h.id === p.handoff_id)
             ? queue
-            : [...queue, { id: p.handoff_id, instructions: p.instructions ?? '' }],
+            : [...queue, handoffOf(p)],
         )
+        // A read that began before this one may not list it: read again.
+        refreshSoon()
       }),
       listen<HandoffResolved>(EVENT.handoffResolved, source, (p) => {
-        if (p.session_id === tab.id) tab.setHandoffs((queue) => queue.filter((h) => h.id !== p.handoff_id))
+        if (p.session_id !== tab.id) return
+        tab.setHandoffs((queue) => queue.filter((h) => h.id !== p.handoff_id))
+        // Nor may one that began before it ended bring it back.
+        refreshSoon()
       }),
     ]
     onCleanup(() => {
@@ -236,11 +241,11 @@ export function TabPage(props: { id: string }) {
                 testTag="handoff"
                 variant="warn"
                 headline="The agent needs you"
-                detail={h().instructions || 'Finish the step on the page, then tap I’m done.'}
+                detail={h().instructions || `Finish the step on the page, then tap ${h().label}.`}
                 padding={[8, 12]}
                 action={
                   <Button testTag="handoff-done" small kind="primary" onPress={() => done(h().id)}>
-                    I'm done
+                    {h().label}
                   </Button>
                 }
               />

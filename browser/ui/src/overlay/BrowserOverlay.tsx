@@ -1,6 +1,6 @@
-import { Card, type Host, IconButton } from '@iii-dev/console-ui'
+import { Button, Card, type Host, IconButton } from '@iii-dev/console-ui'
 import { usePaneState } from '@iii-dev/console-ui/hooks'
-import { ExternalLink, Maximize, X } from 'lucide-react'
+import { ExternalLink, Hand, Maximize, X } from 'lucide-react'
 import {
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
@@ -11,6 +11,8 @@ import {
   useSyncExternalStore,
 } from 'react'
 import {
+  BROWSER_ON_HANDOFF_REQUESTED_FUNCTION_ID,
+  BROWSER_ON_HANDOFF_RESOLVED_FUNCTION_ID,
   BROWSER_ON_SESSION_STARTED_FUNCTION_ID,
   BROWSER_ON_SESSION_STOPPED_FUNCTION_ID,
 } from '../lib/browser'
@@ -64,6 +66,10 @@ import {
  * sideways like a hand of cards (and shows the front card's controls:
  * expand into the browser page, hide); tapping any card in the fan brings
  * it to the front and folds the deck again.
+ *
+ * The deck shows only while no browser page is on screen. A tab that waits
+ * for a person comes to the front, with a button to the page, where the
+ * request and its answer are.
  */
 
 const WIDTH_KEY = 'browser-ui:overlay:width'
@@ -103,6 +109,14 @@ const isPoint = (v: unknown): v is Point =>
   v !== null &&
   typeof (v as Point).x === 'number' &&
   typeof (v as Point).y === 'number'
+
+/** The handoff and the tab an `on-handoff-*` event names. */
+function handoffIds(payload: unknown): { handoff: string; session: string } | null {
+  const event = payload as { handoff_id?: unknown; session_id?: unknown } | null
+  return typeof event?.handoff_id === 'string' && typeof event.session_id === 'string'
+    ? { handoff: event.handoff_id, session: event.session_id }
+    : null
+}
 
 interface Pinch {
   startDistance: number
@@ -156,6 +170,38 @@ export function BrowserOverlay({ host }: { host: Host }) {
       if (typeof id === 'string') hideBrowserOverlay(id)
     },
   })
+
+  // Handoffs still waiting, each with its tab.
+  const [asking, setAsking] = useState<ReadonlyMap<string, string>>(
+    () => new Map(),
+  )
+  useBrowserEvent({
+    host,
+    enabled: true,
+    functionId: BROWSER_ON_HANDOFF_REQUESTED_FUNCTION_ID,
+    fnId: 'iii::browser-ui::overlay-handoff',
+    onEvent: (payload) => {
+      const ids = handoffIds(payload)
+      if (!ids) return
+      setAsking((current) => new Map(current).set(ids.handoff, ids.session))
+      showBrowserOverlay(ids.session)
+    },
+  })
+  useBrowserEvent({
+    host,
+    enabled: true,
+    functionId: BROWSER_ON_HANDOFF_RESOLVED_FUNCTION_ID,
+    fnId: 'iii::browser-ui::overlay-handoff-resolved',
+    onEvent: (payload) => {
+      const ids = handoffIds(payload)
+      if (!ids) return
+      setAsking((current) => {
+        const next = new Map(current)
+        return next.delete(ids.handoff) ? next : current
+      })
+    },
+  })
+  const askingTabs = new Set(asking.values())
 
   // The cards outlive an emptied deck by one exit transition.
   const [shown, setShown] = useState<readonly string[]>([])
@@ -489,6 +535,7 @@ export function BrowserOverlay({ host }: { host: Host }) {
               depth={depth}
               live={depth === 0 || expanded}
               expanded={expanded}
+              asking={askingTabs.has(sessionId)}
               width={width}
               onReady={onReady}
               onClick={onCardClick}
@@ -520,6 +567,8 @@ interface CardProps {
   /** Stream frames; a folded-away card keeps its last picture instead. */
   live: boolean
   expanded: boolean
+  /** The tab waits for a person to do something in it. */
+  asking: boolean
   /** The deck's pinched width; a card may be narrower to respect the height cap. */
   width: number
   onReady: (sessionId: string, hasFrame: boolean) => void
@@ -536,6 +585,7 @@ function PreviewCard({
   depth,
   live,
   expanded,
+  asking,
   width,
   onReady,
   onClick,
@@ -586,6 +636,22 @@ function PreviewCard({
       >
         {frame ? <img src={frame.dataUrl} alt="" draggable={false} /> : null}
       </button>
+      {isFront && asking ? (
+        <div className="br-ui-pip-asking">
+          <Button
+            variant="primary"
+            size="sm"
+            onPointerDown={(event) => event.stopPropagation()}
+            onClick={(event) => {
+              event.stopPropagation()
+              onExpand()
+            }}
+          >
+            <Hand size={16} aria-hidden />
+            Waiting for you
+          </Button>
+        </div>
+      ) : null}
       {isFront ? (
         <div
           className="br-ui-pip-controls"

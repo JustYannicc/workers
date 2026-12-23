@@ -140,8 +140,9 @@ on navigation; re-snapshot before acting after any page change.
   `state` object persisted across execute calls for the session. One call
   replaces a chain of act/evaluate round-trips.
 - `browser::handoff` — pause the session for a human-only step (CAPTCHA,
-  2FA, payment): show an in-page continue banner and block until the human
-  clicks it, a `browser::handoff::confirm` call resolves it, or the timeout
+  2FA, payment, sign-in): show `instructions` beside the live view with one
+  button (`confirm_label`, by default `I'm done`) and block until the human
+  presses it, a `browser::handoff::confirm` call resolves it, or the timeout
   elapses. Verify the expected page state after it returns.
 - `browser::handoff::confirm` — resolve a paused handoff from outside the
   page (by handoff_id, or the one pending handoff for a session_id).

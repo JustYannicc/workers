@@ -39,6 +39,13 @@
   min-width: 0;
 }
 
+[data-iii-ui="browser"] .br-ui-handoff {
+  overflow-wrap: anywhere;
+}
+[data-iii-ui="browser"] .br-ui-handoff > :last-child {
+  flex-shrink: 0;
+}
+
 /* the browser: tab strip over the selected tab's workspace */
 [data-iii-ui="browser"] .br-ui-browser {
   flex: 1;
@@ -1993,6 +2000,13 @@
     transform: none;
     pointer-events: auto;
   }
+}
+/* the tab waits for a person: the way to the page, always in view */
+[data-iii-ui="browser"] .br-ui-pip-asking {
+  position: absolute;
+  inset: auto 0 8px;
+  display: flex;
+  justify-content: center;
 }
 /* the deck's reveal: translate + fade + cross-blur, exit a step quicker */
 [data-iii-ui="browser"] .br-ui-pip-reveal {
