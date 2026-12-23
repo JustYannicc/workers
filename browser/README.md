@@ -150,7 +150,9 @@ visited pages, back/forward stack) and come back after a worker restart.
   `ok`/`error`, not thrown. An `https://` url on localhost, `*.localhost`, or
   a loopback/private address whose TLS handshake fails (a plain dev server)
   is retried over `http://`, like an address bar does; public hosts never
-  downgrade. Pages see a plain Chrome user agent, never `HeadlessChrome`.
+  downgrade. A certificate Chromium does not accept is an error; a self-signed
+  one is accepted once the machine trusts it. Pages see a plain Chrome user
+  agent, never `HeadlessChrome`.
 - **Live view.** Every tab renders in its own headless window (a window
   shows only its active tab, so tabs sharing one would freeze), and the
   console gets frames at up to 30 fps, latest frame first, whatever the bus
