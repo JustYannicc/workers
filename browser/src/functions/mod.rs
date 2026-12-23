@@ -1431,7 +1431,7 @@ async fn still_as_told(
     ))
 }
 
-async fn dispatch_click(
+pub(crate) async fn dispatch_click(
     session: &Session,
     x: f64,
     y: f64,
@@ -3330,7 +3330,8 @@ fn register_logins_find(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 // Never wakes a tab: a sleeping one has no field with the focus.
                 let found = match live_session(&sx, &req.session_id)? {
                     Some(session) if !session.read_only => {
-                        crate::logins::find(&client, &session, config.login_provider.trim()).await
+                        let provider = config.login_provider.trim();
+                        crate::logins::find(&client, &session, provider, req.unlock).await
                     }
                     _ => logins::FindOutput {
                         provider: !config.login_provider.trim().is_empty(),

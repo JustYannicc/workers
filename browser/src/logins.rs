@@ -19,10 +19,12 @@
 //!   site can plant one, so it is trusted with the logins of that site.
 //!
 //! The provider is a worker (`login_provider`) that serves
-//! `<worker>::logins::find { origin }` and
+//! `<worker>::logins::find { origin, unlock }` and
 //! `<worker>::logins::release { id, origin, parts }`; a failure is the reply
 //! `{ "error": { "code", "message" } }`. It answers only the worker named
-//! `browser`, and registers both unobservable.
+//! `browser`, and registers both unobservable. One that is locked answers
+//! `find` with `{ "locked": { "title", "message" } }`, and asks the person
+//! only once `unlock` says that they want it.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
@@ -40,7 +42,9 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio::time::{Instant, sleep};
 
-use crate::functions::logins::{FillOutput, FindOutput, Offer, Part, Place, Unavailable, Why};
+use crate::functions::logins::{
+    FillOutput, FindOutput, Locked, Offer, Part, Place, SignInWith, Unavailable, Why,
+};
 use crate::session::{Session, now_ms};
 
 /// Built from `ui/src/login-form` (build.rs), with DuckDuckGo's classifier.
@@ -61,6 +65,8 @@ pub const LOGIN_ON_PAGE: &str = "LOGIN_ON_PAGE";
 const NOT_A_PERSON: &str = "LOGIN_PERSON_ONLY";
 
 const CALL_TIMEOUT_MS: u64 = 8_000;
+/// How long a person gets to unlock their password manager.
+const UNLOCK_TIMEOUT_MS: u64 = 75_000;
 const LOOK_EVERY: Duration = Duration::from_millis(250);
 /// How long a fill waits for a script that was running when it began.
 const SCRIPT_WITHIN: Duration = Duration::from_secs(3);
@@ -88,8 +94,15 @@ struct Seen {
     token: String,
     loader: String,
     origin: String,
-    /// What each offered login can fill.
-    parts: HashMap<String, Vec<Part>>,
+    /// What each offered login does when it is picked.
+    does: HashMap<String, Does>,
+}
+
+#[derive(Clone)]
+enum Does {
+    Fill(Vec<Part>),
+    /// Press the page's own button for this provider.
+    Press(String),
 }
 
 /// A password or code a fill typed, and the origin it was typed at.
@@ -488,9 +501,13 @@ struct Look {
     fields: Vec<Part>,
     focus: Option<Place>,
     origin: String,
+    /// The accounts the page has a sign-in button for.
+    providers: Vec<String>,
     /// The form was submitted since it was last filled.
     sent: bool,
     stopped: bool,
+    /// Why nothing may be typed: `several`, `more` or `password`.
+    unclear: Option<String>,
     /// A field that was filled in is there, but takes no input.
     waiting: bool,
 }
@@ -529,6 +546,7 @@ async fn ask_provider<T: DeserializeOwned>(
     provider: &str,
     op: &str,
     payload: Value,
+    within_ms: u64,
 ) -> Result<T, Unavailable> {
     let away = |code: &str, message: &str| Unavailable {
         code: code.to_string(),
@@ -546,13 +564,13 @@ async fn ask_provider<T: DeserializeOwned>(
             function_id: format!("{provider}::logins::{op}"),
             payload,
             action: None,
-            timeout_ms: Some(CALL_TIMEOUT_MS),
+            timeout_ms: Some(within_ms),
         })
         .await
         .map_err(|_| {
             away(
                 "PROVIDER_UNREACHABLE",
-                "The password manager did not answer.",
+                "Your password manager did not answer. Type the login yourself.",
             )
         })?;
     if let Some(error) = reply.get("error") {
@@ -573,10 +591,12 @@ fn is_web(origin: &str) -> bool {
 }
 
 /// The logins for the sign-in field that has the focus, if one has.
-pub async fn find(iii: &IIIClient, session: &Session, provider: &str) -> FindOutput {
+pub async fn find(iii: &IIIClient, session: &Session, provider: &str, unlock: bool) -> FindOutput {
     #[derive(Deserialize)]
-    struct Found {
-        logins: Vec<Offer>,
+    #[serde(untagged)]
+    enum Found {
+        Locked { locked: Locked },
+        Logins { logins: Vec<Login> },
     }
     let nothing = || FindOutput {
         provider: true,
@@ -600,33 +620,70 @@ pub async fn find(iii: &IIIClient, session: &Session, provider: &str) -> FindOut
     let Some(place) = look.focus.filter(|_| look.origin == doc.origin) else {
         return nothing();
     };
-    let asked = json!({ "origin": doc.origin });
-    let found = match ask_provider::<Found>(iii, provider, "find", asked).await {
-        Ok(found) => found.logins,
-        Err(unavailable) => {
+    let here = |origin: &str| FindOutput {
+        place: Some(place),
+        origin: Some(origin.to_string()),
+        ..nothing()
+    };
+    let away = |unavailable| FindOutput {
+        unavailable: Some(unavailable),
+        ..here(&doc.origin)
+    };
+    // Said before the person unlocks anything for a form that gets nothing. Where the page has
+    // its own button for another account, a login may still press that.
+    if let Some(message) = look.unclear.as_deref().map(unclear_words)
+        && look.providers.is_empty()
+    {
+        return away(Unavailable {
+            code: "FORM_UNCLEAR".to_string(),
+            message: message.to_string(),
+        });
+    }
+    let asked = json!({ "origin": doc.origin, "unlock": unlock });
+    let within = if unlock {
+        UNLOCK_TIMEOUT_MS
+    } else {
+        CALL_TIMEOUT_MS
+    };
+    let found = match ask_provider::<Found>(iii, provider, "find", asked, within).await {
+        Ok(Found::Logins { logins }) => logins,
+        Ok(Found::Locked { locked }) => {
             return FindOutput {
-                place: Some(place),
-                origin: Some(doc.origin),
-                unavailable: Some(unavailable),
-                ..nothing()
+                locked: Some(locked),
+                ..here(&doc.origin)
             };
         }
+        Err(unavailable) => return away(unavailable),
     };
     let logins: Vec<Offer> = found
         .into_iter()
-        .filter(|login| offers(login, &look.fields))
+        .filter_map(|login| offer(login, &look))
         .collect();
     if logins.is_empty() {
-        return nothing();
+        if let Some(message) = look.unclear.as_deref().map(unclear_words) {
+            return away(Unavailable {
+                code: "FORM_UNCLEAR".to_string(),
+                message: message.to_string(),
+            });
+        }
+        // They unlocked it for this: silence would look like a failure.
+        return if unlock {
+            away(Unavailable {
+                code: "NO_LOGIN".to_string(),
+                message: "No saved login fits this site.".to_string(),
+            })
+        } else {
+            nothing()
+        };
     }
     let token = uuid::Uuid::new_v4().simple().to_string();
     let seen = Seen {
         token: token.clone(),
         loader: doc.loader,
         origin: doc.origin.clone(),
-        parts: logins
+        does: logins
             .iter()
-            .map(|login| (login.id.clone(), login.parts.clone()))
+            .filter_map(|login| Some((login.id.clone(), does(login)?)))
             .collect(),
     };
     *session.login.seen.lock().unwrap_or_else(|p| p.into_inner()) = Some(seen);
@@ -639,11 +696,78 @@ pub async fn find(iii: &IIIClient, session: &Session, provider: &str) -> FindOut
     }
 }
 
-/// Whether a login is of use at a form with these fields: it fills one, or
-/// it reminds of the account to use instead of a password.
-fn offers(login: &Offer, fields: &[Part]) -> bool {
-    fields.iter().any(|field| login.parts.contains(field))
-        || (login.sign_in_with.is_some() && fields != [Part::Code])
+/// A login as the provider lists it.
+#[derive(Deserialize)]
+struct Login {
+    id: String,
+    title: String,
+    #[serde(default)]
+    username: Option<String>,
+    parts: Vec<Part>,
+    #[serde(default)]
+    sign_in_with: Option<SignInWith>,
+}
+
+/// What a login does at this form, if it is of use there: it fills a field,
+/// or, having no password, presses the page's button for the account it is
+/// signed in with, or only reminds of that account.
+fn offer(login: Login, look: &Look) -> Option<Offer> {
+    let fields = look.fields.as_slice();
+    let has_password = login.parts.contains(&Part::Password);
+    let press = if has_password || fields == [Part::Code] {
+        None
+    } else {
+        match (&login.sign_in_with, look.providers.as_slice()) {
+            (Some(with), on_page) => on_page
+                .iter()
+                .find(|name| same_provider(name, &with.provider))
+                .cloned(),
+            // It does not say which account: only a page with one button leaves no doubt.
+            (None, [only]) => Some(only.clone()),
+            (None, _) => None,
+        }
+    };
+    let fills = press.is_none()
+        && look.unclear.is_none()
+        && fields.iter().any(|field| login.parts.contains(field))
+        && (has_password || !fields.contains(&Part::Password));
+    let reminds = !has_password && fields != [Part::Code];
+    (fills || press.is_some() || reminds).then_some(Offer {
+        id: login.id,
+        title: login.title,
+        username: login.username,
+        parts: login.parts,
+        sign_in_with: login.sign_in_with,
+        fills,
+        press,
+    })
+}
+
+fn same_provider(on_page: &str, noted: &str) -> bool {
+    on_page.eq_ignore_ascii_case(noted) || (on_page == "X" && noted.eq_ignore_ascii_case("Twitter"))
+}
+
+fn does(login: &Offer) -> Option<Does> {
+    match &login.press {
+        Some(provider) => Some(Does::Press(provider.clone())),
+        None => login.fills.then(|| Does::Fill(login.parts.clone())),
+    }
+}
+
+fn unclear(why: &str) -> Why {
+    match why {
+        "several" => Why::SeveralForms,
+        "more" => Why::AsksMore,
+        _ => Why::PasswordField,
+    }
+}
+
+fn unclear_words(why: &str) -> &'static str {
+    match unclear(why) {
+        Why::SeveralForms => "This page has several sign-in forms. Click a field of the right one.",
+        Why::AsksMore => "This form asks for more than a saved login has. Type it yourself.",
+        _ => "It isn't clear which field is for the password. Type it yourself.",
+    }
 }
 
 /// The parts of a login as released. Its `Debug` says nothing.
@@ -678,9 +802,9 @@ pub async fn fill(
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .take();
-    let Some((seen, parts)) = seen
+    let Some((seen, does)) = seen
         .filter(|seen| seen.token == form)
-        .and_then(|seen| seen.parts.get(login).cloned().map(|parts| (seen, parts)))
+        .and_then(|seen| seen.does.get(login).cloned().map(|does| (seen, does)))
     else {
         return Ok(ended(Err(Why::PageChanged), Vec::new()));
     };
@@ -691,7 +815,10 @@ pub async fn fill(
     let filling = Filling::start(&session.login)?;
     filling.alone().await?;
     let mut typed = Vec::new();
-    let how = steps(iii, session, provider, &seen, login, &parts, &mut typed).await;
+    let how = match &does {
+        Does::Fill(parts) => steps(iii, session, provider, &seen, login, parts, &mut typed).await,
+        Does::Press(account) => Err(press(session, &seen, account).await),
+    };
     // What the person would only find in their way does not stay in the
     // page. A captcha is the exception: they solve it and press the button.
     // After a sent form nothing is touched: the site may still need it.
@@ -714,6 +841,31 @@ fn ended(how: Ended, typed: Vec<Part>) -> FillOutput {
     }
 }
 
+/// Presses the page's own button for another account. What follows, such as
+/// choosing that account, is the person's.
+async fn press(session: &Session, seen: &Seen, account: &str) -> Why {
+    let Ok(doc) = document(session).await else {
+        return Why::PageChanged;
+    };
+    if doc.loader != seen.loader || doc.origin != seen.origin {
+        return Why::PageChanged;
+    }
+    let asked = json!({ "origin": doc.origin, "provider": account });
+    let Ok(did) = ask_page::<Did>(session, &doc, "press", asked).await else {
+        return Why::PageChanged;
+    };
+    let at = match allowed(did) {
+        Ok(Did { at: Some(at), .. }) => at,
+        Ok(_) => return Why::PageChanged,
+        Err(why) => return why,
+    };
+    let (x, y) = (at.x + at.width / 2.0, at.y + at.height / 2.0);
+    match crate::functions::dispatch_click(session, x, y, "left", 1, None).await {
+        Ok(()) => Why::OtherAccount,
+        Err(_) => Why::PageChanged,
+    }
+}
+
 async fn steps(
     iii: &IIIClient,
     session: &Session,
@@ -731,6 +883,9 @@ async fn steps(
         .await
         .map_err(|_| Why::PageChanged)?;
     for _ in 0..MOST_STEPS {
+        if let Some(why) = look.unclear.as_deref() {
+            return Err(unclear(why));
+        }
         let asked: Vec<Part> = left(&look.fields, typed);
         let now: Vec<Part> = asked
             .iter()
@@ -774,12 +929,17 @@ struct Did {
     refused: Option<String>,
     #[serde(default)]
     pressed: Option<String>,
+    /// The button to click.
+    #[serde(default)]
+    at: Option<Place>,
 }
 
 fn allowed(did: Did) -> Result<Did, Why> {
     match did.refused.as_deref() {
         None => Ok(did),
         Some("not_secure") => Err(Why::NotSecure),
+        Some("changed") => Err(Why::TypedChanged),
+        Some(why @ ("several" | "more" | "password")) => Err(unclear(why)),
         Some(_) => Err(Why::PageChanged),
     }
 }
@@ -794,7 +954,7 @@ async fn type_into(
     parts: &[Part],
 ) -> Result<i64, Why> {
     let asked = json!({ "id": login, "origin": doc.origin, "parts": parts });
-    let Released(mut values) = ask_provider(iii, provider, "release", asked)
+    let Released(mut values) = ask_provider(iii, provider, "release", asked, CALL_TIMEOUT_MS)
         .await
         .map_err(|unavailable| {
             tracing::info!(code = %unavailable.code, "no login released");
@@ -965,17 +1125,30 @@ pub fn provider_name(setting: &str) -> Result<&str, String> {
 mod tests {
     use super::*;
 
-    fn login(parts: &[Part], hint: bool) -> Offer {
-        Offer {
+    /// What a login does at a form: its `fills` and `press`, or `None` when it is not offered.
+    fn at(
+        parts: &[Part],
+        with: Option<&str>,
+        fields: &[Part],
+        buttons: &[&str],
+    ) -> Option<(bool, Option<String>)> {
+        let login = Login {
             id: "i".into(),
             title: "t".into(),
             username: None,
             parts: parts.to_vec(),
-            sign_in_with: hint.then(|| crate::functions::logins::SignInWith {
-                provider: "Google".into(),
+            sign_in_with: with.map(|provider| SignInWith {
+                provider: provider.into(),
                 account: None,
             }),
-        }
+        };
+        let look = json!({
+            "captcha": false, "fields": fields, "focus": null, "origin": "https://a.example",
+            "providers": buttons, "sent": false, "stopped": false, "unclear": null,
+            "waiting": false,
+        });
+        let look: Look = serde_json::from_value(look).expect("a look");
+        offer(login, &look).map(|offer| (offer.fills, offer.press))
     }
 
     #[test]
@@ -1067,13 +1240,28 @@ mod tests {
     }
 
     #[test]
-    fn a_login_is_offered_where_it_fills_something_or_reminds() {
+    fn a_login_fills_or_presses_the_pages_button_or_reminds() {
         let both = [Part::Username, Part::Password];
-        assert!(offers(&login(&both, false), &[Part::Username]));
-        assert!(!offers(&login(&both, false), &[Part::Code]));
-        assert!(offers(&login(&[], true), &both));
-        assert!(!offers(&login(&[], true), &[Part::Code]));
-        assert!(!offers(&login(&[], false), &both));
+        let google = Some((false, Some("Google".to_string())));
+        let reminds = Some((false, None));
+        assert_eq!(at(&both, None, &both, &["Google"]), Some((true, None)));
+        assert_eq!(at(&both, None, &[Part::Username], &[]), Some((true, None)));
+        assert_eq!(at(&both, None, &[Part::Code], &[]), None);
+        // Without a password: the button of its account, or the only one there is.
+        assert_eq!(at(&[], Some("google"), &both, &["Apple", "Google"]), google);
+        assert_eq!(at(&[Part::Username], None, &both, &["Google"]), google);
+        assert_eq!(at(&[], None, &both, &["Apple", "Google"]), reminds);
+        assert_eq!(at(&[], Some("Google"), &both, &["Apple"]), reminds);
+        assert_eq!(
+            at(&[], Some("Twitter"), &both, &["X"]),
+            Some((false, Some("X".to_string())))
+        );
+        assert_eq!(at(&[], Some("Google"), &[Part::Code], &["Google"]), None);
+        // A username alone is typed where that is all the form asks for.
+        assert_eq!(
+            at(&[Part::Username], None, &[Part::Username], &[]),
+            Some((true, None))
+        );
     }
 
     #[test]

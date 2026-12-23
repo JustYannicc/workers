@@ -264,9 +264,12 @@ export interface SavedLogin {
   id: string
   title: string
   username?: string
-  /** What it can fill; none for a reminder. */
   parts: string[]
   sign_in_with?: { provider: string; account?: string }
+  /** Picking it types something. */
+  fills: boolean
+  /** Picking it presses the page's own button for this provider. With neither, it only reminds. */
+  press?: string
 }
 
 export interface FoundLogins {
@@ -275,6 +278,8 @@ export interface FoundLogins {
   form?: string
   logins: SavedLogin[]
   unavailable?: { code: string; message: string }
+  /** The logins are to be had with `unlock`, when the person asks. */
+  locked?: { title: string; message: string }
 }
 
 export interface FilledLogin {
@@ -288,6 +293,8 @@ export interface FilledLogin {
 export const CALL_TIMEOUT_MS = 30_000
 /** navigate and history block until the page loads (the worker caps it at 30 s by default). */
 const LOAD_TIMEOUT = 45_000
+/** A person gets this long to unlock their password manager. */
+const UNLOCK_TIMEOUT = 85_000
 /** A sign-in goes through up to four forms. */
 const FILL_TIMEOUT = 90_000
 
@@ -356,6 +363,8 @@ export const browser = {
   handoffDone: (session: string, handoff: string) =>
     call<{ ok: boolean }>('handoff::confirm', { session_id: session, handoff_id: handoff }),
   logins: (session: string) => call<FoundLogins>('logins::find', { session_id: session }),
+  unlockLogins: (session: string) =>
+    call<FoundLogins>('logins::find', { session_id: session, unlock: true }, UNLOCK_TIMEOUT),
   fillLogin: (session: string, form: string, login: string) =>
     call<FilledLogin>('logins::fill', { session_id: session, form, login }, FILL_TIMEOUT),
   chromiumStatus: () => call<ChromiumStatus>('chromium::status', {}),

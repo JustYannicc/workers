@@ -266,6 +266,33 @@ fn answer(path: &str, body: &str, other: &str) -> String {
              const t = document.createElement('input'); t.name = 'password'; t.id = 'p'; \
              t.value = p.value; p.replaceWith(t) }})</script>"
         )),
+        // Two sign-in forms that each take a password: one for a card, one for the account.
+        "/several" => page(
+            "<h1>Sign in</h1><form method=post action=/card><input id=cu name=USERNAME>\
+             <input id=cp type=password name=PASSWORD placeholder=Passcode><button>Sign in</button></form>\
+             <form method=post action=/in><label>User <input id=u name=USER></label>\
+             <label>Password <input id=p type=password name=PASSWORD></label><button>Sign in</button></form>",
+        ),
+        // Its password field has no name and no label, only its form.
+        "/bare" => page(
+            "<form id=f><button type=button>Menu</button><input id=u type=email aria-label=email \
+             placeholder='Your Email address'><input id=p type=password><button>Log in</button></form>\
+             <script>f.addEventListener('submit', (e) => { e.preventDefault(); \
+             fetch('/in', { method: 'POST', body: p.value }).then(() => { f.remove() }) })</script>",
+        ),
+        // It asks for a last name as well.
+        "/more" => page(
+            "<h1>Sign in</h1><form method=post action=/in><input id=u name=member autocomplete=username>\
+             <input id=n name=lastName placeholder='Last name'><input id=p type=password name=pin>\
+             <button>Log in</button></form>",
+        ),
+        // It shows what is typed as the password in a second field.
+        "/shows" => page(&format!(
+            "{BOTH}<input id=t><script>p.addEventListener('input', () => {{ t.value = p.value }})</script>"
+        )),
+        "/google" => page(&format!(
+            "{BOTH}<a id=g href=/with-google>Continue with Google</a>"
+        )),
         "/blank" => page(
             "<h1>Sign in</h1><form action=/in target=_blank><input id=u name=username autocomplete=username>\
              <input id=p type=password name=password><button>Sign in</button></form>",
@@ -330,7 +357,7 @@ struct Vault {
     asked: Arc<Mutex<Vec<Value>>>,
 }
 
-fn vault(ws: &str, origins: &[&str]) -> Vault {
+fn vault(ws: &str, origins: &[&str], locked: bool) -> Vault {
     let client = connect(ws, "vault");
     let own: Vec<String> = origins.iter().map(|o| o.to_string()).collect();
     let all = own.clone();
@@ -342,6 +369,10 @@ fn vault(ws: &str, origins: &[&str]) -> Vault {
             let (own, log) = (own.clone(), log.clone());
             async move {
                 log.lock().unwrap().push(json!({ "find": asked["origin"] }));
+                if locked && asked["unlock"] != true {
+                    let locked = json!({ "title": "Show my logins", "message": "Unlock it" });
+                    return Ok::<_, Error>(json!({ "locked": locked }));
+                }
                 let logins = if own.iter().any(|o| asked["origin"] == o.as_str()) {
                     json!([
                         { "id": "sam", "title": "Shop", "username": "sam@example.com",
@@ -473,7 +504,7 @@ async fn a_person_picks_a_login_and_nobody_else_sees_it() {
     let other = site(String::new());
     let shop = site(other.origin.clone());
     let framed = site(shop.origin.clone());
-    let vault = vault(&h.ws, &[&shop.origin, &framed.origin]);
+    let vault = vault(&h.ws, &[&shop.origin, &framed.origin], false);
     let person = connect(&h.ws, "browser:0f3a");
     let agent = connect(&h.ws, "harness");
     let tab = Tab {
@@ -820,13 +851,110 @@ async fn a_person_picks_a_login_and_nobody_else_sees_it() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_password_goes_into_the_one_field_that_is_surely_its_own() {
+    let Some(h) = boot("1") else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let shop = site(String::new());
+    let vault = vault(&h.ws, &[&shop.origin], true);
+    let person = connect(&h.ws, "browser:0f3a");
+    let tab = Tab {
+        id: ready(&person).await,
+        person: &person,
+        agent: &person,
+    };
+    let at = |path: &str| format!("{}{path}", shop.origin);
+    let posts = || {
+        let seen = shop.seen.lock().unwrap();
+        let sent = seen.iter().filter(|r| r.starts_with("POST"));
+        sent.cloned().collect::<Vec<_>>()
+    };
+    let unlock = async || {
+        let asked = json!({ "session_id": tab.id, "unlock": true });
+        call(&person, "browser::logins::find", asked)
+            .await
+            .expect("find")
+    };
+
+    // A locked password manager is asked for its logins only when the person wants them.
+    tab.go(&at("/several")).await;
+    tab.click("#p").await;
+    let found = tab.find().await;
+    assert_eq!(found["locked"]["title"], "Show my logins");
+    assert_eq!(found["logins"], json!([]));
+    assert!(found["form"].is_null());
+
+    // Of two forms the one the person clicked in is filled and sent, and the other left alone.
+    let found = unlock().await;
+    let filled = tab.fill(&found["form"], "bare").await.expect("fill");
+    assert_eq!(filled["submitted"], true, "{filled}");
+    assert_eq!(posts().len(), 1);
+    assert!(posts()[0].starts_with("POST /in ") && posts()[0].contains(PASSWORD));
+
+    // With the focus gone from both it is nobody's guess: nothing is released or typed.
+    tab.go(&at("/several")).await;
+    tab.click("#u").await;
+    let found = unlock().await;
+    tab.script("document.activeElement.blur()").await.unwrap();
+    vault.asked.lock().unwrap().clear();
+    let filled = tab.fill(&found["form"], "bare").await.expect("fill");
+    assert_eq!(filled["needs_person"], "several_forms");
+    assert_eq!(filled["typed"], json!([]));
+    assert!(vault.asked.lock().unwrap().is_empty());
+    assert_eq!(tab.script("cp.value + p.value").await.unwrap(), "");
+
+    // A password field without any name in the one form there is.
+    tab.go(&at("/bare")).await;
+    tab.click("#u").await;
+    let found = unlock().await;
+    let filled = tab.fill(&found["form"], "bare").await.expect("fill");
+    assert_eq!(filled["submitted"], true, "{filled}");
+    assert_eq!(posts().len(), 2);
+
+    // A form that asks for more says why it gets nothing, before anything is unlocked.
+    tab.go(&at("/more")).await;
+    tab.click("#u").await;
+    let found = tab.find().await;
+    assert_eq!(found["unavailable"]["code"], "FORM_UNCLEAR", "{found}");
+    assert!(found["locked"].is_null());
+
+    // A page that shows the password elsewhere is not sent, and is emptied.
+    tab.go(&at("/shows")).await;
+    tab.click("#u").await;
+    let found = unlock().await;
+    let filled = tab.fill(&found["form"], "bare").await.expect("fill");
+    assert_eq!(filled["needs_person"], "typed_changed", "{filled}");
+    assert_eq!(posts().len(), 2);
+    assert_eq!(tab.script("p.value + t.value").await.unwrap(), "");
+
+    // A login without a password presses the page's own button for its account.
+    tab.go(&at("/google")).await;
+    tab.click("#u").await;
+    let found = unlock().await;
+    assert_eq!(found["logins"][2]["press"], "Google", "{found}");
+    let filled = tab.fill(&found["form"], "hint").await.expect("press");
+    assert_eq!(filled["needs_person"], "other_account");
+    assert_eq!(filled["typed"], json!([]));
+    let until = Instant::now() + Duration::from_secs(5);
+    let pressed = || {
+        let seen = shop.seen.lock().unwrap();
+        seen.iter().any(|r| r.starts_with("GET /with-google "))
+    };
+    while !pressed() && Instant::now() < until {
+        sleep(Duration::from_millis(100)).await;
+    }
+    assert!(pressed(), "the button was pressed");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn without_private_traces_no_login_is_asked_for() {
     let Some(h) = boot("0") else {
         eprintln!("skipping: `iii` or Chromium not available");
         return;
     };
     let shop = site(String::new());
-    let vault = vault(&h.ws, &[&shop.origin]);
+    let vault = vault(&h.ws, &[&shop.origin], false);
     let person = connect(&h.ws, "browser:0f3a");
     let tab = Tab {
         id: ready(&person).await,

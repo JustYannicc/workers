@@ -573,8 +573,14 @@ describe('the page menu', () => {
       provider: true,
       form: 'f1',
       logins: [
-        { id: 'sam', title: 'Shop', username: 'sam@example.com', parts: ['username', 'password'] },
-        { id: 'g', title: 'Shop with Google', parts: [], sign_in_with: { provider: 'Google', account: 'sam@example.com' } },
+        { id: 'sam', title: 'Shop', username: 'sam@example.com', parts: ['username', 'password'], fills: true },
+        {
+          id: 'g',
+          title: 'Shop with Google',
+          parts: [],
+          sign_in_with: { provider: 'Google', account: 'sam@example.com' },
+          fills: false,
+        },
       ],
     }
     await host.press('tab-menu')
@@ -594,6 +600,25 @@ describe('the page menu', () => {
     fake.logins = { provider: true, logins: [] }
     await host.press('tab-menu')
     expect(host.toasts.at(-1)?.text).toMatch(/^No saved login here/)
+  })
+
+  it('asks a locked password manager for its logins once the person says so', async () => {
+    const fake = new FakeBrowser(TABS)
+    fake.logins = { provider: true, logins: [] }
+    const { host } = await opened('t1', { fake, ui: answers(11, -1, 11, 0, 0) })
+    const locked = { title: 'Show my logins', message: 'Touch ID on your Mac' }
+    fake.overrides['browser::logins::find'] = (payload) =>
+      payload.unlock
+        ? { provider: true, form: 'f1', logins: [{ id: 'a', title: 'Shop', parts: [], fills: false, press: 'Apple' }] }
+        : { provider: true, locked, logins: [] }
+    const unlocks = () => callsOf(host, 'browser::logins::find').filter((p) => (p as { unlock?: boolean }).unlock)
+    await host.press('tab-menu')
+    expect(host.menus.at(-1)).toMatchObject({ actions: [{ label: 'Show my logins', hint: 'Touch ID on your Mac' }] })
+    expect(unlocks()).toHaveLength(0)
+    await host.press('tab-menu')
+    expect(unlocks()).toHaveLength(1)
+    expect(host.menus.at(-1)).toMatchObject({ actions: [{ label: 'Shop', hint: 'Sign in with Apple' }] })
+    expect(callsOf(host, 'browser::logins::fill')).toEqual([{ session_id: 't1', form: 'f1', login: 'a' }])
   })
 
   it('clearing site data asks first (destructive), then reloads', async () => {

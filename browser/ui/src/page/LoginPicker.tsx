@@ -14,6 +14,7 @@ import {
   findLogins,
   isReminder,
   loginDetail,
+  reminder,
   type SavedLogin,
   siteOf,
 } from '../lib/logins'
@@ -35,12 +36,17 @@ export interface LoginPickerState {
   look: () => void
   dismiss: () => void
   pick: (login: SavedLogin) => void
+  /** Asks the person's locked password manager for the logins; it asks them in turn. */
+  unlock: () => void
+  /** The password manager is waiting for them. */
+  unlocking: boolean
   clearNotice: () => void
 }
 
 export function useLoginPicker(host: Host, sessionId: string, enabled: boolean): LoginPickerState {
   const [found, setFound] = useState<FoundLogins | null>(null)
   const [filling, setFilling] = useState(false)
+  const [unlocking, setUnlocking] = useState(false)
   const [notice, setNotice] = useState<LoginNotice | null>(null)
   // Only the newest look may show anything, and a dismiss ends the one under way.
   const turnRef = useRef(0)
@@ -53,6 +59,7 @@ export function useLoginPicker(host: Host, sessionId: string, enabled: boolean):
     turnRef.current += 1
     window.clearTimeout(timerRef.current)
     setFound(null)
+    setUnlocking(false)
   }, [])
   useEffect(() => dismiss, [dismiss])
 
@@ -72,12 +79,35 @@ export function useLoginPicker(host: Host, sessionId: string, enabled: boolean):
     }, LOOK_AFTER_MS)
   }, [host, sessionId, enabled, dismiss])
 
+  const unlock = useCallback(() => {
+    turnRef.current += 1
+    const turn = turnRef.current
+    const mine = (then: () => void) => {
+      if (turn !== turnRef.current) return
+      setUnlocking(false)
+      then()
+    }
+    setUnlocking(true)
+    findLogins(host.iii, sessionId, true).then(
+      (next) =>
+        mine(() => {
+          setFound(next)
+          if (!next) setNotice({ done: false, text: 'The page changed meanwhile. Click the field and try again.' })
+        }),
+      (err: unknown) =>
+        mine(() => {
+          setFound(null)
+          setNotice({ done: false, text: errorMessage(err) })
+        }),
+    )
+  }, [host, sessionId])
+
   const pick = useCallback(
     (login: SavedLogin) => {
       const form = found?.form
       dismiss()
       if (isReminder(login)) {
-        setNotice({ done: true, text: `${loginDetail(login)}: use that button on the page.` })
+        setNotice({ done: true, text: reminder(login) })
         return
       }
       if (!form) return
@@ -94,16 +124,18 @@ export function useLoginPicker(host: Host, sessionId: string, enabled: boolean):
   )
 
   const clearNotice = useCallback(() => setNotice(null), [])
-  return { found, filling, notice, look, dismiss, pick, clearNotice }
+  return { found, filling, notice, look, dismiss, pick, unlock, unlocking, clearNotice }
 }
 
 interface LoginPickerProps {
   found: FoundLogins
   onPick: (login: SavedLogin) => void
   onDismiss: () => void
+  onUnlock: () => void
+  unlocking: boolean
 }
 
-export function LoginPicker({ found, onPick, onDismiss }: LoginPickerProps) {
+export function LoginPicker({ found, onPick, onDismiss, onUnlock, unlocking }: LoginPickerProps) {
   const listRef = useRef<HTMLDivElement>(null)
   const move = (by: number) => {
     const rows = [...(listRef.current?.querySelectorAll('button') ?? [])]
@@ -113,7 +145,21 @@ export function LoginPicker({ found, onPick, onDismiss }: LoginPickerProps) {
   if (found.unavailable) {
     return (
       <div className="br-ui-logins" role="status">
-        <StatusPanel variant="warn" headline="No saved logins right now" detail={found.unavailable.message} />
+        <StatusPanel variant="warn" headline="Nothing filled in" detail={found.unavailable.message} />
+      </div>
+    )
+  }
+  if (found.locked) {
+    return (
+      <div className="br-ui-logins" role="group" aria-label="saved logins">
+        <p className="br-ui-logins-head">Sign in to {siteOf(found.origin)}</p>
+        <button type="button" className="br-ui-login" disabled={unlocking} onClick={onUnlock}>
+          <span className="br-ui-login-title">{unlocking ? 'Waiting for you…' : found.locked.title}</span>
+          <span className="br-ui-login-detail">{found.locked.message}</span>
+        </button>
+        <button type="button" className="br-ui-login is-own" onClick={onDismiss}>
+          Type it myself
+        </button>
       </div>
     )
   }

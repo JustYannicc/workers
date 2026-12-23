@@ -8,6 +8,10 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct FindInput {
     pub session_id: String,
+    /// The person asked to see the logins of a locked password manager: it
+    /// may now ask them to unlock it, and the call waits for that.
+    #[serde(default)]
+    pub unlock: bool,
 }
 
 /// A place on the page, in viewport CSS pixels.
@@ -36,16 +40,31 @@ pub struct SignInWith {
     pub account: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 pub struct Offer {
     pub id: String,
     pub title: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub username: Option<String>,
     pub parts: Vec<Part>,
     /// To show, not to fill: "Google, sam@example.com".
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub sign_in_with: Option<SignInWith>,
+    /// Picking it types something here.
+    pub fills: bool,
+    /// Picking it presses the page's own button for this provider. With
+    /// neither, it only tells the person which account they have.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub press: Option<String>,
+}
+
+/// What the person does before a locked password manager shows its logins.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Locked {
+    /// The button that asks for it, such as "Show my logins".
+    pub title: String,
+    /// What it will ask of them, such as "Touch ID on your Mac".
+    pub message: String,
 }
 
 /// Why no login can be offered, for a page that has a sign-in form.
@@ -71,6 +90,9 @@ pub struct FindOutput {
     pub logins: Vec<Offer>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unavailable: Option<Unavailable>,
+    /// The logins are to be had with `unlock`, when the person asks.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub locked: Option<Locked>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -104,6 +126,17 @@ pub enum Why {
     Provider,
     /// The page took too long.
     TimedOut,
+    /// Several sign-in forms, and none has the focus. Nothing was typed.
+    SeveralForms,
+    /// The form asks for more than a login holds. Nothing was typed.
+    AsksMore,
+    /// It is unclear which field is for the password. It was not typed.
+    PasswordField,
+    /// The page changed what was typed, or shows the password. Not sent.
+    TypedChanged,
+    /// The page's own button was pressed: the sign-in goes on with that
+    /// other account.
+    OtherAccount,
 }
 
 #[derive(Debug, PartialEq, Serialize, JsonSchema)]

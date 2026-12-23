@@ -1478,7 +1478,15 @@ export function SessionView({
                 ? {
                     place: logins.found.place,
                     onDismiss: dismissLogins,
-                    content: <LoginPicker found={logins.found} onPick={logins.pick} onDismiss={dismissLogins} />,
+                    content: (
+                      <LoginPicker
+                        found={logins.found}
+                        onPick={logins.pick}
+                        onDismiss={dismissLogins}
+                        onUnlock={logins.unlock}
+                        unlocking={logins.unlocking}
+                      />
+                    ),
                   }
                 : null
             }
