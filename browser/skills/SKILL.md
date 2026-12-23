@@ -127,7 +127,8 @@ on navigation; re-snapshot before acting after any page change.
   scrolled into view, and a click/type/select on a disabled, hidden or
   covered element is refused (the error names what covers it) instead of
   landing on the overlay. Typing into an input or textarea by ref replaces
-  its value.
+  its value. When a person had to approve it, a double click on a button that
+  changes its own label stops after the first click: re-read and go on.
 - `browser::run` — reach a goal on the current page in one call: the judge
   worker picks each step (click, type, select, scroll, wait) from the element
   table and the worker executes it, until done, blocked, a field needs text

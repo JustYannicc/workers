@@ -2424,7 +2424,7 @@ async fn an_agent_never_sends_a_form_again() {
     let person = register_worker(&h.engine_ws, InitOptions::default());
     let agent = an_agent(&h);
     sleep(Duration::from_millis(500)).await;
-    let call = |client: &IIIClient, function_id: &str, payload: serde_json::Value| {
+    let try_call = |client: &IIIClient, function_id: &str, payload: serde_json::Value| {
         let request = CallRequest {
             function_id: function_id.into(),
             payload,
@@ -2436,8 +2436,11 @@ async fn an_agent_never_sends_a_form_again() {
             timeout(Duration::from_secs(60), client.call(request))
                 .await
                 .expect("call timed out")
-                .expect("call")
         }
+    };
+    let call = |client: &IIIClient, function_id: &str, payload: serde_json::Value| {
+        let answer = try_call(client, function_id, payload);
+        async move { answer.await.expect("call") }
     };
     let tab = call(&person, "browser::sessions::start", json!({ "url": site })).await;
     let id = &tab["session_id"];
@@ -2452,7 +2455,10 @@ async fn an_agent_never_sends_a_form_again() {
     .expect("the person's own order");
     let address = json!({ "session_id": id, "expression": "location.pathname" });
     timeout(Duration::from_secs(20), async {
-        while call(&person, "browser::evaluate", address.clone()).await["value"] != "/order" {
+        // While the page changes, a read can fail.
+        while !matches!(try_call(&person, "browser::evaluate", address.clone()).await,
+            Ok(out) if out["value"] == "/order")
+        {
             sleep(Duration::from_millis(100)).await;
         }
     })
