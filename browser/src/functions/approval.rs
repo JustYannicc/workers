@@ -44,7 +44,7 @@ const NAME_CHARS: usize = 60;
 const MOST_ASKED: usize = 64;
 const CHANGED: &str = "The page has changed since this was asked. Allowing it will do nothing.";
 /// Asking would scroll the page under a person who may be typing there.
-const THEIR_TAB: &str = "This tab is waiting for you. Allowing this will do nothing: iii refuses it until you are done.";
+const THEIR_TAB: &str = "This tab is waiting for you. Allowing this will do nothing; the agent can ask again when you are done.";
 const NOTHING_THERE: &str = "iii can't tell what this would act on. Allowing it will do nothing.";
 /// After a restart, or once many newer calls were asked about.
 const FORGOTTEN: &str =
@@ -407,6 +407,11 @@ async fn describe(
             say(sessions, again, key(function_id, &req), current, |asked| {
                 format!("Sign out of {} and delete what it stored", site(&asked.url))
             })
+        }
+        super::CLEAR_BROWSER_DATA_ID if sessions.any_tab_is_the_persons() => {
+            "A tab of iii's browser is waiting for you. Allowing this will do nothing; the agent \
+             can ask again when you are done."
+                .to_string()
         }
         super::CLEAR_BROWSER_DATA_ID => {
             "Sign out of every site in iii's browser and delete everything stored there".to_string()
