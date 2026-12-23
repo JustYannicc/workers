@@ -109,6 +109,8 @@ enum Does {
 struct Typed {
     origin: String,
     value: String,
+    /// The origins the page itself sent it to. One of them may bring it back.
+    sent_to: Vec<String>,
 }
 
 /// A tab's sign-in state (`Session::login`). It lives as long as the page.
@@ -134,6 +136,12 @@ impl State {
         self.filling.load(Ordering::SeqCst) || self.held.load(Ordering::SeqCst)
     }
 
+    /// Whether a picture of the page taken then could show a login.
+    pub fn pictured(&self, taken_ms: Option<i64>) -> bool {
+        let private_ms = self.private_ms.load(Ordering::SeqCst);
+        self.is_private() || taken_ms.is_some_and(|taken| taken <= private_ms)
+    }
+
     /// `text` without what was typed, plain or as an address or JSON writes
     /// it: for what the page logs and requests. Before it is cut to length,
     /// or the start of a value could stay.
@@ -156,24 +164,36 @@ impl State {
         text
     }
 
-    /// Notes a request of the page that carries what was typed last: a form
-    /// that sends itself. `body` is as Chromium reports it, in base64.
+    /// Notes a request of the page that carries what was typed: where to,
+    /// and, while a fill runs, that a form has sent itself. `body` is as
+    /// Chromium reports it, in base64.
     pub fn saw_request<'a>(&self, url: &str, body: impl Iterator<Item = &'a [u8]>) {
-        if !self.filling.load(Ordering::SeqCst) {
+        let mut typed = self.typed.lock().unwrap_or_else(|p| p.into_inner());
+        if typed.is_empty() {
             return;
         }
-        let typed = self.typed.lock().unwrap_or_else(|p| p.into_inner());
-        let Some(last) = typed.last() else { return };
         let body: Vec<u8> = body
             .filter_map(|part| STANDARD.decode(part).ok())
             .flatten()
             .collect();
         let body = String::from_utf8_lossy(&body);
-        if spellings(&last.value)
-            .iter()
-            .any(|value| url.contains(value) || body.contains(value))
-        {
-            self.carried.store(true, Ordering::SeqCst);
+        let to = url::Url::parse(url).map(|url| url.origin().ascii_serialization());
+        let newest = typed.len() - 1;
+        for (at, typed) in typed.iter_mut().enumerate() {
+            let carries = spellings(&typed.value)
+                .iter()
+                .any(|value| url.contains(value) || body.contains(value));
+            if !carries {
+                continue;
+            }
+            if let Ok(to) = &to
+                && !typed.sent_to.contains(to)
+            {
+                typed.sent_to.push(to.clone());
+            }
+            if at == newest && self.filling.load(Ordering::SeqCst) {
+                self.carried.store(true, Ordering::SeqCst);
+            }
         }
     }
 
@@ -183,6 +203,7 @@ impl State {
         typed.push(Typed {
             origin: origin.to_string(),
             value: value.to_string(),
+            sent_to: Vec::new(),
         });
         self.carried.store(false, Ordering::SeqCst);
     }
@@ -195,13 +216,14 @@ impl State {
             .is_empty()
     }
 
-    /// What was typed at `origin`, as `clear` and `holds` take it.
-    /// Another origin's page is never given it.
+    /// What was typed at `origin`, or sent there by the page it was typed
+    /// into, as `clear` and `holds` take it. The page of any other origin is
+    /// never given it.
     fn values_at(&self, origin: &str) -> Option<Value> {
         let typed = self.typed.lock().unwrap_or_else(|p| p.into_inner());
         let values: Vec<&str> = typed
             .iter()
-            .filter(|typed| typed.origin == origin)
+            .filter(|typed| typed.origin == origin || typed.sent_to.iter().any(|to| to == origin))
             .map(|typed| typed.value.as_str())
             .collect();
         (!values.is_empty()).then(|| json!({ "values": values }))
@@ -356,11 +378,19 @@ pub async fn guard_picture(session: &Session, taken_ms: Option<i64>) -> Result<(
         return Ok(());
     }
     guard(session, Use::Read).await?;
-    let private_ms = session.login.private_ms.load(Ordering::SeqCst);
-    if taken_ms.is_some_and(|taken| taken <= private_ms) {
+    if session.login.pictured(taken_ms) {
         return Err(on_page());
     }
     Ok(())
+}
+
+/// When the page looked like `frame`: Chromium's own time for it, or that of
+/// its publishing, which is later.
+pub fn taken_ms(frame: &cdp_page::EventScreencastFrame, published_ms: i64) -> i64 {
+    let painted = frame.metadata.timestamp.as_ref();
+    painted.map_or(published_ms, |at| {
+        ((*at.inner() * 1000.0) as i64).min(published_ms)
+    })
 }
 
 fn on_page() -> Error {
@@ -508,7 +538,7 @@ struct Look {
     stopped: bool,
     /// Why nothing may be typed: `several`, `more` or `password`.
     unclear: Option<String>,
-    /// A field that was filled in is there, but takes no input.
+    /// A field that was filled in is still in view.
     waiting: bool,
 }
 
@@ -614,7 +644,8 @@ pub async fn find(iii: &IIIClient, session: &Session, provider: &str, unlock: bo
     if !is_web(&doc.origin) {
         return nothing();
     }
-    let Ok(look) = ask_page::<Look>(session, &doc, "look", Value::Null).await else {
+    let pick = json!({ "pick": true });
+    let Ok(look) = ask_page::<Look>(session, &doc, "look", pick).await else {
         return nothing();
     };
     let Some(place) = look.focus.filter(|_| look.origin == doc.origin) else {
@@ -708,9 +739,9 @@ struct Login {
     sign_in_with: Option<SignInWith>,
 }
 
-/// What a login does at this form, if it is of use there: it fills a field,
-/// or, having no password, presses the page's button for the account it is
-/// signed in with, or only reminds of that account.
+/// What a login does at this form, if it is of use there: it fills it, or,
+/// having no password, presses the page's button for the account it is signed
+/// in with. One that lacks something the form asks for is only shown.
 fn offer(login: Login, look: &Look) -> Option<Offer> {
     let fields = look.fields.as_slice();
     let has_password = login.parts.contains(&Part::Password);
@@ -727,11 +758,8 @@ fn offer(login: Login, look: &Look) -> Option<Offer> {
             (None, _) => None,
         }
     };
-    let fills = press.is_none()
-        && look.unclear.is_none()
-        && fields.iter().any(|field| login.parts.contains(field))
-        && (has_password || !fields.contains(&Part::Password));
-    let reminds = !has_password && fields != [Part::Code];
+    let fills = press.is_none() && look.unclear.is_none() && whole(fields, &login.parts).is_ok();
+    let reminds = fields != [Part::Code] && (!has_password || look.unclear.is_none());
     (fills || press.is_some() || reminds).then_some(Offer {
         id: login.id,
         title: login.title,
@@ -741,6 +769,17 @@ fn offer(login: Login, look: &Look) -> Option<Offer> {
         fills,
         press,
     })
+}
+
+/// Whether a login has all that a form asks for. A form is only sent whole,
+/// so one that lacks a part of it is the person's.
+fn whole(asked: &[Part], parts: &[Part]) -> Result<(), Why> {
+    match asked.iter().find(|part| !parts.contains(part)) {
+        _ if asked.is_empty() => Err(Why::PageChanged),
+        None => Ok(()),
+        Some(Part::Code) => Err(Why::Code),
+        Some(_) => Err(Why::Missing),
+    }
 }
 
 fn same_provider(on_page: &str, noted: &str) -> bool {
@@ -886,20 +925,8 @@ async fn steps(
         if let Some(why) = look.unclear.as_deref() {
             return Err(unclear(why));
         }
-        let asked: Vec<Part> = left(&look.fields, typed);
-        let now: Vec<Part> = asked
-            .iter()
-            .copied()
-            .filter(|part| parts.contains(part))
-            .collect();
-        // A form is only sent whole: a password it asks for and the login lacks is the person's.
-        if now.is_empty() || (asked.contains(&Part::Password) && !now.contains(&Part::Password)) {
-            return Err(if asked == [Part::Code] {
-                Why::Code
-            } else {
-                Why::Missing
-            });
-        }
+        let now: Vec<Part> = left(&look.fields, typed);
+        whole(&now, parts)?;
         let since = type_into(iii, session, provider, &doc, login, &now).await?;
         typed.extend(&now);
         if look.captcha {
@@ -1237,6 +1264,22 @@ mod tests {
         assert_eq!(at("https://a.example"), Some(json!({ "values": ["one1"] })));
         assert_eq!(at("https://b.example"), Some(json!({ "values": ["two2"] })));
         assert_eq!(at("https://c.example"), None);
+        // One the page itself sent it to may bring it back.
+        let body = STANDARD.encode("user=sam&password=one1");
+        let sent = |url: &str| state.saw_request(url, [body.as_bytes()].into_iter());
+        sent("https://c.example/session?next=/");
+        assert_eq!(at("https://c.example"), Some(json!({ "values": ["one1"] })));
+        assert_eq!(at("https://d.example"), None);
+    }
+
+    #[test]
+    fn a_picture_from_before_the_login_was_gone_is_no_ones_but_the_persons() {
+        let state = State::default();
+        assert!(!state.pictured(None) && !state.pictured(Some(now_ms())));
+        drop(Filling::start(&state).unwrap_or_else(|_| panic!("free")));
+        let ended = state.private_ms.load(Ordering::SeqCst);
+        assert!(state.pictured(Some(ended)));
+        assert!(!state.pictured(Some(ended + 1)));
     }
 
     #[test]
@@ -1257,6 +1300,11 @@ mod tests {
             Some((false, Some("X".to_string())))
         );
         assert_eq!(at(&[], Some("Google"), &[Part::Code], &["Google"]), None);
+        // What a login lacks is the person's to type: no form is sent in part.
+        let all = [Part::Username, Part::Password, Part::Code];
+        assert_eq!(at(&[Part::Password], None, &both, &[]), reminds);
+        assert_eq!(at(&both, None, &all, &[]), reminds);
+        assert_eq!(at(&all, None, &all, &[]), Some((true, None)));
         // A username alone is typed where that is all the form asks for.
         assert_eq!(
             at(&[Part::Username], None, &[Part::Username], &[]),

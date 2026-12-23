@@ -16,7 +16,21 @@ import { createMatching } from './vendor/duckduckgo-autofill/src/Form/matching.j
 import { isLikelyASubmitButton, isPotentiallyViewable } from './vendor/duckduckgo-autofill/src/autofill-utils.js'
 
 /** What this world did to the document. It lives as long as the document does. */
-const state = (globalThis.__iiiTyped ??= { armed: false, fields: new Set(), sent: false, stopped: false, typed: {}, values: [] })
+const state = (globalThis.__iiiTyped ??= {
+  armed: false,
+  /** The form the person picked a login at, until something is typed. */
+  clicked: undefined,
+  /** Where a password or code was typed; `touched` has the user's field too. */
+  fields: new Set(),
+  /** The form filled last, and every field that was in view by then. */
+  filled: undefined,
+  seen: new Set(),
+  sent: false,
+  stopped: false,
+  touched: new Set(),
+  typed: {},
+  values: [],
+})
 
 const setNative = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set
 
@@ -154,7 +168,7 @@ const classify = (group, inputs, matching) => {
   }
   const form = { code: codes[0], group, password, username: codes.length > 0 && !password ? undefined : username }
   const others = inputs.filter((input) => !fieldsOf(form).some(([, el]) => el === input))
-  const more = codes.length === 0 && others.some((input) => input.value === '')
+  const more = (codes.length === 0 || password !== undefined) && others.some((input) => input.value === '')
   const unsure =
     current.length > 1 ||
     (password !== undefined && password.type !== 'password') ||
@@ -165,6 +179,10 @@ const classify = (group, inputs, matching) => {
 /**
  * The page's sign-in forms, and the `form` meant: the one with the focus, else the only one with a
  * password, else the only one. `unclear` is `several` when more than one could be meant.
+ *
+ * Between a pick and the first field typed, only the form the person clicked in is meant, wherever
+ * the focus went. Once a form was filled, the next step is that form or fields that were not there
+ * before: never another form of the page that was there all along.
  */
 const forms = () => {
   const matching = createMatching()
@@ -177,9 +195,16 @@ const forms = () => {
   }
   const active = focused()
   const found = [...groups].map(([group, inputs]) => classify(group, inputs, matching)).filter((form) => form !== null)
-  const at = found.find((form) => fieldsOf(form).some(([, el]) => el === active) || form.boxes?.includes(active))
-  const asking = found.filter((form) => form.password)
-  const meant = at ? [at] : asking.length > 0 ? asking : found
+  if (state.clicked) {
+    const form = found.find(({ group }) => group === state.clicked)
+    return { active, form, matching, unclear: form?.unclear ?? null }
+  }
+  const possible = state.filled
+    ? found.filter((form) => form.group === state.filled || fieldsOf(form).every(([, el]) => !state.seen.has(el)))
+    : found
+  const at = possible.find((form) => fieldsOf(form).some(([, el]) => el === active) || form.boxes?.includes(active))
+  const asking = possible.filter((form) => form.password)
+  const meant = at ? [at] : asking.length > 0 ? asking : possible
   return { active, form: meant[0], matching, unclear: meant.length > 1 ? 'several' : (meant[0]?.unclear ?? null) }
 }
 
@@ -204,17 +229,24 @@ const captcha = () =>
     )
   })
 
-/** The page's sign-in form as names, and where its focused field is on screen. */
-export const look = () => {
+/**
+ * The page's sign-in form as names, and where its focused field is on screen. `pick`: the person is
+ * offered logins for the form they are at, so what was typed before and where no longer counts.
+ */
+export const look = (asked) => {
+  if (asked?.pick) state.clicked = state.filled = undefined
   const { active, form, unclear } = forms()
   const at = form && fieldsOf(form).find(([, el]) => el === active)
+  if (asked?.pick && at) state.clicked = form.group
   const box = at?.[1].getBoundingClientRect()
   return {
     captcha: captcha(),
     sent: state.sent,
     // The form would have put the password in the address, and was stopped.
     stopped: state.stopped,
-    waiting: [...state.fields].some((field) => (field.disabled || field.readOnly) && shown(field)),
+    // A field that was filled in is still there, as a form that is checking it or one that is not
+    // taken for a sign-in any more.
+    waiting: [...state.touched].some((field) => field.isConnected && shown(field)),
     fields: form ? fieldsOf(form).map(([name]) => name) : [],
     focus: box ? { height: box.height, width: box.width, x: box.x, y: box.y } : null,
     origin: location.origin,
@@ -229,8 +261,8 @@ const PROVIDERS = [
   'Google', 'Apple', 'Microsoft', 'GitHub', 'GitLab', 'Facebook', 'Amazon', 'Discord', 'Slack', 'LinkedIn', 'Okta', 'X',
 ]
 /** What such a button says beside the provider's name, in the languages of the classifier we know. */
-const SIGN_IN = /sign ?in|log ?in|continue|anmeld|einlogg|weiter|fortfahren|connect|connexion|continuer|acced|iniciar|continua/i
-const NOT_SIGN_IN = /sign ?up|regist|create|google play|app store|(apple|google|amazon) ?pay|download|forgot/i
+const SIGN_IN = /sign ?in|log ?in|continue|anmeld|einlogg|weiter|fortfahren|se connecter|connexion|continuer|acced|iniciar|continua/i
+const NOT_SIGN_IN = /sign ?up|regist|create|google play|app store|(apple|google|amazon) ?pay|download|forgot|follow/i
 
 /** Google draws its button in a frame of its own. */
 const GOOGLE_FRAME = 'iframe[src^="https://accounts.google.com/gsi/button"]'
@@ -241,10 +273,11 @@ const buttonFor = (provider) => {
   if (framed.length > 0) return framed.length === 1 ? framed[0] : undefined
   const name = new RegExp(`(^|[^\\p{L}\\p{N}])${provider === 'X' ? '(x|twitter)' : provider}($|[^\\p{L}\\p{N}])`, 'iu')
   const fits = all(`${BUTTONS}, a[href]`).filter((el) => {
-    const said = nameOf(el) || (el.querySelector('img[alt]')?.alt ?? '')
+    const said = (nameOf(el) || (el.querySelector('img[alt]')?.alt ?? '')).replaceAll(/[\s-]+/g, ' ').trim()
     if (el.disabled || said.length > 60 || !name.test(said) || NOT_SIGN_IN.test(said) || !shown(el)) return false
-    // A bare "X" is a close button.
-    return SIGN_IN.test(said) || (provider !== 'X' && said.toLowerCase() === provider.toLowerCase())
+    // A name alone is a sign-in on a button. On a link it is the site's own page there, and "X" closes.
+    const bare = provider !== 'X' && !el.matches('a[href]') && said.toLowerCase() === provider.toLowerCase()
+    return SIGN_IN.test(said) || bare
   })
   const outer = fits.filter((el) => !fits.some((other) => other !== el && other.contains(el)))
   return outer.length === 1 ? outer[0] : undefined
@@ -302,6 +335,9 @@ export const fill = ({ origin, values }) => {
   arm()
   state.sent = false
   state.typed = values
+  state.clicked = undefined
+  state.filled = form.group
+  state.seen = new Set(all('input').filter(shown))
   for (const [name, value] of wanted) {
     if (name !== 'username') state.values.push(value)
     const pairs = name === 'code' && boxes ? boxes.map((box, at) => [box, value[at]]) : [[form[name], value]]
@@ -309,6 +345,7 @@ export const fill = ({ origin, values }) => {
       // A page can swap the field while the ones before it are typed.
       if (!field.isConnected) return { refused: 'no_form' }
       if (name === 'password' && (field.type !== 'password' || !shown(field))) return { refused: 'password' }
+      state.touched.add(field)
       if (name !== 'username') state.fields.add(field)
       type(field, text)
     }
@@ -321,8 +358,12 @@ const asTyped = (form, name) => {
   const wanted = state.typed[name] ?? ''
   const plain = (text) => text.toLowerCase().replaceAll(/[^\p{L}\p{N}]/gu, '')
   if (name === 'username') return plain(form.username.value) === plain(wanted)
-  const held = name === 'code' && form.boxes ? form.boxes.map((box) => box.value).join('') : form[name].value
-  return held === wanted
+  if (name === 'code') {
+    // Some pages set the digits in groups.
+    const held = form.boxes ? form.boxes.map((box) => box.value).join('') : form.code.value
+    return held.replaceAll(/[\s-]/g, '') === wanted
+  }
+  return form.password.value === wanted
 }
 
 /** The password stands in a field that shows it. */
@@ -371,6 +412,7 @@ export const clear = ({ values }) => {
   const fields = new Set([...state.fields, ...holding(values).filter(shown)])
   for (const field of fields) if (field.isConnected && field.value !== '') type(field, '')
   state.fields.clear()
+  state.touched.clear()
   state.typed = {}
   return null
 }

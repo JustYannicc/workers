@@ -56,6 +56,7 @@ describe('saved logins', () => {
     const notice = filledNotice({ submitted: false, needs_person: 'other_account', typed: [] }, pressed)
     expect(notice).toEqual({ done: true, text: 'Pressed “Sign in with Apple”. Carry on with that account.' })
     expect(reminder({ ...pressed, press: undefined })).toContain('no password saved')
+    expect(reminder({ ...pressed, parts: ['password'], press: undefined })).toContain('everything this form asks for')
     expect(reminder(google)).toBe('Sign in with Google, sam@example.com: use that button on the page.')
   })
 
