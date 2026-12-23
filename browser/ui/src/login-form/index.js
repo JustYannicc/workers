@@ -83,7 +83,10 @@ const BUTTONS = 'button, input[type=submit], input[type=button], input[type=imag
 const OTHER_WAY =
   /google|apple|facebook|microsoft|github|gitlab|linkedin|twitter|slack|discord|amazon|okta|passkey|security key|\bsso\b|single sign|qr|forgot|create|sign ?up|register/i
 
-/** Cut off by an ancestor that shows no more than its box: the next step of a form that slides. */
+/**
+ * Cut off by an ancestor that shows no more than its box: the next step of a form that slides. In
+ * one that scrolls it can be brought into view, so from there on that one's own box counts.
+ */
 const clipped = (el, box) => {
   let { bottom, left, right, top } = box
   let { position } = getComputedStyle(el)
@@ -94,8 +97,10 @@ const clipped = (el, box) => {
     if (position === 'absolute' && style.position === 'static') continue
     position = style.position
     const edge = up.getBoundingClientRect()
-    if (/hidden|clip/.test(style.overflowX)) [left, right] = [Math.max(left, edge.left), Math.min(right, edge.right)]
-    if (/hidden|clip/.test(style.overflowY)) [top, bottom] = [Math.max(top, edge.top), Math.min(bottom, edge.bottom)]
+    if (/auto|scroll/.test(style.overflowX) && up.scrollWidth > up.clientWidth) [left, right] = [edge.left, edge.right]
+    else if (style.overflowX !== 'visible') [left, right] = [Math.max(left, edge.left), Math.min(right, edge.right)]
+    if (/auto|scroll/.test(style.overflowY) && up.scrollHeight > up.clientHeight) [top, bottom] = [edge.top, edge.bottom]
+    else if (style.overflowY !== 'visible') [top, bottom] = [Math.max(top, edge.top), Math.min(bottom, edge.bottom)]
     if (right - left < 2 || bottom - top < 2) return true
   }
   return false
@@ -136,6 +141,9 @@ const SIGN_IN = /sign ?in|log ?in|continue|anmeld|einlogg|weiter|fortfahren|se c
 /** A button that shows or hides the password, by what it says and by what the page calls it. */
 const REVEAL =
   /\b(show|hide|reveal|view|unmask|toggle)\b|visib|anzeigen|einblenden|ausblenden|verbergen|afficher|masquer|mostrar|ocultar|mostra|nascondi|👁|🙈/iu
+/** A button that names the password does something with it, unless it says that it signs in. */
+const PASSWORD =
+  /pass(word|wort|code|phrase)|kennwort|mot de passe|contrase|contrasinal|senha|palavra.passe|wachtwoord|lösenord|adgangskode|passord|salasana|hasło|heslo|parola|şifre|пароль|密码|密碼|パスワード|비밀번호/iu
 const REVEAL_MARK = /(show|hide|toggle|reveal|view|see).{0,3}(pass|pw)|pass(word)?.{0,3}(show|hide|toggle|reveal|view|visib|eye)|\beye\b|visibility/i
 
 /** A button that could send a form. One without a name may be anything, unless it says it submits. */
@@ -144,7 +152,7 @@ const sends = (el) => {
   const said = `${name} ${el.getAttribute('aria-label') ?? ''} ${el.title}`
   const marks = `${el.id} ${el.getAttribute('class') ?? ''} ${el.getAttribute('data-testid') ?? ''}`
   if (el.hasAttribute('aria-pressed') || el.getAttribute('role') === 'switch') return false
-  if (!SIGN_IN.test(name) && (REVEAL.test(said) || REVEAL_MARK.test(marks))) return false
+  if (!SIGN_IN.test(name) && (REVEAL.test(said) || PASSWORD.test(said) || REVEAL_MARK.test(marks))) return false
   return name !== '' || el.getAttribute('type') === 'submit' || el.type === 'image'
 }
 
@@ -278,6 +286,8 @@ export const look = (asked) => {
   if (asked?.pick !== undefined && at) {
     state.clicked = { group: form.group, token: asked.pick }
     state.filled = undefined
+    // What an earlier pick filled is no step of this one.
+    state.touched.clear()
   }
   const box = at?.[1].getBoundingClientRect()
   return {

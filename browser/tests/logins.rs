@@ -312,7 +312,7 @@ fn answer(path: &str, body: &str, other: &str) -> String {
         "/eye" => page(
             "<h1>Sign in</h1><div><div><input id=u name=username autocomplete=username></div><div>\
              <input id=p type=password name=password autocomplete=current-password>\
-             <button id=eye aria-label='Show password'>o</button></div><button id=n>Sign in</button></div>\
+             <button id=eye aria-label='Passwort sichtbar machen'></button></div><button id=n>Sign in</button></div>\
              <script>eye.onclick = () => { p.type = 'text' }; n.onclick = () => { \
              fetch('/in', { method: 'POST', body: p.type + ' ' + p.value }).then(() => { \
              document.body.textContent = 'Welcome' }) }</script>",
@@ -324,6 +324,15 @@ fn answer(path: &str, body: &str, other: &str) -> String {
              <form id=b style='width:400px' method=post action=/in><input id=p type=password name=password \
              autocomplete=current-password><button>Sign in</button></form></div></div><script>a.onsubmit = (e) => { \
              e.preventDefault(); t.style.transform = 'translateX(-400px)' }</script>",
+        ),
+        // Its page scrolls inside a box that does not, and the password is below the fold.
+        "/shell" => page(
+            "<style>body{margin:0}#root{height:100vh;overflow:hidden}main{height:100%;overflow:auto}</style>\
+             <div id=root><main><div id=sp></div><h1>Sign in</h1><form method=post action=/in>\
+             <input id=u name=username autocomplete=username><div style='height:60px'></div>\
+             <input id=p type=password name=password autocomplete=current-password><button>Sign in</button></form>\
+             <div style='height:300px'></div></main></div>\
+             <script>sp.style.height = (innerHeight - 130) + 'px'</script>",
         ),
         // It asks for a captcha, shows the password for a moment, and drops the form where it is.
         "/drops" => page(&format!(
@@ -993,6 +1002,15 @@ async fn a_password_goes_into_the_one_field_that_is_surely_its_own() {
     assert_eq!(filled["submitted"], true, "{filled}");
     assert_eq!(posts().len(), 5);
 
+    // A field one has to scroll to is no hidden one.
+    tab.go(&at("/shell")).await;
+    tab.click("#u").await;
+    let found = unlock().await;
+    let filled = tab.fill(&found["form"], "bare").await.expect("fill");
+    assert_eq!(filled["submitted"], true, "{filled}");
+    assert_eq!(filled["typed"], json!(["username", "password"]));
+    assert_eq!(posts().len(), 6);
+
     // A form for the user alone is sent, and the site takes its time: the other form of the page
     // is not its next step, and never gets the password.
     tab.go(&at("/beside")).await;
@@ -1002,7 +1020,7 @@ async fn a_password_goes_into_the_one_field_that_is_surely_its_own() {
     assert_eq!(filled["typed"], json!(["username"]), "{filled}");
     assert_eq!(filled["submitted"], false);
     assert_eq!(tab.script("u.value + p.value").await.unwrap(), "");
-    assert_eq!(posts().len(), 5);
+    assert_eq!(posts().len(), 6);
 
     // The page a site posts the login to, on another origin, keeps it out of sight: no one reads it.
     tab.go(&at("/relay")).await;
@@ -1021,7 +1039,7 @@ async fn a_password_goes_into_the_one_field_that_is_surely_its_own() {
     let found = unlock().await;
     let filled = tab.fill(&found["form"], "bare").await.expect("fill");
     assert_eq!(filled["submitted"], true, "{filled}");
-    assert_eq!(posts().len(), 6);
+    assert_eq!(posts().len(), 7);
 
     // A form that asks for more says why it gets nothing, before anything is unlocked.
     tab.go(&at("/more")).await;
@@ -1036,7 +1054,7 @@ async fn a_password_goes_into_the_one_field_that_is_surely_its_own() {
     let found = unlock().await;
     let filled = tab.fill(&found["form"], "bare").await.expect("fill");
     assert_eq!(filled["needs_person"], "typed_changed", "{filled}");
-    assert_eq!(posts().len(), 6);
+    assert_eq!(posts().len(), 7);
     assert_eq!(tab.script("p.value + t.value").await.unwrap(), "");
 
     // A login without a password presses the page's own button for its account.

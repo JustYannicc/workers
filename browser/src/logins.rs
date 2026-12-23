@@ -524,7 +524,12 @@ pub fn watch(sessions: &Arc<Sessions>, session: &Arc<Session>, taken_ms: i64) {
     let (sessions, session) = (sessions.clone(), session.clone());
     tokio::spawn(async move {
         let state = &session.login;
-        loop {
+        // The tab closes, or sleeps and wakes as another session: what was typed goes with this one.
+        let live = || {
+            let now = sessions.get(&session.id);
+            now.is_some_and(|now| Arc::ptr_eq(&now, &session))
+        };
+        while live() {
             let seen = session.pictures();
             if !holds(&session).await {
                 state.watched.store(false, Ordering::SeqCst);
@@ -1305,6 +1310,8 @@ mod tests {
             Some("browser"),
             Some("harness"),
             Some("mcp-server"),
+            // What a session behind rbac-proxy calls itself proves nothing.
+            Some("rbac-proxy:3f:browser:3f"),
         ] {
             assert!(!is_person(other), "{other:?}");
         }
