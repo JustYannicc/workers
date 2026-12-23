@@ -3526,9 +3526,7 @@ fn register_logins_fill(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let filled =
                     crate::logins::fill(&client, &session, provider, &req.form, &req.login).await;
                 session.touch();
-                // The newest picture may be one from before the login was gone, and a page at
-                // rest sends no other.
-                sx.expect_fresh_frame(&session, true);
+                crate::logins::picture_anew(&sx, &session);
                 filled
             }
         })

@@ -588,11 +588,13 @@ person clicks for them.
   also when it brings it back later, reading, picturing, scripting and
   recording it are refused with `LOGIN_ON_PAGE`, and only the person clicks in
   it. After a sign-in a page can keep the login in a form it only hides:
-  loading it again ends that. A recording already running leaves out what is
-  known to show a login; it does not ask the page at every frame. The live view goes on
-  throughout: a password shows as dots there, a one-time code as it is. Its
-  frames go to whoever observes `browser::on-frame-event`, so let no agent
-  observe it.
+  loading it again ends that. A recording already running leaves out every
+  picture that may show a login, and goes on within about a second of the page
+  letting go of it.
+- **`browser::on-frame-event` checks nobody**, unlike `browser::frame`. The live
+  view goes on while a login is typed: a one-time code can be read in it, and a
+  password too when the person has the page show it. Whoever observes that event
+  gets those pictures, so let no agent observe it.
 - What was typed is remembered in the worker's memory until the tab closes or
   sleeps, to find it again. It is written nowhere.
 - **A script in the page sees what is typed into the page**, as in any

@@ -45,7 +45,7 @@ use tokio::time::{Instant, sleep};
 use crate::functions::logins::{
     FillOutput, FindOutput, Locked, Offer, Part, Place, SignInWith, Unavailable, Why,
 };
-use crate::session::{Session, now_ms};
+use crate::session::{Session, Sessions, now_ms};
 
 /// Built from `ui/src/login-form` (build.rs), with DuckDuckGo's classifier.
 const LOGIN_FORM_JS: &str = include_str!(concat!(
@@ -89,6 +89,12 @@ fn refused(code: &str, message: &str) -> Error {
     }
 }
 
+/// How late Chromium may date a picture: one stamped this long after a login
+/// was gone from the page can still show it (13 ms were seen).
+const DATED_LATE: Duration = Duration::from_millis(100);
+/// How often a page that keeps a login is asked again while it is viewed.
+const HELD_ASK_EVERY: Duration = Duration::from_secs(1);
+
 /// A form `find` offered logins for.
 struct Seen {
     token: String,
@@ -128,9 +134,26 @@ pub struct State {
     private_ms: AtomicI64,
     /// Callers' scripts running in the document right now.
     scripts: AtomicUsize,
+    /// `watch` is asking the page.
+    watched: AtomicBool,
 }
 
 impl State {
+    /// What the page said of holding something typed. When that has just
+    /// ended, the pictures up to now, and a little on, may still show it.
+    fn note(&self, held: bool) {
+        let before = self.held.swap(held, Ordering::SeqCst);
+        if held {
+            self.private_until(now_ms());
+        } else if before {
+            self.private_until(now_ms() + DATED_LATE.as_millis() as i64);
+        }
+    }
+
+    fn private_until(&self, ms: i64) {
+        self.private_ms.fetch_max(ms, Ordering::SeqCst);
+    }
+
     /// A login is being typed, or is still in the page: no recording then.
     pub fn is_private(&self) -> bool {
         self.filling.load(Ordering::SeqCst) || self.held.load(Ordering::SeqCst)
@@ -199,11 +222,15 @@ impl State {
 
     fn keep(&self, origin: &str, value: &str) {
         let mut typed = self.typed.lock().unwrap_or_else(|p| p.into_inner());
-        typed.retain(|t| t.origin != origin || t.value != value);
+        let same = typed
+            .iter()
+            .position(|t| t.origin == origin && t.value == value);
+        // Typed before: whoever was sent it then still has it.
+        let sent_to = same.map(|at| typed.remove(at).sent_to).unwrap_or_default();
         typed.push(Typed {
             origin: origin.to_string(),
             value: value.to_string(),
-            sent_to: Vec::new(),
+            sent_to,
         });
         self.carried.store(false, Ordering::SeqCst);
     }
@@ -322,7 +349,8 @@ impl<'a> Filling<'a> {
 
 impl Drop for Filling<'_> {
     fn drop(&mut self) {
-        self.0.private_ms.store(now_ms(), Ordering::SeqCst);
+        self.0
+            .private_until(now_ms() + DATED_LATE.as_millis() as i64);
         self.0.filling.store(false, Ordering::SeqCst);
     }
 }
@@ -404,11 +432,15 @@ fn on_page() -> Error {
 /// The page may be another one, or one brought back: asks it again whether it
 /// holds what was typed.
 /// Never waited for: the page may be busy loading.
-pub fn navigated(session: &Arc<Session>) {
+pub fn navigated(sessions: &Arc<Sessions>, session: &Arc<Session>) {
     if session.login.typed_any() {
         session.login.held.store(true, Ordering::SeqCst);
-        let session = session.clone();
-        tokio::spawn(async move { holds(&session).await });
+        let (sessions, session) = (sessions.clone(), session.clone());
+        tokio::spawn(async move {
+            if !holds(&session).await {
+                picture_anew(&sessions, &session);
+            }
+        });
     }
 }
 
@@ -428,11 +460,50 @@ async fn holds(session: &Session) -> bool {
                 .unwrap_or(true),
         },
     };
-    state.held.store(held, Ordering::SeqCst);
-    if held {
-        state.private_ms.store(now_ms(), Ordering::SeqCst);
-    }
+    state.note(held);
     held
+}
+
+/// Has a new picture of the page taken once none of before a login was gone
+/// can pass for it: a page at rest sends no other by itself.
+pub fn picture_anew(sessions: &Arc<Sessions>, session: &Arc<Session>) {
+    let (sessions, session) = (sessions.clone(), session.clone());
+    tokio::spawn(async move {
+        sleep(DATED_LATE).await;
+        sessions.expect_fresh_frame(&session, true);
+    });
+}
+
+/// For each new picture that may show a login the page keeps: asks the page
+/// again, so that recordings and pictures go on once it is gone, though
+/// nobody reads the page and it does not navigate. Asks once a second at
+/// most, and always once after the last picture. A fill asks by itself.
+pub fn watch(sessions: &Arc<Sessions>, session: &Arc<Session>, taken_ms: i64) {
+    let state = &session.login;
+    if state.filling.load(Ordering::SeqCst)
+        || !state.pictured(Some(taken_ms))
+        || state.watched.swap(true, Ordering::SeqCst)
+    {
+        return;
+    }
+    let (sessions, session) = (sessions.clone(), session.clone());
+    tokio::spawn(async move {
+        let state = &session.login;
+        loop {
+            let seen = session.pictures();
+            if !holds(&session).await {
+                state.watched.store(false, Ordering::SeqCst);
+                picture_anew(&sessions, &session);
+                return;
+            }
+            sleep(HELD_ASK_EVERY).await;
+            state.watched.store(false, Ordering::SeqCst);
+            // One that came while this was still set asked for nothing.
+            if session.pictures() == seen || state.watched.swap(true, Ordering::SeqCst) {
+                return;
+            }
+        }
+    });
 }
 
 /// The page's top document, by what Chromium says of it.
@@ -528,6 +599,8 @@ async fn ask_page<T: DeserializeOwned>(
 #[derive(Debug, Deserialize)]
 struct Look {
     captcha: bool,
+    /// The offer whose form was clicked in and not filled yet.
+    clicked: Option<String>,
     fields: Vec<Part>,
     focus: Option<Place>,
     origin: String,
@@ -644,7 +717,9 @@ pub async fn find(iii: &IIIClient, session: &Session, provider: &str, unlock: bo
     if !is_web(&doc.origin) {
         return nothing();
     }
-    let pick = json!({ "pick": true });
+    // Names the offer to the page too: it keeps the form that was clicked in for this one alone.
+    let token = uuid::Uuid::new_v4().simple().to_string();
+    let pick = json!({ "pick": token });
     let Ok(look) = ask_page::<Look>(session, &doc, "look", pick).await else {
         return nothing();
     };
@@ -707,7 +782,6 @@ pub async fn find(iii: &IIIClient, session: &Session, provider: &str, unlock: bo
             nothing()
         };
     }
-    let token = uuid::Uuid::new_v4().simple().to_string();
     let seen = Seen {
         token: token.clone(),
         loader: doc.loader,
@@ -921,13 +995,18 @@ async fn steps(
     let mut look: Look = ask_page(session, &doc, "look", Value::Null)
         .await
         .map_err(|_| Why::PageChanged)?;
-    for _ in 0..MOST_STEPS {
+    // Another form was clicked in since, or the page made this one anew.
+    if look.clicked.as_ref() != Some(&seen.token) {
+        return Err(Why::PageChanged);
+    }
+    for step in 0..MOST_STEPS {
         if let Some(why) = look.unclear.as_deref() {
             return Err(unclear(why));
         }
+        let offer = (step == 0).then_some(seen.token.as_str());
         let now: Vec<Part> = left(&look.fields, typed);
         whole(&now, parts)?;
-        let since = type_into(iii, session, provider, &doc, login, &now).await?;
+        let since = type_into(iii, session, provider, &doc, login, &now, offer).await?;
         typed.extend(&now);
         if look.captcha {
             return Err(Why::Captcha);
@@ -979,6 +1058,7 @@ async fn type_into(
     doc: &Document,
     login: &str,
     parts: &[Part],
+    offer: Option<&str>,
 ) -> Result<i64, Why> {
     let asked = json!({ "id": login, "origin": doc.origin, "parts": parts });
     let Released(mut values) = ask_provider(iii, provider, "release", asked, CALL_TIMEOUT_MS)
@@ -1006,15 +1086,14 @@ async fn type_into(
             session.login.keep(&doc.origin, value);
         }
     }
+    let mut form = json!({ "origin": doc.origin, "values": values });
+    if let Some(offer) = offer {
+        form["offer"] = json!(offer);
+    }
     let since = now_ms();
-    let did = ask_page(
-        session,
-        doc,
-        "fill",
-        json!({ "origin": doc.origin, "values": values }),
-    )
-    .await
-    .map_err(|_| Why::PageChanged)?;
+    let did = ask_page(session, doc, "fill", form)
+        .await
+        .map_err(|_| Why::PageChanged)?;
     allowed(did).map(|_| since)
 }
 
@@ -1170,7 +1249,7 @@ mod tests {
             }),
         };
         let look = json!({
-            "captcha": false, "fields": fields, "focus": null, "origin": "https://a.example",
+            "captcha": false, "clicked": null, "fields": fields, "focus": null, "origin": "https://a.example",
             "providers": buttons, "sent": false, "stopped": false, "unclear": null,
             "waiting": false,
         });
@@ -1270,6 +1349,9 @@ mod tests {
         sent("https://c.example/session?next=/");
         assert_eq!(at("https://c.example"), Some(json!({ "values": ["one1"] })));
         assert_eq!(at("https://d.example"), None);
+        // Also after it was typed once more, and sent nowhere this time.
+        state.keep("https://a.example", "one1");
+        assert_eq!(at("https://c.example"), Some(json!({ "values": ["one1"] })));
     }
 
     #[test]
@@ -1280,6 +1362,40 @@ mod tests {
         let ended = state.private_ms.load(Ordering::SeqCst);
         assert!(state.pictured(Some(ended)));
         assert!(!state.pictured(Some(ended + 1)));
+    }
+
+    #[test]
+    fn a_picture_dated_just_after_the_login_was_gone_still_counts_as_showing_it() {
+        let state = State::default();
+        state.note(true);
+        assert!(state.pictured(None), "the page holds it");
+        let gone = now_ms();
+        state.note(false);
+        // Later than the last time the page was asked while it held it, and a little late.
+        assert!(state.pictured(Some(gone)) && state.pictured(Some(gone + 13)));
+        let ended = state.private_ms.load(Ordering::SeqCst);
+        assert!(!state.pictured(Some(ended + 1)));
+        // Asked again: it is gone for good, and nothing more is held back.
+        state.note(false);
+        assert_eq!(state.private_ms.load(Ordering::SeqCst), ended);
+    }
+
+    #[test]
+    fn a_picture_is_as_old_as_chromium_says_and_never_newer_than_its_publishing() {
+        let frame = |timestamp: Option<f64>| -> cdp_page::EventScreencastFrame {
+            let mut metadata = json!({
+                "offsetTop": 0.0, "pageScaleFactor": 1.0, "deviceWidth": 1.0, "deviceHeight": 1.0,
+                "scrollOffsetX": 0.0, "scrollOffsetY": 0.0,
+            });
+            if let Some(at) = timestamp {
+                metadata["timestamp"] = json!(at);
+            }
+            let frame = json!({ "data": "", "metadata": metadata, "sessionId": 1 });
+            serde_json::from_value(frame).expect("a frame")
+        };
+        assert_eq!(taken_ms(&frame(Some(5.25)), 9_000), 5_250);
+        assert_eq!(taken_ms(&frame(Some(9.5)), 9_000), 9_000);
+        assert_eq!(taken_ms(&frame(None), 9_000), 9_000);
     }
 
     #[test]
