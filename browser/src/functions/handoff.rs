@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 pub const BINDING: &str = "__iiiHandoffDone";
 
 /// The words on the confirm button when the caller names none.
-pub const DEFAULT_CONFIRM_LABEL: &str = "I'm done";
+pub const DEFAULT_CONFIRM_LABEL: &str = "Continue";
 
 /// The words for the confirm button: the caller's, or the default for none.
 pub fn confirm_label(asked: Option<&str>) -> &str {
@@ -32,7 +32,7 @@ pub struct HandoffInput {
     /// live view, and in the page of a tab that has its own window.
     pub instructions: String,
     /// The words on the button that confirms, e.g. `I'm signed in`. Defaults
-    /// to `I'm done`.
+    /// to `Continue`.
     #[serde(default)]
     pub confirm_label: Option<String>,
     /// Give up after this many ms and return `via: "timeout"` (clamped to

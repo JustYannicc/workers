@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest'
+import { handoffRequested, handoffResolved, resetHandoffs } from '../lib/handoffs'
 import {
   bringBrowserOverlayToFront,
   browserOverlaySessions,
@@ -10,7 +11,18 @@ import {
 } from './overlay-store'
 
 describe('browser overlay store', () => {
-  beforeEach(() => resetBrowserOverlayStore())
+  beforeEach(() => {
+    resetHandoffs()
+    resetBrowserOverlayStore()
+  })
+  const ask = (session_id: string, handoff_id: string) =>
+    handoffRequested({
+      session_id,
+      handoff_id,
+      instructions: 'Sign in',
+      confirm_label: 'Continue',
+      timestamp: 1,
+    })
 
   it('stacks started sessions with the latest in front and notifies once per change', () => {
     let notified = 0
@@ -66,6 +78,42 @@ describe('browser overlay store', () => {
     showBrowserOverlay('s1')
     close()
     expect(browserOverlaySessions()).toEqual([])
+  })
+
+  it('a tab that waits for a person comes to the front, also one without a card', () => {
+    showBrowserOverlay('s1')
+    showBrowserOverlay('s2')
+    ask('s1', 'h1')
+    expect(browserOverlaySessions()).toEqual(['s2', 's1'])
+    ask('s3', 'h2')
+    expect(browserOverlaySessions()).toEqual(['s2', 's1', 's3'])
+  })
+
+  it('a request the page leaves unanswered gets its card back, whichever tab it is on', () => {
+    showBrowserOverlay('s1')
+    ask('s1', 'h1')
+    const close = browserPageShows('s1')
+    ask('s2', 'h2')
+    expect(browserOverlaySessions()).toEqual([])
+    close()
+    expect(browserOverlaySessions()).toEqual(['s1', 's2'])
+  })
+
+  it('a request answered on the page leaves no card behind', () => {
+    ask('s1', 'h1')
+    const close = browserPageShows('s1')
+    handoffResolved({ session_id: 's1', handoff_id: 'h1', via: 'confirm_call', timestamp: 2 })
+    close()
+    expect(browserOverlaySessions()).toEqual([])
+  })
+
+  it('a card the person hid stays away until something new is asked', () => {
+    ask('s1', 'h1')
+    hideBrowserOverlay('s1')
+    ask('s2', 'h2')
+    expect(browserOverlaySessions()).toEqual(['s2'])
+    ask('s1', 'h3')
+    expect(browserOverlaySessions()).toEqual(['s2', 's1'])
   })
 
   it('cards stay away until the last of several pages is gone', () => {

@@ -406,7 +406,7 @@ browser's tabs. Attach reaches logged-in state, so it is off unless
 
 `browser::handoff` pauses a session for a step only a human can do (CAPTCHA,
 2FA, payment, sign-in). The Browser page shows `instructions` in a bar above
-the live view with one button (`confirm_label`, by default `I'm done`), and
+the live view with one button (`confirm_label`, by default `Continue`), and
 the call blocks until the human presses it, a `browser::handoff::confirm`
 call resolves it, or the timeout elapses. `browser::on-handoff-requested`
 announces it, `browser::on-handoff-resolved` its end, and

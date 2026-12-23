@@ -696,7 +696,7 @@ fn register_sessions_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 // strip after the tab sleeps) keeps what the page last said.
                 let headless_default = sx.config.load().headless;
                 let sx = &sx;
-                let out = futures::future::join_all(sx.list_tabs().into_iter().map(|tab| {
+                let mut out = futures::future::join_all(sx.list_tabs().into_iter().map(|tab| {
                     let live = sx.get(&tab.id);
                     async move {
                         let (headless, console_entries) = match &live {
@@ -738,11 +738,16 @@ fn register_sessions_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                             created_ms: tab.created_ms,
                             last_used_ms: tab.last_used_ms(),
                             console_entries,
-                            handoffs: sx.waiting_handoffs(&tab.id),
+                            handoffs: Vec::new(),
                         }
                     }
                 }))
                 .await;
+                // Read last: a slow tab holds the answer up, and what waits
+                // for a human must be as of the answer.
+                for tab in &mut out {
+                    tab.handoffs = sx.waiting_handoffs(&tab.session_id);
+                }
                 Ok::<_, Error>(sessions::ListOutput { sessions: out })
             }
         })

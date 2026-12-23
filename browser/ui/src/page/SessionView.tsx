@@ -44,7 +44,7 @@ import {
   X,
 } from 'lucide-react'
 import type { RefObject } from 'react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   BROWSER_ON_NAVIGATED_FUNCTION_ID,
   BROWSER_ON_PICKED_FUNCTION_ID,
@@ -79,6 +79,7 @@ import {
 import { displayUrl, siteSecurity, toUrlOrSearch } from '../lib/address'
 import { cn } from '../lib/cn'
 import { useBrowserSessionEvent } from '../lib/events'
+import type { WaitingHandoff } from '../lib/handoffs'
 import {
   type Annotation,
   type AnnotationSet,
@@ -190,6 +191,8 @@ interface SessionViewProps {
   onOpenSavedSets?: (key?: string | null) => void
   host: Host
   session: BrowserSessionInfo
+  /** What waits for a person, over all tabs. */
+  waiting: readonly WaitingHandoff[]
   enabled: boolean
   /** Stable workspace-tab id — namespaces persisted UI state. */
   tabId: string
@@ -206,6 +209,7 @@ export function SessionView({
   host,
   onOpenSavedSets,
   session,
+  waiting,
   enabled,
   tabId,
   actionsRef,
@@ -215,6 +219,10 @@ export function SessionView({
 }: SessionViewProps) {
   const sessionId = session.session_id
   const asleep = session.active === false
+  const handoffs = useMemo(
+    () => waiting.filter((h) => h.session_id === sessionId),
+    [waiting, sessionId],
+  )
 
   // Developer tools: hidden until asked for, then remembered per workspace
   // tab (open or not, and which pane) so a reload lands where it was left.
@@ -1275,7 +1283,7 @@ export function SessionView({
             onReset={resetDevice}
           />
         ) : null}
-        <HandoffBar host={host} sessionId={sessionId} handoffs={session.handoffs} />
+        <HandoffBar host={host} sessionId={sessionId} handoffs={handoffs} />
         <input
           ref={cookieInputRef}
           type="file"

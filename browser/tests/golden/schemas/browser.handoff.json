@@ -11,7 +11,7 @@
     ],
     "properties": {
       "confirm_label": {
-        "description": "The words on the button that confirms, e.g. `I'm signed in`. Defaults to `I'm done`.",
+        "description": "The words on the button that confirms, e.g. `I'm signed in`. Defaults to `Continue`.",
         "default": null,
         "type": [
           "string",

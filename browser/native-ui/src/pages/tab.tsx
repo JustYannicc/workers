@@ -27,7 +27,20 @@ import {
 import { hostOf, isWebUrl, tabTitle } from '../address'
 import { browser, EVENT, forSession, type HandoffRequested, type HandoffResolved, listen, WIRE } from '../api'
 import { readable, stamp } from '../format'
-import { closeTab, framed, type Handoff, handoffOf, history, navigate, type OpenTab, openTab, refreshSoon, select, sessionOf } from '../state'
+import {
+  closeTab,
+  framed,
+  type Handoff,
+  handoffOf,
+  heardHandoff,
+  history,
+  navigate,
+  type OpenTab,
+  openTab,
+  refresh,
+  select,
+  sessionOf,
+} from '../state'
 import { Bars } from './bars'
 
 /** Why a tab stopped, in words (own entries only: a reason is the worker's text). */
@@ -47,30 +60,27 @@ export function TabPage(props: { id: string }) {
   const [viewError, setViewError] = createSignal<string | null>(null)
   let menuButton: NodeRef | undefined
 
-  // A handoff is for the person looking at the tab: observed while it is on screen.
+  // A handoff is for the person looking at the tab: observed while it is on
+  // screen, then one read for what was asked, or ended, before that.
   createEffect(() => {
     if (!iii.env.visible) return
     const source = forSession(tab.id)
     const offs = [
       listen<HandoffRequested>(EVENT.handoffRequested, source, (p) => {
         if (p.session_id !== tab.id || !p.handoff_id) return
-        tab.setHandoffs((queue) =>
-          queue.some((h) => h.id === p.handoff_id)
-            ? queue
-            : [...queue, handoffOf(p)],
-        )
-        // A read that began before this one may not list it: read again.
-        refreshSoon()
+        heardHandoff(tab, (queue) => (queue.some((h) => h.id === p.handoff_id) ? queue : [...queue, handoffOf(p)]))
       }),
       listen<HandoffResolved>(EVENT.handoffResolved, source, (p) => {
-        if (p.session_id !== tab.id) return
-        tab.setHandoffs((queue) => queue.filter((h) => h.id !== p.handoff_id))
-        // Nor may one that began before it ended bring it back.
-        refreshSoon()
+        if (p.session_id === tab.id) heardHandoff(tab, (queue) => queue.filter((h) => h.id !== p.handoff_id))
       }),
     ]
+    let bound = true
     onCleanup(() => {
+      bound = false
       for (const off of offs) off()
+    })
+    void Promise.all(offs.map((off) => off.ready)).then(() => {
+      if (bound) void refresh()
     })
   })
 
@@ -81,7 +91,7 @@ export function TabPage(props: { id: string }) {
 
   const handoff = () => tab.handoffs()[0] ?? null
   const done = (id: string) => {
-    tab.setHandoffs((queue) => queue.filter((h) => h.id !== id))
+    heardHandoff(tab, (queue) => queue.filter((h) => h.id !== id))
     browser.handoffDone(tab.id, id).catch((err) => iii.ui.toast(readable(err), 'error'))
   }
 

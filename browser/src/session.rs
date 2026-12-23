@@ -3015,8 +3015,8 @@ impl Sessions {
             .remove(handoff_id);
     }
 
-    /// Confirm a paused handoff: by exact id, or the one pending handoff for
-    /// a session. Returns the resolved handoff id, or None when nothing
+    /// Confirm a paused handoff: by exact id, or the oldest pending handoff
+    /// of a session. Returns the resolved handoff id, or None when nothing
     /// matched (already confirmed, timed out, or wrong session).
     pub fn confirm_handoff(
         &self,
@@ -3031,7 +3031,8 @@ impl Sessions {
             (Some(id), _) => pending.contains_key(id).then(|| id.to_string()),
             (None, Some(sid)) => pending
                 .iter()
-                .find(|(_, h)| h.session_id == sid)
+                .filter(|(_, h)| h.session_id == sid)
+                .min_by_key(|(_, h)| h.seq)
                 .map(|(k, _)| k.clone()),
             (None, None) => None,
         }?;

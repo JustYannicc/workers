@@ -11,13 +11,12 @@ import {
   useSyncExternalStore,
 } from 'react'
 import {
-  BROWSER_ON_HANDOFF_REQUESTED_FUNCTION_ID,
-  BROWSER_ON_HANDOFF_RESOLVED_FUNCTION_ID,
   BROWSER_ON_SESSION_STARTED_FUNCTION_ID,
   BROWSER_ON_SESSION_STOPPED_FUNCTION_ID,
 } from '../lib/browser'
 import { cn } from '../lib/cn'
 import { useBrowserEvent } from '../lib/events'
+import { useWaitingHandoffs } from '../lib/handoffs'
 import { shouldOpenBrowserSession } from '../lib/session-open'
 import { useLiveFrames } from '../page/useLiveFrames'
 import {
@@ -110,14 +109,6 @@ const isPoint = (v: unknown): v is Point =>
   typeof (v as Point).x === 'number' &&
   typeof (v as Point).y === 'number'
 
-/** The handoff and the tab an `on-handoff-*` event names. */
-function handoffIds(payload: unknown): { handoff: string; session: string } | null {
-  const event = payload as { handoff_id?: unknown; session_id?: unknown } | null
-  return typeof event?.handoff_id === 'string' && typeof event.session_id === 'string'
-    ? { handoff: event.handoff_id, session: event.session_id }
-    : null
-}
-
 interface Pinch {
   startDistance: number
   startWidth: number
@@ -171,37 +162,7 @@ export function BrowserOverlay({ host }: { host: Host }) {
     },
   })
 
-  // Handoffs still waiting, each with its tab.
-  const [asking, setAsking] = useState<ReadonlyMap<string, string>>(
-    () => new Map(),
-  )
-  useBrowserEvent({
-    host,
-    enabled: true,
-    functionId: BROWSER_ON_HANDOFF_REQUESTED_FUNCTION_ID,
-    fnId: 'iii::browser-ui::overlay-handoff',
-    onEvent: (payload) => {
-      const ids = handoffIds(payload)
-      if (!ids) return
-      setAsking((current) => new Map(current).set(ids.handoff, ids.session))
-      showBrowserOverlay(ids.session)
-    },
-  })
-  useBrowserEvent({
-    host,
-    enabled: true,
-    functionId: BROWSER_ON_HANDOFF_RESOLVED_FUNCTION_ID,
-    fnId: 'iii::browser-ui::overlay-handoff-resolved',
-    onEvent: (payload) => {
-      const ids = handoffIds(payload)
-      if (!ids) return
-      setAsking((current) => {
-        const next = new Map(current)
-        return next.delete(ids.handoff) ? next : current
-      })
-    },
-  })
-  const askingTabs = new Set(asking.values())
+  const askingTabs = new Set(useWaitingHandoffs(host).map((h) => h.session_id))
 
   // The cards outlive an emptied deck by one exit transition.
   const [shown, setShown] = useState<readonly string[]>([])
@@ -215,7 +176,8 @@ export function BrowserOverlay({ host }: { host: Host }) {
   }, [sessions])
   const front = sessions[sessions.length - 1] ?? null
 
-  // Cards with a picture; the deck reveals once the front one has its own.
+  // Cards with a picture; the deck reveals once the front one has its own,
+  // or at once when its tab waits for a person: its page may be stuck.
   const [ready, setReady] = useState<ReadonlySet<string>>(() => new Set())
   const onReady = useCallback((id: string, hasFrame: boolean) => {
     setReady((current) => {
@@ -226,7 +188,7 @@ export function BrowserOverlay({ host }: { host: Host }) {
       return next
     })
   }, [])
-  const open = front !== null && ready.has(front)
+  const open = front !== null && (ready.has(front) || askingTabs.has(front))
 
   const [expanded, setExpanded] = useState(false)
   useEffect(() => {

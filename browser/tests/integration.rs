@@ -3488,13 +3488,40 @@ async fn a_handoff_waits_where_a_later_viewer_finds_it() {
     assert_eq!(handoff["via"], "confirm_call", "{handoff}");
     assert_eq!(waiting(sid.clone()).await, Some(vec![]));
 
+    // Two at once: a confirm that names only the tab answers the older one.
+    let older = call(
+        "browser::handoff",
+        json!({ "session_id": sid, "instructions": "older", "timeout_ms": 20_000 }),
+    );
+    let younger = async {
+        until_waiting(sid.clone()).await;
+        call(
+            "browser::handoff",
+            json!({ "session_id": sid, "instructions": "younger", "timeout_ms": 20_000 }),
+        )
+        .await
+    };
+    let confirm = async {
+        while waiting(sid.clone()).await.map_or(0, |w| w.len()) < 2 {
+            sleep(Duration::from_millis(50)).await;
+        }
+        call("browser::handoff::confirm", json!({ "session_id": sid })).await;
+        let left = waiting(sid.clone()).await.expect("the tab is listed");
+        assert_eq!(left.len(), 1, "{left:?}");
+        assert_eq!(left[0]["instructions"], "younger", "{left:?}");
+        call("browser::handoff::confirm", json!({ "session_id": sid })).await;
+    };
+    let (older, younger, ()) = tokio::join!(older, younger, confirm);
+    assert_eq!(older["via"], "confirm_call", "{older}");
+    assert_eq!(younger["via"], "confirm_call", "{younger}");
+
     // Timed out, with the button's default words.
     let handoff = call(
         "browser::handoff",
         json!({ "session_id": sid, "instructions": "too slow", "timeout_ms": 2_000 }),
     );
     let (handoff, first) = tokio::join!(handoff, until_waiting(sid.clone()));
-    assert_eq!(first["confirm_label"], "I'm done", "{first}");
+    assert_eq!(first["confirm_label"], "Continue", "{first}");
     assert_eq!(handoff["via"], "timeout", "{handoff}");
     assert_eq!(waiting(sid.clone()).await, Some(vec![]));
 
