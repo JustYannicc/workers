@@ -12,7 +12,6 @@ import {
 } from '@tiptap/pm/history'
 import type { MarkType, Node as ProseMirrorNode } from '@tiptap/pm/model'
 import {
-  type EditorState,
   Plugin,
   PluginKey,
   type Selection,
@@ -238,14 +237,6 @@ function markdownSourcePlugin(type: MarkType): Plugin<MarkdownSourceState> {
       return tr
     },
   })
-}
-
-export function collapseDetachedMarkdownSource(
-  state: EditorState,
-): EditorState {
-  const revealed = markdownSourceKey.getState(state)?.revealed ?? []
-  if (revealed.length === 0) return state
-  return state.apply(collapseRevealed(state, revealed))
 }
 
 /** Keeps source `normalizeDetached` revealed out of what undo, redo and edits see. */

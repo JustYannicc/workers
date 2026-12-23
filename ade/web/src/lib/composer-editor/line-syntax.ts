@@ -3,6 +3,8 @@
 
 interface TaskLinePrefix {
   indent: string
+  /** The `x` or `X` it is ticked with. */
+  tick: string
   checked: boolean
   markerSpace: string
   contentSpace: string
@@ -18,7 +20,8 @@ function parseTaskPrefix(
   return {
     prefix: {
       indent: match[1] ?? '',
-      checked: (match[3] ?? ' ').toLowerCase() === 'x',
+      tick: match[3] === 'X' ? 'X' : 'x',
+      checked: match[3] !== ' ',
       markerSpace: match[2]!,
       contentSpace: match[4]!,
     },
@@ -29,13 +32,12 @@ function parseTaskPrefix(
 export function parseOpeningFence(
   line: string,
 ): { fence: string; language: string } | null {
-  // Unlike `.`, `[^\n]` accepts the stored \r in CRLF lines.
-  const match = /^(`{3,}|~{3,})([^\n]*)$/.exec(line)
+  // The fences the classic composer reads too. Anything else (`~~~`, an info
+  // string with more than a language) is prose in both, or an unclosed one
+  // would swallow the lines after it.
+  const match = /^(`{3,})([ \t]*[\w+#.-]*[ \t]*\r?)$/.exec(line)
   if (!match) return null
-  const fence = match[1]!
-  const language = match[2]!
-  if (fence.startsWith('`') && language.includes('`')) return null
-  return { fence, language }
+  return { fence: match[1]!, language: match[2]! }
 }
 
 export function isClosingFence(line: string, fence: string): boolean {

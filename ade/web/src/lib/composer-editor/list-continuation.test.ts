@@ -2,10 +2,7 @@
 // Changed for ADE.
 import { describe, expect, it } from 'vitest'
 
-import {
-  listContinuationForEnter,
-  nextOrderedMarkerText,
-} from './list-continuation'
+import { nextOrderedMarkerText } from './list-continuation'
 import { listIndentForTab, listOutdentForTab } from './list-edit-indent'
 
 function applyEdit(
@@ -14,95 +11,6 @@ function applyEdit(
 ) {
   return value.slice(0, edit.start) + edit.replacement + value.slice(edit.end)
 }
-
-describe('composer list continuation', () => {
-  it('continues bullets and keeps indentation', () => {
-    expect(applyEdit('- foo', listContinuationForEnter('- foo', 5)!)).toBe(
-      '- foo\n- ',
-    )
-    expect(applyEdit('  * foo', listContinuationForEnter('  * foo', 7)!)).toBe(
-      '  * foo\n  * ',
-    )
-  })
-
-  it('continues tasks unchecked', () => {
-    expect(
-      applyEdit('- [x] done', listContinuationForEnter('- [x] done', 10)!),
-    ).toBe('- [x] done\n- [ ] ')
-  })
-
-  it.each([
-    ['-  [x] done', '-  [x] done\n- [ ] '],
-    ['-  [ ] ', ''],
-    // Padding past four columns makes the checkbox indented code, not a task.
-    ['*\t\t[ ] ', '*\t\t[ ] \n* '],
-  ])('reads a checkbox after padded bullet %j', (line, expected) => {
-    expect(applyEdit(line, listContinuationForEnter(line, line.length)!)).toBe(
-      expected,
-    )
-  })
-
-  it('splits mid-line items', () => {
-    expect(
-      applyEdit('1. foobar', listContinuationForEnter('1. foobar', 5)!),
-    ).toBe('1. fo\n2. obar')
-  })
-
-  it('does not treat a ten-digit number as a list marker', () => {
-    expect(listContinuationForEnter('1234567890. foo', 15)).toBeNull()
-  })
-
-  it('exits the list on an empty item', () => {
-    expect(
-      applyEdit('1. foo\n2. ', listContinuationForEnter('1. foo\n2. ', 10)!),
-    ).toBe('1. foo\n')
-    expect(applyEdit('- ', listContinuationForEnter('- ', 2)!)).toBe('')
-    expect(applyEdit('1)\t', listContinuationForEnter('1)\t', 3)!)).toBe('')
-    expect(applyEdit('- [ ] ', listContinuationForEnter('- [ ] ', 6)!)).toBe('')
-    expect(applyEdit('* [ ] ', listContinuationForEnter('* [ ] ', 6)!)).toBe('')
-    expect(
-      applyEdit(
-        '1. [x] a\n2. [ ] ',
-        listContinuationForEnter('1. [x] a\n2. [ ] ', 16)!,
-      ),
-    ).toBe('1. [x] a\n')
-  })
-
-  it('lifts an empty nested item one level per press before leaving the list', () => {
-    let value = '1. parent\n   1. child\n      1. '
-    for (const expected of [
-      '1. parent\n   1. child\n   2. ',
-      '1. parent\n   1. child\n2. ',
-      '1. parent\n   1. child\n',
-    ]) {
-      value = applyEdit(value, listContinuationForEnter(value, value.length)!)
-      expect(value).toBe(expected)
-    }
-  })
-
-  it.each([
-    [
-      '1. Plan\n   1. First\n   2. \n   3. Third\n2. Next',
-      '1. Plan\n   1. First\n2. \n   1. Third\n3. Next',
-    ],
-    [
-      '1. Plan\n   1) First\n   2) \n   3) Third',
-      '1. Plan\n   1) First\n2. \n   1) Third',
-    ],
-    [
-      '9. Plan\n   1. First\n   2. \n   3. Third\n      - Deep',
-      '9. Plan\n   1. First\n10. \n    1. Third\n       - Deep',
-    ],
-  ])(
-    'restarts the items an empty nested item adopts when Enter lifts it in %j',
-    (value, expected) => {
-      const cursor = value.indexOf(' \n   3') + 1
-      expect(applyEdit(value, listContinuationForEnter(value, cursor)!)).toBe(
-        expected,
-      )
-    },
-  )
-})
 
 describe('composer list indentation', () => {
   // regression: #17124 Tab must nest a numbered item at its parent's content column
@@ -362,19 +270,5 @@ describe('nextOrderedMarkerText', () => {
     ['1)', '2)'],
   ])('counts %s up to %s', (marker, expected) => {
     expect(nextOrderedMarkerText(marker)).toBe(expected)
-  })
-})
-
-describe('composer list renumbering', () => {
-  // regression: #14332 continuing a numbered list must renumber following items only up to the list boundary
-  it.each([
-    ['a blank line', ''],
-    ['a different delimiter', '1) other list'],
-  ])('stops renumbering at %s', (_label, boundary) => {
-    const value = `1. a\n2. b\n${boundary}\n3. untouched`
-    const edit = listContinuationForEnter(value, value.indexOf('\n'))!
-    expect(applyEdit(value, edit)).toBe(
-      `1. a\n2. \n3. b\n${boundary}\n3. untouched`,
-    )
   })
 })

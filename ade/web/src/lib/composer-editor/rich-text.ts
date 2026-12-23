@@ -54,7 +54,7 @@ const CJK =
   /^[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}\p{sc=Bopomofo}\u3000-\u303F\uFF00-\uFFEF]/u
 
 /** Whether a delimiter run with `c` on one side may still open or close before punctuation on the other. */
-export const flanksPunctuation = (c: string) =>
+const flanksPunctuation = (c: string) =>
   c === '' || /\s/.test(c) || PUNCTUATION.test(c) || CJK.test(c)
 
 /**

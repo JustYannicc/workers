@@ -105,19 +105,6 @@ export function nextOrderedMarkerText(marker: string): string {
   return `${next.length <= 9 ? next : numberText}${delimiter}`
 }
 
-function nextMarkerText(marker: ListMarker): string {
-  if (marker.kind === 'ordered') {
-    const next = nextOrderedMarkerText(
-      `${marker.numberText}${marker.delimiter}`,
-    )
-    return `${marker.indent}${next} ${marker.task ? '[ ] ' : ''}`
-  }
-  if (marker.kind === 'task') {
-    return `${marker.indent}${marker.bullet} [ ] `
-  }
-  return `${marker.indent}${marker.bullet} `
-}
-
 // Markdown tabs advance to the next four-column stop.
 export function indentWidth(line: string, fromColumn = 0): number {
   let column = fromColumn
@@ -358,76 +345,4 @@ export function nestedNumber(
         ).slice(0, -1)
       : '1',
   }
-}
-
-export function listContinuationForEnter(
-  value: string,
-  cursor: number,
-): ComposerListEdit | null {
-  if (!Number.isInteger(cursor) || cursor < 0 || cursor > value.length)
-    return null
-  const line = currentLine(value, cursor)
-  const parsed = parseListMarker(line.text)
-  if (!parsed || parsed.marker.space === '') return null
-  const markerEnd = line.start + parsed.markerEnd
-  if (cursor < markerEnd) return null
-  const tokens = inlineTokenRanges(value)
-  if (isInsideInlineToken(tokens, cursor)) return null
-  if (value.slice(markerEnd, line.end).trim() === '') {
-    const parent = parentMarker(value, line.start, parsed.marker, tokens)
-    const replacement = parent ? nextMarkerText(parent) : ''
-    const cursorAfter = line.start + replacement.length
-    const end = Math.max(cursor, markerEnd)
-    const renumbered =
-      parent?.kind === 'ordered'
-        ? renumberFollowingItems(value, line.end, parent, tokens)
-        : null
-    const lifted = parent
-      ? parseListMarker(replacement + value.slice(end, line.end))
-      : null
-    // As with Shift+Tab, the later siblings now nest under the lifted item and restart at 1.
-    const leftBehind =
-      lifted && parsed.marker.kind === 'ordered'
-        ? renumberFollowingItems(value, line.end, parsed.marker, tokens, 1, {
-            contentColumn: lifted.contentColumn,
-            shift: lifted.contentColumn - parsed.contentColumn,
-            selectedEnd: 0,
-            continues: true,
-          })
-        : null
-    const following =
-      leftBehind && renumbered
-        ? {
-            end: renumbered.end,
-            text:
-              leftBehind.text +
-              renumbered.text.slice(leftBehind.end - line.end),
-          }
-        : (leftBehind ?? renumbered)
-    if (following) {
-      return {
-        start: line.start,
-        end: following.end,
-        replacement: replacement + value.slice(end, line.end) + following.text,
-        cursorAfter,
-      }
-    }
-    return { start: line.start, end, replacement, cursorAfter }
-  }
-  const insertion = `\n${nextMarkerText(parsed.marker)}`
-  const cursorAfter = cursor + insertion.length
-  const { marker } = parsed
-  if (marker.kind === 'ordered') {
-    const renumbered = renumberFollowingItems(value, line.end, marker, tokens)
-    if (renumbered) {
-      return {
-        start: cursor,
-        end: renumbered.end,
-        replacement:
-          insertion + value.slice(cursor, line.end) + renumbered.text,
-        cursorAfter,
-      }
-    }
-  }
-  return { start: cursor, end: cursor, replacement: insertion, cursorAfter }
 }

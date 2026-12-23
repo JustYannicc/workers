@@ -1,6 +1,10 @@
 import type { Editor } from '@tiptap/core'
 import { closeHistory } from '@tiptap/pm/history'
-import { Fragment, type Node as ProseMirrorNode } from '@tiptap/pm/model'
+import {
+  Fragment,
+  type Node as ProseMirrorNode,
+  type Schema,
+} from '@tiptap/pm/model'
 import { EditorState, Selection, TextSelection } from '@tiptap/pm/state'
 import type { ComposerListEdit } from '@/lib/composer-editor/list-continuation'
 import {
@@ -51,12 +55,16 @@ export function sentDraft(doc: ProseMirrorNode): SentDraft {
   }
 }
 
+/** Chips to insert, each followed by a space so typing carries on after it. */
 function chipContent(
-  { schema }: EditorState,
+  schema: Schema,
   ids: readonly string[],
+  spaced = true,
 ): ProseMirrorNode[] {
   const type = schema.nodes[COMPOSER_ATTACHMENT_NODE]
-  return ids.flatMap((id) => [type.create({ id }), schema.text(' ')])
+  return ids.flatMap((id) =>
+    spaced ? [type.create({ id }), schema.text(' ')] : [type.create({ id })],
+  )
 }
 
 /** Put chips into the draft: at the caret, or in its first or last line. */
@@ -64,10 +72,11 @@ export function insertChips(
   editor: Editor,
   ids: readonly string[],
   placement: ChipPlacement,
+  spaced = true,
 ): void {
   if (ids.length === 0) return
   const { state } = editor
-  const nodes = chipContent(state, ids)
+  const nodes = chipContent(state.schema, ids, spaced)
   const { $from } = state.selection
   const tr = closeHistory(state.tr)
   // In a code block a chip would read as code.
@@ -88,33 +97,27 @@ export function insertChips(
   editor.view.dispatch(tr.scrollIntoView())
 }
 
-/**
- * Open `text` with chips at its head, as a fresh draft: nothing before it can
- * be undone. Returns what an unchanged draft is compared with.
- */
-export function loadDraft(
-  editor: Editor,
+/** `text` with chips at its head, as what an unchanged draft is compared with. */
+export function openWithChips(
+  schema: Schema,
   text: string,
-  ids: readonly string[] = [],
+  ids: readonly string[],
 ): OpenedDraft {
-  let { doc } = openDraft(editor.schema, text)
-  if (ids.length > 0) {
-    const nodes = Fragment.from(chipContent(editor.state, ids))
-    const first = doc.firstChild
-    doc =
-      first?.type.name === 'paragraph'
-        ? doc.copy(
-            doc.content.replaceChild(
-              0,
-              first.copy(nodes.append(first.content)),
-            ),
-          )
-        : doc.copy(
-            Fragment.from(
-              editor.schema.nodes.paragraph.create(null, nodes),
-            ).append(doc.content),
-          )
-  }
+  const { doc } = openDraft(schema, text)
+  if (ids.length === 0) return { text, doc }
+  const chips = Fragment.from(chipContent(schema, ids))
+  const first = doc.firstChild
+  const content =
+    first?.type.name === 'paragraph'
+      ? doc.content.replaceChild(0, first.copy(chips.append(first.content)))
+      : Fragment.from(schema.nodes.paragraph.create(null, chips)).append(
+          doc.content,
+        )
+  return { text, doc: doc.copy(content) }
+}
+
+/** Put a draft into the editor as a fresh one: nothing before it can be undone. */
+export function loadDraft(editor: Editor, { doc }: OpenedDraft): void {
   editor.view.updateState(
     EditorState.create({
       doc,
@@ -122,7 +125,6 @@ export function loadDraft(
       plugins: editor.state.plugins,
     }),
   )
-  return { text, doc }
 }
 
 /** The caret and selection as offsets in the document's own Markdown. */
@@ -167,4 +169,16 @@ export function applyMarkdownEdit(
     tr.insert(position(at), type.create({ id }))
   }
   editor.view.dispatch(tr.scrollIntoView())
+}
+
+/** The caret to the end of the draft; `line` starts a new one if it must. */
+export function caretToEnd(editor: Editor, line: boolean): void {
+  const { state } = editor
+  const { tr } = state
+  const last = state.doc.lastChild
+  const empty = last?.type.name === 'paragraph' && last.content.size === 0
+  if ((line && !empty) || last?.type.name !== 'paragraph') {
+    tr.insert(state.doc.content.size, state.schema.nodes.paragraph.create())
+  }
+  editor.view.dispatch(tr.setSelection(Selection.atEnd(tr.doc)))
 }

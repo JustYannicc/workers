@@ -181,7 +181,7 @@ describe('convertCodeFenceOnEnter', () => {
 
   it.each([
     ['```ts', '```', 'ts'],
-    ['~~~py', '~~~', 'py'],
+    ['````py', '````', 'py'],
   ])('turns %s into a code block', (text, fence, language) => {
     const editor = paragraphEditor(text)
     expect(

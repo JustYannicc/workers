@@ -16,7 +16,8 @@ export function openDraft(schema: Schema, text: string): OpenedDraft {
  * The text to save for `doc`. Until the person changes something (or after
  * they undo it) that is the text they had, byte for byte: writing the document
  * out again can add a blank line where Markdown would otherwise read two
- * blocks as one, and opening a draft must not change it.
+ * blocks as one, and respell doubled emphasis (`**~~a~~**`), and opening a
+ * draft must not change it.
  *
  * Offsets into the document (`RichDocMap`) belong to `serializeEditorDoc`'s
  * own `value`, not to this text.

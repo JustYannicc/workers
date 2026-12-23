@@ -25,15 +25,15 @@ interface TokenRange {
 
 export interface TokenOptions {
   /**
-   * The text is still being typed: a skill id at its very end may go on, so
-   * it becomes a chip only once whitespace follows. Loaded text is finished.
+   * The text is still being typed: a skill id at the end of a line may go on,
+   * so it becomes a chip only once whitespace follows. Loaded text is finished.
    */
   typing?: boolean
 }
 
 const FUNCTION_TOKEN_RE = /@fn\([^)\s]+\)/g
 
-/** Code spans on one line: tokens inside them are literal. */
+/** The code spans in one line: tokens inside them are literal. */
 function codeSpans(text: string): Array<{ start: number; end: number }> {
   const spans: Array<{ start: number; end: number }> = []
   let index = 0
@@ -45,7 +45,7 @@ function codeSpans(text: string): Array<{ start: number; end: number }> {
     const start = index
     while (text[index] === '`') index += 1
     const length = index - start
-    for (let at = index; at < text.length && text[at] !== '\n'; ) {
+    for (let at = index; at < text.length; ) {
       if (text[at] !== '`') {
         at += 1
         continue
@@ -62,26 +62,44 @@ function codeSpans(text: string): Array<{ start: number; end: number }> {
   return spans
 }
 
-/** Every token in `text`, in order, none overlapping and none inside code. */
+/**
+ * Every token in `text`, in order, none overlapping and none inside code. A
+ * token never spans lines, so an unclosed `#file(` leaves what follows alone.
+ */
 export function findComposerTokens(
   text: string,
-  { typing = false }: TokenOptions = {},
+  options: TokenOptions = {},
+): TokenRange[] {
+  let offset = 0
+  return text.split('\n').flatMap((line) => {
+    const start = offset
+    offset += line.length + 1
+    return findLineTokens(line, options).map((token) => ({
+      ...token,
+      start: token.start + start,
+      end: token.end + start,
+    }))
+  })
+}
+
+function findLineTokens(
+  line: string,
+  { typing = false }: TokenOptions,
 ): TokenRange[] {
   const found: TokenRange[] = []
   const add = (type: ComposerTokenKind, start: number, source: string) =>
     found.push({ type, start, end: start + source.length })
-  for (const m of text.matchAll(FUNCTION_TOKEN_RE)) {
+  for (const m of line.matchAll(FUNCTION_TOKEN_RE)) {
     add('function', m.index, m[0])
   }
-  for (const m of text.matchAll(FILE_MENTION_RE)) add('file', m.index, m[0])
-  for (const m of text.matchAll(skillTokenRe())) {
-    const next = text[m.index + m[0].length]
-    if (typing && (next === undefined || !/\s/.test(next))) continue
+  for (const m of line.matchAll(FILE_MENTION_RE)) add('file', m.index, m[0])
+  for (const m of line.matchAll(skillTokenRe())) {
+    if (typing && !/\s/.test(line[m.index + m[0].length] ?? '')) continue
     add('skill', m.index, m[0])
   }
-  for (const m of findMentions(text)) add('mention', m.index, m.token)
+  for (const m of findMentions(line)) add('mention', m.index, m.token)
   if (found.length === 0) return found
-  const code = codeSpans(text)
+  const code = codeSpans(line)
   let end = 0
   return found
     .sort((a, b) => a.start - b.start)

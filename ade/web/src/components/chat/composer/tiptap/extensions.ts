@@ -1,7 +1,7 @@
 // Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/THIRD_PARTY_NOTICES.md.
 // Changed for ADE.
 
-import { Extension, type Extensions } from '@tiptap/core'
+import { Extension, type Extensions, getSchema } from '@tiptap/core'
 import { Paragraph } from '@tiptap/extension-paragraph'
 import StarterKit from '@tiptap/starter-kit'
 import {
@@ -133,3 +133,6 @@ export const COMPOSER_EXTENSIONS: Extensions = [
     },
   }),
 ]
+
+/** The same nodes and marks, for reading a draft before an editor exists. */
+export const COMPOSER_SCHEMA = getSchema(COMPOSER_EXTENSIONS)

@@ -42,6 +42,7 @@ function listJson(list: PendingList): InlineJson {
         type: 'taskItem',
         attrs: {
           checked: item.prefix.checked,
+          tick: item.prefix.tick,
           indent: item.prefix.indent,
           markerSpace: item.prefix.markerSpace,
           contentSpace: item.prefix.contentSpace,

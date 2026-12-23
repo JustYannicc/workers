@@ -30,7 +30,13 @@ describe('splitComposerTokens', () => {
     expect(chips(text)).toEqual([])
   })
 
+  it('never reads a token across lines', () => {
+    expect(chips('#file(\n- one\n- two)')).toEqual([])
+    expect(chips('#file(\n@fn(a::b)')).toEqual([['function', '@fn(a::b)']])
+  })
+
   it('waits for a space after a skill while it is being typed', () => {
+    expect(chips('/skill:r\nnext line', true)).toEqual([])
     expect(chips('/skill:rev', true)).toEqual([])
     expect(chips('/skill:review now', true)).toEqual([
       ['skill', '/skill:review'],

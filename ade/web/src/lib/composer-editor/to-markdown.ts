@@ -27,7 +27,7 @@ function listItemPrefix(item: ProseMirrorNode, empty: boolean): string {
         : empty
           ? ''
           : ' '
-    return `${indent}-${markerSpace}[${attrs.checked === true ? 'x' : ' '}]${contentSpace}`
+    return `${indent}-${markerSpace}[${attrs.checked === true ? attrs.tick : ' '}]${contentSpace}`
   }
   const marker =
     typeof attrs.marker === 'string' && attrs.marker ? attrs.marker : '-'

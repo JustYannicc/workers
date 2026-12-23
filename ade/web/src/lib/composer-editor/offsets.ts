@@ -74,5 +74,3 @@ export function pmToFlat(map: RichDocMap, pmPos: number): number {
   }
   return Math.max(0, Math.min(best, map.docLength))
 }
-
-// Styled boundaries need two caret stops at one position, one for each side's marks.

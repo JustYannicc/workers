@@ -153,3 +153,12 @@ it('loads another text without a report or an undo into the old one', async () =
   expect(handle.editor()!.commands.undo()).toBe(false)
   expect(handle.read().text).toBe(' queued')
 })
+
+it('wraps selected words in the mark typed over them', async () => {
+  const handle = await open('make this bold')
+  await act(async () =>
+    handle.editor()!.commands.setTextSelection({ from: 6, to: 10 }),
+  )
+  await type('`')
+  expect(saved()).toBe('make `this` bold')
+})

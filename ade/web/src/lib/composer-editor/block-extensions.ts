@@ -43,6 +43,7 @@ export const ComposerTaskItemExtension = TaskItem.extend({
     return {
       ...this.parent?.(),
       indent: { default: '' },
+      tick: { default: 'x' },
       markerSpace: { default: ' ' },
       contentSpace: { default: null },
     }

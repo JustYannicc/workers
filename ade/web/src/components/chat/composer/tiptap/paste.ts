@@ -45,7 +45,7 @@ export function insertDraftText(editor: Editor, text: string): void {
   const { $from } = selection
   const source = schema.marks[MARKDOWN_SOURCE_MARK]
   const literal =
-    isInCodeBlock(view) ||
+    isInCodeBlock(view.state) ||
     // Shown Markdown source is read when the caret leaves it.
     (source?.isInSet($from.marks()) &&
       !text.includes('\n') &&

@@ -25,7 +25,6 @@ export function listNormalizationPlugin(isComposing: () => boolean) {
       handleDOMEvents: {
         // ProseMirror tags the DOM flush after compositionend as composition, so nothing else would normalize.
         compositionend(view) {
-          // oxlint-disable-next-line effecttsgo/global-timers -- a ProseMirror DOM handler, outside Effect.
           setTimeout(() => {
             if (
               !view.isDestroyed &&

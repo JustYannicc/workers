@@ -6,6 +6,7 @@ import type { EditorState, Transaction } from '@tiptap/pm/state'
 import { MARKDOWN_SOURCE_MARK } from './rich-text'
 
 // Shown Markdown source has real characters at its edges, so it needs no extra stop.
+// Styled boundaries need two caret stops at one position, one for each side's marks.
 function styleMarks(marks: readonly Mark[]): readonly Mark[] {
   return marks.filter((mark) => mark.type.name !== MARKDOWN_SOURCE_MARK)
 }

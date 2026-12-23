@@ -59,14 +59,13 @@ function throughTiptap(draft: string): string {
   return draftText(opened.doc, opened)
 }
 
-/** Open a draft, type one word at its end, and save it. */
-function typedInTiptap(draft: string, word: string): string {
+/** Open a draft, add a line before or after everything, and save it. */
+function editedInTiptap(draft: string, at: 'start' | 'end'): string {
   const opened = openDraft(schema, draft)
-  const state = EditorState.create({ doc: opened.doc })
-  const { tr } = state
+  const { tr } = EditorState.create({ doc: opened.doc })
   tr.insert(
-    tr.doc.content.size,
-    schema.node('paragraph', null, schema.text(word)),
+    at === 'start' ? 0 : tr.doc.content.size,
+    schema.node('paragraph', null, schema.text('typed')),
   )
   return draftText(tr.doc, opened)
 }
@@ -116,6 +115,11 @@ const PIECES = [
   '<b>html</b> & [link](https://example.com/a_b_c)',
   'grüezi 雪 ❄️ 👩‍👩‍👧 مرحبا',
   '\ttabbed',
+  '~~~\nnot a fence here',
+  '```js title="x"\nnot a fence either',
+  '#file(',
+  'then (x) and #file(b.ts)',
+  '- [X] ticked with a capital',
 ]
 
 /** A repeatable shuffle, so a failure names a draft that fails again. */
@@ -150,18 +154,24 @@ describe('a saved draft opened in the other composer', () => {
     expect(changed).toEqual([])
   })
 
-  it('keeps every line once it is edited; only blank lines may be added', () => {
-    const changed = drafts(300).flatMap((draft) => {
-      const saved = throughLexical(draft)
-      const before = withoutBlankLines(saved)
-      const after = withoutBlankLines(typedInTiptap(saved, 'typed'))
-      return after.join('\n') === [...before, 'typed'].join('\n')
-        ? []
-        : [{ saved, after }]
-    })
-    expect({ count: changed.length, first: changed.slice(0, 4) }).toEqual({
-      count: 0,
-      first: [],
-    })
-  })
+  // An unchanged draft is its own text, so only an edit shows what was read.
+  it.each(['start', 'end'] as const)(
+    'keeps every line when it is edited at the %s; only blank lines may come',
+    (at) => {
+      const changed = [...PIECES, ...drafts(300)].flatMap((draft) => {
+        const saved = throughLexical(draft)
+        const lines = withoutBlankLines(saved)
+        const expected =
+          at === 'start' ? ['typed', ...lines] : [...lines, 'typed']
+        const after = withoutBlankLines(editedInTiptap(saved, at))
+        return after.join('\n') === expected.join('\n')
+          ? []
+          : [{ saved, after }]
+      })
+      expect({ count: changed.length, first: changed.slice(0, 4) }).toEqual({
+        count: 0,
+        first: [],
+      })
+    },
+  )
 })

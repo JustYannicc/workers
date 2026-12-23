@@ -1,5 +1,5 @@
 import type { Editor } from '@tiptap/core'
-import type { EditorState } from '@tiptap/pm/state'
+import { type EditorState, Selection } from '@tiptap/pm/state'
 import { EditorContent, useEditor } from '@tiptap/react'
 import {
   type Ref,
@@ -10,6 +10,7 @@ import {
   useRef,
   useState,
 } from 'react'
+import { surroundSelectionWithMark } from '@/lib/composer-editor/inline-marks'
 import { draftText, type OpenedDraft } from '@/lib/composer-editor/opened-draft'
 import { serializeSelection } from '@/lib/composer-editor/to-markdown'
 import { tokenReplacements } from '@/lib/composer-editor/token-replacements'
@@ -18,14 +19,20 @@ import { WORKSPACE_KEYS_WHILE_SEARCHING } from '@/lib/workspace-keys'
 import {
   attachmentIds,
   type ChipPlacement,
+  caretToEnd,
   insertChips,
   loadDraft,
+  openWithChips,
   type SentDraft,
   sentDraft,
 } from './draft'
-import { COMPOSER_EXTENSIONS } from './extensions'
+import { COMPOSER_EXTENSIONS, COMPOSER_SCHEMA } from './extensions'
 import { type ComposerKeyHandlers, handleComposerKey } from './keys'
-import { type ComposerChips, ComposerChipsContext } from './nodes'
+import {
+  COMPOSER_ATTACHMENT_NODE,
+  type ComposerChips,
+  ComposerChipsContext,
+} from './nodes'
 import { insertDraftText, pastedText } from './paste'
 
 export interface DraftEditorHandle {
@@ -35,7 +42,13 @@ export interface DraftEditorHandle {
   /** Open another text with chips at its head; it starts its own undo history. */
   load: (text: string, chips?: readonly string[]) => void
   insertText: (text: string) => void
-  insertChips: (ids: readonly string[], placement: ChipPlacement) => void
+  /** Text from another surface, at the end: in the last line, or on its own. */
+  append: (text: string, inline: boolean) => void
+  insertChips: (
+    ids: readonly string[],
+    placement: ChipPlacement,
+    spaced?: boolean,
+  ) => void
   editor: () => Editor | null
 }
 
@@ -51,10 +64,10 @@ interface DraftEditorProps {
   keys: ComposerKeyHandlers
   /** The person changed the draft: its text, and the chips now in it. */
   onChange: (text: string, chips: string[]) => void
-  onSelection?: (state: EditorState) => void
   /** True = the paste was taken (files, a copied prompt). */
   onPaste: (event: ClipboardEvent) => boolean
-  onCopy: (event: ClipboardEvent, chips: string[]) => void
+  /** `chips`: the files in the copied part, placed in its text. */
+  onCopy: (event: ClipboardEvent, chips: SentDraft['chips']) => void
 }
 
 /**
@@ -68,7 +81,12 @@ export function DraftEditor(props: DraftEditorProps) {
   useLayoutEffect(() => {
     latest.current = props
   })
-  const opened = useRef<OpenedDraft | null>(null)
+  // In the editor from its first render: loaded later, chips would be drawn
+  // while React is still mounting this.
+  const [initial] = useState(() =>
+    openWithChips(COMPOSER_SCHEMA, props.initialText, props.initialChips),
+  )
+  const opened = useRef<OpenedDraft>(initial)
   const [empty, setEmpty] = useState(
     props.initialText === '' && props.initialChips.length === 0,
   )
@@ -89,7 +107,7 @@ export function DraftEditor(props: DraftEditorProps) {
   const report = (editor: Editor) => {
     const { doc } = editor.state
     const ids = attachmentIds(doc)
-    const text = opened.current ? draftText(doc, opened.current) : ''
+    const text = draftText(doc, opened.current)
     setEmpty(text === '' && ids.length === 0)
     latest.current.onChange(text, ids)
   }
@@ -97,6 +115,7 @@ export function DraftEditor(props: DraftEditorProps) {
   const editor = useEditor(
     {
       extensions: COMPOSER_EXTENSIONS,
+      content: initial.doc.toJSON(),
       editable: !disabled,
       // Pasted text is read as a draft (`insertDraftText`), not by paste rules.
       enablePasteRules: false,
@@ -107,6 +126,13 @@ export function DraftEditor(props: DraftEditorProps) {
           const instance = editorRef.current
           if (!instance) return false
           return handleComposerKey(instance, view, event, latest.current.keys)
+        },
+        // `*`, `_` or a backtick typed over selected words wraps them.
+        handleTextInput: (view, from, to, text) => {
+          if (view.composing || from === to) return false
+          const tr = surroundSelectionWithMark(view.state, from, to, text)
+          if (tr) view.dispatch(tr)
+          return tr !== null
         },
         handlePaste: (_view, event) => {
           const instance = editorRef.current
@@ -157,8 +183,6 @@ export function DraftEditor(props: DraftEditorProps) {
         }
         report(updated)
       },
-      onSelectionUpdate: ({ editor: updated }) =>
-        latest.current.onSelection?.(updated.state),
     },
     [],
   )
@@ -173,17 +197,23 @@ export function DraftEditor(props: DraftEditorProps) {
       'text/plain',
       serializeSelection(state.doc, from, to),
     )
-    latest.current.onCopy(event, attachmentIds(state.doc.cut(from, to)))
+    const chips: SentDraft['chips'] = []
+    state.doc.nodesBetween(from, to, (node, pos) => {
+      if (node.type.name !== COMPOSER_ATTACHMENT_NODE) return
+      const offset = pos > from ? serializeSelection(state.doc, from, pos) : ''
+      chips.push({ id: node.attrs.id, offset: offset.length })
+    })
+    latest.current.onCopy(event, chips)
     return true
   }
 
   // Before paint, so the draft never shows an empty composer first.
   useLayoutEffect(() => {
     editorRef.current = editor
-    if (!editor || opened.current) return
-    const { initialText, initialChips, autoFocus } = latest.current
-    opened.current = loadDraft(editor, initialText, initialChips)
-    if (autoFocus) editor.view.focus()
+    if (!editor) return
+    const { tr, doc } = editor.state
+    editor.view.dispatch(tr.setSelection(Selection.atEnd(doc)))
+    if (latest.current.autoFocus) editor.view.focus()
   }, [editor])
 
   useEffect(() => {
@@ -202,14 +232,23 @@ export function DraftEditor(props: DraftEditorProps) {
         editor ? sentDraft(editor.state.doc) : { text: '', chips: [] },
       load: (text, ids = []) => {
         if (!editor) return
-        opened.current = loadDraft(editor, text, ids)
+        opened.current = openWithChips(editor.schema, text, ids)
+        loadDraft(editor, opened.current)
         setEmpty(text === '' && ids.length === 0)
       },
       insertText: (text) => {
         if (editor) insertDraftText(editor, text)
       },
-      insertChips: (ids, placement) => {
-        if (editor) insertChips(editor, ids, placement)
+      append: (text, inline) => {
+        if (!editor) return
+        caretToEnd(editor, !inline)
+        const { $from } = editor.state.selection
+        const before = $from.nodeBefore
+        const joins = inline && before && !/\s$/.test(before.text ?? '')
+        insertDraftText(editor, inline ? `${joins ? ' ' : ''}${text} ` : text)
+      },
+      insertChips: (ids, placement, spaced) => {
+        if (editor) insertChips(editor, ids, placement, spaced)
       },
       editor: () => editor,
     }),

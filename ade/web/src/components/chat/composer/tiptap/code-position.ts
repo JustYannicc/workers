@@ -1,23 +1,23 @@
 // Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/THIRD_PARTY_NOTICES.md.
 // Changed for ADE.
 
-import type { EditorView } from '@tiptap/pm/view'
+import type { EditorState } from '@tiptap/pm/state'
 import {
   inlineMarkdownUnitMarks,
   MARKDOWN_SOURCE_MARK,
 } from '@/lib/composer-editor/rich-text'
 
-export function isInCodeBlock(view: EditorView): boolean {
-  return view.state.selection.$from.parent.type.spec.code === true
+export function isInCodeBlock(state: EditorState): boolean {
+  return state.selection.$from.parent.type.spec.code === true
 }
 
 /** Pasted links and completion triggers stay literal in code, including inline code shown as its Markdown source. */
-export function isInCode(view: EditorView): boolean {
-  if (isInCodeBlock(view)) return true
+export function isInCode(state: EditorState): boolean {
+  if (isInCodeBlock(state)) return true
   const {
     selection: { $from },
     schema,
-  } = view.state
+  } = state
   if (schema.marks.code?.isInSet($from.marks())) return true
   const sourceType = schema.marks[MARKDOWN_SOURCE_MARK]
   if (!sourceType) return false

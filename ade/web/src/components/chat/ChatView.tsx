@@ -128,6 +128,7 @@ import {
 import { useChatCapabilities } from '@/lib/chat-capabilities'
 import { handoffMessage, summarizeForHandoff } from '@/lib/chat-handoff'
 import { ACCOUNT_ROW_LABEL, globalRefusal } from '@/lib/claude-accounts-words'
+import { useComposerChoice } from '@/lib/composer-choice'
 import { claimDraftSend, requestComposerFocus } from '@/lib/composer-insert'
 import {
   chatAccountResolution,
@@ -165,8 +166,8 @@ import {
 } from '@/lib/limit-card'
 import { useMentionProviderRefresh } from '@/lib/mentions/providers'
 import {
-  preferredStartingModel,
   type ProviderListEntry,
+  preferredStartingModel,
 } from '@/lib/models-catalog'
 import {
   onboardingWizardAvailable,
@@ -548,6 +549,7 @@ export function ChatView({
   // This chat's composer on the insert bus: its own palette row focuses it,
   // not whichever chat beside it was used last.
   const composerId = useId()
+  const composerChoice = useComposerChoice()
   const [isStreaming, setIsStreaming] = useState(false)
   // Pre-content phase of this tab's in-flight send, for the thinking
   // waiting indicator detail: submit → harness::send ack → turn-started.
@@ -5287,7 +5289,11 @@ export function ChatView({
                   }
                 />
               ) : null}
-              <ChatComposer key={composerGeneration} host={composerHost} />
+              <ChatComposer
+                key={composerGeneration}
+                host={composerHost}
+                choice={composerChoice}
+              />
             </div>
           </footer>
         )}
