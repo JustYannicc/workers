@@ -22,5 +22,6 @@ export function openDraft(schema: Schema, text: string): OpenedDraft {
  * own `value`, not to this text.
  */
 export function draftText(doc: ProseMirrorNode, opened: OpenedDraft): string {
-  return doc.eq(opened.doc) ? opened.text : serializeEditorDoc(doc).value
+  const { value } = serializeEditorDoc(doc)
+  return value === serializeEditorDoc(opened.doc).value ? opened.text : value
 }
