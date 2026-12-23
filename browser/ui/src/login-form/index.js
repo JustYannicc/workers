@@ -133,9 +133,14 @@ const shown = (el) => {
   const left = inView(el, box)
   // Not left of the page or above its top, where no scrolling reaches it.
   if (left === undefined || left.right + window.scrollX <= 0 || left.bottom + window.scrollY <= 0) return false
-  // A page can be wider than the window, on a phone above all. A text field out there may be a trap,
-  // a password field or a button is none.
-  return left.left < window.innerWidth || !(el instanceof HTMLInputElement && TEXT.has(el.type))
+  if (left.left < window.innerWidth) return true
+  // Past the right edge. Where the page cuts that off it is the next step of a form that slides.
+  // Else the page is wider than the window, as on a phone: a text field out there may be a trap, a
+  // password field or a button is none.
+  const cutOff = [document.documentElement, document.body].some(
+    (page) => page && /hidden|clip/.test(getComputedStyle(page).overflowX),
+  )
+  return !cutOff && !(el instanceof HTMLInputElement && TEXT.has(el.type))
 }
 
 /** Every element matching `selector`, open shadow trees included, in document order. */
@@ -162,9 +167,9 @@ const nameOf = (el) => (el.innerText || el.value || el.getAttribute('aria-label'
 /** What a sign-in button says, in the languages of the classifier we know. */
 const SIGN_IN =
   /sign ?in|logg? ?inn?\b|log ?ind\b|submit|continue|\bnext\b|verder|volgende|suivant|siguiente|avanti|próximo|nästa|\bneste\b|\bnæste\b|dalej|次へ|下一步|anmeld|einlogg|weiter|fortfahren|absenden|se connecter|connexion|continuer|valider|acced|iniciar|ingresar|continua|\bentrar\b|inloggen|logga in|kirjaudu|zaloguj|přihlás|prihlás|bejelentkez|giriş|войти|вход|увійти|ログイン|サインイン|登录|登入|로그인/iu
-/** A button that leaves the form, is for a forgotten password, or asks for a code in its place. */
+/** A button that leaves the form, goes on without a login, or is for a forgotten password. */
 const NOT_SENDING =
-  /cancel|abbrech|annul|avbryt|anuluj|zrušit|отмена|キャンセル|取消|취소|\bback\b|zurück|retour|voltar|volver|terug|\bclose\b|schließ|fermer|fechar|cerrar|\breset\b|forgot|\blost\b|vergessen|vergeten|oubli|dimentic|esquec|olvid|glemt|glömt|unohd|zapomn|zabudn|elfelejt|unuttu|забыл|забули|忘|잊/iu
+  /cancel|abbrech|annul|avbryt|anuluj|zrušit|отмена|キャンセル|取消|취소|\bback\b|zurück|retour|voltar|volver|terug|\bclose\b|schließ|fermer|fechar|cerrar|\breset\b|forgot|\blost\b|vergessen|vergeten|oubli|dimentic|esquec|olvid|glemt|glömt|unohd|zapomn|zabudn|elfelejt|unuttu|забыл|забули|忘|잊|\bguest\b|\bgast\b|invité|invitado|visitante|ospite/iu
 const ASKS_CODE = /(send|get|receive|email|text|receber|recibir|enviar|recevoir|envoyer|anfordern|zusenden).{0,12}(code|c[oó]d)|code.{0,8}(senden|anfordern|zusenden)/iu
 /** A button that shows or hides the password, by what it says and by what the page calls it. */
 const REVEAL =
@@ -385,8 +390,8 @@ export const press = ({ origin, provider }) => {
 }
 
 /** "Continue with Binance": with another account, unless it is with what this form asks for. */
-const WITH = /\b(with|mit|avec|con|com|met|med|via)\b/i
-const WITH_THIS = /mail|user|phone|account|konto|compte|cuenta|conta|benutzer|usuario|usuário|gebruiker|\bid\b/i
+const WITH = /\b(with|mit|avec|con|(?<!\.)com|met|med|via)\b/i
+const WITH_THIS = /mail|user|phone|account|konto|compte|cuenta|conta|benutzer|usuario|usuário|gebruiker|credential|identif|\bid\b/i
 const withAnother = (name) => WITH.test(name) && !WITH_THIS.test(name) && !PASSWORD.test(name)
 
 /** A button that does something else than send this form. */
