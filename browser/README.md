@@ -1431,6 +1431,19 @@ No frames cross the iii bus, so the worker and the engine do nothing while
 a person watches; Chromium encodes in hardware and stops paying for JPEG
 compression and base64.
 
+## A tab that waits for a person
+
+While a `browser::handoff` is open on a tab, someone may be signing in there,
+and one-time codes stand in plain text. Until it is answered, calls that carry
+an agent's work (from `harness`, `mcp-server`, `mcp-apps` or `fp`, as the engine
+names the caller) cannot read, move or close that tab, nor confirm the request,
+and `browser::sessions::list` gives them neither its address nor its title. The
+tab is not put to sleep to make room for another. The person's own controls and
+other workers go on as before. The time before the request and after the answer
+is not covered: what was recorded meanwhile stays readable afterwards through
+`browser::network::read`, `browser::console::read` and `browser::history::list`,
+addresses with codes included, so keep those from agents.
+
 ## Approving a call
 
 A person who is asked about `browser::act { "ref": "n4" }` cannot tell what it
