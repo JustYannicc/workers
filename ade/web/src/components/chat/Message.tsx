@@ -1,3 +1,4 @@
+import { useDateTimeFormat } from '@iii-dev/console-ui/hooks'
 import {
   Check,
   Copy,
@@ -989,6 +990,7 @@ function ReplyFooter({
   message: AssistantMessageType
   copySource?: string | (() => string)
 }) {
+  useDateTimeFormat()
   const sideReplies = useContext(SideChatRepliesContext)
   return (
     <footer className="chat-reply-footer" data-reply-footer="">
