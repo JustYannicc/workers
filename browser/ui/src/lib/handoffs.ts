@@ -66,6 +66,8 @@ export function handoffRequested(payload: unknown): void {
   const parsed = requestedSchema.safeParse(payload)
   if (!parsed.success) return
   const handoff = parsed.data
+  // Its end overtook it.
+  if (handoff.timestamp <= (ended.get(handoff.handoff_id) ?? -1)) return
   const key = handoffKey(handoff)
   arrived.set(key, ++events)
   set(inOrder([...waiting.filter((h) => handoffKey(h) !== key), handoff]))
@@ -136,9 +138,16 @@ export function useWaitingHandoffs(host: Host): readonly WaitingHandoff[] {
       if (!document.hidden) readBrowserSessions(host.iii).catch(() => {})
     }
     read()
+    let connected = true
+    const off = host.iii.addConnectionStateListener((state) => {
+      const now = state === 'connected'
+      if (now && !connected) read()
+      connected = now
+    })
     document.addEventListener('visibilitychange', read)
     window.addEventListener('online', read)
     return () => {
+      off()
       document.removeEventListener('visibilitychange', read)
       window.removeEventListener('online', read)
     }

@@ -686,6 +686,18 @@ describe('handoff and closed tabs', () => {
     expect(exists(host, 'handoff')).toBe(false)
   })
 
+  it('a double tap answers one handoff, not the next one too', async () => {
+    const { host } = await opened('t1')
+    for (const id of ['h1', 'h2'])
+      await host.emitObserved('browser::on-handoff-requested', { session_id: 't1', handoff_id: id, instructions: id })
+    await host.press('handoff-done')
+    await host.press('handoff-done')
+    expect(callsOf(host, 'browser::handoff::confirm')).toEqual([{ session_id: 't1', handoff_id: 'h1' }])
+    await host.tick(600)
+    await host.press('handoff-done')
+    expect(callsOf(host, 'browser::handoff::confirm')).toHaveLength(2)
+  })
+
   it('a list read that began before a handoff does not take it away', async () => {
     const { host, fake } = await opened('t1')
     fake.tabs[0].handoffs = []

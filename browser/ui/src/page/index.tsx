@@ -483,7 +483,7 @@ export function BrowserPage({
             label={elsewhereTab ? tabLabel(elsewhereTab) : elsewhere.instructions}
             onShow={() => {
               // The strip may not list it yet.
-              pendingIdRef.current = elsewhere.session_id
+              if (!elsewhereTab) pendingIdRef.current = elsewhere.session_id
               setSelectedId(elsewhere.session_id)
               refresh()
             }}

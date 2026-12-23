@@ -202,7 +202,7 @@ pub const HANDOFF_DESC: &str = "Pause a session for a step only a human can do (
      browser::handoff::confirm call resolves it, or the timeout elapses. Human acknowledgment is not proof — verify the \
      expected page state after it returns.";
 pub const HANDOFF_CONFIRM_ID: &str = "browser::handoff::confirm";
-pub const HANDOFF_CONFIRM_DESC: &str = "Resolve a paused browser::handoff by handoff_id, or the one pending handoff for a \
+pub const HANDOFF_CONFIRM_DESC: &str = "Resolve a paused browser::handoff by handoff_id, or the oldest pending handoff of a \
      session_id. The console calls this when the human confirms outside the page. Only the person \
      answers: an agent's call is refused.";
 pub const CONSOLE_READ_ID: &str = "browser::console::read";

@@ -46,6 +46,12 @@ describe('what waits for a person', () => {
     expect(ids()).toEqual([])
   })
 
+  it('a request that arrives after its own end does not show', () => {
+    handoffResolved({ session_id: 'b1', handoff_id: 'h1', via: 'timeout', timestamp: 5 })
+    handoffRequested({ session_id: 'b1', ...ask('h1', 1) })
+    expect(ids()).toEqual([])
+  })
+
   it('a restarted worker counts from h1 again, and its h1 shows', () => {
     handoffRequested({ session_id: 'b1', ...ask('h1', 1) })
     handoffResolved({ session_id: 'b1', handoff_id: 'h1', via: 'in_page', timestamp: 5 })

@@ -69,8 +69,8 @@ pub struct WaitingHandoff {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct HandoffConfirmInput {
-    /// Confirm a specific handoff by id. Omit to confirm the one pending
-    /// handoff for `session_id`.
+    /// Confirm a specific handoff by id. Omit to confirm the oldest
+    /// pending handoff of `session_id`.
     #[serde(default)]
     pub handoff_id: Option<String>,
     #[serde(default)]

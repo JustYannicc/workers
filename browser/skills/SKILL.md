@@ -148,7 +148,7 @@ on navigation; re-snapshot before acting after any page change.
   presses it, a `browser::handoff::confirm` call resolves it, or the timeout
   elapses. Verify the expected page state after it returns.
 - `browser::handoff::confirm` — resolve a paused handoff from outside the
-  page (by handoff_id, or the one pending handoff for a session_id).
+  page (by handoff_id, or the oldest pending handoff of a session_id).
   Only the person answers a request: an agent's call is refused.
 - `browser::console::read` — captured console entries; filter with
   pattern/level and page with since_seq.
