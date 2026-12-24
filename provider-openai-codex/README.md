@@ -301,6 +301,12 @@ is removed by hand.
   provider attempts one managed-token refresh and retry on HTTP 401 before
   streaming starts; it never replays content already delivered. The router
   owns other retry policy.
+- **Usage limits:** a used-up plan arrives as a 429 whose error `type` is
+  `usage_limit_reached`, with `resets_at` or `resets_in_seconds`. It is
+  `rate_limited` with `error_details {usage_limit, resets_at_ms?}`, so the
+  router does not retry it (see llm-router's README) and the harness ends the
+  turn with `llm.usage_limit`. A rate limit that passes in seconds and a plan
+  without Codex (`usage_not_included`) carry no such details.
 
 ## Fast mode
 

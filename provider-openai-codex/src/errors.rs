@@ -1,7 +1,7 @@
 //! Upstream failure → shared ErrorKind taxonomy (spec § provider protocol
 //! rule 5: five providers MUST NOT invent five taxonomies).
 use iii_sdk::errors::Error;
-use llm_router::types::events::ErrorKind;
+use llm_router::types::events::{ErrorDetails, ErrorKind};
 use serde_json::Value;
 
 /// Map an OpenAI HTTP status + error body to the shared taxonomy.
@@ -21,6 +21,40 @@ pub fn classify(status: Option<u16>, message: &str) -> ErrorKind {
         Some(_) => ErrorKind::Permanent,
         None => ErrorKind::Transient,
     }
+}
+
+/// The message of a usage-limit error frame (see [`usage_limit_details`]).
+pub const USAGE_LIMIT_REACHED: &str = "This Codex account has reached its usage limit.";
+
+/// The details of a used-up plan, or nothing for any other error body; the
+/// caller reads it on a 429 only. The backend answers a used-up plan with
+/// `{"error":{"type":"usage_limit_reached","resets_at":<unix s>,"resets_in_seconds":<s>,…}}`.
+/// A rate limit that passes in seconds (`rate_limit_error`) and a plan
+/// without Codex (`usage_not_included`) have types of their own. The reset is
+/// `resets_at`, else `resets_in_seconds` from `now_ms`. The body names no
+/// window. The same reader as provider-openai's: each provider keeps its own
+/// error classification.
+pub fn usage_limit_details(body: &str, now_ms: i64) -> Option<ErrorDetails> {
+    let v = serde_json::from_str::<Value>(body).ok()?;
+    let err = v.get("error")?;
+    if err.get("type").and_then(Value::as_str) != Some("usage_limit_reached") {
+        return None;
+    }
+    let positive_ms = |seconds: f64| {
+        (seconds.is_finite() && seconds > 0.0).then(|| (seconds * 1000.0).round() as u64)
+    };
+    let resets_at_ms = err
+        .get("resets_at")
+        .and_then(Value::as_f64)
+        .and_then(positive_ms)
+        .or_else(|| {
+            let after = err
+                .get("resets_in_seconds")
+                .and_then(Value::as_f64)
+                .and_then(positive_ms)?;
+            u64::try_from(now_ms).ok()?.checked_add(after)
+        });
+    Some(ErrorDetails::usage_limit(None, resets_at_ms))
 }
 
 /// Map router bus errors surfaced through `router::provider::resolve`.
@@ -54,7 +88,8 @@ fn classify_openai_value(v: &Value, status: Option<u16>) -> Option<ErrorKind> {
         "authentication_error" | "permission_error" => Some(ErrorKind::AuthExpired),
         "rate_limit_error" => Some(ErrorKind::RateLimited),
         // `usage_limit_reached` is the ChatGPT-subscription cap (resets in
-        // hours): a wall like insufficient_quota, not a backoff-able 429.
+        // hours): a wall like insufficient_quota, not a backoff-able 429. A
+        // chat request reads it with `usage_limit_details` first.
         "insufficient_quota" | "usage_limit_reached" => Some(ErrorKind::Permanent),
         "server_error" => Some(ErrorKind::Transient),
         "invalid_request_error" => {
@@ -136,6 +171,48 @@ mod tests {
 
         let body = r#"{"error":{"message":"Incorrect API key provided.","type":"invalid_request_error","code":"invalid_api_key"}}"#;
         assert_eq!(classify(Some(401), body), ErrorKind::AuthExpired);
+    }
+
+    /// The backend's answer for a used-up plan.
+    const USAGE_LIMIT_BODY: &str = r#"{"error":{"type":"usage_limit_reached","message":"The usage limit has been reached","plan_type":"pro","resets_at":1788773623,"eligible_promo":null,"resets_in_seconds":40037}}"#;
+
+    #[test]
+    fn a_usage_limit_body_has_its_reset() {
+        assert_eq!(
+            usage_limit_details(USAGE_LIMIT_BODY, 0),
+            Some(ErrorDetails::usage_limit(None, Some(1_788_773_623_000)))
+        );
+        let body =
+            r#"{"error":{"type":"usage_limit_reached","message":"x","resets_in_seconds":60}}"#;
+        assert_eq!(
+            usage_limit_details(body, 1_000),
+            Some(ErrorDetails::usage_limit(None, Some(61_000)))
+        );
+        // No readable reset still reports the limit.
+        let body =
+            r#"{"error":{"type":"usage_limit_reached","resets_at":"soon","resets_in_seconds":-5}}"#;
+        assert_eq!(
+            usage_limit_details(body, 1_000),
+            Some(ErrorDetails::usage_limit(None, None))
+        );
+    }
+
+    #[test]
+    fn other_error_bodies_are_not_a_usage_limit() {
+        for body in [
+            "",
+            "not json",
+            // The words alone don't make it one.
+            r#"{"detail":"usage limit"}"#,
+            r#"{"error":{"message":"The usage limit has been reached","type":"server_error"}}"#,
+            r#"{"error":{"message":"Rate limit reached. Try again in 2s.","type":"rate_limit_error"}}"#,
+            r#"{"error":{"message":"Rate limit reached. Try again in 2s.","type":"tokens","code":"rate_limit_exceeded"}}"#,
+            // The plan has no Codex at all.
+            r#"{"error":{"type":"usage_not_included","message":"Codex is not included in your plan","plan_type":"free"}}"#,
+            r#"{"error":{"message":"You exceeded your current quota.","type":"insufficient_quota","code":"insufficient_quota"}}"#,
+        ] {
+            assert_eq!(usage_limit_details(body, 0), None, "{body}");
+        }
     }
 
     #[test]
