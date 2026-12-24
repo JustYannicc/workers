@@ -21,7 +21,7 @@ pub const CREATE_DESC: &str =
     "Open a new issue in a repository, with optional labels and assignees.";
 
 pub const EDIT_ID: &str = "github::issue::edit";
-pub const EDIT_DESC: &str = "Edit an issue's title, body, labels, assignees, or milestone.";
+pub const EDIT_DESC: &str = "Edit an issue's title, body, labels, assignees, or milestone. Labels and people are added and taken off one by one, so nobody else's change is lost.";
 
 pub const COMMENT_ID: &str = "github::issue::comment";
 pub const COMMENT_DESC: &str = "Comment on an issue. Returns the URL of the new comment.";
@@ -173,7 +173,16 @@ pub struct EditRequest {
     pub remove_milestone: Option<bool>,
 }
 
+/// All that is asked for, in gh's words.
 pub fn edit_args(r: &EditRequest) -> Vec<String> {
+    let mut a = edit_but_people(r);
+    push_each(&mut a, "--add-assignee", &r.add_assignees);
+    push_each(&mut a, "--remove-assignee", &r.remove_assignees);
+    a
+}
+
+/// What gh does of it: the people go another way (`people::edit`).
+pub(crate) fn edit_but_people(r: &EditRequest) -> Vec<String> {
     let mut a = argv([
         "issue",
         "edit",
@@ -185,8 +194,6 @@ pub fn edit_args(r: &EditRequest) -> Vec<String> {
     push_opt(&mut a, "--body", r.body.as_deref());
     push_each(&mut a, "--add-label", &r.add_labels);
     push_each(&mut a, "--remove-label", &r.remove_labels);
-    push_each(&mut a, "--add-assignee", &r.add_assignees);
-    push_each(&mut a, "--remove-assignee", &r.remove_assignees);
     push_opt(&mut a, "--milestone", r.milestone.as_deref());
     push_bool(&mut a, "--remove-milestone", r.remove_milestone);
     a
@@ -322,8 +329,9 @@ mod tests {
         .unwrap();
         assert_eq!(
             edit_args(&r)[5..],
-            ["--remove-assignee", "leo", "--remove-milestone"]
+            ["--remove-milestone", "--remove-assignee", "leo"]
         );
+        assert_eq!(edit_but_people(&r)[5..], ["--remove-milestone"]);
         let r: EditRequest =
             serde_json::from_value(json!({ "repo": "o/r", "number": 3, "milestone": "2.4" }))
                 .unwrap();

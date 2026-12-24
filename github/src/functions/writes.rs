@@ -5,7 +5,7 @@
 use iii_sdk::errors::Error;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::pr::{MergeRequest, ReviewEvent, ReviewRequest};
 use super::{argv, push_bool, push_opt};
@@ -297,6 +297,20 @@ pub(crate) async fn viewed(cfg: &Config, r: &ViewedRequest) -> Result<String, Er
     }
 }
 
+/// `gh api -X <method> <path>` with a JSON body, and the field it answers.
+pub(crate) async fn send(
+    cfg: &Config,
+    repo: &Repo,
+    (method, path): (&str, &str),
+    body: &Value,
+    field: &str,
+) -> Result<String, Error> {
+    let path = repo.path(path);
+    let mut args = argv(["api", "-X", method, &path, "--input", "-", "--jq", field]);
+    push_host(&mut args, repo.host.as_deref());
+    printed(cfg, &args, Some(body.to_string())).await
+}
+
 /// Run an argv with its stdin and answer what it printed.
 pub(crate) async fn printed(
     cfg: &Config,
@@ -313,7 +327,6 @@ pub(crate) async fn printed(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::Value;
 
     #[test]
     fn a_commit_is_named_whole() {

@@ -8,10 +8,12 @@ pub mod commits;
 pub mod info;
 pub mod issue;
 pub mod passthrough;
+pub mod people;
 pub mod pr;
 pub mod release;
 pub mod repo;
 pub mod search;
+pub mod steps;
 pub mod writes;
 
 use std::future::Future;
@@ -44,7 +46,7 @@ pub struct ValueResponse {
 
 /// Trimmed stdout of a mutating gh command (gh prints the created/updated
 /// URL or a confirmation line; some commands print nothing).
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Default, Serialize, JsonSchema)]
 pub struct TextResponse {
     /// gh's stdout, trimmed.
     pub output: String,
@@ -562,13 +564,16 @@ pub fn register_all(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter)
         issue::CREATE_DESC,
         issue::create_args,
     );
-    register_text(
+    register_write(
         iii,
         cell,
         emitter,
-        issue::EDIT_ID,
-        issue::EDIT_DESC,
-        issue::edit_args,
+        (issue::EDIT_ID, issue::EDIT_DESC),
+        |r: &issue::EditRequest| {
+            let args = issue::edit_args(r);
+            (events::summarize_args(&args), r.repo.as_str().into())
+        },
+        |cfg, r| async move { people::edit_issue(&cfg, &r).await },
     );
     register_text(
         iii,

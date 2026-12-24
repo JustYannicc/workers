@@ -18,6 +18,9 @@ import re
 import sys
 import time
 
+sys.dont_write_bytecode = True
+import demo_work
+
 UTC = dt.timezone.utc
 
 
@@ -1040,6 +1043,9 @@ def merge_in(state, graph, item, now):
 
 
 def edit(graph, item, f, me):
+    if '--add-assignee' in f or '--remove-assignee' in f:
+        # The real one sends the list as it read it: whom somebody else assigned meanwhile is gone.
+        item.pop('meanwhile', None)
     given = {flag: [x.replace('@me', me) if 'assignee' in flag else x for x in rows(f.get(flag, []))] for flag in ('--add-label', '--remove-label', '--add-assignee', '--remove-assignee')}
     known = {'label': graph.labels(), 'assignee': PEOPLE}
     for flag, names in given.items():
@@ -1078,6 +1084,11 @@ def reviewed(state, item, kind, body, now, commit=None, comments=()):
 def rest(state, graph, now, args, stdin):
     f, plain = flags(args, SINGLE)
     path, method = plain[0].split('?')[0], f.get('-X', ['GET'])[0]
+    answer = demo_work.rest(graph, path, method, stdin)
+    if answer is not None:
+        field = f.get('--jq', ['.'])[0][1:]
+        print(answer[field] if field else json.dumps(answer))
+        return
     m = re.fullmatch(r'repos/acme/([\w-]+)/pulls/(\d+)', path)
     if m and method == 'GET' and graph.find(m[1], int(m[2]), 'pr'):
         item = graph.find(m[1], int(m[2]), 'pr')

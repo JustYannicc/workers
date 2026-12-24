@@ -753,6 +753,16 @@ checks (`auto`) holds only for the moment it is asked: what people with write
 access push later goes in too, once it passes. GitHub itself turns it off when
 somebody without write access pushes.
 
+**People are added and taken off by name.** `gh issue edit` sends GitHub the
+whole list of assignees, so it takes away whom somebody else added in that
+moment. `github::issue::edit` sends only the names of the call (but for
+`@copilot`, which only gh knows). GitHub passes over an assignee it can't take,
+without a word; that fails with `not_assigned`, and the message says what was
+done. When the title or a label got through and the people did not, the call
+fails with `half_done`: send only what is missing, not the call again. gh sends
+labels apart from the rest, so when it fails with both in a call, some of it may
+be done, and the message says so.
+
 gh ends well, with a warning, when there was nothing to do: a pull request
 that somebody merged first, an issue that was closed already, one that waits
 in a merge queue. Every function that answers `{ output }` gives those
