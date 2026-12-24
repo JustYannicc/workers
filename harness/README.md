@@ -2537,12 +2537,19 @@ These internal functions serve the owning worker:
   goes on and watches the card later (same waits), from its state then.
 - `harness::handoff::render { session_id, before_entry_id }`: the
   conversation before `before_entry_id` as text, for an agent session that
-  starts on a chat with history. Answers `{ text, omitted: { count,
-  from_entry_id, to_entry_id } | null }`, or `null` when nothing comes
-  before it; `count` is rendered items, the ids are entry ids. It keeps
-  messages, notifications, replies and calls with their harness, card
-  answers, notices (not acp-client's `no_resume` and `context_deferred`),
-  errors and harness switches; it drops thinking, images and progress. Long
+  starts on a chat with history. Answers `{ text, messages, calls, omitted: {
+  count, from_entry_id, to_entry_id } | null }`, or `null` when nothing comes
+  before it, and an error when the chat has no such entry; `messages` and
+  `calls` are how many `text` holds, `count` is rendered items, the ids are
+  entry ids. What goes along is the chat as the
+  person sees it: messages, notifications, replies and calls with their
+  harness, card answers, notices (not acp-client's `no_resume` and
+  `context_deferred`), errors and harness switches. Files and pictures go by
+  name (`picture: image/png, attachment <id>`), the agents' own too, and a
+  reply whose worker stopped halfway is marked as cut off. What another chat
+  sent is marked so, never as the person's. Thinking, progress, the harness's own
+  notes to its model and every kind of entry the renderer does not know stay
+  behind. Long
   items keep their head and tail; the items up to the person's first
   message and the newest that fit `handoff_budget_bytes` (`harness-chat`)
   are kept. It fails only when the transcript cannot be read.
@@ -2706,7 +2713,7 @@ its chat: `sender { kind: "session", session_id, title }` on the transcript
 entry (`session::messages` and its siblings), on the queued row
 (`harness::status` verbose, `queued[].sender`), and for a chat that sends to
 itself. `title` is the title at that moment, for a chat that is gone; show the
-live one. The field is not part of `origin`, so memory, search, titles, hand-off
+live one. The field is not part of `origin`, so memory, search, titles
 and question cards treat the message as before.
 
 The harness fills it in from the call. `harness::send` has no input for it, and

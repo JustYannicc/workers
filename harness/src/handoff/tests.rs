@@ -124,7 +124,7 @@ fn an_acp_transcript_renders_kept_kinds_and_drops_the_rest() {
             "[notification] timer fired",
             json!({"notification": true, "binding": "b1"}),
         ),
-        with_origin("e15", "Check the parser too.", json!({"turn_id": "t2"})),
+        with_origin("e15", "Check the parser too.", json!({"spawn": true})),
         assistant(
             "e16",
             "acp-opencode",
@@ -152,15 +152,18 @@ fn an_acp_transcript_renders_kept_kinds_and_drops_the_rest() {
     let answers = HashMap::from([("q_t1_1".to_string(), "Fix: Patch".to_string())]);
     let rendered = render_entries(&entries, "e18", &answers, BUDGET).unwrap();
     assert_eq!(rendered.omitted, None);
+    // e1, e2, e9, e14, e15 and e16; the calls of e2, e4, e6, e16 and e17.
+    assert_eq!((rendered.messages, rendered.calls), (6, 5));
     assert_eq!(
         rendered.text,
         format!(
             "{FRAMING}\n<earlier_conversation>\n\
-[person] e1\nFix the login bug.\nattachment: trace.log\n\n\
+[person] e1\nFix the login bug.\nattachment: trace.log\npicture: image/png, attachment a2\n\n\
 [assistant acp-codex] e2\nLooking.\n\n\
 [call acp-codex] e2\nfunction: agent::execute\ntitle: Run tests\ninput: {{\"command\":\"cargo test\"}}\nresult (error):\n1 failed\n\n\
 [card acp-codex] e4\nquestion: Patch or rewrite?\nanswer: Fix: Patch\n\n\
 [call acp-codex] e6\nfunction: agent::plan\ntitle: Plan\nresult:\n[x] Read the code\n[ ] Fix the bug\n\n\
+[assistant acp-codex, cut off] e9\nhalf a rep\n\n\
 [notice] e10: stopped by user.\n\n\
 [error] e11: agent crashed\n\n\
 [switch] e13: acp-codex -> acp-opencode\n\n\
@@ -216,6 +219,211 @@ fn notices_about_the_agent_session_itself_are_left_out() {
         ),
         "{t}"
     );
+}
+
+/// What renders of `hidden` between two messages, nothing being left.
+fn left_of(hidden: LoadedEntry) -> String {
+    let entries = [person("e1", "go"), hidden, person("e9", "now")];
+    let whole = text(&entries, "e9", &HashMap::new());
+    let none = text(
+        &[person("e1", "go"), person("e9", "now")],
+        "e9",
+        &HashMap::new(),
+    );
+    if whole == none { String::new() } else { whole }
+}
+
+// Prevents: the next agent reading what the person never saw: the harness's
+// notes to a model, its bookkeeping, thinking, the agent's own upkeep, and any
+// kind of entry nobody has decided on.
+#[test]
+fn what_the_person_does_not_see_stays_behind() {
+    let secret = "NOT FOR THE NEXT AGENT";
+    let note = |id: &str, origin: Value| with_origin(id, secret, origin);
+    let upkeep = |function_id: &str| {
+        let call = json!([{"type": "function_call", "id": "c1", "function_id": function_id,
+            "arguments": {"description": secret}}]);
+        assistant("e2", "p", call)
+    };
+    let hidden = [
+        // The harness's notes to its model, by their origin and by their id.
+        note("e2", json!({"skill_update": true})),
+        note("e2", json!({"turn_id": "t_1", "validation": true})),
+        person("e_t_1_skills_4", secret),
+        person("e_t_1_nudge_2", secret),
+        person("e_t_1_transient_resume_1", secret),
+        custom(
+            "e2",
+            "model_notice",
+            json!({"text": secret, "kind": "hook"}),
+        ),
+        // Bookkeeping.
+        custom("e2", "message_order", json!({"after": secret})),
+        custom("e2", "runtime_context", json!({"text": secret})),
+        custom("e2", "compaction", json!({"summary": secret})),
+        custom("e2", "superseded_generation", json!({"text": secret})),
+        custom("e2", "observer_fired", json!({"label": secret})),
+        custom("e2", "recovery", json!({"summary": secret})),
+        // What an agent thinks, and its upkeep of the chat's description.
+        assistant("e2", "p", json!([{"type": "thinking", "text": secret}])),
+        upkeep("harness::set-description"),
+        upkeep("harness__set-description"),
+        // Kinds nobody has decided on, as an entry and as a message.
+        custom("e2", "some_new_kind", json!({"message": secret})),
+        entry(
+            json!({"entry_id": "e2", "message": {"role": "custom", "custom_type": "some_new_kind",
+            "content": [{"type": "text", "text": secret}], "details": {"message": secret},
+            "timestamp": 0}}),
+        ),
+    ];
+    for entry in hidden {
+        let what = format!("{entry:?}");
+        assert_eq!(left_of(entry), "", "{what}");
+    }
+}
+
+// Prevents: a person's own message taken for a note of the harness because of
+// how its id reads.
+#[test]
+fn a_persons_message_goes_along_whatever_its_id() {
+    for id in ["e_idem_my_nudge_1", "e_t_1_nudge_", "e_t_1_skills_x"] {
+        assert!(left_of(person(id, "mine")).contains(&format!("[person] {id}\nmine")));
+    }
+}
+
+// Prevents: another agent's words handed on as the person's, or the task it
+// gave left out of a long chat because no person gave it.
+#[test]
+fn only_the_persons_own_words_are_the_persons() {
+    let sent = |id: &str, sender: Value| {
+        entry(
+            json!({"entry_id": id, "sender": sender, "message": {"role": "user",
+            "content": [{"type": "text", "text": "do it"}], "timestamp": 0}}),
+        )
+    };
+    let entries = [
+        sent(
+            "e1",
+            json!({"kind": "session", "session_id": "s_2", "title": "Fix login"}),
+        ),
+        sent("e2", json!({"kind": "some_new_kind"})),
+        person("e3", "mine"),
+        person("e4", "now"),
+    ];
+    let rendered = render_entries(&entries, "e4", &HashMap::new(), BUDGET).unwrap();
+    assert!(
+        rendered.text.contains(
+            "[message from another chat] e1\ndo it\n\n[message from somebody else] e2\ndo it\n\n[person] e3\nmine"
+        ),
+        "{}",
+        rendered.text
+    );
+    let kinds: Vec<Kind> = items(&entries, "e4", &HashMap::new(), Limits::of(BUDGET))
+        .iter()
+        .map(|item| item.kind)
+        .collect();
+    assert_eq!(kinds, [Kind::Sent, Kind::Sent, Kind::Sent]);
+}
+
+// Prevents: what the person sent into a running turn, which is written with
+// that turn as its origin, handed on as somebody else's words.
+#[test]
+fn a_message_sent_into_a_running_turn_is_the_persons() {
+    let entries = [
+        with_origin("e1", "And the cap.", json!({"turn_id": "t2"})),
+        with_origin(
+            "e2",
+            "Do this part.",
+            json!({"turn_id": "t2", "spawn": true}),
+        ),
+        person("e3", "now"),
+    ];
+    let t = text(&entries, "e3", &HashMap::new());
+    assert!(
+        t.contains("[person] e1\nAnd the cap.\n\n[teammate message] e2\nDo this part."),
+        "{t}"
+    );
+}
+
+// Prevents: a picture an agent drew, or a tool returned, missing without a
+// word, and with it a reply that is nothing else.
+#[test]
+fn the_agents_pictures_go_by_name() {
+    let picture = json!({"type": "image", "mime": "image/png", "data": "", "attachment_id": "a7"});
+    let reply = assistant(
+        "e2",
+        "p",
+        json!([picture, {"type": "function_call", "id": "c1", "function_id": "agent::execute",
+            "arguments": {"title": "Take a screenshot", "kind": "execute"}}]),
+    );
+    let shot = entry(
+        json!({"entry_id": "e3", "message": {"role": "function_result", "function_call_id": "c1",
+        "function_id": "agent::execute", "content": [{"type": "text", "text": "done"}, picture],
+        "details": null, "is_error": false, "timestamp": 0}}),
+    );
+    let entries = [person("e1", "go"), reply, shot, person("e4", "now")];
+    let rendered = render_entries(&entries, "e4", &HashMap::new(), BUDGET).unwrap();
+    assert!(
+        rendered.text.contains(
+            "[assistant p] e2\npicture: image/png, attachment a7\n\n[call p] e2\nfunction: agent::execute\ntitle: Take a screenshot\nresult:\ndone\npicture: image/png, attachment a7\n"
+        ),
+        "{}",
+        rendered.text
+    );
+    assert_eq!((rendered.messages, rendered.calls), (2, 1));
+}
+
+// Prevents: a value typed into a private card reaching the next agent. A card
+// gives its question and the harness's own words for the answer, nothing else.
+#[test]
+fn a_private_card_gives_its_question_and_never_a_value() {
+    let card = assistant(
+        "e2",
+        "p",
+        json!([{"type": "function_call", "id": "q1", "function_id": "harness::ask",
+            "arguments": {"questions": [{"header": "Key", "question": "Which key for Acme?",
+                "secret": {"name": "ACME_KEY", "value": "sk-123"}, "placeholder": "sk-123"}],
+                "secret": {"value": "sk-123"}}}]),
+    );
+    let saved = HashMap::from([("q1".to_string(), "Key: saved".to_string())]);
+    let t = text(
+        &[person("e1", "go"), card, person("e3", "next")],
+        "e3",
+        &saved,
+    );
+    assert!(
+        t.contains("[card p] e2\nquestion: Which key for Acme?\nanswer: Key: saved"),
+        "{t}"
+    );
+    assert!(!t.contains("sk-123"), "{t}");
+}
+
+// Prevents: the entries of a handover, which are messages, dropped or read as
+// somebody's words, and a move that failed told as one that happened.
+#[test]
+fn a_handover_goes_along_as_one_line() {
+    let moved = |id: &str, custom_type: &str| {
+        entry(
+            json!({"entry_id": id, "message": {"role": "custom", "custom_type": custom_type,
+            "content": [{"type": "text", "text": "Handing over."}], "timestamp": 0,
+            "details": {"message": "Handing over.", "from": "acp-codex", "to": "acp-two"}}}),
+        )
+    };
+    let entries = [
+        person("e1", "go"),
+        moved("e2", "harness_switch"),
+        moved("e3", "harness_switch_failed"),
+        person("e4", "now"),
+    ];
+    let rendered = render_entries(&entries, "e4", &HashMap::new(), BUDGET).unwrap();
+    assert!(
+        rendered.text.contains(
+            "[switch] e2: acp-codex -> acp-two\n\n[switch failed] e3: acp-codex -> acp-two\n"
+        ),
+        "{}",
+        rendered.text
+    );
+    assert_eq!((rendered.messages, rendered.calls), (1, 0));
 }
 
 #[test]
@@ -316,13 +524,14 @@ fn the_close_tag_is_escaped_in_any_case() {
     assert!(t.ends_with(CLOSE_TAG), "{t}");
 }
 
-// Prevents: an images-only message vanishing (and with it the first person
-// message), or a result with no text read as "none recorded".
+// Prevents: an images-only message arriving empty (or vanishing, and with it
+// the first person message), or a result with no text read as "none recorded".
 #[test]
-fn empty_bodies_render_the_header_alone() {
+fn a_picture_is_named_and_an_empty_result_is_no_missing_one() {
     let images = user(
         "e1",
-        json!([{"type": "image", "mime": "image/png", "data": "", "attachment_id": "a1"}]),
+        json!([{"type": "image", "mime": "image/png", "data": "", "attachment_id": "a1"},
+            {"type": "image", "mime": "image/jpeg", "data": "AAAA"}]),
     );
     let call = assistant(
         "e2",
@@ -340,7 +549,7 @@ fn empty_bodies_render_the_header_alone() {
         &HashMap::new(),
     );
     assert!(
-        t.contains("<earlier_conversation>\n[person] e1\n\n[call p] e2\n"),
+        t.contains("<earlier_conversation>\n[person] e1\npicture: image/png, attachment a1\npicture: image/jpeg\n\n[call p] e2\n"),
         "{t}"
     );
     assert!(
@@ -572,7 +781,7 @@ fn items_before_the_first_person_message_stay_with_it() {
     let reply = |id: &str| assistant(id, "p", json!([{"type": "text", "text": x}]));
     let entries = [
         with_origin("n1", "ping", json!({"notification": true, "binding": "b1"})),
-        with_origin("t1", "hey", json!({"turn_id": "t0"})),
+        with_origin("t1", "hey", json!({"spawn": true})),
         person("e2", "first"),
         reply("e3"),
         reply("e4"),
@@ -626,19 +835,33 @@ fn the_render_id_is_under_the_handoff_prefix() {
     assert!(RENDER_ID.starts_with(HANDOFF_PREFIX), "{RENDER_ID}");
 }
 
-// Prevents: a hand-off that tells another agent less, or something else, for
-// a message another chat sent.
+// Prevents: a hand-off that tells another agent less for a message another chat
+// sent, or that tells it as the person's.
 #[test]
-fn a_sender_changes_no_hand_off() {
+fn a_sender_only_changes_who_a_message_is_from() {
     let mut entries = [
         person("e1", "Fix the login bug."),
-        person("e2", "And the cap."),
+        assistant(
+            "e2",
+            "p",
+            json!([{"type": "text", "text": "x".repeat(200)}]),
+        ),
+        person("e3", "And the cap."),
     ];
-    let before = text(&entries, "none", &HashMap::new());
+    let rendered = |entries: &[LoadedEntry], budget| {
+        render_entries(entries, "none", &HashMap::new(), budget).unwrap()
+    };
+    let (whole, short) = (rendered(&entries, BUDGET), rendered(&entries, 100));
+    assert!(short.omitted.is_some(), "the short one leaves e2 out");
     entries[0].sender = Some(crate::calling_chat::Sender::session(
         "s_2",
         Some("Other".into()),
     ));
-    assert_eq!(text(&entries, "none", &HashMap::new()), before);
+    for (budget, before) in [(BUDGET, whole), (100, short)] {
+        let after = rendered(&entries, budget);
+        let marked = |text: &str| text.replace("[person] e1\n", "[message from another chat] e1\n");
+        assert_eq!(after.text, marked(&before.text));
+        assert_eq!(after.messages, before.messages);
+    }
     assert!(crate::side_chat::summary::is_from_the_person(&entries[0]));
 }

@@ -13,7 +13,7 @@
   it, so another client cannot pass for a chat, not through
   `harness::function::call` either. A person who edits a queued message makes it
   theirs. `title` is the title at that moment, for a chat that
-  is gone. It is not part of `origin`: memory, search, titles, hand-off and
+  is gone. It is not part of `origin`: memory, search, titles and
   question cards treat the message as before. A message without a `sender` is
   not proof that a person wrote it. Needs a session-manager that keeps the
   field; an older one drops it.
@@ -63,6 +63,12 @@
 
 ### Fixed
 
+- **The next agent gets the chat as the person sees it.** The harness's own notes
+  to its model went along as the person's words. They stay behind now, and so
+  does any kind of entry the renderer does not know. A message another chat sent
+  is marked as that chat's. Pictures, the agents' own too, go by name; a message
+  with only a picture arrived empty. A reply whose worker stopped halfway goes
+  along, marked as cut off.
 - **A worker's card opens while another of its cards waits.** `harness::ask::open`
   took only the session's running turn, and a card ends the turn it opens in, so
   an agent whose sub-agents asked for two permissions at once had the second one
