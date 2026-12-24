@@ -5,6 +5,11 @@ import { ModelPicker } from './ModelPicker'
 
 interface ComposerModelPickerProps
   extends Omit<ComposerModelsHost, 'harnessPicker'> {
+  /**
+   * The conversation's harness, whose models get the stars (absent = iii's).
+   * Required, so that nobody forgets it: the picker would take iii's.
+   */
+  harness: string | undefined
   /** What the conversation's harness takes: no `model`, no picker. */
   capabilities: HarnessCapabilities
   disabled?: boolean
@@ -26,6 +31,7 @@ export function ComposerModelPicker({
   onThinkingLevelChange,
   speed,
   onSpeedChange,
+  harness,
   capabilities,
   disabled,
   layout,
@@ -52,6 +58,7 @@ export function ComposerModelPicker({
     <ModelPicker
       value={selected}
       options={options}
+      harness={harness}
       openRequest={openRequest}
       thinkingLevel={thinkingLevel}
       onChange={onSelect}

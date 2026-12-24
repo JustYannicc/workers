@@ -1371,6 +1371,7 @@ export function Composer({
   const renderModelPicker = (layout: 'narrow' | 'wide') => (
     <ComposerModelPicker
       layout={layout}
+      harness={harness}
       capabilities={harnessControls}
       disabled={optionsDisabled}
       selected={model}
@@ -1718,6 +1719,7 @@ export function Composer({
         onOpenChange={setMobileSettingsOpen}
         model={model}
         modelOptions={modelOptions}
+        harness={harness}
         catalogLoading={catalogLoading}
         permissionMode={permissionMode}
         permissionModeLoading={permissionModeLoading}
