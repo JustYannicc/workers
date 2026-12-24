@@ -17,6 +17,7 @@ use crate::functions::download::{DownloadReq, DownloadResponse};
 use crate::functions::files::{UploadReq, UploadResponse};
 use crate::functions::notify::{NotifyRequest, NotifyResponse};
 use crate::functions::read::{ReadReq, ReadResponse};
+use crate::messages::{MessageArrived, ON_MESSAGE_FN};
 use crate::response::SlackResponse;
 use crate::types::{
     MessageAddedEvent, MessageUpdatedEvent, PendingApprovalRecord, PendingResolvedEvent,
@@ -138,6 +139,8 @@ pub fn catalog() -> Vec<FunctionSpec> {
         api::<crate::functions::admin::AuthTestReq>("slack::auth::test", "Auth test."),
         spec::<ConfigStatusReq, ConfigStatus>("slack::config-status", "Config + identity status."),
         raw::<crate::functions::call::CallReq>("slack::call", "Call any Slack method."),
+        // events
+        spec::<MessageArrived, MessageArrived>(ON_MESSAGE_FN, "A message arrived."),
         // bridge
         spec::<crate::usage::UsageReq, crate::usage::UsageResponse>("slack::usage", "Usage."),
         spec::<NotifyRequest, NotifyResponse>("slack::notify", "Out-of-band session send."),
