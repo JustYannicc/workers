@@ -44,6 +44,8 @@ struct HookMutations {
     is_error: Option<bool>,
     /// pre_compact: what the summary keeps.
     instructions: Option<String>,
+    /// pre_subagent: text added to the task.
+    append_task: Option<String>,
     /// post_call: `fs_scope.root`, the session's new working directory.
     fs_scope_root: Option<String>,
     annotations: Map<String, Value>,
@@ -98,6 +100,9 @@ pub struct HookChainOutcome {
     /// on-pre-compact: what the summary keeps, when a hook said so.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instructions: Option<String>,
+    /// on-pre-subagent: what the chain added to the task.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub append_task: Option<String>,
     /// on-post-turn deny: the corrective prompt, from the validator's
     /// `retry_prompt`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -185,7 +190,8 @@ impl HookRegistry {
         }
         // Memory's header must match what its turn-end does with
         // `harness::on-turn-completed`: the same fields from the same record.
-        if point == HookPoint::PreGenerate {
+        // A validator of a sub-agent's result selects by them.
+        if matches!(point, HookPoint::PreGenerate | HookPoint::PostTurn) {
             crate::events::put_parent(
                 &mut v,
                 record.parent.as_ref(),
@@ -348,6 +354,36 @@ impl HookRegistry {
                     CHAIN_TIMEOUT.as_secs() / 60
                 ))
             }
+        }
+    }
+
+    /// `pre_subagent`: `Ok` with what the chain added to the task, `Err` with
+    /// the reason to start nothing. A direct spawn has no `parent` turn, at
+    /// most a `parent_session_id`.
+    pub(crate) async fn run_pre_subagent(
+        &self,
+        parent: Option<&TurnRecord>,
+        parent_session_id: Option<&str>,
+        subagent: &super::SubagentInput,
+    ) -> Result<Option<String>, String> {
+        let point = HookPoint::PreSubagent;
+        let mut input = match parent {
+            Some(parent) => self.envelope(point, parent, parent.step),
+            None => json!({
+                "point": point.input_name(),
+                "own_namespace": crate::clients::engine::own_namespace(),
+            }),
+        };
+        if let (None, Some(session_id)) = (parent, parent_session_id) {
+            input["session_id"] = json!(session_id);
+        }
+        input["subagent"] = json!(subagent);
+        match self.call_point(point, input).await {
+            Some(outcome) if outcome.decision == ChainDecision::Deny => Err(outcome
+                .reason
+                .unwrap_or_else(|| "denied by hook".to_string())),
+            Some(outcome) => Ok(outcome.append_task),
+            None => Ok(None),
         }
     }
 
@@ -1012,6 +1048,7 @@ pub(crate) async fn run_chain(
         HookPoint::PostCallBatch => chain_post_call_batch(invoker, &bindings, input).await,
         HookPoint::PostTurn => chain_post_turn(invoker, &bindings, input).await,
         HookPoint::PreCompact => chain_pre_compact(invoker, &bindings, input).await,
+        HookPoint::PreSubagent => chain_pre_subagent(invoker, &bindings, input).await,
     }
 }
 
@@ -1063,6 +1100,31 @@ async fn chain_post_call_batch(
         }
     }
     outcome
+}
+
+async fn chain_pre_subagent(
+    invoker: &dyn HookInvoker,
+    bindings: &[HookBinding],
+    mut input: Value,
+) -> HookChainOutcome {
+    let mut added: Vec<String> = Vec::new();
+    for binding in bindings {
+        match invoke(invoker, binding, input.clone()).await {
+            HookOutcome::Continue(m) => {
+                if let Some(text) = m.append_task.filter(|text| !text.trim().is_empty()) {
+                    let task = input["subagent"]["task"].as_str().unwrap_or_default();
+                    input["subagent"]["task"] = json!(format!("{task}\n\n{text}"));
+                    added.push(text);
+                }
+            }
+            HookOutcome::Deny(reason) => return HookChainOutcome::deny(reason),
+            HookOutcome::Hold(_) => {} // a held spawn is on-pre-call's
+        }
+    }
+    HookChainOutcome {
+        append_task: (!added.is_empty()).then(|| added.join("\n\n")),
+        ..HookChainOutcome::default()
+    }
 }
 
 async fn chain_pre_compact(
@@ -1470,6 +1532,10 @@ fn parse_mutations(value: &Value) -> HookMutations {
         }
         muts.instructions = m
             .get("instructions")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        muts.append_task = m
+            .get("append_task")
             .and_then(Value::as_str)
             .map(str::to_string);
         muts.arguments = m.get("arguments").cloned();

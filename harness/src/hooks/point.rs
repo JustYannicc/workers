@@ -12,7 +12,7 @@ use serde_json::Value;
 
 use super::{
     PostCallBatchInput, PostCallInput, PostGenerateInput, PostTurnInput, PreCallInput,
-    PreCompactInput, PreGenerateInput, PreTaskInput, PreTurnInput,
+    PreCompactInput, PreGenerateInput, PreSubagentInput, PreTaskInput, PreTurnInput,
 };
 use crate::surface::schema_value;
 
@@ -22,6 +22,7 @@ pub const ON_POST_GENERATE_FN: &str = "harness::hook::on-post-generate";
 pub const ON_PRE_CALL_FN: &str = "harness::hook::on-pre-call";
 pub const ON_POST_CALL_FN: &str = "harness::hook::on-post-call";
 pub const ON_POST_CALL_BATCH_FN: &str = "harness::hook::on-post-call-batch";
+pub const ON_PRE_SUBAGENT_FN: &str = "harness::hook::on-pre-subagent";
 pub const ON_PRE_TASK_CREATE_FN: &str = "harness::hook::on-pre-task-create";
 pub const ON_PRE_TASK_COMPLETE_FN: &str = "harness::hook::on-pre-task-complete";
 pub const ON_POST_TURN_FN: &str = "harness::hook::on-post-turn";
@@ -121,6 +122,14 @@ hook_points! {
         description: "Synchronous hook: once after every call of a model reply is done, held ones included, before the model reads the results; run a linter once instead of after each edit. Not called when the turn ends there, nor when the reply only kept the description or the execution list. May deny, which ends the turn, or tell the model something with mutations.append_messages. Args `functions` globs select the replies with at least one matching call. Each matching observer's target is called with the hook input plus `calls` [{ id, function_id, namespace, arguments, is_error, content }], the arguments as the model wrote them and the content as the model reads it; the harness gets back the merged outcome { decision, reason?, append_messages?, annotations? }.",
         input_format: schema_value::<PostCallBatchInput>,
     },
+    PreSubagent => HookSpec {
+        function_id: ON_PRE_SUBAGENT_FN,
+        name: "pre_subagent",
+        answers: &[HookAnswer::Deny, HookAnswer::Mutate],
+        fail_closed: true,
+        description: "Synchronous hook: before harness::spawn starts a sub-agent or gives one another task, from a turn or by a direct call, in iii or in another harness; a message sent to a sub-agent with harness::send does not ask it. May deny, which starts nothing and tells the caller why, or add to the task with mutations.append_task. Each matching observer's target is called with { point, session_id?, turn_id?, step?, depth?, metadata?, own_namespace, agent_id? } of the parent, absent where a direct spawn has none, plus `subagent` { task, harness, agent?, model?, provider?, session_id?, function_call_id? }, the task as the previous target left it; the harness gets back the merged outcome { decision, reason?, append_task? }. The end of an iii sub-agent is on-post-turn, whose input names the parent.",
+        input_format: schema_value::<PreSubagentInput>,
+    },
     PreTaskCreate => HookSpec {
         function_id: ON_PRE_TASK_CREATE_FN,
         name: "pre_task_create",
@@ -145,7 +154,7 @@ hook_points! {
         name: "post_turn",
         answers: &[HookAnswer::Deny],
         fail_closed: true,
-        description: "Synchronous hook: at finalize, after the output contract validated the result, before the turn completes. Deny re-prompts the turn (bounded by max_validation_retries). Args `sessions` globs scope it; args `payload`+`result_into` call a plain composition function (fp::pipe) as the validator. Each matching observer's target is called with the hook input plus the turn's `result` (or the template with the result injected); the harness gets back the merged outcome { decision, reason?, prompt? }.",
+        description: "Synchronous hook: at finalize, after the output contract validated the result, before the turn completes. Deny re-prompts the turn (bounded by max_validation_retries). Args `sessions` globs scope it; args `payload`+`result_into` call a plain composition function (fp::pipe) as the validator. Each matching observer's target is called with the hook input plus the turn's `result`, and on a sub-agent's turn `parent` / `parent_session_id` as harness::on-turn-completed reports them (or the template with the result injected); the harness gets back the merged outcome { decision, reason?, prompt? }.",
         input_format: schema_value::<PostTurnInput>,
     },
     PreCompact => HookSpec {

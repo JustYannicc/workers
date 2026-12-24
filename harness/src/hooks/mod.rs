@@ -22,7 +22,7 @@ use serde_json::Value;
 mod point;
 pub use point::{
     HookAnswer, HookPoint, ON_POST_CALL_BATCH_FN, ON_POST_CALL_FN, ON_POST_GENERATE_FN,
-    ON_POST_TURN_FN, ON_PRE_CALL_FN, ON_PRE_COMPACT_FN, ON_PRE_GENERATE_FN,
+    ON_POST_TURN_FN, ON_PRE_CALL_FN, ON_PRE_COMPACT_FN, ON_PRE_GENERATE_FN, ON_PRE_SUBAGENT_FN,
     ON_PRE_TASK_COMPLETE_FN, ON_PRE_TASK_CREATE_FN, ON_PRE_TURN_FN,
 };
 
@@ -293,6 +293,61 @@ pub struct PostTurnInput {
     pub turn: HookTurn,
     /// The turn's result, validated by its output contract.
     pub result: Value,
+    /// The spawning call, on a sub-agent's turn; as `harness::on-turn-completed` reports it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<crate::types::turn::ParentLink>,
+    /// The session this turn's session is displayed under; as `harness::on-turn-completed` reports it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_session_id: Option<String>,
+}
+
+/// The sub-agent about to start.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct SubagentInput {
+    /// Its task, as text.
+    pub task: String,
+    /// The harness that runs it (`iii`, `claude-code`, …).
+    pub harness: String,
+    /// The agent profile the caller asked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    /// The model the caller asked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    /// The session the caller named for it, maybe one that exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    /// The parent's call; absent on a direct spawn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub function_call_id: Option<String>,
+}
+
+/// `harness::hook::on-pre-subagent` input. The session and the turn are the
+/// parent's; a direct spawn names at most the session.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PreSubagentInput {
+    /// The hook point, as `harness::hooks::list` names it.
+    pub point: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depth: Option<u32>,
+    /// The turn's `options.metadata`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<Value>,
+    /// The namespace the harness runs in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own_namespace: Option<String>,
+    /// The id of the agent profile the parent runs as.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    pub subagent: SubagentInput,
 }
 
 /// The compaction about to run.

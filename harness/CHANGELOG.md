@@ -11,6 +11,11 @@
 
 ### Added
 
+- **A hook before a sub-agent starts, and one that knows whose it is at the
+  end.** `harness::hook::on-pre-subagent` may refuse a sub-agent or add to its
+  task. `on-post-turn` now names the parent (`parent` if a turn spawned the
+  sub-agent, `parent_session_id` if a direct spawn named one), so a validator
+  can select iii's sub-agents and send one back to work.
 - **A hook after a batch of calls.** `harness::hook::on-post-call-batch` runs
   once when every call of a model reply is done, before the model reads the
   results: lint once, not after each edit. It may tell the model something or

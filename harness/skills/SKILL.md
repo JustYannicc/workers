@@ -414,7 +414,7 @@ observer may answer):
 `harness::hook::on-pre-turn`, `harness::hook::on-pre-generate`,
 `harness::hook::on-post-generate`, `harness::hook::on-pre-call`,
 `harness::hook::on-post-call`, `harness::hook::on-post-call-batch`,
-`harness::hook::on-pre-task-create`,
+`harness::hook::on-pre-subagent`, `harness::hook::on-pre-task-create`,
 `harness::hook::on-pre-task-complete`, `harness::hook::on-post-turn`, and
 `harness::hook::on-pre-compact`. A sibling
 observes one with args `{ functions?, sessions?, priority?, timeout_ms?,

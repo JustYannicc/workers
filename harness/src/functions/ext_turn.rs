@@ -2029,8 +2029,25 @@ pub(crate) async fn stop_with_deadline(
     if get_record(deps, session_id).await?.is_none() {
         return Ok(None);
     }
+    // Noted before the wait for the lock, which a turn that starts holds for
+    // seconds: a sub-agent on its way to this session must not start meanwhile.
+    let asked_at = deps.cancels.tick(None);
+    deps.cancels.note_stop(session_id, asked_at);
+    let stopped = stop_locked(deps, req, deadline_ms).await;
+    if !matches!(&stopped, Ok(StopResponse { stopping: true })) {
+        deps.cancels.forget_stop(session_id, asked_at);
+    }
+    stopped.map(Some)
+}
+
+async fn stop_locked(
+    deps: &Deps,
+    req: &StopRequest,
+    deadline_ms: i64,
+) -> Result<StopResponse, HarnessError> {
+    let session_id = req.session_id.as_str();
     let _guard = deps.locks.guard(session_id).await;
-    let answer = |stopping| Ok(Some(StopResponse { stopping }));
+    let answer = |stopping| Ok(StopResponse { stopping });
     let Some(record) = get_record(deps, session_id)
         .await?
         .filter(|r| r.status == TurnStatus::Running)

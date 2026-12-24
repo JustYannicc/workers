@@ -5637,7 +5637,7 @@ where
 /// What `hook` answers, unless `harness::stop` fires first (`None`). The step
 /// holds the session lock while a hook runs, so a stop that waited for it would
 /// wait as long as the hook takes.
-async fn unless_stopped<T>(
+pub(crate) async fn unless_stopped<T>(
     deps: &Deps,
     turn_id: &str,
     hook: impl std::future::Future<Output = T>,

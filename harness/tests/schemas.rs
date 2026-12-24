@@ -391,7 +391,7 @@ fn hook_inputs_validate_against_their_published_formats() {
     let call = json!({ "id": "c_1", "function_id": "shell::run", "namespace": "laptop",
         "implicit_namespace": "default", "arguments": { "cmd": "ls" } });
     let task = json!({ "label": "ship", "status": "completed" });
-    let cases: [(HookPoint, Value); 10] = [
+    let cases: [(HookPoint, Value); 11] = [
         (
             HookPoint::PreTurn,
             json!({ "prompt": [{ "entry_id": "e_1", "text": "hi", "origin": { "notification": true },
@@ -433,6 +433,10 @@ fn hook_inputs_validate_against_their_published_formats() {
             HookPoint::PostCallBatch,
             json!({ "calls": [{ "id": "c_1", "function_id": "shell::run", "namespace": "default",
                 "arguments": {}, "is_error": false, "content": [] }] }),
+        ),
+        (
+            HookPoint::PreSubagent,
+            json!({ "subagent": { "task": "Fix it", "harness": "iii" } }),
         ),
         (
             HookPoint::PreTaskCreate,

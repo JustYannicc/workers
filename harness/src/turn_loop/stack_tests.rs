@@ -1745,6 +1745,36 @@ async fn the_batch_hook_runs_beside_a_rejected_result() {
     assert_eq!(asked[0][0]["id"], "call_a");
 }
 
+/// A hook that refuses a sub-agent starts no session, and the model reads why.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hook_refuses_to_start_a_sub_agent() {
+    let hook = "harness::hook::on-pre-subagent";
+    let mut reply = hold_reply()["message"].clone();
+    reply["content"][0]["arguments"] =
+        json!({"function": "harness::spawn", "payload": {"task": "Rewrite the parser."}});
+    let (result, calls, turn) = generate_observed(
+        reply,
+        json!({ hook: {"decision": "deny", "reason": "Not during a release."} }),
+    )
+    .await;
+    assert_eq!(result.unwrap().next_step, Some(2), "{turn}");
+    let asked = calls.iter().find(|(function, _)| function == hook);
+    let input = &asked.expect("the hook is asked").1;
+    assert_eq!(input["session_id"], "s", "{input}");
+    assert_eq!(input["subagent"]["task"], "Rewrite the parser.", "{input}");
+    assert_eq!(input["subagent"]["harness"], "iii", "{input}");
+    assert_eq!(input["subagent"]["function_call_id"], "call_hold");
+    let started = |function: &str| function == "session::ensure" || function == "session::create";
+    assert!(!calls.iter().any(|(f, _)| started(f)), "{calls:?}");
+    let result = calls.iter().find(|(function, data)| {
+        function == "session::append" && data["message"]["function_id"] == "harness::spawn"
+    });
+    let result = &result.expect("the call has its result").1["message"];
+    assert_eq!(result["is_error"], true, "{result}");
+    let text = result["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("Not during a release."), "{text}");
+}
+
 /// An approved call really runs: the parked reason read as still waiting on a
 /// person, with nothing left to wait on but the running tool.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
