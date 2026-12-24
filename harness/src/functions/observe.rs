@@ -609,6 +609,9 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         // Needs-you index is the person's, kept from the gate's events.
         || function_id == crate::ask_store::RELAY_ID
         || function_id == crate::needs_you::LIST_ID
+        // What any chat waits for, its cards included, and the person's Stop on it.
+        || function_id == crate::functions::waiting::LIST_ID
+        || function_id == crate::functions::waiting::STOP_ID
         || function_id == crate::needs_you::approvals::ON_APPROVAL_ID
         // Moving a chat to another harness is the person's call from the
         // harness selector, and so is the write behind it.
@@ -3229,6 +3232,8 @@ pub(crate) mod tests {
     }
 
     const AGENT_FORBIDDEN_CALLS: &[&str] = &[
+        "harness::waiting::list",
+        "harness::waiting::stop",
         "shell::servers::stop",
         "harness::ask::answer",
         "kanban::question::answer",
