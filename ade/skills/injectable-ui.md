@@ -256,7 +256,8 @@ rowSummary(message) {
 - `link.text` is the part of the title to click, word for word. `link.to` is
   one of `{ session }`, `{ file, line? }` (opens in the IDE), `{ page, context? }`
   and `{ url }` (http or https). Where the target cannot be opened, the text
-  stays plain.
+  stays plain. A chat (`{ session }`) shows under its title as it is now, in
+  place of `link.text`: write "a chat" there when you do not know the title.
 - The input can be half written while the call streams, and the output missing.
   Everything is plain text; the console cuts it to one line.
 

@@ -356,7 +356,9 @@ export interface FunctionCallRowSummary {
   /**
    * Makes the thing the title names clickable. `text` is that part of the
    * title, word for word; a link whose text is not in the title, or whose
-   * target cannot be opened here, stays plain text.
+   * target cannot be opened here, stays plain text. A chat (`{ session }`)
+   * shows under its title as it is now, in place of `text`: write "a chat"
+   * there when you do not know the title.
    */
   link?: { text: string; to: FunctionCallRowTarget }
 }

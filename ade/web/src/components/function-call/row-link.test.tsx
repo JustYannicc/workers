@@ -96,26 +96,22 @@ describe('the link on a row', () => {
   })
 
   it('is not inside the toggle, which still opens the row and is named', () => {
-    const stop = setMentionSessionOpener(() => {})
-    show({ title: 'Read A', link: { text: 'A', to: { session: 's1' } } })
+    show({ title: 'Read A', link: { text: 'A', to: { url: 'https://a.dev' } } })
     expect(toggle()?.contains(link())).toBe(false)
     const label = toggle()?.getAttribute('aria-labelledby') ?? ''
     expect(document.getElementById(label)?.textContent).toBe('Read A')
     act(() => toggle()?.click())
     expect(toggle()?.getAttribute('aria-expanded')).toBe('true')
-    stop()
   })
 
   it('names the toggle by the whole text of the row', () => {
-    const stop = setMentionSessionOpener(() => {})
     show({
       title: 'Read A',
       subtitle: '3 lines',
-      link: { text: 'A', to: { session: 's1' } },
+      link: { text: 'A', to: { url: 'https://a.dev' } },
     })
     const label = toggle()?.getAttribute('aria-labelledby') ?? ''
     expect(document.getElementById(label)?.textContent).toBe('Read A3 lines')
-    stop()
   })
 
   it("opens a worker's page with its context", () => {

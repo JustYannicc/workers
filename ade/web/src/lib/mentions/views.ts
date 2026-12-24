@@ -244,7 +244,7 @@ export function invalidateMentionViews(name?: string, id?: string): void {
  * One mention's view, fetched on first use and refreshed when stale. What the
  * tab holds live (`live-views`) shows at once and wins over the cached answer.
  * `readLive: false` leaves an item the tab holds unread, for a reader that
- * needs no more than its name.
+ * needs no more than its name. An empty `id` names nothing and stays loading.
  */
 export function useMentionView(
   name: string,
@@ -263,7 +263,7 @@ export function useMentionView(
   )
   const isLive = live !== undefined
   useEffect(() => {
-    if (isLive && !readLive) return
+    if (!id || (isLive && !readLive)) return
     void requestMentionView(name, id)
   }, [name, id, isLive, readLive])
   return useMemo(() => {

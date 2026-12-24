@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react'
+import { ChatName, useChatTitle } from '@/components/chat/chat-name/ChatName'
 import { Pressable } from '@/components/ui/Pressable'
 import { useOpenMessageFile } from '@/lib/file-navigation'
 import {
@@ -43,23 +44,65 @@ export function useRowTargetOpener(
     : null
 }
 
+/** A summary's title and link, and where in the title the link's text is. */
+export interface RowWords {
+  title: string
+  link?: NonNullable<FunctionCallRowSummary['link']>
+  linkAt: number
+}
+
+/**
+ * The words of a row, with a chat they name under its title as it is now: a
+ * worker words its row once, and a chat can be renamed after that. Also where
+ * the chat cannot be opened. `foreign`: the call ran elsewhere, so a chat it
+ * names is none of this console's.
+ */
+export function useRowWords(
+  summary: FunctionCallRowSummary | null,
+  foreign: boolean,
+): RowWords | null {
+  const link = summary?.link
+  const session =
+    link && !foreign && 'session' in link.to ? link.to.session : undefined
+  const chat = useChatTitle(session, link?.text)
+  if (!summary) return null
+  const { title } = summary
+  if (!link) return { title, linkAt: -1 }
+  // The thing comes last in most sentences, and its name can hold the verb.
+  const linkAt = title.lastIndexOf(link.text)
+  if (!session) return { title, link, linkAt }
+  // A title is stored as it was given, line breaks included.
+  const name = chat.title.replace(/\s+/g, ' ')
+  return {
+    title: `${title.slice(0, linkAt)}${name}${title.slice(linkAt + link.text.length)}`,
+    link: { text: name, to: link.to },
+    linkAt,
+  }
+}
+
 /** A summary's title with the thing it names clickable. */
 export function RowTitle({
   title,
   link,
+  linkAt,
   onOpen,
   onError,
 }: {
   title: string
   link: NonNullable<FunctionCallRowSummary['link']>
+  linkAt: number
   onOpen: (() => void | Promise<void>) | null
   /** Why the thing could not be opened; null when a new try begins. */
   onError: (message: string | null) => void
 }): ReactNode {
-  // The thing comes last in most sentences, and its name can hold the verb.
-  const at = title.lastIndexOf(link.text)
   const named =
-    'url' in link.to ? (
+    'session' in link.to ? (
+      <ChatName
+        className="chat-tool-row__link"
+        sessionId={link.to.session}
+        fallbackTitle={link.text}
+      />
+    ) : 'url' in link.to ? (
       <a
         className="chat-tool-row__link"
         href={link.to.url}
@@ -92,9 +135,9 @@ export function RowTitle({
     )
   return (
     <span className="chat-tool-row__sentence">
-      <span>{title.slice(0, at)}</span>
+      <span>{title.slice(0, linkAt)}</span>
       {named}
-      <span>{title.slice(at + link.text.length)}</span>
+      <span>{title.slice(linkAt + link.text.length)}</span>
     </span>
   )
 }

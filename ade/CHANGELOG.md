@@ -9,6 +9,8 @@
   it, and may name a chat, a file, a worker's page or a web address to click (`link`). A failed call
   whose summary has no line of its own keeps its reason. `@iii-dev/console-ui/row-words` gives a
   worker the state of a call (declined and stopped included) and the sentence for it.
+- **A chat named on a row goes by its title as it is now.** Rename it and the row, its tooltip and
+  its label say the new name; delete it and the name is crossed out and opens nothing.
 - **A call the turn left without a result no longer wears a green tick.** It says "No result: the
   turn ended first". One that ended while the chat was closed or offline is known to be over and
   loads its result when opened. A refusal by a rule or the chat's policy reads as declined.

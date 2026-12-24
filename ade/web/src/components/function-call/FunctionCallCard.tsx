@@ -24,6 +24,7 @@ import { TimelineActivityTrail } from '@/components/chat/TimelineActivityTrail'
 import {
   RowTitle,
   useRowTargetOpener,
+  useRowWords,
 } from '@/components/function-call/RowTitle'
 import {
   firstNonNull,
@@ -434,8 +435,9 @@ interface FunctionCallRowTextProps {
   mono: boolean
   /** A claiming renderer's `rowSummary` title; it wins over the description. */
   summaryTitle?: string
-  /** The thing that title names, when this row can open it. */
+  /** The thing that title names, when this row can open it, and where. */
   link?: FunctionCallRowSummary['link']
+  linkAt?: number
   onOpenLink?: (() => void | Promise<void>) | null
   /** The link could not be opened, and `line` says why. */
   linkFailed: boolean
@@ -461,6 +463,7 @@ function FunctionCallRowText({
   mono,
   summaryTitle,
   link,
+  linkAt = -1,
   onOpenLink = null,
   linkFailed,
   onLinkError,
@@ -499,6 +502,7 @@ function FunctionCallRowText({
             <RowTitle
               title={summaryTitle}
               link={link}
+              linkAt={linkAt}
               onOpen={onOpenLink}
               onError={onLinkError}
             />
@@ -856,17 +860,23 @@ export function FunctionCallCard({
   // wrapper's target is still streaming there is nothing concrete to name. A
   // call that waits for approval names it too: the title may be prose.
   const showFooter = !(running && message.unresolvedTarget)
-  const openLink = useRowTargetOpener(summary?.link?.to)
+  // What ran on another machine names files and chats of that machine.
+  const foreign = !!message.calledNamespace
+  const words = useRowWords(summary, foreign)
+  const openLink = useRowTargetOpener(words?.link?.to)
   // Only a link that leads somewhere takes the title out of the row's toggle.
   // The expandable display's header is one button, so nothing in it links.
   const link =
     !expandableCustomDisplay &&
     observeTitle === undefined &&
-    summary?.link &&
-    !('file' in summary.link.to && message.calledNamespace) &&
-    (openLink || 'url' in summary.link.to)
-      ? summary.link
+    words?.link &&
+    !(foreign && ('file' in words.link.to || 'session' in words.link.to)) &&
+    (openLink || 'url' in words.link.to)
+      ? words.link
       : undefined
+  // The name of a chat is a button with a label of its own, "Open chat …",
+  // which must not run into the label of the row's toggle.
+  const namesChat = !!link && 'session' in link.to
   // The second line lives here, not in the row's text: the toggle that covers
   // a linked row shows the whole of it on hover.
   const [linkFailure, setLinkFailure] = useState<string | null>(null)
@@ -874,8 +884,8 @@ export function FunctionCallCard({
   // Under a worker's words the agent's description is the second line.
   const intent =
     message.functionId !== OBSERVE_FUNCTION_ID &&
-    summary?.title &&
-    description !== summary.title
+    words?.title &&
+    description !== words.title
       ? (description ?? null)
       : null
   // An observe row's title already says what it watches; the args digest
@@ -895,6 +905,7 @@ export function FunctionCallCard({
     subtitle === null &&
     line !== null &&
     (summaryLine !== null || intent === null)
+  const wholeText = [words?.title, line].filter(Boolean)
   const textId = useId()
   const rowText = (
     <FunctionCallRowText
@@ -904,8 +915,9 @@ export function FunctionCallCard({
       status={status}
       line={line}
       mono={mono}
-      summaryTitle={summary?.title}
+      summaryTitle={words?.title}
       link={link}
+      linkAt={words?.linkAt}
       onOpenLink={openLink}
       linkFailed={linkError !== null}
       onLinkError={setLinkFailure}
@@ -1011,9 +1023,10 @@ export function FunctionCallCard({
               data-message-action="toggle"
               onClick={() => setOpen((v) => !v)}
               aria-expanded={open}
-              aria-labelledby={textId}
+              aria-labelledby={namesChat ? undefined : textId}
+              aria-label={namesChat ? wholeText.join(', ') : undefined}
               // It covers the text, so the whole of it shows from here.
-              title={[summary?.title, line].filter(Boolean).join('\n')}
+              title={wholeText.join('\n')}
               className="chat-tool-row__toggle"
             />
             <TimelineActivityTrail kind={collapsedActivityKind} />

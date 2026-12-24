@@ -13,6 +13,26 @@ interface ChatNameProps {
 }
 
 /**
+ * What a chat is called now, else its last known title, and whether it was
+ * deleted. Without a chat (`undefined`) it reads nothing.
+ */
+export function useChatTitle(
+  sessionId: string | undefined,
+  fallbackTitle?: string,
+): { title: string; known: boolean; gone: boolean } {
+  const state = useMentionView('session', sessionId ?? '', { readLive: false })
+  const gone = state.status === 'missing'
+  const known =
+    (state.status === 'ready' ? state.view.label : gone && state.label) ||
+    fallbackTitle?.trim()
+  return {
+    title: known || (gone ? 'Deleted chat' : 'Chat'),
+    known: !!known,
+    gone,
+  }
+}
+
+/**
  * The name of a chat that something came from or is about, which opens it.
  * The `@session` mention without its pill: the same live title, the same
  * shared read for a chat this tab does not hold, the same card on hover. A
@@ -25,12 +45,7 @@ export function ChatName({
   fallbackTitle,
   className,
 }: ChatNameProps) {
-  const state = useMentionView('session', sessionId, { readLive: false })
-  const gone = state.status === 'missing'
-  const known =
-    (state.status === 'ready' ? state.view.label : gone && state.label) ||
-    fallbackTitle?.trim()
-  const title = known || (gone ? 'Deleted chat' : 'Chat')
+  const { title, known, gone } = useChatTitle(sessionId, fallbackTitle)
   const nameClass = cn(
     'inline-block min-w-0 max-w-full truncate rounded-xs text-left align-bottom',
     className,
