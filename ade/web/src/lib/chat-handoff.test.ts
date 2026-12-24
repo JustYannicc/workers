@@ -51,6 +51,23 @@ describe('handoffTranscript', () => {
     expect(text).not.toContain('hidden')
   })
 
+  // Prevents: a handover that brings back what /clear put away.
+  it('tells nothing from before a fresh session', () => {
+    const text = handoffTranscript([
+      ...transcript,
+      {
+        id: 'line',
+        role: 'system',
+        kind: 'compaction',
+        cleared: true,
+        content: 'New session',
+        createdAt: 9,
+      },
+      { id: 'u9', role: 'user', content: 'Start over.', createdAt: 10 },
+    ])
+    expect(text).toBe('Person: Start over.')
+  })
+
   it('keeps the newest part of a long chat', () => {
     const long = Array.from(
       { length: 400 },

@@ -148,6 +148,13 @@ import { ChatFileNavigation, openChatFile } from '@/lib/file-navigation'
 import { createWorkspaceFileSearch } from '@/lib/file-search'
 import { formatStopReason } from '@/lib/format-stop-reason'
 import {
+  armFreshSession,
+  disarmFreshSession,
+  freshSessionArmed,
+  saidSinceFresh,
+  useFreshSessionArmed,
+} from '@/lib/fresh-session'
+import {
   ALL_HARNESS_CAPABILITIES,
   compactIsCommand,
   DEFAULT_HARNESS_ID,
@@ -296,6 +303,7 @@ import { checklistRefreshKey, checklistShown } from './checklist/checklist'
 import { useChecklist } from './checklist/use-checklist'
 import { requestClaudeAccountsDialog } from './claude-accounts-dialog-request'
 import { bindComposerHandoff } from './composer-handoff'
+import { FreshSessionBanner } from './FreshSession'
 import { HarnessMark } from './HarnessMark'
 import { HarnessPicker } from './HarnessPicker'
 import { JUDGE_CONTROL_ID, JudgeSetupPill } from './JudgeSetupPill'
@@ -2679,6 +2687,11 @@ export function ChatView({
     },
     [conversationsCtx, putBack, conversation.id],
   )
+  const startsFreshNext = useFreshSessionArmed(conversation.id)
+  const armThisChat = useCallback(
+    () => armFreshSession(conversation.id),
+    [conversation.id],
+  )
   const chatCommands = useChatCommands({
     conversationId: conversation.id,
     enabled: backend.id === 'real' && !readOnly,
@@ -2693,6 +2706,16 @@ export function ChatView({
           ? 'The model can be changed once this reply has ended.'
           : null,
     openModelPicker: handleOpenModelPicker,
+    clearFixed: !harnessControls.clear
+      ? harnessId === DEFAULT_HARNESS_ID
+        ? 'Needs a newer harness worker.'
+        : `${harness.name} can't start a fresh session in this chat.`
+      : conversation.parentId
+        ? 'This chat belongs to a sub-agent. Clear the chat that started it.'
+        : saidSinceFresh(conversation.messages)
+          ? null
+          : 'This session is fresh already.',
+    armFreshSession: armThisChat,
     showSideChat: openSideChat,
     addToDraft: (id, typed) => {
       putBack(id, [{ id: 'side-chat', ...typed }])
@@ -2915,9 +2938,12 @@ export function ChatView({
       // (`notice`), unless the harness has it after all (`false`): offered
       // again, it would go out twice. One a Stop took back meanwhile is
       // there already.
+      let startsFresh = false
       const notSent = async (notice: string) => {
         const arrived = await backend.hasMessage?.(sessionId, userMsg.id)
         if (arrived) return false
+        // Sent again, it starts the fresh session it was meant to.
+        if (startsFresh) armFreshSession(conversationId)
         if (backInComposer.has(userMsg.id)) return true
         const unsure = Boolean(backend.hasMessage) && arrived === undefined
         conversationsCtx?.settleUnsentMessage(conversationId, userMsg.id, {
@@ -3218,7 +3244,10 @@ export function ChatView({
         backend.id === 'real'
           ? await expandSlashInvocations(
               trimmed,
-              loadedSkillIds(messagesRef.current),
+              // A fresh session has not read any yet.
+              freshSessionArmed(conversationId)
+                ? undefined
+                : loadedSkillIds(messagesRef.current),
             )
           : []
       const slashChips: Attachment[] = []
@@ -3252,6 +3281,7 @@ export function ChatView({
       if (willQueue && backend.queueMessage) {
         // Also a Stop pressed while this send was prepared.
         if (stopped()) return
+        startsFresh = disarmFreshSession(conversationId)
         setQueuedDrafts((drafts) => [...drafts, userMsg])
         setPendingQueueIds((ids) => new Set(ids).add(userMsg.id))
         try {
@@ -3272,6 +3302,7 @@ export function ChatView({
               workingDir: workingDirForSend,
               approvalGateAvailable: approvalEnabled,
               ...(sideLocked ? { sideChatLocked: true } : {}),
+              ...(startsFresh ? { freshSession: true } : {}),
               ...(attachedBlocks && attachedBlocks.length > 0
                 ? { attachedBlocks }
                 : {}),
@@ -3310,6 +3341,7 @@ export function ChatView({
         return
       }
 
+      startsFresh = disarmFreshSession(conversationId)
       const controller = new AbortController()
       abortRef.current = controller
       setIsStreaming(true)
@@ -3344,6 +3376,7 @@ export function ChatView({
             workingDir: workingDirForSend,
             approvalGateAvailable: approvalEnabled,
             ...(sideLocked ? { sideChatLocked: true } : {}),
+            ...(startsFresh ? { freshSession: true } : {}),
             approvalSessionMatcher,
             approvalEventsExternallyManaged: true,
             onSendFailed: (error) =>
@@ -3561,6 +3594,7 @@ export function ChatView({
               if (event.code === 'harness_mismatch') {
                 // Nothing was stored: the text goes back so it can be sent again.
                 restoreDraft(payload)
+                if (startsFresh) armFreshSession(conversationId)
                 void harnessSwitch.followMove(event.message ?? '')
                 break
               }
@@ -5485,6 +5519,10 @@ export function ChatView({
                       quote={side.quote}
                       onRemove={side.onRemoveQuote}
                       compact={side.compact}
+                    />
+                  ) : startsFreshNext ? (
+                    <FreshSessionBanner
+                      onUndo={() => disarmFreshSession(conversation.id)}
                     />
                   ) : undefined
                 }

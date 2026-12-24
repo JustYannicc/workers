@@ -17,6 +17,7 @@
 
 import { resolveRunParams } from '@/lib/backend/real'
 import { readAnswer } from '@/lib/chat-title'
+import { sinceFresh } from '@/lib/fresh-session'
 import type { IiiClient } from '@/lib/iii-client'
 import type { Message, ModelId } from '@/types/chat'
 
@@ -76,10 +77,11 @@ function line(message: Message): string | null {
 /**
  * The transcript the summariser reads: one paragraph per message, newest
  * kept when it is too long (the start is where an earlier compaction's
- * summary, if any, already stands in for the oldest turns).
+ * summary, if any, already stands in for the oldest turns), and nothing from
+ * before a fresh session.
  */
 export function handoffTranscript(messages: readonly Message[]): string {
-  const text = messages
+  const text = sinceFresh(messages)
     .map(line)
     .filter((entry): entry is string => entry !== null)
     .join('\n\n')

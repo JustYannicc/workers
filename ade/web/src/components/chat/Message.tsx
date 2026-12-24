@@ -72,6 +72,7 @@ import { SUBAGENT_ICON_COMPONENTS } from './ActiveSubagentChips'
 import { AttachmentChip } from './AttachmentChip'
 import { BackgroundCallAttachment } from './background/BackgroundCallAttachment'
 import { CopyMessageButton, downloadReply } from './CopyMessageButton'
+import { FreshSessionDivider } from './FreshSession'
 import { MemoryChip } from './MemoryChip'
 import { ReplyPictures } from './MessagePicture'
 import { ModelDetailsPopover } from './ModelDetailsPopover'
@@ -81,6 +82,7 @@ import { formatModelLabel, providerName } from './model-picker-presentation'
 import { ReplyHarnessContext } from './reply-harness'
 import { SystemNotice } from './SystemNotice'
 import { ThoughtMessage } from './ThoughtMessage'
+import { TranscriptDivider } from './TranscriptDivider'
 import { UploadStatus } from './UploadStatus'
 import { useSmoothText } from './use-smooth-text'
 import './streaming-message.css'
@@ -303,6 +305,8 @@ function MessageBody({
           from={message.harnessSwitch.from}
           to={message.harnessSwitch.to}
         />
+      ) : message.cleared ? (
+        <FreshSessionDivider />
       ) : message.kind === 'compaction' ? (
         <CompactionMarker message={message} />
       ) : message.kind === 'observer-fired' ? (
@@ -381,20 +385,7 @@ function CompactionMarker({ message }: { message: SystemMessageType }) {
 function HarnessSwitchDivider({ from, to }: { from: string; to: string }) {
   const catalog = useContext(ReplyHarnessContext)?.catalog ?? BUILT_IN_CATALOG
   const label = `Switched from ${harnessEntry(catalog, from).name} to ${harnessEntry(catalog, to).name}`
-  return (
-    // biome-ignore lint/a11y/useSemanticElements lint/a11y/useFocusableInteractive: a static, non-focusable separator that carries its label text, which an <hr> cannot hold
-    <div
-      // biome-ignore lint/a11y/useAriaPropsForRole: aria-valuenow is required of a focusable separator only
-      role="separator"
-      aria-label={label}
-      data-harness-switch=""
-      className="my-2 flex items-center gap-3"
-    >
-      <span className="flex-1 h-px bg-edge" aria-hidden="true" />
-      <span className="text-xs text-ink-faint">{label}</span>
-      <span className="flex-1 h-px bg-edge" aria-hidden="true" />
-    </div>
-  )
+  return <TranscriptDivider label={label} data-harness-switch="" />
 }
 
 export { parseNotification } from '@/components/observer-activity/model'

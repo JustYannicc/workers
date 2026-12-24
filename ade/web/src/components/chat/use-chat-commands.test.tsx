@@ -19,6 +19,7 @@ let root: Root
 let host: {
   [K in
     | 'openModelPicker'
+    | 'armFreshSession'
     | 'showSideChat'
     | 'addToDraft'
     | 'giveBack'
@@ -32,6 +33,7 @@ beforeEach(() => {
   call.mockResolvedValue({ session_id: 'side-1', meta: {} })
   host = {
     openModelPicker: vi.fn(),
+    armFreshSession: vi.fn(),
     showSideChat: vi.fn(),
     addToDraft: vi.fn((_id, typed) => typed.text),
     giveBack: vi.fn(async () => {}),
@@ -55,6 +57,7 @@ async function chat(over: Partial<Host> = {}) {
       sideChats: true,
       hasReply: true,
       modelFixed: null,
+      clearFixed: null,
       ...host,
       ...over,
     })
@@ -167,6 +170,35 @@ describe('/model', () => {
   })
 })
 
+describe('/clear', () => {
+  it('waits for the next message, and leaves the files for it', async () => {
+    await chat()
+    expect(await run('/Clear')).toBe(true)
+    expect(host.giveBack).not.toHaveBeenCalled()
+    expect(await run('/clear', [file({ offset: 0 })])).toBe(true)
+    expect(host.giveBack).toHaveBeenCalledWith({
+      text: '',
+      attachments: [expect.objectContaining({ name: 'plan.pdf' })],
+    })
+    expect(host.armFreshSession).toHaveBeenCalledTimes(2)
+  })
+
+  it('is a sentence with words behind it', async () => {
+    await chat()
+    expect(await run('/clear the table')).toBe(false)
+    expect(host.armFreshSession).not.toHaveBeenCalled()
+  })
+
+  // Prevents: it typed into an agent that would start a session this chat
+  // doesn't follow.
+  it('is refused where no fresh session can start, never passed on', async () => {
+    await chat({ clearFixed: 'Needs a newer harness worker.' })
+    expect(await run('/clear')).toBe(true)
+    expect(host.warn).toHaveBeenCalledWith('Needs a newer harness worker.')
+    expect(host.armFreshSession).not.toHaveBeenCalled()
+  })
+})
+
 it('leaves every other message alone', async () => {
   await chat()
   for (const text of ['/sideways', 'use /side', '/usr/side', '/compact', '']) {
@@ -176,5 +208,5 @@ it('leaves every other message alone', async () => {
   expect(await run('/side why?')).toBe(false)
   await chat({ sideChats: false })
   expect(await run('/side why?')).toBe(false)
-  expect(current.commands.map((c) => c.command)).toEqual(['/model'])
+  expect(current.commands.map((c) => c.command)).toEqual(['/model', '/clear'])
 })

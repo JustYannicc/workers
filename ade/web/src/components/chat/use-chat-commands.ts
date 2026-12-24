@@ -26,6 +26,10 @@ interface ChatCommandsHost {
   /** Why the model can't be changed now. */
   modelFixed: string | null
   openModelPicker: () => void
+  /** Why no fresh session can start now. */
+  clearFixed: string | null
+  /** The next message starts a fresh session. */
+  armFreshSession: () => void
   showSideChat: (id: string) => void
   /** Puts a message into the draft of a chat, and answers its text there. */
   addToDraft: (conversationId: string, typed: Typed) => string | undefined
@@ -36,7 +40,8 @@ interface ChatCommandsHost {
 
 /**
  * The `/` commands this page carries out itself: `/model` opens the picker,
- * `/side` (or `/btw`) asks in a new side chat while this one goes on.
+ * `/side` (or `/btw`) asks in a new side chat while this one goes on, and
+ * `/clear` has the next message start a fresh session.
  */
 export function useChatCommands(host: ChatCommandsHost): {
   commands: SlashCommand[]
@@ -44,7 +49,7 @@ export function useChatCommands(host: ChatCommandsHost): {
   run: (typed: Typed) => Promise<void> | null
 } {
   const { enabled, inSideChat, sideChats, hasReply, modelFixed } = host
-  const { openModelPicker } = host
+  const { openModelPicker, clearFixed, armFreshSession } = host
   const commands = useMemo((): SlashCommand[] => {
     if (!enabled) return []
     const sideFixed = inSideChat
@@ -77,8 +82,24 @@ export function useChatCommands(host: ChatCommandsHost): {
             },
           ]
         : []),
+      {
+        command: '/clear',
+        description: 'Start a fresh session; earlier messages stay visible',
+        disabled: clearFixed ?? undefined,
+        alone: true,
+        run: armFreshSession,
+      },
     ]
-  }, [enabled, inSideChat, sideChats, hasReply, modelFixed, openModelPicker])
+  }, [
+    enabled,
+    inSideChat,
+    sideChats,
+    hasReply,
+    modelFixed,
+    openModelPicker,
+    clearFixed,
+    armFreshSession,
+  ])
 
   const carryOut = async (own: OwnCommand, typed: Typed) => {
     const lead = typed.text.length - own.rest.length

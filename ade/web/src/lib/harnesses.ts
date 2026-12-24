@@ -43,6 +43,8 @@ export interface HarnessCapabilities {
    * harness gets it as its turn's message, and its agent compacts (H21).
    */
   compact: boolean
+  /** `/clear`: a fresh session in the same chat. Absent from an older harness. */
+  clear?: boolean
   /** Stopping a running turn. */
   stop: boolean
   /** A chat can leave this harness (`harness::switch`). */
@@ -144,6 +146,7 @@ function capabilitiesOf(value: unknown): HarnessCapabilities {
     profiles: row.profiles === true,
     attachments: row.attachments === true,
     compact: row.compact === true,
+    ...(row.clear === true ? { clear: true } : {}),
     stop: row.stop === true,
     switch_from: row.switch_from === true,
     switch_to: row.switch_to === true,
