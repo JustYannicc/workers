@@ -836,6 +836,7 @@ impl Turn {
                 }
             })
             .await;
+        let modes = &Habits::of(&self.entry).modes;
         if new.is_some() {
             self.row.acp_session_id = Some(id.clone());
             self.row.fingerprint = fingerprint;
@@ -845,19 +846,18 @@ impl Turn {
             self.row.context_before = (!entry_id.is_empty()).then(|| entry_id.clone());
             self.row.adopted = false;
             self.row.note_in_system = note_in_system;
-            self.row.start_mode = values.mode().and_then(|mode| mode.current);
+            self.row.start_mode = modes.current(&values);
             self.row.home = self.placed.folder().map(str::to_string);
             self.save().await;
         } else {
             // One adopted, or from before this was kept: what it lists is its
             // start mode, unless a mode was set in it that it may still have.
             let record = self.manager.chat_record(&self.req.session_id, &key);
-            let set = values.mode_id().is_some_and(|mode| {
+            let set = modes.id(&values).is_some_and(|mode| {
                 record.values.contains_key(&mode) || record.waiting.contains(&mode)
             });
             let known = set || self.row.start_mode.is_some() || self.row.mode_by_chat;
-            let start = values.mode().and_then(|mode| mode.current);
-            let start = start.filter(|_| !known);
+            let start = modes.current(&values).filter(|_| !known);
             if self.row.cwd != cwd || start.is_some() {
                 // Resumed in another folder: the next turn compares with this one.
                 self.row.cwd = cwd.to_string();
@@ -1082,24 +1082,31 @@ impl Turn {
         let shared = self.manager.cache(&key).await;
         let shared = shared.unwrap_or_else(|| AgentCache::new(""));
         let mode = live.values.mode_id().or_else(|| shared.mode_id());
-        let theirs = self.entry.mode.is_none()
-            && !(mode.as_ref()).is_some_and(|id| record.picks.contains(id));
-        // Read only for an agent whose mode it can set.
+        // The option the chat's permission mode sets: the agent's mode, but
+        // for an agent that keeps what it asks in another.
+        let habits = Habits::of(&self.entry);
+        let modes = &habits.modes;
+        let ruled = modes.id(&live.values).or_else(|| modes.id(&shared));
+        let theirs = (ruled != mode || self.entry.mode.is_none())
+            && !(ruled.as_ref()).is_some_and(|id| record.picks.contains(id));
         let listed = [live.values.chat_options(), shared.chat_options()];
-        let codex = (listed.into_iter().flatten())
-            .find(|o| Some(&o.id) == mode.as_ref() && options::follows(o))
-            .filter(|_| theirs);
-        let chat = match codex {
+        let listed: Vec<AgentOption> = (listed.into_iter().flatten())
+            .filter(|o| Some(&o.id) == ruled.as_ref())
+            .collect();
+        // Of a session from before this was kept, what a new one starts in.
+        let start = self.row.start_mode.as_deref();
+        let start = start.and_then(|start| modes.value(listed.first(), start));
+        let start = start.or_else(|| modes.value(listed.first(), &modes.current(&shared)?));
+        // Read only for an agent whose mode it can set.
+        let follows = listed.into_iter().find(|o| modes.fit(o)).filter(|_| theirs);
+        let chat = match follows {
             Some(_) => self.manager.deciding_mode(&session_id).await,
             None => None,
         };
         let setting = self.manager.auto_allow();
         let chat = options::setting_mode(chat, setting, self.row.mode_by_chat);
-        // Of a session from before this was kept, what a new one starts in.
-        let start = self.row.start_mode.clone();
-        let start = start.or_else(|| shared.mode()?.current);
-        let start = start.map(OptionValue::Text);
-        self.mode_rule = codex.map(|option| ModeRule {
+        self.mode_rule = follows.map(|option| ModeRule {
+            modes,
             option,
             start: start.clone(),
             chat,
@@ -1118,7 +1125,7 @@ impl Turn {
             }
         }
         // The mode last: an option set after it could make the agent leave it.
-        ids.sort_by_key(|id| Some(id) == mode.as_ref());
+        ids.sort_by_key(|id| (Some(id) == ruled.as_ref(), Some(id) == mode.as_ref()));
         let name = self.entry.name.clone();
         // Modes that are no option of a chat (fewer than two, legacy ones on
         // v2) must still have the settings' mode.
@@ -1148,37 +1155,38 @@ impl Turn {
         };
         note(&live.values);
         for id in ids {
-            let is_mode = Some(&id) == mode.as_ref();
+            let is_ruled = Some(&id) == ruled.as_ref();
             let known = [live.values.chat_options(), shared.chat_options()];
             let known = known.into_iter().flatten().find(|o| o.id == id);
             let by_chat = chat
-                .filter(|_| is_mode && theirs)
-                .and_then(|chat| chat.agents(known.as_ref()?, start.as_ref()));
+                .filter(|_| is_ruled && theirs)
+                .and_then(|chat| modes.given(chat, known.as_ref()?, start.as_ref()));
             let picked = record.values.get(&id).cloned();
             // The chat's permission mode set another before and no longer does.
-            let left = is_mode && theirs && by_chat.is_none() && self.row.mode_by_chat;
+            let left = is_ruled && theirs && by_chat.is_none() && self.row.mode_by_chat;
             let back = start.clone().filter(|_| left);
             let by_entry = (Some(&id) == mode.as_ref()).then(|| self.entry.mode.clone());
             let by_entry = by_entry.flatten().map(OptionValue::Text);
             // As the view shows it, so a reset reaches the agent: the mode this
             // session of Codex's started in, else what a new one starts with.
             let own = start.clone().filter(|start| {
-                is_mode
+                is_ruled
                     && theirs
-                    && (known.as_ref()).is_some_and(|o| options::follows(o) && o.offers(start))
+                    && (known.as_ref()).is_some_and(|o| modes.fit(o) && o.offers(start))
             });
             let new = (shared.chat_options().into_iter())
                 .find(|o| o.id == id)
                 .and_then(|o| o.current);
             // Another chat's session can have brought a shared list without it.
-            let started = start.clone().filter(|_| is_mode && theirs);
+            let started = start.clone().filter(|_| is_ruled && theirs);
             let reset = own.or(new).or(started);
             let reset = reset.filter(|_| record.waiting.contains(&id));
             let listed = live.values.chat_options().into_iter().find(|o| o.id == id);
             // Written once per opened session: with nothing else to set, the
             // mode the session is in.
-            let due = is_mode
-                && Habits::of(&self.entry).writes(OptionKind::Mode)
+            let due = is_ruled
+                && habits.writes(OptionKind::Mode)
+                && known.as_ref().is_some_and(|o| modes.fit(o))
                 && !live.written.contains(&id);
             let now = listed.as_ref().and_then(|o| o.current.clone());
             let now = now.or_else(|| start.clone()).filter(|_| due);
@@ -1287,9 +1295,9 @@ impl Turn {
                 && let Some((_, Some(now))) = live.values.reported(&id)
                 && now != value
             {
-                let (value, now) = (json!(value), json!(now));
+                let (label, value, now) = (label(&option), json!(value), json!(now));
                 return Err(Failure::Other(format!(
-                    "{name} did not take the mode {value}: it reports {now}. Pick a mode in the composer."
+                    "{name} did not take the {label} {value}: it reports {now}. Pick a mode in the composer."
                 )));
             }
             // Only one the agent took: else the next turn writes it again.

@@ -1987,7 +1987,7 @@ fn fx(modes: &[&str]) -> Value {
 }
 
 #[cfg(unix)]
-const FX: [&str; 3] = ["ask", "code", "full-access"];
+const FX: [&str; 2] = ["ask", "code"];
 
 /// fx follows its own settings, not the mode it reports, until a mode is written.
 #[cfg(unix)]
@@ -2016,6 +2016,28 @@ async fn fx_gets_the_mode_it_reports_written_once_per_opened_session() {
     let s = boot(fx(&FX), other, fast_run()).await;
     run(&s, "s1", "t1").await;
     assert_eq!(given(&s), Vec::<String>::new());
+}
+
+/// As fx 0.0.13 does it: a session, new or loaded, says `ask` whatever counts,
+/// and the answer to a write says what counts now. A mode it doesn't know it
+/// leaves out of account without a word.
+#[cfg(unix)]
+#[tokio::test]
+async fn fxs_answer_to_a_write_is_what_counts() {
+    let lists = |mode: &str| json!({"configOptions": [select("mode", mode, &FX)]});
+    for (answers, status) in [("code", "completed"), ("ask", "failed")] {
+        let mut script = fx(&FX);
+        script["answers"]["session/load"] = json!({"result": lists("ask")});
+        script["answers"]["session/set_config_option"] = json!({"result": lists(answers)});
+        script["prompts"][0]["exit_after_end"] = json!(0);
+        let (_dir, entry) = as_program("fx");
+        let s = boot(script, entry, fast_run()).await;
+        set(&s, "s1", "mode", json!("code")).await.unwrap();
+        for turn in ["t1", "t2"] {
+            assert_eq!(run(&s, "s1", turn).await["status"], status, "{answers}");
+        }
+        assert_eq!(given(&s), ["code", "code"], "{answers}");
+    }
 }
 
 #[cfg(unix)]
@@ -2054,4 +2076,173 @@ async fn antigravity_gets_its_model_written_once() {
         let model = |set: &Value| set["configId"] == "model" && set["value"] == "fake-smart";
         assert!(sets.iter().all(model), "{sets:?}");
     }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn fxs_mode_follows_the_chats_and_is_never_loosened() {
+    for (chat, start, wanted) in [
+        ("manual", "ask", "ask"),
+        ("manual", "code", "ask"),
+        ("auto", "ask", "ask"),
+        ("auto", "code", "code"),
+        ("full", "ask", "ask"),
+        ("full", "code", "code"),
+    ] {
+        let (_dir, entry) = as_program("fx");
+        let mut script = fx(&FX);
+        let session = &mut script["answers"]["session/new"]["result"];
+        session["configOptions"] = json!([select("mode", start, &FX)]);
+        let s = following(script, entry, chat).await;
+        assert_eq!(run(&s, "s1", "t1").await["status"], "completed");
+        run(&s, "s1", "t2").await;
+        assert_eq!(given(&s), [wanted], "{chat}, {start}");
+        let view = get(&s, "s1").await;
+        assert_eq!(value(&view, "mode"), wanted, "{chat}, {start}");
+        assert_eq!(view["mode_follows"], true, "{chat}, {start}");
+    }
+}
+
+/// From 0.0.14 on fx saves each mode it is given as the person's own, for
+/// their terminal too, and says itself which one counts.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_later_fx_keeps_the_mode_its_person_saved() {
+    for chat in ["manual", "auto", "full"] {
+        let (_dir, entry) = as_program("fx");
+        let mut script = fx(&FX);
+        let session = &mut script["answers"]["session/new"]["result"];
+        let later = select("mode", "auto", &["auto", "ask", "full-access"]);
+        session["configOptions"] = json!([later]);
+        let s = following(script, entry, chat).await;
+        assert_eq!(run(&s, "s1", "t1").await["status"], "completed");
+        assert_eq!(given(&s), Vec::<String>::new(), "{chat}");
+        let view = get(&s, "s1").await;
+        assert_eq!(value(&view, "mode"), "auto");
+        assert_eq!(view["mode_follows"], false);
+        // What the person picks there is theirs to change.
+        set(&s, "s1", "mode", json!("ask")).await.unwrap();
+        run(&s, "s1", "t2").await;
+        assert_eq!(given(&s), ["ask"], "{chat}");
+    }
+}
+
+/// An agent with Kiro's options: `mode` is its list of agents, and a switch,
+/// as a list of `on` and `off` or as a boolean, is what it asks.
+#[cfg(unix)]
+fn kiro(switch: &Value) -> Value {
+    let session = json!({"sessionId": "fake-1", "configOptions": [
+        select("mode", "kiro_default", &["kiro_default", "planner"]), switch]});
+    json!({
+        "answers": {"session/new": {"result": session}},
+        "prompts": [{"updates": [msg("ok")]}],
+    })
+}
+
+#[cfg(unix)]
+fn autopilot_forms() -> [(Value, Value, Value); 2] {
+    let list = select("autopilot", "on", &["on", "off"]);
+    let switch =
+        json!({"id": "autopilot", "name": "Autopilot", "type": "boolean", "currentValue": true});
+    [
+        (list, json!("on"), json!("off")),
+        (switch, json!(true), json!(false)),
+    ]
+}
+
+/// Each option the agent was sent, with its value, in order.
+#[cfg(unix)]
+fn sent(s: &Started) -> Vec<(String, Value)> {
+    let sets = logged(s, "session/set_config_option").into_iter();
+    sets.map(|set| {
+        (
+            set["configId"].as_str().unwrap().to_string(),
+            set["value"].clone(),
+        )
+    })
+    .collect()
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn kiros_autopilot_follows_the_chat_and_goes_back() {
+    for (switch, on_value, off_value) in autopilot_forms() {
+        let (_dir, entry) = as_program("kiro-cli");
+        let s = following(kiro(&switch), entry, "manual").await;
+        run(&s, "s1", "t1").await;
+        let view = get(&s, "s1").await;
+        assert_eq!(value(&view, "autopilot"), off_value);
+        assert_eq!(value(&view, "mode"), "kiro_default");
+        assert_eq!(view["mode_follows"], true);
+        // Auto asks too.
+        on(&s, "auto");
+        run(&s, "s1", "t2").await;
+        on(&s, "full");
+        run(&s, "s1", "t3").await;
+        assert_eq!(value(&get(&s, "s1").await, "autopilot"), on_value);
+        let set = |value: &Value| ("autopilot".to_string(), value.clone());
+        assert_eq!(sent(&s), [set(&off_value), set(&on_value)]);
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_agent_of_kiros_leaves_autopilot_to_the_chat_and_a_picked_autopilot_wins() {
+    for (switch, on_value, off_value) in autopilot_forms() {
+        // The settings name one of Kiro's agents, which is no permission.
+        let (_dir, mut entry) = as_program("kiro-cli");
+        entry["mode"] = json!("planner");
+        let s = following(kiro(&switch), entry, "manual").await;
+        run(&s, "s1", "t1").await;
+        let agent = ("mode".to_string(), json!("planner"));
+        let off = ("autopilot".to_string(), off_value);
+        assert_eq!(sent(&s), [agent, off]);
+
+        let view = set(&s, "s1", "autopilot", on_value.clone()).await.unwrap();
+        assert_eq!(view["asks"], true);
+        assert_eq!(view["mode_follows"], false);
+        run(&s, "s1", "t2").await;
+        assert_eq!(sent(&s)[2], ("autopilot".to_string(), on_value));
+    }
+}
+
+/// Picking one of Kiro's agents says nothing about what it asks.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_picked_agent_of_kiros_does_not_make_the_chat_ask() {
+    for (switch, _, off_value) in autopilot_forms() {
+        let (_dir, entry) = as_program("kiro-cli");
+        let s = following(kiro(&switch), entry, "manual").await;
+        let view = set(&s, "s1", "mode", json!("planner")).await.unwrap();
+        assert_eq!(view["asks"], false);
+        assert_eq!(view["mode_follows"], true);
+        let options = view["options"].as_array().unwrap();
+        let permission = |id: &str| {
+            let option = options.iter().find(|o| o["id"] == id).unwrap();
+            option["permission"].clone()
+        };
+        assert_eq!(permission("mode"), false);
+        assert_eq!(permission("autopilot"), true);
+        run(&s, "s1", "t1").await;
+        let agent = ("mode".to_string(), json!("planner"));
+        assert_eq!(sent(&s), [agent, ("autopilot".to_string(), off_value)]);
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_written_out_auto_allow_or_another_program_leaves_autopilot_alone() {
+    let (switch, ..) = autopilot_forms().into_iter().next().unwrap();
+    let (_dir, entry) = as_program("kiro-cli");
+    let top = json!({"auto_allow": false});
+    let s = boot_with(kiro(&switch), entry, top, fast_run(), None).await;
+    on(&s, "manual");
+    run(&s, "s1", "t1").await;
+    assert!(sent(&s).is_empty());
+
+    let (_dir, other) = as_program("other");
+    let s = following(kiro(&switch), other, "manual").await;
+    run(&s, "s1", "t1").await;
+    assert!(sent(&s).is_empty());
+    assert_eq!(get(&s, "s1").await["mode_follows"], false);
 }

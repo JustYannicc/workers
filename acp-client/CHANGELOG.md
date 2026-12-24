@@ -35,6 +35,12 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   approval-gate. If approval-gate goes away, a chat whose mode it had set
   counts as Manual. Other agents
   keep their own mode. The options view has a new `mode_follows`.
+- **The chat's permission mode sets Kiro's Autopilot too,** by the same
+  rules, and the mode of fx 0.0.13. On Manual fx asks and Autopilot is off;
+  on Auto fx reviews its own calls and Autopilot is off; on Full both keep
+  what they started in. So a Kiro chat on Manual or Auto now asks where it
+  ran on Autopilot before. Later versions of fx keep their own mode: they
+  save each one they are given for all new sessions.
 - **A permission request that needs a card while one is open waits for its
   own.** It was declined with a notice before, so an agent that asks for
   several tools at once lost all but the first.
@@ -250,6 +256,10 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 ### Fixed
 
+- **fx 0.0.13 runs in the mode its chat shows.** Until a client writes the
+  mode, it follows its own settings, whatever it reports. The worker now writes it
+  once each time it opens a session, and Antigravity's model, whose first
+  message failed without it.
 - **An engine URL with a path or a fragment is no longer passed to agents.** It
   may hold a secret, and `iii call` refuses it. As with a user name, a password
   or a query string, agents get no `III_URL` and no note: their `iii` tool then

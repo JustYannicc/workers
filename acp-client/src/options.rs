@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 use crate::cache::AgentCache;
 use crate::config::{AgentEntry, AutoAllow, HARNESS_PREFIX};
+use crate::habits::{Habits, Modes};
 use crate::host::{
     Host, NOT_DURABLE, private_get, private_restore, private_restore_once, private_set,
 };
@@ -158,32 +159,42 @@ fn view(
 ) -> Value {
     let options = cache.map(AgentCache::chat_options).unwrap_or_default();
     let mode = cache.and_then(AgentCache::mode_id);
+    let modes = &Habits::of(entry).modes;
+    let ruled = cache.and_then(|cache| modes.id(cache));
     let mut follows = false;
     let options: Vec<Value> = (options.into_iter())
         .map(|option| {
             let is_mode = Some(&option.id) == mode.as_ref();
-            let theirs = is_mode && entry.mode.is_none() && !record.picks.contains(&option.id);
+            let theirs = Some(&option.id) == ruled.as_ref()
+                && (!is_mode || entry.mode.is_none())
+                && !record.picks.contains(&option.id);
             let set_before = row.is_some_and(|row| row.mode_by_chat);
             let start = row.and_then(|row| row.start_mode.clone());
             let start = start
-                .map(OptionValue::Text)
+                .and_then(|start| modes.value(Some(&option), &start))
                 .or_else(|| option.current.clone());
             let chat = setting_mode(chat, setting, set_before).filter(|_| theirs);
-            let by_chat = chat.and_then(|chat| chat.agents(&option, start.as_ref()));
+            let by_chat = chat.and_then(|chat| modes.given(chat, &option, start.as_ref()));
             // On `full` too, where the session is in the mode it started in.
-            let manual = ChatMode::Manual.agents(&option, start.as_ref());
+            let manual = modes.given(ChatMode::Manual, &option, start.as_ref());
             follows |= chat.is_some() && manual.is_some();
             let default = entry.mode.clone().filter(|_| is_mode);
             // The mode this session started in, where it is or goes back to.
-            let own =
-                start.filter(|start| theirs && self::follows(&option) && option.offers(start));
+            let own = start.filter(|start| theirs && modes.fit(&option) && option.offers(start));
             let value = by_chat
                 .or(own.clone().filter(|_| set_before))
                 .or_else(|| record.values.get(&option.id).cloned())
                 .or(default.map(OptionValue::Text))
                 .or(own)
                 .or_else(|| option.current.clone());
-            option_view(option, value)
+            let permission = modes.asks_by(&option);
+            option_view(
+                AgentOption {
+                    permission,
+                    ..option
+                },
+                value,
+            )
         })
         .collect();
     let now = match setting {
@@ -210,37 +221,6 @@ pub(crate) enum ChatMode {
     Manual,
     Auto,
     Full,
-}
-
-impl ChatMode {
-    /// The mode it gives an agent with Codex's modes that started in `start`:
-    /// `workspace-write` asks the person before it leaves the workspace,
-    /// `agent` asks a second model. It only ever makes an agent ask more, so
-    /// it takes the place of a start mode known to ask less and of no other,
-    /// such as `read-only` or a permission profile of the person's.
-    pub(crate) fn agents(
-        self,
-        option: &AgentOption,
-        start: Option<&OptionValue>,
-    ) -> Option<OptionValue> {
-        let looser = ["agent-full-access", "agent"];
-        let (mode, looser) = match self {
-            ChatMode::Manual => ("workspace-write", &looser[..]),
-            ChatMode::Auto => ("agent", &looser[..1]),
-            ChatMode::Full => return None,
-        };
-        let mode = OptionValue::Text(mode.into());
-        let replaces = start.is_none_or(|start| {
-            *start == mode || matches!(start, OptionValue::Text(s) if looser.contains(&s.as_str()))
-        });
-        (follows(option) && replaces).then_some(mode)
-    }
-}
-
-/// True for an agent with Codex's modes, which the chat's permission mode sets.
-pub(crate) fn follows(option: &AgentOption) -> bool {
-    let offers = |mode: &str| option.offers(&OptionValue::Text(mode.into()));
-    offers("workspace-write") && offers("agent")
 }
 
 /// The chat's permission mode; none without a chat or without approval-gate.
@@ -284,8 +264,9 @@ pub(crate) fn setting_mode(
     chat.filter(|_| setting.chat_sets_mode())
 }
 
-/// What a turn gave an agent with Codex's modes, and why.
+/// What a turn gave an agent whose mode the chat's sets, and why.
 pub(crate) struct ModeRule {
+    pub(crate) modes: &'static Modes,
     pub(crate) option: AgentOption,
     /// The mode the agent's session started in.
     pub(crate) start: Option<OptionValue>,
@@ -296,7 +277,8 @@ impl ModeRule {
     /// True when a chat on `now` would have the agent in another mode.
     pub(crate) fn moved(&self, now: Option<ChatMode>) -> bool {
         let given = |chat: Option<ChatMode>| {
-            let by_chat = chat.and_then(|chat| chat.agents(&self.option, self.start.as_ref()));
+            let by_chat =
+                chat.and_then(|chat| self.modes.given(chat, &self.option, self.start.as_ref()));
             by_chat.or_else(|| self.start.clone())
         };
         given(self.chat) != given(now)
@@ -370,7 +352,7 @@ impl Manager {
             .write_options(key, &req.session_id, |record| {
                 record.values.insert(req.id.clone(), req.value.clone());
                 record.waiting.insert(req.id.clone());
-                if option.permission {
+                if Habits::of(&entry).modes.asks_by(option) {
                     record.picks.insert(req.id.clone());
                 }
             })
