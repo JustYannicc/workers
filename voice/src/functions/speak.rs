@@ -56,6 +56,7 @@ pub struct Request {
     /// the configured voice when it speaks the language, else reads with an
     /// installed one that does, and refuses with the voice to download when
     /// there is none.
+    /// Also selects matching dictionary pronunciations.
     #[serde(default)]
     pub language: Option<String>,
     /// Speaking-rate multiplier from 0.25 to 4.0; 1.0 is the voice's own
@@ -251,6 +252,12 @@ async fn read(
         let routed = as_routed(&cfg, resolved.as_ref());
         state.refuse_paid_step(ID, &routed, Side::Reading).await?;
     }
+    // Respell for the language being read, not only for the one named.
+    let language = resolved
+        .as_ref()
+        .and_then(|route| route.language.as_deref())
+        .or(req.language.as_deref());
+    let text = respelled(&cfg, text, language).await;
     let agreed = crate::agreed::Agreed::from(req.agreed.take());
     if let Some(resolved) = resolved {
         // Check the whole reachable chain before sending text anywhere.
@@ -288,6 +295,19 @@ async fn read(
         words: req.words,
     };
     say_with(state, &cfg, say).await
+}
+
+/// The dictionary's respellings, so the voice says words as they are said;
+/// left out when they would take the text past its cap.
+async fn respelled(cfg: &WorkerConfig, text: String, language: Option<&str>) -> String {
+    let respelled = crate::dictionary::for_request(cfg.dictionary.as_ref())
+        .await
+        .pronounce(&text, language);
+    if respelled.chars().count() <= cfg.tts.max_speak_chars {
+        return respelled;
+    }
+    tracing::debug!("dictionary respellings left out: they would pass tts.max_speak_chars");
+    text
 }
 
 /// One text, ready to be read.

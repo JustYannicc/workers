@@ -194,6 +194,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     let settings = Arc::new(SettingsStore::default());
     let cell: ConfigCell = Arc::new(RwLock::new(Arc::new(cfg)));
 
+    voice::dictionary::install(iii.clone(), cell.clone()).await;
     events::register(&iii);
     let emitter = Arc::new(Emitter::new(Arc::new(IiiDeliverer::new(iii.clone()))));
     let engine = Engine::new();
@@ -267,6 +268,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             tokio::spawn(look_at_the_yes(state.clone(), false));
         }
         tokio::spawn(async move {
+            voice::dictionary::current().await;
             if deployment_changed {
                 let cfg = state.cfg.read().await;
                 let now = LoadKey::from_config(&cfg);

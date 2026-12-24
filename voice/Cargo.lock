@@ -2544,6 +2544,7 @@ dependencies = [
  "language-tags",
  "libloading",
  "pulldown-cmark",
+ "regex-syntax",
  "reqwest",
  "schemars",
  "serde",

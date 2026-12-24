@@ -177,8 +177,8 @@ pub struct StopResponse {
     /// for this session's second passes. Absent when none answered with text.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub final_models: Vec<String>,
-    /// The recognizer's text before the clean-up pass; absent when the pass
-    /// did not run or did not change anything.
+    /// The recognizer's text, with the dictionary's replacements, before the
+    /// clean-up pass; absent when the pass did not run or changed nothing.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub raw_text: Option<String>,
     /// The `provider::model` that cleaned the text up, when one did.

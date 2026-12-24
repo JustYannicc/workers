@@ -338,12 +338,10 @@ fn problem_of(side: Side, model: &str, function_id: &str, error: &Error) -> Prob
         ),
         _ => ("no code".to_string(), String::new()),
     };
-    tracing::warn!(
-        function_id,
-        code = reason.as_str(),
-        "a speech service failed"
-    );
-    Problem::service(side, service_of(model), fault(&text))
+    // Even a code-shaped token can repeat the recognizer prompt.
+    let problem = Problem::service(side, service_of(model), fault(&text));
+    tracing::warn!(function_id, code = %problem.code, "a speech service failed");
+    problem
 }
 
 /// `payload`, for `only` when the call has one: the router then serves it from
@@ -479,18 +477,23 @@ pub async fn transcribe_within(
 ) -> Result<(Transcript, String), String> {
     let wav = audio::encode_wav(samples, TARGET_SAMPLE_RATE)?;
     let (model, language) = transcribe_target(cfg, language);
+    // The dictionary's words, as hints for providers that take a prompt.
+    let prompt = crate::dictionary::for_request(cfg.dictionary.as_ref())
+        .await
+        .hints(language.as_deref());
+    let mut payload = json!({
+        "model": model,
+        "audio_base64": base64::engine::general_purpose::STANDARD.encode(wav),
+        "mime": "audio/wav",
+        "language": language,
+    });
+    if let Some(prompt) = prompt {
+        payload["prompt"] = json!(prompt);
+    }
     let reply = invoke(
         iii,
         "router::transcribe",
-        for_one(
-            json!({
-                "model": model,
-                "audio_base64": base64::engine::general_purpose::STANDARD.encode(wav),
-                "mime": "audio/wav",
-                "language": language,
-            }),
-            &cfg.stt.router.only,
-        ),
+        for_one(payload, &cfg.stt.router.only),
         timeout_ms,
     )
     .await
@@ -937,7 +940,25 @@ mod tests {
     }
 
     #[test]
-    fn a_service_that_fails_says_why_and_what_to_do_never_what_it_answered() {
+    fn service_errors_keep_known_codes_and_omit_private_text_from_replies_and_logs() {
+        struct LogWriter(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for LogWriter {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+        let buffer = log.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || LogWriter(buffer.clone()))
+            .finish();
+        // Exercise the shared warning callsite under one scoped subscriber.
+        let _guard = tracing::subscriber::set_default(subscriber);
         for (error, code) in [
             (
                 "provider/not_configured: no api_key in the llm-router entry",
@@ -983,6 +1004,8 @@ mod tests {
                 "provider/invalid_input: HTTP 422: secret-tail provider/quota_exceeded",
                 "service_failed",
             ),
+            ("provider/private_name", "service_failed"),
+            ("router/private_name", "service_failed"),
             ("secret-tail", "service_failed"),
         ] {
             let problem = problem_of(
@@ -995,6 +1018,7 @@ mod tests {
             assert_eq!(problem.service, Some(Service::of("elevenlabs")));
             assert!(problem.message.contains("ElevenLabs"), "{problem}");
             assert!(!problem.to_string().contains("secret-tail"), "{problem}");
+            assert!(!problem.to_string().contains("private_name"), "{problem}");
         }
         let unknown = Error::Remote {
             code: "router/unknown_provider".into(),
@@ -1004,6 +1028,11 @@ mod tests {
         let of = |e: &Error| problem_of(Side::Listening, "elevenlabs::scribe_v3", "f", e).code;
         assert_eq!(of(&unknown), "worker_missing");
         assert_eq!(of(&Error::Timeout), "service_failed");
+
+        let output = String::from_utf8(log.lock().unwrap().clone()).unwrap();
+        assert!(output.contains("service_failed") && output.contains("offline"));
+        assert!(!output.contains("private_name"));
+        assert!(!output.contains("secret-tail"));
     }
 
     #[test]
