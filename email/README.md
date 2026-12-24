@@ -245,6 +245,7 @@ The event (`NewMailEvent`), for each inbound message:
 
 ```json
 {
+  "event_id":   "support/INBOX/7/12345",
   "account":    "support",
   "folder":     "INBOX",
   "uid":        12345,
@@ -273,10 +274,11 @@ connects again (after a dropped connection, a worker restart or an account
 change), it announces the mail that arrived in between before it goes back
 to `IDLE`, oldest first.
 
-- **A message can come twice** (the mark is saved after each call): dedupe
-  on `(account, folder, uid_validity, uid)`. That key is unique while the
-  account reads the same server and login; after it is pointed at another
-  one, a new message can share an old one's key.
+- **A message can come twice** (the mark is saved after each call), with the
+  same `event_id`: skip one you have seen. It is made of `account`, `folder`,
+  `uid_validity` and `uid`, and unique while the account reads the same
+  server and login; after it is pointed at another one, a new message can
+  share an old one's id.
 - **Capped:** one catch-up announces at most `limits.max_catch_up_messages`
   (default 100), the newest; the skipped ones are logged (with their UID
   range unless catch-up is off) and `email::list` still reads them. `0`

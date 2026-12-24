@@ -143,6 +143,7 @@ Event payload per inbound message:
 
 ```json
 {
+  "event_id":   "support/INBOX/7/12345",
   "account":    "support",
   "folder":     "INBOX",
   "uid":        12345,
@@ -173,9 +174,8 @@ targets.
   call fails, a message whose fetch ended three sessions in a row, mail
   that arrived while `state` could not be read and no mark was kept in
   memory, and mail that arrives while nothing observes.
-- A message can come twice: dedupe on
-  `(account, folder, uid_validity, uid)`, unique while the account reads
-  the same server and login.
+- A message can come twice, with the same `event_id`: skip one you have
+  seen. It is unique while the account reads the same server and login.
 - The marks live in this worker's private `state` namespace; with a
   `state` that has none, they are kept in memory only and a restart starts
   from the newest message.
