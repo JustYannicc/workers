@@ -1861,6 +1861,8 @@ export interface ConversationsApi {
    * had it, or lost it in a reload): local only, materialised on its first send like any draft. Not selected.
    */
   restoreDraft: (id: string, draft: { text: string; title?: string }) => void
+  /** Put an unsent chat into the list, not selected. Nothing when it is there. */
+  addDraft: (draft: Conversation) => void
   select: (id: string) => void
   /** Keep one session hydrated and subscribed while a chat panel is mounted. */
   watchConversation: (id: string) => () => void
@@ -3903,6 +3905,14 @@ export function useConversations(
     [preferredModel, catalogSig, firstCatalogKey, clearConversationMissing],
   )
 
+  const addDraft = useCallback((draft: Conversation) => {
+    const add = (list: Conversation[]) =>
+      list.some((c) => c.id === draft.id) ? list : [draft, ...list]
+    // At once: its first message is often sent in the same tick.
+    conversationsRef.current = add(conversationsRef.current)
+    setConversations(add)
+  }, [])
+
   const select = useCallback((id: string) => {
     pendingSelectIdRef.current = id
     setActiveId(id)
@@ -5028,6 +5038,7 @@ export function useConversations(
     missingConversationIds,
     createNew,
     restoreDraft,
+    addDraft,
     select,
     watchConversation,
     rename,
