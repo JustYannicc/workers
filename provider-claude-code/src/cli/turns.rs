@@ -1706,7 +1706,7 @@ impl Worker {
         let mut prompt = text.clone();
         let trimmed = text.trim();
         let other_session = other_session(trimmed);
-        if other_session == Some(OtherSession::Command) {
+        if matches!(other_session, Some(OtherSession::Command)) {
             tracing::info!(turn = %turn_id, "nothing typed: Claude Code would start a session the Chat doesn't follow");
             self.end_turn_of(
                 id,
@@ -1718,9 +1718,8 @@ impl Worker {
             .await;
             return;
         }
-        if other_session == Some(OtherSession::Sentence) {
-            // Behind a space Claude Code reads it as words.
-            prompt = format!(" {trimmed}");
+        if let Some(OtherSession::Sentence(words)) = other_session {
+            prompt = words;
         } else if trimmed.starts_with('/')
             && trimmed
                 .chars()
@@ -3641,9 +3640,10 @@ const OTHER_SESSION: &str = "Claude Code would start another session in its own 
 enum OtherSession {
     /// Its command and nothing else.
     Command,
-    /// More words: the person wrote a sentence, and Claude Code would take
-    /// them for the old session's name.
-    Sentence,
+    /// More words: the person wrote a sentence. This is how it goes in, its
+    /// first word in quotes: Claude Code runs a command behind a space or a
+    /// line break too (tried with 2.1.357).
+    Sentence(String),
 }
 
 /// `/clear` and its other names. The harness keeps a bare `/clear` to itself
@@ -3655,7 +3655,7 @@ fn other_session(text: &str) -> Option<OtherSession> {
         .any(|known| name.eq_ignore_ascii_case(known));
     known.then(|| match rest.trim().is_empty() {
         true => OtherSession::Command,
-        false => OtherSession::Sentence,
+        false => OtherSession::Sentence(format!("\"{name}\"{rest}")),
     })
 }
 
@@ -4200,8 +4200,12 @@ mod tests {
         for text in ["/clear", "/Reset", "/new"] {
             assert_eq!(other_session(text), Some(OtherSession::Command), "{text}");
         }
-        for text in ["/clear the table", "/new\nroute for this"] {
-            assert_eq!(other_session(text), Some(OtherSession::Sentence), "{text}");
+        for (text, words) in [
+            ("/clear the table", "\"/clear\" the table"),
+            ("/new\nroute for this", "\"/new\"\nroute for this"),
+        ] {
+            let sentence = OtherSession::Sentence(words.into());
+            assert_eq!(other_session(text), Some(sentence), "{text}");
         }
         for text in ["/clearance", "/news", "clear", "/", "", "/compact"] {
             assert_eq!(other_session(text), None, "{text}");

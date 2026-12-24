@@ -300,7 +300,8 @@ What the Chat gets:
 - **No other session.** `/clear`, `/reset` and `/new` would start one in Claude
   Code's window that the chat doesn't follow. The harness carries out a bare
   `/clear` itself; what still reaches this worker ends the turn with that
-  reason, and a sentence that starts with one is typed as a sentence.
+  reason, and a sentence that starts with one goes in with that word in quotes:
+  Claude Code runs a command behind a space too.
 - **What came before.** A Claude Code session that starts without a transcript
   in a chat with earlier messages gets them in front of its first message, from
   `harness::handoff::render`; behind the line of a fresh session that is only
