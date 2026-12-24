@@ -229,7 +229,9 @@ fn shell_word(word: &str) -> String {
 }
 
 /// The option kinds whose pick makes a chat ask, by category or id.
-pub(crate) const PERMISSION_OPTIONS: [&str; 2] = ["mode", "collaboration_mode"];
+/// `autopilot` is Kiro's, and here for every agent: behind a wrapper nobody
+/// can tell that it is Kiro.
+pub(crate) const PERMISSION_OPTIONS: [&str; 3] = ["mode", "collaboration_mode", "autopilot"];
 
 /// The choice `value` of `item`, with its name and description.
 fn choice(item: &Value, value: &str) -> Choice {

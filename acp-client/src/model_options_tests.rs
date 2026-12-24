@@ -346,8 +346,9 @@ fn modes(command: &str) -> &'static Modes {
 fn an_agents_own_option_is_kept_from_messages_beside_its_mode() {
     let none = AgentCache::new("fp");
     let ids = |command| mode_ids(modes(command), &none, &none, &chat(None, list(&[])));
+    // The other can be a wrapper that runs Kiro.
     let (kiro, other) = (ids("kiro-cli"), ids("other"));
-    assert!(kiro.contains("autopilot") && !other.contains("autopilot"));
+    assert!(PERMISSION_OPTIONS.contains(&"autopilot"));
     for id in PERMISSION_OPTIONS {
         assert!(kiro.contains(id) && other.contains(id), "{id}");
     }

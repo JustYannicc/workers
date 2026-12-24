@@ -464,14 +464,24 @@ async fn a_message_does_not_name_one_of_kiros_agents() {
     }
 }
 
-/// Another program with an option of that name has nothing of it.
+/// Kiro behind a wrapper isn't known as Kiro. Its Autopilot still is one: a
+/// pick makes the chat ask, and no message undoes it.
 #[cfg(unix)]
 #[tokio::test]
-async fn an_autopilot_of_another_agent_is_an_option_like_any() {
-    let (form, on) = autopilot_forms().into_iter().next().unwrap();
-    let (_dir, entry) = as_program("other");
-    let s = boot(kiro(&form), entry, fast_run()).await;
-    let list = picked(json!([{"id": "autopilot", "value": on}]));
-    assert_eq!(run(&s, "t1", list).await["status"], "completed");
-    assert_eq!(sets(&s), [(json!("autopilot"), on)]);
+async fn an_autopilot_behind_another_program_is_kept_from_messages_too() {
+    for (form, on) in autopilot_forms() {
+        let (_dir, entry) = as_program("wrapper");
+        let s = boot(kiro(&form), entry, fast_run()).await;
+        let off = form["currentValue"].clone();
+        set(&s, "autopilot", off).await;
+        let view = s.host.invoke(GET, json!({"session_id": "s1"})).await;
+        assert_eq!(view.unwrap()["asks"], true);
+        let list = picked(json!([{"id": "autopilot", "value": on}]));
+        let failed = run(&s, "t1", list).await;
+        assert_eq!(failed["status"], "failed", "{failed}");
+        let reason = failed["reason"].as_str().unwrap();
+        let why = "Fake's autopilot is not set with a message:";
+        assert!(reason.starts_with(why), "{reason}");
+        assert!(sets(&s).iter().all(|(_, value)| *value != on));
+    }
 }
