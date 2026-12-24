@@ -29,6 +29,7 @@ pub mod gateway;
 pub mod handler;
 pub mod http_guard;
 pub mod jsonrpc;
+mod local_http;
 pub mod manifest;
 pub mod origin;
 pub mod rbac_guard;

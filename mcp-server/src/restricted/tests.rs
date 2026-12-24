@@ -1,6 +1,6 @@
 use super::*;
 use crate::bus::{BusError, fake::FakeBus};
-use axum::body::Body;
+use axum::body::{Body, to_bytes};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 mod grants;

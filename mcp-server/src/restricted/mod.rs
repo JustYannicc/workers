@@ -12,7 +12,7 @@ use crate::bus::Bus;
 use crate::config::McpConfig;
 use crate::handler::{PROTOCOL_VERSION, SESSION_HEADER};
 use crate::jsonrpc::{self, JsonRpcResponseId, json_rpc_error, json_rpc_success};
-use axum::body::to_bytes;
+use crate::local_http::{self, Accounts, one};
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -59,15 +59,9 @@ struct Server<B> {
     sessions: Mutex<HashMap<String, (Principal, Instant)>>,
     authentication: Mutex<Option<(Instant, Arc<Value>)>>,
     requests: tokio::sync::Semaphore,
-    accounts: Mutex<HashMap<String, std::sync::Weak<tokio::sync::Semaphore>>>,
+    accounts: Accounts,
     idle: Duration,
     limit: usize,
-}
-
-fn one<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
-    let mut values = headers.get_all(name).iter();
-    let value = values.next()?.to_str().ok()?;
-    values.next().is_none().then_some(value)
 }
 
 // Match the configured HTTPS authority literally, except that port 443 is optional.
@@ -95,20 +89,11 @@ fn valid_public_host(authority: &str) -> bool {
 }
 
 fn expected_host(policy: &Policy, req: &Request) -> bool {
-    let Some(host) = one(req.headers(), "host") else {
+    let Some(host) = local_http::host(req) else {
         return false;
     };
-    if req
-        .uri()
-        .authority()
-        .is_some_and(|a| !a.as_str().eq_ignore_ascii_case(host))
-    {
-        return false;
-    }
     let Some(authority) = policy.public_host.as_deref() else {
-        return !["forwarded", "x-forwarded-for", "x-forwarded-host"]
-            .iter()
-            .any(|key| req.headers().contains_key(*key))
+        return !local_http::forwarded(req.headers())
             && (host == format!("127.0.0.1:{}", policy.port)
                 || host.eq_ignore_ascii_case(&format!("localhost:{}", policy.port)));
     };
@@ -121,13 +106,12 @@ fn expected_host(policy: &Policy, req: &Request) -> bool {
 }
 
 fn bearer(headers: &HeaderMap) -> Option<&str> {
-    let (scheme, raw) = one(headers, "authorization")?.split_once(' ')?;
-    (scheme.eq_ignore_ascii_case("bearer")
-        && raw.len() == 64
-        && raw
-            .bytes()
-            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()))
-    .then_some(raw)
+    local_http::bearer(headers).filter(|raw| {
+        raw.len() == 64
+            && raw
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    })
 }
 
 impl<B: Bus> Server<B> {
@@ -198,25 +182,14 @@ async fn endpoint<B: Bus + 'static>(
     };
     // Slow clients cannot retain the authentication lock or occupy the
     // entire request pool. Remove inactive account limits as they drain.
-    let account = {
-        let mut limits = server.accounts.lock().await;
-        limits.retain(|_, limit| limit.strong_count() > 0);
-        let limit = limits.entry(principal.id.clone()).or_default();
-        limit.upgrade().unwrap_or_else(|| {
-            let slots = Arc::new(tokio::sync::Semaphore::new(16));
-            *limit = Arc::downgrade(&slots);
-            slots
-        })
-    };
+    let account = local_http::account_slots(&server.accounts, &principal.id, 16).await;
     let (Ok(_local), Ok(_global)) = (account.try_acquire(), server.requests.try_acquire()) else {
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     };
-    let bytes =
-        match tokio::time::timeout(Duration::from_secs(10), to_bytes(body, 128 * 1024)).await {
-            Err(_) => return StatusCode::REQUEST_TIMEOUT.into_response(),
-            Ok(Err(_)) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
-            Ok(Ok(bytes)) => bytes,
-        };
+    let bytes = match local_http::read_body(body, 128 * 1024).await {
+        Ok(bytes) => bytes,
+        Err(status) => return status.into_response(),
+    };
     let sid = one(&parts.headers, SESSION_HEADER).map(String::from);
     if parts.headers.contains_key(SESSION_HEADER) && sid.is_none() {
         return StatusCode::BAD_REQUEST.into_response();
@@ -239,13 +212,7 @@ async fn endpoint<B: Bus + 'static>(
     if parts.method != Method::POST {
         return (StatusCode::METHOD_NOT_ALLOWED, [("allow", "POST, DELETE")]).into_response();
     }
-    let Ok(body) = serde_json::from_slice::<Value>(&bytes) else {
-        return StatusCode::BAD_REQUEST.into_response();
-    };
-    let Some(rpc) = jsonrpc::is_json_rpc_request(&body)
-        .then(|| jsonrpc::parse_json_rpc_request(&body))
-        .flatten()
-    else {
+    let Some((body, rpc)) = local_http::rpc_message(&bytes) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
     // A client must never pass its bearer on as an argument or JSON-RPC id.
