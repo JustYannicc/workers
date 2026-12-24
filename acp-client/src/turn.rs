@@ -1909,6 +1909,10 @@ impl Turn {
             self.route(live, message, kill_at.is_none()).await;
         }
         if kill_at.is_some() {
+            // The row keeps the agent session: the next turn opens it again.
+            if Habits::of(&self.entry).ends_with_a_stop {
+                self.stop_live(slot).await;
+            }
             return Ok(StopReason::Aborted);
         }
         let answer = answer?;

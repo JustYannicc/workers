@@ -267,6 +267,8 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 - **Stop pressed right after sending reaches Kiro.** Kiro drops a cancel that
   comes before it began the prompt, and worked on to the end. It gets the
   cancel once it begins, after 2 s at the latest; the chat stops at once.
+- **After a stop, Antigravity answers the next message, not the one before.**
+  It goes on in a new process, in the same session.
 - **An engine URL with a path or a fragment is no longer passed to agents.** It
   may hold a secret, and `iii call` refuses it. As with a user name, a password
   or a query string, agents get no `III_URL` and no note: their `iii` tool then

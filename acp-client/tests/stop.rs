@@ -408,3 +408,35 @@ async fn the_time_to_the_kill_runs_from_the_stop_not_from_the_held_cancel() {
     assert_eq!(s.completed("s1", "t1").await["status"], "cancelled");
     assert_eq!(live_sessions(&s).await, 0);
 }
+
+/// After a stop Antigravity's next answer can belong to the message before:
+/// it goes on in a new process, in the same session.
+#[cfg(unix)]
+#[tokio::test]
+async fn antigravity_goes_on_in_a_new_process_after_a_stop() {
+    let stops = json!({"updates": [msg("partial")], "then": "stall"});
+    for (name, loads, left) in [("agy", true, 0), ("agy", false, 0), ("other", true, 1)] {
+        let script = json!({
+            "answers": {"initialize": {"result": {"protocolVersion": 1,
+                "agentCapabilities": {"loadSession": loads}}}},
+            "prompts": [stops],
+        });
+        let (_dir, entry) = as_program(name);
+        let s = boot(script, entry, fast_run()).await;
+        s.turn("s1", "t1", json!({})).await.unwrap();
+        streamed_partial(&s, "t1").await;
+        cancel(&s, "s1", "t1").await;
+        assert_eq!(s.completed("s1", "t1").await["status"], "cancelled");
+        assert_eq!(live_sessions(&s).await, left, "{name}");
+
+        s.turn("s1", "t2", json!({})).await.unwrap();
+        streamed_partial(&s, "t2").await;
+        let loaded = logged(&s, "session/load");
+        assert_eq!(loaded.len(), usize::from(left == 0 && loads), "{name}");
+        let same = |load: &Value| load["sessionId"] == "fake-1";
+        assert!(loaded.iter().all(same), "{loaded:?}");
+        // An agent that can't open it again starts anew, and the chat says so.
+        let told = entry(&s, "e_t2_no_resume").is_some();
+        assert_eq!(told, left == 0 && !loads, "{name}");
+    }
+}

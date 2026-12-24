@@ -21,6 +21,9 @@ pub(crate) struct Habits {
     /// It drops a `session/cancel` that comes before it began the prompt, and
     /// runs the turn to its end.
     pub(crate) drops_early_cancel: bool,
+    /// After a stop its next answer can belong to the message before, so the
+    /// conversation goes on in a new process.
+    pub(crate) ends_with_a_stop: bool,
     pub(crate) modes: Modes,
 }
 
@@ -49,12 +52,14 @@ const NONE: Habits = Habits {
     writes: &[],
     models_come_late: false,
     drops_early_cancel: false,
+    ends_with_a_stop: false,
     modes: CODEX,
 };
 
 /// It reports a model before one is set, and the first prompt then fails.
 const ANTIGRAVITY: Habits = Habits {
     writes: &[OptionKind::Model],
+    ends_with_a_stop: true,
     ..NONE
 };
 
