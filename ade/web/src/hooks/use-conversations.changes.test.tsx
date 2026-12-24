@@ -161,6 +161,15 @@ describe('back after a lost connection', () => {
     expect(shown()).toEqual(['c1', 'c2', 'c3', 'c4', 'c5'])
   })
 
+  it('leaves every chat the same object when nothing changed', async () => {
+    await away()
+    const before = api.conversations
+    await away()
+    expect(api.conversations.length).toBe(before.length)
+    for (const [i, conversation] of api.conversations.entries())
+      expect(conversation).toBe(before[i])
+  })
+
   it('takes a new title, a new chat and a deleted one', async () => {
     await away(() => {
       change('c2', { title: 'Renamed' })
@@ -285,6 +294,16 @@ describe('back after a lost connection', () => {
     })
     // The list brings two; 50 of the other 58 are read one by one.
     expect([asked()[1], reads()]).toEqual(['session::list', 50])
+    // No list, no single reads either: the server doesn't answer.
+    listWaits = () => Promise.reject(new Error('offline'))
+    await away(() => {
+      process = 'p3'
+      log = []
+    })
+    expect([asked()[1], reads()]).toEqual(['session::list', 0])
+    listWaits = undefined
+    await away()
+    expect([asked()[0], reads()]).toEqual(['session::list', 50])
     await away()
     expect([asked()[0], reads()]).toEqual(['session::changes', 8])
     expect(asked()).not.toContain('session::list')

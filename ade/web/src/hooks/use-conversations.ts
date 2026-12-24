@@ -3076,7 +3076,9 @@ export function useConversations(
         // they leave the session's `updated_at` as it is.
         setConversations((current) =>
           current.map((conversation) =>
-            conversation.draft
+            conversation.draft ||
+            (conversation.serverMetadataUpdatedAt === undefined &&
+              conversation.serverStatusUpdatedAt === undefined)
               ? conversation
               : {
                   ...conversation,
@@ -3126,6 +3128,7 @@ export function useConversations(
         // instead of leaving false-active chips behind.
         void (async () => {
           let cursor: string | null = null
+          let listed = true
           try {
             const away =
               since === null
@@ -3260,6 +3263,7 @@ export function useConversations(
             )
               return
             cursor = null
+            listed = false
             setConversationsLoading(false)
             setConversationsError('Unable to load conversations.')
             if (import.meta.env.DEV) {
@@ -3282,7 +3286,7 @@ export function useConversations(
               onSettled,
             })
           }
-          readOwed()
+          if (listed) readOwed()
         })()
       })
     })
