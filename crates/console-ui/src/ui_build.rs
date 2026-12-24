@@ -569,7 +569,7 @@ mod tests {
             "work/ui/.tailwind/out.css",
             "work/ui/.DS_Store",
             "work/ui/tsconfig.tsbuildinfo",
-            "packages/console-ui/node_modules/esbuild/lib/main.js",
+            "packages/console-ui/node_modules/vite/dist/node/index.js",
         ] {
             repo.file(rel, 0);
         }
@@ -759,7 +759,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn an_input_saved_while_the_build_runs_is_stale() {
-        // esbuild read the old source; the save lands before the checks end.
+        // Vite read the old source; the save lands before the checks end.
         let repo = scripted(
             "saved",
             "echo new > dist/page.js; touch src/lib/format.ts\n",

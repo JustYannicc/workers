@@ -1,7 +1,7 @@
 //! Injectable console UI for the kanban worker (authoring SOP:
 //! `workers/docs/sops/injectable-console-ui.md`).
 //!
-//! Two assets, built from `ui/` by esbuild and embedded at compile time:
+//! Two assets, built from `ui/` by Vite and embedded at compile time:
 //! `kanban/page.js` (a `script` asset of `ade::ui::asset`) registers the
 //! board page, the ticket page, the configuration form, the function-call
 //! renderers and the observer renderer; `kanban/styles.css` (a `style` asset)

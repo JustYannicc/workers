@@ -1,5 +1,5 @@
 /**
- * Entry for the voice worker's injected console UI — compiled by esbuild
+ * Entry for the voice worker's injected console UI — compiled by Vite
  * (react and @iii-dev/console-ui external) into dist/page.js, served as a
  * `script` asset (a `ade::ui::asset` observer); styles.css ships as its
  * own `style` asset. `setup(host)` creates one shared dictation controller and

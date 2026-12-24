@@ -85,6 +85,7 @@ catalog:
   react-dom: ^19.2.8
   solid-js: ^1.9.17
   typescript: ^6.0.3
+  vite: ^8.0.13
   vitest: ^4.1.10
   zod: ^4.4.3
 

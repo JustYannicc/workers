@@ -742,7 +742,7 @@ Fetch any of them with `directory::skills::get { "id": "kanban/<folder>/<name>" 
 ## Development
 
 ```bash
-# UI (esbuild; react and @iii-dev/console-ui stay external)
+# UI (Vite; react and @iii-dev/console-ui stay external)
 pnpm --dir kanban/ui build
 # native app (TSX over @iii-dev/native-ui; its tests run the bundle in QuickJS)
 pnpm --dir kanban/native-ui build

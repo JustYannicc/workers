@@ -28,7 +28,7 @@
 //! `ui_state.rs` from the worker's data directory, never a configuration
 //! entry; the legacy `shell-ui` entry is imported once at boot.
 //!
-//! The assets are compiled from `ui/` by esbuild (react +
+//! The assets are compiled from `ui/` by Vite (react +
 //! @iii-dev/console-ui external — they resolve through the console's
 //! import map at runtime) and embedded at compile time so the worker
 //! stays one self-contained binary. For the dev loop, set
@@ -45,7 +45,7 @@ pub const PAGE_PATH: &str = "ide/page.js";
 pub const STYLES_PATH: &str = "ide/styles.css";
 pub const XTERM_PATH: &str = "ide/xterm.js";
 
-/// Built by `build.rs` (esbuild over `ui/`).
+/// Built by `build.rs` (Vite over `ui/`).
 const PAGE_JS: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/ui/dist/page.js"));
 const STYLES_CSS: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/ui/dist/styles.css"));
 const XTERM_JS: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/ui/dist/xterm.js"));
@@ -85,7 +85,7 @@ mod tests {
 
     #[test]
     fn embedded_styles_are_scoped() {
-        // esbuild prints the attribute selector unquoted
+        // The minifier prints the attribute selector unquoted
         // ([data-iii-ui=ide]).
         assert!(
             STYLES_CSS.contains(r#"[data-iii-ui="ide"]"#)

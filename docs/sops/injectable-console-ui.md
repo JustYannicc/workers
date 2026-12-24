@@ -78,7 +78,7 @@ fn main() {
   the build, so an input saved meanwhile rebuilds next time. A failed or
   interrupted build leaves the assets in place and the marker saying
   "building", so the next build runs pnpm again (the shared builder checks
-  its output after esbuild wrote it), and an asset still missing after a
+  its output after Vite wrote it), and an asset still missing after a
   successful build panics. Builds of one checkout from several cargo
   processes (another target dir, rust-analyzer) take turns on the
   gitignored `.ui-build.lock` at the repo root;
@@ -102,7 +102,7 @@ use iii_sdk::IIIClient;
 pub const PAGE_PATH: &str = "mywork/page.js";
 pub const STYLES_PATH: &str = "mywork/styles.css";
 
-/// Built by `build.rs` (esbuild over `ui/`).
+/// Built by `build.rs` (Vite over `ui/`).
 const PAGE_JS: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/ui/dist/page.js"));
 const STYLES_CSS: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/ui/dist/styles.css"));
 
@@ -165,7 +165,7 @@ previous observer, so open tabs never see a window without the asset and the
 SDK replays one observer per path across reconnects.
 
 ```bash
-pnpm --dir mywork/ui watch                    # esbuild --watch → ui/dist
+pnpm --dir mywork/ui watch                    # rebuild on save → ui/dist
 cd mywork && III_MYWORK_UI_WATCH=1 cargo run  # poll ui/dist, re-observe on change
 ```
 
@@ -185,8 +185,8 @@ only what it alone knows, as `state/src/ui.rs` does:
   validation;
 - `embedded_page_is_nonempty_esm` — the built script contains `export`;
 - `embedded_styles_are_scoped` — the built sheet contains
-  `[data-iii-ui="mywork"]` or the unquoted `[data-iii-ui=mywork]` esbuild
-  prints.
+  `[data-iii-ui="mywork"]` or the unquoted `[data-iii-ui=mywork]` the
+  minifier prints.
 
 Everything past the embedding — the manifest, the served bytes, the hash
 moving on hot reload, rendering — is the ladder in `ade/injectable-ui` ›

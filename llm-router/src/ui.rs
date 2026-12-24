@@ -26,7 +26,7 @@ use iii_sdk::IIIClient;
 pub const PAGE_PATH: &str = "llm-router/page.js";
 pub const STYLES_PATH: &str = "llm-router/styles.css";
 
-/// Built by `build.rs` (esbuild over `ui/`).
+/// Built by `build.rs` (Vite over `ui/`).
 const PAGE_JS: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/ui/dist/page.js"));
 const STYLES_CSS: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/ui/dist/styles.css"));
 
@@ -80,7 +80,7 @@ mod tests {
 
     #[test]
     fn embedded_styles_are_scoped() {
-        // esbuild drops the attribute quotes (llm-router is a valid ident).
+        // The minifier drops the attribute quotes (llm-router is a valid ident).
         assert!(
             STYLES_CSS.contains("[data-iii-ui=llm-router]"),
             "styles.css must scope every rule under the wrapper attribute"

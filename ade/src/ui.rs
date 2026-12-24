@@ -36,7 +36,7 @@ pub const CATALOG_PAGE_PATH: &str = "console/catalog-page.js";
 pub const WORKSPACE_PROPOSAL_PATH: &str = "console/workspace-proposal.js";
 pub const STYLES_PATH: &str = "console/styles.css";
 
-/// Built by `build.rs` (esbuild over `ui/`).
+/// Built by `build.rs` (Vite over `ui/`).
 const CONFIG_FORM_JS: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/ui/dist/config-form.js"
@@ -207,7 +207,7 @@ mod tests {
 
     #[test]
     fn embedded_styles_are_scoped() {
-        // esbuild prints the attribute selector unquoted ([data-iii-ui=console]).
+        // The minifier prints the attribute selector unquoted ([data-iii-ui=console]).
         assert!(
             STYLES_CSS.contains(r#"[data-iii-ui="console"]"#)
                 || STYLES_CSS.contains("[data-iii-ui=console]"),

@@ -1,5 +1,5 @@
 /**
- * Entry for the pdf worker's injected console UI — compiled by esbuild (react
+ * Entry for the pdf worker's injected console UI — compiled by Vite (react
  * and @iii-dev/console-ui external) into dist/page.js and served over a
  * `ade::ui::asset` observer with `{ kind: 'script' }` (see src/ui.rs). The
  * stylesheet is its own asset: ./styles.css ships as a `style` asset,

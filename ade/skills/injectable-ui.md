@@ -46,8 +46,8 @@ installed from a registry.
 2. `ui/package.json` (copy `state/ui/package.json`): private, `"type":
    "module"`, scripts `build: tsc --noEmit && node build.mjs` and `watch:
    node build.mjs --watch`, `"dependencies": { "@iii-dev/console-ui":
-   "workspace:*" }`, and `@types/react`, `@types/react-dom`, `esbuild`,
-   `lucide-react`, `react`, `react-dom`, `typescript` as `"catalog:"`
+   "workspace:*" }`, and `@types/react`, `@types/react-dom`,
+   `lucide-react`, `react`, `react-dom`, `typescript`, `vite` as `"catalog:"`
    devDependencies — the workspace `catalog:` in `pnpm-workspace.yaml` pins
    every toolchain version once.
 3. `ui/tsconfig.json` is `{ "extends": "@iii-dev/console-ui/tsconfig.worker-ui.json", "include": ["page.tsx", "src"] }`.
@@ -344,7 +344,7 @@ attribute** — the console mounts each render inside
 ## 3. The build (`ui/build.mjs`)
 
 `buildWorkerUi` (`packages/console-ui/build-worker-ui.mjs`, typed in
-`build-worker-ui.d.mts`) is the one esbuild driver:
+`build-worker-ui.d.mts`) is the one Vite driver:
 
 | Option | Default | Purpose |
 |---|---|---|
@@ -356,7 +356,8 @@ attribute** — the console mounts each render inside
 | `strictTokens` | `true` | Unknown design token fails the build (`false` warns) |
 | `lint` | `{}` | `false` skips the design-rule lint; `{ strict, disable, allow }` tunes it |
 | `watch`, `minify` | `--watch` flag, `!watch` | Watch rebuilds unminified for readable traces |
-| `plugins`, `extraExternal`, `define` | | Passed to esbuild |
+| `plugins`, `extraExternal`, `define` | | Passed to Vite; every entry is a build of its own, so a plugin's hooks run once per entry |
+| `onBuilt` | | Runs after each build that passed its checks, for example to embed the files |
 
 After every build it checks each asset against the 8 MiB cap, runs
 `assertScoped` on every sheet and `checkTokens` on everything; a non-watch
@@ -364,9 +365,8 @@ build then runs `lintWorkerUi` on the source. A failed check exits 1.
 
 Six specifiers stay external because the console's import map serves them:
 `react`, `react-dom`, `react-dom/client`, `react/jsx-runtime`,
-`@iii-dev/console-ui`, `lucide-react`. The driver matches them **exactly**
-(`workerUiExternalsPlugin`) because esbuild's `external` list would also
-externalize `@iii-dev/console-ui/format` and `/hooks`, which must bundle.
+`@iii-dev/console-ui`, `lucide-react`. The driver matches them **exactly**,
+so that `@iii-dev/console-ui/format` and `/hooks` still bundle.
 Everything else bundles in. Only those six exist in the import map: a
 dependency importing another bare react-family specifier (`react-dom/server`)
 fails at `import()` time. A custom pipeline imports
@@ -506,7 +506,7 @@ Validate all four layers; a green build alone is not enough.
    token-checked assets, lint clean (strict where enabled), no bundled
    React, editor or ANSI parser.
 2. **Embedding:** accepted assets, an ESM export, the built CSS scope
-   (esbuild may omit selector quotes); targeted Rust tests.
+   (the minifier may omit selector quotes); targeted Rust tests.
 3. **Delivery:** boot engine + ADE + worker; manifest paths, hashes, no
    warnings, fetchable bytes, a changed hash after hot reload.
 4. **Real rendering:** the actual console at a phone-sized, a narrow split

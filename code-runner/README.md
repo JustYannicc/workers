@@ -320,7 +320,7 @@ Linux hosts. Set `scratch_root` to real disk if that matters.
 
 The worker ships an injected console UI (the injectable-UI protocol,
 `iii/tech-specs/2026-07-17-injectable-ui`) — two assets, built from `ui/` by
-esbuild and embedded in the binary, so there is nothing to install and nothing
+Vite and embedded in the binary, so there is nothing to install and nothing
 to serve separately:
 
 | Asset | Slot | What it does |

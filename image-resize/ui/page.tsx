@@ -1,6 +1,6 @@
 /**
  * Entry for the image-resize worker's injected console UI: compiled by
- * esbuild (react and @iii-dev/console-ui external) into dist/page.js and
+ * Vite (react and @iii-dev/console-ui external) into dist/page.js and
  * served as a `script` asset (see src/ui.rs); ./styles.css ships as its own
  * `style` asset. Registrations go through `host` so the loader disposes them
  * on hot reload and worker disconnect.

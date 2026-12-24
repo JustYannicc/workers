@@ -295,7 +295,7 @@ Full authoring guide: `workers/docs/sops/injectable-console-ui.md`.
 
 ## Building a worker UI
 
-Every worker's `ui/build.mjs` is the shared esbuild driver:
+Every worker's `ui/build.mjs` is the shared Vite driver:
 
 ```js
 import { buildWorkerUi } from '@iii-dev/console-ui/build-worker-ui'
@@ -318,9 +318,11 @@ from elsewhere), `keyframePrefixes` (`[scope, `${scope}-ui`]`),
 `allowUnscopedSelectors` (selector prefixes that are global on purpose, e.g. a
 portal root), `strictTokens` (default `true`; `false` warns instead), `lint`
 (`false` skips the lint; `{ strict, disable, allow }` tunes it — see below),
-`minify` (`!watch`), `watch`, `plugins`, `extraExternal`, `define`. Custom
-builds import `workerUiExternals`, `workerUiExternalsPlugin`, `assertScoped`
-and `checkTokens` from the same module. `tsconfig.json` extends
+`minify` (`!watch`), `watch`, `plugins` (Vite's), `extraExternal`, `define`,
+`onBuilt` (runs after each build that passed its checks). Install `vite` 8
+beside this package. Custom builds import `workerUiExternals` (Rolldown and
+Vite match these strings exactly), `assertScoped` and `checkTokens` from the
+same module. `tsconfig.json` extends
 `@iii-dev/console-ui/tsconfig.worker-ui.json`.
 
 ### Lint rules

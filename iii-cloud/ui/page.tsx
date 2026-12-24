@@ -1,5 +1,5 @@
 /**
- * Entry for the iii-cloud worker's injected console UI: esbuild bundles it
+ * Entry for the iii-cloud worker's injected console UI: Vite bundles it
  * (react + @iii-dev/console-ui external) into dist/page.js, served as the
  * `iii-cloud/page.js` asset next to ../styles.css.
  *

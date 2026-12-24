@@ -1,5 +1,5 @@
 //! Injectable console UI for the iii-cloud worker: the `iii cloud` page and its
-//! stylesheet, built from `ui/` by esbuild and embedded at compile time so the
+//! stylesheet, built from `ui/` by Vite and embedded at compile time so the
 //! worker stays one binary. The registration machinery (content function
 //! `iii-cloud::ui-content`, the `ade::ui::asset` observers, the
 //! `III_III_CLOUD_UI_WATCH` hot-reload watcher) lives in `iii-console-ui`.
@@ -12,7 +12,7 @@ use iii_sdk::IIIClient;
 pub const PAGE_PATH: &str = "iii-cloud/page.js";
 pub const STYLES_PATH: &str = "iii-cloud/styles.css";
 
-/// Built by `build.rs` (esbuild over `ui/`).
+/// Built by `build.rs` (Vite over `ui/`).
 const PAGE_JS: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/ui/dist/page.js"));
 const STYLES_CSS: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/ui/dist/styles.css"));
 

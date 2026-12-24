@@ -158,7 +158,7 @@ one module each under `ui/src/`:
 | `ui/src/configuration/` | `host.configForms` | deliberate form for the `state` entry in global Settings (adapter picker, persistence, change-event gate, limits) |
 | `ui/src/function-call-message/` | `host.functionCalls` | how `state::set` / `state::get` calls render in chat and the traces span view (overrides the console's built-in family for those two ids; errors and other `state::*` ids fall through) |
 
-`ui/page.tsx` is the esbuild entry: a thin `setup(host)` composing the three
+`ui/page.tsx` is the Vite entry: a thin `setup(host)` composing the three
 registrations plus the shared scoped stylesheet (`ui/src/lib/styles.ts`).
 
 The page is **live**: it observes `state::on-changed` once per tab (no
@@ -171,7 +171,7 @@ unsaved edits are never clobbered (a "changed on the server" notice offers
 the incoming value instead). The observer is disposed with the page; the
 `iii::` prefix keeps the per-event invocations out of the trace feed.
 
-- Build: esbuild over `ui/page.tsx` and `ui/styles.css` (`cd ui && pnpm
+- Build: Vite over `ui/page.tsx` and `ui/styles.css` (`cd ui && pnpm
   build`; `build.rs` does this automatically) with `react` and
   `@iii-dev/console-ui` external — they resolve through the console's
   import map at runtime. Types come from the workspace-linked

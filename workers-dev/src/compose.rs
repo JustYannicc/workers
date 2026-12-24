@@ -1157,7 +1157,7 @@ fn write_env_file(path: &Path, entries: &[(String, String)]) -> Result<()> {
     Ok(())
 }
 
-/// `pnpm run watch` forks esbuild; killing only pnpm orphans the rebuild loop.
+/// `pnpm run watch` runs the watcher in a child; killing only pnpm orphans the rebuild loop.
 async fn terminate_group(child: &mut Child) {
     #[cfg(unix)]
     if let Some(pid) = child.id() {

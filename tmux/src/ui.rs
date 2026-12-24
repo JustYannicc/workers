@@ -8,7 +8,7 @@ pub const STYLES_PATH: &str = "tmux/styles.css";
 /// xterm ships as a `module` asset (`ade::ui::asset`) the page imports when the terminal mounts.
 pub const XTERM_PATH: &str = "tmux/xterm.js";
 
-/// Built by `build.rs` (esbuild over `ui/`).
+/// Built by `build.rs` (Vite over `ui/`).
 const PAGE_JS: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/ui/dist/page.js"));
 const STYLES_CSS: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/ui/dist/styles.css"));
 const XTERM_JS: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/ui/dist/xterm.js"));

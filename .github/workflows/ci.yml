@@ -1307,6 +1307,10 @@ jobs:
       - name: Build (what npm gets)
         run: pnpm --filter '@iii-dev/traces-ui' build
 
+      # The package this one builds on, and the driver of every worker page.
+      - name: console-ui tests
+        run: node --test packages/console-ui/*.test.mjs
+
   # ──────────────────────────────────────────────────────────────
   # The native-ui web host and docs site: @iii-dev/native-ui-web (runs a
   # native-ui bundle in a Web Worker and draws it with React) and

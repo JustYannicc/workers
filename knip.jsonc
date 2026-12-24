@@ -6,10 +6,10 @@
     // A worker's injected console UI is built by its build.mjs through
     // @iii-dev/console-ui/build-worker-ui, whose entryPoints are the .ts/.tsx
     // files at the project root: knip cannot read them from the custom driver.
-    // The driver imports esbuild, which the consuming project provides.
+    // The driver imports vite, which the consuming project provides.
     "*/ui": {
       "entry": ["*.{ts,tsx}"],
-      "ignoreDependencies": ["esbuild"]
+      "ignoreDependencies": ["vite"]
     },
     "*/native-ui": {
       "entry": ["*.{ts,tsx}"],

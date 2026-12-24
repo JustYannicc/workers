@@ -21,7 +21,7 @@ use iii_sdk::IIIClient;
 pub const PAGE_PATH: &str = "voice/page.js";
 pub const STYLES_PATH: &str = "voice/styles.css";
 
-/// Built by `build.rs` (esbuild over `ui/`).
+/// Built by `build.rs` (Vite over `ui/`).
 const PAGE_JS: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/ui/dist/page.js"));
 const STYLES_CSS: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/ui/dist/styles.css"));
 

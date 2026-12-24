@@ -2,7 +2,7 @@
 //! content function the console's `/ui-files/stories/...` route pulls
 //! built story documents through.
 //!
-//! Two assets, built from `ui/` by esbuild and embedded at compile time:
+//! Two assets, built from `ui/` by Vite and embedded at compile time:
 //! `stories/page.js` (a `script` asset) registers the explorer/compare page
 //! and the configuration form; `stories/styles.css` (a `style` asset) is the
 //! stylesheet, every rule scoped under `[data-iii-ui="stories"]`. Each asset

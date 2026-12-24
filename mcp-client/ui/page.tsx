@@ -1,5 +1,5 @@
 /**
- * Entry for the mcp-client worker's injected console UI, compiled by esbuild
+ * Entry for the mcp-client worker's injected console UI, compiled by Vite
  * (react + @iii-dev/console-ui external) into dist/page.js and served over an
  * `ade::ui::asset` script observer (see src/ui.rs); ../styles.css ships as
  * its own `style` asset, mcp-client/styles.css.

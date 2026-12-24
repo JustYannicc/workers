@@ -1,5 +1,5 @@
 /**
- * Entry for the workflow worker's injected console UI — compiled by esbuild
+ * Entry for the workflow worker's injected console UI — compiled by Vite
  * (react + @iii-dev/console-ui external) into dist/page.js and served as a
  * `script` asset through `ade::ui::asset` (see src/ui.rs). The stylesheet is
  * its own `style` asset: ./styles.css ships as workflow/styles.css.

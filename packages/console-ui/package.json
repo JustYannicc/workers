@@ -80,8 +80,8 @@
   ],
   "devDependencies": {
     "@types/react": "catalog:",
-    "esbuild": "catalog:",
-    "react": "catalog:"
+    "react": "catalog:",
+    "vite": "catalog:"
   },
   "peerDependencies": {
     "react": ">=19"

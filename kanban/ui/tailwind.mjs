@@ -85,12 +85,5 @@ export async function buildTailwind() {
   return OUTPUT
 }
 
-/** esbuild plugin: regenerate the utilities before every build (watch builds included). */
-export const tailwindPlugin = {
-  name: 'kanban-tailwind',
-  setup(build) {
-    build.onStart(async () => {
-      await buildTailwind()
-    })
-  },
-}
+/** Regenerates the utilities before every build (watch builds included). */
+export const tailwindPlugin = { name: 'kanban-tailwind', buildStart: buildTailwind }

@@ -1,11 +1,8 @@
-import type { BuildContext, BuildResult, Plugin } from 'esbuild'
+import type { PluginOption } from 'vite'
 import type { LintWorkerUiOptions } from './lint-worker-ui.mjs'
 
 /** The six specifiers the console's import map serves; never bundled. */
 export const workerUiExternals: readonly string[]
-
-/** Exact-match externals plugin (`external` would also externalize this package's bundleable subpaths). */
-export function workerUiExternalsPlugin(extra?: readonly string[]): Plugin
 
 export interface ScopeOptions {
   /** The `data-iii-ui` value the console wraps the render in — normally the worker name. */
@@ -40,10 +37,13 @@ export interface BuildWorkerUiOptions extends ScopeOptions {
   strictTokens?: boolean
   /** Design-rule lint of the source after a non-watch build (see lint-worker-ui). `false` skips it. Default `{}`. */
   lint?: false | Pick<LintWorkerUiOptions, 'strict' | 'disable' | 'allow'>
-  plugins?: Plugin[]
+  /** Vite plugins. Every entry is a build of its own, so each hook runs once per entry. */
+  plugins?: PluginOption[]
   extraExternal?: readonly string[]
   define?: Record<string, string>
+  /** Runs after each build that passed its checks, with every entry in `outdir`. */
+  onBuilt?: () => void | Promise<void>
 }
 
-/** Build the worker's assets (or watch them). Exits 1 when a post-build check fails. */
-export function buildWorkerUi(options: BuildWorkerUiOptions): Promise<BuildResult | BuildContext>
+/** Build the worker's assets (or watch them, resolving to what stops the watch). Exits 1 when the build or a check fails. */
+export function buildWorkerUi(options: BuildWorkerUiOptions): Promise<void | (() => Promise<unknown>)>

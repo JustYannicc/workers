@@ -1,5 +1,5 @@
 /**
- * The one esbuild driver every worker's injected console UI runs:
+ * The one Vite driver every worker's injected console UI runs:
  *
  *   page.tsx   → dist/page.js    (observed as a `ade::ui::asset` with `{ kind: 'script', path }`)
  *   styles.css → dist/styles.css (observed as a `ade::ui::asset` with `{ kind: 'style', path }`)
@@ -15,14 +15,18 @@
  * `--watch` pairs with the worker's III_<NAME>_UI_WATCH poller.
  */
 
-import { readFileSync, statSync } from 'node:fs'
-import { resolve } from 'node:path'
-import esbuild from 'esbuild'
+import { basename, extname, resolve } from 'node:path'
+import { build } from 'vite'
 import { formatLint, lintWorkerUi } from './lint-worker-ui.mjs'
 import { tokenNames } from './token-names.mjs'
 
 const ASSET_CAP = 8 * 1024 * 1024
 const TOKEN_PREFIX = /^--(color|shadow|radius|motion|font|spacing|ease)-/
+
+// The first browsers that know nested rules, so a sheet is not rewritten for
+// older ones. With no browser named, the prefixes Safari still needs
+// (`-webkit-user-select`) would be dropped.
+const CSS_TARGET = ['chrome120', 'edge120', 'firefox121', 'safari17.2']
 
 /** Served by the console's import map; never bundled into a worker asset. */
 export const workerUiExternals = Object.freeze([
@@ -33,22 +37,6 @@ export const workerUiExternals = Object.freeze([
   '@iii-dev/console-ui',
   '@iii-workers/icons',
 ])
-
-/**
- * Exact-match externals. esbuild's `external` list also externalizes every
- * subpath of a package, which would leave `@iii-dev/console-ui/format` and
- * `/hooks` as bare specifiers the import map cannot serve.
- */
-export function workerUiExternalsPlugin(extra = []) {
-  const names = [...workerUiExternals, ...extra].map((n) => n.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&'))
-  const filter = new RegExp(`^(${names.join('|')})$`)
-  return {
-    name: 'worker-ui-externals',
-    setup(build) {
-      build.onResolve({ filter }, (args) => ({ path: args.path, external: true }))
-    },
-  }
-}
 
 // Split a selector list on top-level commas only (`:is(.a, .b)` stays whole).
 function splitSelectors(head) {
@@ -142,14 +130,33 @@ export function checkTokens(files, { strict = false, known = tokenNames } = {}) 
   return unknown
 }
 
+const nameOf = (entry) => basename(entry, extname(entry))
+
+/** A failed check says what is wrong in its message; anything else needs its stack. */
+const report = (err) => console.error(`\n${/^\[worker-ui\]|^\d+ unscoped rule/.test(err.message) || err.errors ? err.message : err.stack}\n`)
+
+/** The built files of one entry, as `[name, text]`; refuses what the console could not serve. */
+function assets(entry, output) {
+  const name = nameOf(entry)
+  return output.map((file) => {
+    if (file.fileName !== `${name}.js` && file.fileName !== `${name}.css`)
+      throw new Error(`[worker-ui] ${entry} also emits ${file.fileName}, which no asset observer serves; inline it or drop the import`)
+    const text = file.type === 'chunk' ? file.code : String(file.source)
+    if (Buffer.byteLength(text) >= ASSET_CAP) throw new Error(`[worker-ui] ${file.fileName} exceeds the console's 8 MiB asset cap`)
+    return [file.fileName, text]
+  })
+}
+
 /**
  * Build (or `--watch`) a worker UI. `scope` is the `data-iii-ui` value the
  * console wraps the worker's render in — the first asset path segment,
  * normally the worker name. Paths resolve against `root` (default
  * `process.cwd()`, the `ui/` dir `pnpm build` runs in; pass
- * `import.meta.dirname` when the script is invoked from elsewhere). Returns
- * the esbuild result, or the watch context. A failed check exits 1 (a watch
- * just reports and keeps going).
+ * `import.meta.dirname` when the script is invoked from elsewhere). Every
+ * entry is a build of its own, so no code lands in a chunk shared between two
+ * of them, which nothing would serve. `onBuilt` runs after each build that
+ * passed the checks. A failed build or check exits 1 (a watch just reports
+ * and keeps going); a watch returns a function that stops it.
  */
 export async function buildWorkerUi({
   scope,
@@ -169,47 +176,114 @@ export async function buildWorkerUi({
   plugins = [],
   extraExternal = [],
   define,
+  onBuilt,
 } = {}) {
   if (!scope) throw new Error('[worker-ui] `scope` is required: the data-iii-ui value, normally the worker name')
-  const checks = {
-    name: 'worker-ui-checks',
-    setup(build) {
-      build.onEnd((result) => {
-        if (result.errors.length) return
-        const files = Object.keys(result.metafile.outputs).map((f) => [f, readFileSync(resolve(root, f), 'utf8')])
-        try {
-          for (const [file, text] of files) {
-            if (statSync(resolve(root, file)).size >= ASSET_CAP) throw new Error(`[worker-ui] ${file} exceeds the console's 8 MiB asset cap`)
-            if (file.endsWith('.css')) assertScoped(text, { scope, keyframePrefixes, allowUnscopedSelectors, file })
-          }
-          checkTokens(files, { strict: strictTokens })
-          if (!watch && lint !== false) {
-            const result = lintWorkerUi({ root, scope, ...lint })
-            console.warn(formatLint(result, { strict: lint.strict }))
-            if (result.errors.length) throw new Error(`[worker-ui] ${result.errors.length} design-rule error(s), listed above`)
-          }
-        } catch (err) {
-          console.error(`\n${err.message}\n`)
-          if (!watch) process.exit(1)
-        }
-      })
+
+  const names = entryPoints.map((entry) => `${nameOf(entry)}${extname(entry) === '.css' ? '.css' : '.js'}`)
+  const twice = names.find((name, i) => names.indexOf(name) !== i)
+  if (twice) throw new Error(`[worker-ui] two entries would both be written to ${twice}`)
+
+  const built = new Map()
+  const check = async () => {
+    const files = [...built.values()].flat()
+    for (const [file, text] of files) {
+      if (file.endsWith('.css')) assertScoped(text, { scope, keyframePrefixes, allowUnscopedSelectors, file })
+    }
+    checkTokens(files, { strict: strictTokens })
+    if (!watch && lint !== false) {
+      const result = lintWorkerUi({ root, scope, ...lint })
+      console.warn(formatLint(result, { strict: lint.strict }))
+      if (result.errors.length) throw new Error(`[worker-ui] ${result.errors.length} design-rule error(s), listed above`)
+    }
+    for (const [file, text] of files) console.info(`[worker-ui] ${file} ${(Buffer.byteLength(text) / 1000).toFixed(1)} kB`)
+    await onBuilt?.()
+  }
+
+  // What each entry's last build wrote, until it is checked.
+  const written = new Map()
+  const output = (entry) => ({ name: 'worker-ui-output', writeBundle: (_options, bundle) => void written.set(entry, Object.values(bundle)) })
+  const take = (entry) => {
+    const files = written.get(entry)
+    written.delete(entry)
+    if (files) built.set(entry, assets(entry, files))
+    return files !== undefined
+  }
+
+  const config = (entry) => ({
+    root,
+    // The worker's own vite.config, .env, public/ and postcss.config are not this build's.
+    configFile: false,
+    envDir: false,
+    publicDir: false,
+    css: { postcss: {} },
+    mode: minify ? 'production' : 'development',
+    logLevel: 'warn',
+    // By `minify` alone, whatever NODE_ENV the shell has.
+    define: { 'process.env.NODE_ENV': JSON.stringify(minify ? 'production' : 'development'), ...define },
+    plugins: [...plugins, output(entry)],
+    // The import map has no `react/jsx-dev-runtime`.
+    oxc: { jsx: { runtime: 'automatic', development: false } },
+    build: {
+      outDir: outdir,
+      emptyOutDir: false,
+      target: 'esnext',
+      cssTarget: CSS_TARGET,
+      minify,
+      cssMinify: minify,
+      assetsInlineLimit: 0,
+      modulePreload: false,
+      reportCompressedSize: false,
+      // The console's own cap is what counts, checked in `assets`.
+      chunkSizeWarningLimit: ASSET_CAP / 1024,
+      watch: watch ? {} : null,
+      rolldownOptions: {
+        input: resolve(root, entry),
+        // Strings match exactly, so `@iii-dev/console-ui/format` and `/hooks`,
+        // which the import map cannot serve, are bundled.
+        external: [...workerUiExternals, ...extraExternal],
+        // An entry's `setup` export is what the console calls.
+        preserveEntrySignatures: 'strict',
+        output: {
+          comments: { legal: true, annotation: false, jsdoc: false },
+          format: 'es',
+          codeSplitting: false,
+          entryFileNames: '[name].js',
+          assetFileNames: '[name][extname]',
+        },
+      },
     },
+  })
+
+  if (watch) {
+    // One after another: `onBuilt` may write a file of its own.
+    let checking = Promise.resolve()
+    const checkNext = (entry) => {
+      checking = checking
+        .then(async () => {
+          // Checks wait until every entry has been built once.
+          if (take(entry) && built.size === entryPoints.length) await check()
+        })
+        .catch(report)
+    }
+    const watchers = await Promise.all(
+      entryPoints.map(async (entry) => {
+        const watcher = await build(config(entry))
+        // Vite prints a build that failed.
+        watcher.on('event', (event) => event.code === 'BUNDLE_END' && checkNext(entry))
+        // One that ended before anybody listened.
+        checkNext(entry)
+        return watcher
+      }),
+    )
+    return () => Promise.all(watchers.map((watcher) => watcher.close()))
   }
-  const options = {
-    entryPoints,
-    outdir,
-    absWorkingDir: root,
-    bundle: true,
-    format: 'esm',
-    jsx: 'automatic',
-    logLevel: 'info',
-    minify,
-    metafile: true,
-    define,
-    plugins: [workerUiExternalsPlugin(extraExternal), ...plugins, checks],
+  try {
+    await Promise.all(entryPoints.map((entry) => build(config(entry))))
+    entryPoints.forEach(take)
+    await check()
+  } catch (err) {
+    report(err)
+    process.exit(1)
   }
-  if (!watch) return esbuild.build(options)
-  const ctx = await esbuild.context(options)
-  await ctx.watch()
-  return ctx
 }

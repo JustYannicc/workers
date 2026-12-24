@@ -41,10 +41,5 @@ await buildWorkerUi({
   // `.agent-terminal*` rules and the @xterm/xterm vendor CSS it pulls in are
   // unscoped. Scope that package's sheet, then drop this.
   allowUnscopedSelectors: ['.xterm', '.agent-terminal'],
-  plugins: [
-    {
-      name: 'embed-after-build',
-      setup: (b) => b.onEnd((r) => (r.errors.length ? undefined : embed())),
-    },
-  ],
+  onBuilt: embed,
 });
