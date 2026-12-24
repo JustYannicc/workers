@@ -670,6 +670,7 @@ pub async fn send(
                 voice: None,
                 hold_on_restart: options.hold_on_restart,
                 held: arrives_held,
+                held_for: arrives_held.then_some(crate::held_queue::HeldFor::Stop),
                 queued_at: AgentMessage::now_ms(),
             };
             crate::state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms).await?;
@@ -869,6 +870,7 @@ pub(crate) async fn delegate(
             queued_at: AgentMessage::now_ms(),
             hold_on_restart: false,
             held: false,
+            held_for: None,
         };
         crate::state::enqueue_message(&deps.iii, &row, timeout).await?;
         deps.events
@@ -917,6 +919,7 @@ async fn queue_notification(
         queued_at: AgentMessage::now_ms(),
         hold_on_restart: false,
         held: false,
+        held_for: None,
     };
     crate::state::enqueue_message(&deps.iii, &row, timeout).await?;
     deps.events
@@ -1675,11 +1678,12 @@ async fn start_queued(
 pub(crate) async fn resume_locked(
     deps: &Deps,
     record: ExtTurnRecord,
+    by: crate::held_queue::Release,
     at: i64,
 ) -> Result<usize, HarnessError> {
     let session_id = record.session_id.clone();
     if record.status == TurnStatus::Running {
-        let released = crate::held_queue::release(deps, &session_id, at).await?;
+        let released = crate::held_queue::release(deps, &session_id, by, at).await?;
         return Ok(released.len());
     }
     // Before anything is released: a harness that is not there takes nothing.
@@ -1689,7 +1693,7 @@ pub(crate) async fn resume_locked(
             "session `{session_id}` is no longer run by another harness"
         )));
     };
-    let released = crate::held_queue::release(deps, &session_id, at).await?;
+    let released = crate::held_queue::release(deps, &session_id, by, at).await?;
     let resumed = released.len();
     if resumed == 0 {
         return Ok(0);
