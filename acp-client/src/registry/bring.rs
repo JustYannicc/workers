@@ -17,8 +17,8 @@ use super::page::{Program, without_query};
 use super::seal::Seal;
 use super::unpack::{Form, GivenUp, Limits, remove, unpack};
 
-const MAX_DOWNLOAD: u64 = 1_500 << 20;
-const DOWNLOAD_TIME: Duration = Duration::from_secs(30 * 60);
+pub(super) const MAX_DOWNLOAD: u64 = 1_500 << 20;
+pub(super) const DOWNLOAD_TIME: Duration = Duration::from_secs(30 * 60);
 
 /// A folder that goes, with all that is in it, unless it is kept.
 pub(super) struct Unfinished {
@@ -33,7 +33,7 @@ pub(super) struct Arrived {
 }
 
 impl Unfinished {
-    fn new(beside: &Path) -> Result<Self, String> {
+    pub(super) fn new(beside: &Path) -> Result<Self, String> {
         let at = beside.join(format!(".new-{}", uuid::Uuid::new_v4().simple()));
         let made = fs::create_dir_all(beside).and_then(|()| private_folder(&at));
         made.map_err(|e| format!("Could not make a folder for the download: {e}."))?;
@@ -41,6 +41,12 @@ impl Unfinished {
             at,
             given_up: GivenUp::default(),
         })
+    }
+
+    /// The folder itself, where more than the program can be: all but
+    /// [`Unfinished::files`] goes in any case.
+    pub(super) fn at(&self) -> &Path {
+        &self.at
     }
 
     /// The unpacked program.
@@ -60,13 +66,13 @@ impl Drop for Unfinished {
 }
 
 #[cfg(unix)]
-fn private_folder(at: &Path) -> std::io::Result<()> {
+pub(super) fn private_folder(at: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::DirBuilderExt;
     fs::DirBuilder::new().mode(0o700).create(at)
 }
 
 #[cfg(not(unix))]
-fn private_folder(at: &Path) -> std::io::Result<()> {
+pub(super) fn private_folder(at: &Path) -> std::io::Result<()> {
     fs::create_dir(at)
 }
 
@@ -215,6 +221,7 @@ mod tests {
             ends_at: Some(ENDS_AT.into()),
             size: Some(BODY.len() as u64),
             sha256: Some(format!("{:x}", Sha256::digest(BODY))),
+            npm: None,
             folder: folder.join("made-up/1.2.3").display().to_string(),
             command: vec!["agent".into()],
             env: BTreeMap::new(),
@@ -230,8 +237,8 @@ mod tests {
     #[tokio::test]
     async fn the_program_of_the_page_arrives() {
         let dir = tempfile::tempdir().unwrap();
-        let heard = Mutex::new(0);
-        let hear = |bytes| *heard.lock().unwrap() += bytes;
+        let heard = Mutex::new(0_u64);
+        let hear = |bytes: u64| *heard.lock().unwrap() += bytes;
         let new = bring(&server(BODY), &program(dir.path()), &hear).await;
         let Arrived { new, seal } = new.unwrap();
         assert!(seal.holds(&new.files()).unwrap());

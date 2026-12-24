@@ -168,7 +168,7 @@ impl Resolve for PublicNames {
     }
 }
 
-fn all_public(found: Vec<SocketAddr>) -> Result<Vec<SocketAddr>, String> {
+pub(super) fn all_public(found: Vec<SocketAddr>) -> Result<Vec<SocketAddr>, String> {
     match found.iter().all(|at| is_public(at.ip())) {
         true => Ok(found),
         false => Err("the server's name leads into a private network".into()),

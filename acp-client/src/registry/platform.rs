@@ -66,6 +66,14 @@ impl Platform {
         self.os == Os::Darwin
     }
 
+    pub(super) fn is_musl(self) -> bool {
+        self.os == Os::LinuxMusl
+    }
+
+    pub(super) fn is_windows(self) -> bool {
+        self.os == Os::Windows
+    }
+
     /// The platforms whose downloads run here, the best one first: Windows on
     /// ARM also runs programs for x86.
     pub(super) fn runs(self) -> impl Iterator<Item = Self> {

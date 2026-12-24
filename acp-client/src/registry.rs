@@ -19,6 +19,7 @@ mod bring;
 mod check;
 pub mod fetch;
 pub mod install;
+pub mod npm;
 pub mod page;
 mod platform;
 pub(crate) mod record;

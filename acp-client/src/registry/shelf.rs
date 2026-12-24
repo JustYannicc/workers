@@ -1,17 +1,19 @@
 //! The list as the worker holds it: fetched when a person looks, kept on
 //! disk for when there is no network, and never fetched on its own.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::fetch::Fetch;
-use super::page::{Page, page};
-use super::{Agent, MAX_LIST, Platform, Registry};
+use super::npm::{Locked, Npm};
+use super::page::{Asked, Page, Way, page};
+use super::{Agent, MAX_LIST, Package, Platform, Registry};
 use crate::manager::Manager;
 use crate::writer::now_ms;
 
@@ -19,6 +21,9 @@ const ADDRESS: &str = "https://cdn.agentclientprotocol.com/registry/v1/latest/re
 const FRESH: Duration = Duration::from_secs(60 * 60);
 /// After a failure the list is not asked for again this soon.
 const RETRY: Duration = Duration::from_secs(60);
+/// How long what npm wrote down counts. It would write down another list
+/// when any package of it has a new version, and the person is still reading.
+const LOCKED: Duration = Duration::from_secs(30 * 60);
 const FILE: &str = "registry.json";
 const MAX_ROWS: usize = 200;
 
@@ -49,6 +54,10 @@ pub(crate) struct Shelf {
     held: Mutex<Option<Held>>,
     /// One fetch at a time; what comes meanwhile waits for it.
     fetching: tokio::sync::Mutex<Option<Failed>>,
+    /// What npm wrote down for the pages of its agents, by their ids.
+    locked: Mutex<HashMap<String, (i64, Arc<Locked>)>>,
+    /// npm runs once at a time.
+    locking: tokio::sync::Mutex<()>,
 }
 
 #[derive(Clone)]
@@ -142,22 +151,45 @@ impl Manager {
     }
 
     /// The page of one agent. Asks its publisher's server about the
-    /// download, so it is for a person who opened that agent.
+    /// download, or npm what comes along, so it is for a person who opened
+    /// that agent.
     pub async fn registry_show(&self, req: ShowRequest) -> Result<Page, String> {
         let place = &self.options.registry;
         let (held, _) = self.shelf.list(place).await?;
         let agent = held.registry.agent(&req.id);
         let agent = agent.ok_or("The registry has no such agent, or not any more.")?;
         let here = Platform::here();
-        let download = agent.download_here(here);
-        let seen = match (download, &place.fetch) {
-            (Some(download), Some(fetch)) if agent.refusal(here).is_none() => {
-                Some(fetch.look(&download.address).await)
+        let asked = match (agent.way(here), &place.fetch) {
+            (Ok(Way::Download(download)), Some(fetch)) => {
+                Some(Asked::Publisher(fetch.look(&download.address).await))
             }
+            (Ok(Way::Npm(package)), _) => Some(Asked::Npm(self.locked(&agent.id, package).await)),
             _ => None,
         };
         let folder = place.folder.as_deref().unwrap_or(Path::new(""));
-        Ok(page(agent, here, seen.as_ref(), folder, computer()))
+        Ok(page(agent, here, asked.as_ref(), folder, computer()))
+    }
+
+    /// The npm of this computer.
+    pub(super) fn npm(&self) -> Result<Npm, String> {
+        let npm = Npm::find(self.agent_path().as_deref());
+        npm.ok_or("It comes from npm, and there is no npm on this computer.".into())
+    }
+
+    /// What `package` brings: as npm wrote it down lately, or asks npm.
+    async fn locked(&self, id: &str, package: &Package) -> Result<Arc<Locked>, String> {
+        if let Some(held) = self.shelf.locked(id, package) {
+            return Ok(held);
+        }
+        let _one = self.shelf.locking.lock().await;
+        if let Some(held) = self.shelf.locked(id, package) {
+            return Ok(held);
+        }
+        let locked = Arc::new(self.npm()?.lock(package).await?);
+        let mut all = self.shelf.all_locked();
+        all.retain(|_, (at_ms, _)| recent(*at_ms, LOCKED));
+        all.insert(id.to_string(), (now_ms(), locked.clone()));
+        Ok(locked)
     }
 }
 
@@ -225,6 +257,23 @@ impl Shelf {
             tracing::warn!(%error, "could not keep the list of ACP agents");
         }
         Ok(held)
+    }
+
+    /// What npm wrote down for `package`, when that is not long ago.
+    pub(super) fn locked(&self, id: &str, package: &Package) -> Option<Arc<Locked>> {
+        let all = self.all_locked();
+        let (at_ms, locked) = all.get(id)?;
+        (recent(*at_ms, LOCKED) && locked.is_for(package)).then(|| locked.clone())
+    }
+
+    /// What the page of `id` was made of: the one whose fingerprint is `list`.
+    pub(super) fn listed(&self, id: &str, list: &str) -> Option<Arc<Locked>> {
+        let held = self.all_locked().get(id).map(|(_, locked)| locked.clone());
+        held.filter(|locked| locked.from_npm().list == list)
+    }
+
+    fn all_locked(&self) -> MutexGuard<'_, HashMap<String, (i64, Arc<Locked>)>> {
+        self.locked.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The version of an agent in the list, when that was read before.

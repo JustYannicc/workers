@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use acp_client::agent_path::PathSources;
 use acp_client::cache::ProbeStatus;
 use acp_client::config::{Origin, RawConfig};
 use acp_client::manager::{Manager, ManagerOptions};
@@ -39,12 +40,20 @@ struct Publisher {
     sends: Mutex<Option<Vec<u8>>>,
     /// Its downloads begin and don't end.
     hangs: AtomicBool,
+    /// The agent comes from npm instead.
+    npm: AtomicBool,
 }
 
 #[async_trait::async_trait]
 impl Fetch for Publisher {
     async fn get(&self, _: &str, _: usize) -> Result<Vec<u8>, String> {
         let (version, body) = self.now.lock().unwrap().clone();
+        if self.npm.load(Ordering::SeqCst) {
+            let npx = json!({"package": format!("made-up@{version}")});
+            let agent = json!({"id": "made-up", "name": "Made Up", "version": version,
+                "distribution": {"npx": npx}});
+            return Ok(json!({"agents": [agent]}).to_string().into_bytes());
+        }
         let file = json!({"archive": "https://example.com/made-up", "cmd": "./made-up",
             "sha256": format!("{:x}", Sha256::digest(body))});
         let files = PLATFORMS.map(|platform| (platform.to_string(), file.clone()));
@@ -91,6 +100,8 @@ struct Desk {
     /// The project's data, `acp-agents` of it.
     data: tempfile::TempDir,
     signer: Option<Signer>,
+    /// The folder of a made-up npm.
+    npm: tempfile::TempDir,
 }
 
 impl Desk {
@@ -102,10 +113,12 @@ impl Desk {
                 now: Mutex::new((String::new(), Vec::new())),
                 sends: Mutex::default(),
                 hangs: AtomicBool::new(false),
+                npm: AtomicBool::new(false),
             }),
             agent,
             data: tempfile::tempdir().unwrap(),
             signer: None,
+            npm: tempfile::tempdir().unwrap(),
         };
         desk.releases("1.0.0");
         desk
@@ -120,6 +133,38 @@ impl Desk {
         *self.publisher.now.lock().unwrap() = (version.into(), body);
     }
 
+    /// The agent comes from npm, which installs it as the publisher has it.
+    fn comes_from_npm(&self) {
+        self.publisher.npm.store(true, Ordering::SeqCst);
+        let at = self.npm.path().display();
+        let script = format!(
+            "#!/bin/sh\ncase \"$1\" in\ninstall) cp '{at}/lock' package-lock.json ;;\nci)\nmkdir -p node_modules/made-up node_modules/needed &&\ncp '{at}/agent' node_modules/made-up/agent &&\necho '{{}}' > node_modules/made-up/package.json &&\necho '{{}}' > node_modules/needed/package.json ;;\nesac\n"
+        );
+        std::fs::write(self.npm.path().join("npm"), script).unwrap();
+        self.agent.wrapper(self.npm.path(), "agent");
+        let runs = std::fs::Permissions::from_mode(0o755);
+        std::fs::set_permissions(self.npm.path().join("npm"), runs).unwrap();
+        self.npm_has("1.0.0");
+    }
+
+    /// The version of the agent's one package npm would take now.
+    fn npm_has(&self, needs: &str) {
+        let sum = format!("sha512-{}==", "A".repeat(86));
+        let package = |name: &str, version: &str| {
+            json!({"version": version, "integrity": sum, "bin": {"made-up": "agent"},
+                "resolved": format!("https://registry.npmjs.org/{name}/-/{name}-{version}.tgz")})
+        };
+        let mut agent = package("made-up", "1.0.0");
+        agent["dependencies"] = json!({"needed": "^1.0.0"});
+        let mut needed = package("needed", needs);
+        needed["hasInstallScript"] = json!(true);
+        let lock = json!({"lockfileVersion": 3, "packages": {
+            "": {"dependencies": {"made-up": "1.0.0"}},
+            "node_modules/made-up": agent,
+            "node_modules/needed": needed}});
+        std::fs::write(self.npm.path().join("lock"), lock.to_string()).unwrap();
+    }
+
     /// A worker just started on this project.
     async fn worker(&self) -> Arc<Manager> {
         let registry = Place {
@@ -130,8 +175,14 @@ impl Desk {
             fresh: Some(Duration::ZERO),
             retry: Some(Duration::from_millis(50)),
         };
+        // Its npm before any the computer has.
+        let paths = PathSources {
+            worker: Some(format!("{}:/usr/bin:/bin", self.npm.path().display())),
+            ..PathSources::default()
+        };
         let options = ManagerOptions {
             registry,
+            paths,
             ..options(fast_run(), None)
         };
         let worker = Manager::new(self.host.clone(), options);
@@ -165,10 +216,8 @@ impl Desk {
 impl Drop for Desk {
     /// Read-only folders would stay behind.
     fn drop(&mut self) {
-        for folder in self.folders() {
-            let open = std::fs::Permissions::from_mode(0o700);
-            let _ = std::fs::set_permissions(folder, open);
-        }
+        let mut open = std::process::Command::new("chmod");
+        let _ = open.args(["-R", "u+w"]).arg(self.data.path()).status();
     }
 }
 
@@ -750,4 +799,65 @@ async fn what_the_old_version_says_is_not_taken_for_the_new_one_s() {
         let cache = worker.cache("reg-made-up").await.unwrap();
         assert_eq!(cache.status, expected);
     }
+}
+
+#[tokio::test]
+async fn an_agent_from_npm_is_installed_as_its_page_showed_it() {
+    let mut desk = Desk::new();
+    desk.comes_from_npm();
+    // Nobody signs a script: its page says so, and no second yes is asked.
+    desk.signer = Some(Arc::new(|_| Box::pin(async { Ok(None) })));
+    let worker = desk.worker().await;
+    let page = worker.registry_show(request(json!({"id": "made-up"})));
+    let page = page.await.unwrap();
+    assert_eq!(page.refusal, None);
+    let has = |words: &str| page.notes.iter().any(|note| note.contains(words));
+    assert!(has("can't tell who made them") && has("One of its packages wants"));
+    let program = page.program.as_ref().unwrap();
+    assert_eq!(program.command, ["node_modules/made-up/agent"]);
+    assert_eq!(program.npm.as_ref().unwrap().packages, 2);
+
+    // npm has a newer package by now. What the person read counts.
+    desk.npm_has("1.0.1");
+    let yes = json!({"id": "made-up", "fingerprint": page.fingerprint});
+    worker.registry_install(request(yes.clone())).await.unwrap();
+    at(&worker, Step::Done).await;
+    see(&worker).await;
+    assert!(desk.offered());
+    let lock = desk.folders()[0].join("package-lock.json");
+    let lock = std::fs::read_to_string(lock).unwrap();
+    assert!(lock.contains("needed-1.0.0.tgz"), "{lock}");
+
+    // A worker that doesn't know that page any more asks npm again.
+    let worker = desk.restart(worker).await;
+    let refused = worker.registry_install(request(yes)).await.unwrap_err();
+    assert!(refused.contains("changed since you looked"), "{refused}");
+    // The other list is another version to go back from.
+    install(&worker).await;
+    at(&worker, Step::Done).await;
+    see(&worker).await;
+    assert_eq!(
+        versions(&worker).await,
+        [some("1.0.0"), some("1.0.0"), None]
+    );
+}
+
+#[tokio::test]
+async fn an_agent_from_npm_that_was_changed_does_not_start() {
+    let desk = Desk::new();
+    desk.comes_from_npm();
+    let worker = desk.worker().await;
+    install(&worker).await;
+    at(&worker, Step::Done).await;
+    see(&worker).await;
+    let program = desk.folders()[0].join("node_modules/made-up/agent");
+    let open = std::fs::Permissions::from_mode(0o700);
+    std::fs::set_permissions(&program, open).unwrap();
+    let mut body = std::fs::read(&program).unwrap();
+    body.extend(b"# changed\n");
+    std::fs::write(&program, body).unwrap();
+    let started = desk.agent.log().len();
+    let row = worker.probe("reg-made-up").await.unwrap();
+    assert!(row.detail.unwrap().contains("Install it again"));
+    assert_eq!(desk.agent.log().len(), started);
 }

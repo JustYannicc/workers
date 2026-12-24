@@ -109,10 +109,10 @@ Changing `command`, `args` or `env` starts the agent again to learn what it offe
 
 `acp-client::registry::list {search?, limit?}` looks through the [ACP registry](https://agentclientprotocol.com), the public list of agents that speak ACP, and `acp-client::registry::show {id}` tells what installing one of them would bring onto this computer. These functions are for the person's app; see [Installing one](#installing-one) for the rest.
 
-- **When the worker asks.** The list is fetched when somebody looks, at most once an hour, never at the start and never in the background. The last one is kept in `data/acp-agents` of the project folder; without a connection it is answered with a `problem` that says why it is an old one. The words of a search stay in the worker. The publisher's server is asked for a download's size only by `show`.
+- **When the worker asks.** The list is fetched when somebody looks, at most once an hour, never at the start and never in the background. The last one is kept in `data/acp-agents` of the project folder; without a connection it is answered with a `problem` that says why it is an old one. The words of a search stay in the worker. The publisher's server is asked for a download's size only by `show`, and so is npm for what an agent brings.
 - **What is left out.** An entry whose address, command, arguments or variables could be something else than they read as: an address that is not plain `https` to a name, a command outside its download, characters that can't be seen, or a variable that decides which program runs (`PATH`, `NODE_OPTIONS`, `LD_PRELOAD` and the like). `left_out` counts them. Codex's adapter is not offered: the worker runs the version it was tested with.
-- **What has a `refusal`.** An agent iii has a harness of its own for, one with no version for this computer, one whose publisher names no checksum, and one that comes from npm or Python's package index.
-- **The page** `show` answers has the exact address and the one its redirects end at, the size, the checksum, the folder, the command, the variables, and a `fingerprint` of all of it. When anything changes, so does the fingerprint.
+- **What has a `refusal`.** An agent iii has a harness of its own for, one with no version for this computer, one whose publisher names no checksum and that isn't on npm either, and one that comes from Python's package index. That there is no npm on this computer, or that npm can't do it, shows on the agent's page.
+- **The page** `show` answers has the exact address and the one its redirects end at, the size, the checksum, the folder, the command, the variables, for an agent from npm how many packages npm downloads, and a `fingerprint` of all of it. When anything changes, so does the fingerprint.
 - **The connection** goes only to addresses on the public internet, checked on the address it really connects to and again at each redirect, and through no proxy.
 
 ### Installing one
@@ -123,6 +123,16 @@ Changing `command`, `args` or `env` starts the agent again to learn what it offe
 2. **Who signed it,** on a Mac only. A program that was changed after it was signed is refused. For one nobody signed, the install waits up to 15 minutes at `unsigned` until the person says with `acp-client::registry::answer {id, fingerprint, start}` whether to start it. What is asked about is the program file; other files of an archive are not looked at.
 3. **First start.** It is probed like every agent. One that doesn't start is removed, and an earlier version stays. While a chat runs with the agent its files stay until the agent is changed or removed the next time.
 4. **Seen.** The app calls `acp-client::registry::seen {id, fingerprint}` when the person looked at the entry of that version. When another one was installed meanwhile, nothing changes. Only then chats can use the agent, as `acp-reg-<id>`; until then an update leaves the version before in place.
+
+**From npm.** An agent with no download iii can check comes from npm when it is there, through the `npm` on the agent PATH (version 7 or newer, not on Windows). `show` lets npm write down every package that comes along, with its checksum, in a temporary folder; for a package that carries others inside, npm has to download that one to look into it, and at most 200 MB in all. `install` then installs exactly that list, without the optional packages for other systems; one that doesn't arrive as published ends it. That holds for as long as the page is under 30 minutes old: later, and after a restart, `install` asks npm again before it answers, and another list is another page. In both steps:
+
+- npm runs nothing of a package. One that needs its install script may not start; the page says how many have one.
+- npm reaches its public registry and nothing else, through a proxy the worker opens for that time. An agent that needs a package from another address, from git, from a folder or without a SHA-512 checksum can't be installed.
+- npm gets empty settings and a cache of its own, so none of your tokens. A mirror or a proxy of your company is not used.
+- What npm unpacks counts too, not only what it downloads: at most 1 GB for the page and 4 GB for the install.
+- A script has no signature, so nobody asks who signed it. A program that is none is asked about on a Mac, as above.
+
+The agent runs with the `node` on the agent PATH.
 
 - **Updates never come by themselves.** `acp-client::registry::installed` names another version the list has, and installing it goes through the same page. An open conversation takes the new version with its next message, and goes on in its agent session where the agent can open it again. `acp-client::registry::back {id, fingerprint}` returns to the version before in the same way.
 - **Before each start** the files are compared with what was installed. An agent whose files are damaged or changed doesn't start and says so. That includes one that updated itself: install it again.

@@ -3,18 +3,21 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Arc;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::fetch::Seen;
+use super::npm::{FromNpm, Locked};
 use super::record::{can_be_key, free_folder};
 use super::unpack::Form;
-use super::{Agent, Download, Platform};
+use super::{Agent, Download, Launch, Package, Platform};
 
 const FIRST_START: &str = "iii starts it once afterwards, to learn its models. From then on it can do on this computer whatever you can, whatever folder it is in.";
 const SIGNATURE: &str = "Who signed its program file, if anybody did, shows after the download.";
+const NPM: &str = "npm holds every package against its checksum, but iii can't tell who made them: a script has no signature.";
 
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 pub struct Page {
@@ -42,13 +45,16 @@ pub struct Page {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Program {
+    /// Of the file, or of the first package when it comes from npm.
     pub address: String,
     /// Where its redirects end, without the query, which can carry a
     /// signature that is another one each time.
     pub ends_at: Option<String>,
     pub size: Option<u64>,
-    /// The checksum the list names.
+    /// The checksum the list names. From npm, each package has its own.
     pub sha256: Option<String>,
+    /// Set when it comes from npm.
+    pub npm: Option<FromNpm>,
     /// The folder it would go to.
     pub folder: String,
     /// The file in that folder that is started, and its arguments.
@@ -56,26 +62,60 @@ pub struct Program {
     pub env: BTreeMap<String, String>,
 }
 
-/// The page of `agent` for a computer of the platform `here`. `seen` is what
-/// the publisher's server said about the download, when it was asked.
+/// Where an agent comes from on one computer.
+pub(super) enum Way<'a> {
+    Download(&'a Download),
+    Npm(&'a Package),
+}
+
+/// What was asked for a page, of whoever has the agent.
+pub(super) enum Asked {
+    /// The publisher's server, about the download.
+    Publisher(Result<Seen, String>),
+    /// npm, for all that comes along.
+    Npm(Result<Arc<Locked>, String>),
+}
+
+/// The page of `agent` for a computer of the platform `here`. `asked`: None
+/// when nobody was, because it can't be installed here anyway.
 pub(super) fn page(
     agent: &Agent,
     here: Option<Platform>,
-    seen: Option<&Result<Seen, String>>,
+    asked: Option<&Asked>,
     folder: &Path,
     computer: Option<String>,
 ) -> Page {
-    let download = agent.download_here(here);
-    let refusal = agent.refusal(here).or_else(|| match seen {
-        Some(Err(error)) => Some(format!("The download can't be reached. {error}")),
+    let refusal = agent.refusal(here).or_else(|| match asked {
+        Some(Asked::Publisher(Err(error))) => {
+            Some(format!("The download can't be reached. {error}"))
+        }
+        Some(Asked::Npm(Err(error))) => Some(error.clone()),
         _ => None,
     });
-    let seen = seen.and_then(|seen| seen.as_ref().ok());
+    let program = match (agent.way(here), asked) {
+        (Ok(Way::Npm(package)), Some(Asked::Npm(Ok(locked)))) => {
+            Some(npm_program(agent, package, locked, folder))
+        }
+        (Ok(Way::Npm(_)), _) => None,
+        // One that can't be installed is shown all the same.
+        (_, asked) => agent.download_here(here).map(|download| {
+            let seen = match asked {
+                Some(Asked::Publisher(Ok(seen))) => Some(seen),
+                _ => None,
+            };
+            program(agent, download, seen, folder)
+        }),
+    };
     let mut notes = Vec::new();
     if refusal.is_none() {
         notes.push(FIRST_START.to_string());
-        if here.is_some_and(Platform::is_mac) {
-            notes.push(SIGNATURE.to_string());
+        match program.as_ref().and_then(|program| program.npm.as_ref()) {
+            Some(npm) => {
+                notes.push(NPM.to_string());
+                notes.extend(scripts(npm.scripts));
+            }
+            None if here.is_some_and(Platform::is_mac) => notes.push(SIGNATURE.to_string()),
+            None => {}
         }
     }
     let mut page = Page {
@@ -89,7 +129,7 @@ pub(super) fn page(
         repository: agent.repository.clone(),
         harness: agent.harness.map(str::to_string),
         computer,
-        program: download.map(|download| program(agent, download, seen, folder)),
+        program,
         refusal,
         notes,
         fingerprint: String::new(),
@@ -98,20 +138,54 @@ pub(super) fn page(
     page
 }
 
+/// What to know about packages that want to run something of their own.
+fn scripts(count: usize) -> Option<String> {
+    let who = match count {
+        0 => return None,
+        1 => "One of its packages wants".to_string(),
+        n => format!("{n} of its packages want"),
+    };
+    Some(format!(
+        "{who} to run something when it is installed. iii doesn't let that happen, so the agent may not start."
+    ))
+}
+
+fn npm_program(agent: &Agent, package: &Package, locked: &Locked, folder: &Path) -> Program {
+    let npm = locked.from_npm();
+    Program {
+        address: locked.address().to_string(),
+        ends_at: None,
+        size: None,
+        sha256: None,
+        folder: folder_for(agent, &npm.list, folder),
+        npm: Some(npm),
+        command: command(locked.command(), &package.launch),
+        env: package.launch.env.clone(),
+    }
+}
+
+/// A folder nobody has yet, for this version with this checksum.
+fn folder_for(agent: &Agent, sum: &str, folder: &Path) -> String {
+    let version = format!("{}-{}", agent.version, sum.get(..12).unwrap_or(sum));
+    let folder = free_folder(folder, &agent.id, &version);
+    folder.display().to_string()
+}
+
+fn command(program: &str, launch: &Launch) -> Vec<String> {
+    let program = std::iter::once(program.to_string());
+    program.chain(launch.args.iter().cloned()).collect()
+}
+
 fn program(agent: &Agent, download: &Download, seen: Option<&Seen>, folder: &Path) -> Program {
     let sum = download.sha256.as_deref().unwrap_or("unchecked");
-    let version = format!("{}-{}", agent.version, sum.get(..12).unwrap_or(sum));
-    let mut command = vec![download.command.clone()];
-    command.extend(download.launch.args.iter().cloned());
     Program {
         address: download.address.clone(),
         ends_at: seen.map(|seen| without_query(&seen.address)),
         size: seen.and_then(|seen| seen.size),
         sha256: download.sha256.clone(),
-        folder: free_folder(folder, &agent.id, &version)
-            .display()
-            .to_string(),
-        command,
+        npm: None,
+        folder: folder_for(agent, sum, folder),
+        command: command(&download.command, &download.launch),
         env: download.launch.env.clone(),
     }
 }
@@ -134,27 +208,38 @@ impl Agent {
     /// Why this agent can't be installed on a computer of the platform
     /// `here`, whatever its publisher's server says.
     pub fn refusal(&self, here: Option<Platform>) -> Option<String> {
+        self.way(here).err().map(str::to_string)
+    }
+
+    /// Where this agent comes from on a computer of the platform `here`: its
+    /// publisher's own download, else npm. The error is why neither can be.
+    pub(super) fn way(&self, here: Option<Platform>) -> Result<Way<'_>, &'static str> {
         if self.harness.is_some() {
-            return Some("iii runs this agent in a harness of its own. Use that one.".into());
+            return Err("iii runs this agent in a harness of its own. Use that one.");
         }
         if !can_be_key(&self.id) {
-            return Some("Its id is too long, or has characters iii can't use in a name.".into());
+            return Err("Its id is too long, or has characters iii can't use in a name.");
         }
-        match self.download_here(here) {
-            Some(download) if download.sha256.is_none() => Some(
-                "Its publisher names no checksum, so nobody can check whether the file arrives as published.".into(),
-            ),
+        let why = match self.download_here(here) {
+            Some(download) if download.sha256.is_none() => {
+                "Its publisher names no checksum, so nobody can check whether the file arrives as published."
+            }
             Some(download) if Form::of(&download.address).is_none() => {
-                Some("It is packed in a way iii can't unpack.".into())
+                "It is packed in a way iii can't unpack."
             }
-            Some(_) => None,
-            None if self.npm.is_some() => {
-                Some("It comes from npm, which iii can't install from yet.".into())
-            }
+            Some(download) => return Ok(Way::Download(download)),
             None if self.python.is_some() => {
-                Some("It comes from Python's package index, which iii can't install from yet.".into())
+                "It comes from Python's package index, which iii can't install from yet."
             }
-            None => Some("Its publisher has no version for this computer.".into()),
+            None => "Its publisher has no version for this computer.",
+        };
+        match &self.npm {
+            // npm starts through a script there, which iii can't start.
+            Some(_) if here.is_some_and(Platform::is_windows) => {
+                Err("It comes from npm, which iii can't install from on Windows yet.")
+            }
+            Some(package) => Ok(Way::Npm(package)),
+            None => Err(why),
         }
     }
 }

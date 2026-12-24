@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -218,6 +218,7 @@ fn persons(session_id: &Option<Value>) -> Result<(), String> {
 }
 
 const STOPPED: &str = "The install was stopped.";
+const CHANGED: &str = "Something about this agent changed since you looked at it. Look at it again before you install it.";
 const UNKNOWN: &str = "No such agent is installed.";
 const ANOTHER: &str = "Another version came meanwhile. Look at it first.";
 
@@ -234,7 +235,7 @@ impl Manager {
             return Err(refusal.clone());
         }
         if page.fingerprint != req.fingerprint {
-            return Err("Something about this agent changed since you looked at it. Look at it again before you install it.".into());
+            return Err(CHANGED.into());
         }
         let program = page.program.clone().ok_or("There is nothing to install.")?;
         let run = Arc::new(Run {
@@ -324,20 +325,34 @@ impl Manager {
         let place = &self.options.registry;
         let fetch = place.fetch.as_ref().ok_or("There is no way to it.")?;
         let arrived = |bytes: u64| run.change(|p| p.bytes += bytes);
-        let brought = bring(fetch.as_ref(), &program, &arrived);
-        let Arrived { new, seal } = run.unless_stopped(brought).await?;
+        let Arrived { new, seal } = match &program.npm {
+            None => {
+                let brought = bring(fetch.as_ref(), &program, &arrived);
+                run.unless_stopped(brought).await?
+            }
+            Some(npm) => {
+                let locked = self.shelf.listed(&page.id, &npm.list);
+                let (locked, npm) = (locked.ok_or(CHANGED)?, self.npm()?);
+                let brought = npm.bring(&program, &locked, &arrived);
+                run.unless_stopped(brought).await?
+            }
+        };
 
         run.change(|p| p.step = Step::Checking);
         let command = program.command.first().ok_or("It names no program.")?;
         let signed = match &place.signer {
-            Some(signer) => match signer(new.files().join(command)).await? {
-                Some(name) => Some(name),
-                None => run
-                    .unless_stopped(self.second_yes(run))
-                    .await
-                    .map(|()| None)?,
-            },
-            None => None,
+            // Nobody signs a script, as nearly every program from npm is one.
+            // Its page says so.
+            Some(signer) if program.npm.is_none() || !is_script(&new.files().join(command)) => {
+                match signer(new.files().join(command)).await? {
+                    Some(name) => Some(name),
+                    None => run
+                        .unless_stopped(self.second_yes(run))
+                        .await
+                        .map(|()| None)?,
+                }
+            }
+            _ => None,
         };
 
         self.goes_on(run)?;
@@ -559,6 +574,12 @@ impl Manager {
             tracing::warn!(agent = %id, %error, "could not remove all old files of an agent");
         }
     }
+}
+
+fn is_script(program: &Path) -> bool {
+    let mut start = [0; 2];
+    let read = fs::File::open(program).and_then(|mut file| file.read_exact(&mut start));
+    read.is_ok() && &start == b"#!"
 }
 
 /// Removes everything in `agent` but the folders `named`, and `agent` itself

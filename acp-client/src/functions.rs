@@ -413,7 +413,7 @@ fn register_registry(iii: &IIIClient, manager: &Arc<Manager>) {
             async move { m.registry_show(request).await.map_err(Error::Handler) }
         })
         .description(
-            "What installing one agent of the public ACP registry would bring onto this computer: the exact address, size, checksum, folder, command and variables, with a fingerprint of all of it. Asks the publisher's server for the size, so call it only for an agent the person opened. Installs nothing.",
+            "What installing one agent of the public ACP registry would bring onto this computer: the exact address, size, checksum, folder, command and variables, with a fingerprint of all of it. Asks the publisher's server for the size, or npm for every package that comes along, which can take a minute, so call it only for an agent the person opened. Installs nothing.",
         )
         .metadata(internal()),
     );

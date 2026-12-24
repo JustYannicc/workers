@@ -92,6 +92,12 @@ pub(super) fn unpack(
         Form::Bare => into.file(&within(Path::new(command))?, true, file)?,
     }
     into.finish()?;
+    complete(root, command)
+}
+
+/// Makes all of `root` read-only once the program `command` is there. It may
+/// be a link, but not one that leads out.
+pub(super) fn complete(root: &Path, command: &str) -> Done {
     let program = root.join(within(Path::new(command))?);
     let real = program.canonicalize();
     let real = real.map_err(|_| "The download doesn't hold the program it should.".to_string())?;

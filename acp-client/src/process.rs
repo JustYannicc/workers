@@ -265,6 +265,32 @@ fn as_agent(command: &mut CommandWrap) {
     command.wrap(JobObject);
 }
 
+/// Starts `program` like an agent, with `env` as its whole environment, for
+/// a job that says something only when it fails, which goes to `said`. It and
+/// all it started end with what this gives.
+pub(crate) fn start_quiet(
+    program: &Path,
+    args: &[String],
+    env: &[(String, String)],
+    cwd: &Path,
+    said: std::fs::File,
+) -> std::io::Result<ChildGuard> {
+    let mut command = CommandWrap::with_new(program, |c| {
+        c.args(args)
+            .env_clear()
+            .envs(env.iter().map(|(k, v)| (k, v)))
+            .current_dir(cwd)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(said);
+    });
+    as_agent(&mut command);
+    Ok(ChildGuard {
+        child: command.spawn()?,
+        exited: false,
+    })
+}
+
 /// The whole environment of the process `spec` starts.
 pub(crate) fn env_of(spec: &SpawnSpec) -> Vec<(String, String)> {
     child_env(
@@ -416,14 +442,14 @@ impl AgentProcess {
 
 /// Owns a started child; dropping it kills the child's whole group. Copied
 /// from `mcp-client/src/stdio.rs`.
-struct ChildGuard {
+pub(crate) struct ChildGuard {
     child: Box<dyn ChildWrapper>,
     exited: bool,
 }
 
 impl ChildGuard {
     /// Waits for the child to exit, then kills what is left of its group.
-    async fn wait(&mut self) -> ExitInfo {
+    pub(crate) async fn wait(&mut self) -> ExitInfo {
         let status = self.child.wait().await;
         if !self.exited {
             // A group kill on Unix: a wrapper that dies takes what it started with it.

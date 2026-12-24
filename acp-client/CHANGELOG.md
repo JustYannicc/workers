@@ -18,6 +18,11 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   Mac only after a second yes when nobody signed it, and chats can use it
   once the person has seen it. No update comes by itself. Before each start
   its files are compared with what was installed.
+- **Agents of the registry that come from npm can be installed too.** The
+  page is made of npm's own list of all packages and their checksums, and
+  that list is what gets installed, but for optional packages for other
+  systems. npm runs none of their scripts, sees none
+  of the person's settings, and reaches only its public registry.
 - **Files in a reply open on a click.** The note on iii asks for each file a
   reply names as a link to its absolute path, with the line, as
   `[retry.ts:47](/abs/path/retry.ts:47)`. The console opens that without

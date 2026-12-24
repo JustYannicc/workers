@@ -6,6 +6,7 @@ mod support;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use acp_client::agent_path::PathSources;
 use acp_client::manager::{Manager, ManagerOptions};
 use acp_client::registry::fetch::{Fetch, Seen};
 use acp_client::registry::page::Page;
@@ -103,8 +104,14 @@ impl Desk {
             fresh: None,
             retry: None,
         };
+        // No npm of the computer the test runs on.
+        let paths = PathSources {
+            worker: Some("/nowhere".into()),
+            ..PathSources::default()
+        };
         let options = ManagerOptions {
             registry,
+            paths,
             ..ManagerOptions::default()
         };
         Manager::new(FakeHost::new(), options)
@@ -228,6 +235,19 @@ async fn the_page_shows_what_would_come_and_its_fingerprint_covers_it() {
 }
 
 #[tokio::test]
+async fn a_download_nobody_can_check_gives_way_to_npm() {
+    let mut both = agent("both", None);
+    both["distribution"]["npx"] = json!({"package": "made-up@1.2.3"});
+    let desk = Desk::new(json!([both]));
+    let worker = desk.worker();
+    assert_eq!(list(&worker, "").await.unwrap().agents[0].refusal, None);
+    // This computer has no npm, which only its page asks for.
+    let page = show(&worker, "both").await.unwrap();
+    assert!(page.refusal.unwrap().contains("there is no npm"));
+    assert_eq!((page.program, desk.looks()), (None, 0));
+}
+
+#[tokio::test]
 async fn an_agent_that_cannot_be_installed_says_why_and_asks_nobody() {
     let npm = json!({"id": "npm", "name": "npm", "version": "1.2.3",
         "distribution": {"npx": {"package": "made-up@1.2.3"}}});
@@ -247,7 +267,7 @@ async fn an_agent_that_cannot_be_installed_says_why_and_asks_nobody() {
     let worker = desk.worker();
     for (id, why) in [
         ("unchecked", "no checksum"),
-        ("npm", "npm"),
+        ("npm", "there is no npm"),
         ("claude", "a harness of its own"),
         ("nowhere", "no version for this computer"),
     ] {

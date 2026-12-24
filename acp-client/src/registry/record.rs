@@ -65,7 +65,9 @@ impl Versions {
         // The same version once more is a repair: what it repairs is nothing
         // to go back to.
         let same = |old: &Version, now: &Version| {
-            old.version == now.version && old.program.sha256 == now.program.sha256
+            old.version == now.version
+                && old.program.sha256 == now.program.sha256
+                && old.program.npm == now.program.npm
         };
         let repair = old.as_ref().zip(self.now.as_ref());
         if !repair.is_some_and(|(old, now)| same(old, now)) {
