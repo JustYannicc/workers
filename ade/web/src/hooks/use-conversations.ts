@@ -1572,7 +1572,7 @@ export function applyCatalogModelFallback(
       return {
         ...c,
         model: draftModel,
-        ...(draftLevel === null || c.agentProfile
+        ...(draftLevel === null || c.agentProfile?.reasoningEffort
           ? {}
           : { thinkingLevel: draftLevel }),
       }

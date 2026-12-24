@@ -1,0 +1,55 @@
+import { expect, it } from 'vitest'
+import type { ModelOption } from '@/types/chat'
+import { pillOptions } from './pill-options'
+import type { AgentOptionsHandle } from './use-agent-options'
+
+const option = (id: string) => ({
+  id,
+  name: id,
+  description: null,
+  type: 'boolean' as const,
+  permission: false,
+  value: false,
+  values: [],
+})
+const handle = (ids: string[], chosen = false): AgentOptionsHandle => ({
+  view: {
+    rev: 1,
+    options: ids.map(option),
+    chosen,
+    asks: true,
+    autoAllow: false,
+  },
+  error: null,
+  refresh: () => {},
+  pick: () => {},
+  reset: () => {},
+})
+const model: ModelOption = {
+  id: 'one::luna',
+  label: 'Luna',
+  optionDescriptors: [
+    { id: 'mode', label: 'Mode', type: 'select', role: 'mode', options: [] },
+    { id: 'fastMode', label: 'Fast', type: 'boolean' },
+  ],
+}
+const ids = (of: AgentOptionsHandle | null) =>
+  of?.view.options.map(({ id }) => id)
+
+it('leaves to the picker what the picker shows, and keeps the mode', () => {
+  expect(ids(pillOptions(handle(['mode', 'fastMode', 'web']), model))).toEqual([
+    'mode',
+    'web',
+  ])
+})
+
+it('goes when nothing is left, but not while there is a pick to reset', () => {
+  expect(pillOptions(handle(['fastMode']), model)).toBeNull()
+  expect(ids(pillOptions(handle(['fastMode'], true), model))).toEqual([])
+})
+
+it('stays as it was for a worker that lists no options with its models', () => {
+  const all = handle(['mode', 'fastMode'])
+  expect(pillOptions(all, { id: 'one::luna', label: 'Luna' })).toBe(all)
+  expect(pillOptions(all, undefined)).toBe(all)
+})

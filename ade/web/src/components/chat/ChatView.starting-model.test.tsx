@@ -355,3 +355,27 @@ it('sends all options of the model once the chat chose one, and none the next mo
   ])
   expect(await sent({ modelOptions, model: 'claude-code::three' })).toEqual([])
 })
+
+it('looks the model up when a send comes before the page has read the list', async () => {
+  mocks.unread = true
+  mocks.models = []
+  mocks.call.mockImplementation(async (id) => {
+    if (id !== 'harness::harnesses::models') throw new Error('not here')
+    return {
+      providers: [],
+      models: [
+        {
+          id: 'one',
+          provider: 'claude-code',
+          option_descriptors: [
+            { id: 'ultracode', label: 'Ultracode', type: 'boolean' },
+          ],
+        },
+      ],
+    }
+  })
+  const modelOptions = [{ id: 'ultracode', value: true }]
+  await open({ ...switched, model: 'claude-code::one', modelOptions })
+  await send()
+  expect(mocks.stream.mock.calls[0]?.[2]?.modelOptions).toEqual(modelOptions)
+})

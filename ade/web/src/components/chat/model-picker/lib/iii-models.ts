@@ -21,6 +21,7 @@ import {
 import { toggledSpeed } from '../../speed'
 import type { ModelEsque } from '../providerIconUtils'
 import { selectableProviderOptionChoices } from './model-options'
+import { serviceTierSpeed } from './model-traits'
 import type {
   ProviderOptionChoice,
   ProviderOptionDescriptor,
@@ -298,13 +299,20 @@ export function toggledFast(
 ): { speed: SpeedLevel } | { modelOptions: ProviderOptionSelection[] } | null {
   const inField = toggledSpeed(option, speed)
   if (!option || inField) return inField ? { speed: inField } : null
-  const fast = optionDescriptorsOf(option).find(({ id }) => id === FAST_MODE)
-  if (fast?.type !== 'boolean') return null
-  const now =
-    modelOptions.find(({ id }) => id === FAST_MODE)?.value ?? fast.currentValue
-  return {
-    modelOptions: withOptions(modelOptions, [
-      { id: FAST_MODE, value: now !== true },
-    ]),
-  }
+  const now = (id: string) => modelOptions.find((one) => one.id === id)?.value
+  const flip = (id: string, value: string | boolean) => ({
+    modelOptions: withOptions(modelOptions, [{ id, value }]),
+  })
+  const descriptors = optionDescriptorsOf(option)
+  const fast = descriptors.find(({ id }) => id === FAST_MODE)
+  if (fast?.type === 'boolean')
+    return flip(FAST_MODE, (now(FAST_MODE) ?? fast.currentValue) !== true)
+  // The same as a list of speeds.
+  const tier = descriptors.find(({ id }) => id === SERVICE_TIER)
+  if (tier?.type !== 'select') return null
+  const faster = tier.options.find((one) => serviceTierSpeed(one) === 'fast')
+  const normal = tier.options.find((one) => serviceTierSpeed(one) === null)
+  if (!faster || !normal) return null
+  const on = (now(SERVICE_TIER) ?? tier.currentValue) === faster.id
+  return flip(SERVICE_TIER, on ? normal.id : faster.id)
 }

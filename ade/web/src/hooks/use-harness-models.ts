@@ -44,6 +44,22 @@ export function resetHarnessModelsForTests(): void {
 }
 
 /**
+ * One model of a harness, for a send that can't wait for the page to have read
+ * the list. Undefined when the harness doesn't list it, or doesn't answer.
+ */
+export async function readHarnessModel(
+  harness: string,
+  id: ModelOption['id'],
+): Promise<ModelOption | undefined> {
+  const known = lists.get(harness)?.options.find((option) => option.id === id)
+  if (known) return known
+  const list = await fetchHarnessModels(harness).catch(() => null)
+  return catalogRowsToModelOptions(list?.rows ?? []).find(
+    (option) => option.id === id,
+  )
+}
+
+/**
  * The model lists of `harnesses` while the picker is open, each
  * read on its own: a slow or broken agent holds back only its own tab. They
  * follow `harness::harnesses::on-models-changed` until the picker closes.

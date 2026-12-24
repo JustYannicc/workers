@@ -214,6 +214,28 @@ describe('what a chat chose, as choices of the model', () => {
         { speed: 'standard' },
       ),
     ).toBeNull()
+    // Codex lists its speeds.
+    const tiers: ModelOption = {
+      ...agent,
+      optionDescriptors: [
+        {
+          id: 'serviceTier',
+          label: 'Speed',
+          type: 'select',
+          options: [
+            { id: 'default', label: 'Standard', isDefault: true },
+            { id: 'priority', label: 'Fast' },
+          ],
+        },
+      ],
+    }
+    const priority = [{ id: 'serviceTier', value: 'priority' }]
+    expect(toggledFast(tiers, { speed: 'standard' })).toEqual({
+      modelOptions: priority,
+    })
+    expect(
+      toggledFast(tiers, { speed: 'standard', modelOptions: priority }),
+    ).toEqual({ modelOptions: [{ id: 'serviceTier', value: 'default' }] })
     expect(toggledFast(undefined, { speed: 'standard' })).toBeNull()
   })
 })

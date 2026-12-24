@@ -38,6 +38,7 @@ import { useChatSettings } from '@/hooks/use-chat-settings'
 import { harnessStartingModel, uid } from '@/hooks/use-conversations'
 import { useFilesystemGrants } from '@/hooks/use-filesystem-grants'
 import { useFunctionsCatalog } from '@/hooks/use-functions-catalog'
+import { readHarnessModel } from '@/hooks/use-harness-models'
 import {
   harnessComposerPlaceholder,
   isChatBlockedByHarness,
@@ -256,6 +257,7 @@ import { ActiveSubagentChips } from './ActiveSubagentChips'
 import { AgentProfilePicker } from './AgentProfilePicker'
 import { subagentName } from './active-subagents'
 import { DEFAULT_AGENT_ID, idleComposerPlaceholder } from './agent-defaults'
+import { pillOptions } from './agent-options/pill-options'
 import {
   optionChanges,
   useAgentOptions,
@@ -303,6 +305,7 @@ import {
   optionDescriptorsOf,
 } from './model-picker/lib/iii-models'
 import { modelOptionsForSend } from './model-picker/lib/iii-options'
+import type { ProviderOptionSelection } from './model-picker/lib/types'
 import type { HarnessChoice } from './model-picker/types'
 import { formatModelLabel } from './model-picker-presentation'
 import type { NewChatDraft } from './NewChatDialog'
@@ -1927,24 +1930,33 @@ export function ChatView({
 
   /* All options of the model once this chat chose one; see
      `ChatStreamOptions.modelOptions`. A model without any gets `[]`, or the
-     harness would carry the last one's over, and refuse them. */
-  const sendModelOptions = useMemo(() => {
+     harness would carry the last one's over, and refuse them. A promise only
+     while the page has not read the model's list yet: what was chosen may not
+     be left out for that. */
+  const sendModelOptions = useCallback(():
+    | ProviderOptionSelection[]
+    | undefined
+    | Promise<ProviderOptionSelection[] | undefined> => {
+    const chosen = conversation.modelOptions
+    if (!chosen || !effectiveModel) return undefined
+    const of = (match: ModelOption | undefined) =>
+      match &&
+      modelOptionsForSend(
+        optionDescriptorsOf(match),
+        chosenOptions(match, { thinkingLevel, speed, modelOptions: chosen }),
+      )
     const match = modelOptions.find((o) => o.id === effectiveModel)
-    if (!match || !conversation.modelOptions) return undefined
-    return modelOptionsForSend(
-      optionDescriptorsOf(match),
-      chosenOptions(match, {
-        thinkingLevel,
-        speed,
-        modelOptions: conversation.modelOptions,
-      }),
-    )
+    return match || !chatCaps.harnessModels
+      ? of(match)
+      : readHarnessModel(harnessId, effectiveModel).then(of)
   }, [
     modelOptions,
     effectiveModel,
     conversation.modelOptions,
     thinkingLevel,
     speed,
+    chatCaps.harnessModels,
+    harnessId,
   ])
 
   /* What the send path may do with an attached picture. `undefined` when the
@@ -3139,6 +3151,8 @@ export function ChatView({
           )
         }
       }
+      const picked = sendModelOptions()
+      const turnOptions = picked instanceof Promise ? await picked : picked
       // The bodies travel as blocks, never as visible text — show the same
       // chips the hydrated transcript will collapse the blocks into.
       if (slashChips.length > 0 && !willQueue) {
@@ -3166,7 +3180,7 @@ export function ChatView({
               messageId,
               thinkingLevel,
               speed: sendSpeed,
-              modelOptions: sendModelOptions,
+              modelOptions: turnOptions,
               systemPrompt,
               skills,
               ...(agentId ? { agent: agentId } : {}),
@@ -3233,7 +3247,7 @@ export function ChatView({
             messageId,
             thinkingLevel,
             speed: sendSpeed,
-            modelOptions: sendModelOptions,
+            modelOptions: turnOptions,
             systemPrompt,
             skills,
             ...(agentId ? { agent: agentId } : {}),
@@ -4784,7 +4798,10 @@ export function ChatView({
         onChange: (next) =>
           conversationsCtx?.setMemoryBank(conversation.id, next),
       },
-      agent: agentOptions,
+      agent: pillOptions(
+        agentOptions,
+        modelOptions.find((option) => option.id === effectiveModel),
+      ),
       agentPicker,
     },
     workers: {
