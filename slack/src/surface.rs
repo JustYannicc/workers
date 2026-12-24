@@ -23,6 +23,8 @@ use crate::types::{
     MessageAddedEvent, MessageUpdatedEvent, PendingApprovalRecord, PendingResolvedEvent,
     TurnCompletedEvent, TurnStartedEvent,
 };
+use crate::watches;
+use crate::watches::types::{WatchEvent, WatchId, WatchRequest, WatchResponse};
 
 pub struct FunctionSpec {
     pub function_id: &'static str,
@@ -141,6 +143,13 @@ pub fn catalog() -> Vec<FunctionSpec> {
         raw::<crate::functions::call::CallReq>("slack::call", "Call any Slack method."),
         // events
         spec::<MessageArrived, MessageArrived>(ON_MESSAGE_FN, "A message arrived."),
+        spec::<WatchEvent, WatchEvent>(watches::ON_EVENT_FN, "Somebody wrote in a watched thing."),
+        spec::<WatchRequest, WatchResponse>(
+            watches::WATCH_FN,
+            "Follow a channel, thread or person.",
+        ),
+        spec::<WatchId, WatchResponse>(watches::UNWATCH_FN, "Stop a watch."),
+        spec::<WatchId, WatchResponse>(watches::WATCH_STATUS_FN, "The state of a watch."),
         // bridge
         spec::<crate::usage::UsageReq, crate::usage::UsageResponse>("slack::usage", "Usage."),
         spec::<NotifyRequest, NotifyResponse>("slack::notify", "Out-of-band session send."),

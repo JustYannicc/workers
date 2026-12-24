@@ -157,6 +157,8 @@ pub struct Deps {
     pub secrets: Arc<SecretCache>,
     /// What `slack::on-message` has announced and which conversations it reads.
     pub messages: Arc<crate::messages::Messages>,
+    /// The channels, threads and people chats follow.
+    pub watches: Arc<crate::watches::Watches>,
 }
 
 impl Deps {
@@ -184,6 +186,7 @@ impl Deps {
             ingress_apply: Arc::new(Mutex::new(())),
             secrets: Arc::new(SecretCache::new(fetch)),
             messages: Arc::default(),
+            watches: Arc::default(),
         }
     }
 

@@ -9,7 +9,7 @@
 //! Slack's `ts` is seconds and microseconds with a fixed number of digits, so
 //! two of them compare as text.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -210,6 +210,38 @@ impl Look {
         self.since = floor;
     }
 
+    /// Goes back to where `other` had got to, wherever that is less far, so
+    /// that what either has not read is read for both. Whoever hears of a
+    /// message skips one they know.
+    pub fn back_to(&mut self, other: &Self) {
+        let threads: BTreeSet<&String> = self.replies.keys().chain(other.replies.keys()).collect();
+        self.replies = threads
+            .into_iter()
+            .map(|thread| {
+                let after = self.replies_after(thread).min(other.replies_after(thread));
+                (thread.clone(), after)
+            })
+            .collect();
+        if other.since < self.since {
+            self.since.clone_from(&other.since);
+        }
+        if other.top < self.top {
+            self.top.clone_from(&other.top);
+        }
+        for gap in &other.gaps {
+            if !self.gaps.contains(gap) {
+                self.gaps.push(gap.clone());
+            }
+        }
+        for (thread, latest) in &other.owed {
+            let owed = self.owed.entry(thread.clone()).or_default();
+            if *owed < *latest {
+                owed.clone_from(latest);
+            }
+        }
+        self.found.retain(|id, _| other.found.contains_key(id));
+    }
+
     fn note_threads(&mut self, page: &[Value]) {
         for message in page {
             let Some(latest) = text(message, "latest_reply") else {
@@ -365,6 +397,34 @@ mod tests {
         assert!(look.beside("C1", &beside).is_empty());
         assert!(look.search(&[&found(29)]).is_empty());
         assert_eq!(new(look.beside("C2", &[&message(29)])), [at(29)]);
+    }
+
+    #[test]
+    fn going_back_reads_what_either_had_not_and_changes_nothing_between_equals() {
+        let mut one = Look::from(&at(10));
+        one.top = at(30);
+        one.replies = BTreeMap::from([(at(3), at(28)), (at(4), at(12))]);
+        one.found = BTreeMap::from([("C1:1".into(), at(1)), ("C1:2".into(), at(2))]);
+        let mut other = Look::from(&at(5));
+        other.top = at(20);
+        other.replies = BTreeMap::from([(at(4), at(18)), (at(6), at(19))]);
+        other.gaps = vec![(at(7), at(9))];
+        other.owed = BTreeMap::from([(at(6), at(20))]);
+        other.found = BTreeMap::from([("C1:2".into(), at(2))]);
+
+        let mut both = one.clone();
+        both.back_to(&other);
+        assert_eq!((&both.since, &both.top), (&at(5), &at(20)));
+        // Nobody had read thread 3 for the other, nor thread 6 for the one.
+        let replies = [(at(3), at(5)), (at(4), at(12)), (at(6), at(10))];
+        assert_eq!(both.replies, BTreeMap::from(replies));
+        assert_eq!((&both.gaps, &both.owed), (&other.gaps, &other.owed));
+        assert_eq!(both.found, other.found);
+        let mut same = both.clone();
+        same.back_to(&both);
+        assert_eq!(same, both);
+        one.back_to(&both);
+        assert_eq!(one, both, "nothing goes forward");
     }
 
     #[test]

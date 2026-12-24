@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use slack::WorkerConfig;
 use slack::messages::poll::step;
-use support::pages::{cfg, matches, page, said, slack, ts, with_person};
+use support::pages::{cfg, matches, now_ms, page, said, slack, ts, with_person};
 use support::standin;
 
 type Told = Arc<Mutex<Vec<Value>>>;
@@ -92,7 +92,7 @@ async fn what_arrives_between_observing_and_the_first_look_is_told() {
     written.lock().unwrap().push(said(1, "U1"));
     // The loop comes round late.
     tokio::time::sleep(Duration::from_secs(3)).await;
-    step(&o.deps, Instant::now()).await;
+    step(&o.deps, Instant::now(), now_ms()).await;
     support::engine::until("the observer is told", || {
         o.told[0].lock().unwrap().len() == 1
     })
@@ -112,7 +112,7 @@ async fn an_observer_of_a_channel_that_is_read_already_hears_nothing_from_before
         return;
     };
     let now = Instant::now();
-    step(&o.deps, now).await;
+    step(&o.deps, now, now_ms()).await;
     written.lock().unwrap().push(said(1, "U1"));
     tokio::time::sleep(Duration::from_secs(3)).await;
     let second = listen(&o.consumer, "consumer::second", filter).await;
@@ -121,7 +121,7 @@ async fn an_observer_of_a_channel_that_is_read_already_hears_nothing_from_before
     })
     .await;
     written.lock().unwrap().push(said(1, "U2"));
-    step(&o.deps, now + Duration::from_secs(20)).await;
+    step(&o.deps, now + Duration::from_secs(20), now_ms()).await;
     support::engine::until("both are told", || {
         o.told[0].lock().unwrap().len() == 2 && !second.lock().unwrap().is_empty()
     })
@@ -162,7 +162,7 @@ async fn a_message_that_turns_out_to_be_for_the_person_reaches_each_observer_onc
     };
     let now = Instant::now();
     for seconds in [0, 1, 4] {
-        step(&o.deps, now + Duration::from_secs(seconds)).await;
+        step(&o.deps, now + Duration::from_secs(seconds), now_ms()).await;
     }
     support::engine::until("the channel's observer is told", || {
         o.told[0].lock().unwrap().len() == 1
@@ -171,7 +171,7 @@ async fn a_message_that_turns_out_to_be_for_the_person_reaches_each_observer_onc
     assert!(o.told[1].lock().unwrap().is_empty());
     *listed.lock().unwrap() = true;
     for seconds in [20, 40, 60, 80] {
-        step(&o.deps, now + Duration::from_secs(seconds)).await;
+        step(&o.deps, now + Duration::from_secs(seconds), now_ms()).await;
     }
     support::engine::until("the person's observer is told", || {
         o.told[1].lock().unwrap().len() == 1

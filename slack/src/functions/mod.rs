@@ -215,6 +215,7 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     interactions::register(iii, deps);
     bindings::register(iii, deps);
     crate::messages::register(iii, deps);
+    crate::watches::register(iii, deps);
     tracing::info!("all slack functions registered");
 }
 

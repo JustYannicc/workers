@@ -7,7 +7,13 @@ use slack::WorkerConfig;
 use slack::deps::Deps;
 use tokio::sync::RwLock;
 
-const TITLED: [&str; 1] = ["slack::on-message"];
+const TITLED: [&str; 5] = [
+    "slack::on-message",
+    "slack::message::on-event",
+    "slack::message::watch",
+    "slack::message::unwatch",
+    "slack::message::watch-status",
+];
 
 #[tokio::test]
 async fn every_new_function_has_a_title() {

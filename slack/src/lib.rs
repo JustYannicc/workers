@@ -21,6 +21,7 @@ pub mod surface;
 pub mod turn;
 pub mod types;
 pub mod usage;
+pub mod watches;
 pub mod workspaces;
 
 pub use config::WorkerConfig;

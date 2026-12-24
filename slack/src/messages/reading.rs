@@ -46,21 +46,20 @@ pub enum Place {
     Channel {
         workspace: String,
         channel: String,
+        /// Not to be read as the person when the bot cannot: a watch that does
+        /// not say so.
+        bot_only: bool,
     },
     Thread {
         workspace: String,
         channel: String,
         thread_ts: String,
+        bot_only: bool,
     },
     /// What one person writes, wherever the user token can read.
-    Person {
-        workspace: String,
-        user: String,
-    },
+    Person { workspace: String, user: String },
     /// What others write to the person behind the user token, wherever that is.
-    ForMe {
-        workspace: String,
-    },
+    ForMe { workspace: String },
 }
 
 impl Place {
@@ -77,6 +76,13 @@ impl Place {
         match self {
             Self::Channel { channel, .. } | Self::Thread { channel, .. } => Some(channel),
             Self::Person { .. } | Self::ForMe { .. } => None,
+        }
+    }
+
+    pub fn bot_only(&self) -> bool {
+        match self {
+            Self::Channel { bot_only, .. } | Self::Thread { bot_only, .. } => *bot_only,
+            Self::Person { .. } | Self::ForMe { .. } => false,
         }
     }
 }
@@ -113,6 +119,9 @@ pub struct Reading {
     pub look: Look,
     /// Reads that failed in a row.
     pub failures: u32,
+    /// How many of them Slack itself refused. A service that is down, or a
+    /// machine without a network, says nothing about the conversation.
+    pub refusals: u32,
     pub last_error: Option<String>,
     /// Whether anything was read yet.
     pub looked: bool,
@@ -164,6 +173,7 @@ impl Reading {
         Self {
             look,
             failures: 0,
+            refusals: 0,
             last_error: None,
             looked: false,
             gone: false,
@@ -295,11 +305,30 @@ impl Reading {
         }
     }
 
-    pub fn failed(&mut self, now: Instant, why: String) {
+    /// Forgets what failed so far, for somebody who asks only now.
+    pub fn start_over(&mut self, now: Instant) {
+        self.failures = 0;
+        self.refusals = 0;
+        self.last_error = None;
+        self.not_before = now;
+    }
+
+    /// Reads at once from where `look` had got to, for a watch that had got
+    /// less far than who else has this place read.
+    pub fn go_back(&mut self, look: &Look, now: Instant) {
+        self.look.back_to(look);
+        // Its end would skip what is searched for again.
+        self.round = None;
+        self.start_over(now);
+        self.due = now;
+    }
+
+    pub fn failed(&mut self, now: Instant, why: &Refusal) {
         self.failures += 1;
+        self.refusals += u32::from(matches!(why, Refusal::Refused(_)));
         let wait = INTERVAL * 2u32.saturating_pow(self.failures.min(10) - 1);
         self.not_before = now + wait.min(MAX_BACKOFF);
-        self.last_error = Some(why);
+        self.last_error = Some(why.to_string());
     }
 
     /// What is new in Slack's answer. `me` is the person behind the user token.
@@ -321,6 +350,7 @@ impl Reading {
         let more = answer["has_more"] == true;
         self.looked = true;
         self.failures = 0;
+        self.refusals = 0;
         self.last_error = None;
         self.read_at = now;
         let for_me = matches!(place, Place::ForMe { .. });
@@ -332,6 +362,7 @@ impl Reading {
             (Job::Stretch(gap), _) => self.look.stretch(gap, page, more),
             (Job::Thread(thread), _) => self.look.thread(thread, page, more),
             (Job::OwnThread, Place::Thread { thread_ts, .. }) => {
+                self.gone = is_deleted(thread_ts, page);
                 let news = self.look.own_thread(thread_ts, page);
                 // A full page of a long thread: go on where it ended.
                 self.due = if more && !news.is_empty() {
@@ -445,6 +476,14 @@ impl Reading {
         }
         params
     }
+}
+
+/// Whether the message a thread hangs on is deleted: Slack leaves a tombstone in
+/// front of the replies.
+pub fn is_deleted(thread_ts: &str, page: &[Value]) -> bool {
+    page.iter().any(|message| {
+        text(message, "subtype") == Some("tombstone") && text(message, "ts") == Some(thread_ts)
+    })
 }
 
 #[cfg(test)]

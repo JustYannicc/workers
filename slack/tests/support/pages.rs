@@ -18,6 +18,10 @@ pub fn ts(seconds: i64) -> String {
     format!("{}.000100", now + seconds)
 }
 
+pub fn now_ms() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
+
 pub type Pages = Arc<Mutex<Box<dyn Fn(&Request) -> Response + Send>>>;
 
 /// A Slack whose bot is `UBOT`, whose person is `UME`, and which answers reads
