@@ -7,6 +7,7 @@
 import { Toolbar } from '@base-ui/react/toolbar'
 import { Plus as PlusIcon, Star as StarIcon } from '@iii-workers/icons'
 import {
+  type CSSProperties,
   type Dispatch,
   memo,
   type SetStateAction,
@@ -210,8 +211,12 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
           {selectedIndicatorTop !== null ? (
             <div
               data-model-picker-selected-indicator="true"
-              className="pointer-events-none absolute right-1 z-10 h-5 w-0.75 rounded-full bg-primary transition-[top] duration-200 ease-out forced-colors:bg-[Highlight] motion-reduce:transition-none"
-              style={{ top: selectedIndicatorTop }}
+              className="pointer-events-none absolute right-1 z-10 h-5 w-0.75 rounded-full bg-primary top-(--indicator-y) transition-all duration-200 ease-out motion-reduce:transition-none"
+              style={
+                {
+                  '--indicator-y': `${selectedIndicatorTop}px`,
+                } as CSSProperties
+              }
             />
           ) : null}
           {showFavorites ? (

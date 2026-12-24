@@ -146,7 +146,11 @@ test('a harness, its model and the effort by keyboard alone', async ({
   await expect(tab(page, 'Codex')).toBeFocused()
   await page.keyboard.press('Enter')
   await expect(page.getByPlaceholder(SEARCH)).toBeFocused()
-  await page.keyboard.press('ArrowDown')
+  // The new tab marks its first row, and Enter takes the one that is marked.
+  await expect(option(page, 'codex::astra')).toHaveAttribute(
+    'data-highlighted',
+    '',
+  )
   await page.keyboard.press('ArrowDown')
   await page.keyboard.press('Enter')
   await expect(page.locator('[data-effort-level="Medium"]')).toBeFocused()
@@ -158,6 +162,25 @@ test('a harness, its model and the effort by keyboard alone', async ({
   await expect(page.locator(TRIGGER)).toHaveAttribute(
     'aria-label',
     /GPT-6 Sol, High, Codex/,
+  )
+})
+
+test('Enter right after opening takes no model nobody chose', async ({
+  page,
+}) => {
+  await openPicker(page)
+  await tab(page, 'Codex').click()
+  await option(page, 'codex::sol').locator('[data-model-star]').click()
+  await page.keyboard.press('Escape')
+  await page.keyboard.press('Escape')
+  await expect(page.locator(BOX)).toHaveCount(0)
+  await page.locator(TRIGGER).click()
+  await expect(option(page, 'codex::sol')).toBeVisible()
+  await shot(page, 'opens-on-favorites')
+  await page.keyboard.press('Enter')
+  await expect(page.locator(TRIGGER)).toHaveAttribute(
+    'aria-label',
+    /Acme model 1,/,
   )
 })
 
@@ -201,6 +224,7 @@ test('on a phone the effort is under the list, nothing wider than the screen', a
   const box = await boxOf(page)
   expect(box.x).toBeGreaterThanOrEqual(0)
   expect(box.x + box.width).toBeLessThanOrEqual(390)
+  expect(box.width).toBeGreaterThan(360)
   const list = await page.locator('[data-model-picker-content]').boundingBox()
   const levels = await page.locator('[data-model-picker-effort]').boundingBox()
   expect(levels?.y).toBeGreaterThanOrEqual(

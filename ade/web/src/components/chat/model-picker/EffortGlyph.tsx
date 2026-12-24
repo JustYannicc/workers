@@ -6,6 +6,7 @@
  */
 
 import { Zap as ZapIcon } from '@iii-workers/icons'
+import type { CSSProperties } from 'react'
 import type { ComposerControlSize } from './ComposerControl'
 import { DEFAULT_VARIANT_CHOICE_ID } from './lib/model-options'
 import type { ProviderOptionDescriptor } from './lib/types'
@@ -99,8 +100,13 @@ export function EffortGlyph(props: {
       height={height}
       viewBox={`0 0 ${width} ${height}`}
       // Inline size: the composer control CSS forces unsized SVGs to 16px.
-      style={{ width, height }}
-      className="shrink-0 text-current"
+      style={
+        {
+          '--glyph-w': `${width}px`,
+          '--glyph-h': `${height}px`,
+        } as CSSProperties
+      }
+      className="h-(--glyph-h) w-(--glyph-w) shrink-0 text-current"
       data-composer-effort-glyph
       // Opts out of the control's negative icon margins, so the row's gaps stay true.
       data-composer-control-icon

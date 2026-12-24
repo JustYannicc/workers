@@ -4,7 +4,7 @@
  * Taken from T3 Code (https://github.com/pingdotgg/t3code, commit 72387102edd),
  * MIT License, Copyright (c) 2026 T3 Tools Inc.; see ade/NOTICE.
  */
-import { useRef, useState } from 'react'
+import { type CSSProperties, useRef, useState } from 'react'
 import { LiveRegion } from '@/components/ui/LiveRegion'
 import { useLiveAnnouncer } from '@/hooks/use-live-announcer'
 import { cn } from '@/lib/utils'
@@ -258,7 +258,8 @@ export function ModelPickerContent(props: ModelPickerContentProps) {
           !lockedInstanceIds.has(entry.instanceId) &&
           needsSetup(entry) &&
           (tab === 'favorites'
-            ? filteredModels.length === 0
+            ? // With models anywhere, "No favorites yet" says more than a sign-in.
+              flatModels.length === 0
             : entry.instanceId === tab),
       )
 
@@ -331,16 +332,15 @@ export function ModelPickerContent(props: ModelPickerContentProps) {
         props.docked
           ? 'max-sm:h-56 max-sm:w-full max-sm:max-w-none'
           : 'max-h-86.5',
+        !props.docked &&
+          (isSearching ? 'h-(--picker-h)' : 'min-h-(--picker-min-h)'),
       )}
       // Docked, the popup sets the height; a minimum here would overflow short windows.
       style={
-        props.docked
-          ? undefined
-          : isSearching
-            ? { height: searchHeight }
-            : {
-                minHeight: `min(calc(var(--spacing) * ${tallestTabUnits(flatModels, favorites, subProvidersByInstance) + LIST_CHROME_UNITS} + 1px), calc(var(--spacing) * 86.5))`,
-              }
+        {
+          '--picker-h': `${searchHeight}px`,
+          '--picker-min-h': `min(calc(var(--spacing) * ${tallestTabUnits(flatModels, favorites, subProvidersByInstance) + LIST_CHROME_UNITS} + 1px), calc(var(--spacing) * 86.5))`,
+        } as CSSProperties
       }
       data-model-picker-content
       data-model-tab={isSearching ? 'search' : tab}

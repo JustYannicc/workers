@@ -57,7 +57,7 @@ export function ComboboxItem({
         'flex min-h-8 cursor-pointer items-center rounded-sm px-2 py-1 text-sm outline-none not-data-disabled:hover:bg-surface-hover data-disabled:pointer-events-none data-disabled:cursor-not-allowed data-disabled:opacity-64 data-highlighted:bg-surface-hover pointer-coarse:min-h-11 [&_svg]:pointer-events-none [&_svg]:shrink-0',
         selectedFill && 'data-selected:bg-surface-selected',
         className,
-        'forced-colors:data-highlighted:bg-[Highlight]! forced-colors:data-highlighted:text-[HighlightText]!',
+        'forced-colors:data-highlighted:outline-2 forced-colors:data-highlighted:outline-solid forced-colors:data-highlighted:-outline-offset-2',
       )}
       data-slot="combobox-item"
       {...props}

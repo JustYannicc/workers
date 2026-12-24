@@ -94,7 +94,7 @@ function ColumnRow(props: {
       render={<button {...rowProps} />}
       label={props.description}
       side="right"
-      className="max-w-56"
+      wide
     >
       {content}
     </RowTooltip>

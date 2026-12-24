@@ -10,19 +10,22 @@ export function RowTooltip({
   render,
   label,
   children,
-  ...content
+  wide = false,
+  side,
+  align,
 }: {
   render: ReactElement
   label: ReactNode
   children?: ReactNode
-} & Pick<
-  ComponentProps<typeof TooltipContent>,
-  'side' | 'align' | 'className'
->) {
+  /** A sentence rather than a name. */
+  wide?: boolean
+} & Pick<ComponentProps<typeof TooltipContent>, 'side' | 'align'>) {
   return (
     <Tooltip>
       <TooltipTrigger render={render}>{children}</TooltipTrigger>
-      <TooltipContent {...content}>{label}</TooltipContent>
+      <TooltipContent side={side} align={align}>
+        {wide ? <span className="block max-w-56">{label}</span> : label}
+      </TooltipContent>
     </Tooltip>
   )
 }

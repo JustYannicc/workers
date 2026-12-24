@@ -7,6 +7,7 @@
  */
 import { useVirtualizer } from '@tanstack/react-virtual'
 import {
+  type CSSProperties,
   type ReactNode,
   type RefObject,
   useImperativeHandle,
@@ -92,8 +93,12 @@ export function ModelPickerList({
         >
           <div
             role="presentation"
-            className="relative w-full"
-            style={{ height: virtualizer.getTotalSize() }}
+            className="relative h-(--list-h) w-full"
+            style={
+              {
+                '--list-h': `${virtualizer.getTotalSize()}px`,
+              } as CSSProperties
+            }
           >
             {virtualizer.getVirtualItems().map((item) => {
               const key = itemKeys[item.index]
@@ -103,8 +108,8 @@ export function ModelPickerList({
                   ref={virtualizer.measureElement}
                   role="presentation"
                   data-index={item.index}
-                  className="absolute inset-x-0 top-0"
-                  style={{ transform: `translateY(${item.start}px)` }}
+                  className="absolute inset-x-0 top-0 translate-y-(--row-y)"
+                  style={{ '--row-y': `${item.start}px` } as CSSProperties}
                 >
                   {renderItem(key, item.index)}
                 </div>

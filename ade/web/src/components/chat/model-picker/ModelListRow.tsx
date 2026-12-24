@@ -109,7 +109,11 @@ export function ModelListRow(props: {
             )}
           />
         </RowTooltip>
-        {props.jumpLabel ? <Kbd aria-hidden>{props.jumpLabel}</Kbd> : null}
+        {props.jumpLabel ? (
+          <Kbd aria-hidden className="pointer-coarse:hidden">
+            {props.jumpLabel}
+          </Kbd>
+        ) : null}
       </div>
     </ComboboxItem>
   )

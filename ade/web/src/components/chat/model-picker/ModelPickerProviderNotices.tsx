@@ -36,9 +36,9 @@ export function ModelPickerProviderNotices({
           </p>
           <Button
             type="button"
-            variant="link"
+            variant="secondary"
             size="xs"
-            className="mt-1 px-0"
+            className="mt-2"
             onClick={() => {
               onRequestClose?.()
               onOpenProviderSetup?.(entry.instanceId)

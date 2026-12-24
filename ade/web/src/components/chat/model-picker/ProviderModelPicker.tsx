@@ -173,7 +173,8 @@ export function ProviderModelPicker({
         sideOffset={6}
         collisionPadding={12}
         collisionAvoidance={{ side: 'shift', align: 'shift' }}
-        className="w-auto gap-0 overflow-hidden p-0"
+        flush
+        className="w-auto max-sm:w-[calc(100vw-1.5rem)]"
       >
         <DockedModelPicker
           key={visit}
