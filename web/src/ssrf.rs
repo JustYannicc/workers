@@ -194,11 +194,50 @@ pub async fn check_target(
     target: &ParsedTarget,
     policy: &SsrfPolicy,
 ) -> Result<ResolvedTarget, SsrfReject> {
+    resolve_target(target, policy, false).await
+}
+
+// What `public_only` accepts: ordinary global unicast. Addresses with a
+// special use are left out even where they are routable.
+fn public_unicast(ip: IpAddr) -> bool {
+    if check_ip(
+        ip,
+        &SsrfPolicy {
+            allow_loopback: false,
+        },
+    )
+    .is_some()
+    {
+        return false;
+    }
+    match ip {
+        IpAddr::V4(v4) => !matches!(v4.octets(), [192, 88, 99, _] | [168, 63, 129, 16]),
+        IpAddr::V6(v6) => {
+            let [first, second, ..] = v6.segments();
+            // 2000::/3 except special protocol assignments (including
+            // benchmarking and Teredo), documentation, and 6to4.
+            (0x2000..=0x3fff).contains(&first)
+                && !matches!(
+                    (first, second),
+                    (0x2001, 0..=0x01ff | 0x0db8) | (0x2002, _) | (0x3fff, 0..=0x0fff)
+                )
+        }
+    }
+}
+
+pub(crate) async fn resolve_target(
+    target: &ParsedTarget,
+    policy: &SsrfPolicy,
+    public_only: bool,
+) -> Result<ResolvedTarget, SsrfReject> {
     let host = &target.hostname;
 
     // Literal IP short-circuit: skip DNS. Brackets were already stripped
     // from IPv6 literals in parse_target.
     if let Ok(ip) = host.parse::<IpAddr>() {
+        if public_only {
+            require_public([ip])?;
+        }
         if let Some(label) = check_ip(ip, policy) {
             let hint = if label == "loopback" {
                 loopback_hint(policy)
@@ -234,6 +273,9 @@ pub async fn check_target(
         });
     }
 
+    if public_only {
+        require_public(resolved.iter().map(SocketAddr::ip))?;
+    }
     for sa in &resolved {
         if let Some(label) = check_ip(sa.ip(), policy) {
             let hint = if label == "loopback" {
@@ -258,10 +300,64 @@ pub async fn check_target(
     })
 }
 
+fn require_public(addresses: impl IntoIterator<Item = IpAddr>) -> Result<(), SsrfReject> {
+    if addresses.into_iter().all(public_unicast) {
+        Ok(())
+    } else {
+        Err(SsrfReject {
+            code: "not_public",
+            message: "Public destination required".into(),
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::net::IpAddr;
+
+    #[test]
+    fn public_only_requires_every_address_to_be_public_unicast() {
+        let public = "1.1.1.1".parse().unwrap();
+        require_public([public, "2606:4700:4700::1111".parse().unwrap()]).unwrap();
+        for ip in [
+            "0.0.0.0",
+            "0.1.2.3",
+            "127.0.0.1",
+            "10.0.0.1",
+            "172.16.0.1",
+            "192.168.1.1",
+            "100.64.0.1",
+            "169.254.169.254",
+            "168.63.129.16",
+            "192.0.2.1",
+            "192.88.99.1",
+            "198.18.0.1",
+            "198.51.100.1",
+            "203.0.113.1",
+            "224.0.0.1",
+            "240.0.0.1",
+            "255.255.255.255",
+            "::",
+            "::1",
+            "::ffff:127.0.0.1",
+            "::10.0.0.1",
+            "64:ff9b::a00:1",
+            "64:ff9b:1::1",
+            "2001:2::1",
+            "2001:db8::1",
+            "2002:7f00:1::",
+            "3fff::1",
+            "fc00::1",
+            "fe80::1",
+            "fec0::1",
+            "ff02::1",
+        ] {
+            let denied = ip.parse().unwrap();
+            assert!(require_public([public, denied]).is_err(), "{ip}");
+            assert!(require_public([denied, public]).is_err(), "{ip}");
+        }
+    }
 
     fn blocked(ip: &str, allow_loopback: bool) -> Option<&'static str> {
         check_ip(

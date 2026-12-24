@@ -181,7 +181,9 @@ const STOCK: Outcome = Outcome::Stock {
 
 /// Whether a request is one a page reader is asked about.
 fn applies(p: &FetchPayload, allow_query: bool) -> bool {
-    matches!(p.format, Some(PageFormat::Markdown | PageFormat::Text))
+    // Web can only vouch for connections it makes itself.
+    !p.public_only
+        && matches!(p.format, Some(PageFormat::Markdown | PageFormat::Text))
         && p.normalized_method() == "GET"
         && p.body.is_none()
         && p.json.is_none()

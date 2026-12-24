@@ -110,6 +110,7 @@ default:
 | `include_media` | `false` | adds `media: { images, videos, audios }` (absolute URLs) |
 | `timeout_ms` | `default_timeout_ms` | clamped DOWN to `max_timeout_ms` |
 | `max_bytes` | `max_response_bytes` (`default_response_bytes` in `format` mode) | over-cap body is truncated, not errored; with `offset`, the size of the window instead |
+| `public_only` | `false` | connect only to public addresses, directly, on every hop; see [Public destinations only](#public-destinations-only) |
 | `follow_redirects` | `true` | each hop re-checked against the SSRF blocklist |
 | `fresh` | — | Ignored without `format`. In page-reading mode a boolean: `true`, on a first window (no `offset`, or 0), asks a configured `page_reader` to read the link again rather than answer from what it kept. Without a reader it changes nothing |
 | `offset` | — | Ignored without `format`. In page-reading mode, start at this UTF-8 byte offset. The answer holds up to `max_bytes` from there, and at least one whole character (the page itself is read up to the ceiling) and `next_offset` while the text goes on; pass it as `offset` to read on. HTML that is converted (`markdown`, `text`, the content options) is downloaded and converted up to `web.max_transform_bytes`, an image is cut at `max_bytes` as without `offset`, a base64 body is not windowed, and `links` and `media` come with the window at `offset` 0 only. |
@@ -135,6 +136,7 @@ default:
   "reader": { "kind": "pdf", "complete": true, "warnings": [] },  // a page reader's account of its read, when it gives one: kind, site, author, published, duration_seconds, complete, paywalled, warnings
   "reader_error": { "error": "refused", "message": "…" },  // instead of the reader's answer: why it failed, beside web's own fetch
   "final_url": "https://…/b",        // with redirect_chain: the URL the response came from
+  "public_only": true,          // only when the request asked for it: every hop went straight to a public address
   "content_type": "text/html",  // page-reading mode only
   "transformed": "markdown",    // only when the body was converted: web's HTML transform, or a page reader's
   "links": { "internal": [{ "href": "…", "text": "…" }], "external": [ … ] },  // include_links
@@ -145,13 +147,14 @@ default:
 **Failure** (`ok: false`) — the fetch never produced a response (no `status`):
 
 ```jsonc
-{ "ok": false, "error": "blocked_host", "message": "…" }
+{ "ok": false, "error": "blocked_host", "message": "…" }   // `not_public` adds `hop`
 ```
 
 | `error` | Cause | Fix |
 |---|---|---|
 | `invalid_payload` | Payload failed schema (bad `method`, wrong types) | Correct the named fields |
 | `invalid_url` | `url` isn't a parseable absolute `http(s)://` URL | Pass a full absolute URL incl. scheme |
+| `not_public` | `public_only` was set and hop `hop` (zero for the first URL) is not a public address, or didn't resolve | Don't retry without `public_only` |
 | `blocked_host` | Target resolves to a private / link-local / cloud-metadata IP | Don't target internal/metadata hosts; for dev loopback set `allow_loopback` |
 | `timeout` | Slower than `timeout_ms`; with `offset` past 0, a page reader that ran out of its share of it | Raise `timeout_ms` (up to ceiling), or without `offset` shrink work via `max_bytes` |
 | `too_many_redirects` | More than `max_redirects` hops | Use the final URL, or `follow_redirects: false` and read the `location` header |
@@ -250,6 +253,7 @@ Web considers a request for the reader when all of these conditions hold.
 
 - It is a `GET` with `format` set to `markdown` or `text`, follows redirects
   and has no `body` or `json`.
+- It does not set `public_only: true`. Web makes those connections itself.
 - It omits `content_filter`, `target_elements`, `excluded_tags`,
   `include_links` and `include_media`. Web handles these HTML options itself.
 - Its only headers, if any, are `accept`, `accept-language` and `user-agent`.
@@ -393,7 +397,32 @@ re-validated before following, and `Authorization` / `Cookie` /
 `Proxy-Authorization` are stripped when the redirect changes host or
 downgrades `https → http`.
 
-Blocked **unconditionally** → `error: "blocked_host"`:
+### Public destinations only
+
+`public_only: true` on a request makes `web` connect directly to a public
+address on every hop, whatever the settings say:
+
+- Every address the host resolves to must be public unicast. Loopback is
+  refused even with `allow_loopback: true`.
+- The request goes straight to the checked address, with no proxy and no
+  page reader.
+- Redirects and the retry after a Cloudflare challenge follow the same rule.
+  With `follow_redirects: false`, `web` has not checked the `location` it
+  hands back.
+
+A completed fetch carries `public_only: true` at the top level, image
+responses included. A refusal, or a host that doesn't resolve, is
+`not_public` with the zero-based `hop` and without the address. Errors never
+carry the mark.
+
+An older `web` ignores the field and fetches anyway. Before sending a URL
+that must not reach a private address, check that the registered request
+schema of `web::fetch` declares `public_only`, and use only responses that
+carry the mark. The check is about IP addresses, not about trusting the site.
+
+### Blocked addresses
+
+Without `public_only`, blocked **unconditionally** → `error: "blocked_host"`:
 
 - Private RFC1918 (`10/8`, `172.16/12`, `192.168/16`)
 - Link-local incl. **cloud metadata** `169.254.169.254`

@@ -106,6 +106,7 @@ describe('fetchErrorSchema', () => {
     'invalid_payload',
     'invalid_url',
     'blocked_host',
+    'not_public',
     'timeout',
     'too_large',
     'too_many_redirects',
@@ -167,6 +168,7 @@ describe('fetchErrorVariantLabel', () => {
   it('maps every variant to a human-readable label', () => {
     expect(fetchErrorVariantLabel('timeout')).toBe('Request timed out')
     expect(fetchErrorVariantLabel('blocked_host')).toBe('Blocked host')
+    expect(fetchErrorVariantLabel('not_public')).toBe('Not a public address')
   })
 })
 

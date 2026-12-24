@@ -18,7 +18,7 @@ use crate::convert::{
     html_to_markdown, is_image_mime, is_viewable_image_mime, max_tag_depth,
 };
 use crate::schemas::{FetchPayload, PageFormat, ResponseFormat};
-use crate::ssrf::{SsrfPolicy, check_target, parse_target};
+use crate::ssrf::{ParsedTarget, SsrfPolicy, parse_target, resolve_target};
 
 const DENY_ON_REDIRECT: [&str; 3] = ["authorization", "cookie", "proxy-authorization"];
 
@@ -191,24 +191,49 @@ struct ReadCap {
     image: u64,
 }
 
-/// One HTTP request, pinned to `address`. SNI/cert/Host stay on the URL
-/// hostname; only the TCP target is overridden (DNS-rebinding defense).
-async fn perform_request(
-    target: &crate::ssrf::ParsedTarget,
+// A public-only client has no proxy and no second DNS lookup. It serves
+// one hop, keeping the original hostname for Host and TLS verification.
+struct Pinned(SocketAddr);
+
+impl reqwest::dns::Resolve for Pinned {
+    fn resolve(&self, _: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let address = self.0;
+        Box::pin(async move { Ok(Box::new(std::iter::once(address)) as reqwest::dns::Addrs) })
+    }
+}
+
+struct Hop<'a> {
+    target: &'a ParsedTarget,
     address: SocketAddr,
-    method: &str,
-    headers: &BTreeMap<String, String>,
-    body: Option<&str>,
+    public_only: bool,
+    method: &'a str,
+    body: Option<&'a str>,
     timeout: Duration,
     cap: ReadCap,
-) -> Outcome {
-    let client = match reqwest::Client::builder()
+}
+
+async fn perform_request(hop: &Hop<'_>, headers: &BTreeMap<String, String>) -> Outcome {
+    let Hop {
+        target,
+        address,
+        public_only,
+        method,
+        body,
+        timeout,
+        cap,
+    } = *hop;
+    let builder = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
-        .resolve(&target.hostname, address)
         .pool_max_idle_per_host(0)
-        .timeout(timeout)
-        .build()
-    {
+        .timeout(timeout);
+    let builder = if public_only {
+        builder
+            .no_proxy()
+            .dns_resolver(std::sync::Arc::new(Pinned(address)))
+    } else {
+        builder.resolve(&target.hostname, address)
+    };
+    let client = match builder.build() {
         Ok(c) => c,
         Err(e) => return Outcome::Transport(e.to_string()),
     };
@@ -263,6 +288,14 @@ async fn perform_request(
 }
 
 pub async fn execute_fetch(payload: FetchPayload, cfg: &WebConfig) -> Value {
+    fetch_with(payload, cfg, perform_request).await
+}
+
+async fn fetch_with(
+    payload: FetchPayload,
+    cfg: &WebConfig,
+    send: impl AsyncFn(&Hop<'_>, &BTreeMap<String, String>) -> Outcome,
+) -> Value {
     let method = payload.normalized_method();
     let follow_redirects = payload.follow_redirects.unwrap_or(true);
     let page_format = payload.format;
@@ -347,22 +380,26 @@ pub async fn execute_fetch(payload: FetchPayload, cfg: &WebConfig) -> Value {
             Ok(p) => p,
             Err(e) => return error_envelope("invalid_url", e),
         };
-        let resolved = match check_target(&parsed, &policy).await {
+        let resolved = match resolve_target(&parsed, &policy, payload.public_only).await {
             Ok(r) => r,
+            Err(_) if payload.public_only => {
+                return json!({
+                    "ok":false, "error":"not_public", "hop":hop,
+                    "message":format!("Public destination required at hop {hop}"),
+                });
+            }
             Err(rej) => return error_envelope(rej.code, rej.message),
         };
-        let socket = SocketAddr::new(resolved.address, resolved.port);
-
-        let mut outcome = perform_request(
-            &parsed,
-            socket,
-            &method,
-            &current_headers,
-            effective_body.as_deref(),
+        let request = Hop {
+            target: &parsed,
+            address: SocketAddr::new(resolved.address, resolved.port),
+            public_only: payload.public_only,
+            method: &method,
+            body: effective_body.as_deref(),
             timeout,
-            read_cap,
-        )
-        .await;
+            cap: read_cap,
+        };
+        let mut outcome = send(&request, &current_headers).await;
 
         // Cloudflare cf-mitigated:challenge: retry the SAME hop once with the
         // honest UA. Only when we injected the browser UA, GET/HEAD, 403+challenge.
@@ -374,16 +411,7 @@ pub async fn execute_fetch(payload: FetchPayload, cfg: &WebConfig) -> Value {
         {
             let mut retry_headers = current_headers.clone();
             retry_headers.insert("user-agent".to_string(), cfg.user_agent.clone());
-            outcome = perform_request(
-                &parsed,
-                socket,
-                &method,
-                &retry_headers,
-                effective_body.as_deref(),
-                timeout,
-                read_cap,
-            )
-            .await;
+            outcome = send(&request, &retry_headers).await;
         }
 
         let resp = match outcome {
@@ -435,10 +463,14 @@ pub async fn execute_fetch(payload: FetchPayload, cfg: &WebConfig) -> Value {
             &current_url,
         )
         .await;
-        return match window {
+        let mut out = match window {
             Some((offset, max)) => paged(renote(out, cut, cut_html), offset, max),
             None => out,
         };
+        if payload.public_only && (out["ok"] == true || out["details"]["ok"] == true) {
+            out["public_only"] = json!(true);
+        }
+        return out;
     }
 
     error_envelope(
@@ -934,3 +966,6 @@ mod tests {
         assert!(!truncated);
     }
 }
+
+#[cfg(test)]
+mod public_only_tests;

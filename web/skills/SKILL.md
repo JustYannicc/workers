@@ -59,6 +59,7 @@ One exception: in page-reading mode (`format` set), an `image/*` response return
 | `format` | — | page-reading mode: `"markdown"` (HTML→Markdown) \| `"text"` (HTML→plain text) \| `"html"` (raw). Sends a browser UA + matching `Accept`; retries once with the honest UA on a Cloudflare challenge; images come back viewable. Forces text transport (`response_format` ignored). |
 | `timeout_ms` | 30000 | clamped DOWN to the worker ceiling (120000 by default); can't raise past it |
 | `max_bytes` | 5 MiB (256 KiB in `format` mode) | raw fetches default to the 5 MiB ceiling; page-reading mode (`format` set) uses a context-safe 256 KiB. Pass an explicit value to override (up to the 5 MiB ceiling). Over-cap body is truncated, not errored; with `offset`, the size of the window instead |
+| `public_only` | `false` | connect only to public addresses, directly, on every hop; the response then carries `public_only: true` |
 | `follow_redirects` | `true` | each hop re-checked against the SSRF blocklist |
 | `fresh` | — | Use `true` on the first window to ask a configured reader to refresh its copy. |
 | `offset` | — | To page through text, set `format` and `offset: 0`, then pass each numeric `next_offset` back as `offset`. Restart at 0 if the `page_reader` mark changes. |
@@ -93,6 +94,7 @@ When `content_filter` is set, `body` **is** the filtered output — no separate 
   "response_format": "json",
   "bytes_truncated": false,   // true when body hit max_bytes (NOT an error)
   "redirect_chain": ["https://…/a"],  // omitted when no redirects
+  "public_only": true,          // only when the request asked for it
   "content_type": "text/html",  // only in page-reading mode (format set)
   "transformed": "markdown"     // only when the body was converted: web's HTML transform, or a page reader's
 }
@@ -110,6 +112,7 @@ When `content_filter` is set, `body` **is** the filtered output — no separate 
 |---|---|---|
 | `invalid_payload` | Payload failed schema (bad `method`, wrong types). `message` lists the bad fields. | Correct the named fields. |
 | `invalid_url` | `url` isn't a parseable absolute `http(s)://` URL. | Pass a full absolute URL incl. scheme. |
+| `not_public` | `public_only` was set and hop `hop` (zero for the first URL) is not a public address, or didn't resolve. | Don't retry without `public_only`. |
 | `blocked_host` | Target resolves to a private / link-local / cloud-metadata IP (SSRF guard). | Don't target internal/metadata hosts. For loopback in dev, the operator sets `web.allow_loopback`. |
 | `timeout` | The request timed out or a reader is still working. | Follow the message. If still reading, repeat the same request. |
 | `too_many_redirects` | More than `max_redirects` (5) hops. | Use the final URL directly, or set `follow_redirects: false` and read the `location` header. |
@@ -145,7 +148,9 @@ If you need Web to make the request itself, include `Cache-Control: no-cache`. T
 
 DNS is resolved **once**, every resolved address is checked, then the request is dialed at the **validated IP** (pinned `lookup` + TLS `servername`) — so the IP that passed the check is the IP connected to (no DNS-rebind window).
 
-Blocked **unconditionally** → `error: "blocked_host"`:
+**`public_only: true`** connects directly to public addresses only, on every hop, even where the operator allows loopback. Use it when a link comes from someone you don't trust, and use the response only if it carries `public_only: true`. A viewable image went through the same check, but you see only the picture, without the mark. A refusal is `not_public` with the zero-based `hop`; don't retry it without the flag.
+
+Without `public_only`, blocked **unconditionally** → `error: "blocked_host"`:
 
 - Private RFC1918 (`10/8`, `172.16/12`, `192.168/16`)
 - Link-local incl. **cloud metadata** `169.254.169.254`
