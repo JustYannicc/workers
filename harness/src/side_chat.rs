@@ -112,7 +112,7 @@ const SPAWN_LINK_KEYS: [&str; 7] = [
 /// Keys that name or describe the conversation itself. A side chat has its
 /// own title and no description, so it does not inherit who wrote them. The
 /// harness writes no description any more; older conversations have these.
-const OWN_NAME_KEYS: [&str; 7] = [
+const OWN_NAME_KEYS: [&str; 9] = [
     "title_manual",
     "title_by",
     "description_by",
@@ -120,6 +120,8 @@ const OWN_NAME_KEYS: [&str; 7] = [
     "description_manual",
     "description_history",
     "harness_description_at_ms",
+    crate::titles::WRITING_AT,
+    crate::titles::LEFT,
 ];
 
 const LOCKED_MESSAGE: &str =

@@ -46,6 +46,7 @@ import {
 } from '@/lib/conversation-details'
 import { effectiveProvider } from '@/lib/conversation-provider'
 import { errText } from '@/lib/errors'
+import { regenerateTitle } from '@/lib/title-regeneration'
 import { cn } from '@/lib/utils'
 import type { Conversation } from '@/types/chat'
 import { ConversationAccountRow } from './ConversationAccountRow'
@@ -71,7 +72,9 @@ function autocompactSeedOf(setting: AutocompactSetting): number {
 interface ConversationDetailsDialogProps {
   open: boolean
   conversation: Pick<Conversation, 'title' | 'projectId' | 'sessionMetadata'> &
-    Partial<Pick<Conversation, 'model' | 'parentId' | 'messages' | 'id'>>
+    Partial<
+      Pick<Conversation, 'model' | 'parentId' | 'messages' | 'id' | 'draft'>
+    >
   onOpenChange: (open: boolean) => void
   /** Write the draft; a rejection keeps the dialog open with the error. */
   onSave: (draft: ConversationDetailsDraft) => Promise<void> | void
@@ -156,6 +159,15 @@ export function ConversationDetailsDialog({
   const openOnAccount = initialSection === 'account' && showAccount
   // §3.3.4: the Auto-compact row, on an engine with phase 3 (D168).
   const caps = useChatCapabilities(realBackend && open)
+  // A sub-agent keeps the name its caller gave it, and a chat with no message
+  // has nothing to be named after.
+  const regenerateId =
+    caps.regenerateTitle &&
+    !sideChat &&
+    !conversation.parentId &&
+    !conversation.draft
+      ? conversation.id
+      : undefined
   const chatSettings = useChatSettings(realBackend && open)
   const showAutocompact = caps.autocompact
   const autocompactLocked = sideChat || isSideChat(conversation)
@@ -172,6 +184,20 @@ export function ConversationDetailsDialog({
   /** The size the field was seeded with, exact: untouched text keeps it. */
   const [autocompactSeed, setAutocompactSeed] = useState(AUTOCOMPACT_START)
   const [autocompactError, setAutocompactError] = useState<string | null>(null)
+  /** Everything the person can change, as it was on opening. */
+  const openedWith = useRef('')
+  const editable = (
+    details: ConversationDetailsDraft,
+    choice: AutocompactChoice,
+    size: string,
+  ) =>
+    JSON.stringify([
+      details.title,
+      details.projectId,
+      details.claudeAccount ?? claudeAccountOf(conversation.sessionMetadata),
+      choice,
+      choice === 'tokens' ? size : null,
+    ])
   const openOnAutocompact =
     initialSection === 'autocompact' && showAutocompact && !autocompactLocked
   // What the row inherits is shown only once it is read: the global before
@@ -199,6 +225,11 @@ export function ConversationDetailsDialog({
     setAutocompactSeed(seed)
     setAutocompactText(formatTokens(seed))
     setAutocompactError(null)
+    openedWith.current = editable(
+      detailsDraftOf(conversation),
+      own.mode,
+      formatTokens(seed),
+    )
     const frame = requestAnimationFrame(() => {
       if (openOnAutocompact && autocompactRef.current) {
         autocompactRef.current.focus()
@@ -298,12 +329,36 @@ export function ConversationDetailsDialog({
           </FormDialogTitle>
 
           <div className="flex flex-col gap-1.5">
-            <label
-              htmlFor={`${ids}-name`}
-              className="text-body font-medium text-foreground"
-            >
-              Name
-            </label>
+            <div className="flex items-center justify-between gap-3">
+              <label
+                htmlFor={`${ids}-name`}
+                className="text-body font-medium text-foreground"
+              >
+                Name
+              </label>
+              {regenerateId ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => {
+                    const now = editable(
+                      draft,
+                      autocompactChoice,
+                      autocompactText,
+                    )
+                    if (now !== openedWith.current) {
+                      setError('Save or undo your changes first.')
+                      return
+                    }
+                    void regenerateTitle(regenerateId)
+                    onOpenChange(false)
+                  }}
+                >
+                  Regenerate title
+                </Button>
+              ) : null}
+            </div>
             <input
               ref={nameRef}
               id={`${ids}-name`}

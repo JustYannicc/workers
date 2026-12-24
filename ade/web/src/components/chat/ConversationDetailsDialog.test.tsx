@@ -6,7 +6,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { seedClaudeAccountsForTests } from '@/lib/backend/claude-accounts'
 import type { ChatProject } from '@/lib/backend/projects'
+import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
 import type { ConversationDetailsDraft } from '@/lib/conversation-details'
+import { regenerateTitle } from '@/lib/title-regeneration'
 import {
   splitsFixture,
   usageFixture,
@@ -15,6 +17,8 @@ import { ConversationDetailsDialog } from './ConversationDetailsDialog'
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true
+
+vi.mock('@/lib/title-regeneration', () => ({ regenerateTitle: vi.fn() }))
 
 const NOW = 1_000_000
 
@@ -141,6 +145,36 @@ describe('Conversation details (§1.3.5)', () => {
     expect(dialog().querySelector('[role="alert"]')?.textContent).toContain(
       'engine said no',
     )
+  })
+})
+
+describe('Regenerate title', () => {
+  afterEach(() => setChatCapabilitiesForTests(null))
+
+  it('writes the title again, but never throws away an edit', async () => {
+    setChatCapabilitiesForTests({ regenerateTitle: true })
+    const { onOpenChange } = render({
+      conversation: { ...conversation, id: 'c1' },
+    })
+    type(field('conversation-title'), 'Retries')
+    await act(async () => button('Regenerate title')?.click())
+    expect(regenerateTitle).not.toHaveBeenCalled()
+    expect(dialog().querySelector('[role="alert"]')?.textContent).toContain(
+      'Save or undo your changes first.',
+    )
+    type(field('conversation-title'), 'Webhook retries')
+    await act(async () => button('Regenerate title')?.click())
+    expect(regenerateTitle).toHaveBeenCalledWith('c1')
+    expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
+
+  it.each([
+    ['for a sub-agent', true, { parentId: 'c0' }],
+    ['by an older harness', false, {}],
+  ])('is not offered %s', (_when, able, extra) => {
+    setChatCapabilitiesForTests({ regenerateTitle: able })
+    render({ conversation: { ...conversation, id: 'c1', ...extra } })
+    expect(button('Regenerate title')).toBeUndefined()
   })
 })
 

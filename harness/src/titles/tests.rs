@@ -178,7 +178,16 @@ impl Data {
             }
             "session::get" => json!({ "meta": self.meta }),
             "session::messages" => json!({ "messages": self.messages }),
+            "session::patch-meta"
+                if p["expected_title"].is_string() && p["expected_title"] != self.meta["title"] =>
+            {
+                json!({ "meta": self.meta })
+            }
             "session::patch-meta" => {
+                for key in p["unset"].as_array().into_iter().flatten() {
+                    let key = key.as_str().unwrap();
+                    self.meta["metadata"].as_object_mut().unwrap().remove(key);
+                }
                 for key in ["title", "description"] {
                     if let Some(value) = p.get(key) {
                         self.meta[key] = value.clone();
@@ -359,17 +368,25 @@ fn title(text: &str) -> Outcome {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_conversation_is_named_once_from_its_first_message() {
     for meta in [untitled(), provisional()] {
+        let words = meta["title"].clone();
         let fake = Fake::new(meta).await;
         assert_eq!(run(&fake.deps, "s_main").await, title(TITLE));
         assert_eq!(
             fake.calls_to("writing::title"),
             [json!({ "kind": "chat", "text": FIRST })]
         );
+        let patches = fake.calls_to("session::patch-meta");
+        // Before them, a client's title is noted as provisional.
+        let [.., mark, stored] = patches.as_slice() else {
+            panic!("{patches:?}")
+        };
+        assert!(mark["set"][WRITING_AT].is_i64());
         assert_eq!(
-            fake.calls_to("session::patch-meta").last(),
-            Some(&json!({ "session_id": "s_main", "title": TITLE,
-                          "set": { "title_by": "harness" }, "unset": [LEFT], "touch": false }))
+            *stored,
+            json!({ "session_id": "s_main", "title": TITLE, "expected_title": words,
+                    "set": { "title_by": "harness" }, "unset": [WRITING_AT, LEFT], "touch": false })
         );
+        assert_eq!(fake.meta()["metadata"], json!({ "title_by": "harness" }));
         // The next message: the title stays, and nothing is asked.
         assert_eq!(run(&fake.deps, "s_main").await, Outcome::Skipped("named"));
         assert_eq!(fake.calls_to("writing::title").len(), 1);
@@ -410,6 +427,7 @@ async fn without_a_model_the_next_message_tries_again() {
         ));
         assert_eq!(fake.meta()["title"], provisional()["title"]);
         assert_eq!(fake.meta()["metadata"]["title_by"], "client");
+        assert!(fake.meta()["metadata"].get(WRITING_AT).is_none());
         fake.data.lock().unwrap().written = Some(Ok(written(TITLE)));
         assert_eq!(run(&fake.deps, "s_main").await, title(TITLE), "{code}");
         assert_eq!(fake.meta()["metadata"], json!({ "title_by": "harness" }));
@@ -563,6 +581,7 @@ async fn a_rename_while_the_model_answers_is_kept() {
         assert_eq!(run(&fake.deps, "s_main").await, Outcome::Skipped("named"));
         assert_eq!(fake.calls_to("writing::title").len(), 1);
         assert_eq!(fake.meta()["title"], "My retry notes");
+        assert!(fake.meta()["metadata"].get(WRITING_AT).is_none());
     }
 }
 
@@ -610,6 +629,81 @@ async fn a_title_counts_in_the_daily_usage_when_its_cost_is_known() {
     fake.data.lock().unwrap().written = Some(Ok(unreported));
     assert_eq!(run(&fake.deps, "s_main").await, title(TITLE));
     assert!(rows(&fake).is_empty());
+}
+
+async fn again(fake: &Fake) -> Result<regenerate::Status, String> {
+    let request = regenerate::RegenerateTitleRequest {
+        session_id: "s_main".into(),
+    };
+    regenerate::handle(&fake.deps, request)
+        .await
+        .map(|answer| answer.status)
+        .map_err(|error| error.rejected_code().unwrap_or_default())
+}
+
+fn renamed() -> Value {
+    let mut meta = untitled();
+    meta["title"] = json!("My notes");
+    meta["metadata"] = json!({ "title_manual": true, "project_id": "prj_1" });
+    meta
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_title_is_written_again_from_the_whole_conversation() {
+    let fake = Fake::new(renamed()).await;
+    assert_eq!(again(&fake).await, Ok(regenerate::Status::Renamed));
+    let asked = &fake.calls_to("writing::title")[0];
+    assert_eq!(asked["previous_title"], "My notes");
+    assert_eq!(asked["scope"], json!(["project:prj_1"]));
+    let text = asked["text"].as_str().unwrap();
+    assert!(text.starts_with("USER:\nRead src/webhooks") && text.contains(REPLY));
+    assert_eq!(fake.meta()["title"], TITLE);
+    assert!(fake.meta()["metadata"].get(WRITING_AT).is_none());
+
+    // The same title again: nothing changes.
+    let before = fake.meta();
+    assert_eq!(again(&fake).await, Ok(regenerate::Status::Unchanged));
+    assert_eq!(fake.meta(), before);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_rename_while_a_title_is_written_again_wins() {
+    let fake = Fake::new(renamed()).await;
+    fake.data.lock().unwrap().on_write = Some(json!({ "title": "Webhooks" }));
+    assert_eq!(again(&fake).await, Ok(regenerate::Status::Superseded));
+    assert_eq!(fake.meta()["title"], "Webhooks");
+    assert!(fake.meta()["metadata"].get(WRITING_AT).is_none());
+}
+
+/// "Title kept" settles a provisional title: the next message leaves it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_provisional_title_that_still_fits_is_settled() {
+    let fake = Fake::new(provisional()).await;
+    let words = provisional()["title"].as_str().unwrap().to_string();
+    fake.data.lock().unwrap().written = Some(Ok(written(&words)));
+    assert_eq!(again(&fake).await, Ok(regenerate::Status::Unchanged));
+    assert_eq!(fake.meta()["metadata"], json!({ "title_by": "harness" }));
+    assert_eq!(run(&fake.deps, "s_main").await, Outcome::Skipped("named"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn why_there_is_no_new_title_is_said() {
+    let fake = Fake::new(renamed()).await;
+    for code in [
+        "writing/no_model",
+        "writing/bad_answer",
+        "function_not_found",
+    ] {
+        fake.data.lock().unwrap().written = Some(Err(code.into()));
+        assert_eq!(again(&fake).await, Err("no_title".into()), "{code}");
+        assert_eq!(fake.meta(), renamed(), "{code}");
+    }
+    {
+        let _running = fake.deps.titling.enter("s_main");
+        assert_eq!(again(&fake).await, Err("title_running".into()));
+    }
+    fake.data.lock().unwrap().messages.clear();
+    assert_eq!(again(&fake).await, Err("no_messages".into()));
 }
 
 // ── the usage answer's titles (W1.9), over the same fake ──

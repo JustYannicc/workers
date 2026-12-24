@@ -4,6 +4,10 @@
 
 ### Added
 
+- **A conversation's title can be written again.** `harness::regenerate-title
+  {session_id}`, internal, reads the whole conversation and answers `renamed`,
+  `unchanged` or `superseded`. `metadata.title_writing_at_ms` says while a
+  title is being written, a first one too, and a rename in between always wins.
 - **A held message is a card** (held-messages §1). `harness::ask::open` takes
   a fourth object, `held_message`: a message another session sent that an
   agent holds until the person delivers or declines it. The Needs-you index

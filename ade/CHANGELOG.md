@@ -21,6 +21,10 @@
 
 ### Added
 
+- **Regenerate title.** In a chat's menu in the list, and in Conversation details: a small model
+  reads the whole chat and writes its name again. It keeps the name when that still fits, and says
+  so. While a name is being written, the first one of a new chat included, a light runs over it in
+  every open window. Needs a harness with `harness::regenerate-title`.
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
   was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
   Open a new chat to change things." (session metadata `held_to_reads`, the

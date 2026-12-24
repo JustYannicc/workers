@@ -58,19 +58,19 @@ pub async fn handle(
             json!({ "session_id": req.session_id }),
         ));
     }
-    // Read last, right before the write: a rename in between is the same
-    // one-call window `titles.rs` has.
     let Some(current) = session.summary(&req.session_id).await? else {
         return Ok(AgentNamedResponse::default());
     };
     let patch = patch(&req, &current);
-    let written = AgentNamedResponse {
-        title: patch.title.is_some(),
-    };
-    if !patch.set.is_empty() {
-        session.patch_meta(&req.session_id, &patch).await?;
+    if patch.set.is_empty() {
+        return Ok(AgentNamedResponse::default());
     }
-    Ok(written)
+    let meta = session.patch_meta(&req.session_id, &patch).await?;
+    // Not written when somebody renamed the conversation meanwhile.
+    let written = patch
+        .title
+        .is_some_and(|title| meta["title"] == title.as_str());
+    Ok(AgentNamedResponse { title: written })
 }
 
 /// What to write of `req` over the conversation as stored: nothing for a
@@ -103,6 +103,7 @@ fn patch(req: &AgentNamedRequest, current: &SessionSummary) -> MetaPatch {
     patch.set.insert("title_by".into(), json!(AGENT));
     patch.set.insert(LEFT.into(), json!(title));
     patch.title = (title != current.title).then_some(title);
+    patch.expected_title = Some(current.title.clone());
     patch
 }
 

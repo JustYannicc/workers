@@ -12,9 +12,13 @@
 //! and the next message tries again. Imported and automated conversations,
 //! sub-agents and side chats are not named.
 //!
-//! Known window: the title is read again right before it is written, but
-//! `session::patch-meta` takes no precondition, so a rename between that read
-//! and the write (one RPC) is overwritten.
+//! While a title is being written the conversation says so
+//! (`title_writing_at_ms`), so that every client can show it. A rename at any
+//! moment wins: the title is written only over the one it was made for
+//! (`expected_title`).
+
+pub mod conversation;
+pub mod regenerate;
 
 use serde_json::{Value, json};
 
@@ -22,6 +26,7 @@ use crate::clients::session::{
     FIRST_MESSAGES, LoadedEntry, MetaPatch, SessionClient, SessionSummary,
 };
 use crate::deps::Deps;
+use crate::error::HarnessError;
 use crate::text::one_line;
 use crate::types::content::ContentBlock;
 use crate::types::event::Usage;
@@ -42,6 +47,9 @@ pub const MAX_TITLE_CHARS: usize = 60;
 pub const LEFT: &str = "title_left";
 /// The ADE's title for a chat whose first message has no text.
 const UNTITLED: &str = "New chat";
+/// Metadata key: since when a title is being written. A client ignores one
+/// older than two minutes: the harness stopped meanwhile.
+pub const WRITING_AT: &str = "title_writing_at_ms";
 const WRITE_ID: &str = "writing::title";
 /// `writing` answers within 100 seconds.
 const WRITE_TIMEOUT_MS: u64 = 120_000;
@@ -159,7 +167,11 @@ async fn note_provisional(
     } else {
         ""
     };
-    let patch = MetaPatch::set(LEFT, json!(noted)).quiet();
+    let patch = MetaPatch {
+        // A client's own patch may land first, with its note.
+        expected_title: Some(summary.title.clone()),
+        ..MetaPatch::set(LEFT, json!(noted)).quiet()
+    };
     if let Err(error) = session.patch_meta(&summary.session_id, &patch).await {
         tracing::debug!(session_id = %summary.session_id, %error, "could not note the provisional title");
     }
@@ -230,54 +242,117 @@ pub async fn run(deps: &Deps, session_id: &str) -> Outcome {
     let Some(first) = first_message(&entries) else {
         return Outcome::Skipped("no message to name it after");
     };
-    let answer = match write(deps, session_id, &first).await {
-        Ok(answer) => answer,
-        Err(error) => return Outcome::Failed(error),
+    mark(&session, session_id).await;
+    let outcome = name(deps, &session, &summary, &first).await;
+    if !matches!(outcome, Outcome::Written(_)) {
+        forget(&session, session_id).await;
+    }
+    outcome
+}
+
+async fn name(
+    deps: &Deps,
+    session: &SessionClient,
+    summary: &SessionSummary,
+    first: &str,
+) -> Outcome {
+    let session_id = summary.session_id.as_str();
+    let answer = match write(deps, session_id, request(summary, first)).await {
+        Ok(title) => Some(title),
+        // Asking again won't help.
+        Err(why) if why.code == "writing/bad_answer" => None,
+        Err(why) => return Outcome::Failed(why.message),
     };
     let now = session.summary(session_id).await;
-    let title = match (now, answer) {
-        (Ok(Some(now)), Some(title)) if may_replace(&now) => title,
+    let (title, over) = match (now, answer) {
+        (Ok(Some(now)), Some(title)) if may_replace(&now) => (title, now.title),
         // A model answered without a title, twice: the opening words are the
         // title from now on.
         (Ok(Some(now)), None) if wants_title(&now) => match now.title.trim() {
-            "" => one_line(&first, MAX_TITLE_CHARS),
-            title => title.to_string(),
+            "" => (one_line(first, MAX_TITLE_CHARS), now.title.clone()),
+            title => (title.to_string(), now.title.clone()),
         },
         (Ok(_), _) => return Outcome::Skipped("named meanwhile"),
         (Err(error), _) => return Outcome::Failed(error.to_string()),
     };
-    let mut patch = MetaPatch {
-        title: Some(title.clone()),
-        unset: vec![LEFT.into()],
-        ..MetaPatch::default()
-    }
-    .quiet();
-    patch.set.insert("title_by".into(), json!(TITLE_BY));
-    match session.patch_meta(session_id, &patch).await {
-        Ok(_) => Outcome::Written(title),
+    match store(session, session_id, &title, &over).await {
+        Ok(true) => Outcome::Written(title),
+        Ok(false) => Outcome::Skipped("named meanwhile"),
         Err(error) => Outcome::Failed(error.to_string()),
     }
 }
 
-/// `writing::title`. `None` when a model answered without a usable title:
-/// asking again won't help. An error is worth another try later.
-async fn write(deps: &Deps, session_id: &str, text: &str) -> Result<Option<String>, String> {
+/// Write `title` in place of `over`. `false` when the conversation has another
+/// title by now, which stays.
+async fn store(
+    session: &SessionClient,
+    session_id: &str,
+    title: &str,
+    over: &str,
+) -> Result<bool, HarnessError> {
+    let mut patch = MetaPatch {
+        title: Some(title.into()),
+        expected_title: Some(over.into()),
+        unset: vec![WRITING_AT.into(), LEFT.into()],
+        ..MetaPatch::default()
+    }
+    .quiet();
+    patch.set.insert("title_by".into(), json!(TITLE_BY));
+    let meta = session.patch_meta(session_id, &patch).await?;
+    Ok(meta["title"] == title)
+}
+
+/// Say that a title is being written. Best effort: it is only shown.
+async fn mark(session: &SessionClient, session_id: &str) {
+    let patch = MetaPatch::set(WRITING_AT, json!(AgentMessage::now_ms())).quiet();
+    if let Err(error) = session.patch_meta(session_id, &patch).await {
+        tracing::debug!(session_id, %error, "could not say that a title is being written");
+    }
+}
+
+async fn forget(session: &SessionClient, session_id: &str) {
+    let patch = MetaPatch::unset(WRITING_AT).quiet();
+    if let Err(error) = session.patch_meta(session_id, &patch).await {
+        tracing::debug!(session_id, %error, "could not say that no title is being written");
+    }
+}
+
+/// Why `writing::title` gave none: its error's code and message.
+struct NoTitle {
+    code: String,
+    message: String,
+}
+
+/// What `writing::title` is asked: the person can have rules of their own for
+/// a project.
+fn request(summary: &SessionSummary, text: &str) -> Value {
+    let mut request = json!({ "kind": "chat", "text": text });
+    if let Some(project) = summary
+        .meta_str(crate::projects::METADATA_KEY)
+        .filter(|project| *project != crate::projects::NONE)
+    {
+        request["scope"] = json!([format!("project:{project}")]);
+    }
+    request
+}
+
+async fn write(deps: &Deps, session_id: &str, payload: Value) -> Result<String, NoTitle> {
     let answer = deps
         .iii
         .call(iii_sdk::protocol::CallRequest {
             function_id: WRITE_ID.into(),
-            payload: json!({ "kind": "chat", "text": text }),
+            payload,
             action: None,
             timeout_ms: Some(WRITE_TIMEOUT_MS),
         })
-        .await;
-    let answer = match answer {
-        Ok(answer) => answer,
-        Err(iii_sdk::errors::Error::Remote { code, .. }) if code == "writing/bad_answer" => {
-            return Ok(None);
-        }
-        Err(error) => return Err(format!("{WRITE_ID}: {error}")),
-    };
+        .await
+        .map_err(|error| NoTitle {
+            message: format!("{WRITE_ID}: {error}"),
+            code: match error {
+                iii_sdk::errors::Error::Remote { code, .. } => code,
+                _ => String::new(),
+            },
+        })?;
     if let (Some(model), Ok(usage)) = (
         answer["model"].as_str(),
         serde_json::from_value::<Usage>(answer["usage"].clone()),
@@ -288,7 +363,13 @@ async fn write(deps: &Deps, session_id: &str, text: &str) -> Result<Option<Strin
         answer["title"].as_str().unwrap_or_default(),
         MAX_TITLE_CHARS,
     );
-    Ok((!title.is_empty()).then_some(title))
+    if title.is_empty() {
+        return Err(NoTitle {
+            code: "writing/bad_answer".into(),
+            message: format!("{WRITE_ID} answered no title"),
+        });
+    }
+    Ok(title)
 }
 
 #[cfg(test)]

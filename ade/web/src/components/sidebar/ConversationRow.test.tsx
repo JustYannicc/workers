@@ -35,6 +35,16 @@ function renderRow(title: string, extra: Partial<Conversation> = {}) {
 }
 
 describe('ConversationRow row actions', () => {
+  it('runs a light over the title while one is being written', () => {
+    const at = { title_writing_at_ms: Date.now() }
+    const html = renderRow('Mobile chat', { sessionMetadata: at })
+    expect(html).toContain('data-title-writing')
+    expect(html).toContain('aria-busy="true"')
+    // Named once: the light repeats the words for the eye only.
+    expect(html).toContain('aria-label="open Mobile chat"')
+    expect(renderRow('Mobile chat')).not.toContain('data-title-writing')
+  })
+
   it('opens with the title: a plain chat carries no leading dot or mark', () => {
     const html = renderRow('Mobile chat')
     expect(html).not.toContain('iii-ui-tree-item__icon')
