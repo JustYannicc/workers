@@ -7,7 +7,8 @@
 - **A chat's row says in words what the chat does.** Where its age stood: "Working 3m",
   "Waiting 1m", "Approval", "Input", "Limited", "Failed", or "Done" for a reply not read yet; at rest
   the age stays. "Limited" is a used-up usage limit (`status_failure` of the session, from a
-  session-manager and harness that write it; "Failed" from older ones). Approvals and questions come from the harness's Needs-you index
+  session-manager and harness that write it; "Failed" from older ones), and the sub-agents above
+  the composer and in the details say it too. Approvals and questions come from the harness's Needs-you index
   (`harness::needs-you::list`), one read for the whole list. Colour is for status only, so a chat
   that merely waits on an observer or a sub-agent is grey, not amber, and compacting is blue like
   other work. The minutes count from a start the page heard: after a reload a running chat says
