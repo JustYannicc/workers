@@ -1468,6 +1468,36 @@ async fn webrtc_live_view_offers_video_and_input_and_stops_cleanly() {
     let renewed = call(&client, "browser::stream::renew", viewer.clone()).await;
     assert_eq!(renewed["alive"], true, "{renewed}");
 
+    // Its input goes past the approval card: an agent gets no stream, and
+    // takes over nobody else's.
+    let agent = register_worker(
+        &h.engine_ws,
+        InitOptions {
+            metadata: Some(iii_sdk::runtime::WorkerMetadata {
+                name: "harness".into(),
+                ..Default::default()
+            }),
+            ..InitOptions::default()
+        },
+    );
+    sleep(Duration::from_millis(500)).await;
+    let mut answer = viewer.clone();
+    answer["sdp"] = json!("v=0");
+    for (function_id, payload) in [
+        ("browser::stream::start", viewer.clone()),
+        ("browser::stream::answer", answer),
+        ("browser::stream::renew", viewer.clone()),
+    ] {
+        let refused = try_call(&agent, function_id, payload).await;
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(|e| e.contains("for the person")),
+            "{function_id}: {refused:?}"
+        );
+    }
+    agent.shutdown_async().await;
+
     let stop = json!({ "session_id": id, "viewer_id": "rtc-test" });
     call(&client, "browser::stream::stop", stop.clone()).await;
     call(&client, "browser::stream::stop", stop).await;

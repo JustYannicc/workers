@@ -1496,6 +1496,10 @@ things keep the video path close to a local window:
   capture, and an 8K ceiling (4x the CPU, a third of the frame rate) is
   never paid for. Growing past it opens a new capture on the tab's queue.
 
+Agents' calls get no stream: its input would reach the page past the approval
+card ([Approving a call](#approving-a-call)). They have `browser::screenshot`
+and `browser::act`.
+
 No frames cross the iii bus, so the worker and the engine do nothing while
 a person watches; Chromium encodes in hardware and stops paying for JPEG
 compression and base64.

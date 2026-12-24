@@ -629,6 +629,19 @@ fn from_an_agent() -> bool {
         .is_some_and(|name| carries_agents(&name))
 }
 
+/// A video view goes on by itself once it is open, and its input reaches the
+/// page as it comes: past the approval card, and past the rule that agents
+/// keep off a tab that waits for a person. So agents get none.
+fn no_video_for_agents() -> Result<(), Error> {
+    if from_an_agent() {
+        return Err(handler_err(
+            "the video view is for the person looking at the tab: use browser::screenshot and \
+             browser::act",
+        ));
+    }
+    Ok(())
+}
+
 /// A worker that connects through rbac-proxy, as a door does, can be named
 /// `rbac-proxy:<session>:<name>`, after a reconnect for example.
 fn carries_agents(worker: &str) -> bool {
@@ -4567,8 +4580,10 @@ fn register_stream(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         RegisterFunction::new_async(move |req: stream::StreamStartInput| {
             let sx = sx.clone();
             async move {
+                no_video_for_agents()?;
                 let request = req.request().map_err(handler_err)?;
                 let session = get_session(&sx, &req.session_id).await?;
+                crate::logins::guard_picture(&session, None).await?;
                 sx.stream_start(&session, &request)
                     .await
                     .map_err(handler_err)
@@ -4583,6 +4598,7 @@ fn register_stream(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         RegisterFunction::new_async(move |req: stream::StreamAnswerInput| {
             let sx = sx.clone();
             async move {
+                no_video_for_agents()?;
                 let viewer_id = stream::viewer_id(&req.viewer_id).map_err(handler_err)?;
                 let Some(session) = live_session(&sx, &req.session_id)? else {
                     return Err(handler_err("the tab went to sleep; start the stream again"));
@@ -4602,6 +4618,7 @@ fn register_stream(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         RegisterFunction::new_async(move |req: stream::StreamRenewInput| {
             let sx = sx.clone();
             async move {
+                no_video_for_agents()?;
                 let viewer_id = stream::viewer_id(&req.viewer_id).map_err(handler_err)?;
                 // A renew never wakes a sleeping tab: its stream is gone.
                 let alive = match live_session(&sx, &req.session_id)? {
