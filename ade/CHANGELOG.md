@@ -24,6 +24,15 @@
   folder, and the chat stays in its project. When the worktree is gone, the chat says so and waits
   for another folder instead of going on in the default one. Needs an IDE worker with `shell::worktree::create` and
   a harness whose chat settings have `worktrees`.
+- **A project has scripts.** Its dialog edits them: a name, a command, and for one of them "Run in
+  each new worktree". That one starts when a new chat gets its worktree. The agent starts right
+  away, or after the script with "Wait for it before the agent starts"; a script that fails or
+  cannot start never keeps the message. Any script runs from the menu of the folder row in a chat's
+  side panel, in the chat's folder. Above the composer the chat shows what runs, with Stop, how long
+  it took, or the last lines of one that failed; after a reload the IDE worker is asked again. A
+  command finds the project's own folder in `III_PROJECT_DIR` and the worktree's in
+  `III_WORKTREE_DIR`, such as `ln -s "$III_PROJECT_DIR/dev.env" .env && pnpm install`. Scripts need
+  `sh` on the IDE worker's machine.
 - **New chat in this folder.** The menu of the folder row in a chat's side panel opens a new, unsent
   chat that works in the same folder, also when that is a worktree. It gets no worktree of its own,
   and neither does the chat that carries on after another agent profile is picked.

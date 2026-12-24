@@ -184,6 +184,7 @@ import {
   observerTrigger,
 } from './ObserverDetailDialog'
 import { ReorderHandle, type ReorderTarget } from './ReorderHandle'
+import { ScriptMenuItems } from './ScriptMenuItems'
 
 /**
  * Coloured trailing text is a plain span: the tree recipe's `__meta` class
@@ -1129,6 +1130,9 @@ export function ChatContextPanel({
                     <Plus aria-hidden className="size-4 text-ink-faint" />
                     New chat in this folder
                   </DropdownMenuItem>
+                ) : null}
+                {shellAvailable ? (
+                  <ScriptMenuItems conversation={conversation} />
                 ) : null}
                 <DropdownMenuItem
                   onSelect={() =>
