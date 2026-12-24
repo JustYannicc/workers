@@ -1,0 +1,222 @@
+/*
+ * The lists behind a chat's linked-item badges, and how each state looks.
+ * From T3 Code's ThreadStatusIndicators.tsx (MIT, ade/NOTICE).
+ * Copyright (c) 2026 T3 Tools Inc.
+ */
+import {
+  Ban,
+  CircleCheck,
+  CircleDot,
+  GitMerge,
+  GitPullRequest,
+  GitPullRequestClosed,
+  GitPullRequestDraft,
+  type IconComponent,
+  Layers,
+  SquareKanban,
+} from '@iii-workers/icons'
+import { providerName } from '@/components/chat/linked-item-rows'
+import { ProviderIcon } from '@/components/chat/ProviderIcon'
+import type { LinkedItem, LinkedItemCategory } from '@/lib/linked-items'
+import { cn } from '@/lib/utils'
+import github from '../../../../../judge/assets/marks/github.svg?raw'
+import {
+  type IssueState,
+  issueState,
+  LINKED_ITEMS_PREVIEW_LIMIT,
+  type PullRequestChain,
+  previewChains,
+  pullRequestsWord,
+  stateLabel,
+} from './linked-item-badge'
+
+const TONE: Record<LinkedItemCategory, string> = {
+  open: 'text-ok-strong',
+  draft: 'text-ink-faint',
+  merged: 'text-merged',
+  closed: 'text-alert-strong',
+}
+
+const PULL_REQUEST_ICON: Record<LinkedItemCategory, IconComponent> = {
+  open: GitPullRequest,
+  draft: GitPullRequestDraft,
+  merged: GitMerge,
+  closed: GitPullRequestClosed,
+}
+
+export interface Look {
+  Icon: IconComponent
+  tone: string
+}
+
+export function pullRequestLook(state: LinkedItemCategory | undefined): Look {
+  return state
+    ? { Icon: PULL_REQUEST_ICON[state], tone: TONE[state] }
+    : { Icon: GitPullRequest, tone: 'text-ink-faint' }
+}
+
+/**
+ * A closed issue is finished work: it wears what a merged pull request does.
+ * One that was dropped must not look like it.
+ */
+export function issueLook(state: IssueState | undefined): Look {
+  if (state === 'dropped') return { Icon: Ban, tone: 'text-ink-faint' }
+  if (state === 'closed' || state === 'merged')
+    return { Icon: CircleCheck, tone: TONE.merged }
+  return { Icon: CircleDot, tone: state ? TONE[state] : 'text-ink-faint' }
+}
+
+/** The service's logo, where iii has one, beside its name. */
+function TrackerMark({ provider }: { provider: string }) {
+  if (provider === 'github')
+    return <ProviderIcon iconSvg={github} label="GitHub" />
+  if (provider === 'kanban')
+    return <SquareKanban aria-hidden className="size-4 shrink-0" />
+  return null
+}
+
+function LinkedItemRow({
+  item,
+  look: { Icon, tone },
+  withPlace = false,
+}: {
+  item: LinkedItem
+  look: Look
+  /** Says under the title which service it is on, and where there. */
+  withPlace?: boolean
+}) {
+  const state = stateLabel(item)
+  // The Context panel's words for the same (`linkedItemRow`).
+  const place = [
+    providerName(item.provider),
+    item.title && item.scope !== item.title ? item.scope : null,
+  ]
+    .filter(Boolean)
+    .join(' · ')
+  const content = (
+    <>
+      <Icon
+        role={state ? 'img' : undefined}
+        aria-hidden={state ? undefined : true}
+        aria-label={state}
+        className={cn('size-4 shrink-0', tone)}
+      />
+      <span className="min-w-0 flex-1">
+        <span className="flex min-w-0 items-center gap-2">
+          <span className="max-w-32 shrink-0 truncate font-mono tabular-nums">
+            {item.label}
+          </span>
+          <span dir="auto" className="min-w-0 truncate text-ink-faint">
+            {item.title ?? item.scope}
+          </span>
+        </span>
+        {withPlace && place ? (
+          <span className="flex min-w-0 items-center gap-1 text-meta text-ink-faint">
+            <TrackerMark provider={item.provider} />
+            <span className="min-w-0 truncate">{place}</span>
+          </span>
+        ) : null}
+      </span>
+    </>
+  )
+  const className = 'flex min-w-0 items-center gap-2 rounded-sm px-1 py-1'
+  return (
+    <li data-linked-item={item.id}>
+      {item.url ? (
+        <a
+          href={item.url}
+          target="_blank"
+          rel="noopener noreferrer"
+          className={cn(
+            className,
+            'outline-none hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset',
+          )}
+        >
+          {content}
+        </a>
+      ) : (
+        <div className={className}>{content}</div>
+      )}
+    </li>
+  )
+}
+
+function Overflow({ hidden }: { hidden: number }) {
+  return hidden > 0 ? (
+    <div data-linked-items-hidden="" className="px-1 pt-1 text-ink-faint">
+      +{hidden} more
+    </div>
+  ) : null
+}
+
+/** "Stack 3 pull requests", or "Stack 2 of 3 …" when not all are linked. */
+function StackHeading({ chain }: { chain: PullRequestChain }) {
+  return (
+    <div className="flex min-w-0 items-center gap-2 px-1 text-ink-faint">
+      <Layers aria-hidden className="size-4 shrink-0" />
+      <span className="shrink-0 text-ink">Stack</span>
+      <span className="min-w-0 truncate">
+        {chain.linked < chain.stackSize ? `${chain.linked} of ` : ''}
+        {chain.stackSize} {pullRequestsWord(chain.items[0], chain.stackSize)}
+      </span>
+    </div>
+  )
+}
+
+export function PullRequestList({
+  chains,
+}: {
+  chains: readonly PullRequestChain[]
+}) {
+  const { shown, hidden } = previewChains(chains)
+  const row = (item: LinkedItem) => (
+    <LinkedItemRow
+      key={item.id}
+      item={item}
+      look={pullRequestLook(item.state?.category)}
+      // On GitHub the number says enough, as in the Context panel.
+      withPlace={item.provider !== 'github'}
+    />
+  )
+  return (
+    <>
+      <ul className="flex flex-col gap-1">
+        {shown.map((chain) =>
+          chain.stackSize === 0 ? (
+            chain.items.map(row)
+          ) : (
+            <li
+              key={chain.key}
+              data-linked-stack=""
+              className="rounded-md py-0.5 outline outline-border"
+            >
+              <StackHeading chain={chain} />
+              <ul className="mt-1 flex flex-col gap-1">
+                {chain.items.map(row)}
+              </ul>
+            </li>
+          ),
+        )}
+      </ul>
+      <Overflow hidden={hidden} />
+    </>
+  )
+}
+
+export function IssueList({ issues }: { issues: readonly LinkedItem[] }) {
+  return (
+    <>
+      <ul className="flex flex-col gap-1">
+        {issues.slice(0, LINKED_ITEMS_PREVIEW_LIMIT).map((item) => (
+          <LinkedItemRow
+            key={item.id}
+            item={item}
+            look={issueLook(issueState(item))}
+            withPlace
+          />
+        ))}
+      </ul>
+      <Overflow hidden={issues.length - LINKED_ITEMS_PREVIEW_LIMIT} />
+    </>
+  )
+}
