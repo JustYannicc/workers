@@ -45,6 +45,10 @@ const DEFAULT_MAX_CHARS: usize = 100_000;
 /// `total_chars` (20 digits, 65 characters in all) fits in it, so every reply honours the limit.
 const MIN_MAX_CHARS: usize = 80;
 const INTERNAL_PREFIX: &str = "mcp-server::";
+/// The harness takes a bare digest of a chat's key from this worker's
+/// connection ([`crate::chats`]). `iii_call` uses the same connection, so
+/// through it a digest alone would open that chat.
+const CHAT_PREFIXES: [&str; 2] = ["harness::tools::", "harness::chat-key::"];
 /// What [`iii_secret_store`] calls: `secrets::set` writes the vault.
 const SECRET_SET_FN: &str = "secrets::set";
 
@@ -314,6 +318,11 @@ async fn iii_call<B: Bus>(ctx: &Ctx<'_, B>, args: &Value) -> Value {
     if function_id.starts_with(INTERNAL_PREFIX) {
         return error(format!(
             "`{function_id}`: `{INTERNAL_PREFIX}` functions are this bridge's internals and cannot be called through it"
+        ));
+    }
+    if CHAT_PREFIXES.iter().any(|p| function_id.starts_with(p)) {
+        return error(format!(
+            "`{function_id}` is for the chats iii starts and cannot be called through this server"
         ));
     }
     let payload = match args.get("payload") {
@@ -1254,6 +1263,25 @@ mod tests {
         .await;
         assert!(err && v.as_str().unwrap().contains("payload"));
         assert!(e.bus.calls().is_empty());
+    }
+
+    #[tokio::test]
+    async fn iii_call_cannot_act_for_a_chat_whose_digest_it_knows() {
+        for id in ["harness::tools::call", " harness::chat-key::check "] {
+            let e = Engine::new(FakeBus::new().on(id.trim(), |_| Ok(json!({}))));
+            for void in [false, true] {
+                let (err, v) = tool(
+                    &e,
+                    &sessions(),
+                    None,
+                    "iii_call",
+                    json!({ "function_id": id, "payload": { "key_digest": "d" }, "void": void }),
+                )
+                .await;
+                assert!(err && v.as_str().unwrap().contains("chats"), "{v}");
+            }
+            assert!(e.bus.calls().is_empty());
+        }
     }
 
     #[tokio::test]
