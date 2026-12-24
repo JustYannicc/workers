@@ -133,9 +133,11 @@ export function sessionListRead(): number {
 export async function listOlderSessions(): Promise<SessionMeta[]> {
   if (listEnd === null) return []
   const list = listRead
-  const page = await readListPage({ cursor: listEnd })
+  const from = listEnd
+  const page = await readListPage({ cursor: from })
   if (list !== listRead) return []
-  setListEnd(page.end, page.sessions.at(-1) ?? listEndRow)
+  // The same page can be asked for twice, around a lost connection.
+  if (listEnd === from) setListEnd(page.end, page.sessions.at(-1) ?? listEndRow)
   return page.sessions
 }
 

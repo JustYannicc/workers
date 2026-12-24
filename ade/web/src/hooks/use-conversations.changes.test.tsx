@@ -29,6 +29,8 @@ let log: string[]
 let process: string
 let older: boolean
 const unreadable = new Set<string>()
+/** What a read of the list waits for, when set. */
+let listWaits: (() => Promise<void>) | undefined
 
 function change(id: string, patch: Partial<SessionMeta> | null) {
   const before = sessions.get(id)
@@ -72,10 +74,11 @@ const call = vi.fn(async (fn: string, input: Record<string, unknown>) => {
   }
   if (fn === 'session::messages-tail') return { messages: [], has_more: false }
   if (fn !== 'session::list') return null
+  const from = Number(input.cursor ?? 0)
   const all = [...sessions.values()]
     .filter((meta) => meta.metadata?.archived_at === undefined)
     .sort((a, b) => b.updated_at - a.updated_at)
-  const from = Number(input.cursor ?? 0)
+  await listWaits?.()
   return {
     sessions: all.slice(from, from + 2),
     next_cursor: from + 2 < all.length ? String(from + 2) : null,
@@ -119,6 +122,7 @@ beforeEach(async () => {
   vi.spyOn(console, 'warn').mockImplementation(() => {})
   localStorage.clear()
   unreadable.clear()
+  listWaits = undefined
   sessions = new Map()
   log = []
   process = 'p1'
@@ -264,6 +268,88 @@ describe('back after a lost connection', () => {
       { timeoutMs: 10_000 },
     ])
     expect(shown()).toEqual(['c2'])
+  })
+
+  it('goes on with the held chats a full list left out, and asks for changes meanwhile', async () => {
+    for (let n = 6; n <= 60; n++) change(`c${n}`, { updated_at: 100 - n })
+    await act(async () => root.unmount())
+    await open()
+    while (api.olderConversations.hasMore)
+      await act(async () => api.olderConversations.load())
+    expect(shown()).toHaveLength(60)
+    const reads = () => asked().filter((fn) => fn === 'session::get').length
+
+    await away(() => {
+      process = 'p2'
+      log = []
+    })
+    // The list brings two; 50 of the other 58 are read one by one.
+    expect([asked()[1], reads()]).toEqual(['session::list', 50])
+    await away()
+    expect([asked()[0], reads()]).toEqual(['session::changes', 8])
+    expect(asked()).not.toContain('session::list')
+    await away()
+    expect(asked()).toEqual(['session::changes'])
+  })
+
+  it('asks again for a page that went down with the connection', async () => {
+    let answer = () => {}
+    listWaits = () =>
+      new Promise((resolve) => {
+        answer = resolve
+      })
+    await act(async () => api.olderConversations.load())
+    expect(api.olderConversations.loading).toBe(true)
+    await away()
+    expect(api.olderConversations).toMatchObject({
+      hasMore: true,
+      loading: false,
+      failed: false,
+    })
+    const late = answer
+    listWaits = undefined
+    await act(async () => api.olderConversations.load())
+    await act(async () => api.olderConversations.load())
+    expect(shown()).toEqual(['c1', 'c2', 'c3', 'c4', 'c5'])
+    // The first answer comes after all: it neither ends nor turns back a thing.
+    await act(async () => late())
+    expect(shown()).toEqual(['c1', 'c2', 'c3', 'c4', 'c5'])
+    expect(api.olderConversations).toMatchObject({
+      hasMore: false,
+      loading: false,
+    })
+  })
+
+  it('does not count as read while the tree of an unarchived chat is missing', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    await away(() => change('c2', { metadata: { archived_at: 5 } }))
+    listWaits = () => Promise.reject(new Error('offline'))
+    await away(() => change('c2', { metadata: {} }))
+    const since = call.mock.calls[0][1].since
+    await act(async () => vi.advanceTimersByTimeAsync(1_000))
+    listWaits = undefined
+    await away()
+    expect(call.mock.calls[0][1].since).toBe(since)
+  })
+
+  it('reads the parent of many new sub-agents once at most', async () => {
+    const agents = (parent: string) => {
+      for (let n = 0; n < 20; n++)
+        change(`${parent}-${n}`, {
+          updated_at: 300 + n,
+          metadata: { spawned_by: 'agent', parent_session_id: parent },
+        })
+    }
+    await away(() => {
+      change('new', { updated_at: 400 })
+      agents('new')
+    })
+    expect(asked()).toEqual(['session::changes'])
+    expect(shown()).toHaveLength(23)
+    await away(() => agents('c5'))
+    const reads = call.mock.calls.filter(([fn]) => fn === 'session::get')
+    // Once up the chain of its children, once to show it.
+    expect(reads.map(([, input]) => input.session_id)).toEqual(['c5', 'c5'])
   })
 
   it('lists everything when a person asks for it', async () => {

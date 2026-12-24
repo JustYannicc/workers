@@ -39,14 +39,14 @@ export function useOlderConversations(
 ): {
   older: OlderConversations
   restart: () => void
-  /** After a reconnect that left the list as it was: a chat whose own read
-   *  had failed is asked for again. */
+  /** After a reconnect that left the list as it was: a page or a chat whose
+   *  read failed, or went down with the connection, is asked for again. */
   readAgain: () => void
 } {
   const [state, setState] = useState(NONE)
   /** The list the state is about, and the one a page is being read for. */
   const listRef = useRef(0)
-  const readingRef = useRef<number | null>(null)
+  const readingRef = useRef<{ list: number } | null>(null)
   const askedRef = useRef(new Set<string>())
 
   const restart = useCallback(() => {
@@ -58,21 +58,24 @@ export function useOlderConversations(
 
   const readAgain = useCallback(() => {
     askedRef.current.clear()
-    // A new object: whoever asks for chats looks at it.
-    setState((current) => ({ ...current }))
+    readingRef.current = null
+    // A new object, too: whoever asks for chats looks at it.
+    setState((current) => ({ ...current, loading: false, failed: false }))
   }, [])
 
   const load = useCallback(() => {
     const list = sessionListRead()
-    if (readingRef.current === list || !sessionListHasMore()) return
-    readingRef.current = list
+    if (readingRef.current?.list === list || !sessionListHasMore()) return
+    const reading = { list }
+    readingRef.current = reading
     setState({ hasMore: true, loading: true, failed: false })
     const settle = (failed: boolean, addRows?: () => void) => {
-      // Another page is being read by now, for a newer list.
-      if (readingRef.current !== list) return
-      readingRef.current = null
       const current = list === sessionListRead()
+      // Also from a read given up on: its rows are the list's all the same.
       if (current) addRows?.()
+      // Another page is being read by now.
+      if (readingRef.current !== reading) return
+      readingRef.current = null
       setState({
         hasMore: sessionListHasMore(),
         loading: false,

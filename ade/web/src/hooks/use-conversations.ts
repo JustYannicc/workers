@@ -2575,6 +2575,9 @@ export function useConversations(
   /** Everything that changed before this cursor is on the client; null when
    *  that is not known, and a reconnect reads the list anew. */
   const changesCursorRef = useRef<string | null>(null)
+  /** Sessions held that the last list left out and nobody has read since. The
+   *  cursor doesn't stand for them: each reconnect reads the next ones. */
+  const owedReadsRef = useRef(new Set<string>())
   /** Deletes seen, counted, and the count at each deleted id: a read begun
    * before a delete never brings that session back, whatever a directory
    * refresh did to its tombstone since. */
@@ -2764,20 +2767,23 @@ export function useConversations(
    * from its top: the pages read before left them out. Once more after a
    * failure while the root stays active. */
   const restoreArchivedTree = useCallback(
-    (rootId: string) => {
-      const attempt = (retries: number) => {
+    /** Resolves to whether nothing of the tree is missing any more. */
+    (rootId: string): Promise<boolean> => {
+      const attempt = async (retries: number): Promise<boolean> => {
         const add = beginSessionRead()
-        void listSessions()
-          .then((metas) => {
-            restartOlderConversations()
-            add(metas)
-          })
-          .catch(() => {
-            if (retries > 0 && !archiveRef.current.roots.has(rootId))
-              setTimeout(() => attempt(retries - 1), 1_000)
-          })
+        try {
+          const metas = await listSessions()
+          restartOlderConversations()
+          add(metas)
+          return true
+        } catch {
+          if (archiveRef.current.roots.has(rootId)) return true
+          if (retries === 0) return false
+          await new Promise((resolve) => setTimeout(resolve, 1_000))
+          return attempt(retries - 1)
+        }
       }
-      attempt(1)
+      return attempt(1)
     },
     [beginSessionRead, restartOlderConversations],
   )
@@ -2790,8 +2796,11 @@ export function useConversations(
         retries?: number
         /** The session as it was just read: applied without reading it. */
         meta?: SessionMeta
-        /** It was taken in, or is gone. Not called when it failed or when
-         *  newer news of the session came first. */
+        /** Reads a session above it; `getSession` unless given. */
+        readParent?: typeof getSession
+        /** It was taken in, with the tree of one that was unarchived, or is
+         *  gone. Not called when a read failed or when newer news of the
+         *  session came first. */
         onSettled?: () => void
       } = {},
     ) => {
@@ -2833,7 +2842,7 @@ export function useConversations(
                     .filter((conversation) => !conversation.draft)
                     .map((conversation) => conversation.id),
                 ),
-                getSession,
+                options.readParent ?? getSession,
                 began,
               )
               if (
@@ -2861,6 +2870,7 @@ export function useConversations(
             // way, for a panel that shows it; the sidebar leaves out the
             // sessions of an archived conversation.
             const archive = archiveRef.current
+            let tree: Promise<boolean> | undefined
             if (meta) {
               rememberParentLink(archive, sessionId, meta.metadata, began)
               const archived = isArchivedMetadata(meta.metadata)
@@ -2869,7 +2879,7 @@ export function useConversations(
                 applyArchiveRead(archive, sessionId, archived, began) &&
                 !archived
               )
-                restoreArchivedTree(sessionId)
+                tree = restoreArchivedTree(sessionId)
             } else {
               forgetArchiveSession(archive, sessionId)
             }
@@ -2929,7 +2939,11 @@ export function useConversations(
                 conversation.id === sessionId ? merged : conversation,
               )
             })
-            options.onSettled?.()
+            if (!tree) options.onSettled?.()
+            else
+              void tree.then((complete) => {
+                if (complete) options.onSettled?.()
+              })
           })
           .catch((err) => {
             const stillCurrent =
@@ -3093,15 +3107,24 @@ export function useConversations(
           if (count === 0) settled()
           return settled
         }
+        const readOwed = () => {
+          const owed = owedReadsRef.current
+          const batch = nextRevalidationBatch(
+            [...owed].sort(),
+            revalidatedAfterRef.current,
+          )
+          revalidatedAfterRef.current = batch.after
+          for (const id of batch.ids)
+            lookupSessionMeta(id, {
+              retries: 1,
+              onSettled: () => owed.delete(id),
+            })
+        }
         // Session events are at-least-once but not replayed. Ask what changed
         // while offline, or re-list when the engine can't tell, so terminal
         // child states missed meanwhile replace the cached working rows
         // instead of leaving false-active chips behind.
         void (async () => {
-          // What the page leaves out may be archived, deleted, unarchived
-          // or just past its end: a bounded batch of exact reads, a
-          // different one each time (chat-archive §7).
-          let revalidate: string[] = []
           let cursor: string | null = null
           try {
             const away =
@@ -3142,10 +3165,28 @@ export function useConversations(
                 take.length + alone.length,
                 away.cursor,
               )
+              // Many sub-agents of one chat ask for the same parent.
+              const parents = new Map(
+                away.sessions.map((meta) => [
+                  meta.session_id,
+                  Promise.resolve<SessionMeta | null>(meta),
+                ]),
+              )
+              const readParent = (id: string) => {
+                const parent = parents.get(id) ?? getSession(id)
+                parents.set(id, parent)
+                return parent
+              }
               for (const meta of take)
-                lookupSessionMeta(meta.session_id, { meta, onSettled })
+                lookupSessionMeta(meta.session_id, {
+                  meta,
+                  readParent,
+                  onSettled,
+                })
               for (const id of alone)
                 lookupSessionMeta(id, { retries: 2, onSettled })
+              for (const id of changed) owedReadsRef.current.delete(id)
+              readOwed()
               return
             }
             changesCursorRef.current = null
@@ -3163,20 +3204,17 @@ export function useConversations(
             // A remembered archive the page contradicts was undone while
             // offline: the root and its tree come back.
             reconcileListedArchives(archiveRef.current, metas, began)
-            const candidates = revalidationCandidates(
-              conversationsRef.current,
-              archiveRef.current,
-              new Set(metas.map((meta) => meta.session_id)),
-              new Set(exactIds),
+            // What the page leaves out may be archived, deleted, unarchived
+            // or just past its end: a bounded batch of exact reads, a
+            // different one each time (chat-archive §7).
+            owedReadsRef.current = new Set(
+              revalidationCandidates(
+                conversationsRef.current,
+                archiveRef.current,
+                new Set(metas.map((meta) => meta.session_id)),
+                new Set(exactIds),
+              ),
             )
-            const batch = nextRevalidationBatch(
-              candidates,
-              revalidatedAfterRef.current,
-            )
-            revalidatedAfterRef.current = batch.after
-            revalidate = batch.ids
-            // The rest stays unread: the next reconnect goes on with them.
-            if (batch.ids.length < candidates.length) cursor = null
             setConversationsLoading(false)
             setConversationsError(null)
             const safeMetas = metas.filter((meta) => {
@@ -3234,10 +3272,7 @@ export function useConversations(
           ) {
             return
           }
-          const onSettled = settleAll(
-            exactIds.length + revalidate.length,
-            cursor,
-          )
+          const onSettled = settleAll(exactIds.length, cursor)
           for (const sessionId of exactIds) {
             const requireWatched =
               (watchCountsRef.current.get(sessionId) ?? 0) > 0
@@ -3247,9 +3282,7 @@ export function useConversations(
               onSettled,
             })
           }
-          for (const sessionId of revalidate) {
-            lookupSessionMeta(sessionId, { retries: 1, onSettled })
-          }
+          readOwed()
         })()
       })
     })
@@ -3283,7 +3316,7 @@ export function useConversations(
     const showUnarchived = (rootId: string) => {
       if (!conversationsRef.current.some((c) => c.id === rootId))
         lookupSessionMeta(rootId, { retries: 1 })
-      restoreArchivedTree(rootId)
+      void restoreArchivedTree(rootId)
     }
     // An archive and an unarchive at the same time cannot be ordered: read
     // the root. News about it during the read (a newer event, another tie
