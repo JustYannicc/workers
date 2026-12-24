@@ -3,6 +3,14 @@
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "properties": {
+      "draft": {
+        "default": null,
+        "description": "Words that wait in the copy's composer, unsent. They are there when the copy is, or there is no copy.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "entry_id": {
         "default": null,
         "description": "The reply the copy ends with (its entry id). Default: the last finished one.",

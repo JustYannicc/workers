@@ -179,7 +179,7 @@ reply's entry id joins `side_chat_summaries`). Their refusals:
 `not_side_chat`, `not_found`, `unsupported_by_harness` (a conversation in
 another harness that can't run a copy of a chat). Agents are denied the writes and
 the side-chat functions. `harness::fork { session_id, entry_id?, title?,
-idempotency_key? }` copies a chat up to a finished reply into a new chat of its
+draft?, idempotency_key? }` copies a chat up to a finished reply into a new chat of its
 own (`{ session_id, meta }`), in the same harness and folder; nothing is sent.
 Refusals: `nothing_to_fork`, `still_answering`, `question_waits`, `cannot_fork`,
 `unsupported_by_harness`, `harness_unavailable`, `not_found`.

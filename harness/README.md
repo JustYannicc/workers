@@ -2671,11 +2671,12 @@ stays the one it started in. A spawn of this kind is refused,
 
 ### Forking a chat
 
-`harness::fork { session_id, entry_id?, title?, idempotency_key? }` (internal;
-agents are denied it) copies a chat up to a finished reply into a chat of its
+`harness::fork { session_id, entry_id?, title?, draft?, idempotency_key? }`
+(internal; agents are denied it) copies a chat up to a finished reply into a chat of its
 own and answers `{ session_id, meta }`. `entry_id` is the reply the copy ends
 with, by default the last finished one; the results of the calls it made come
-along. Nothing is sent, and the original stays as it is.
+along. `draft` waits in the copy's composer. Nothing is sent, and the original
+stays as it is.
 
 The copy runs in the same harness, project and folder. In iii's own loop it goes
 on from the original's last turn: the same instructions, model, effort, skills
