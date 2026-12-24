@@ -73,7 +73,11 @@ to compare it with what chat bills.
   windows / output ceilings / capability flags / pricing for known Kimi and
   Moonshot families; conservative defaults for unknown ones. Context windows
   and pricing are best-effort placeholders — **verify against
-  platform.moonshot.ai before release**. Discovery supplies only bare ids.
+  platform.moonshot.ai before release**. What Moonshot's list says itself (the
+  window, images) goes over it.
+- **Effort:** the K3 models take `low`, `high` or `max`, sent as
+  `reasoning_effort`. Moonshot's list does not name the levels, so they come
+  from the router's model file.
 
 ## Tests
 

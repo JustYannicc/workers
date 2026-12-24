@@ -109,7 +109,12 @@ pub fn read(model: &mut Model, row: &Value) {
     if let Some(reasons) = first(row, REASONS, Value::as_bool) {
         model.supports_thinking = Some(reasons);
     }
-    if let Some(efforts) = efforts(row) {
+    // A row that describes its reasoning and names no level has none to pick.
+    let none = || {
+        row.pointer("/capabilities/reasoning/supported")
+            .map(|_| Vec::new())
+    };
+    if let Some(efforts) = efforts(row).or_else(none) {
         let has = |name: &str| efforts.iter().any(|level| level.effort == name);
         model.supports_xhigh = Some(has("xhigh"));
         model.supports_thinking_off = Some(has("none"));
@@ -205,6 +210,9 @@ mod tests {
         // None at all is an answer too, and `none` is the switch for off.
         let none = after(json!({ "effort": { "supported_levels": [] } }));
         assert_eq!(none.reasoning_efforts, Some(Vec::new()));
+        let alone = after(json!({ "capabilities": { "reasoning": { "supported": true } } }));
+        assert_eq!(alone.supports_thinking, Some(true));
+        assert_eq!(alone.reasoning_efforts, Some(Vec::new()));
         let off = after(json!({ "capabilities": { "reasoning_effort": ["none", "high"] } }));
         assert_eq!(off.supports_thinking_off, Some(true));
     }

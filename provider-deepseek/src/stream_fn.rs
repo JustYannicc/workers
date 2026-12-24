@@ -16,6 +16,7 @@ use llm_router::channels::open_sink;
 use llm_router::chat::relay::FrameSink;
 use llm_router::provider_scaffold::aborts::{AbortGuard, StreamAborts};
 use llm_router::provider_scaffold::cache::ScaffoldCache;
+use llm_router::provider_scaffold::effort;
 use llm_router::provider_scaffold::http::require_local;
 use llm_router::provider_scaffold::pump::{PING_INTERVAL, pump, pump_abortable, send_event};
 use llm_router::types::events::ErrorKind;
@@ -174,6 +175,20 @@ async fn run_stream_call(
         thinking,
         reasoning_effort,
     } = resolve(input.thinking_level, reasoning, native);
+    let options = input.provider_options.as_ref();
+    let exact = match effort::exact(input.thinking_level, options, model_meta.as_ref()) {
+        Ok(exact) => exact.filter(|_| reasoning && thinking != Some("disabled")),
+        Err(message) => {
+            let _ = send_event(
+                sink,
+                &synthetic_error_event(&message, &model, ErrorKind::Permanent),
+            );
+            return;
+        }
+    };
+    // The model's own word beats what the shared one comes nearest to.
+    let thinking = thinking.or(exact.as_ref().map(|_| "enabled"));
+    let reasoning_effort = exact.or(reasoning_effort.map(str::to_string));
 
     let body = build_body(&BodyArgs {
         model: cfg.model.clone(),

@@ -68,8 +68,9 @@ through the router leave the schema out and assume the default effort.
   derived from the session id; the `x-grok-conv-id` header always stays the
   session. `prompt_tokens_details.cached_tokens` lands on `usage.cache_read`.
 - **Curated snapshot:** `src/curated.rs` carries windows / output ceilings /
-  capability flags / pricing (USD per MTok). Update it against models.dev
-  when xAI ships new models — discovery only supplies bare ids.
+  capability flags / pricing (USD per MTok), for what xAI's list leaves open.
+  The window, the effort levels with their default, and the prices come from the
+  list, so a new model needs no edit here.
 
 ## Fast mode
 

@@ -112,7 +112,8 @@ and costs nothing).
   capability flags / pricing (USD per MTok). Reasoning levels are not in it: they
   are in the router's `model-manifest.json`. Update it against the
   [official model specifications](https://developers.openai.com/api/docs/models)
-  when OpenAI ships new models — discovery only supplies bare ids.
+  when OpenAI ships new models — its list has ids only. A compatible server's
+  list may say more (vLLM's window, for one), and that wins.
   GPT-5.4 / Pro, GPT-5.5 / Pro, GPT-5.6 / Sol / Terra / Luna,
   GPT-6 Astra / Sol / Luna, GPT-6.1 Sol / Terra, GPT-6.2 Astra / Sol and
   GPT-6.3 Astra have 1,050,000-token context windows; their healthcare
