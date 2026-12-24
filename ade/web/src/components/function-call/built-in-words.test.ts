@@ -214,6 +214,34 @@ describe('the rest', () => {
     })
   })
 
+  it('says that a task goes to a sub-agent that may be there already', () => {
+    const display = { name: 'Checker' }
+    const spawn = (input: object, extra: Partial<FunctionCallMessage> = {}) =>
+      harnessRowSummary(
+        call('harness::spawn', { display, session_id: 's2', ...input }, extra),
+      )
+    const link = { text: 'a sub-agent', to: { session: 's2' } }
+    const open = { output: undefined }
+    expect(spawn({}, { ...open, pendingApproval: true })).toEqual({
+      title: 'Give a task to a sub-agent',
+      link,
+    })
+    // Half an id opens nothing.
+    expect(
+      spawn({ session_id: 's', _partial: true }, { ...open, running: true }),
+    ).toEqual({ title: 'Giving a task to a sub-agent' })
+    const answer = { child_session_id: 's2', child_turn_id: 't' }
+    expect(spawn({}, { output: ok({ ...answer, reused: true }) })).toEqual({
+      title: 'Gave a task to a sub-agent',
+      link,
+    })
+    // The id was free, so the sub-agent is new and has the given name.
+    expect(spawn({}, { output: ok({ ...answer, reused: false }) })).toEqual({
+      title: 'Started Checker',
+      link: { text: 'Checker', to: { session: 's2' } },
+    })
+  })
+
   it('does not claim to have removed what was not there', () => {
     for (const [id, output] of [
       ['harness::unobserve', { removed: false }],

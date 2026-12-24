@@ -12,6 +12,7 @@ import {
   failedEntries,
   namedFiles,
 } from '@iii-dev/console-ui/row-words'
+import { isStreamingArguments } from '@/components/chat/harness/parsers'
 import { unwrapEnvelope } from '@/components/chat/sandbox/parsers'
 import type { FunctionCallMessage } from '@/types/chat'
 import type { FunctionCallRowSummary } from '@/types/injectable-ui'
@@ -36,6 +37,11 @@ const CREATE: ActionForms = ['create', 'creating', 'created']
 const DELETE: ActionForms = ['delete', 'deleting', 'deleted']
 const EDIT: ActionForms = ['edit', 'editing', 'edited']
 const FETCH: ActionForms = ['fetch', 'fetching', 'fetched']
+const GIVE_TASK_TO: ActionForms = [
+  'give a task to',
+  'giving a task to',
+  'gave a task to',
+]
 const LIST: ActionForms = ['list', 'listing', 'listed']
 const LOOK_UP: ActionForms = ['look up', 'looking up', 'looked up']
 const MOVE: ActionForms = ['move', 'moving', 'moved']
@@ -244,9 +250,27 @@ export function harnessRowSummary(message: FunctionCallMessage): Words {
   if (message.functionId === 'submit_result')
     return say(message, ['hand in', 'handing in', 'handed in'], 'the result')
   if (message.functionId !== 'harness::spawn') return null
-  const name = text(fields(inputOf(message).display).name)
+  const input = inputOf(message)
+  const output = outputOf(message)
+  const session = text(output.child_session_id)
+  const asked = text(input.session_id)
+  // The task may go to a sub-agent that is there already, and only the answer
+  // says so. The name the agent gave is not that one's name, so it stays out.
+  if (output.reused === true || (asked && output.reused !== false)) {
+    const thing = 'a sub-agent'
+    // An id that is still being written is the start of one.
+    const known =
+      session ??
+      (isStreamingArguments(message.input) || callState(message) === 'failed'
+        ? undefined
+        : asked)
+    return {
+      ...say(message, GIVE_TASK_TO, thing),
+      ...(known ? { link: { text: thing, to: { session: known } } } : {}),
+    }
+  }
+  const name = text(fields(input.display).name)
   const summary = say(message, START, name ?? 'a sub-agent')
-  const session = text(outputOf(message).child_session_id)
   return name && session
     ? { ...summary, link: { text: name, to: { session } } }
     : summary
