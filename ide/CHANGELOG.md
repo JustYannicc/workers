@@ -188,6 +188,15 @@
 
 ### Changed
 
+- **Generate writes commit messages in your style.** With no
+  `commit_messages.model` set, the shared `writing` worker writes them with its
+  one small model instead of the chat's, and its style and its settings for
+  the kind `commit` count. `commit_messages.instructions` still win, and a
+  model you set still writes alone. `commit_messages.thinking` no longer
+  counts where `writing` writes. Without that worker the chat's model writes, as
+  before. After a message was written, Shorter and Try again change it, and
+  Undo steps back through the versions to what you had typed.
+  `shell::scm::commit-message` takes `previous` and `change` for this.
 - **A `C211` from `coder::*` names where the protected paths are listed.**
   The text a missing path and a protected path share now ends with
   "Protected-path globs are in coder::info non_accessible_globs; if this path
@@ -272,6 +281,9 @@
 
 ### Fixed
 
+- **A generated commit message is no longer lost** when you open another view
+  while it is written, and no longer lands on a branch you switched to
+  meanwhile. A failure is read out by screen readers.
 - **A folder that is slow to open no longer takes the worker down.**
   `shell::workspace::roots`, `shell::workspace::validate` and
   `shell::workspace::list` read the disk on the thread that keeps the engine
