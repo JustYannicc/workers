@@ -257,6 +257,9 @@ rowSummary(message) {
   one of `{ session }`, `{ file, line? }` (opens in the IDE), `{ page, context? }`
   and `{ url }` (http or https). Where the target cannot be opened, the text
   stays plain.
+- For calls on files, `namedFiles(paths)` gives the name with its link, or "3
+  files". `failedEntries(results)` finds what failed in a batch that itself
+  succeeded.
 - The input can be half written while the call streams, and the output missing.
   Everything is plain text; the console cuts it to one line.
 
@@ -293,8 +296,8 @@ These subpaths **bundle** (React-free code the console itself uses):
 - `@iii-dev/console-ui/chat` — `sendInChat(host.chat, { sessionId, text })`:
   shows that chat, waits for it to open and hands the text over to be sent;
   `false` when it did not open.
-- `@iii-dev/console-ui/row-words` — `callState`, `actionTitle` (*Say what
-  happened* above).
+- `@iii-dev/console-ui/row-words` — `callState`, `actionTitle`, `namedFiles`,
+  `failedEntries` (*Say what happened* above).
 
 Literal shapes (`@iii-dev/console-ui/index.d.ts`, `hooks.d.mts`):
 
