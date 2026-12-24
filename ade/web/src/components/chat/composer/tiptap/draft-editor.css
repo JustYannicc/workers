@@ -116,6 +116,16 @@
   tab-size: 2;
 }
 
+/* The language after the fence, which the block itself doesn't show. */
+.composer-rich pre[data-language]::before {
+  content: attr(data-language);
+  display: block;
+  margin-bottom: 0.25rem;
+  color: var(--color-ink-faint);
+  font-family: var(--font-sans);
+  user-select: none;
+}
+
 /* The `**` around styled text, shown as text while the caret is in it. */
 .composer-rich-marker {
   color: var(--color-ink-faint);

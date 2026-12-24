@@ -207,3 +207,15 @@ it('follows the direction of the line', async () => {
   expect(first.getAttribute('dir')).toBe('rtl')
   expect(second.getAttribute('dir')).toBe('ltr')
 })
+
+it('colours code by its language and names it', async () => {
+  await open('```ts\nconst a = "x"\n```\n```\nconst b = 1\n```')
+  const [typed, plain] = host.querySelectorAll('pre')
+  expect(typed.getAttribute('data-language')).toBe('ts')
+  const words = [...typed.querySelectorAll<HTMLElement>('[style]')]
+  expect(words.map((word) => word.textContent)).toEqual(
+    expect.arrayContaining(['const', '"x"']),
+  )
+  expect(typed.textContent).toBe('const a = "x"')
+  expect(plain.querySelector('[style]')).toBeNull()
+})

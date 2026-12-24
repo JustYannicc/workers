@@ -25,6 +25,7 @@ import {
   groupUndoByChangeKind,
 } from '@/lib/composer-editor/undo-grouping'
 import { ComposerChipSelectionExtension } from './chip-selection'
+import { ComposerCodeHighlight } from './code-highlight'
 import { ComposerImeSelectAll } from './ime-select-all'
 import {
   blockquoteInputRule,
@@ -99,6 +100,7 @@ export const COMPOSER_EXTENSIONS: Extensions = [
   // Its own fence rule would also fire in lists and quotes, which cannot be
   // written as Markdown; Enter opens a block instead (see `keys.ts`).
   ComposerCodeBlockExtension.extend({ addInputRules: () => [] }),
+  ComposerCodeHighlight,
   ...ComposerBlockExtensions.map((extension) => {
     const rule =
       BLOCK_INPUT_RULES[extension.name as keyof typeof BLOCK_INPUT_RULES]
