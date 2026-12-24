@@ -1,5 +1,6 @@
 /* A chat row's status in words (RowTime.tsx). Colour is for status only:
-   blue works, green is done, amber needs the reader, red failed. A chat that
+   blue works, green is done, amber needs the reader or is at its limit, red
+   failed. A chat that
    merely waits stays grey. The state glyph wears the same tones. */
 .conversation-tree .iii-ui-tree-item__meta[data-status] {
   font-weight: var(--font-weight-medium);
@@ -15,7 +16,11 @@
 }
 
 .conversation-tree
-  .iii-ui-tree-item__meta:is([data-status="approval"], [data-status="input"]) {
+  .iii-ui-tree-item__meta:is(
+    [data-status="approval"],
+    [data-status="input"],
+    [data-status="limited"]
+  ) {
   color: var(--color-warn-strong);
 }
 

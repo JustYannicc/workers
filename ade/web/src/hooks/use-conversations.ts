@@ -127,6 +127,7 @@ import type {
   StatusChangedEvent,
   TranscriptItem,
 } from '@/lib/sessions/types'
+import { statusFailureOf } from '@/lib/status-failure'
 import { nextStatusSince, withoutStatusSince } from '@/lib/status-since'
 import {
   loadActiveId,
@@ -1342,6 +1343,7 @@ function conversationFromMeta(
     messages: [],
     status: meta.status,
     statusReason: meta.status_reason,
+    statusFailure: statusFailureOf(meta.status_failure),
     hydrated: false,
     createdAt: meta.created_at,
     updatedAt: meta.updated_at,
@@ -1499,6 +1501,7 @@ export function applyConversationStatusEvent(
     ...conversation,
     status: event.status,
     statusReason: event.status_reason,
+    statusFailure: statusFailureOf(event.status_failure),
     statusSince: nextStatusSince(conversation.statusSince, event, Date.now()),
     serverMetaUpdatedAt: Math.max(
       conversation.serverMetaUpdatedAt ?? -Infinity,
@@ -1709,6 +1712,7 @@ export function mergeConversationMeta(
   if (statusIsStale) {
     merged.status = existing.status
     merged.statusReason = existing.statusReason
+    merged.statusFailure = existing.statusFailure
     merged.serverStatusUpdatedAt = existing.serverStatusUpdatedAt
   }
   if (existing.statusSince) merged.statusSince = existing.statusSince
@@ -1817,6 +1821,7 @@ export function appendMessageToConversation(
   if (startsTurn) {
     next.status = 'working'
     next.statusReason = undefined
+    next.statusFailure = undefined
   }
   if (!c.titleManual && startsTurn && hasNoAsk(c)) {
     next.title = deriveTitle(message.content)

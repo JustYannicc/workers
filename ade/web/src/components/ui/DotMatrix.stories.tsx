@@ -13,6 +13,7 @@ const ORDER: RowActivity[] = [
   'approval',
   'question',
   'observer',
+  'limited',
   'error',
   'finished',
   'stopped',
@@ -127,9 +128,14 @@ const GROUPS: {
   },
   {
     name: 'Needs a look',
-    hint: 'Red failed, green replied',
+    hint: 'Amber is at its limit, red failed, green replied',
     tone: 'linear-gradient(90deg, var(--destructive) 50%, var(--success) 50%)',
     states: [
+      {
+        activity: 'limited',
+        name: 'At its limit',
+        when: 'The plan is used up until its limit resets',
+      },
       { activity: 'error', name: 'Error', when: 'The last turn failed' },
       {
         activity: 'finished',

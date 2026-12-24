@@ -89,6 +89,12 @@ export type SessionMeta = {
   status: SessionStatus
   status_reason?: string
   /**
+   * Why the last turn failed, as a code (`llm.usage_limit`, with the limit's
+   * reset when the provider said it). Only on `error`; absent from an older
+   * session-manager or harness.
+   */
+  status_failure?: { code: string; resets_at_ms?: number }
+  /**
    * Who the session is for. Absent from a session-manager that predates
    * kinds — read it as `user`.
    */
@@ -188,6 +194,8 @@ export type StatusChangedEvent = {
   status: SessionStatus
   previous_status: SessionStatus
   status_reason?: string
+  /** `SessionMeta.status_failure` after this change. */
+  status_failure?: SessionMeta['status_failure']
   timestamp: number
 }
 
