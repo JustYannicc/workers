@@ -6,6 +6,7 @@
  * MIT License, Copyright (c) 2026 T3 Tools Inc.; see ade/NOTICE.
  */
 import type { KeyboardEvent, RefObject } from 'react'
+import { matchesKeybinding } from '@/lib/keybindings/registry'
 import type { ProviderInstanceId } from './lib/types'
 import { parseModelPickerModelKey } from './modelPickerKeys'
 
@@ -76,6 +77,8 @@ export function pickerSearchKeys(input: {
       input.onActivate(highlighted, event.shiftKey)
       return
     }
+    // The palette's key gets through everywhere in the console.
+    if (matchesKeybinding('palette.toggle', event.nativeEvent)) return
     event.stopPropagation()
   }
 }

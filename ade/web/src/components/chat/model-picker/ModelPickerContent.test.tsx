@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { BUILT_IN_HARNESS, type HarnessEntry } from '@/lib/harnesses'
+import { shortcutPlatform } from '@/lib/keybindings/bindings'
 import { providerInstanceEntry } from './lib/instances'
 import type { ModelPick, ModelPickerContentProps } from './lib/picker-props'
 import { ModelPickerContent } from './ModelPickerContent'
@@ -323,5 +324,17 @@ describe('search and keys', () => {
     expect(onClose).not.toHaveBeenCalled()
     await press('Escape')
     expect(onClose).toHaveBeenCalled()
+  })
+  it('keeps typed keys to itself, but not the palette’s', async () => {
+    await open()
+    const heard = vi.fn()
+    document.addEventListener('keydown', heard)
+    search().focus()
+    await press('k')
+    expect(heard).not.toHaveBeenCalled()
+    const mac = shortcutPlatform() === 'mac'
+    await press('k', { metaKey: mac, ctrlKey: !mac })
+    expect(heard).toHaveBeenCalledTimes(1)
+    document.removeEventListener('keydown', heard)
   })
 })
