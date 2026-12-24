@@ -71,6 +71,8 @@ function open(relPath: string, file: object, more: Props = {}, windowed?: object
     toggle: () => find(pane.result, (p) => p.label === 'Show source' || p.label === 'Show preview'),
     goto: () => find(pane.result, (p) => p.className === 'shui-goto'),
     again: (next: Props) => pane.rerender({ ...props, ...next }),
+    leave: () => pane.unmount(),
+    save: () => (pane.result as { props: { onKeyDown: (event: object) => void } }).props.onKeyDown({ key: 's', ctrlKey: true, metaKey: true, altKey: false, shiftKey: false, preventDefault: () => {} }),
   }
 }
 
@@ -100,6 +102,113 @@ describe('a file with a preview in the editor', () => {
     ;(table.toggle()?.onClick as () => void)()
     expect(table.preview()).toMatchObject({ contents: 'a\n1\n' })
     expect(table.cache.get('a.csv')).toMatchObject({ draft: 'a\n1\n', savedContent: 'a\n' })
+  })
+
+  it('opens a file of plain text in the editor, whatever its name says', async () => {
+    const text = 'version https://git-lfs.github.com/spec/v1'
+    const read = vi.fn(async (id: string, _input: object) =>
+      id === 'coder::read-file'
+        ? { content: text, size: text.length, is_utf8: true, revision: 'r1' }
+        : { size: text.length, offset: 0, length: text.length, content: btoa(text), mtime: 1, eof: true },
+    )
+    const film = open('a.mp4', {}, { host: { iii: { call: read } } })
+    await vi.waitFor(() => expect(film.editor()).toMatchObject({ value: text, readOnly: false }))
+  })
+
+  it('reads a file again that changed while it played, once its tab comes back', async () => {
+    const bytes = '\0\0ftyp'
+    const read = vi.fn(async () => ({ size: 6, offset: 0, length: 6, content: btoa(bytes), mtime: 1, eof: true }))
+    const film = open('a.mp4', {}, { host: { iii: { call: read } } })
+    await vi.waitFor(() => expect(film.cache.get('a.mp4')?.file?.url).toBe('blob:x'))
+    const entry = film.cache.get('a.mp4')
+    if (entry) Object.assign(entry, { stale: true, previewState: { place: { playing: true } } })
+    film.again({ cacheEpoch: 1 })
+    expect(read).toHaveBeenCalledTimes(1)
+    if (entry?.previewState) entry.previewState.place = { playing: false }
+    film.again({ cacheEpoch: 2 })
+    await vi.waitFor(() => expect(film.cache.get('a.mp4')?.stale).toBeUndefined())
+    expect(read).toHaveBeenCalledTimes(2)
+  })
+
+  it('saves nothing over a file that changed underneath', async () => {
+    const write = vi.fn()
+    const call = vi.fn(async (id: string, input: Props) => {
+      if (id !== 'coder::read-file') {
+        write(input)
+        return { results: [{ success: false, error: { code: 'C409', message: 'the file changed' } }] }
+      }
+      return text('pointer')
+    })
+    const file = open('a.txt', {}, { host: { iii: { call } } })
+    await vi.waitFor(() => expect(file.editor()).not.toBeNull())
+    ;(file.editor()?.onChange as (next: string) => void)('mine')
+    file.save()
+    await vi.waitFor(() => expect(write).toHaveBeenCalledTimes(1))
+    expect(JSON.stringify(write.mock.calls[0])).toContain('"r1"')
+    expect(file.cache.get('a.txt')).toMatchObject({ draft: 'mine', savedContent: 'pointer' })
+  })
+
+  it('opens a file that is written faster than it is read, and asks for it once more', async () => {
+    const waiting: (() => void)[] = []
+    let line = 0
+    const read = vi.fn(async () => {
+      const file = text(`line ${line}`)
+      await new Promise<void>((done) => waiting.push(done))
+      return file
+    })
+    const onOutdated = vi.fn()
+    const log = open('app.log', {}, { host: { iii: { call: read } }, onOutdated })
+    for (line = 1; line <= 3; line++) log.again({ cacheEpoch: line })
+    expect(read).toHaveBeenCalledTimes(1)
+    waiting.shift()?.()
+    await vi.waitFor(() => expect(log.editor()).toMatchObject({ value: 'line 0' }))
+    expect(onOutdated.mock.calls).toEqual([['app.log']])
+  })
+
+  it('tries a file again that did not open, when it is written, also while it was read', async () => {
+    const answers: (object | Error)[] = [new Error('timeout'), new Error('timeout'), text('there')]
+    const waiting: (() => void)[] = []
+    const read = vi.fn(async () => {
+      await new Promise<void>((done) => waiting.push(done))
+      const answer = answers.shift()
+      if (answer instanceof Error) throw answer
+      return answer
+    })
+    const settle = async () => {
+      waiting.shift()?.()
+      await new Promise((done) => setTimeout(done, 0))
+    }
+    const file = open('plan.txt', {}, { host: { iii: { call: read } } })
+    await settle()
+    expect(read).toHaveBeenCalledTimes(1)
+    file.again({ cacheEpoch: 1 })
+    expect(read).toHaveBeenCalledTimes(2)
+    file.again({ cacheEpoch: 2 })
+    await settle()
+    expect(read).toHaveBeenCalledTimes(3)
+    await settle()
+    expect(file.editor()).toMatchObject({ value: 'there' })
+  })
+
+  it('stops reading a file when its tab is left', async () => {
+    const waiting: (() => void)[] = []
+    const read = vi.fn((_id: string, { offset }: { offset: number }) =>
+      new Promise((done) => {
+        waiting.push(() => done({ size: 10 * 1024 * 1024, offset, length: 1024 * 1024, content: 'AAAA', mtime: 1, eof: false }))
+      }),
+    )
+    const settle = async () => {
+      for (const go of waiting.splice(0)) go()
+      await new Promise((done) => setTimeout(done, 0))
+    }
+    const film = open('a.mp4', {}, { host: { iii: { call: read } } })
+    await settle()
+    expect(read).toHaveBeenCalledTimes(3)
+    film.leave()
+    await settle()
+    await settle()
+    expect(read).toHaveBeenCalledTimes(3)
+    expect(film.cache.size).toBe(0)
   })
 
   it('goes to the source for a link to a line, and for go to line', async () => {
