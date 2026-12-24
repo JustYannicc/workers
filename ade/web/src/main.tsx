@@ -16,10 +16,10 @@ import { ConsoleDateTime } from '@/hooks/use-console-date-time'
 import {
   normalizeLegacyControlPlaneHash,
   replaceHash,
-  routeFromHash,
-  standaloneRouteFromHash,
+  shellForHash,
 } from '@/hooks/use-hash-route'
 import { sideChatsLeftByClosedTabs } from '@/lib/chat-aside'
+import { chatWindowSession } from '@/lib/chat-window-identity'
 import { buildConsoleApi } from '@/lib/console-api'
 import { installRandomUUIDPolyfill } from '@/lib/crypto-polyfill'
 import { getIiiClient } from '@/lib/iii-client'
@@ -28,6 +28,7 @@ import { registerServiceWorker } from '@/lib/register-service-worker'
 import { reloadOnStaleChunk } from '@/lib/reload-on-stale-chunk'
 import { initTelemetry } from '@/lib/telemetry'
 import { setUiAssetsStatus } from '@/lib/ui-slots'
+import { deepLinkScreen } from '@/lib/workspace-tabs'
 import { App } from './App'
 import './index.css'
 import { Standalone } from './Standalone'
@@ -99,12 +100,17 @@ const root = document.getElementById('root')
 if (!root) throw new Error('missing #root container')
 
 // `#/worker/<scope>` and `#/traces` boot the standalone shell — one surface,
-// no workspace — instead of the app. The two never share a document:
-// crossing that line by hash reloads into the other. Settings are the one
-// hash both shells own (`#/configuration…` opens the overlay in place).
+// no workspace — instead of the app, and `#/chat/<id>` the app around one
+// chat. They never share a document: crossing a line by hash reloads into the
+// other. Settings are the one hash every shell owns (`#/configuration…` opens
+// the overlay in place).
 const migratedHash = normalizeLegacyControlPlaneHash(window.location.hash)
 if (migratedHash) replaceHash(migratedHash)
-const standalone = standaloneRouteFromHash(window.location.hash) !== null
+const chatWindow = chatWindowSession()
+const shell =
+  chatWindow === null
+    ? (shellForHash(window.location.hash) ?? 'app')
+    : `chat:${chatWindow}`
 window.addEventListener('hashchange', () => {
   let hash = window.location.hash
   const migrated = normalizeLegacyControlPlaneHash(hash)
@@ -112,13 +118,13 @@ window.addEventListener('hashchange', () => {
     replaceHash(migrated)
     hash = migrated
   }
-  const now = standaloneRouteFromHash(hash) !== null
-  const crosses = standalone
-    ? !now && routeFromHash(hash) !== 'configuration'
-    : now
-  if (crosses) window.location.reload()
+  // A deep link in a chat's window is a command, not a new address: App opens
+  // the screen, in the main window if there is one.
+  if (chatWindow !== null && deepLinkScreen(hash) !== null) return
+  const now = shellForHash(hash)
+  if (now !== null && now !== shell) window.location.reload()
 })
-const Root = standalone ? Standalone : App
+const Root = shell === 'standalone' ? Standalone : App
 
 // Agentation's annotation toolbar, in dev builds only (the import is dropped
 // from production). Annotations sync to the agentation MCP server on 4747
