@@ -164,6 +164,31 @@ pub(crate) fn opening_prompt(
     prompt
 }
 
+/// The session that starts.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct SessionInput {
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    /// The folder the session works in, when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub working_directory: Option<String>,
+}
+
+/// `harness::hook::on-post-session-start` input.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PostSessionStartInput {
+    #[serde(flatten)]
+    pub turn: HookTurn,
+    pub session: SessionInput,
+    /// The spawning call, on a sub-agent's turn; as `harness::on-turn-completed` reports it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<crate::types::turn::ParentLink>,
+    /// The session this turn's session is displayed under; as `harness::on-turn-completed` reports it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_session_id: Option<String>,
+}
+
 /// What generation is about to send.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct GenerateInput {

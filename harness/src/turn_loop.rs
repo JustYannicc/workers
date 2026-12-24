@@ -1149,6 +1149,22 @@ async fn generate_step(
     } else {
         None
     };
+    // A partial path starts at a compaction, which can also come before the
+    // first reply (refused turns, then /compact): the whole path tells.
+    let session_starts = deps.hooks.judges(
+        crate::hooks::HookPoint::PostSessionStart,
+        &record.session_id,
+    ) && crate::window::session_starts(&entries)
+        && (!partial_path
+            || crate::window::session_starts(&session.messages(&record.session_id, true).await?));
+    let session_start = if session_starts {
+        let asked = Box::pin(deps.hooks.run_post_session_start(&record, payload.step));
+        // Stopped: the check before the request ends the turn.
+        let told = unless_stopped(deps, &record.turn_id, asked).await;
+        crate::window::session_start_text(&told.unwrap_or_default())
+    } else {
+        None
+    };
     let step_notices: Vec<(&'static str, Value)> = [
         (REGISTRY_CHANGED_NOTICE_KIND, registry_changed),
         (PRELOADED_STALE_NOTICE_KIND, preloaded_stale),
@@ -1162,6 +1178,7 @@ async fn generate_step(
             summary_notice,
         ),
         (crate::todo::NOTICE_KIND, todo_notice),
+        (crate::window::SESSION_START_NOTICE_KIND, session_start),
     ]
     .into_iter()
     .filter_map(|(kind, notice)| Some((kind, notice_message(notice?))))

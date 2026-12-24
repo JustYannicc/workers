@@ -82,7 +82,7 @@ pub struct HookChainOutcome {
     /// on-pre-generate: the system prompt, when a hook changed it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system_prompt: Option<String>,
-    /// on-pre-generate: messages appended by the chain.
+    /// on-post-session-start, on-pre-generate, on-post-call-batch: messages for the model.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub append_messages: Vec<Value>,
     /// Capture mode only: the trusted Memory source of each appended message.
@@ -191,7 +191,10 @@ impl HookRegistry {
         // Memory's header must match what its turn-end does with
         // `harness::on-turn-completed`: the same fields from the same record.
         // A validator of a sub-agent's result selects by them.
-        if matches!(point, HookPoint::PreGenerate | HookPoint::PostTurn) {
+        if matches!(
+            point,
+            HookPoint::PostSessionStart | HookPoint::PreGenerate | HookPoint::PostTurn
+        ) {
             crate::events::put_parent(
                 &mut v,
                 record.parent.as_ref(),
@@ -315,6 +318,25 @@ impl HookRegistry {
         let mut input = self.envelope(HookPoint::PreTurn, record, step);
         input["prompt"] = json!(prompt);
         self.gate(HookPoint::PreTurn, input).await
+    }
+
+    /// `post_session_start`: the messages for the model. It stops nothing.
+    pub(crate) async fn run_post_session_start(
+        &self,
+        record: &TurnRecord,
+        step: u64,
+    ) -> Vec<Value> {
+        let point = HookPoint::PostSessionStart;
+        let mut input = self.envelope(point, record, step);
+        input["session"] = json!(super::SessionInput {
+            model: record.options.model.clone(),
+            provider: record.options.provider.clone(),
+            working_directory: record.options.filesystem_root().map(str::to_string),
+        });
+        self.call_point(point, input)
+            .await
+            .map(|outcome| outcome.append_messages)
+            .unwrap_or_default()
     }
 
     /// `post_call_batch`: `Ok` with the messages for the model and the
@@ -1034,6 +1056,7 @@ pub(crate) async fn run_chain(
         HookPoint::PreTurn | HookPoint::PreTaskCreate | HookPoint::PreTaskComplete => {
             chain_gate(invoker, &bindings, input).await
         }
+        HookPoint::PostSessionStart => chain_post_session_start(invoker, &bindings, input).await,
         HookPoint::PreGenerate => chain_pre_generate(invoker, &bindings, input).await,
         HookPoint::PostGenerate => {
             for binding in &bindings {
@@ -1072,6 +1095,21 @@ fn concerns(binding: &HookBinding, calls: &[(&str, &str)]) -> bool {
     calls
         .iter()
         .any(|(namespace, function_id)| functions_match(binding, namespace, function_id))
+}
+
+async fn chain_post_session_start(
+    invoker: &dyn HookInvoker,
+    bindings: &[HookBinding],
+    input: Value,
+) -> HookChainOutcome {
+    let mut outcome = HookChainOutcome::default();
+    for binding in bindings {
+        // The session has started: nothing to deny or hold.
+        if let HookOutcome::Continue(m) = invoke(invoker, binding, input.clone()).await {
+            outcome.append_messages.extend(m.append_messages);
+        }
+    }
+    outcome
 }
 
 async fn chain_post_call_batch(

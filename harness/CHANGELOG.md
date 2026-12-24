@@ -11,6 +11,9 @@
 
 ### Added
 
+- **A hook at a session's start.** `harness::hook::on-post-session-start` runs
+  before the model is asked for the first time and may tell it something that
+  stays in the conversation: the open tickets, the state of the build.
 - **A hook before a sub-agent starts, and one that knows whose it is at the
   end.** `harness::hook::on-pre-subagent` may refuse a sub-agent or add to its
   task. `on-post-turn` now names the parent (`parent` if a turn spawned the

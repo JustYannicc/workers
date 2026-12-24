@@ -391,11 +391,15 @@ fn hook_inputs_validate_against_their_published_formats() {
     let call = json!({ "id": "c_1", "function_id": "shell::run", "namespace": "laptop",
         "implicit_namespace": "default", "arguments": { "cmd": "ls" } });
     let task = json!({ "label": "ship", "status": "completed" });
-    let cases: [(HookPoint, Value); 11] = [
+    let cases: [(HookPoint, Value); 12] = [
         (
             HookPoint::PreTurn,
             json!({ "prompt": [{ "entry_id": "e_1", "text": "hi", "origin": { "notification": true },
                 "attachments": [{ "id": "a_1", "name": "a.pdf", "mime": "application/pdf" }] }] }),
+        ),
+        (
+            HookPoint::PostSessionStart,
+            json!({ "session": { "model": "m", "working_directory": "/work/p" } }),
         ),
         (
             HookPoint::PreGenerate,

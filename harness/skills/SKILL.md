@@ -411,7 +411,8 @@ See `architecture/reactive-observers.md` for the full payload.
 
 The harness hosts synchronous, in-path hook functions (`harness::hooks::list` names each with what an
 observer may answer):
-`harness::hook::on-pre-turn`, `harness::hook::on-pre-generate`,
+`harness::hook::on-pre-turn`, `harness::hook::on-post-session-start`,
+`harness::hook::on-pre-generate`,
 `harness::hook::on-post-generate`, `harness::hook::on-pre-call`,
 `harness::hook::on-post-call`, `harness::hook::on-post-call-batch`,
 `harness::hook::on-pre-subagent`, `harness::hook::on-pre-task-create`,

@@ -1707,7 +1707,10 @@ async fn pre_generate_input_carries_the_turns_parent() {
     assert_eq!(input["parent_session_id"], json!("s_root"));
 
     for point in HookPoint::all() {
-        if matches!(point, HookPoint::PreGenerate | HookPoint::PostTurn) {
+        if matches!(
+            point,
+            HookPoint::PostSessionStart | HookPoint::PreGenerate | HookPoint::PostTurn
+        ) {
             let input = stack.deps.hooks.envelope(point, &child, 0);
             assert_eq!(input["parent_session_id"], json!("s_root"), "{point:?}");
             continue;

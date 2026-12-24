@@ -11,12 +11,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{
-    PostCallBatchInput, PostCallInput, PostGenerateInput, PostTurnInput, PreCallInput,
-    PreCompactInput, PreGenerateInput, PreSubagentInput, PreTaskInput, PreTurnInput,
+    PostCallBatchInput, PostCallInput, PostGenerateInput, PostSessionStartInput, PostTurnInput,
+    PreCallInput, PreCompactInput, PreGenerateInput, PreSubagentInput, PreTaskInput, PreTurnInput,
 };
 use crate::surface::schema_value;
 
 pub const ON_PRE_TURN_FN: &str = "harness::hook::on-pre-turn";
+pub const ON_POST_SESSION_START_FN: &str = "harness::hook::on-post-session-start";
 pub const ON_PRE_GENERATE_FN: &str = "harness::hook::on-pre-generate";
 pub const ON_POST_GENERATE_FN: &str = "harness::hook::on-post-generate";
 pub const ON_PRE_CALL_FN: &str = "harness::hook::on-pre-call";
@@ -81,6 +82,14 @@ hook_points! {
         fail_closed: true,
         description: "Synchronous hook: first step of a turn, before any model spend. May veto. Observe it with args { sessions?, priority?, timeout_ms?, on_error? }. Each matching observer's target is called with the hook input { point, session_id, turn_id, step, depth, own_namespace, metadata?, agent_id? } plus `prompt`, the messages the turn opens with [{ entry_id, text, attachments?: [{ id?, name?, mime }], origin? }], and answers { decision, reason?, mutations?, annotations? }; the harness gets back the merged outcome { decision, reason? }.",
         input_format: schema_value::<PreTurnInput>,
+    },
+    PostSessionStart => HookSpec {
+        function_id: ON_POST_SESSION_START_FN,
+        name: "post_session_start",
+        answers: &[HookAnswer::Mutate],
+        fail_closed: false,
+        description: "Synchronous hook: at a session's start, before the model is asked for the first time, after on-pre-turn let the turn begin; a sub-agent's session starts too. Must be safe to repeat: a turn that ended before the model was asked, or a step delivered again, may ask it once more. May tell the model something with mutations.append_messages: its text, at most 10,000 characters from all hooks together, stays in the conversation, marked as a hook's. A deny is ignored; on-pre-turn can stop the turn. Not called for a copy of a conversation that contains a reply, nor for a session in another harness. Each matching observer's target is called with the hook input plus `session` { model, provider?, working_directory? }, and on a sub-agent's turn `parent` / `parent_session_id` as harness::on-turn-completed reports them; the harness gets back the merged outcome { decision, append_messages? }.",
+        input_format: schema_value::<PostSessionStartInput>,
     },
     PreGenerate => HookSpec {
         function_id: ON_PRE_GENERATE_FN,

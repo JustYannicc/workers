@@ -107,6 +107,10 @@ impl Store {
                 let prompt = data["generate"]["system_prompt"].as_str().unwrap();
                 Ok(json!({"mutations": {"system_prompt": format!("{prompt}\n\n{DYNAMIC}")}}))
             }
+            "test::session-start" => Ok(json!({"mutations": {"append_messages": [
+                {"role": "user", "content": [{"type": "text", "text": ""}]},
+                {"role": "user", "content": [{"type": "text", "text": "The build is red."}]}
+            ]}})),
             "test::refuse" => Ok(match data["prompt"][0]["text"].as_str() {
                 Some(text) if text.contains("release") => {
                     json!({"decision": "deny", "reason": "No releases on Friday."})
@@ -437,4 +441,60 @@ async fn the_pre_turn_hook_reads_every_message_nothing_answered_yet() {
     assert_eq!(error["custom"]["data"]["code"], "harness.pre_turn_denied");
     let detail = error["custom"]["data"]["detail"].as_str().unwrap();
     assert!(detail.contains("No releases on Friday."), "{detail}");
+}
+
+/// The hook for a session's start is asked once: not by a step delivered
+/// again, not by the next turn. What it says is sent and stays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_starts_once_and_the_model_reads_what_its_hook_says() {
+    let stack = Stack::new().await;
+    let point = harness::hooks::HookPoint::PostSessionStart;
+    stack
+        .bind_point(point, "start", "test::session-start", json!({}), json!({}))
+        .await;
+    let asked = || {
+        let store = stack.store.lock().unwrap();
+        let inputs = store
+            .calls
+            .iter()
+            .filter(|(f, _)| f == "test::session-start");
+        inputs.map(|(_, input)| input.clone()).collect::<Vec<_>>()
+    };
+    let told = || {
+        let store = stack.store.lock().unwrap();
+        let notices = store.messages.iter().filter(|entry| {
+            entry["custom"]["data"]["kind"] == harness::window::SESSION_START_NOTICE_KIND
+        });
+        notices
+            .map(|n| n["custom"]["data"]["text"].clone())
+            .collect::<Vec<_>>()
+    };
+
+    stack.send("first").await;
+    let (_, counted) = stack.step().await;
+    let sent = counted["messages"].to_string();
+    assert!(sent.contains("The build is red."), "{sent}");
+    let inputs = asked();
+    assert_eq!(inputs.len(), 1);
+    assert_eq!(inputs[0]["point"], "post_session_start");
+    assert_eq!(inputs[0]["session"]["model"], "fake", "{}", inputs[0]);
+    let note = "NOTE from a hook at the session's start, not from the person:\nThe build is red.";
+    assert_eq!(told(), [note]);
+
+    stack.run_step().await;
+    {
+        let mut store = stack.store.lock().unwrap();
+        let key = ("harness_turn".to_string(), "s".to_string());
+        store.state.get_mut(&key).unwrap()["status"] = json!("completed");
+    }
+    stack.send("second").await;
+    let mark = stack.run_step().await;
+    assert!(
+        stack.store.lock().unwrap().calls[mark..]
+            .iter()
+            .any(|(function, _)| function == "context::assemble"),
+        "the second turn gets past the hook's place"
+    );
+    assert_eq!(asked().len(), 1, "a session starts once");
+    assert_eq!(told(), [note]);
 }
