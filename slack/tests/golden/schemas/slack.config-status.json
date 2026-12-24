@@ -178,6 +178,13 @@
         "description": "True when every configured Slack token (bot and user, in every workspace) authenticates.",
         "type": "boolean"
       },
+      "search_problems": {
+        "description": "Why an observer of `slack::on-message` that asks for messages for the person (`input.for_me`), or for what one person writes, hears nothing.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
       "secret_errors": {
         "description": "One actionable reason per configured `secret://` token field that does not resolve (names the field and the secret, never a value).",
         "items": {

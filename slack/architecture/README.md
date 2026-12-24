@@ -26,6 +26,7 @@ Two surfaces in one worker:
 | `stream.rs` | native `chat.startStream`/`appendStream`/`stopStream` (+ `chat.update` fallback) |
 | `kv.rs` | thread↔session mapping, pending context buffer, approval callbacks (state) |
 | `ingress.rs` | observe `http::on-request` for the events + interactions routes per config; dispose on disable |
+| `messages/*` | `slack::on-message`: `parse` (one message of Slack's as the event), `own` (who the tokens are), `reading` and `look` (what to ask next, what is new), `search` (what is for the person, what one person writes), `pace` (Slack's rate limits), `poll` (the loop), `ask` (one read, with `Retry-After`) |
 | `surface.rs` | typed function catalog for golden schema tests |
 
 See [`internals.md`](internals.md) for the request/turn/stream flows and

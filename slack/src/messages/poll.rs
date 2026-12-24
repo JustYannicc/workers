@@ -1,0 +1,428 @@
+//! Reads the conversations somebody asks about, for an engine Slack's events
+//! cannot reach. Nothing is read that no observer names. What is for the person
+//! behind the user token, and what one person writes, Slack's search finds.
+//!
+//! Each [`step`] makes at most one request per method and workspace, when its
+//! [`Pace`] allows one, for whichever conversation has waited longest.
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+use super::ask::{Refusal, ask};
+use super::look::{Look, text};
+use super::pace::Pace;
+use super::parse::Context;
+use super::reading::{BESIDE_EVENTS, HISTORY, INTERVAL, Job, Place, REPLIES, Reading, distance};
+use super::{MessageArrived, ON_MESSAGE_FN, arrived};
+use crate::clients::slack::{Route, credentials};
+use crate::config::WorkerConfig;
+use crate::deps::Deps;
+use crate::httpio::now_unix;
+
+const TICK: Duration = Duration::from_secs(1);
+
+#[derive(Default)]
+pub struct Poll {
+    pub readings: HashMap<Place, Reading>,
+    paces: HashMap<(String, &'static str), Pace>,
+}
+
+/// Now, as Slack writes it.
+pub fn slack_now() -> String {
+    format!("{}.000000", now_unix())
+}
+
+/// The places the observers of `slack::on-message` name in their filters, each
+/// read from when the first of them was added.
+fn observed(deps: &Deps, cfg: &WorkerConfig) -> BTreeMap<Place, Look> {
+    let mut wanted: BTreeMap<Place, Look> = BTreeMap::new();
+    for observer in deps.iii.observers(ON_MESSAGE_FN) {
+        let since = deps.messages.observed_since(observer.id());
+        for place in places(observer.filters(), cfg) {
+            let look = wanted.entry(place).or_insert_with(|| Look::from(&since));
+            if since < look.since {
+                *look = Look::from(&since);
+            }
+        }
+    }
+    wanted
+}
+
+/// iii keeps a filter as `{"$and": [{"input.channel": {"$eq": "C1"}}, …]}`.
+/// Only what is required at the top names a place.
+fn places(filters: &Value, cfg: &WorkerConfig) -> Vec<Place> {
+    let values = |path: &str| -> Vec<Value> {
+        let clauses = filters["$and"].as_array().into_iter().flatten();
+        clauses
+            .filter_map(|clause| clause.get(path))
+            .flat_map(|rule| {
+                let listed = rule["$in"].as_array().cloned().unwrap_or_default();
+                listed.into_iter().chain([rule["$eq"].clone()])
+            })
+            .filter(|value| !value.is_null())
+            .collect()
+    };
+    let named = |path: &str| -> Vec<String> {
+        let strings = values(path).into_iter();
+        strings
+            .filter_map(|value| value.as_str().map(str::to_string))
+            .collect()
+    };
+    let for_me = values("input.for_me") == [json!(true)];
+    let mut workspaces = named("input.workspace");
+    if workspaces.is_empty() {
+        workspaces.push(cfg.default_ws().name.to_string());
+    }
+    workspaces.retain(|name| cfg.workspace(Some(name)).is_ok_and(|ws| ws.name == name));
+    let threads = named("input.thread_ts");
+    let channels = named("input.channel");
+    let mut places = Vec::new();
+    for workspace in &workspaces {
+        if for_me {
+            places.push(Place::ForMe {
+                workspace: workspace.clone(),
+            });
+        } else if channels.is_empty() {
+            places.extend(named("input.user").into_iter().map(|user| Place::Person {
+                workspace: workspace.clone(),
+                user,
+            }));
+        }
+        for channel in &channels {
+            if threads.is_empty() {
+                places.push(Place::Channel {
+                    workspace: workspace.clone(),
+                    channel: channel.clone(),
+                });
+                continue;
+            }
+            places.extend(threads.iter().map(|thread_ts| Place::Thread {
+                workspace: workspace.clone(),
+                channel: channel.clone(),
+                thread_ts: thread_ts.clone(),
+            }));
+        }
+    }
+    places
+}
+
+pub async fn run(deps: Arc<Deps>) {
+    loop {
+        step(&deps, Instant::now()).await;
+        tokio::time::sleep(TICK).await;
+    }
+}
+
+/// Asks Slack what is due and announces what is new.
+pub async fn step(deps: &Deps, now: Instant) {
+    let wanted = observed(deps, &*deps.cfg().await);
+    for message in step_for(deps, wanted, now).await {
+        arrived(deps, &message).await;
+    }
+}
+
+/// Reads what is due of `wanted` and may be asked now; a place that is new is
+/// read from its [`Look`] on. Returns what is new, the oldest first.
+pub async fn step_for(
+    deps: &Deps,
+    mut wanted: BTreeMap<Place, Look>,
+    now: Instant,
+) -> Vec<MessageArrived> {
+    let cfg = deps.cfg().await;
+    let mut problems = Vec::new();
+    wanted.retain(|place, _| {
+        let missing = no_user_token(place, &cfg);
+        let readable = missing.is_none();
+        problems.extend(missing);
+        readable
+    });
+    let mut poll = deps.messages.poll.lock().await;
+    poll.readings.retain(|place, _| wanted.contains_key(place));
+    for (place, look) in wanted {
+        poll.readings
+            .entry(place)
+            .or_insert_with(|| Reading::new(look, now));
+    }
+    let mut found = Vec::new();
+    for (place, job) in poll.next_jobs(now) {
+        match poll.read(deps, &cfg, &place, &job, now).await {
+            Ok(new) => found.extend(new),
+            Err(e) => {
+                tracing::warn!(error = %e, ?place, "a Slack conversation was not read");
+                if let Some(reading) = poll.readings.get_mut(&place) {
+                    reading.failed(now, e.to_string());
+                }
+            }
+        }
+    }
+    problems.extend(poll.readings.iter().filter_map(|(place, reading)| {
+        let error = reading.last_error.as_deref();
+        search_failed(place, error?)
+    }));
+    problems.extend(poll.readings.iter().filter_map(|(place, reading)| {
+        let error = reading.unchecked.as_deref()?;
+        let scopes = match error.contains("missing_scope") {
+            true => " The user token needs the scopes channels:history, groups:history, im:history and mpim:history.",
+            false => "",
+        };
+        Some(format!(
+            "An answer in a thread in workspace {} was not told, because the thread could not be read to see whether you take part: {error}.{scopes}",
+            place.workspace()
+        ))
+    }));
+    deps.messages.note_problems(problems);
+    found.sort_by(|a, b| a.ts.cmp(&b.ts));
+    found
+}
+
+/// Slack's search takes a user token only. In words for a person, who sees them
+/// in `slack::config-status` and in the log.
+fn no_user_token(place: &Place, cfg: &WorkerConfig) -> Option<String> {
+    let ws = cfg.workspace(Some(place.workspace())).ok()?;
+    let field = ws.field("user_token");
+    match place {
+        _ if ws.has_user() => None,
+        Place::ForMe { .. } => Some(format!(
+            "{field} is not configured, so messages for you cannot be told apart: whoever observes slack::on-message with input.for_me hears nothing from workspace {}. Add your user token with the scope search:read.",
+            ws.name
+        )),
+        Place::Person { user, .. } => Some(format!(
+            "{field} is not configured, so what {user} writes in workspace {} is only heard of through Slack's events. Add a user token with the scope search:read.",
+            ws.name
+        )),
+        Place::Channel { .. } | Place::Thread { .. } => None,
+    }
+}
+
+fn search_failed(place: &Place, error: &str) -> Option<String> {
+    let what = match place {
+        Place::ForMe { .. } => "messages for you".to_string(),
+        Place::Person { user, .. } => format!("what {user} writes"),
+        Place::Channel { .. } | Place::Thread { .. } => return None,
+    };
+    let scope = match error.contains("missing_scope") {
+        true => " The user token needs the scope search:read.",
+        false => "",
+    };
+    Some(format!(
+        "Slack's search for {what} in workspace {} failed: {error}.{scope}",
+        place.workspace()
+    ))
+}
+
+impl Poll {
+    /// For each method and workspace that may be asked now, what has waited
+    /// longest.
+    fn next_jobs(&self, now: Instant) -> Vec<(Place, Job)> {
+        let mut first: HashMap<(&str, &str), (Instant, &Place, Job)> = HashMap::new();
+        for (place, reading) in &self.readings {
+            for (due, job) in reading.jobs(place, now) {
+                let key = (place.workspace(), job.method());
+                let pace = self.paces.get(&(key.0.to_string(), job.method()));
+                if pace.is_some_and(|pace| !pace.ready(now)) {
+                    continue;
+                }
+                match first.get(&key) {
+                    Some((earlier, other, _)) if (*earlier, *other) <= (due, place) => {}
+                    _ => {
+                        first.insert(key, (due, place, job));
+                    }
+                }
+            }
+        }
+        first
+            .into_values()
+            .map(|(_, place, job)| (place.clone(), job))
+            .collect()
+    }
+
+    async fn read(
+        &mut self,
+        deps: &Deps,
+        cfg: &WorkerConfig,
+        place: &Place,
+        job: &Job,
+        now: Instant,
+    ) -> Result<Vec<MessageArrived>, Refusal> {
+        let workspace = place.workspace();
+        let own = deps.messages.own.of(deps, cfg, workspace).await?;
+        let me = own.person.as_deref().unwrap_or_default();
+        if matches!(place, Place::ForMe { .. }) && me.is_empty() {
+            return Err(Refusal::Down(
+                "the user token did not say whose it is".into(),
+            ));
+        }
+        let key = |method: &'static str| (workspace.to_string(), method);
+        let slow = [HISTORY, REPLIES].into_iter().any(|method| {
+            let pace = self.paces.get(&key(method));
+            pace.is_some_and(|pace| pace.slow(now))
+        });
+        let Some(reading) = self.readings.get_mut(place) else {
+            return Ok(Vec::new());
+        };
+        let ws = cfg.workspace(Some(workspace)).map_err(Refusal::Down)?;
+        // A search and what lies beside its matches.
+        let searched = place.channel().is_none();
+        let use_user_token = searched || reading.use_user_token || !ws.has_bot();
+        let route = Route {
+            workspace: Some(workspace.to_string()),
+            use_user_token,
+        };
+        let creds = credentials(deps, job.method(), &route)
+            .await
+            .map_err(|e| Refusal::Down(e.to_string()))?;
+        let pace = self
+            .paces
+            .entry(key(job.method()))
+            .or_insert_with(|| Pace::every(distance(job.method())));
+        pace.asked(now);
+        let params = reading.params(job, place, me);
+        let answer = match ask(deps, &creds, job.method(), &params).await {
+            Ok(answer) => answer,
+            Err(Refusal::Slower(wait)) => {
+                pace.refused(now, wait);
+                return Ok(Vec::new());
+            }
+            Err(refusal) if refusal.is_about_access() && !use_user_token && ws.has_user() => {
+                reading.use_user_token = true;
+                return Ok(Vec::new());
+            }
+            Err(refusal) => {
+                // The search itself goes on without it.
+                if let (Job::Beside(beside), Refusal::Refused(_)) = (job, &refusal) {
+                    tracing::debug!(error = %refusal, ?place, "nothing was read beside a match");
+                    reading.give_up(beside, &refusal);
+                    return Ok(Vec::new());
+                }
+                if refusal == Refusal::Refused("thread_not_found".into()) {
+                    if let Job::Thread(thread) = job {
+                        reading.look.owed.remove(thread);
+                        return Ok(Vec::new());
+                    }
+                    reading.gone = true;
+                }
+                return Err(refusal);
+            }
+        };
+        // The events come to the bot, so not where only the person is.
+        let events = ws.is_default && cfg.bridge_enabled() && !use_user_token;
+        let next = if events { BESIDE_EVENTS } else { INTERVAL };
+        let mut news = reading.take(job, place, &answer, now, next, me);
+        if slow {
+            // Room for the conversations somebody names.
+            reading.leave_out_extras();
+        }
+        news.sort_by(|a, b| text(&a.raw, "ts").cmp(&text(&b.raw, "ts")));
+        let context = Context {
+            cfg,
+            own: &own,
+            workspace,
+            use_user_token,
+            searched,
+        };
+        let beside = match job {
+            Job::Beside(beside) => Some(beside.channel.as_str()),
+            _ => None,
+        };
+        Ok(news
+            .iter()
+            .filter_map(|news| {
+                let named = || text(&news.raw["channel"], "id");
+                let channel = place.channel().or(beside).or_else(named)?;
+                context.message(channel, news)
+            })
+            .filter(|message| message.for_me || !matches!(place, Place::ForMe { .. }))
+            .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn channel(name: &str) -> Place {
+        Place::Channel {
+            workspace: "default".into(),
+            channel: name.into(),
+        }
+    }
+
+    fn cfg() -> WorkerConfig {
+        WorkerConfig {
+            bot_token: "xoxb-1".into(),
+            ..WorkerConfig::default()
+        }
+    }
+
+    #[test]
+    fn a_filter_names_the_conversations_to_read() {
+        let one = json!({ "$and": [{ "input.channel": { "$eq": "C1" } }, { "input.user": { "$eq": "U1" } }] });
+        assert_eq!(places(&one, &cfg()), [channel("C1")]);
+        let two = json!({ "$and": [{ "input.channel": { "$in": ["C1", "C2"] } }] });
+        assert_eq!(places(&two, &cfg()), [channel("C1"), channel("C2")]);
+        let thread = json!({ "$and": [{ "input.channel": { "$eq": "C1" } }, { "input.thread_ts": { "$eq": "10.1" } }] });
+        assert_eq!(
+            places(&thread, &cfg()),
+            [Place::Thread {
+                workspace: "default".into(),
+                channel: "C1".into(),
+                thread_ts: "10.1".into()
+            }]
+        );
+        let person = json!({ "$and": [{ "input.user": { "$eq": "U1" } }] });
+        assert_eq!(
+            places(&person, &cfg()),
+            [Place::Person {
+                workspace: "default".into(),
+                user: "U1".into()
+            }]
+        );
+        for nothing in [
+            json!({}),
+            json!({ "$and": [{ "input.own": { "$eq": false } }] }),
+            json!({ "$and": [{ "input.for_me": { "$eq": false } }] }),
+            json!({ "$and": [{ "input.for_me": { "$in": [true, false] } }] }),
+            json!({ "$and": [{ "input.for_me": { "$ne": false } }] }),
+            json!({ "$and": [{ "input.channel": { "$ne": "C1" } }] }),
+            json!({ "$and": [{ "$not": { "$and": [{ "input.channel": { "$eq": "C1" } }] } }] }),
+            json!({ "$and": [{ "input.channel": { "$eq": "C1" } }, { "input.workspace": { "$eq": "nope" } }] }),
+        ] {
+            assert!(places(&nothing, &cfg()).is_empty(), "{nothing}");
+        }
+    }
+
+    #[test]
+    fn a_filter_on_for_me_asks_for_what_is_for_the_person() {
+        let mine = Place::ForMe {
+            workspace: "default".into(),
+        };
+        let any = json!({ "$and": [{ "input.for_me": { "$eq": true } }] });
+        assert_eq!(places(&any, &cfg()), std::slice::from_ref(&mine));
+        // One search finds them all, whoever writes.
+        let by = json!({ "$and": [{ "input.for_me": { "$eq": true } }, { "input.user": { "$eq": "U1" } }] });
+        assert_eq!(places(&by, &cfg()), std::slice::from_ref(&mine));
+        let there = json!({ "$and": [{ "input.for_me": { "$in": [true] } }, { "input.channel": { "$eq": "C1" } }] });
+        assert_eq!(places(&there, &cfg()), [mine, channel("C1")]);
+    }
+
+    #[test]
+    fn the_conversation_that_waited_longest_is_asked_first_and_one_at_a_time() {
+        let now = Instant::now();
+        let mut poll = Poll::default();
+        for (name, waited) in [("C1", 1), ("C2", 9), ("C3", 5)] {
+            let mut reading = Reading::new(Look::from("10.0"), now);
+            reading.due = now - Duration::from_secs(waited);
+            reading.not_before = reading.due;
+            poll.readings.insert(channel(name), reading);
+        }
+        assert_eq!(poll.next_jobs(now), [(channel("C2"), Job::Newest)]);
+        poll.paces
+            .entry(("default".into(), Job::Newest.method()))
+            .or_insert_with(|| Pace::every(distance(HISTORY)))
+            .asked(now);
+        assert!(poll.next_jobs(now).is_empty());
+    }
+}

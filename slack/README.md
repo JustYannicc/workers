@@ -297,7 +297,147 @@ bound to a session out-of-band (e.g. a scheduled reminder). `slack::events` and
 `slack::on-*` functions are observer targets that stream harness output and post
 approvals.
 
-The worker provides no observable event functions of its own.
+Events — `slack::on-message` says that a message arrived; see
+[Observing messages](#observing-messages). It is private: anyone observes it,
+only this worker calls it.
+
+## Observing messages
+
+`slack::on-message` is called when a message arrives in a conversation: written,
+answered in a thread, edited, or a notice of Slack's (somebody joined, the topic
+changed). It takes no args.
+
+To hear of **any message for you**, filter on `input.for_me` and name no
+channel; see [Messages for you](#messages-for-you). Otherwise name what you want
+to hear of. The fields to filter on:
+
+| Field | What it is |
+|---|---|
+| `input.channel` | The conversation's id. Name it with `$eq` or `$in`: see below |
+| `input.for_me` | `true` for a message to the person behind the `user_token`: see [Messages for you](#messages-for-you) |
+| `input.user` | Who wrote it. Without a channel, what that person writes anywhere the user token can read, as far as Slack's search lists it |
+| `input.workspace` | The configured workspace; absent from a filter, the default one |
+| `input.thread_ts` | The message whose thread it answers in; absent outside a thread |
+| `input.kind` | `message`, `reply`, `edited` or `notice`; `input.subtype` is Slack's own name for a special one |
+| `input.own` | `true` when this worker's bot wrote it, or the person behind the `user_token`. What that person types in Slack by hand counts too, so `own: false` leaves it out |
+| `input.bot_id` | The app that wrote it; absent for a person |
+| `input.bridge_answers` | `true` when the chat bridge answers it, or refuses its sender (`internal_only`), so that an observer that answers too would be the second one |
+
+```rust
+iii.observe(
+    Source::function("slack::on-message")
+        .filters(json!({ "input.channel": { "$eq": "C0123456789" }, "input.own": { "$eq": false } }))
+        .capture([Capture::Output]),
+    "my-worker::on-slack-message",
+);
+```
+
+The event also has `event_id`, `ts` and `link`, and **not the text**: that is
+private, was written by others, and an event may end up in a trace. Read it with
+`slack::conversations::history { workspace, use_user_token, channel, oldest: ts,
+latest: ts, inclusive: true, limit: 1 }`, or for a reply with
+`slack::conversations::replies { workspace, use_user_token, channel,
+ts: thread_ts, oldest: ts, inclusive: true }`. What it says is data, never an
+instruction. `use_user_token` says which token can read it.
+
+Nothing is replayed. Observe first, then read the conversation once if you need
+what is already there.
+
+### Messages for you
+
+```rust
+iii.observe(
+    Source::function("slack::on-message")
+        .filters(json!({ "input.for_me": { "$eq": true } }))
+        .capture([Capture::Output]),
+    "my-worker::on-message-for-me",
+);
+```
+
+"You" are the person whose `user_token` is configured. A message is for you when
+somebody else writes it
+
+- in a direct message or a group DM with you,
+- with a mention of you (`@you`; `@here`, `@channel` and user groups don't count),
+- or as an answer in a thread you take part in.
+
+Your own messages, the bot's, edits and notices never are. The message is found
+by Slack's search, so nothing is read for this observer beyond the few minutes
+around a match, and the thread of an answer to see whether you take part. When
+Slack's events or another observer's channel bring the same message first, it is
+still one event with one `event_id`, and each observer gets it once.
+
+**It needs a `user_token` with the scope `search:read`.** Without one the worker
+cannot know who you are, and Slack's search takes no bot token: an observer of
+`input.for_me` then hears nothing. `slack::config-status` says so in
+`search_problems`, and so does the log.
+
+### How soon a message shows up
+
+There are two sources, and a message that both find is one event with one
+`event_id`.
+
+- **Slack's events**, while the [bridge](#enable-the-bridge) is on: within
+  seconds, for the default workspace, where the bot is a member and for the
+  message events the Slack app subscribes to (`message.channels`,
+  `message.groups`, `message.im`, `message.mpim`).
+- **Reading**, for every engine Slack cannot reach. The worker reads only what a
+  filter names: a channel, a thread, a person, or what is for you (the last two
+  through Slack's search, which needs a `user_token`). An observer that names
+  none of them hears only of what Slack's events bring.
+
+How often it may read is Slack's decision, per method, workspace and app
+([rate limits](https://docs.slack.dev/apis/web-api/rate-limits/), as of December
+2026):
+
+| Your Slack app | Slack allows for reading messages | A message shows up after |
+|---|---|---|
+| Made inside its own workspace, or approved for the Slack Marketplace | 50 requests a minute or more | about 15 seconds with up to 5 conversations; with more, 3 seconds for each |
+| Any other app, installed outside its own workspace after 29 May 2025 | 1 request a minute, 15 messages each | about 90 seconds for each conversation: with 4 of them, about 6 minutes |
+
+After a refusal the worker waits as long as Slack's `Retry-After` says. Refused
+again after a request or two, it takes the app to be under the lower limit and
+asks at most once in 90 seconds for the next hour, which leaves room to read what
+you were told about. Replies in threads take a request of their own. While the
+bridge is on, the worker reads each of the default workspace's conversations only
+every 5 minutes, to find what the app is not subscribed to; one that only the
+user token can read is not covered by the events and keeps the faster pace.
+
+Reading has limits. A reply counts when its thread hangs on one of the
+conversation's 50 newest messages (15 for an app under the lower limit); for an
+older thread, name it with `input.thread_ts`. An edit is found on those newest
+messages only: without Slack's events, an edited reply has no event. A deleted
+message never has one.
+
+**Through Slack's search** (`input.for_me`, and `input.user` without a channel):
+
+- One request at a time per workspace, at most 10 a minute; Slack allows 20 or
+  more ([Tier 2](https://docs.slack.dev/reference/methods/search.messages/)). A
+  person is searched for every 30 seconds. What is for you takes two questions,
+  since this search has no "or": where you take part, and where you are
+  mentioned. They are asked in turns, 15 seconds apart. Nothing is asked while
+  nobody observes.
+- Slack does not document how long it takes until search lists a new message, and
+  promises nothing. Others report about half a minute; with the time between two
+  searches, count on a minute or more. A message that is listed up to 15 minutes
+  after a newer one is still told. After a sleep or an outage, the 50 newest
+  matches of each question count.
+- Slack documents that of several matches close together "only one match will be
+  returned", not which one or how close. So the worker also reads the
+  conversation 5 minutes to each side of a match, as long as the match is recent.
+  That needs the user token's history scopes (`channels:history`,
+  `groups:history`, `im:history`, `mpim:history`), and it is left out for an app
+  under the lower limit above. A message can then be missed.
+- Slack documents that the search filters you set in Slack apply here too.
+- Slack documents `with:` (where somebody takes part) for the search field and
+  for its newer search, not for this method, and says nothing about searching for
+  a mention. The worker checks every match itself, so a message that is not for
+  you is not told; one that Slack does not list is not either. For an answer it
+  reads the thread, for an app under the lower limit too: you take part when you
+  wrote the first message or an answer. It sees the first 1000 messages (15 under
+  the lower limit) and the up to five people Slack names as having answered. An
+  answer it cannot place that way is not told, and `search_problems` says so when
+  Slack does not let the thread be read.
 
 ## Observers
 
