@@ -200,39 +200,6 @@ struct WireModels {
     models: Vec<RouterSpeechModel>,
 }
 
-/// The SDK wraps handler errors in `invocation_failed`. As in the router's
-/// voice listing, recover a leading code only. Providers may follow it with
-/// an HTTP status and then a response body that quotes the request, so this is
-/// all of a failure that may be logged.
-fn speech_failure(code: &str, message: &str) -> String {
-    let mut reason = code;
-    let mut detail = message;
-    if code.eq_ignore_ascii_case("invocation_failed")
-        && let Some((prefix, rest)) = message
-            .strip_prefix("handler error: ")
-            .unwrap_or(message)
-            .split_once(':')
-        && let Some(name) = prefix
-            .strip_prefix("provider/")
-            .or_else(|| prefix.strip_prefix("router/"))
-        && name.starts_with(|c: char| c.is_ascii_lowercase())
-        && name.len() <= 64
-        && name
-            .bytes()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
-    {
-        reason = prefix;
-        detail = rest.trim_start();
-    }
-    if let Some(status) = detail.strip_prefix("HTTP ")
-        && let Some(status) = status.split(':').next()
-        && matches!(status.as_bytes(), [b'1'..=b'5', b'0'..=b'9', b'0'..=b'9'])
-    {
-        return format!("{reason}: HTTP {status}");
-    }
-    reason.to_string()
-}
-
 fn describe(err: &Error, function_id: &str) -> String {
     match err {
         Error::Remote { code, .. } if code.eq_ignore_ascii_case("function_not_found") => {
@@ -317,7 +284,7 @@ fn fault(error: &str) -> Fault {
 
 /// A failed call to a service, for the person. The code goes to the log.
 fn problem_of(side: Side, model: &str, function_id: &str, error: &Error) -> Problem {
-    let (reason, text) = match error {
+    let text = match error {
         Error::Remote { code, .. } if code.eq_ignore_ascii_case("function_not_found") => {
             tracing::warn!(function_id, "llm-router is not there, or too old");
             return Problem {
@@ -329,14 +296,9 @@ fn problem_of(side: Side, model: &str, function_id: &str, error: &Error) -> Prob
                 )
             };
         }
-        Error::Remote { code, message, .. } => {
-            (speech_failure(code, message), format!("{code}: {message}"))
-        }
-        Error::Handler(message) => (
-            speech_failure("invocation_failed", message),
-            message.clone(),
-        ),
-        _ => ("no code".to_string(), String::new()),
+        Error::Remote { code, message, .. } => format!("{code}: {message}"),
+        Error::Handler(message) => message.clone(),
+        _ => String::new(),
     };
     // Even a code-shaped token can repeat the recognizer prompt.
     let problem = Problem::service(side, service_of(model), fault(&text));
@@ -830,45 +792,8 @@ mod tests {
             assert_eq!(problem.code, "service_failed");
             assert!(!problem.to_string().contains("private"), "{problem}");
         }
-        assert_eq!(
-            speech_failure("INVALID_REQUEST", "Cannot read private words"),
-            "INVALID_REQUEST"
-        );
         let invalid = parse_speech(json!({"provider": ["private words"]})).unwrap_err();
         assert_eq!(invalid, "router::speak answered an unexpected shape");
-    }
-
-    #[test]
-    fn handler_refusals_keep_only_a_leading_reason_and_status() {
-        for (message, expected) in [
-            (
-                "handler error: provider/auth_expired: HTTP 401: private words",
-                "provider/auth_expired: HTTP 401",
-            ),
-            (
-                "provider/not_configured: private words",
-                "provider/not_configured",
-            ),
-            (
-                "handler error: router/no_speech_provider: private words",
-                "router/no_speech_provider",
-            ),
-            (
-                "provider/upstream: HTTP 5000: private words",
-                "provider/upstream",
-            ),
-            ("provider/private words: HTTP 401", "invocation_failed"),
-            (
-                "private words: provider/auth_expired: HTTP 401",
-                "invocation_failed",
-            ),
-        ] {
-            assert_eq!(speech_failure("invocation_failed", message), expected);
-        }
-        assert_eq!(
-            speech_failure("provider/rate_limited", "HTTP 429: private words"),
-            "provider/rate_limited: HTTP 429"
-        );
     }
 
     #[test]

@@ -2010,7 +2010,11 @@ pub(crate) mod tests {
                 start_secs: None,
                 end_secs: None,
             });
-            let events = session.settle(job.index, Pass::Heard("triple i".into()), &dictionary);
+            let events = session.settle(
+                job.index,
+                Pass::Heard("triple i".to_string().into()),
+                &dictionary,
+            );
             (session.output_function_id.clone(), events)
         };
         for event in events {
