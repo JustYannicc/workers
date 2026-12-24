@@ -55,7 +55,7 @@ pub struct SessionLink {
     pub parent_turn_id: Option<String>,
     /// The child's session status as listed (`working`, `done`, …).
     pub status: Option<String>,
-    pub title: Option<String>,
+    pub name: Option<String>,
     /// `metadata.read_only` is true: an agent's own sub-agent, which its
     /// worker answers for.
     pub read_only: bool,
@@ -65,7 +65,7 @@ pub struct SessionLink {
 struct LoadedSessionMeta {
     session_id: String,
     #[serde(default)]
-    title: Option<String>,
+    title: String,
     #[serde(default)]
     status: Option<String>,
     #[serde(default)]
@@ -195,26 +195,29 @@ impl SessionSummary {
             .filter(|value| !value.is_empty())
     }
 
-    /// A sub-agent's name: the title it was given since it started, by
-    /// itself or by a person, else the display name it was spawned with,
-    /// else its title.
     pub fn subagent_name(&self) -> Option<String> {
-        let title = Some(self.title.trim()).filter(|title| !title.is_empty());
-        let metadata = self.metadata.as_ref();
-        let get = |key: &str| metadata.and_then(|m| m.get(key));
-        let renamed = get("title_manual").and_then(Value::as_bool) == Some(true)
-            || get("title_by").and_then(Value::as_str) == Some("agent");
-        let display = get("subagent_display")
-            .and_then(|display| display.get("name"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|name| !name.is_empty());
-        title
-            .filter(|_| renamed)
-            .or(display)
-            .or(title)
-            .map(str::to_string)
+        subagent_name(&self.title, self.metadata.as_ref())
     }
+}
+
+/// A sub-agent's name: the title it was given since it started, by
+/// itself or by a person, else the display name it was spawned with,
+/// else its title.
+fn subagent_name(title: &str, metadata: Option<&serde_json::Map<String, Value>>) -> Option<String> {
+    let title = Some(title.trim()).filter(|title| !title.is_empty());
+    let get = |key: &str| metadata.and_then(|m| m.get(key));
+    let renamed = get("title_manual").and_then(Value::as_bool) == Some(true)
+        || get("title_by").and_then(Value::as_str) == Some("agent");
+    let display = get("subagent_display")
+        .and_then(|display| display.get("name"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|name| !name.is_empty());
+    title
+        .filter(|_| renamed)
+        .or(display)
+        .or(title)
+        .map(str::to_string)
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -678,7 +681,7 @@ impl SessionClient {
                         .and_then(Value::as_str)
                         .map(str::to_string),
                     status: meta.status,
-                    title: meta.title.filter(|title| !title.trim().is_empty()),
+                    name: subagent_name(&meta.title, Some(&metadata)),
                     read_only: metadata.get("read_only").and_then(Value::as_bool) == Some(true),
                 });
             }
