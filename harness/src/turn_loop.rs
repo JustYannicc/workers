@@ -3694,7 +3694,7 @@ pub(crate) async fn drain_these(
         else {
             continue;
         };
-        if crate::functions::withdraw::drop_withdrawn(deps, &row).await? {
+        if Box::pin(crate::functions::withdraw::drop_withdrawn(deps, &row)).await? {
             continue;
         }
         session

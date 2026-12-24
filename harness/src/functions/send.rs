@@ -769,7 +769,12 @@ async fn start_compaction(
     // sender's optimistic row becomes that notice.
     let _topology = deps.topology.lock().await;
     if req.idempotency_key.is_some() {
-        super::withdraw::refuse_withdrawn(deps, &session_id, &entry_id).await?;
+        Box::pin(super::withdraw::refuse_withdrawn(
+            deps,
+            &session_id,
+            &entry_id,
+        ))
+        .await?;
     }
     match deps.compactions.begin(&session_id, &compaction_id) {
         Some(running) => {
@@ -930,7 +935,10 @@ async fn start_with_delivery_lock(
     // After the turn: one that replaced another in between noted its keys first.
     if let (Some(session_id), Some(key)) = (&req.session_id, &req.idempotency_key) {
         let entry_id = ids::idem_user_entry_id(key);
-        super::withdraw::refuse_withdrawn(deps, session_id, &entry_id).await?;
+        Box::pin(super::withdraw::refuse_withdrawn(
+            deps, session_id, &entry_id,
+        ))
+        .await?;
     }
     let idempotent = match &req.idempotency_key {
         Some(key) => known_send(deps, key, req.session_id.as_deref(), prev.as_ref()).await?,
@@ -1883,7 +1891,10 @@ async fn try_enqueue(
         ));
     }
     if d.keyed {
-        super::withdraw::refuse_withdrawn(deps, session_id, &entry_id).await?;
+        Box::pin(super::withdraw::refuse_withdrawn(
+            deps, session_id, &entry_id,
+        ))
+        .await?;
     }
     let after_stop = |at| deps.cancels.later_than(at, existing.stopped_at);
     row.written_at = d.written_at.map(after_stop);
@@ -1954,7 +1965,9 @@ async fn try_enqueue(
             merged(r.turn_id)
         }
         // Taken back since: there is nothing to answer.
-        _ if d.keyed && super::withdraw::is_withdrawn(deps, session_id, &entry_id).await? => {
+        _ if d.keyed
+            && Box::pin(super::withdraw::is_withdrawn(deps, session_id, &entry_id)).await? =>
+        {
             merged(existing.turn_id)
         }
         _ => match seed_or_merge_queued(deps, cfg, session_id, options, &d).await {
@@ -2280,7 +2293,7 @@ pub(crate) async fn deliver(
                     check_hold(previous, &options)?;
                 }
                 if let Some(id) = d.entry_id.filter(|_| d.keyed) {
-                    super::withdraw::refuse_withdrawn(deps, session_id, id).await?;
+                    Box::pin(super::withdraw::refuse_withdrawn(deps, session_id, id)).await?;
                 }
                 if let Some(at) = held_first {
                     Box::pin(crate::held_queue::deliver_first(deps, session_id, at)).await?;
@@ -2305,7 +2318,10 @@ pub(crate) async fn deliver(
     let topology = deps.topology.lock().await;
     super::delete_session_tree::ensure_live(deps, session_id).await?;
     if d.keyed {
-        super::withdraw::refuse_withdrawn(deps, session_id, &entry_id).await?;
+        Box::pin(super::withdraw::refuse_withdrawn(
+            deps, session_id, &entry_id,
+        ))
+        .await?;
     }
     if let Some(at) = held_first {
         Box::pin(crate::held_queue::deliver_first(deps, session_id, at)).await?;
@@ -2811,7 +2827,10 @@ async fn known_send(
     };
     let goes_on = turn.is_some_and(|turn| !turn.status.is_terminal() || turn.continues);
     let turn_id = turn.map_or("", |turn| turn.turn_id.as_str());
-    super::withdraw::waiting_send(deps, session_id, &entry_id, turn_id, goes_on).await
+    Box::pin(super::withdraw::waiting_send(
+        deps, session_id, &entry_id, turn_id, goes_on,
+    ))
+    .await
 }
 
 pub(crate) fn validate_idempotency_session(

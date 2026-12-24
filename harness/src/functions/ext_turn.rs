@@ -467,7 +467,10 @@ pub async fn send(
     // The session lock is held from here on: no withdraw comes between.
     if let (Some(session_id), Some(key)) = (&req.session_id, &req.idempotency_key) {
         let entry_id = ids::idem_user_entry_id(key);
-        super::withdraw::refuse_withdrawn(deps, session_id, &entry_id).await?;
+        Box::pin(super::withdraw::refuse_withdrawn(
+            deps, session_id, &entry_id,
+        ))
+        .await?;
     }
     if let Some(key) = &req.idempotency_key
         && let Some(first) = known_send(deps, key, req.session_id.as_deref()).await?
@@ -956,8 +959,10 @@ async fn known_send(
     let goes_on = turn
         .as_ref()
         .is_some_and(|turn| turn.status == TurnStatus::Running || holds_queue(turn));
-    let waiting =
-        super::withdraw::waiting_send(deps, session_id, &entry_id, turn_id, goes_on).await?;
+    let waiting = Box::pin(super::withdraw::waiting_send(
+        deps, session_id, &entry_id, turn_id, goes_on,
+    ))
+    .await?;
     if waiting.is_some() {
         return Ok(waiting);
     }
@@ -1664,7 +1669,7 @@ async fn start_queued(
     // fails settles here and the next message goes on.
     while !queued.is_empty() {
         let row = queued.remove(0);
-        if super::withdraw::drop_withdrawn(deps, &row).await? {
+        if Box::pin(super::withdraw::drop_withdrawn(deps, &row)).await? {
             continue;
         }
         // Appended before the row goes, so a failed append keeps the message.
