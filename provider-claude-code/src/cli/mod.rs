@@ -26,6 +26,7 @@ pub mod in_use;
 pub mod inbox;
 mod js;
 pub mod labels;
+pub mod link;
 pub mod message;
 pub mod mirror;
 pub mod named;

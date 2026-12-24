@@ -1,0 +1,22 @@
+//! Claude Code over its input and output: the messages Anthropic's Agent SDK
+//! exchanges with the `claude` program, one JSON object per line. The other way
+//! to run a conversation beside the background sessions (`bg.rs`, `pane.rs`);
+//! nothing starts it yet.
+//!
+//! - `message.rs`: the lines, read and written.
+//! - `args.rs`: what `claude` is started with.
+//! - `trust.rs`: whether the person trusts the folder. Asked before every
+//!   start: Claude Code starts only in a folder the person trusts.
+//! - `connection.rs`: requests both ways, over any pair of streams.
+//! - `process.rs`: the program itself, from the start to the end of its group.
+//!
+//! The protocol is not promised to stay as it is. What this worker does not
+//! know is passed over, or refused when Claude Code waits for an answer, and a
+//! Claude Code that does not get through the handshake is an error of the
+//! start, so a conversation can stay with its background session.
+
+pub mod args;
+pub mod connection;
+pub mod message;
+pub mod process;
+pub mod trust;
