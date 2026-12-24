@@ -2581,7 +2581,9 @@ export function useConversations(
   const [archiveVersion, setArchiveVersion] = useState(0)
   const [listReads, setListReads] = useState(0)
   /** Set by `useArchivedConversations` below, for the effects above it. */
-  const archiveOutweighsRef = useRef((_id: string, _heard: boolean) => false)
+  const archiveOutweighsRef = useRef(
+    (_id: string, _heard: boolean): boolean => false,
+  )
   const archiveReadFromTopRef = useRef((): ReadonlySet<string> => new Set())
   /** An archived chat, or one below it, that stays open: archived here while
    * it was, or opened from the archive. One archived elsewhere hands over to
