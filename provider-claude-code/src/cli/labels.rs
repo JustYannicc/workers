@@ -190,10 +190,8 @@ fn in_background(i: &Value, what: String) -> String {
 fn built_in(name: &str, i: &Value, ctx: &LabelCtx) -> Option<String> {
     let label = match name {
         "Bash" => {
-            let what = text(i, "description").unwrap_or_else(|| match text(i, "command") {
-                Some(_) => format!("Running {}", clip(raw(i, "command"), 70)),
-                None => "Running a command".into(),
-            });
+            // Never the command: a label is on screen without anyone opening the call.
+            let what = text(i, "description").unwrap_or_else(|| "Running a command".into());
             in_background(i, what)
         }
         "Read" => read(i, ctx),
@@ -270,10 +268,7 @@ fn built_in(name: &str, i: &Value, ctx: &LabelCtx) -> Option<String> {
         }
         "SendMessage" => send_message(i),
         "ListAgents" => "Listing the agents".into(),
-        "Monitor" => text(i, "description").unwrap_or_else(|| match text(i, "command") {
-            Some(command) => format!("Watching {}", clip(&command, 60)),
-            None => "Watching a process".into(),
-        }),
+        "Monitor" => text(i, "description").unwrap_or_else(|| "Watching a process".into()),
         "TaskStop" => "Stopping a background task".into(),
         "KillShell" => "Stopping a background command".into(),
         "TaskOutput" => "Reading a task's output".into(),
@@ -1313,11 +1308,10 @@ mod tests {
     #[rustfmt::skip]
     const CASES: &[(&str, &str, Option<&str>)] = &[
         ("Bash", r#"{}"#, Some("Running a command")),
-        ("Bash", r#"{"command":"ls -la"}"#, Some("Running ls -la")),
-        ("Bash", r#"{"command":"  git   status\n --short ","run_in_background":true}"#, Some("Running git status --short (in the background)")),
+        ("Bash", r#"{"command":"ls -la"}"#, Some("Running a command")),
+        ("Bash", r#"{"command":"  git   status\n --short ","run_in_background":true}"#, Some("Running a command (in the background)")),
         ("Bash", r#"{"description":" List files ","command":"ls"}"#, Some("List files")),
-        ("Bash", r#"{"command":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}"#, Some("Running aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa…")),
-        ("Bash", r#"{"description":"   ","command":"pwd"}"#, Some("Running pwd")),
+        ("Bash", r#"{"description":"   ","command":"pwd"}"#, Some("Running a command")),
         ("Read", r#"{}"#, Some("Reading a file")),
         ("Read", r#"{"file_path":"/home/u/proj/src/main.rs"}"#, Some("Reading src/main.rs")),
         ("Read", r#"{"file_path":"/home/u/other/x.txt"}"#, Some("Reading ~/other/x.txt")),
@@ -1417,7 +1411,7 @@ mod tests {
         ("SendMessage", r#"{"to":"nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn"}"#, Some("Writing to nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn…")),
         ("ListAgents", r#"{}"#, Some("Listing the agents")),
         ("Monitor", r#"{}"#, Some("Watching a process")),
-        ("Monitor", r#"{"command":"tail -f log"}"#, Some("Watching tail -f log")),
+        ("Monitor", r#"{"command":"tail -f log"}"#, Some("Watching a process")),
         ("Monitor", r#"{"description":"Waiting for CI"}"#, Some("Waiting for CI")),
         ("TaskStop", r#"{}"#, Some("Stopping a background task")),
         ("KillShell", r#"{}"#, Some("Stopping a background command")),
@@ -1618,7 +1612,7 @@ mod tests {
         let partial = Value::Object(partial_fields(r#"{"command":"cargo test","descr"#));
         assert_eq!(
             describe_call("Bash", &partial, &ctx).as_deref(),
-            Some("Running cargo test")
+            Some("Running a command")
         );
     }
 

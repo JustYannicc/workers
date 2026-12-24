@@ -35,6 +35,24 @@ export declare function callState(message: {
 export declare function actionTitle(state: CallState, forms: ActionForms, thing?: string): string
 
 /**
+ * The title of a call that runs a command or code: what the agent said it is
+ * for, else `actionTitle` with a general `thing` (`Ran a command`). A row is on
+ * screen without anyone opening it, and a command can hold a credential, so it
+ * stays in the opened row. A call that waits for approval gets the plain
+ * sentence: the description is the agent's claim, and the card shows what runs.
+ */
+export declare function intentTitle(
+  message: {
+    readonly description?: string
+    readonly running?: boolean
+    readonly pendingApproval?: boolean
+    readonly output?: unknown
+  },
+  forms: ActionForms,
+  thing: string,
+): string
+
+/**
  * What failed among the entries of a batch (`{ success: false, error }`)
  * inside a call that itself succeeded. `all`: nothing worked. `line`: the
  * reason, or `1 of 3 failed`. Undefined when nothing failed.

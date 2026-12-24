@@ -110,7 +110,8 @@ export function resultSummary(output: unknown): string | null {
 
 const SUBTITLE_MAX = 160
 
-function clip(text: string): string {
+/** One line of at most 160 characters, cut at its end. */
+export function clip(text: string): string {
   const line = text.replace(/\s+/g, ' ').trim()
   return line.length > SUBTITLE_MAX
     ? `${line.slice(0, SUBTITLE_MAX - 1)}…`

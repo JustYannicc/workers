@@ -8,7 +8,11 @@
  * the empty server snapshot under `renderToStaticMarkup`).
  */
 
-import { actionTitle, callState } from '@iii-dev/console-ui/row-words'
+import {
+  actionTitle,
+  callState,
+  intentTitle,
+} from '@iii-dev/console-ui/row-words'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { RegisteredRenderer } from '@/lib/ui-slots'
@@ -279,6 +283,45 @@ describe('rowSummary', () => {
     })
     expect(titleOf(html)).toBe('Run make')
     expect(html).toContain('Waiting for your approval · Build it')
+  })
+
+  describe('a call that runs a command', () => {
+    const command = 'login --password hunter2'
+    const input = { title: command, kind: 'execute', input: { command } }
+    beforeEach(() =>
+      register({
+        rowSummary: (m) => ({
+          title: intentTitle(m, ['run', 'running', 'ran'], 'a command'),
+        }),
+      }),
+    )
+
+    it('has it nowhere on the closed row', () => {
+      for (const extra of [
+        {},
+        { running: true, output: undefined },
+        { output: undefined },
+        { description: 'Sign in' },
+      ])
+        expect(collapsedHtml({ input, ...extra })).not.toContain('hunter2')
+    })
+
+    it('says a long description once, cut at its end', () => {
+      const html = collapsedHtml({ input, description: 'word '.repeat(60) })
+      expect(titleOf(html)).toMatch(/^word .*…$/)
+      expect(html).not.toContain('data-visible="true"')
+    })
+
+    it('shows all of it where a person decides, whatever the agent says', () => {
+      const html = collapsedHtml({
+        input,
+        output: undefined,
+        pendingApproval: true,
+        description: 'Only looks around',
+      })
+      expect(titleOf(html)).toBe('Run a command')
+      expect(html).toContain(command)
+    })
   })
 
   it("a throwing summary keeps the host's row", () => {

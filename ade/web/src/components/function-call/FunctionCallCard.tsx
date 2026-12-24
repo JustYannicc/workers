@@ -33,6 +33,7 @@ import {
   useFunctionCallRenderers,
 } from '@/components/function-call/renderer-registry'
 import {
+  clip,
   errorSubtitle,
   formatRowDuration,
   resultSummary,
@@ -887,8 +888,9 @@ export function FunctionCallCard({
   const intent =
     message.functionId !== OBSERVE_FUNCTION_ID &&
     summary?.title &&
-    description !== summary.title
-      ? (description ?? null)
+    description &&
+    clip(description) !== summary.title
+      ? description
       : null
   // An observe row's title already says what it watches; the args digest
   // under it would only repeat the function id.

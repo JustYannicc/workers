@@ -14,6 +14,9 @@
   (hooks off, an unknown version, no engine address) doesn't start. The description declares `limits`, while the hooks are on.
 - **What a client says of a conversation** (`instructions` of a turn) follows the
   note sessions get about iii. The description declares `instructions`.
+- **A command's label says what it is for.** Where Claude Code gives no description the chat says
+  "Running a command", and "Watching a process" for a monitor. The command is one click away, and a
+  request for permission shows it as before.
 - **What was said aloud in a conversation** (`said` of a turn and of a steer) reaches
   Claude Code through its prompt hook, beside the message, which is typed as the person
   wrote it. The description declares `said`, while the hooks are on.

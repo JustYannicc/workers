@@ -43,6 +43,17 @@ export function actionTitle(state, [base, running, done], thing) {
   return sentence.charAt(0).toUpperCase() + sentence.slice(1)
 }
 
+/**
+ * The title of a call that runs a command or code, or searches for something:
+ * what the agent said it is for, else the plain sentence. Never what runs. While
+ * a person decides, the agent's own claim is not the title either.
+ */
+export function intentTitle(message, forms, thing) {
+  const state = callState(message)
+  const said = typeof message.description === 'string' ? message.description.trim() : ''
+  return state !== 'waiting' && said ? said : actionTitle(state, forms, thing)
+}
+
 /** What failed among a batch's entries inside a call that succeeded. */
 export function failedEntries(results) {
   const entries = Array.isArray(results) ? results.map(record) : []
