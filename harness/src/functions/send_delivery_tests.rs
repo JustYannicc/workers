@@ -4224,7 +4224,7 @@ mod child_reports {
         moved.source = Some(crate::child_report::source("b", "p", "Reader", Mode::All));
         let store = stack.deps.bindings().await;
         assert!(store.replace_if_unchanged(&sent, &moved).await.unwrap());
-        let outcome = store.claim_fire(&sent).await.unwrap();
+        let outcome = store.claim_fire(&sent, None).await.unwrap();
         assert!(
             matches!(outcome, crate::bindings::ClaimOutcome::Gone),
             "{outcome:?}"

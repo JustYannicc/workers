@@ -859,6 +859,15 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         |d, r| async move { on_session_deleted::handle_delivered(&d, r).await },
     );
 
+    // Internal session::on-meta-updated observer, for archived conversations.
+    register_internal(
+        iii,
+        deps,
+        crate::bindings::archive::ON_SESSION_ARCHIVED_ID,
+        crate::bindings::archive::ON_SESSION_ARCHIVED_DESC,
+        |d, r| async move { crate::bindings::archive::on_session_archived(&d, r).await },
+    );
+
     tracing::info!("all harness::* functions registered");
 }
 

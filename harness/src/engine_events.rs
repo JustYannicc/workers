@@ -47,8 +47,10 @@ pub const ON_WORKERS_CHANGED_FN: &str = "engine::on-workers-changed";
 /// [`crate::inflight::run`], and [`run_catalog`].
 #[derive(Clone, Default)]
 pub struct RecoveryKicks {
-    /// Binding reconciliation: orphan delivery observers, Compose observer
-    /// recovery, and setting every stored binding's deadline timer again.
+    /// Binding reconciliation: observers of archived conversations, orphan
+    /// delivery observers, Compose observer recovery, and setting every stored
+    /// binding's deadline timer again. An archive kicks it too
+    /// ([`crate::bindings::archive`]).
     pub bindings: Arc<Notify>,
     /// Orphaned-turn re-drive.
     pub turns: Arc<Notify>,

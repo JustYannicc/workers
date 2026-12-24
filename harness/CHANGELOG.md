@@ -47,6 +47,16 @@
 
 ### Changed
 
+- **A conversation archived with `session::archive` is not notified any more.** The observers
+  that notify it, its sub-agents and its side chats end 60 seconds after the archive; before, a
+  cron tick or a watch went on starting turns there. `session::unarchive` within the 60 seconds
+  keeps them, and what they observed meanwhile is delivered then, in order (up to 100 events for
+  each observer; newer ones are dropped). Later they do not come back:
+  the conversation gets a message, which starts no turn, that says which ended and which go on.
+  A sub-agent still at work finishes, but its report starts no turn there. `harness::observe`
+  without a `target` is refused while the conversation is archived. Observers with a `target`
+  stay. The Archive entry in the ADE's sidebar does none of this: it does not call
+  `session::archive`, it files the chat in that browser only.
 - Observer terminology: "wake" / "arm" is now observe / observer / observing / notify in every
   model-facing text, notice, error and doc. `harness::status` answers `observing` (was
   `expects_wake`) and, verbose, `observers` (was `armed_wakes`); both old keys still go out with

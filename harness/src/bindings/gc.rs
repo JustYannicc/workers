@@ -419,12 +419,11 @@ pub async fn retire_binding(deps: &Deps, binding: &crate::bindings::Binding, why
         why.notice()
     );
     let message = crate::types::message::AgentMessage::user_text(notice);
-    if let Err(e) = crate::functions::send::inject(
+    if let Err(e) = super::archive::inject_notice(
         deps,
-        &binding.owner.session_id,
+        binding,
         message,
-        Some(&format!("e_stalespawn_{}", binding.id)),
-        Some(&json!({ "notification": true, "binding": binding.id })),
+        &format!("e_stalespawn_{}", binding.id),
     )
     .await
     {

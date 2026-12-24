@@ -1128,6 +1128,14 @@ async fn handle(
 
     validate_lifecycle(req.lifecycle.as_ref())?;
     validate_event_action(req.action.as_deref())?;
+    // The archive would end it ([`crate::bindings::archive`]): say so instead.
+    if req.target.is_none() && crate::bindings::archive::is_archived(deps, session_id).await {
+        return Err(HarnessError::InvalidRequest(
+            "this conversation is archived, so no observer can notify it: unarchive it first, or \
+             name a `target` function to call instead"
+                .into(),
+        ));
+    }
     let once = effective_once(&req);
     // Idempotency is based on the caller's RELATIVE request (timer `in_ms`,
     // lifecycle `expires_in_ms`). Resolving first would mint a different
@@ -3320,6 +3328,7 @@ pub(crate) mod tests {
             crate::timer::ON_TIMER_FN,
             "harness::on-turn-completed",
             "harness::on-session-deleted",
+            "harness::on-session-archived",
             "harness::on-session-tree-deletion",
             "harness::hook::on-post-turn",
             "harness::projects::on-changed",

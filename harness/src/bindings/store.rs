@@ -306,12 +306,19 @@ impl BindingStore {
     /// a `get` then a `put`, and a committed two-statement transaction
     /// dispatching both changes at once produced four claims and three
     /// deliveries — the fourth collided on the third's ordinal.
-    pub async fn claim_fire(&self, binding: &Binding) -> Result<ClaimOutcome, HarnessError> {
+    ///
+    /// `came_at` is when an event that was held back came: the deadline is
+    /// judged by it. `None` judges by now.
+    pub async fn claim_fire(
+        &self,
+        binding: &Binding,
+        came_at: Option<i64>,
+    ) -> Result<ClaimOutcome, HarnessError> {
         const ATTEMPTS: usize = 8;
         let mut expected = binding.clone();
         for _ in 0..ATTEMPTS {
             let now = crate::types::message::AgentMessage::now_ms();
-            if expected.is_exhausted(now) {
+            if expected.is_exhausted(came_at.unwrap_or(now)) {
                 return Ok(ClaimOutcome::Exhausted(Box::new(expected)));
             }
             let mut next = expected.clone();

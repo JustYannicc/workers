@@ -762,14 +762,18 @@ pub(crate) async fn gate(deps: &Deps, b: &Binding, event: Value) -> Result<Value
     if !reports.iter().any(|r| r.id == b.id) {
         return Err(stop("report already claimed or retired"));
     }
-    // A cancelled child never speaks: nearly every cancel is a stop or a deletion.
+    // A cancelled child never speaks: nearly every cancel is a stop or a deletion. An
+    // archived parent was put away: its children may finish, but start nothing in it.
     if ending.cancelled()
         || crate::bindings::expiry::stopped_turn(deps, owner)
             .await
             .is_some()
+        || crate::bindings::archive::is_final(deps, owner).await
     {
         retire_quietly(deps, owner, &reports).await;
-        return Err(stop("the child was cancelled or the parent stopped"));
+        return Err(stop(
+            "the child was cancelled, or the parent stopped or archived",
+        ));
     }
     let (first, rest) = reports.split_first().expect("holds b");
     // Before the claim, so `first` keeps the parent parked meanwhile; every activation

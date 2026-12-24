@@ -14,6 +14,7 @@
 //! surviving binding's observer from this store. So does a harness away past
 //! the engine's grace period, once it is back ([`crate::observers`]).
 
+pub mod archive;
 pub mod compose;
 pub mod expiry;
 pub mod gc;
