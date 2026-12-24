@@ -3730,7 +3730,7 @@ export function ChatView({
   } | null>(null)
   const { dismissAsk, settleAsk } = backend
   // Clear a stale question: the harness closes it as dismissed and tells
-  // the agent nothing (no message, no turn); a card with no ask entry gets
+  // only an agent that waits for it; a card with no ask entry gets
   // a settlement only. Either way every client shows the card dismissed.
   const dismissQuestion = useCallback(
     async (question: AwaitingQuestion) => {
