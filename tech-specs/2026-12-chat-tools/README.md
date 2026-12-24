@@ -1,6 +1,6 @@
 # iii's tools in every harness
 
-Status: contract, draft 1. Nothing here is built yet.
+Status: contract, draft 2. Nothing here is built yet.
 
 An agent that iii starts (Claude Code, Codex, any ACP agent) gets iii's
 functions as MCP tools, tied to its chat. Its calls pass the same function
@@ -15,7 +15,9 @@ policy and the same approval gate as the calls of iii's own agent.
    SHA-256. Payloads are kept in traces.
 3. **The chat comes from the key,** never from an argument, `III_SESSION_ID` or
    a worker's name.
-4. **No answer is no permission.** Unknown key, no running turn, harness or gate
+4. **A digest is not a key.** Digests cross the engine, so knowing one opens
+   nothing.
+5. **No answer is no permission.** Unknown key, no running turn, harness or gate
    not answering: refused.
 
 ## The key
@@ -27,28 +29,41 @@ policy and the same approval gate as the calls of iii's own agent.
   once. A sub-agent's chat has a key of its own.
 - It ends when it is replaced or revoked, when the chat is deleted, and when the
   chat moves to another harness.
-- It only works while a turn of its chat runs.
+- It only works while a turn of its chat runs. Between turns, a valid key gets
+  `chat_key.no_turn`, which says so: a background job that outlives its turn
+  should not look like a broken key.
 - It proves which key was used, not who holds it. Agents that can read each
   other's files or processes can use each other's keys.
 
 ## Functions of the harness
 
-All are internal and `observable: false`. `digest` is the SHA-256 of the whole
-key, in lowercase hex.
+All are internal and `observable: false`, and the harness records no input or
+output of theirs in its own traces: `observable: false` alone does not keep the
+SDK from copying both into a span. `digest` is the SHA-256 of the whole key, in
+lowercase hex.
 
 | Function | Input | Answer |
 |---|---|---|
 | `harness::chat-key::register` | `session_id`, `digest` | `{ ok }`. Only for the connection that registers `<namespace>::harness::turn` of that chat's harness, checked by the engine's caller id as in `harness::ask::relay` |
 | `harness::chat-key::revoke` | `session_id` | `{ ok }`. The same caller |
-| `harness::chat-key::check` | `digest` | `{ session_id, harness, turn_id }`, `turn_id` null between turns. Every refusal is the same `chat_key.refused` |
+| `harness::chat-key::check` | `digest` | `{ session_id, harness, turn_id }`, `turn_id` null between turns. An unknown, replaced or revoked digest is always the same `chat_key.refused` |
 | `harness::tools::search` | proof, `query`, `limit?` | ids and descriptions this chat may call |
 | `harness::tools::describe` | proof, `function_ids` | their contracts |
 | `harness::tools::call` | proof, `function_id`, `namespace?`, `arguments`, `description`, `call_id`, `wait_ms?` | see below |
 | `harness::tools::result` | proof, `call_id`, `wait_ms?` | the same answer, for a call that was still waiting |
 
-**The proof** is one of two. `caller.context.session_id`, which the engine fills
-in from the connection's own sign-in, always wins. Without it, `key_digest` in
-the input. A call that has both is refused.
+**The proof** is one of two. A call that has both is refused, and so is one that
+has neither.
+
+- **From a listener:** `caller.context` with `session_id` and `key`, which the
+  engine fills in from the connection's own sign-in. `key` is the first 16 hex
+  characters of the SHA-256 of the digest, taken as its 64 characters of text.
+  The harness compares it with the chat's present key at every call, because a
+  connection keeps its context for life and must not outlive a replaced key.
+- **From `mcp-server`:** `key_digest` in the input. Accepted only from the
+  connection that registered `mcp-server::chat::endpoint`, checked by the
+  engine's caller id. A worker's name is not enough: on the engine's open port a
+  worker chooses its own.
 
 **A call** answers one of:
 
@@ -95,12 +110,17 @@ that passes `caller_context` on.
 - `III_TOKEN` is the key and `III_URL` the listener. Both send it by themselves.
 - The auth function answers `allowed_functions` with the four
   `harness::tools::*` ids, `allow_function_registration: false`, and
-  `caller_context: { "session_id": "<chat>" }`. No fixed
+  `caller_context: { "session_id": "<chat>", "key": "<as above>" }`. No fixed
   `function_registration_prefix`: simultaneous `iii call` would collide. No
   middleware: the function would see the middleware as its caller.
 - An auth function of one's own hashes the bearer and asks
   `harness::chat-key::check`. The prefix `iii_chat_` tells a chat's key from
   other keys.
+
+iii's own agent has a shell too, in `ide`. Its chats get a key the same way in a
+later step. The worker that runs the shell makes it, so that it never crosses the
+engine, and `register` then also takes the connection that registers
+`shell::exec`, for chats of the harness `iii` only.
 
 This is a wall only where the agent cannot reach the engine's open port. Without
 that, an agent with a shell can go around it, and no text may claim otherwise.
