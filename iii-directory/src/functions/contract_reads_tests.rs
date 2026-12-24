@@ -183,6 +183,8 @@ async fn loaded(workers: &[(&str, usize)]) -> Engine {
     assert_eq!(engine.change().await, Ok(true));
     let all: usize = workers.iter().map(|(_, functions)| functions).sum();
     assert_eq!(engine.asked().len(), all);
+    // Paused time: what comes now is later than the reads.
+    tokio::time::sleep(Duration::from_secs(1)).await;
     engine
 }
 
@@ -398,7 +400,8 @@ async fn an_unanswered_change_keeps_its_contract_and_is_the_only_one_retried() {
     engine.set("default", "mail", &id("mail", 40), "second");
     engine.set("default", "mail", "mail::new", "first");
     engine.state().silent = vec![id("mail", 40), "mail::new".into()];
-    assert_eq!(engine.change().await, Ok(true));
+    // The contracts that were read are the same as before.
+    assert_eq!(engine.change().await, Ok(false));
     assert_eq!(engine.parameter(&id("mail", 40)).await.unwrap(), "first");
     assert_eq!(engine.cell.state().missing, 1);
 
