@@ -24,6 +24,7 @@ export const GENERAL_ANCHOR = {
   worktrees: 'settings-general-worktrees',
   worktreesFromRemote: 'settings-general-worktrees-from-remote',
   worktreesTidy: 'settings-general-worktrees-tidy',
+  worktreesList: 'settings-general-worktrees-list',
   autocompact: 'settings-general-autocompact',
   harnesses: 'settings-general-harnesses',
   harnessDefault: 'settings-general-harness-default',

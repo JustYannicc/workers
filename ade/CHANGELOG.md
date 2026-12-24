@@ -47,6 +47,10 @@
   in. One with changes, ignored files such as `.env`, or commits that are nowhere else stays, and so
   does one something still runs in. Needs a harness with
   `worktrees.tidy_after_days` and an IDE worker with `shell::worktree::sweep`.
+- **What worktrees take on the disk.** The line in a new chat says how much its worktree's files
+  take, where they share no space with another copy. Settings › Chat › "Worktrees made for chats"
+  lists them with their size and last use, and removes one when nothing in it gets lost. Needs an
+  IDE worker with `shell::worktree::usage`.
 - **New chat in this folder.** The menu of the folder row in a chat's side panel opens a new, unsent
   chat that works in the same folder, also when that is a worktree. It gets no worktree of its own,
   and neither does the chat that carries on after another agent profile is picked.
