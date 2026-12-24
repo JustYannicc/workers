@@ -146,7 +146,8 @@ impl Events {
             ON_DEVICE_CHANGED_FN,
             RegisterFunction::new(|event: DeviceChangedEvent| Ok::<_, Error>(event))
                 .description(
-                    "A simulator was added, removed, booted or shut down (by this worker, Xcode or simctl). \
+                    "A simulator was added, removed, booted or shut down (by this worker, Xcode or simctl), \
+                     or a person took control of it or gave it back (`change`: `control`). \
                      No args; filter on input.tenant and input.udid.",
                 )
                 .private(),

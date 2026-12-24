@@ -25,6 +25,8 @@ export interface Device {
   available: boolean
   streaming: boolean
   recording: boolean
+  /** Absent while nobody has control. */
+  control?: Control
 }
 
 export interface DeviceType {
@@ -59,6 +61,34 @@ export interface FrameEvent {
   seq: number
 }
 
+/** A person has control of a simulator: everybody else is refused. */
+export interface Control {
+  since_ms: number
+  until_ms: number
+  /** It is this window's. */
+  yours: boolean
+}
+
+const HOLDER_KEY = 'ios-simulator-ui:holder'
+
+/**
+ * The word this window takes control with. It outlives a reload, so a person
+ * keeps their own control; a duplicated tab, which copies the storage, gets a
+ * new one. Without storage the old control ends by itself within a minute.
+ */
+const HOLDER = (() => {
+  const made = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('')
+  try {
+    const kept = sessionStorage.getItem(HOLDER_KEY)
+    const [page] = performance.getEntriesByType('navigation') as PerformanceNavigationTiming[]
+    if (kept && page?.type === 'reload') return kept
+    sessionStorage.setItem(HOLDER_KEY, made)
+  } catch {
+    // Storage is off.
+  }
+  return made
+})()
+
 type Payload = Record<string, unknown>
 
 export class SimApi {
@@ -70,7 +100,7 @@ export class SimApi {
   async call<T>(fn: string, payload: Payload = {}, timeoutMs?: number): Promise<T> {
     const res = await this.iii.call<unknown>(
       NS + fn,
-      { ...payload, tenant: this.tenant },
+      { ...payload, tenant: this.tenant, holder: HOLDER },
       timeoutMs ? { timeoutMs } : undefined,
     )
     return unwrapEnvelope(res) as T
@@ -92,6 +122,9 @@ export class SimApi {
   recordStop = (udid: string) => this.call<{ media?: Media }>('recording::stop', { udid }, 60_000)
   media = (udid?: string) => this.call<{ media: Media[] }>('media::list', { udid }).then((r) => r.media)
   deleteMedia = (name: string) => this.call('media::delete', { name })
+  /** Take or renew control, from nobody else with `ifFree`, or give it back (0 seconds). */
+  control = (udid: string, seconds: number, ifFree = false) =>
+    this.call<{ control?: Control }>('control', { udid, seconds, if_free: ifFree }).then((r) => r.control)
   watch = (udid: string) =>
     this.call<{ device_width: number; device_height: number; lease_ms: number }>('watch', { udid }, 60_000)
   frame = (udid: string) =>
