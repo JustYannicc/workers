@@ -1,21 +1,46 @@
 use super::*;
 
 #[test]
+fn a_thread_whose_first_message_is_deleted_is_gone() {
+    let now = Instant::now();
+    let thread = Place::Thread {
+        workspace: "default".into(),
+        channel: "C1".into(),
+        thread_ts: "1700000000.000100".into(),
+        bot_only: false,
+    };
+    let mut reading = Reading::new(Look::from("1700000001.000000"), now);
+    let mut read = |first: Value| {
+        let answer = json!({ "ok": true, "messages": [first] });
+        reading.take(&Job::OwnThread, &thread, &answer, now, INTERVAL, "");
+        reading.gone
+    };
+    assert!(!read(json!({ "ts": "1700000000.000100", "user": "U1" })));
+    assert!(read(
+        json!({ "ts": "1700000000.000100", "subtype": "tombstone" })
+    ));
+}
+
+#[test]
 fn a_conversation_that_fails_is_asked_less_and_less() {
     let now = Instant::now();
     let mut reading = Reading::new(Look::from("10.0"), now);
     let mut waits = Vec::new();
     for _ in 0..8 {
-        reading.failed(now, "HTTP 500".into());
+        reading.failed(now, &Refusal::Down("HTTP 500".into()));
         waits.push((reading.not_before - now).as_secs());
     }
     assert_eq!(waits, [15, 30, 60, 120, 240, 480, 900, 900]);
+    assert_eq!(reading.refusals, 0, "Slack did not say no");
+    reading.failed(now, &Refusal::Refused("channel_not_found".into()));
+    assert_eq!((reading.failures, reading.refusals), (9, 1));
     assert!(
         reading
             .jobs(
                 &Place::Channel {
                     workspace: "default".into(),
-                    channel: "C1".into()
+                    channel: "C1".into(),
+                    bot_only: false,
                 },
                 now
             )
@@ -194,4 +219,42 @@ fn a_thread_somebody_waits_for_is_read_first_and_whole() {
     let news = reading.take(&job, &place, &thread, now, INTERVAL, "UME");
     let new: Vec<_> = news.iter().filter_map(|n| text(&n.raw, "ts")).collect();
     assert_eq!(new, [at(6)], "told, though the page ended before it");
+}
+
+/// A watch goes on with a token that somebody else had this channel read with.
+#[test]
+fn going_back_finds_a_reply_again_that_was_read_for_somebody_else() {
+    let now = Instant::now();
+    let place = Place::Channel {
+        workspace: "default".into(),
+        channel: "C1".into(),
+        bot_only: false,
+    };
+    let thread = "1700000000.000100";
+    let start = Look::from("1700000001.000000");
+    let mut reading = Reading::new(start.clone(), now);
+    let parent = json!({ "ts": thread, "user": "U1", "latest_reply": "1700000005.000000" });
+    let reply = json!({ "ts": "1700000005.000000", "user": "U2", "thread_ts": thread });
+    let newest = json!({ "ok": true, "messages": [parent] });
+    let replies = json!({ "ok": true, "messages": [parent, reply] });
+    let read_all = |reading: &mut Reading| {
+        let mut found = 0;
+        while let Some((_, job)) = reading.jobs(&place, now).pop() {
+            let answer = match job {
+                Job::Thread(_) => &replies,
+                _ => &newest,
+            };
+            found += reading.take(&job, &place, answer, now, INTERVAL, "").len();
+        }
+        found
+    };
+    assert_eq!(read_all(&mut reading), 1);
+    assert_eq!(read_all(&mut reading), 0);
+    // Nothing newer stands in the channel itself, so `top` does not tell.
+    assert_eq!(reading.look.top, start.top);
+    reading.go_back(&start, now);
+    assert_eq!(read_all(&mut reading), 1, "at once, not at the next turn");
+    let further = Look::from("1700000009.000000");
+    reading.go_back(&further, now);
+    assert_eq!(reading.look.top, start.top, "nobody else misses anything");
 }

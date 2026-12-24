@@ -297,9 +297,11 @@ bound to a session out-of-band (e.g. a scheduled reminder). `slack::events` and
 `slack::on-*` functions are observer targets that stream harness output and post
 approvals.
 
-Events — `slack::on-message` says that a message arrived; see
-[Observing messages](#observing-messages). It is private: anyone observes it,
-only this worker calls it.
+Events — `slack::on-message` says that a message arrived, and
+`slack::message::on-event` tells the chat that follows something with
+`slack::message::watch` · `unwatch` · `watch-status`; see
+[Observing messages](#observing-messages). Both events are private: anyone
+observes them, only this worker calls them.
 
 ## Observing messages
 
@@ -372,6 +374,71 @@ cannot know who you are, and Slack's search takes no bot token: an observer of
 `input.for_me` then hears nothing. `slack::config-status` says so in
 `search_problems`, and so does the log.
 
+### Let a chat follow a channel, a thread or a person
+
+`slack::message::watch` tells one chat when somebody writes there, until it
+ends. Choose a `watch_id` nobody else would (who knows it can stop the watch).
+Observe `slack::message::on-event` with it, wait until that is active, then start:
+
+```rust
+let news = Source::function("slack::message::on-event").args(json!({ "watch_id": "release-9f2c" }));
+iii.observe(news.capture([Capture::Output]), "my-worker::on-slack-news");
+```
+
+```bash
+iii call slack::message::watch '{
+  "watch_id": "release-9f2c",
+  "link": "https://acme.slack.com/archives/C0123456789/p1700000001000200",
+  "expires_at": "2027-01-15T12:00:00Z"
+}'
+```
+
+| Function | What it does |
+|---|---|
+| `slack::message::watch` | `{ watch_id, link \| channel, thread_ts?, user?, workspace?, use_user_token?, expires_at }`. A link to a channel follows the channel with the replies in its threads, one to a message follows its thread, one to a profile (`/team/U…`) follows the person. `channel` with `user` is that person there. A person without a channel needs `use_user_token: true` (for Slack's search) or the bridge. The first answer has the channel's name, which is not kept |
+| `slack::message::unwatch` | `{ watch_id }` stops it. No event follows, and nothing is `untold` afterwards |
+| `slack::message::watch-status` | `{ watch_id }` gives its state, the newest message's ids, how many messages wait to be told, the last read error, why it ended and what is `untold`. Never asks Slack. Known for 7 days after the end |
+| `slack::message::on-event` | The event. Args: `{ watch_id }`, required; an observer gets the events of that watch only. It may filter further, such as on `input.final_event` |
+
+**Who reads:** the bot. A conversation the bot is not in is refused, a public
+channel too: invite the bot, or say `use_user_token: true`. It is then also read
+as the person whose `user_token` is configured. With no bot token everything is.
+If the bot token is removed later, `health.last_error` says so.
+
+**What is told:** what people and other apps write. `items` has one entry for each
+message (the 50 newest; `omitted` counts the rest), as `slack::on-message` tells
+of it, with the same `event_id` and `kind`. What arrives within 5 seconds of each
+other is one event, after 30 seconds at the latest. What arrives while nobody
+observes waits and comes as one event later. An item that comes again has the
+`event_id` it had: skip it. **What is not told:** messages of this worker's own
+bot and user, messages the chat bridge answers (a mention, a DM to the bot) or
+refuses under `internal_only`,
+edits, and notices such as somebody joining.
+
+A watch ends by itself, with one last event (`final_event: true`):
+
+| `stopped_because` | When |
+|---|---|
+| `done` | The channel is archived, or the thread's first message is deleted. That a watched thread's channel is archived shows only where Slack's events bring it. A person is never done, and neither is a channel that merely goes quiet: `expires_at` ends those |
+| `expired` | `expires_at` has passed; at most 30 days |
+| `unreadable` | Slack refused 8 reads in a row, over about half an hour. While Slack or the network is down, the watch waits. A channel that was deleted, or that the token was removed from, ends like this |
+| `no_progress` | Ten events in a row were nothing but an app's answer, within two minutes and in the same place, to a message of this worker's own. Alerts don't count, answered or not |
+| `no_observer` | Nobody observed it for an hour, not counting the time the machine slept. No last event |
+| `unwatched` | `unwatch` was called. No last event |
+
+**Calling `watch` again** with a known `watch_id` (refused for another thing):
+
+| The watch | What `watch` does |
+|---|---|
+| Runs | Returns it, read from then on as `use_user_token` now says. Without it, one that reads as the person goes back to the bot. That is refused, and the watch goes on as it was, when the bot can't read there or Slack doesn't say |
+| Has ended | Starts it again with the values of this request. `untold` is what it had found and nobody was told (the 50 newest); no event follows for that. What was written between its end and this call is only in the history |
+| Is over: archived or deleted | Starts nothing: `completed`, `done`, and what is `untold`. If it was over and Slack doesn't say whether it still is, `watch` is refused: asking needs the scope `channels:read` (`groups:read` for a private channel) |
+
+At most 50 watches run at once. They are kept in `state` (scope `slack-watches`:
+ids, times, links, the last read error, no text, no channel names) and read on
+after a restart. Only a person followed through Slack's events alone is not: what
+they write while the worker is down is lost; until `state` answers, 5 minutes are kept.
+
 ### How soon a message shows up
 
 There are two sources, and a message that both find is one event with one
@@ -382,9 +449,9 @@ There are two sources, and a message that both find is one event with one
   message events the Slack app subscribes to (`message.channels`,
   `message.groups`, `message.im`, `message.mpim`).
 - **Reading**, for every engine Slack cannot reach. The worker reads only what a
-  filter names: a channel, a thread, a person, or what is for you (the last two
-  through Slack's search, which needs a `user_token`). An observer that names
-  none of them hears only of what Slack's events bring.
+  filter or a watch names: a channel, a thread, a person, or what is for you (the
+  last two through Slack's search, which needs a `user_token`). An observer that
+  names none of them hears only of what Slack's events bring.
 
 How often it may read is Slack's decision, per method, workspace and app
 ([rate limits](https://docs.slack.dev/apis/web-api/rate-limits/), as of December
@@ -409,7 +476,8 @@ older thread, name it with `input.thread_ts`. An edit is found on those newest
 messages only: without Slack's events, an edited reply has no event. A deleted
 message never has one.
 
-**Through Slack's search** (`input.for_me`, and `input.user` without a channel):
+**Through Slack's search** (`input.for_me`, and `input.user` or a watch of a
+person without a channel):
 
 - One request at a time per workspace, at most 10 a minute; Slack allows 20 or
   more ([Tier 2](https://docs.slack.dev/reference/methods/search.messages/)). A

@@ -5,7 +5,7 @@
 # read included: they read private conversations with somebody's token.
 #
 # The policy the checked-in harness loads is the repository root's
-# iii-permissions.yaml, which carries these same rules.
+# iii-permissions.yaml. A function only this file allows asks there.
 version: 1
 
 rules:
@@ -20,5 +20,8 @@ rules:
   - '!slack::on-pending-created'
   - '!slack::on-pending-resolved'
   - '!slack::on-secret-change'
-  # slack::on-message has no rule: a deny would keep agents from observing it
-  # too, and it carries ids, no text. Only the worker can call it.
+  # slack::on-message and slack::message::on-event have no rule: a deny would
+  # keep agents from observing them too, and they carry ids, no text. Only the
+  # worker can call them.
+  # Never asks Slack and shows no text. watch and unwatch keep needs_approval.
+  - slack::message::watch-status

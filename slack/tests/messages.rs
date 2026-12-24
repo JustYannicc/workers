@@ -22,6 +22,7 @@ fn reading(channels: &[&str]) -> BTreeMap<Place, Look> {
     let place = |name: &&str| Place::Channel {
         workspace: "default".into(),
         channel: name.to_string(),
+        bot_only: false,
     };
     let look = Look::from(&slack_now());
     channels
@@ -160,6 +161,29 @@ async fn a_conversation_the_bot_cannot_read_is_read_as_the_person() {
         found[0].use_user_token,
         "the reader of the text needs the same token"
     );
+}
+
+/// A watch that does not say so is not read as the person.
+#[tokio::test]
+async fn a_place_for_the_bot_only_is_not_read_as_the_person() {
+    let (slack, _) =
+        slack(|_| Response::json(json!({ "ok": false, "error": "channel_not_found" }))).await;
+    let deps = standin::deps(with_person(&slack), Arc::default());
+    let place = Place::Channel {
+        workspace: "default".into(),
+        channel: "C1".into(),
+        bot_only: true,
+    };
+    let wanted = BTreeMap::from([(place.clone(), Look::from(&slack_now()))]);
+    let now = Instant::now();
+    for seconds in [0, 15, 45] {
+        step_for(&deps, wanted.clone(), now + Duration::from_secs(seconds)).await;
+    }
+    let asked = reads(&slack);
+    assert_eq!(asked.len(), 3);
+    let by_bot = |r: &Request| r.header("authorization") == Some("Bearer xoxb-bot");
+    assert!(asked.iter().all(by_bot));
+    assert_eq!(deps.messages.poll.lock().await.readings[&place].refusals, 3);
 }
 
 #[tokio::test]
