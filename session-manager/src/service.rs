@@ -2590,6 +2590,58 @@ impl Drop for PinnedSession<'_> {
     }
 }
 
+/// A fork's copy of a message: the same, but for the line of a chat that moved
+/// to another agent (the harness's `harness_switch`). The entry it names
+/// follows its copy, and is left out when it was not copied. A move still under
+/// way, or one whose new agent did not read the chat, is nobody's to finish in
+/// the copy, so its line there only says that the chat moved, as one without a
+/// `state` does.
+fn copied_message(
+    message: &AgentMessage,
+    id_map: &HashMap<String, String>,
+) -> Result<AgentMessage, SessionError> {
+    let mut copy = message.clone();
+    let AgentMessage::Custom { custom_type, .. } = message else {
+        return Ok(copy);
+    };
+    if custom_type != "harness_switch" {
+        return Ok(copy);
+    }
+    if let AgentMessage::Custom {
+        content,
+        details: Some(details),
+        ..
+    } = &mut copy
+    {
+        let storage = |e: String| SessionError::Storage(format!("fork message details: {e}"));
+        let mut told = details.to_value().map_err(|e| storage(e.to_string()))?;
+        if told["state"] == "handing_over" || told["state"] == "failed" {
+            let name = |side: &str| told[side]["name"].as_str().unwrap_or("another agent");
+            let text = format!(
+                "The chat went from {} to {}.",
+                name("old_agent"),
+                name("new_agent")
+            );
+            told["message"] = text.clone().into();
+            *content = vec![ContentBlock::Text { text }];
+            if let Some(told) = told.as_object_mut() {
+                for key in ["state", "reason", "earlier"] {
+                    told.remove(key);
+                }
+            }
+        }
+        if let Some(earlier) = told.get_mut("earlier").and_then(|e| e.as_object_mut()) {
+            let named = earlier.remove("before_entry_id");
+            let copied = named.and_then(|id| id_map.get(id.as_str()?).cloned());
+            if let Some(copied) = copied {
+                earlier.insert("before_entry_id".into(), copied.into());
+            }
+        }
+        *details = RawJson::from_value(&told).map_err(|e| storage(e.to_string()))?;
+    }
+    Ok(copy)
+}
+
 /// A fork's copy of `entry`: its fresh id and parent from `id_map`, a
 /// fresh revision space, and custom data whose entry ids follow the map.
 fn fork_copy(
@@ -2618,7 +2670,7 @@ fn fork_copy(
             revision: 0,
             origin: origin.clone(),
             sender: sender.clone(),
-            message: message.clone(),
+            message: Box::new(copied_message(message, id_map)?),
         },
         SessionEntry::Custom {
             timestamp,

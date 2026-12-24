@@ -180,6 +180,10 @@ characters; anything else is `session/invalid_request`) and store it only
 when they create the session; afterwards only `session::set-harness` changes
 it (harness::switch calls it between turns), `fork` copies the current value,
 and `session::on-created` carries it. `iii` is the harness worker's own loop.
+In a fork, the entry that a `harness_switch` line names (`details.earlier.before_entry_id`)
+is the copy's own, or absent when it was not copied, and a line that still says
+`handing_over` or `failed` only says that the chat moved: nobody finishes that move
+in the copy.
 A session created without one (every session written before the field, and
 those an older caller creates) runs in the harness its `metadata.agent`
 names (`claude-code`, `pi` and `devin` write it), else in `iii`.
