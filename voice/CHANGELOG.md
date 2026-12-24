@@ -4,6 +4,15 @@
 
 ### Added
 
+- **Voice can use the words of a dictionary.** Name a trusted worker that serves
+  `dictionary::list` under **Dictionary** in the settings, or set
+  `dictionary: { worker: words }`. Its words go to the transcription service as
+  hints, replace what was misheard and say how a word is pronounced. Off by
+  default: the worker can change dictated text in any app and what a call sends to
+  the agent. **Before going back to an older version, clear the field and save,
+  and take `dictionary` out of any seed file.** Older versions do not start while
+  the key is in the saved settings, also when the dictionary worker is gone, and
+  ignore the whole of a seed file that has it.
 - **`voice::voices::sample` answers `text`**, the sentence it reads, so that a
   screen can show the words as they are said.
 - **`agreed`: a call brings the yeses of its person.** `voice::dictation::start`
@@ -14,6 +23,9 @@
 
 ### Changed
 
+- **The error of a speech service names only codes and fields that Voice knows**,
+  in the log too and also without a dictionary. Any other could repeat the text or
+  the words of the dictionary.
 - **A dictation with a step of a pipe in it says why its text stays as it was
   said**: `cleanup_problem` has the code `stays_on_engine` and offers no yes, also
   when `agreed` names nobody. It said `not_agreed`, and a yes would have changed
@@ -49,6 +61,11 @@
 - **Models are not downloaded or removed by a step** of `fp::pipe` or
   `fp::batch`: call `voice::models::download` and `voice::models::remove` by
   themselves.
+- **Voice chat pins the router provider** shown when you turn it on.
+  An empty model keeps the provider's default. A bare ID needs a single
+  provider. If Voice cannot identify one, the button says why it is disabled.
+  Choose `provider::model` or read manually. Automatic presets need a worker
+  voice and qualified models for every reachable attempt, including fallbacks.
 
 ### Fixed
 

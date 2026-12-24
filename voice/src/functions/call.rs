@@ -256,6 +256,7 @@ pub async fn start(state: &Arc<AppState>, req: StartRequest) -> Result<StartResp
     let voice = req.voice.filter(|voice| !voice.trim().is_empty());
     let cfg = state.cfg.read().await.clone();
     let agreed = Agreed::from(req.agreed);
+    let cfg = crate::session::listening_route(cfg, language.as_deref(), &agreed);
     let cfg = agreed_to(state, cfg, Side::Listening, &agreed).await?;
     let cfg = agreed_to(state, cfg, Side::Reading, &agreed).await?;
     // What costs nothing first: the speech model loads last.

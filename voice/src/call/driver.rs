@@ -1185,9 +1185,9 @@ impl World for Chat {
             *reads = agreed::held_or(&self.iii, now, Side::Reading, &self.agreed, &reads).await;
             reads.clone()
         };
-        let spoken = speak::read(
+        let spoken = speak::for_call(
             &state,
-            &cfg,
+            cfg,
             speak::Request {
                 text: text.to_string(),
                 // Prose already.

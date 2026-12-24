@@ -15,6 +15,7 @@
 //! saw. A session that goes quiet for `session_idle_secs` is closed by the
 //! sweep with reason `idle`.
 
+use crate::dictionary::Dictionary;
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -25,7 +26,7 @@ use tokio::sync::{Mutex, mpsc};
 use crate::agreed::{self, Agreed};
 use crate::audio::{self, TARGET_SAMPLE_RATE};
 use crate::cleanup::{ByAStep, Leave};
-use crate::config::{SttBackend, WorkerConfig};
+use crate::config::{DictionaryConfig, SttBackend, WorkerConfig};
 use crate::configuration::ConfigCell;
 use crate::engine::{self, Engine, FAINT_SPEECH, FinalLoaded, Segment, Step, Stream, Transcript};
 use crate::events::{
@@ -96,10 +97,88 @@ async fn refine_within<T>(
         .map_err(|_| "second pass timed out".to_string())?
 }
 
+/// What one second pass answered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Refined {
+    text: String,
+    /// The `provider::model` llm-router says wrote it; other engines run the
+    /// model the session label already names.
+    model: Option<String>,
+}
+
+impl From<String> for Refined {
+    fn from(text: String) -> Self {
+        Self { text, model: None }
+    }
+}
+
+/// Keep the model a second pass reported, once each. The model of a blank
+/// answer wrote nothing.
+fn note_model(models: &mut Vec<String>, refined: &Refined) {
+    if let Some(model) = &refined.model
+        && !refined.text.trim().is_empty()
+        && !models.contains(model)
+    {
+        models.push(model.clone());
+    }
+}
+
+/// The second-pass model a remote engine is asked for.
+fn remote_label(cfg: &WorkerConfig) -> String {
+    match cfg.stt.backend {
+        SttBackend::Router => crate::router::dictation_model(cfg)
+            .unwrap_or("router")
+            .to_string(),
+        SttBackend::Openai => cfg.stt.openai.model.clone(),
+        SttBackend::Local | SttBackend::WhisperCpp | SttBackend::Off => String::new(),
+    }
+}
+
+/// Choose the actual listener before asking whether the caller agreed to it.
+/// The same choice must reach the router even if the language has a regional
+/// override or the router resolves a bare id during the check.
+pub(crate) fn listening_route(
+    cfg: Arc<WorkerConfig>,
+    language: Option<&str>,
+    agreed: &Agreed,
+) -> Arc<WorkerConfig> {
+    if !agreed.is_told() || cfg.stt.backend != SttBackend::Router {
+        return cfg;
+    }
+    let language = language_choice::normalized(language);
+    Arc::new(with_router_model((*cfg).clone(), language.as_deref()))
+}
+
+/// `cfg` with the router's model settled for a session in `language`, else in
+/// `stt.router.language`. The whole tag picks among the speech settings, before
+/// the service gets its first subtag: `de-CH` may have another model than `de`.
+pub(crate) fn with_router_model(mut cfg: WorkerConfig, language: Option<&str>) -> WorkerConfig {
+    if cfg.stt.backend != SttBackend::Router {
+        return cfg;
+    }
+    if let Some(tag) = language {
+        cfg.stt.router.language = tag.to_string();
+    }
+    let model = crate::router::dictation_model(&cfg).map(str::to_string);
+    let model = model.unwrap_or_default();
+    // A language override chooses a final model. It cannot opt that model
+    // into live audio, even if a stale service choice names its provider.
+    if model != cfg.stt.router.model.trim() && !cfg.stt.live_words_from.trim().is_empty() {
+        cfg.stt.live_words = false;
+        cfg.stt.live_words_from.clear();
+    }
+    cfg.stt.router.model = model;
+    // Settled: the first subtag must not pick again.
+    cfg.speech.languages.clear();
+    cfg
+}
+
 impl Refiner {
-    async fn refine(&self, audio: Vec<f32>) -> Result<String, String> {
+    async fn refine(&self, audio: Vec<f32>) -> Result<Refined, String> {
         match self {
-            Refiner::Local(loaded) => refine_within(loaded.refine(&audio), REFINE_TIMEOUT_MS).await,
+            Refiner::Local(loaded) => refine_within(loaded.refine(&audio), REFINE_TIMEOUT_MS)
+                .await
+                .map(Refined::from),
             Refiner::WhisperCpp {
                 engine,
                 cfg,
@@ -109,7 +188,7 @@ impl Refiner {
                 REFINE_TIMEOUT_MS,
             )
             .await
-            .map(crate::whisper_cpp::words_said),
+            .map(|transcript| crate::whisper_cpp::words_said(transcript).into()),
             Refiner::Remote { iii, cfg, language } => match cfg.stt.backend {
                 SttBackend::Router => crate::router::transcribe_within(
                     iii,
@@ -119,7 +198,10 @@ impl Refiner {
                     REFINE_TIMEOUT_MS,
                 )
                 .await
-                .map(|(transcript, _)| transcript.text),
+                .map(|(transcript, model)| Refined {
+                    text: transcript.text,
+                    model: Some(model),
+                }),
                 SttBackend::Openai => refine_within(
                     async {
                         let cfg = crate::address::with_key(iii, cfg, Side::Listening).await?;
@@ -128,8 +210,10 @@ impl Refiner {
                     REFINE_TIMEOUT_MS,
                 )
                 .await
-                .map(|transcript| transcript.text),
-                SttBackend::Local | SttBackend::WhisperCpp | SttBackend::Off => Ok(String::new()),
+                .map(|transcript| transcript.text.into()),
+                SttBackend::Local | SttBackend::WhisperCpp | SttBackend::Off => {
+                    Ok(String::new().into())
+                }
             },
         }
     }
@@ -138,12 +222,7 @@ impl Refiner {
         match self {
             Refiner::Local(loaded) => loaded.key.model.clone(),
             Refiner::WhisperCpp { cfg, .. } => cfg.stt.whisper_cpp.model.clone(),
-            Refiner::Remote { cfg, .. } => match cfg.stt.backend {
-                SttBackend::Router if cfg.stt.router.model.trim().is_empty() => "router".into(),
-                SttBackend::Router => cfg.stt.router.model.trim().to_string(),
-                SttBackend::Openai => cfg.stt.openai.model.clone(),
-                SttBackend::Local | SttBackend::WhisperCpp | SttBackend::Off => String::new(),
-            },
+            Refiner::Remote { cfg, .. } => remote_label(cfg),
         }
     }
 }
@@ -334,7 +413,7 @@ struct RefineJob {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Pass {
     /// Its words, or none: it was a noise, whatever the live model wrote.
-    Heard(String),
+    Heard(Refined),
     /// It could not listen, and the streaming text stands.
     Failed(String),
     /// There is no second pass.
@@ -346,13 +425,16 @@ impl RefineJob {
         if let Some(live) = self.live
             && let Some(text) = live.text().await
         {
-            return Pass::Heard(text);
+            return Pass::Heard(text.into());
         }
         let Some(refiner) = &self.refiner else {
             return Pass::Absent;
         };
         match refiner.refine(self.audio).await {
-            Ok(text) => Pass::Heard(text.trim().to_string()),
+            Ok(Refined { text, model }) => Pass::Heard(Refined {
+                text: text.trim().to_string(),
+                model,
+            }),
             Err(error) => {
                 tracing::warn!(%error, "second pass failed; the streaming text stands, if any");
                 Pass::Failed(error)
@@ -401,8 +483,12 @@ impl RefineQueue {
 
 pub struct Session {
     pub id: String,
+    dictionary: Option<Arc<DictionaryConfig>>,
     pub output_function_id: Output,
+    /// The live model and, after `+`, the second-pass model asked for.
     pub model: String,
+    /// Models the router reported for the second passes that answered.
+    final_models: Vec<String>,
     /// The language the caller named.
     pub language: Option<String>,
     /// Who the person said yes to.
@@ -652,14 +738,23 @@ impl Session {
     }
 
     /// Take one finished second pass and turn every segment that is now
-    /// complete, front of the queue first, into its Final event.
-    fn settle(&mut self, index: usize, pass: Pass) -> Vec<TranscriptEvent> {
+    /// complete, front of the queue first, into its Final event, with the
+    /// dictionary's replacements applied.
+    fn settle(
+        &mut self,
+        index: usize,
+        pass: Pass,
+        dictionary: &Dictionary,
+    ) -> Vec<TranscriptEvent> {
         let mut events = Vec::new();
         for (index, pass) in self.queue.settle(index, pass) {
             let mut lost = None;
             let mut problem = None;
             match pass {
-                Pass::Heard(text) => self.segments[index].text = text,
+                Pass::Heard(refined) => {
+                    note_model(&mut self.final_models, &refined);
+                    self.segments[index].text = refined.text;
+                }
                 Pass::Failed(error) => {
                     let (words, known) = crate::problem::told(&error);
                     problem = known;
@@ -672,6 +767,7 @@ impl Session {
                 }
                 Pass::Absent => {}
             }
+            self.segments[index].text = dictionary.replace(&self.segments[index].text);
             let text = self.segments[index].text.clone();
             let segment = self.segments[index].segment;
             let kind = match lost {
@@ -714,6 +810,8 @@ const NO_QUICK_TAP_SECS: f32 = 3.0;
 /// What a dictation came to.
 pub struct Written {
     pub transcript: Transcript,
+    /// Models the router reported for the second passes that wrote text.
+    pub final_models: Vec<String>,
     /// Why part of the speech has no text.
     pub error: Option<String>,
     /// What a person can do about it, about a service that failed while the
@@ -727,7 +825,13 @@ pub struct Written {
 #[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
 pub struct SessionSummary {
     pub session_id: String,
+    /// The live model and, after `+`, the second-pass model this session
+    /// asks for, fixed when it started.
     pub model: String,
+    /// On the `router` backend, each `provider::model` the router reported
+    /// for a second pass so far. Absent until one answers with text.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub final_models: Vec<String>,
     pub started_at_ms: i64,
     pub duration_secs: f32,
     pub segments: u32,
@@ -869,12 +973,12 @@ impl Sessions {
         let had = cfg.clone();
         let language_choice::Plan { live, cfg } =
             self.engine.plan(&cfg, language.as_deref()).await?;
+        let cfg = Arc::new(with_router_model(cfg, language.as_deref()));
         let by_service = match &before {
             // Asked once a call: nobody waits for the router between sentences.
             Some(before) => before.is_some() && cfg.live_service().is_some(),
             None => crate::router::writes_live(&self.iii, &cfg).await,
         };
-        let cfg = Arc::new(cfg);
         let loaded = if live {
             Some(self.engine.ensure_loaded(&cfg).await?)
         } else {
@@ -927,8 +1031,10 @@ impl Sessions {
         tracing::info!(session_id = %id, model = %model, output = %output_function_id, live_words = live || by_service.is_some(), "dictation session started");
         let session = Session {
             id,
+            dictionary: cfg.dictionary.clone(),
             output_function_id,
             model,
+            final_models: Vec::new(),
             language,
             agreed,
             by_a_step: None,
@@ -977,6 +1083,7 @@ impl Sessions {
             )
         };
         let now = self.config().await;
+        let now = listening_route(now, language.as_deref(), &agreed);
         let cfg = agreed::held_or(&self.iii, now, Side::Listening, &agreed, &had).await;
         self.open_with(cfg, output, language, agreed, Some(live))
             .await
@@ -1061,9 +1168,10 @@ impl Sessions {
             .remove(id)
             .ok_or("no dictation session with this session_id")?;
         let transcript = self.close(&handle, discard, reason).await;
-        let (failure, stood_in, leave, heard) = {
+        let (final_models, failure, stood_in, leave, heard) = {
             let session = handle.lock().await;
             (
+                session.final_models.clone(),
                 session.failure.clone(),
                 session.stood_in.clone(),
                 Leave {
@@ -1098,6 +1206,7 @@ impl Sessions {
         };
         Ok(Written {
             transcript,
+            final_models,
             error,
             problem,
             leave,
@@ -1121,6 +1230,7 @@ impl Sessions {
             session.queue.clear();
             session.segments.clear();
             session.partial.clear();
+            session.final_models.clear();
         } else {
             let mut passes: Vec<tokio::task::JoinHandle<()>> = session.passes.drain(..).collect();
             // Whisper and the services invent words over plain noise.
@@ -1166,6 +1276,7 @@ impl Sessions {
             out.push(SessionSummary {
                 session_id: s.id.clone(),
                 model: s.model.clone(),
+                final_models: s.final_models.clone(),
                 started_at_ms: now_ms() - s.started_at.elapsed().as_millis() as i64,
                 duration_secs: s.duration_secs(),
                 segments: s.stream.segment(),
@@ -1220,8 +1331,10 @@ impl Sessions {
             let index = job.index;
             let pass = job.run().await;
             let mut session = handle.lock().await;
+            // A reload can revoke this session's dictionary while it waits.
+            let dictionary = crate::dictionary::for_request(session.dictionary.as_ref()).await;
             let output = session.output_function_id.clone();
-            for event in session.settle(index, pass) {
+            for event in session.settle(index, pass, &dictionary) {
                 deliver(&emitter, &output, &event).await;
             }
         })
@@ -1335,17 +1448,103 @@ pub(crate) mod tests {
     use super::*;
     use crate::live::tests::Counts;
 
+    /// A second pass that heard `text`, from an engine that names no model.
+    fn heard(text: &str) -> Pass {
+        Pass::Heard(text.to_string().into())
+    }
+
     #[test]
     fn finals_leave_in_segment_order() {
         let mut queue = RefineQueue::default();
         queue.stage(0);
         queue.stage(1);
-        let second = || Pass::Heard("second".into());
+        let second = || heard("second");
         assert!(queue.settle(1, second()).is_empty());
         assert_eq!(
             queue.settle(0, Pass::Absent),
             vec![(0, Pass::Absent), (1, second())]
         );
+    }
+
+    #[test]
+    fn the_router_label_names_the_model_dictation_asks_for() {
+        let mut cfg = WorkerConfig::default();
+        cfg.stt.backend = SttBackend::Router;
+        assert_eq!(remote_label(&cfg), "router");
+        cfg.stt.router.model = " openai::whisper-1 ".into();
+        cfg.speech = serde_json::from_value(serde_json::json!({
+            "languages": { "de": { "transcribe": { "final": "elevenlabs::scribe_v2" } } }
+        }))
+        .unwrap();
+        assert_eq!(remote_label(&cfg), "openai::whisper-1");
+        cfg.stt.router.language = "de-CH".into();
+        assert_eq!(remote_label(&cfg), "elevenlabs::scribe_v2");
+        cfg.stt.router.language = "en".into();
+        assert_eq!(remote_label(&cfg), "openai::whisper-1");
+        // The override belongs to the router engine alone.
+        cfg.stt.router.language = "de".into();
+        cfg.stt.backend = SttBackend::Openai;
+        assert_eq!(remote_label(&cfg), cfg.stt.openai.model);
+    }
+
+    #[test]
+    fn a_session_asks_for_the_final_model_of_its_whole_language_tag() {
+        let mut cfg = WorkerConfig::default();
+        cfg.stt.router.model = "openai::whisper-1".into();
+        cfg.stt.router.language = "de".into();
+        cfg.speech = serde_json::from_value(serde_json::json!({
+            "languages": {
+                "de": { "transcribe": { "final": "elevenlabs::scribe_v2" } },
+                "de-CH": { "transcribe": { "final": "acme::swiss" } }
+            }
+        }))
+        .unwrap();
+        // Another engine keeps its settings as they are.
+        assert_eq!(with_router_model(cfg.clone(), Some("de-CH")), cfg);
+        cfg.stt.backend = SttBackend::Router;
+        for (language, model) in [
+            (Some("de-CH"), "acme::swiss"),
+            (Some("de-AT"), "elevenlabs::scribe_v2"),
+            (Some("en"), "openai::whisper-1"),
+            (None, "elevenlabs::scribe_v2"),
+        ] {
+            let settled = with_router_model(cfg.clone(), language);
+            assert_eq!(remote_label(&settled), model, "{language:?}");
+            // The hint the service gets is the first subtag: it picks nothing.
+            let hint = language.map(language_choice::primary);
+            let again = with_router_model(settled, hint.as_deref());
+            assert_eq!(again.stt.router.model, model, "{language:?}");
+        }
+        cfg.stt.live_words = true;
+        cfg.stt.live_words_from = "service:openai".into();
+        let service = |tag| with_router_model(cfg.clone(), Some(tag));
+        assert_eq!(service("en").live_service(), Some("openai"));
+        assert_eq!(service("de").live_service(), None);
+        // The language cannot revive a service that no longer listens.
+        cfg.stt.live_words_from = "service:elevenlabs".into();
+        assert_eq!(
+            with_router_model(cfg.clone(), Some("de")).live_service(),
+            None
+        );
+        cfg.stt.router.model.clear();
+        let settled = with_router_model(cfg, Some("en"));
+        assert_eq!(remote_label(&settled), "router");
+    }
+
+    #[test]
+    fn returned_models_are_kept_once_and_only_with_text() {
+        let answer = |text: &str, model: &str| Refined {
+            text: text.into(),
+            model: Some(model.into()),
+        };
+        let mut models = Vec::new();
+        note_model(&mut models, &answer("  ", "openai::whisper-1"));
+        note_model(&mut models, &Refined::from("local text".to_string()));
+        assert!(models.is_empty());
+        note_model(&mut models, &answer("Hallo.", "elevenlabs::scribe_v2"));
+        note_model(&mut models, &answer("Welt.", "elevenlabs::scribe_v2"));
+        note_model(&mut models, &answer("Ja.", "openai::whisper-1"));
+        assert_eq!(models, ["elevenlabs::scribe_v2", "openai::whisper-1"]);
     }
 
     #[test]
@@ -1387,7 +1586,7 @@ pub(crate) mod tests {
             })),
             live: None,
         };
-        assert_eq!(job(cfg.clone()).run().await, Pass::Heard("Bom dia.".into()));
+        assert_eq!(job(cfg.clone()).run().await, heard("Bom dia."));
 
         let slow_model = tmp.path().join("slow.bin");
         std::fs::write(&slow_model, b"custom weights").unwrap();
@@ -1651,7 +1850,9 @@ pub(crate) mod tests {
             start_secs: None,
             end_secs: None,
         });
-        let event = session.settle(job.index, pass).remove(0);
+        let event = session
+            .settle(job.index, pass, &Dictionary::default())
+            .remove(0);
         (event.kind, event.reason.unwrap_or(event.text))
     }
 
@@ -1665,10 +1866,7 @@ pub(crate) mod tests {
         let mut session = handle.lock().await;
         let mut pass = |text: &str, pass| passes(&mut session, text, pass);
         let said = |kind, text: &str| (kind, text.to_string());
-        assert_eq!(
-            pass("The", Pass::Heard(String::new())),
-            said(TranscriptKind::Final, "")
-        );
+        assert_eq!(pass("The", heard("")), said(TranscriptKind::Final, ""));
         // One that could not listen says nothing about the words.
         let failed = || Pass::Failed("timed out".into());
         assert_eq!(
@@ -1677,12 +1875,43 @@ pub(crate) mod tests {
         );
         assert_eq!(pass("", failed()), said(TranscriptKind::Error, "timed out"));
         // And its failure is not the next one's.
-        assert_eq!(
-            pass("", Pass::Heard(String::new())),
-            said(TranscriptKind::Final, "")
-        );
+        assert_eq!(pass("", heard("")), said(TranscriptKind::Final, ""));
         assert_eq!(session.transcript().text, "Run it");
         assert_eq!(session.transcript().segments.len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_stopped_dictation_names_the_models_that_wrote_it() {
+        let dir = tempfile::tempdir().unwrap();
+        for discard in [false, true] {
+            let (sessions, _) = portuguese(dir.path(), "model.bin");
+            let start = sessions.start("app::words".into(), Some("pt-BR".into()));
+            let handle = start.await.unwrap();
+            let id = {
+                let mut session = handle.lock().await;
+                let by = |text: &str, model: &str| {
+                    Pass::Heard(Refined {
+                        text: text.into(),
+                        model: Some(model.into()),
+                    })
+                };
+                passes(&mut session, "", by("Bom dia.", "elevenlabs::scribe_v2"));
+                passes(&mut session, "The", by("", "openai::whisper-1"));
+                passes(&mut session, "Run it", Pass::Failed("timed out".into()));
+                session.id.clone()
+            };
+            let listed = sessions.list().await.remove(0);
+            assert_eq!(listed.final_models, ["elevenlabs::scribe_v2"]);
+            let written = sessions.stop(&id, discard, "stopped").await.unwrap();
+            if discard {
+                assert_eq!(written.transcript.text, "");
+                assert!(written.final_models.is_empty());
+            } else {
+                assert_eq!(written.transcript.text, "Bom dia. Run it");
+                assert_eq!(written.final_models, ["elevenlabs::scribe_v2"]);
+            }
+        }
     }
 
     /// A session with nobody's words yet, cut by its volume.
@@ -1691,6 +1920,43 @@ pub(crate) mod tests {
         let (sessions, _) = portuguese(dir, "model.bin");
         let output = Output::Function("app::words".into());
         sessions.open(output, Some("pt-BR".into())).await.unwrap()
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_call_reader_gets_the_corrected_final() {
+        let dir = tempfile::tempdir().unwrap();
+        let (sessions, _) = portuguese(dir.path(), "model.bin");
+        let (words, mut heard) = mpsc::unbounded_channel();
+        let handle = sessions
+            .open(Output::Reader(words), Some("pt-BR".into()))
+            .await
+            .unwrap();
+        let dictionary = Dictionary::from_reply(&serde_json::json!([{
+            "word": "iii", "replaces": ["triple i"], "languages": ["en"]
+        }]))
+        .unwrap();
+        let (output, events) = {
+            let mut session = handle.lock().await;
+            let job = session.stage(Segment {
+                segment: 0,
+                text: String::new(),
+                start_secs: None,
+                end_secs: None,
+            });
+            let events = session.settle(
+                job.index,
+                Pass::Heard("triple i".to_string().into()),
+                &dictionary,
+            );
+            (session.output_function_id.clone(), events)
+        };
+        for event in events {
+            sessions.deliver(&output, &event).await;
+        }
+        let event = heard.try_recv().unwrap();
+        assert_eq!(event.kind, TranscriptKind::Final);
+        assert_eq!(event.text, "iii");
     }
 
     /// A final is written long after its words: a tap may come in between.
@@ -2053,7 +2319,11 @@ pub(crate) mod tests {
         let late = session.so_far(0, "Why five".into()).unwrap();
         assert_eq!((late.segment, late.text.as_str()), (0, "Why five"));
         assert!(session.so_far(1, "And".into()).is_none());
-        let events = session.settle(first.index, Pass::Heard("Why five tries?".into()));
+        let events = session.settle(
+            first.index,
+            heard("Why five tries?"),
+            &Dictionary::default(),
+        );
         assert_eq!(events[0].text, "Why five tries?");
         let next = session.so_far(1, "And not".into()).unwrap();
         assert_eq!((next.segment, next.seq), (1, events[0].seq + 1));
