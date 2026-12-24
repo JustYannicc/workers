@@ -21,6 +21,7 @@ function PopoverContent({
   anchor,
   collisionPadding,
   sticky,
+  collisionAvoidance,
   keepMounted,
   ...props
 }: PopoverPrimitive.Popup.Props &
@@ -33,6 +34,7 @@ function PopoverContent({
     | 'anchor'
     | 'collisionPadding'
     | 'sticky'
+    | 'collisionAvoidance'
   > &
   Pick<PopoverPrimitive.Portal.Props, 'keepMounted'>) {
   return (
@@ -47,6 +49,7 @@ function PopoverContent({
           anchor={anchor}
           collisionPadding={collisionPadding}
           sticky={sticky}
+          collisionAvoidance={collisionAvoidance}
           className="isolate z-50"
         >
           <PopoverPrimitive.Popup

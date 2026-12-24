@@ -6,59 +6,60 @@ the console with a test or a try written behind it. Everything in this folder ca
 in the first commit, so `git diff` against it shows every change made to it.
 
 ## State of the files
-Adapted, with tests green (46): `lib/*` (options, traits, search, order, backends, a harness as an
-instance), `modelPickerKeys.ts`, `providerIconUtils.ts`, `ProviderModelPicker.logic.ts`,
-`EffortGlyph.tsx`, `ComposerControl.tsx`, `ModelPickerSidebar.tsx`, `traits.ts` (was
-`TraitsPicker.tsx`), and `ComposerModelEffort.tsx` as `ComposerEffortColumn.tsx`,
-`ComposerPickerFooter.tsx`, `describeComposerEffort.tsx` and `effort-controls.ts`.
-Still unchanged and importing T3 Code's packages: `ProviderModelPicker.tsx`, `ModelPickerContent.tsx`
-(to be split), `ModelListRow.tsx`, `ProviderInstanceIcon.tsx` (becomes `HarnessMark`),
-`useComposerProviderModel.ts` (becomes iii's adapter), `ui/combobox.tsx`.
-Nothing is wired into the composer yet and nothing was looked at in a browser: the boxes below that
-are ticked have a test of the part alone. The colours and sizes are T3 Code's class names and have
-to be held against the console's design lint.
+Everything is over: no file imports T3 Code's packages any more. `ModelPickerContent.tsx` became
+`lib/picker-rows.ts` (what is listed), `ModelPickerList.tsx`, `ModelPickerSectionRow.tsx`,
+`ModelPickerProviderNotices.tsx`, `pickerSearchKeys.ts`, `usePickerShortcuts.ts` and the content;
+`ProviderModelPicker.tsx` has its inside in `DockedModelPicker.tsx`, for the phone's sheet too.
+Not wired into the composer yet; `e2e/t3-model-picker.spec.ts` shows it on a page of its own.
+A ticked box has a test of the part, not yet a try in the console.
+
+Left out, and why: several windows (iii has none), ChatGPT's data sharing switch, "needs a newer
+version" notices (no harness reports one), translations, "Searching project models" (now "Loading
+models…"), default models of two agents that iii does not have.
+To decide when it is seen in the console: a star moves its row to the top at once, as in T3 Code,
+while #2640 keeps rows in place; favorites are listed by harness, not in an order of one's own.
 
 ## Trigger (`ProviderModelPicker`)
 - [ ] One button: harness logo, model's short name, effort as word or bars, bolt for Fast, workflow icon for Ultracode, context window
-- [ ] Its name for screen readers says model and options in full
-- [ ] "Unavailable" badge while the model is missing; the name stays while its harness is off or locked
+- [x] Its name for screen readers says model and options in full
+- [x] "Unavailable" badge while the model is missing; the name stays while its harness is off or locked
 - [ ] Account badge only when two instances of one harness look the same
 - [ ] Long names are cut, narrow composers drop the logo last
 - [ ] A shortcut aimed at the open picker moves inside it instead of closing it
 
 ## Popup
 - [ ] Opens above the composer and slides over it when there is little room; one fixed height with the effort docked
-- [ ] Stays open after a pick, focus goes to the model's level in use, else its first; closes on Escape or outside
+- [x] Stays open after a pick, focus goes to the model's level in use, else its first; closes on Escape or outside
 - [ ] The page behind does not scroll, in a pop-out window that window's page
 - [ ] Touch opens without the on-screen keyboard; tapping a tab does not raise it either
 - [ ] On a phone the effort is under the list, the height split between them
 - [ ] Models are read again on every opening
 
 ## Left rail (`ModelPickerSidebar`)
-- [ ] Favorites, then each harness; indicator slides to the chosen one; + for a provider pinned at the foot
-- [ ] Opens on the favorites when one can be picked, but on the chat's harness when it is locked, needs setup or its model is unavailable
+- [x] Favorites, then each harness; indicator slides to the chosen one; + for a provider pinned at the foot
+- [x] Opens on the favorites when one can be picked, but on the chat's harness when it is locked, needs setup or its model is unavailable
 - [x] A harness that is not ready says why in its tooltip (disabled, unavailable, limited, not ready, with the message)
 - [x] One that can be set up stays reachable; one the chat cannot go to is last and says so
-- [ ] Up and Down walk it, Right goes to the search; shortcuts for the previous and next harness, announced
+- [x] Up and Down walk it, Right goes to the search; shortcuts for the previous and next harness, announced
 
 ## List (`ModelPickerContent`, `ModelListRow`)
 - [ ] Drawn in part only (thousands of models), fades at the ends, highlighted row scrolled into view
-- [ ] Favorites first within a harness, then the harness's own order
-- [ ] Older models behind "Show more" at the end, open from the start when the chat's model is one; a starred one stays in the list
-- [ ] Models of several backends under collapsible headings with their count, or why one is unavailable; the chat's is open
+- [x] Favorites first within a harness, then the harness's own order
+- [x] Older models behind "Show more" at the end, open from the start when the chat's model is one; a starred one stays in the list
+- [x] Models of several backends under collapsible headings with their count, or why one is unavailable; the chat's is open
 - [ ] Row: logo, name (full on hover only when cut), check mark, backend, "New", "Unavailable", star, ⌘ number
 - [ ] In the favorites the star shows only under the pointer
-- [ ] A model that cannot be picked says why and takes neither click, Enter nor number
-- [ ] Setup notice with a button when a harness needs it; notice when models need a newer version of it
-- [ ] "No favorites yet", "No models found", "Searching project models..."
+- [x] A model that cannot be picked says why and takes neither click, Enter nor number
+- [x] Setup notice with a button when a harness needs it; notice when models need a newer version of it
+- [x] "No favorites yet", "No models found", "Searching project models..."
 - [ ] Shift-click or Shift+Enter picks several models (needs the start of several chats, later)
 
 ## Search and keys
 - [x] Over all harnesses; name, short name, backend, harness and id; accents; letters left out; exact name first, newest first, favorites raised (`modelSearch.test.ts`)
-- [ ] The popup keeps its height while searching; the rail hides
-- [ ] ⌘1 to ⌘9 over the rows that can be picked; not on key repeat, not while composing text, not under the command palette
-- [ ] Left in the empty search goes to the rail, Right at the end to the effort (picking the marked model first), Shift+Tab to the rail
-- [ ] Keys of an input method neither pick nor close
+- [x] The popup keeps its height while searching; the rail hides
+- [x] ⌘1 to ⌘9 over the rows that can be picked; not on key repeat, not while composing text, not under the command palette
+- [x] Left in the empty search goes to the rail, Right at the end to the effort (picking the marked model first), Shift+Tab to the rail
+- [x] Keys of an input method neither pick nor close
 
 ## Options (`ComposerModelEffort`, `TraitsPicker`, `lib/model`, `lib/modelTraits`)
 - [x] Drawn from a list of choices and switches; the picker knows none of them by name except where they sit
@@ -66,7 +67,7 @@ to be held against the console's design lint.
 - [ ] Every other choice (agent's mode, context window) as one row with a menu beside it; switches in place
 - [x] Footer: speed (Standard, Fast, Ultrafast) and Ultracode
 - Footer: permissions. Left out, iii has a permissions picker of its own beside the model
-- [ ] "Ultrathink" in the prompt shows as the level and locks the levels when it stands in the text
+- [x] "Ultrathink" in the prompt shows as the level and locks the levels when it stands in the text
 - [x] An unavailable model shows what was chosen, unchangeable
 - [x] "No effort levels"
 - [ ] A value the agent reported is shown when nothing was chosen, and never sent
@@ -92,10 +93,10 @@ to be held against the console's design lint.
 - [ ] Every file under 500 lines
 
 ## Cases found on the picker built before
-- [ ] Enter right after opening does not move the chat to a model nobody chose
+- [x] Enter right after opening does not move the chat to a model nobody chose
 - [ ] The effort comes back after a look at another model
 - [ ] A second pick during the context check is not lost without a word
-- [ ] A slow or broken harness holds back only its own tab
+- [x] A slow or broken harness holds back only its own tab
 - [ ] A provider without a key cannot be picked through a favorite
 - [ ] A late answer does not close a picker that was opened again
 - [ ] The popup does not slide when the button's label changes
