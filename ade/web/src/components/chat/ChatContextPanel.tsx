@@ -1077,7 +1077,9 @@ export function ChatContextPanel({
   )
   const ticketsWorked = tickets.filter((row) => row.action || row.by).length
   const failingPrs = listedPrs.filter((pr) => pr.checks === 'fail').length
-  const runningPrs = listedPrs.filter((pr) => pr.checks === 'pending')
+  const runningPrs = listedPrs.filter(
+    (pr) => pr.checks === 'pending' && !pr.checksOld,
+  )
 
   const tracking = useContextTracking({
     sessionId: conversation.id,
@@ -2365,13 +2367,15 @@ function ticketTouchText(row: TicketRow): string {
 }
 
 /** The counts, or one word where only the state is known. */
-function checksText({ counts, checks }: PullRequestRow): string {
-  if (counts) return checksLabel(counts)
-  return checks === 'fail'
-    ? 'checks failing'
-    : checks === 'pending'
-      ? 'checks running'
-      : 'checks passed'
+function checksText({ counts, checks, checksOld }: PullRequestRow): string {
+  const text = counts
+    ? checksLabel(counts)
+    : checks === 'fail'
+      ? 'checks failing'
+      : checks === 'pending'
+        ? 'checks running'
+        : 'checks passed'
+  return checksOld ? `last known: ${text}` : text
 }
 
 function PullRequestFacts({
@@ -2388,13 +2392,18 @@ function PullRequestFacts({
         <>
           <StatusDot
             tone={
-              pr.checks === 'fail'
-                ? 'alert'
-                : pr.checks === 'pending'
-                  ? 'accent'
-                  : 'ok'
+              pr.checksOld
+                ? 'ghost'
+                : pr.checks === 'fail'
+                  ? 'alert'
+                  : pr.checks === 'pending'
+                    ? 'accent'
+                    : 'ok'
             }
-            pulse={pr.checks === 'pending' || (pr.counts?.running ?? 0) > 0}
+            pulse={
+              !pr.checksOld &&
+              (pr.checks === 'pending' || (pr.counts?.running ?? 0) > 0)
+            }
           />
           <span className="text-ink tabular-nums">{checksText(pr)}</span>
         </>
