@@ -27,6 +27,10 @@
 
 ### Added
 
+- **An agent's call on another chat names it.** `session::get`, `session::messages` and its tail and
+  range, `harness::status`, `harness::send` and `harness::stop` read as "Read Fix login bug", "Sent
+  to Fix login bug" or "Stopped Fix login bug", and the name opens the chat. For the chat the row is
+  in it says "this chat". A send that creates a chat names it once it is there.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it

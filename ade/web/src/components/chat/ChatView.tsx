@@ -296,6 +296,7 @@ import { requestClaudeAccountsDialog } from './claude-accounts-dialog-request'
 import { bindComposerHandoff } from './composer-handoff'
 import { HarnessMark } from './HarnessMark'
 import { HarnessPicker } from './HarnessPicker'
+import { heldCallRow } from './held-call-row'
 import { JUDGE_CONTROL_ID, JudgeSetupPill } from './JudgeSetupPill'
 import { LimitCard } from './LimitCard'
 import { MessageList, resolveEmptyState } from './MessageList'
@@ -2202,21 +2203,11 @@ export function ChatView({
           )
         }
         // The chat folds this into the row it has for the call, if any.
-        const message: FunctionCallMessage = {
-          id: uid(),
-          role: 'function-call',
-          functionId: event.functionId,
-          input: event.input,
+        onAppendMessage(conversation.id, {
+          ...heldCallRow(event, conversation.id, uid()),
           running: false,
           pendingApproval: true,
-          functionCallId: event.functionCallId,
-          sessionId: event.sessionId,
-          namespace: event.namespace,
-          calledNamespace: event.calledNamespace,
-          filesystemAccess: event.filesystemAccess,
-          createdAt: Date.now(),
-        }
-        onAppendMessage(conversation.id, message)
+        })
         return
       }
 
@@ -3246,20 +3237,7 @@ export function ChatView({
                 assistantId = null
                 assistantBuffer = ''
               }
-              const msg: FunctionCallMessage = {
-                id: uid(),
-                role: 'function-call',
-                functionId: event.functionId,
-                input: event.input,
-                running: !event.pendingApproval,
-                pendingApproval: event.pendingApproval,
-                functionCallId: event.functionCallId,
-                sessionId: event.sessionId,
-                namespace: event.namespace,
-                calledNamespace: event.calledNamespace,
-                filesystemAccess: event.filesystemAccess,
-                createdAt: Date.now(),
-              }
+              const msg = heldCallRow(event, conversationId, uid())
               fcallId = msg.id
               if (event.functionCallId)
                 fcallMap.set(msg.id, event.functionCallId)

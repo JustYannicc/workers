@@ -34,6 +34,10 @@ import {
   StateFunctionView,
 } from '@/components/chat/state'
 import { WebFunctionIdLabel, WebFunctionView } from '@/components/chat/web'
+import {
+  chatRowSummary,
+  isChatCall,
+} from '@/components/function-call/chat-words'
 import { normalizeRowSummary } from '@/components/function-call/row-summary'
 import { ExtErrorChip, ScopedExtension } from '@/lib/ui-loader'
 import { type RegisteredRenderer, useExtRenderers } from '@/lib/ui-slots'
@@ -118,6 +122,13 @@ export const FIRST_PARTY_RENDERERS: readonly FunctionCallRenderer[] = [
     tryRender: HarnessFunctionView.tryRender,
     tryRenderRunning: HarnessFunctionView.tryRenderRunning,
     FunctionIdLabel: HarnessFunctionIdLabel,
+  },
+  // Words only: these calls keep the console's plain panes.
+  {
+    id: 'first-party/chat-calls',
+    isMatch: isChatCall,
+    tryRender: () => null,
+    rowSummary: chatRowSummary,
   },
   {
     id: 'first-party/fp',
@@ -273,8 +284,8 @@ export function rawRedactor(
 /**
  * The collapsed row's words for one message: the first renderer that declares
  * `rowSummary`, claims the function id and returns a usable summary. Null
- * when none does (first-party families never declare it). Called with the
- * message after `redactRaw`, like the args digest.
+ * when none does. Called with the message after `redactRaw`, like the args
+ * digest.
  */
 export function rowSummaryOf(
   renderers: readonly FunctionCallRenderer[],

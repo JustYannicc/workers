@@ -300,6 +300,11 @@ export interface FunctionCallMessage extends BaseMessage {
    */
   calledNamespace?: string
   /**
+   * Another chat made this call, a sub-agent of the open one: the row is here
+   * so the person can answer it. Its own chat is not "this chat".
+   */
+  fromOtherChat?: boolean
+  /**
    * Present when this pending call is a filesystem-access grant request rather
    * than a plain function-call approval — renders `FilesystemAccessPrompt`
    * instead of the standard approve/deny/always row.
