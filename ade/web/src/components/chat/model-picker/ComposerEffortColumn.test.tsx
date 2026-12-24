@@ -132,6 +132,7 @@ it('prints what must be known of a level under it, and only there', async () => 
   // A narrow composer hides the level by this class, but never this one.
   const onButton = () =>
     renderToStaticMarkup(describeComposerEffort(traits, 'label', 'sm').suffix)
+  await click(get('[data-effort-level="Ultra"]'))
   expect(onButton()).toContain('composer-model-effort')
   await click(level)
   expect(chosenFor('effort')).toBe('persistent')
