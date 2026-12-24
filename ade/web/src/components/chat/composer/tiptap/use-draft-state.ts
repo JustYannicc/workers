@@ -52,8 +52,12 @@ function withoutOffset({ offset, ...attachment }: Attachment): Attachment {
 export function useDraftState(
   host: ComposerHost,
   editorRef: RefObject<DraftEditorHandle | null>,
+  /** The send lock is closed: nothing written here goes out. */
+  sendLocked: boolean,
 ) {
   const { chat, draft, send } = host
+  const sendLockedRef = useRef(sendLocked)
+  sendLockedRef.current = sendLocked
   // Handlers outlive the render that made them; they read the host here.
   const hostRef = useRef(host)
   useLayoutEffect(() => {
@@ -138,6 +142,11 @@ export function useDraftState(
 
   const submit = useCallback(
     (beforeSend?: () => void) => {
+      if (sendLockedRef.current) {
+        // Also a send that waited: closing the lock takes it back.
+        waiting.current = null
+        return
+      }
       const { send: now, queue } = hostRef.current
       const payload = read()
       const empty = payload.text === '' && payload.attachments.length === 0

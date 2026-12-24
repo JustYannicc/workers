@@ -89,6 +89,11 @@ import { SendGlyph } from './ChatGlyphs'
 import { ChatSettingsSheet } from './ChatSettingsSheet'
 import { ComposerModelPicker } from './ComposerModelPicker'
 import type { ComposerSubmitPayload } from './composer/host'
+import {
+  SendLockLatch,
+  SendLockStrike,
+} from './composer/send-lock/SendLockLatch'
+import { useSendLock } from './composer/send-lock/use-send-lock'
 import { StarterPrompts } from './StarterPrompts'
 import './conversation-design.css'
 import {
@@ -815,7 +820,14 @@ export function Composer({
   // would silently not apply, so the pickers stay locked while streaming.
   const optionsDisabled = isStreaming || blocked
 
+  const lock = useSendLock(sessionId)
+  const sendLocked = lock?.on === true
   const handleSubmit = useCallback(() => {
+    if (sendLocked) {
+      // Also a send that waited: closing the lock takes it back.
+      pendingSubmitRef.current = null
+      return
+    }
     if (submitDisabled) {
       // A chat that has just opened is still reading its transcript: the
       // send is held and goes the moment it can (the pending-send effect
@@ -871,6 +883,7 @@ export function Composer({
     updateAttachments([], { reason: browseId !== null ? 'edit' : 'submit' })
     setClearToken((t) => t + 1)
   }, [
+    sendLocked,
     submitDisabled,
     holdSubmit,
     attachments,
@@ -1284,32 +1297,41 @@ export function Composer({
         </TooltipContent>
       </Tooltip>
     ) : (
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <MotionPressable
-              initial="rest"
-              animate="rest"
-              whileHover={reduceMotion ? undefined : 'hover'}
-              whileTap={reduceMotion ? undefined : 'pressed'}
-              variants={actionPressVariants}
-              transition={actionPressSpring}
-              onClick={handleSubmit}
-              disabled={submitDisabled}
-              aria-label={isStreaming ? 'queue message' : 'send message'}
-              className={cn(
-                actionButtonClass,
-                hasText || attachments.length > 0
-                  ? actionReadyClass
-                  : actionIdleClass,
-              )}
-            >
-              <SendGlyph />
-            </MotionPressable>
-          }
-        />
-        <TooltipContent side="top">{`${isStreaming ? 'Queue message' : 'Send message'} · ${sendShortcutLabel(sendKey)}`}</TooltipContent>
-      </Tooltip>
+      <SendLockLatch lock={lock}>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <MotionPressable
+                initial="rest"
+                animate="rest"
+                whileHover={reduceMotion ? undefined : 'hover'}
+                whileTap={reduceMotion ? undefined : 'pressed'}
+                variants={actionPressVariants}
+                transition={actionPressSpring}
+                onClick={handleSubmit}
+                disabled={submitDisabled || sendLocked}
+                aria-label={
+                  sendLocked
+                    ? 'sending is locked'
+                    : isStreaming
+                      ? 'queue message'
+                      : 'send message'
+                }
+                className={cn(
+                  actionButtonClass,
+                  hasText || attachments.length > 0
+                    ? actionReadyClass
+                    : actionIdleClass,
+                )}
+              >
+                <SendGlyph />
+                <SendLockStrike />
+              </MotionPressable>
+            }
+          />
+          <TooltipContent side="top">{`${isStreaming ? 'Queue message' : 'Send message'} · ${sendShortcutLabel(sendKey)}`}</TooltipContent>
+        </Tooltip>
+      </SendLockLatch>
     )
 
   const renderModelPicker = (layout: 'narrow' | 'wide') => (
@@ -1344,6 +1366,7 @@ export function Composer({
           if (pendingSubmitRef.current !== text) pendingSubmitRef.current = null
         }}
         onSubmit={handleSubmit}
+        sendLocked={sendLocked}
         clearToken={clearToken}
         placeholder={
           blocked

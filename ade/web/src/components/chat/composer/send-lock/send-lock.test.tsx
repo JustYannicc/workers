@@ -1,0 +1,240 @@
+// @vitest-environment jsdom
+import { $getRoot, type LexicalEditor } from 'lexical'
+import { act, type ComponentProps } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { TooltipProvider } from '@/components/shadcn/tooltip'
+import { insertIntoComposer } from '@/lib/composer-insert'
+import { saveSendKey } from '@/lib/send-key'
+import { Composer } from '../../Composer'
+import { RichComposerFromProps } from '../tiptap/like-classic/props.fixture'
+import { SHIFT_PREVIEW_DELAY_MS } from './SendLockLatch'
+import { isSendLocked, toggleSendLock } from './send-lock-store'
+
+vi.mock('@/lib/iii-client', async (original) => ({
+  ...(await original<object>()),
+  getIiiClient: async () => ({}),
+}))
+
+let root: Root
+const onSubmit = vi.fn()
+
+beforeEach(() => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.stubGlobal('matchMedia', (media: string) => ({
+    matches: false,
+    media,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  }))
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  )
+  const nowhere = new DOMRect()
+  for (const prototype of [Range.prototype, Element.prototype]) {
+    Object.assign(prototype, {
+      getClientRects: () => [nowhere],
+      getBoundingClientRect: () => nowhere,
+    })
+  }
+  Object.assign(document, { elementFromPoint: () => null })
+  localStorage.clear()
+  for (const chat of ['chat', 'other']) {
+    if (isSendLocked(chat)) toggleSendLock(chat)
+  }
+  vi.clearAllMocks()
+  root = createRoot(document.body.appendChild(document.createElement('div')))
+})
+afterEach(async () => {
+  await act(async () => root.unmount())
+  document.body.innerHTML = ''
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+})
+
+const field = () =>
+  document.querySelector<HTMLElement>('[contenteditable="true"]')!
+/** The old composer has no caret in jsdom until one is set. */
+const placeCaret = () =>
+  act(async () => {
+    const { __lexicalEditor } = field() as HTMLElement & {
+      __lexicalEditor?: LexicalEditor
+    }
+    __lexicalEditor?.update(() => void $getRoot().selectEnd(), {
+      discrete: true,
+    })
+  })
+const shackle = () =>
+  document.querySelector<HTMLElement>('[aria-label="Lock sending"]')!
+const latch = () =>
+  document.querySelector<HTMLElement>('[data-send-lock]')?.dataset.sendLock
+const key = (
+  name: string,
+  init: KeyboardEventInit = {},
+  type: 'keydown' | 'keyup' = 'keydown',
+) =>
+  act(async () => {
+    field().dispatchEvent(
+      new KeyboardEvent(type, {
+        key: name,
+        keyCode: name === 'Enter' ? 13 : 0,
+        bubbles: true,
+        cancelable: true,
+        ...init,
+      }),
+    )
+  })
+
+describe.each([
+  ['classic', Composer],
+  ['rich', RichComposerFromProps],
+] as const)('the send lock, %s composer', (_name, Shown) => {
+  type Props = ComponentProps<typeof Composer>
+  const render = (props: Partial<Props> = {}) =>
+    act(async () =>
+      root.render(
+        <TooltipProvider>
+          <Shown
+            model="made-up::model"
+            modelOptions={[]}
+            permissionMode="manual"
+            thinkingLevel="default"
+            onModelChange={vi.fn()}
+            onThinkingLevelChange={vi.fn()}
+            onPermissionModeChange={vi.fn()}
+            onSubmit={onSubmit}
+            sessionId="chat"
+            composerId="composer"
+            initialText="a long text"
+            {...props}
+          />
+        </TooltipProvider>,
+      ),
+    )
+  const lines = () => field().querySelectorAll('p, br').length
+
+  it('closed by a click: Enter adds a line, nothing sends, until it opens', async () => {
+    await render()
+    expect(latch()).toBe('open')
+    await act(async () => shackle().click())
+    expect(shackle().getAttribute('aria-pressed')).toBe('true')
+    expect(latch()).toBe('closed')
+
+    await placeCaret()
+    const before = lines()
+    await key('Enter')
+    expect(lines()).toBeGreaterThan(before)
+    await key('Enter', { metaKey: true })
+    await key('Enter', { ctrlKey: true })
+    const send = document.querySelector<HTMLButtonElement>(
+      '[aria-label="sending is locked"]',
+    )
+    expect(send?.disabled).toBe(true)
+    expect(onSubmit).not.toHaveBeenCalled()
+
+    await act(async () => shackle().click())
+    await key('Enter')
+    expect(onSubmit).toHaveBeenCalledOnce()
+  })
+
+  it('stays closed after a new mount, and only for its own chat', async () => {
+    await render()
+    await act(async () => shackle().click())
+    await act(async () => root.unmount())
+    root = createRoot(document.body.appendChild(document.createElement('div')))
+    await render()
+    expect(latch()).toBe('closed')
+    await act(async () => root.unmount())
+    root = createRoot(document.body.appendChild(document.createElement('div')))
+    await render({ sessionId: 'other' })
+    expect(latch()).toBe('open')
+  })
+
+  it('Shift alone closes it for as long as it is held', async () => {
+    vi.useFakeTimers()
+    await render()
+    await key('Shift', { shiftKey: true })
+    expect(latch()).toBe('open')
+    await act(async () => vi.advanceTimersByTime(SHIFT_PREVIEW_DELAY_MS))
+    expect(latch()).toBe('closed')
+    // Only shown: it is not pressed, and nothing is kept.
+    expect(shackle().getAttribute('aria-pressed')).toBe('false')
+    expect(isSendLocked('chat')).toBe(false)
+    await key('Shift', {}, 'keyup')
+    expect(latch()).toBe('open')
+  })
+
+  it('a capital does not move it', async () => {
+    vi.useFakeTimers()
+    await render()
+    await key('Shift', { shiftKey: true })
+    await key('A', { shiftKey: true })
+    await act(async () => vi.advanceTimersByTime(SHIFT_PREVIEW_DELAY_MS * 3))
+    expect(latch()).toBe('open')
+  })
+
+  it('closed by hand, it stays closed when Shift is let go', async () => {
+    vi.useFakeTimers()
+    await render()
+    await act(async () => shackle().click())
+    await key('Shift', { shiftKey: true })
+    await act(async () => vi.advanceTimersByTime(SHIFT_PREVIEW_DELAY_MS))
+    await key('Shift', {}, 'keyup')
+    expect(latch()).toBe('closed')
+  })
+
+  it('shows no preview where Shift+Enter is what sends', async () => {
+    saveSendKey('shift-enter')
+    vi.useFakeTimers()
+    await render()
+    await key('Shift', { shiftKey: true })
+    await act(async () => vi.advanceTimersByTime(SHIFT_PREVIEW_DELAY_MS))
+    expect(latch()).toBe('open')
+    await act(async () => shackle().click())
+    await key('Enter', { shiftKey: true })
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  it('takes back a send that waited when it is closed', async () => {
+    await render({ submitBlocked: true, holdSubmit: true })
+    await key('Enter')
+    await act(async () => shackle().click())
+    await render()
+    expect(onSubmit).not.toHaveBeenCalled()
+    await act(async () => shackle().click())
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  it('an answer from another surface goes out all the same', async () => {
+    await render()
+    await act(async () => shackle().click())
+    await act(async () =>
+      insertIntoComposer('Yes, do it', {
+        submit: true,
+        composerId: 'composer',
+      }),
+    )
+    expect(onSubmit).toHaveBeenCalledExactlyOnceWith({
+      text: 'Yes, do it',
+      attachments: [],
+    })
+    expect(field().textContent).toContain('a long text')
+  })
+
+  it('leaves Stop alone', async () => {
+    toggleSendLock('chat')
+    const onStop = vi.fn()
+    await render({ isStreaming: true, initialText: '', onStop })
+    await act(async () =>
+      document
+        .querySelector<HTMLElement>('[aria-label="stop generating"]')
+        ?.click(),
+    )
+    expect(onStop).toHaveBeenCalledOnce()
+  })
+})
