@@ -75,6 +75,7 @@ import { StatusDot } from '@/components/ui/StatusDot'
 import { StatusPanel } from '@/components/ui/StatusPanel'
 import { TreeItemAction } from '@/components/ui/TreeItemAction'
 import { useChatProjects } from '@/hooks/use-chat-projects'
+import { useChatScripts } from '@/hooks/use-chat-scripts'
 import { useDocumentVisible } from '@/hooks/use-document-visible'
 import { useFolderChanges } from '@/hooks/use-folder-changes'
 import { useLazyAttachment } from '@/hooks/use-lazy-attachment'
@@ -156,6 +157,7 @@ import {
 import { requestPanelOpen } from '@/lib/panel-context'
 import { checksLabel } from '@/lib/pull-request-checks'
 import { useRunningServers } from '@/lib/running-servers'
+import { isRunning } from '@/lib/script-runs'
 import { entryIdOfMessage } from '@/lib/sessions/entry-mapper'
 import { shortAge } from '@/lib/short-age'
 import { requestChatMessageFocus } from '@/lib/trace-links'
@@ -217,6 +219,7 @@ import {
 } from './ObserverDetailDialog'
 import type { ReorderTarget } from './ReorderHandle'
 import { ScriptMenuItems } from './ScriptMenuItems'
+import { ScriptsRow } from './ScriptsRow'
 import { ServersSection, serversOfChat } from './ServersSection'
 
 /** Sub-agents are what people come here for; every other section shows less. */
@@ -413,7 +416,20 @@ export function ChatContextPanel({
   const workingDir = conversation.workingDir ?? null
   const order = useContextSections()
   const hiddenSections = useHiddenSections()
+  const showsRow = (id: ProjectItemId) => !hiddenSections.has(id)
   const documentVisible = useDocumentVisible()
+  const inSight = active && documentVisible
+  // The line above the composer asks for the runs from before this page.
+  const scripts = useChatScripts(conversation, active && shellAvailable)
+  // Their servers are on the scripts' own rows, if those are there.
+  const scriptRuns =
+    !hiddenSections.has('project') && showsRow('project:scripts')
+      ? scripts?.runs
+      : undefined
+  const scriptJobs = useMemo(
+    () => new Set(scriptRuns?.map(({ jobId }) => jobId)),
+    [scriptRuns],
+  )
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
   const toggle = (key: string) =>
     setExpanded((current) => ({ ...current, [key]: !current[key] }))
@@ -968,7 +984,9 @@ export function ChatContextPanel({
   )
   const serversKnown = order.some(({ id }) => id === 'servers')
   const runningServers = useRunningServers(
-    active && documentVisible && serversKnown && !hiddenSections.has('servers'),
+    inSight &&
+      serversKnown &&
+      (!hiddenSections.has('servers') || scriptRuns?.some(isRunning) === true),
   )
   const agentNames = useMemo(
     () =>
@@ -991,8 +1009,9 @@ export function ChatContextPanel({
       serversOfChat(
         runningServers,
         new Set([conversation.id, ...agentNames.keys()]),
+        scriptJobs,
       ),
-    [runningServers, conversation.id, agentNames],
+    [runningServers, conversation.id, agentNames, scriptJobs],
   )
   const ownServers = servers.own.length + servers.ended.length
   const subagentTotal = subagents.length + engineSubagents.length
@@ -1148,11 +1167,11 @@ export function ChatContextPanel({
   })
   const workerSections = useExtContextSections()
   const [emptyWorkerSections, setWorkerSectionEmpty] = useIdSet()
-  const showsRow = (id: ProjectItemId) => !hiddenSections.has(id)
   const emptyRows: Record<ProjectItemId, boolean> = {
     'project:folder': !workingDir,
     'project:branch': !branch && !gitLoading,
     'project:changes': !summary?.changed && !gitLoading,
+    'project:scripts': !scripts,
     'project:create-pr': !canCreatePr,
   }
   // Without a folder, only its row has something to say.
@@ -1412,6 +1431,13 @@ export function ChatContextPanel({
                     <ChevronRight aria-hidden className="size-4" />
                   </>
                 }
+              />
+            ) : null}
+            {scripts && showsRow('project:scripts') ? (
+              <ScriptsRow
+                scripts={scripts}
+                servers={runningServers.servers}
+                active={inSight}
               />
             ) : null}
             {canCreatePr &&

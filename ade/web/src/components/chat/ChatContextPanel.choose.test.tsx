@@ -187,6 +187,7 @@ describe('choosing what the Context panel shows', () => {
       ...['checklists', 'subagents', 'prs', 'links', 'attachments', 'images'],
       ...['tracking', 'changes', 'tickets', 'observers'],
       ...['project:folder', 'project:branch', 'project:changes'],
+      'project:scripts',
       'project:create-pr',
     )
     await render({ workingDir: '/work/repo' })

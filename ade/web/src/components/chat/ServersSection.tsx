@@ -9,7 +9,7 @@ import {
   TriangleAlert,
   X,
 } from '@iii-workers/icons'
-import { type MouseEvent, type ReactNode, useEffect, useState } from 'react'
+import { type ReactNode, useEffect, useState } from 'react'
 import { Button } from '@/components/shadcn/button'
 import {
   Tooltip,
@@ -23,7 +23,7 @@ import { TreeItemAction } from '@/components/ui/TreeItemAction'
 import { type RunningServer, stopServer } from '@/lib/backend/servers'
 import { capRows } from '@/lib/chat-aside'
 import { errorCode, errText } from '@/lib/errors'
-import { openInIiiBrowser, useServerBrowsers } from '@/lib/open-server'
+import { useOpenServer } from '@/lib/open-server'
 import {
   dismissEndedServer,
   type EndedServer,
@@ -51,8 +51,6 @@ const STARTED_FROM: Record<NonNullable<RunningServer['from']>, string> = {
   script: 'Script',
 }
 
-const isMac = () => /mac|iphone|ipad/i.test(navigator.platform)
-
 /** The servers as the side panel of one chat shows them. */
 export interface ChatServers {
   /** Started from this chat or one of its sub-agents. */
@@ -65,12 +63,22 @@ export function serversOfChat(
   { servers, ended }: ServersState,
   /** The chat and its sub-agents. */
   family: ReadonlySet<string>,
+  /** The jobs of scripts that have a row of their own. */
+  scriptJobs: ReadonlySet<string>,
 ): ChatServers {
   const isOwn = (id: string | undefined) => id !== undefined && family.has(id)
+  const elsewhere = (jobId: string | undefined) =>
+    jobId !== undefined && scriptJobs.has(jobId)
   return {
-    own: programsOf(servers.filter((server) => isOwn(server.session_id))),
+    own: programsOf(
+      servers.filter(
+        (server) => isOwn(server.session_id) && !elsewhere(server.job_id),
+      ),
+    ),
     others: programsOf(servers.filter((server) => !isOwn(server.session_id))),
-    ended: ended.filter(({ sessionId }) => isOwn(sessionId)),
+    ended: ended.filter(
+      ({ sessionId, jobId }) => isOwn(sessionId) && !elsewhere(jobId),
+    ),
   }
 }
 
@@ -202,31 +210,12 @@ function ProgramRow({
   origin?: string
 }) {
   const [server, ...more] = program.servers
-  const browsers = useServerBrowsers()
+  const { open, hint, error: openError } = useOpenServer()
   const [stopping, setStopping] = useState(false)
   const [asking, setAsking] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [stopError, setStopError] = useState<string | null>(null)
+  const error = stopError ?? openError
   const name = programName(program)
-
-  const open = (url: string, event: MouseEvent) => {
-    // The right button opens the panel's list.
-    if (event.button > 1) return
-    const wantsOwn = event.metaKey || event.ctrlKey || event.button === 1
-    if (browsers.own && (wantsOwn || !browsers.iii)) {
-      window.open(url, '_blank', 'noopener,noreferrer')
-      return
-    }
-    setError(null)
-    if (!browsers.iii) {
-      setError(
-        'It runs on another computer. Install the browser worker to open it from here.',
-      )
-      return
-    }
-    openInIiiBrowser(url).catch((err: unknown) =>
-      setError(`Couldn't open it: ${errText(err)}`),
-    )
-  }
 
   const stop = async (asked = false) => {
     if (asked) {
@@ -237,13 +226,13 @@ function ProgramRow({
     }
     if (stopping) return
     setStopping(true)
-    setError(null)
+    setStopError(null)
     try {
       await stopServer(server.id)
       void readServers()
     } catch (err) {
       if (errorCode(err) === 'ask_first') setAsking(true)
-      else setError(`Couldn't stop it: ${errText(err)}`)
+      else setStopError(`Couldn't stop it: ${errText(err)}`)
     } finally {
       setStopping(false)
     }
@@ -257,7 +246,7 @@ function ProgramRow({
         label={server.name}
         suffix={portsText(program.servers.map(({ port }) => port))}
         ariaLabel={`Open ${server.name} on ${server.port}`}
-        title={[openHint(browsers), server.folder].filter(Boolean).join('\n')}
+        title={[hint, server.folder].filter(Boolean).join('\n')}
         // The network first: a narrow panel cuts the end.
         description={
           <span className="truncate">
@@ -331,14 +320,6 @@ function ProgramRow({
       />
     </div>
   )
-}
-
-function openHint({ iii, own }: { iii: boolean; own: boolean }): string {
-  if (!iii) return own ? 'Open in your browser' : ''
-  const beside = "Open in iii's browser, beside the chat"
-  return own
-    ? `${beside}. ${isMac() ? '⌘-click' : 'Ctrl-click'} for your own.`
-    : beside
 }
 
 /** What a stop of something no chat started has to say first. */

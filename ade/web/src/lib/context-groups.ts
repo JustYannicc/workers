@@ -35,6 +35,7 @@ export const PROJECT_ITEMS = [
   { id: 'project:folder', label: 'Folder' },
   { id: 'project:branch', label: 'Branch' },
   { id: 'project:changes', label: 'Changed files' },
+  { id: 'project:scripts', label: 'Scripts' },
   { id: 'project:create-pr', label: 'Create pull request' },
 ] as const
 export type ProjectItemId = (typeof PROJECT_ITEMS)[number]['id']

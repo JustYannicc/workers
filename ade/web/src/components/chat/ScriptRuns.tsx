@@ -1,5 +1,5 @@
 import { LoaderCircle, Square, X } from '@iii-workers/icons'
-import { useEffect, useRef } from 'react'
+import { type ReactNode, useEffect, useRef } from 'react'
 import { Button } from '@/components/shadcn/button'
 import { AnsiText } from '@/components/ui/AnsiText'
 import { IconButton } from '@/components/ui/IconButton'
@@ -99,7 +99,16 @@ export function ScriptRuns({
   )
 }
 
-function ScriptRunRow({ run, now }: { run: ScriptRun; now: number }) {
+export function ScriptRunRow({
+  run,
+  now,
+  children,
+}: {
+  run: ScriptRun
+  now: number
+  /** What else there is to it, below its line. */
+  children?: ReactNode
+}) {
   const running = isRunning(run)
   const stopping = run.state === 'stopping'
   const asking = run.state === 'asking'
@@ -166,6 +175,7 @@ function ScriptRunRow({ run, now }: { run: ScriptRun; now: number }) {
           {note}
         </p>
       ))}
+      {children}
       {asking ? (
         <div className="flex flex-col gap-2 pb-2 pl-6">
           <pre

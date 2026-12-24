@@ -101,6 +101,12 @@ function emit(source: string, payload: unknown) {
   mocks.handlers.get(id)?.(payload)
 }
 
+/** The folders that are watched, and for what. */
+const folders = () =>
+  mocks.observed
+    .filter(({ path }) => path !== undefined)
+    .map(({ source, path }) => [source, path])
+
 const gitStatusReads = () =>
   mocks.client.call.mock.calls.filter(
     ([fn, payload]) =>
@@ -142,9 +148,7 @@ afterEach(() => {
 describe('ChatContextPanel Changes, live', () => {
   it('watches the working folder for file and repository changes', async () => {
     await render()
-    expect(
-      mocks.observed.map(({ source, path }) => [source, path]).sort(),
-    ).toEqual([
+    expect(folders().sort()).toEqual([
       ['shell::on-changed', '/work/repo'],
       ['shell::on-git-changed', '/work/repo'],
     ])
@@ -181,8 +185,8 @@ describe('ChatContextPanel Changes, live', () => {
 
   it('stops watching while the panel is collapsed', async () => {
     await render()
-    expect(mocks.observed).toHaveLength(2)
+    expect(folders()).toHaveLength(2)
     await render(false)
-    expect(mocks.observed).toHaveLength(0)
+    expect(folders()).toHaveLength(0)
   })
 })
