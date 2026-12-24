@@ -386,9 +386,16 @@ fn program(argv: &[String]) -> String {
             .all(|c| c.is_ascii_alphanumeric() || " ._-/+~=".contains(c))
     };
     let own = argv.first().map(|path| file(path)).unwrap_or_default();
-    let script = match argv {
-        [_, flags, script, ..] if own.ends_with("sh") && flags.starts_with('-') => script,
-        _ => return own,
+    let is_shell = matches!(&*own, "sh" | "bash" | "zsh" | "dash" | "ksh" | "fish");
+    // Only what follows `-c`, `-lc` and the like is a script. After any other
+    // argument the rest is not looked at.
+    let mut args = argv.iter().skip(1);
+    let flags = args
+        .by_ref()
+        .find(|arg| !arg.starts_with('-') || (!arg.starts_with("--") && arg.contains('c')));
+    let script = flags.filter(|arg| is_shell && arg.starts_with('-'));
+    let Some(script) = script.and_then(|_| args.next()) else {
+        return own;
     };
     for command in script.split(['&', ';', '|', '\n']) {
         let assigns = |word: &str| word.contains('=') && plain(word);
@@ -524,7 +531,7 @@ mod tests {
     // Prevents: a password on the command line shown to every client of the list.
     #[test]
     fn a_program_is_named_without_its_arguments() {
-        let cases: [(&[&str], &str); 9] = [
+        let cases: [(&[&str], &str); 14] = [
             (&["/usr/bin/npm", "run", "dev", "--token=s3cret"], "npm"),
             (&["sh", "-c", "cd web && TOKEN=s3cret npm run dev"], "npm"),
             (
@@ -536,6 +543,11 @@ mod tests {
             (&["sh", "-c", "TOKEN=$(read s3cret here) npm run dev"], "sh"),
             (&["sh", "-c", "cd 'a; s3cret b' && npm run dev"], "cd"),
             (&["bash", "build.sh"], "bash"),
+            (&["bash", "-l", "--noprofile", "-c", "npm run dev"], "npm"),
+            (&["bash", "-o", "pipefail", "-c", "s3cret"], "bash"),
+            (&["./deploy.sh", "--token", "s3cret"], "deploy.sh"),
+            (&["./deploy.sh", "-c", "s3cret"], "deploy.sh"),
+            (&["ssh", "-c", "s3cret", "host"], "ssh"),
             (&[], ""),
         ];
         for (argv, name) in cases {

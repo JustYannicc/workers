@@ -705,7 +705,7 @@ pub mod background_shape {
         pub bytes: u64,
         /// Names its process groups: a server of `shell::servers::list` with
         /// one of them as `group` belongs to this command. Absent until its
-        /// processes were found.
+        /// processes were found, which does not raise `rev`.
         pub groups: Option<Vec<String>>,
         /// Monitors only: the events so far.
         pub event_count: Option<u64>,

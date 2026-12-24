@@ -169,6 +169,7 @@ mod tests {
             parent_turn_id: turn.map(str::to_string),
             status: None,
             name: None,
+            created_at: None,
             read_only: false,
         }
     }

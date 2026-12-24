@@ -32,12 +32,12 @@ pub const LIST_ID: &str = "harness::waiting::list";
 pub const LIST_DESC: &str = "Internal: what a chat waits for, as one list: sub-agents, commands, \
      observers, timers, and cards that need a person, its sub-agents' too. `waiting` is true while the agent \
      goes on by itself after one of them; `unknown` names what could not be read. \
-     harness::on-waiting-changed says when to read it again; nothing says when a command ends, so \
-     read it every few seconds while it has one.";
+     harness::on-waiting-changed says when to read it again; nothing says when a command or a \
+     harness's own sub-agent ends, so read it every few seconds while it has one.";
 
 pub const STOP_ID: &str = "harness::waiting::stop";
 pub const STOP_DESC: &str = "Internal: a person stops one entry of harness::waiting::list, by its id. \
-     harness::stop stops all of a chat's work.";
+     The chat's own turn is harness::stop's.";
 
 /// An observer still there this long after its deadline should have told its chat.
 const OVERDUE_MS: i64 = 60_000;
@@ -150,6 +150,9 @@ impl Entry {
 pub enum Part {
     Subagents,
     Commands,
+    /// The commands are there, but not which of them are servers: one that is
+    /// `waiting` may run along.
+    Servers,
     Observers,
 }
 
@@ -188,14 +191,21 @@ pub async fn list(deps: &Deps, req: ListRequest) -> Result<ListResponse, Harness
     let mut items = subagents(session_id, &bindings, &children);
     let started = join_all(items.iter().map(|item| started_at(deps, item))).await;
     for (item, started) in items.iter_mut().zip(started) {
-        item.since_ms = started;
+        item.since_ms = started.or(item.since_ms);
     }
     let mut observers = observers(session_id, &bindings, now);
-    let running = Running::read(deps, session_id).await;
-    let (commands, failed) = running.entries(session_id, &bindings, &items, &mut observers);
-    if let Some(error) = failed {
-        read(Part::Commands, error);
+    let listed = |id: &str| {
+        items
+            .iter()
+            .any(|item| item.session_id.as_deref() == Some(id))
+    };
+    let ended = children.iter().map(|child| &*child.session_id);
+    let ended = ended.filter(|id| !listed(id)).collect();
+    let mut running = Running::read(deps, session_id, ended).await;
+    for (part, error) in running.unread.drain(..) {
+        read(part, error);
     }
+    let commands = running.entries(session_id, &bindings, &items, &mut observers);
     items.extend(commands.into_iter().chain(observers));
     let cards = deps
         .needs_you
@@ -234,7 +244,8 @@ fn subagents(session_id: &str, bindings: &[Binding], children: &[SessionLink]) -
         .iter()
         .filter(|child| works(child) || parked.contains(&*child.session_id))
         .map(|child| {
-            let state = if reported.contains(&*child.session_id) {
+            // An agent's own sub-agent reports to it without the harness.
+            let state = if child.read_only || reported.contains(&*child.session_id) {
                 State::Waiting
             } else {
                 State::Running
@@ -247,6 +258,8 @@ fn subagents(session_id: &str, bindings: &[Binding], children: &[SessionLink]) -
             .then(|| End::Agent(child.session_id.clone()));
             Entry {
                 title: child.name.clone(),
+                // Of a sub-agent without a turn here, its chat began with it.
+                since_ms: child.created_at,
                 session_id: Some(child.session_id.clone()),
                 ..Entry::new(
                     format!("agent:{}", child.session_id),
@@ -377,6 +390,8 @@ pub async fn stop(
         End::Agent(session_id) => {
             let req = StopRequest {
                 session_id,
+                // As the console's Stop of a sub-agent: its observers start it no more.
+                quiet_deadlines: true,
                 ..Default::default()
             };
             Box::pin(super::stop::handle(deps, req)).await?.stopping
@@ -438,6 +453,7 @@ mod tests {
             parent_session_id: "s".into(),
             parent_turn_id: None,
             status: Some(status.into()),
+            created_at: None,
             name: Some(format!("Agent {id}")),
             read_only: false,
         }
@@ -493,7 +509,7 @@ mod tests {
                 ("agent:b", State::Running),
                 ("agent:c", State::Waiting),
                 ("agent:e", State::Running),
-                ("agent:f", State::Running)
+                ("agent:f", State::Waiting)
             ]
         );
         let stoppable: Vec<bool> = entries.iter().map(|entry| entry.can_stop).collect();

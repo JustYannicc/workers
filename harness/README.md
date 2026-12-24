@@ -2992,16 +2992,18 @@ session_id?, server_id?, can_stop }`. `state` is `waiting` (the agent goes on by
 after it; `waiting` at the top says whether there is one), `running` (nobody waits for
 it, such as a dev server), `needs_you`, or `stuck` (a minute past its deadline and still
 there). `unknown` names what could not be read, so that a client never takes a failed
-read for "nothing".
+read for "nothing": `subagents`, `commands`, `observers`, or `servers` when the commands
+are there but not which of them are servers.
 
 The commands come from the workers that run them: `shell::list-session-jobs` for iii's
 own agent (`running`, or `waiting` once an observer is on the job's end, which it then
 stands for) and `<harness>::background::list` for another harness's (`waiting`, because
 its agent goes on when one ends; a monitor is `running`). One that listens on a port in
-`shell::servers::list` is a `server`: `running`, with that list's id as `server_id`.
+`shell::servers::list` is a `server`, with that list's id as `server_id`: `running`,
+unless an observer is on its job's end.
 `title` is the agent's words for the command or the program's name, never the command
-line, which can hold a password. No event says that a command has ended: read the list
-every few seconds while it has one. `harness::waiting::stop { session_id, id }`
+line, which can hold a password. No event says that a command or a
+harness's own sub-agent has ended: read the list every few seconds while it has one. `harness::waiting::stop { session_id, id }`
 (internal) ends one item that says `can_stop`, and answers `{ stopped }`.
 
 While a session is observing, `harness::status` answers `observing: true`,
