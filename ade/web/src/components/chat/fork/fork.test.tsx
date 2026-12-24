@@ -9,6 +9,7 @@ import type { Conversation, Message } from '@/types/chat'
 import { ForkReplyButton } from './ForkReplyButton'
 import { ForkLinesUnder } from './ForkRows'
 import { copiesOf, ForkContext, type ForkLinks, originalOf } from './fork-links'
+import { forgetForksForTests } from './fork-runs'
 import { useForkChat } from './use-fork-chat'
 
 const call = vi.hoisted(() => vi.fn())
@@ -26,6 +27,8 @@ let forgetOpener: () => void
 
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  forgetForksForTests()
+  sessionStorage.clear()
   setMentionRuntime({
     listProviders: async () => [
       {
@@ -121,6 +124,7 @@ function Chat({
     known,
     canFork,
     working,
+    onStarted: () => {},
     onDraft: drafted,
     onFailed: failed,
   })
@@ -181,13 +185,13 @@ describe('the Fork button', () => {
     call.mockReturnValue(new Promise((resolve) => (answer = resolve)))
     await render(<Chat />)
     await click(FORK)
-    expect(button()?.disabled).toBe(true)
+    expect(button()?.ariaDisabled).toBe('true')
     expect(row('e2:0')).toBe('Forking…')
     await click(FORK)
     expect(call).toHaveBeenCalledTimes(1)
     await act(async () => answer({ session_id: 'copy' }))
     await settle()
-    expect(button()?.disabled).toBe(false)
+    expect(button()?.ariaDisabled).toBe('false')
     expect(row('e2:0')).toBe('')
   })
 
@@ -252,6 +256,28 @@ describe('the Fork button', () => {
     expect(opened).not.toHaveBeenCalled()
   })
 
+  // Prevents: a button that comes back because a message joined the turn.
+  it('stays away from a turn that took a message in', async () => {
+    const messages = [
+      said('e1', 'user', 1),
+      said('e2:0', 'assistant', 2),
+      said('e3', 'user', 3),
+      said('e_t_9f_0_assistant', 'assistant', 4),
+      said('e5', 'user', 5),
+      said('e_t_9f_1_assistant', 'assistant', 6),
+    ]
+    await render(<Chat working conversation={chat({ messages })} />)
+    const at = [...container.querySelectorAll('[data-message-action="fork"]')]
+    expect(
+      at.map((b) => b.closest('[data-footer]')?.getAttribute('data-footer')),
+    ).toEqual(['e2:0'])
+    // "Forking…" stands where the harness cuts, not under half a reply.
+    call.mockReturnValue(new Promise(() => {}))
+    await click('[data-command]')
+    expect(row('e2:0')).toBe('Forking…')
+    expect(row('e_t_9f_1_assistant')).toBe('')
+  })
+
   it('is not there where a copy could not go on', async () => {
     await render(<Chat canFork={false} />)
     expect(button()).toBeNull()
@@ -265,15 +291,17 @@ describe('/fork', () => {
     )
     await render(<Chat words="with Postgres" />)
     await click('[data-command]')
-    expect(call.mock.calls[0][1]).not.toHaveProperty('entry_id')
-    expect(call.mock.calls.map(([id]) => id)).toEqual([
-      'harness::fork',
-      'session::set-draft',
+    expect(call.mock.calls).toEqual([
+      [
+        'harness::fork',
+        {
+          session_id: 'main',
+          draft: 'with Postgres',
+          idempotency_key: expect.any(String),
+        },
+        { timeoutMs: 90_000 },
+      ],
     ])
-    expect(call.mock.calls[1][1]).toEqual({
-      session_id: 'copy',
-      draft: 'with Postgres',
-    })
     expect(drafted).toHaveBeenCalledWith('copy', 'with Postgres')
   })
 })

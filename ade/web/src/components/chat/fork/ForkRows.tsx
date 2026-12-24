@@ -111,7 +111,7 @@ export function ForkLinesUnder({ messageId }: { messageId: string }) {
           {copies ? <Copies ids={copies} /> : null}
           {forking ? (
             <span
-              role="status"
+              data-forking=""
               className="inline-flex items-center gap-1.5 px-1 py-0.5 font-sans text-xs text-ink-faint motion-safe:animate-pulse"
             >
               <GitFork aria-hidden className="size-4 shrink-0" />

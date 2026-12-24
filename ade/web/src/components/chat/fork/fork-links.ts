@@ -11,8 +11,7 @@ export interface ForkLinks {
   fork?: (entryId: string) => Promise<unknown>
   /** The replies a copy is being made of right now, each with its row. */
   forking: ReadonlyMap<string, string | null>
-  /** Since when a turn runs, by its message: later replies aren't finished. */
-  answeringSince: number | null
+  unfinished: Unfinished | null
   original: Original | null
   /** Under which rows copies of this chat were made, oldest first. */
   copies: ReadonlyMap<string, readonly string[]>
@@ -108,14 +107,36 @@ export function copiesOf(
   return [...under]
 }
 
-/** Since when a running turn answers: the time of the last message to it. */
-export function answeringSince(
+/** What the running turn wrote: no copy can end there. */
+export interface Unfinished {
+  /** The time of the last message to it. */
+  since: number
+  /** Its entries' ids begin with this, once it wrote any. A message can be
+   *  sent into the turn, with replies of it on both sides. */
+  turn: string | null
+}
+
+const TURN = /^e_t_[^_]+_/
+
+export function unfinishedOf(
   messages: readonly Message[],
   working: boolean,
-): number | null {
+): Unfinished | null {
   if (!working) return null
+  let turn: string | null = null
   for (let at = messages.length - 1; at >= 0; at--) {
-    if (messages[at].role === 'user') return messages[at].createdAt
+    const { id, role, createdAt } = messages[at]
+    if (role === 'user') return { since: createdAt, turn }
+    turn ??= TURN.exec(id)?.[0] ?? null
   }
-  return 0
+  return { since: 0, turn }
+}
+
+export function isUnfinished(
+  { id, createdAt }: Pick<Message, 'id' | 'createdAt'>,
+  unfinished: Unfinished | null,
+): boolean {
+  if (!unfinished) return false
+  const { since, turn } = unfinished
+  return createdAt >= since || (turn !== null && id.startsWith(turn))
 }

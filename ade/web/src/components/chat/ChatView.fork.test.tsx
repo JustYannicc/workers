@@ -174,33 +174,10 @@ describe('/fork', () => {
     )
     render()
     await composer.props?.onSubmit({ text: '/fork with it', attachments: [] })
-    await vi.waitFor(() =>
-      expect(call.mock.calls.map(([id]) => id)).toEqual([
-        'harness::fork',
-        'session::set-draft',
-      ]),
-    )
+    expect(call.mock.calls.map(([id]) => id)).toEqual(['harness::fork'])
+    expect(call.mock.calls[0][1]).toMatchObject({ draft: 'with it' })
     expect(onAppendMessage).not.toHaveBeenCalled()
     expect(draft.text).toBe('')
-  })
-
-  // Prevents: words that exist nowhere for as long as a large chat is copied.
-  it('keeps the words in the draft until the copy has them', async () => {
-    let answer = (_: unknown) => {}
-    call.mockImplementation((id: string) =>
-      id === 'harness::fork'
-        ? new Promise((resolve) => (answer = resolve))
-        : Promise.resolve({}),
-    )
-    render()
-    const sent = composer.props?.onSubmit({ text: '/fork it', attachments: [] })
-    await vi.waitFor(() => expect(call).toHaveBeenCalled())
-    expect(draft.text).toBe('/fork it')
-    // What is typed meanwhile is the person's, and stays.
-    draft.text = 'something else'
-    answer({ session_id: 'copy' })
-    await sent
-    expect(draft.text).toBe('something else')
   })
 
   it('leaves the files here, and brings the words back without a copy', async () => {

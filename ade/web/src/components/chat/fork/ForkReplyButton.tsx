@@ -6,15 +6,14 @@ import { ChatMenuItem } from '@/components/ui/ChatMenu'
 import { IconButton } from '@/components/ui/IconButton'
 import { entryIdOfMessage } from '@/lib/sessions/entry-mapper'
 import type { AssistantMessage } from '@/types/chat'
-import { ForkContext } from './fork-links'
+import { ForkContext, isUnfinished } from './fork-links'
 
 /** The fork of `reply`, or `null` where or while there can't be one. */
 function useForkHere(reply: AssistantMessage) {
   const links = useContext(ForkContext)
   const fork = links?.fork
   if (!fork) return null
-  const since = links.answeringSince
-  if (since !== null && reply.createdAt >= since) return null
+  if (isUnfinished(reply, links.unfinished)) return null
   const entryId = entryIdOfMessage(reply.id)
   return {
     busy: links.forking.has(entryId),
@@ -32,8 +31,9 @@ export function ForkReplyButton({ reply }: { reply: AssistantMessage }) {
       tooltipSide="top"
       size="sm"
       data-message-action="fork"
-      className="relative max-sm:hidden"
-      disabled={here.busy}
+      className="relative max-sm:hidden aria-disabled:opacity-40"
+      // Not `disabled`, which would take the focus along.
+      aria-disabled={here.busy}
       onClick={here.run}
     >
       <GitFork className="size-4 shrink-0" aria-hidden />

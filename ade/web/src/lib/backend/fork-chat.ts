@@ -9,8 +9,6 @@
 import { errText } from '@/lib/errors'
 import { DEFAULT_HARNESS_ID, type HarnessCapabilities } from '@/lib/harnesses'
 import { getIiiClient } from '@/lib/iii-client'
-import { newMessageId } from '@/lib/session-id'
-import { setSessionDraft } from '@/lib/sessions/api'
 import { parseProjectError } from './projects'
 
 export const FORK_FUNCTION = 'harness::fork'
@@ -26,28 +24,35 @@ export function harnessForks(
   return harnessId === DEFAULT_HARNESS_ID || capabilities.fork
 }
 
+export interface ForkRequest {
+  /** The reply the copy ends with; by default the last finished one. */
+  entryId?: string
+  /** They wait in the copy's composer, unsent. */
+  words?: string
+}
+
 /** The harness gives a large chat a minute to be copied. */
 const WAIT_MS = 90_000
 
 /**
- * Forks the chat and answers the copy's id. `entryId` is the reply it ends
- * with, by default the last finished one. A refusal rejects with the
- * harness's own sentence.
+ * Forks the chat and answers the copy's id. A refusal rejects with the
+ * harness's own sentence. `key` names the request: asked again with it, also
+ * after its answer got lost, the harness answers the copy it made.
  */
 export async function forkChat(
   sessionId: string,
-  entryId?: string,
+  { entryId, words, key }: ForkRequest & { key: string },
 ): Promise<string> {
   const client = await getIiiClient()
   const request = {
     session_id: sessionId,
     ...(entryId ? { entry_id: entryId } : {}),
-    // One click makes one copy, also when its answer got lost.
-    idempotency_key: newMessageId(),
+    ...(words ? { draft: words } : {}),
+    idempotency_key: key,
   }
   const ask = async () => {
-    const wait = { timeoutMs: WAIT_MS }
     type Copy = { session_id: string }
+    const wait = { timeoutMs: WAIT_MS }
     return (await client.call<Copy>(FORK_FUNCTION, request, wait)).session_id
   }
   try {
@@ -62,13 +67,4 @@ export async function forkChat(
   } catch (error) {
     throw new Error(parseProjectError(error)?.message ?? errText(error))
   }
-}
-
-/**
- * Parks the words behind `/fork` with the copy, for a reload and for other
- * windows; this one shows them already. Once: tried again later, it could
- * bring back words that were sent by then.
- */
-export async function keepWords(copy: string, words: string): Promise<void> {
-  await setSessionDraft(copy, words).catch(() => {})
 }

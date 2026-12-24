@@ -1,16 +1,17 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { forkChat, keepWords } from '@/lib/backend/fork-chat'
+import { useCallback, useEffect, useMemo, useRef } from 'react'
 import { errText } from '@/lib/errors'
 import { openMentionSession } from '@/lib/mentions/open-session'
 import { entryIdOfMessage } from '@/lib/sessions/entry-mapper'
 import type { Conversation } from '@/types/chat'
 import {
-  answeringSince,
   copiesOf,
   type ForkLinks,
+  isUnfinished,
   originalOf,
   rowOf,
+  unfinishedOf,
 } from './fork-links'
+import { startFork, useForking } from './fork-runs'
 
 export interface ForkChat {
   links: ForkLinks
@@ -20,8 +21,6 @@ export interface ForkChat {
    */
   forkFromHere: (words: string) => Promise<boolean>
 }
-
-const NONE: ReadonlyMap<string, string | null> = new Map()
 
 /**
  * Forking for one chat view: the action, and where its originals and copies
@@ -33,6 +32,7 @@ export function useForkChat({
   known,
   canFork,
   working,
+  onStarted,
   onDraft,
   onFailed,
 }: {
@@ -41,7 +41,8 @@ export function useForkChat({
   canFork: boolean
   /** A turn runs: what it wrote so far can't be forked. */
   working: boolean
-  /** The copy's composer takes `words` before the copy is open. */
+  onStarted: () => void
+  /** The copy's composer has `words`: this tab shows them at once. */
   onDraft: ((copy: string, words: string) => void) | undefined
   onFailed: (why: string) => void
 }): ForkChat {
@@ -54,62 +55,52 @@ export function useForkChat({
       shown.current = null
     }
   }, [id])
-  const heard = useRef({ onDraft, onFailed, messages })
-  heard.current = { onDraft, onFailed, messages }
 
-  // A phone's menu goes away with the click, so its item can't remember one.
-  const running = useRef(new Map<string, Promise<boolean>>())
-  const [forking, setForking] = useState(NONE)
+  // Keyed on what they say, so no reply is drawn again while one streams.
+  const unfinishedKey = JSON.stringify(unfinishedOf(messages, working))
+  const originalKey = JSON.stringify(originalOf(conversation))
+  const copiesKey = JSON.stringify(copiesOf(conversation, known ?? []))
+  const replies = useForking(id)
+  const forkingKey = JSON.stringify(
+    replies.map((reply) => [reply, rowOf(messages, reply, Infinity)]),
+  )
+
+  const heard = useRef({ onStarted, onDraft, onFailed, messages, working })
+  heard.current = { onStarted, onDraft, onFailed, messages, working }
   const run = useCallback(
-    (entryId?: string, words = ''): Promise<boolean> => {
-      const key = `${id} ${entryId ?? ''} ${words}`
-      const same = running.current.get(key)
-      if (same) return same
-      const { messages } = heard.current
-      const last = [...messages].reverse().find((m) => m.role === 'assistant')
-      const reply = entryId ?? (last ? entryIdOfMessage(last.id) : '')
-      const fork = async () => {
-        try {
-          const copy = await forkChat(id, entryId)
-          if (words) heard.current.onDraft?.(copy, words)
-          if (shown.current === id) openMentionSession(copy)
-          if (words) void keepWords(copy, words)
-          return true
-        } catch (error) {
-          heard.current.onFailed(errText(error))
-          return false
-        } finally {
-          running.current.delete(key)
-          setForking((now) => {
-            const next = new Map(now)
-            next.delete(reply)
-            return next
-          })
-        }
+    async (entryId?: string, words?: string): Promise<boolean> => {
+      const { messages, working } = heard.current
+      const unfinished = unfinishedOf(messages, working)
+      let last = ''
+      for (const message of messages) {
+        const { role, id } = message
+        if (role !== 'assistant' || isUnfinished(message, unfinished)) continue
+        last = entryIdOfMessage(id)
       }
-      const made = fork()
-      running.current.set(key, made)
-      setForking((now) =>
-        new Map(now).set(reply, rowOf(messages, reply, Infinity)),
-      )
-      return made
+      heard.current.onStarted()
+      try {
+        const reply = entryId ?? last
+        const copy = await startFork(id, { entryId, words, reply })
+        if (words) heard.current.onDraft?.(copy, words)
+        if (shown.current === id) openMentionSession(copy)
+        return true
+      } catch (error) {
+        heard.current.onFailed(errText(error))
+        return false
+      }
     },
     [id],
   )
 
-  // Keyed on what they say, so no reply is drawn again while one streams.
-  const originalKey = JSON.stringify(originalOf(conversation))
-  const copiesKey = JSON.stringify(copiesOf(conversation, known ?? []))
-  const since = answeringSince(messages, working)
   const links = useMemo<ForkLinks>(
     () => ({
       ...(canFork ? { fork: (entryId: string) => run(entryId) } : {}),
-      forking,
-      answeringSince: since,
+      forking: new Map(JSON.parse(forkingKey) as [string, string | null][]),
+      unfinished: JSON.parse(unfinishedKey) as ForkLinks['unfinished'],
       original: JSON.parse(originalKey) as ForkLinks['original'],
       copies: new Map(JSON.parse(copiesKey) as [string, string[]][]),
     }),
-    [canFork, run, forking, since, originalKey, copiesKey],
+    [canFork, run, forkingKey, unfinishedKey, originalKey, copiesKey],
   )
   const forkFromHere = useCallback(
     async (words: string) => {

@@ -150,6 +150,7 @@ import { createWorkspaceFileSearch } from '@/lib/file-search'
 import { formatStopReason } from '@/lib/format-stop-reason'
 import {
   ALL_HARNESS_CAPABILITIES,
+  BUILT_IN_CATALOG,
   compactIsCommand,
   DEFAULT_HARNESS_ID,
   harnessEntry,
@@ -299,6 +300,7 @@ import { requestClaudeAccountsDialog } from './claude-accounts-dialog-request'
 import { bindComposerHandoff } from './composer-handoff'
 import { ForkedFrom } from './fork/ForkRows'
 import { ForkContext } from './fork/fork-links'
+import { isForkingFromHere, unansweredFork, wordsShown } from './fork/fork-runs'
 import { useForkChat } from './fork/use-fork-chat'
 import { HarnessMark } from './HarnessMark'
 import { HarnessPicker } from './HarnessPicker'
@@ -961,9 +963,19 @@ export function ChatView({
       openSideChat,
     ],
   )
+  // Another harness's list hasn't been read right after a load.
+  const forksKnown =
+    chatCaps.loaded &&
+    (harnessId === DEFAULT_HARNESS_ID || harnessCatalog !== BUILT_IN_CATALOG)
   const forksHere =
-    realBackend && chatCaps.fork && copiesGoOn && !side && !readOnly
+    realBackend &&
+    forksKnown &&
+    chatCaps.fork &&
+    copiesGoOn &&
+    !side &&
+    !readOnly
   const started = conversation.draft !== true
+  const forkStartedRef = useRef(() => {})
   const forkFailedRef = useRef((_why: string) => {})
   const { links: forkLinks, forkFromHere } = useForkChat({
     conversation,
@@ -971,6 +983,7 @@ export function ChatView({
     canFork: forksHere && started,
     working: isStreaming || conversation.status === 'working',
     onDraft: conversationsCtx?.setDraftText,
+    onStarted: () => forkStartedRef.current(),
     onFailed: (why) => forkFailedRef.current(why),
   })
   // Nothing copied is in sight to stand under: the line opens the chat.
@@ -2233,6 +2246,7 @@ export function ChatView({
    * users hear them via the polite/assertive ARIA live regions
    * rendered at the bottom of the component. */
   const announcer = useLiveAnnouncer()
+  forkStartedRef.current = () => announcer.announce('Forking this chat')
   forkFailedRef.current = (why) => {
     onAppendMessage(conversation.id, makeSystemNotice(why, 'error'))
     announcer.announceAssertive(why)
@@ -2710,6 +2724,20 @@ export function ChatView({
     },
     [conversationsCtx, putBack, conversation.id],
   )
+  // A `/fork` this page was reloaded under: what it had to say is back here,
+  // and sent again it answers the copy that was made meanwhile.
+  const draftKnown = conversation.hydrated !== false
+  useEffect(() => {
+    if (!draftKnown) return
+    // Not in the effect itself: the composer is replaced at once.
+    const timer = setTimeout(() => {
+      const kept = unansweredFork(conversation.id)
+      if (!kept || kept.shown || isForkingFromHere(conversation.id)) return
+      wordsShown(conversation.id)
+      restoreDraft({ text: `/fork ${kept.words}`, attachments: [] })
+    }, 0)
+    return () => clearTimeout(timer)
+  }, [conversation.id, draftKnown, restoreDraft])
   // An engine side chat sends no model or option: the harness runs it on
   // its lock (chat-projects §2.2), and refuses a different value.
   const sideLocked = Boolean(side?.locked)
@@ -3713,7 +3741,7 @@ export function ChatView({
     async (payload: ComposerSubmitPayload) => {
       // Where chats can be forked it is never a message to the agent.
       const fork = parseForkCommand(payload.text)
-      if (fork && realBackend && !chatCaps.loaded) {
+      if (fork && realBackend && !forksKnown) {
         await composerCleared()
         restoreDraft(payload)
         forkFailedRef.current(
@@ -3722,20 +3750,15 @@ export function ChatView({
         return
       }
       if (fork && forksHere) {
-        const here = conversation.id
         await composerCleared()
-        // Files stay in this chat's composer. The words wait in its draft,
-        // unseen, until the copy has them: a reload brings them back.
+        // Files stay in this chat's composer.
         if (payload.attachments.length > 0) {
           restoreDraft({ ...payload, text: '' })
         }
-        const typed = conversationsCtx?.getDraftText(here) ?? ''
-        if (!typed) conversationsCtx?.setDraftText(here, payload.text)
-        const forked = await forkFromHere(fork.words)
-        if (conversationsCtx?.getDraftText(here) === payload.text) {
-          conversationsCtx.setDraftText(here, '')
+        if (!(await forkFromHere(fork.words))) {
+          restoreDraft({ text: payload.text, attachments: [] })
+          wordsShown(conversation.id)
         }
-        if (!forked) restoreDraft({ text: payload.text, attachments: [] })
         return
       }
       if (!sideQuote) return submit(payload)
@@ -3764,8 +3787,7 @@ export function ChatView({
       forkFromHere,
       restoreDraft,
       realBackend,
-      chatCaps.loaded,
-      conversationsCtx,
+      forksKnown,
       conversation.id,
     ],
   )

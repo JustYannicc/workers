@@ -1,0 +1,237 @@
+// @vitest-environment jsdom
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { TooltipProvider } from '@/components/shadcn/tooltip'
+import { realBackend } from '@/lib/backend/real'
+import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
+import { insertIntoComposer } from '@/lib/composer-insert'
+import { BUILT_IN_HARNESS, setHarnessCatalogForTests } from '@/lib/harnesses'
+import type { Attachment, Conversation, Message } from '@/types/chat'
+
+/**
+ * The words behind `/fork`, through the composer the chat really mounts: they
+ * are in the copy, or here, whatever happens while the copy is being made.
+ */
+
+const mocks = vi.hoisted(() => ({
+  ctx: null as Record<string, unknown> | null,
+  call: vi.fn(),
+}))
+vi.mock('@/lib/iii-client', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  getIiiClient: async () => ({
+    call: mocks.call,
+    on: () => () => {},
+    observe: () => () => {},
+  }),
+}))
+vi.mock('@/lib/conversations-context', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  useConversationsCtxOptional: () => mocks.ctx,
+}))
+vi.mock('./ChatAside', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  ChatAside: () => null,
+}))
+vi.mock('./MessageList', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  MessageList: () => null,
+}))
+
+import { ChatView } from './ChatView'
+import { forgetForksForTests } from './fork/fork-runs'
+
+const MODEL = 'openai::gpt-6-astra'
+const chat = (id: string): Conversation => ({
+  id,
+  title: id,
+  model: MODEL,
+  started: true,
+  hydrated: true,
+  status: 'idle',
+  messages: [{ id: 'e1', role: 'assistant', content: 'Done.', createdAt: 1 }],
+  createdAt: 1,
+  updatedAt: 2,
+})
+
+let root: Root
+let host: HTMLDivElement
+let drafts: Map<string, string>
+let files: Map<string, Attachment[]>
+let said: Message[]
+/** The forks asked for, and how each is answered. */
+let forks: {
+  request: Record<string, unknown>
+  copy: (id: string) => void
+  refuse: (why: string) => void
+}[]
+
+beforeEach(() => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  sessionStorage.clear()
+  forgetForksForTests()
+  drafts = new Map()
+  files = new Map()
+  said = []
+  forks = []
+  mocks.call.mockImplementation((id: string, request: object) =>
+    id === 'harness::fork'
+      ? new Promise((resolve, reject) =>
+          forks.push({
+            request: request as Record<string, unknown>,
+            copy: (copy) => resolve({ session_id: copy }),
+            refuse: (message) =>
+              reject(
+                new Error(JSON.stringify({ code: 'question_waits', message })),
+              ),
+          }),
+        )
+      : Promise.resolve(null),
+  )
+  setChatCapabilitiesForTests({ loaded: true, fork: true })
+  setHarnessCatalogForTests({ default: 'iii', harnesses: [BUILT_IN_HARNESS] })
+  mocks.ctx = {
+    conversations: [],
+    connectionState: 'connected',
+    harnessStatus: {
+      present: true,
+      loading: false,
+      installing: false,
+      error: null,
+    },
+    getDraftText: (id: string) => drafts.get(id),
+    setDraftText: (id: string, text: string) => drafts.set(id, text),
+    getDraftAttachments: (id: string) => files.get(id),
+    setDraftAttachments: (id: string, list: Attachment[]) =>
+      files.set(id, list),
+    shellAvailable: false,
+    worktreeAvailable: false,
+    memoryAvailable: false,
+    approvalGateAvailable: false,
+  }
+  host = document.body.appendChild(document.createElement('div'))
+  root = createRoot(host)
+})
+afterEach(async () => {
+  await act(async () => root.unmount())
+  host.remove()
+  setChatCapabilitiesForTests(null)
+  setHarnessCatalogForTests(null)
+  vi.unstubAllGlobals()
+})
+
+const settle = () =>
+  act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 30))
+  })
+async function open(id = 'main') {
+  const noop = vi.fn()
+  await act(async () =>
+    root.render(
+      <TooltipProvider>
+        <ChatView
+          key={id}
+          conversation={chat(id)}
+          backend={realBackend}
+          modelOptions={[{ id: MODEL, label: 'Astra' }]}
+          catalogLoading={false}
+          onUpdateModel={noop}
+          onUpdateThinkingLevel={noop}
+          onUpdateWorkingDir={noop}
+          onAppendMessage={(_id, message) => said.push(message)}
+          onPatchMessage={noop}
+          onCompactConversation={noop}
+        />
+      </TooltipProvider>,
+    ),
+  )
+  await settle()
+}
+const editor = () =>
+  host.querySelector<HTMLElement>('[contenteditable="true"]')?.textContent
+async function write(text: string) {
+  await act(async () => insertIntoComposer(text))
+  await settle()
+}
+async function send() {
+  await act(async () =>
+    host.querySelector<HTMLElement>('[aria-label="send message"]')?.click(),
+  )
+  await settle()
+}
+async function fork(words: string) {
+  await write(`/fork ${words}`)
+  await send()
+}
+const answer = async (tell: () => void) => {
+  await act(async () => tell())
+  await settle()
+}
+/** What a reload leaves: no view, no running call, the tab's own storage. */
+async function reload() {
+  await act(async () => root.unmount())
+  root = createRoot(host)
+}
+
+describe('the words behind /fork', () => {
+  it('go with the request, and leave the composer to the person', async () => {
+    await open()
+    await fork('try it')
+    expect(forks).toHaveLength(1)
+    expect(forks[0].request).toMatchObject({
+      session_id: 'main',
+      draft: 'try it',
+    })
+    expect(editor()).toBe('')
+    await write('And the plums')
+    await answer(() => forks[0].copy('copy'))
+    expect(editor()).toBe('And the plums')
+    expect(drafts.get('main')).toBe('And the plums')
+    expect(drafts.get('copy')).toBe('try it')
+    expect(mocks.call.mock.calls.map(([id]) => id)).not.toContain(
+      'harness::send',
+    )
+  })
+
+  it('are back once, beside what was typed, when there is no copy', async () => {
+    await open()
+    await fork('try it')
+    await write('And the plums')
+    await answer(() => forks[0].refuse('A question waits.'))
+    expect(editor()).toContain('And the plums')
+    expect(editor()?.match(/try it/g)).toHaveLength(1)
+    expect(said.map((m) => m.role === 'system' && m.content)).toEqual([
+      'A question waits.',
+    ])
+    await reload()
+    await open()
+    expect(editor()?.match(/try it/g)).toHaveLength(1)
+  })
+
+  it('are not shown again on the way back while the copy is made', async () => {
+    await open()
+    await fork('try it')
+    await open('other')
+    await open()
+    expect(editor()).toBe('')
+    await fork('try it')
+    expect(forks).toHaveLength(1)
+    await answer(() => forks[0].copy('copy'))
+    expect(editor()).toBe('')
+    expect(sessionStorage).toHaveLength(0)
+  })
+
+  it('outlive a reload, and asked again they are the same fork', async () => {
+    await open()
+    await fork('try it')
+    // The page is gone before the answer, and what it knew with it.
+    await reload()
+    forgetForksForTests()
+    await open()
+    expect(editor()).toBe('/fork try it')
+    await send()
+    expect(forks).toHaveLength(2)
+    expect(forks[1].request).toEqual(forks[0].request)
+  })
+})
