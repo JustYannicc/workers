@@ -2280,7 +2280,7 @@ esac
             .on_turn(live.turn("c1", "t1", "/clear the table"))
             .await;
         eventually("the sentence is typed", || {
-            live.typed() == pasted(" /clear the table")
+            live.typed() == pasted("\"/clear\" the table")
         })
         .await;
         let slash = |s: &mut crate::cli::sess::Sess| s.turn.as_ref().map(|t| t.slash);
