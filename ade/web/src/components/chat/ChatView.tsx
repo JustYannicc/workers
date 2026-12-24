@@ -302,6 +302,7 @@ import { LimitCard } from './LimitCard'
 import { MessageList, resolveEmptyState } from './MessageList'
 import {
   chosenOptions,
+  isEffort,
   optionDescriptorsOf,
 } from './model-picker/lib/iii-models'
 import { modelOptionsForSend } from './model-picker/lib/iii-options'
@@ -1944,12 +1945,23 @@ export function ChatView({
     | Promise<ProviderOptionSelection[] | undefined> => {
     const chosen = conversation.modelOptions
     if (!chosen || !effectiveModel) return undefined
-    const of = (match: ModelOption | undefined) =>
-      match &&
-      modelOptionsForSend(
-        optionDescriptorsOf(match),
+    const of = (match: ModelOption | undefined) => {
+      if (!match) return undefined
+      const offered = optionDescriptorsOf(match)
+      const list = modelOptionsForSend(
+        offered,
         chosenOptions(match, { thinkingLevel, speed, modelOptions: chosen }),
       )
+      // Left out means the model's own, but not where the agent profile names
+      // an effort: there the person's Default has to be said.
+      const { reasoningEffort } = conversation.agentProfile ?? {}
+      return list &&
+        reasoningEffort &&
+        thinkingLevel === DEFAULT_THINKING_LEVEL &&
+        offered.some(isEffort)
+        ? [{ id: 'effort', value: 'default' }, ...list]
+        : list
+    }
     const match = modelOptions.find((o) => o.id === effectiveModel)
     // Read, and the model isn't in it: nothing more will come.
     const read = !catalogLoading && modelOptions.length > 0
@@ -1960,6 +1972,7 @@ export function ChatView({
     modelOptions,
     effectiveModel,
     conversation.modelOptions,
+    conversation.agentProfile,
     thinkingLevel,
     speed,
     chatCaps.harnessModels,

@@ -59,6 +59,24 @@ it('hands the picker what the agent has in this chat', () => {
   expect(withAgentValues(all, model.id, null)).toBe(all)
 })
 
+it('knows an option by the model’s name for it', () => {
+  const own = handle(['mode', 'fast-mode'])
+  const row = (value: boolean | null) => ({
+    ...option('fast-mode'),
+    type: 'select' as const,
+    value: 'on',
+    modelOption: { id: 'fastMode', value },
+  })
+  own.view.options[1] = row(true)
+  expect(ids(pillOptions(own, model))).toEqual(['mode'])
+  const shown = () =>
+    withAgentValues([model], model.id, own)[0].optionDescriptors?.[1]
+  expect(shown()).toMatchObject({ currentValue: true })
+  // Not known: its own word for it is no value of the model's switch.
+  own.view.options[1] = row(null)
+  expect(shown()).not.toHaveProperty('currentValue')
+})
+
 it('stays as it was for a worker that lists no options with its models', () => {
   const all = handle(['mode', 'fastMode'])
   expect(pillOptions(all, { id: 'one::luna', label: 'Luna' })).toBe(all)

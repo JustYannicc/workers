@@ -354,6 +354,22 @@ it('sends all options of the model once the chat chose one, and none the next mo
     high,
   ])
   expect(await sent({ modelOptions, model: 'claude-code::three' })).toEqual([])
+  // The profile's effort counts for one that is left out, so Default is named.
+  expect(
+    await sent({
+      modelOptions,
+      thinkingLevel: 'default',
+      agentProfile: { id: 'p', name: 'P', reasoningEffort: 'max' },
+    }),
+  ).toEqual([{ id: 'effort', value: 'default' }, ...modelOptions])
+  expect(
+    await sent({
+      modelOptions,
+      model: 'claude-code::three',
+      thinkingLevel: 'default',
+      agentProfile: { id: 'p', name: 'P', reasoningEffort: 'max' },
+    }),
+  ).toEqual([])
 })
 
 it('looks the model up when a send comes before the page has read the list', async () => {

@@ -18,6 +18,11 @@ export interface AgentOption {
   permission: boolean
   value: string | boolean | null
   values: AgentOptionChoice[]
+  /**
+   * The option of the model it is, where the agent has another name for it (its
+   * `fast-mode` is `fastMode`), and its value there; null when that isn't known.
+   */
+  modelOption?: { id: string; value: string | boolean | null }
 }
 
 export interface AgentOptionsView {
@@ -62,9 +67,14 @@ function parseChoice(raw: unknown): AgentOptionChoice[] {
     : []
 }
 
+const optionValue = (value: unknown) =>
+  typeof value === 'string' || typeof value === 'boolean' ? value : null
+
 function parseOption(raw: unknown): AgentOption[] {
   const r = record(raw)
   const id = str(r.id)
+  const modelOption = record(r.model_option)
+  const modelId = str(modelOption.id)
   // A type the ADE has no control for is left out, not guessed at.
   if (!id || (r.type !== 'select' && r.type !== 'boolean')) return []
   return [
@@ -74,11 +84,13 @@ function parseOption(raw: unknown): AgentOption[] {
       description: str(r.description),
       type: r.type,
       permission: r.permission === true,
-      value:
-        typeof r.value === 'string' || typeof r.value === 'boolean'
-          ? r.value
-          : null,
+      value: optionValue(r.value),
       values: list(r.values).flatMap(parseChoice),
+      ...(modelId
+        ? {
+            modelOption: { id: modelId, value: optionValue(modelOption.value) },
+          }
+        : {}),
     },
   ]
 }

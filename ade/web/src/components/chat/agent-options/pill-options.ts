@@ -1,6 +1,13 @@
+import type { AgentOption } from '@/lib/backend/acp-options'
 import type { ModelId, ModelOption } from '@/types/chat'
 import { optionDescriptorsOf } from '../model-picker/lib/iii-models'
 import type { AgentOptionsHandle } from './use-agent-options'
+
+/** The option as the model lists it, where the agent has its own name for it. */
+const asModelOption = ({ id, value, modelOption }: AgentOption) => ({
+  id: modelOption?.id ?? id,
+  value: modelOption?.value ?? value,
+})
 
 /**
  * What the agent's pill shows beside the model picker: its mode, and whatever
@@ -18,7 +25,9 @@ export function pillOptions(
       .filter(({ role }) => role !== 'mode')
       .map(({ id }) => id),
   )
-  const options = handle.view.options.filter(({ id }) => !inPicker.has(id))
+  const options = handle.view.options.filter(
+    (option) => !inPicker.has(asModelOption(option).id),
+  )
   if (options.length === handle.view.options.length) return handle
   return options.length > 0 || handle.view.chosen
     ? { ...handle, view: { ...handle.view, options } }
@@ -36,7 +45,7 @@ export function withAgentValues(
   handle: AgentOptionsHandle | null,
 ): ModelOption[] {
   const values = new Map(
-    handle?.view.options.map(({ id, value }) => [id, value]),
+    handle?.view.options.map(asModelOption).map(({ id, value }) => [id, value]),
   )
   if (values.size === 0) return models
   return models.map((model) =>
