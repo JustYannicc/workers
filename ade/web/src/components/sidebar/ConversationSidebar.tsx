@@ -39,7 +39,7 @@ import { useUnsentRows, useUnsentTexts } from '@/hooks/use-unsent-rows'
 import { isChildSession } from '@/lib/archive-calls'
 import { archiveHolds } from '@/lib/archive-hold'
 import type { ChatProject } from '@/lib/backend/projects'
-import { hideSideChats } from '@/lib/chat-aside'
+import { hideSideChats, sideChatOf } from '@/lib/chat-aside'
 import { useKnownChatCapabilities } from '@/lib/chat-capabilities'
 import { moveBeside, useChatListArrangement } from '@/lib/chat-list-arrangement'
 import type { ConversationDetailsDraft } from '@/lib/conversation-details'
@@ -759,9 +759,12 @@ export function ConversationSidebar({
   const [archiveReadOn, setArchiveReadOn] = useState(false)
 
   /* The folded section says it when one of its chats needs the person. */
-  const asksInArchive = inArchive.filter(
-    (c) => holds.get(c.id) === 'asks',
-  ).length
+  const asksInArchive = [...inArchive, ...belowArchived].filter((c) => {
+    if (holds.get(c.id) !== 'asks') return false
+    // Counted with the chat it belongs to, if that is here.
+    const above = c.parentId ?? sideChatOf(c)
+    return !above || !byId.has(above)
+  }).length
 
   /* What the Archived header counts: its chats and its projects. */
   const archivedCount = useMemo(() => {

@@ -185,6 +185,27 @@ describe('archiving a chat', () => {
     expect([listed().sort(), archived()]).toEqual([['a', 'b'], []])
   })
 
+  it('follows another device that archives it again while the undo is on its way', async () => {
+    await boot()
+    const answers: (() => void)[] = []
+    vi.mocked(setSessionArchived).mockImplementation(
+      () => new Promise((resolve) => answers.push(resolve)),
+    )
+    vi.mocked(listSessions).mockClear()
+    vi.mocked(listSessions).mockResolvedValue([session('a')])
+    await act(async () => void set('b', true))
+    await act(async () => void set('b', false))
+    await act(async () => answers.shift()?.())
+    await heard('b', undefined, 101)
+    await heard('b', 102, 102)
+    vi.mocked(getSession).mockImplementation(async (id) => session(id, 102))
+    await act(async () => answers.shift()?.())
+    await act(async () => {})
+    expect(archived()).toEqual(['b'])
+    // Two clicks waited for the answer; it is dealt with once.
+    expect(listSessions).toHaveBeenCalledOnce()
+  })
+
   it('reads the list again when a chat comes back, once for many', async () => {
     const many = ['m1', 'm2', 'm3', 'm4']
     vi.mocked(listSessions).mockResolvedValue(many.map((id) => session(id)))
@@ -259,6 +280,32 @@ describe('the archive', () => {
     await heard('mid', undefined, 41)
     expect(archived()).toEqual(['a', 'new', 'old'])
     expect(listed()).toContain('mid')
+  })
+
+  it('takes in one this tab did not hold, and what stood below it', async () => {
+    const below = (id: string, parent: string) => ({
+      ...session(id),
+      metadata: {
+        parent_session_id: parent,
+        root_session_id: 'far',
+        spawned_by: 'x',
+      },
+    })
+    vi.mocked(listSessions).mockResolvedValue([
+      session('a'),
+      below('sub', 'far'),
+      below('deeper', 'not held'),
+    ])
+    await boot()
+    expect(listed()).toEqual(['a', 'sub', 'deeper'])
+    vi.mocked(getSession).mockImplementation(async (id) => session(id, 50))
+    await heard('far', 50, 50)
+    await act(async () => {})
+    expect([listed(), archived()]).toEqual([['a'], ['far']])
+    expect(api.archivedConversations.below.map((c) => c.id)).toEqual([
+      'sub',
+      'deeper',
+    ])
   })
 
   it('opens an archived chat where the others open', async () => {
@@ -355,6 +402,17 @@ describe('the archive', () => {
     })
     await boot()
     expect([listed(), archived()]).toEqual([['a', 'b'], []])
+  })
+
+  it('does not guess while the engine cannot be asked what it can do', async () => {
+    await boot()
+    setChatCapabilitiesForTests({ ...NO_CHAT_CAPABILITIES, loaded: false })
+    let result: unknown
+    await act(async () => {
+      result = await set('b', true)
+    })
+    expect(result).toEqual({ archived: false, error: expect.any(Error) })
+    expect(setSessionArchived).not.toHaveBeenCalled()
   })
 
   it('asks an engine without one for nothing', async () => {

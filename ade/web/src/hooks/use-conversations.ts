@@ -3415,7 +3415,8 @@ export function useConversations(
           setArchiveVersion(archive.version)
           if (archiveChanged && !archived) showUnarchived(event.session_id)
           // A session of an archived conversation this client does not hold
-          // (a sub-agent, a side chat, the root): no record, no read.
+          // (a sub-agent, a side chat, the root): no record, no read. Only a
+          // chat archived just now is read, since the archive shows it.
           if (
             !current &&
             heldSessionInArchivedTree(
@@ -3424,8 +3425,11 @@ export function useConversations(
               event.session_id,
               event.metadata,
             )
-          )
+          ) {
+            if (archiveChanged && archived && getChatCapabilities().archive)
+              lookupSessionMeta(event.session_id, { retries: 1 })
             return
+          }
           const known = current !== undefined
           const next = current && applyConversationMetadataEvent(current, event)
           // Like editMeta: an edit before the next render builds on this event.

@@ -45,6 +45,13 @@ it('asks when it waits for the person, unless something still works', () => {
   expect(hold(chat('main'), working, under('main', asking))).toBe('work')
 })
 
+it('is at work while it goes on with its question open', () => {
+  const open = { status: 'working', needsYou: 'question' } as const
+  expect(hold(chat('main', open))).toBe('work')
+  const pending = { ...open, statusReason: 'waiting for pending calls' }
+  expect(hold(chat('main', pending as Partial<Conversation>))).toBe('asks')
+})
+
 it('does not wait for an observer, or for a failure', () => {
   const waitingOn = { observers: 1, labels: [] }
   expect(hold(chat('main', { status: 'done', waitingOn }))).toBeUndefined()

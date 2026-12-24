@@ -54,14 +54,14 @@ const button = (name: string, within: ParentNode = document) =>
     (b) => b.getAttribute('aria-label') === name || b.textContent === name,
   )
 /** The entry in a row's menu, opened by a right-click. */
-async function menuEntry(title: string) {
+async function menuEntry(title: string, name = 'Archive') {
   await act(async () => {
     row(title)?.dispatchEvent(
       new MouseEvent('contextmenu', { bubbles: true, cancelable: true }),
     )
   })
   return [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
-    (item) => item.textContent?.startsWith('Archive'),
+    (item) => item.textContent?.startsWith(name),
   )
 }
 
@@ -245,8 +245,12 @@ describe('chats archived only in this browser', () => {
           bringBack,
         },
       )
+    /** Set, a call waits until the test lets it go. */
+    const gate = { closed: false, open: [] as (() => void)[] }
     const set = async (id: string, archived: boolean) => {
       calls.push(`${archived ? 'archive' : 'unarchive'} ${id}`)
+      if (gate.closed)
+        await new Promise<void>((resolve) => gate.open.push(resolve))
       if (refuses.has(calls.at(-1) as string))
         return { archived: !archived, error: new Error('offline') }
       if (archived) there.set(id, 1)
@@ -259,7 +263,7 @@ describe('chats archived only in this browser', () => {
       for (const id of ids) if ((await set(id, false)).archived) still.push(id)
       return still
     }
-    return { calls, refuses, show, there }
+    return { calls, gate, refuses, show, there }
   }
   const file = (...ids: string[]) =>
     localStorage.setItem(
@@ -345,6 +349,40 @@ describe('chats archived only in this browser', () => {
     await settle()
     expect(calls).toEqual(['archive a'])
     expect(filed()).toEqual(['b'])
+  })
+
+  it('leaves alone what the person takes out while the others go', async () => {
+    file('a', 'b')
+    const { calls, gate, show } = engine([chat('open'), chat('a'), chat('b')])
+    show()
+    await click(header())
+    gate.closed = true
+    await click(button('Archive 2 chats', await everywhere()))
+    await click(await menuEntry('b', 'Unarchive'))
+    gate.closed = false
+    gate.open.shift()?.()
+    await settle()
+    expect(calls).toEqual(['archive a'])
+    expect(filed()).toEqual([])
+  })
+
+  it('files them again though the list is drawn anew during the undo', async () => {
+    file('a', 'b')
+    const { gate, show, there } = engine([chat('open'), chat('a'), chat('b')])
+    show()
+    await click(header())
+    await click(button('Archive 2 chats', await everywhere()))
+    await settle()
+    gate.closed = true
+    await click(button('Undo'))
+    act(() => root.unmount())
+    root = createRoot(host)
+    show()
+    gate.closed = false
+    gate.open.shift()?.()
+    await settle()
+    expect([...there.keys()]).toEqual([])
+    expect(filed()).toEqual(['a', 'b'])
   })
 
   it('leaves an entry that an undo in another tab files again', async () => {

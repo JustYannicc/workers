@@ -5,7 +5,6 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { type ArchiveResult, createArchiveCalls } from '@/lib/archive-calls'
-import { sideChatOf } from '@/lib/chat-aside'
 import {
   getChatCapabilities,
   refreshChatCapabilities,
@@ -59,27 +58,6 @@ interface ArchiveHost {
 
 const archivedAt = (metadata: Conversation['sessionMetadata']) =>
   typeof metadata?.archived_at === 'number' ? metadata.archived_at : undefined
-
-/** The records whose parents, link by link, lead to one of `chats`. */
-function recordsBelow(
-  hidden: readonly Conversation[],
-  chats: readonly Conversation[],
-): Conversation[] {
-  const above = new Map(
-    hidden.map((c) => [c.id, c.parentId ?? sideChatOf(c) ?? undefined]),
-  )
-  const roots = new Set(chats.map((c) => c.id))
-  return hidden.filter((c) => {
-    if (roots.has(c.id)) return false
-    const seen = new Set<string>()
-    let at: string | undefined = c.id
-    while (at !== undefined && !roots.has(at) && !seen.has(at)) {
-      seen.add(at)
-      at = above.get(at)
-    }
-    return at !== undefined && roots.has(at)
-  })
-}
 
 type Page = Pick<ArchivedConversations, 'hasMore' | 'loading' | 'failed'>
 const UNREAD: Page = { hasMore: false, loading: false, failed: false }
@@ -145,6 +123,10 @@ export function useArchivedConversations(host: ArchiveHost) {
     if (!page.loading) read(cursor.current)
   }, [page.loading, read])
 
+  /** Chats an event said otherwise about while their call was on its way. */
+  const contradicted = useRef(new Set<string>())
+  /** Chats on their way back together: one read of the list serves them all. */
+  const together = useRef(new Set<string>())
   const [calls] = useState(() =>
     createArchiveCalls({
       write: setSessionArchived,
@@ -153,48 +135,51 @@ export function useArchivedConversations(host: ArchiveHost) {
         if (!meta) throw new Error('the chat is gone')
         return archivedAt(meta.metadata) !== undefined
       },
+      settled: (id, { archived }) => {
+        hostRef.current.note(id, archived)
+        if (!archived) {
+          askedAt.current.delete(id)
+          if (!together.current.has(id)) hostRef.current.onUnarchived(id)
+        }
+        // Ours, or another device's: only the session knows which came last.
+        if (contradicted.current.delete(id)) hostRef.current.readAgain(id)
+      },
     }),
   )
-  /** Chats an event said otherwise about while their call was on its way. */
-  const contradicted = useRef(new Set<string>())
-  const move = useCallback(
+  const set = useCallback(
     async (id: string, archived: boolean): Promise<ArchiveResult | null> => {
-      const known = getChatCapabilities()
-      const { archive } = known.loaded ? known : await refreshChatCapabilities()
-      if (!archive || !hostRef.current.enabled) return null
+      if (!hostRef.current.enabled) return null
+      const now = getChatCapabilities()
+      const { loaded, archive } = now.loaded
+        ? now
+        : await refreshChatCapabilities()
+      if (!loaded)
+        return {
+          archived: !archived,
+          error: new Error('the engine could not be asked'),
+        }
+      if (!archive) return null
       if (archived) askedAt.current.set(id, Date.now())
       hostRef.current.note(id, archived)
-      const result = await calls.set(id, archived)
-      hostRef.current.note(id, result.archived)
-      if (!result.archived) askedAt.current.delete(id)
-      // Ours, or another device's: only the session knows which came last.
-      if (contradicted.current.delete(id)) hostRef.current.readAgain(id)
-      return result
+      return calls.set(id, archived)
     },
     [calls],
-  )
-  const set = useCallback(
-    async (id: string, archived: boolean) => {
-      const result = await move(id, archived)
-      if (result && !result.archived) hostRef.current.onUnarchived(id)
-      return result
-    },
-    [move],
   )
   const bringBack = useCallback(
     async (ids: readonly string[]) => {
       const still: string[] = []
       let back: string | undefined
       for (const id of ids) {
-        const result = await move(id, false)
+        together.current.add(id)
+        const result = await set(id, false)
+        together.current.delete(id)
         if (result && !result.archived) back = id
         else still.push(id)
       }
-      // One read of the list serves them all.
       if (back !== undefined) hostRef.current.onUnarchived(back)
       return still
     },
-    [move],
+    [set],
   )
 
   /** Whether what an event says of a chat gives way to a call on its way. */
@@ -224,7 +209,10 @@ export function useArchivedConversations(host: ArchiveHost) {
       .filter((c) => isArchived(c.id))
       .sort((a, b) => since(b) - since(a))
   }, [hidden, isArchived])
-  const below = useMemo(() => recordsBelow(hidden, chats), [hidden, chats])
+  const below = useMemo(
+    () => hidden.filter((c) => !isArchived(c.id)),
+    [hidden, isArchived],
+  )
 
   const archived = useMemo<ArchivedConversations>(
     () => ({ available, chats, below, ...page, load, set, bringBack }),

@@ -1,5 +1,6 @@
 import { isAwaitingAnswer } from '@/lib/chat-activity'
 import { sideChatOf } from '@/lib/chat-aside'
+import { rowActivity } from '@/lib/chat-row-activity'
 import type { Conversation } from '@/types/chat'
 
 /**
@@ -10,8 +11,10 @@ import type { Conversation } from '@/types/chat'
 export type ArchiveHold = 'work' | 'asks'
 
 function holdOf(c: Conversation): ArchiveHold | undefined {
-  if (c.needsYou !== undefined || isAwaitingAnswer(c)) return 'asks'
-  return c.status === 'working' ? 'work' : undefined
+  // As its row says: one that goes on with its question open is at work.
+  if (c.status === 'working')
+    return ['approval', 'question'].includes(rowActivity(c)) ? 'asks' : 'work'
+  return c.needsYou !== undefined || isAwaitingAnswer(c) ? 'asks' : undefined
 }
 
 /** What holds each chat, through everything below it; work comes first. */

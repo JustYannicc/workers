@@ -29,6 +29,8 @@ export interface ArchiveResult {
 export function createArchiveCalls(io: {
   write: (id: string, archived: boolean) => Promise<void>
   read: (id: string) => Promise<boolean>
+  /** Once for all who asked, before any of them hears of it. */
+  settled: (id: string, result: ArchiveResult) => void
 }) {
   const running = new Map<
     string,
@@ -53,9 +55,12 @@ export function createArchiveCalls(io: {
       // Nobody has changed their mind, or it is known to be what they want.
       if (wanted === asked || (known && wanted === archived)) {
         running.delete(id)
-        return error !== undefined && wanted === asked
-          ? { archived, error }
-          : { archived }
+        const result =
+          error !== undefined && wanted === asked
+            ? { archived, error }
+            : { archived }
+        io.settled(id, result)
+        return result
       }
     }
   }

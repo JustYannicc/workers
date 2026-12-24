@@ -1,10 +1,19 @@
 import { describe, expect, it, vi } from 'vitest'
-import { createArchiveCalls, isChildSession } from './archive-calls'
+import {
+  type ArchiveResult,
+  createArchiveCalls,
+  isChildSession,
+} from './archive-calls'
 
 /** A session-manager whose answers the test gives, one call at a time. */
 function engine(archived = false) {
   const waiting: { archived: boolean; done: (error?: Error) => void }[] = []
-  const state = { archived, readable: true, calls: [] as boolean[] }
+  const state = {
+    archived,
+    readable: true,
+    calls: [] as boolean[],
+    settled: [] as ArchiveResult[],
+  }
   const calls = createArchiveCalls({
     write: (_id, next) =>
       new Promise<void>((resolve, reject) => {
@@ -22,6 +31,7 @@ function engine(archived = false) {
       if (!state.readable) throw new Error('offline')
       return state.archived
     },
+    settled: (_id, result) => state.settled.push(result),
   })
   const answer = async (error?: Error) => {
     await vi.waitFor(() => expect(waiting.length).toBeGreaterThan(0))
@@ -52,6 +62,7 @@ describe('archive calls', () => {
     await answer()
     expect(await last).toEqual({ archived: false })
     expect(await first).toEqual({ archived: false })
+    expect(state.settled).toEqual([{ archived: false }])
     expect(state.calls).toEqual([true, false])
   })
 

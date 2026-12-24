@@ -49,8 +49,8 @@ export function useFiledHere({
 }): FiledHere {
   const [notNow, setNotNow] = useState(saidNotNow)
   const [moving, setMoving] = useState(false)
-  const heldNow = useRef(held)
-  heldNow.current = held
+  const now = useRef({ held, filed })
+  now.current = { held, filed }
   const movable = useMemo(() => filed.filter((id) => !held(id)), [filed, held])
 
   const archiveEverywhere = useCallback(async () => {
@@ -62,8 +62,8 @@ export function useFiledHere({
     let why: unknown
     // One after the other: when the page goes, the rest is still filed here.
     for (const id of movable) {
-      // It began to work, or to ask, while the others went.
-      if (heldNow.current(id)) continue
+      // While the others went it began to work or to ask, or was taken out.
+      if (now.current.held(id) || !now.current.filed.includes(id)) continue
       const result = await engine.set(id, true)
       if (result?.archived) {
         file(id, false)
@@ -86,7 +86,8 @@ export function useFiledHere({
         // Filed here first, or they would show in the list in between.
         for (const id of [...done].reverse()) file(id, true)
         void engine.bringBack(done).then((still) => {
-          for (const id of still) file(id, false)
+          // Again: a list drawn anew meanwhile forgot what it still saw there.
+          for (const id of [...done].reverse()) file(id, !still.includes(id))
           const left = still.length
           if (left > 0)
             tellListFailure(
