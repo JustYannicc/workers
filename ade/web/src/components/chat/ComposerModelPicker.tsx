@@ -79,7 +79,7 @@ export function ComposerModelPicker({
       disabled={disabled || locked}
       loading={loading}
       showRefresh={false}
-      showReasoningEffort={capabilities.effort}
+      takesEffort={capabilities.effort}
       providers={providers}
       showProviderConfiguration={providers === undefined}
       triggerAppearance="subtle"

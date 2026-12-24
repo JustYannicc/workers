@@ -7,18 +7,9 @@
 import type {
   ModelCapabilities,
   ModelSelection,
-  ProviderInstanceId,
   ProviderOptionDescriptor,
   ProviderOptionSelection,
 } from './types'
-
-export function createModelCapabilities(input: {
-  optionDescriptors: ReadonlyArray<ProviderOptionDescriptor>
-}): ModelCapabilities {
-  return {
-    optionDescriptors: input.optionDescriptors.map(cloneDescriptor),
-  }
-}
 
 function getRawSelectionValueById(
   selections: ReadonlyArray<ProviderOptionSelection> | null | undefined,
@@ -26,56 +17,6 @@ function getRawSelectionValueById(
 ): string | boolean | undefined {
   const selection = selections?.find((candidate) => candidate.id === id)
   return selection?.value
-}
-
-function canonicalModelSelectionOptions(
-  modelSelection: ModelSelection,
-): ReadonlyArray<readonly [id: string, value: string | boolean]> {
-  // Stable sort: readers use the first entry for an id, so same-id order must survive.
-  return (modelSelection.options ?? [])
-    .map((selection) => [selection.id, selection.value] as const)
-    .sort(([leftId], [rightId]) =>
-      leftId < rightId ? -1 : leftId > rightId ? 1 : 0,
-    )
-}
-
-export function modelSelectionsEqual(
-  left: ModelSelection,
-  right: ModelSelection,
-): boolean {
-  if (left.instanceId !== right.instanceId || left.model !== right.model) {
-    return false
-  }
-  const leftOptions = canonicalModelSelectionOptions(left)
-  const rightOptions = canonicalModelSelectionOptions(right)
-  return (
-    leftOptions.length === rightOptions.length &&
-    leftOptions.every(
-      ([id, value], index) =>
-        id === rightOptions[index]?.[0] && value === rightOptions[index]?.[1],
-    )
-  )
-}
-
-/** Cursor ACP can default Fast to true; the console requires a user selection. */
-export function withImplicitFastModeDefault(
-  caps: ModelCapabilities,
-  modelOptions: ReadonlyArray<ProviderOptionSelection> | null | undefined,
-): ReadonlyArray<ProviderOptionSelection> | undefined {
-  const hasExplicitFastMode = modelOptions?.some(
-    (selection) => selection.id === 'fastMode',
-  )
-  if (hasExplicitFastMode) {
-    return modelOptions ?? undefined
-  }
-  const hasFastModeDescriptor = caps.optionDescriptors?.some(
-    (descriptor) =>
-      descriptor.type === 'boolean' && descriptor.id === 'fastMode',
-  )
-  if (!hasFastModeDescriptor) {
-    return modelOptions ?? undefined
-  }
-  return [...(modelOptions ?? []), { id: 'fastMode', value: false }]
 }
 
 function resolveDescriptorChoiceValue(
@@ -129,12 +70,6 @@ function cloneDescriptor(
           : {}),
       }
     : { ...descriptor }
-}
-
-function cloneSelection(
-  selection: ProviderOptionSelection,
-): ProviderOptionSelection {
-  return { ...selection }
 }
 
 function withDescriptorCurrentValue(
@@ -357,62 +292,4 @@ function trimOrNull<T extends string>(value: T | null | undefined): T | null {
   if (typeof value !== 'string') return null
   const trimmed = value.trim() as T
   return trimmed || null
-}
-
-export function createModelSelection(
-  instanceId: ProviderInstanceId,
-  model: string,
-  options?: ReadonlyArray<ProviderOptionSelection> | null,
-): ModelSelection {
-  const selections = options ? options.map(cloneSelection) : []
-  const base: ModelSelection = {
-    instanceId,
-    model,
-  }
-  return selections.length > 0 ? { ...base, options: selections } : base
-}
-
-/** A model picker's pick: re-picking the current model keeps its options, another model starts without any. */
-export function pickModelSelection(
-  current: ModelSelection | null | undefined,
-  instanceId: ProviderInstanceId,
-  model: string,
-): ModelSelection {
-  return current?.instanceId === instanceId && current.model === model
-    ? current
-    : createModelSelection(instanceId, model)
-}
-
-// Command names allow any token without a second slash.
-export const SLASH_COMMAND_PATTERN = /^\/[^\s/]+(?:\s|$)/u
-
-/**
- * Before further lines, the first line's indentation belongs to the code or outline they form, so
- * only leading blank lines go. A slash command only runs at the very start, so it is never indented.
- */
-export function trimMessageText(text: string): string {
-  const trimmed = text.replace(/^\s*\n/u, '').trimEnd()
-  const body = trimmed.trimStart()
-  return trimmed.includes('\n') && !SLASH_COMMAND_PATTERN.test(body)
-    ? trimmed
-    : body
-}
-
-export function applyClaudePromptEffortPrefix(
-  text: string,
-  effort: string | null | undefined,
-): string {
-  const trimmed = trimMessageText(text)
-  // Prefixing slash commands prevents Claude invocation.
-  if (
-    !trimmed ||
-    effort !== 'ultrathink' ||
-    SLASH_COMMAND_PATTERN.test(trimmed)
-  ) {
-    return trimmed
-  }
-  if (trimmed.trimStart().startsWith('Ultrathink:')) {
-    return trimmed
-  }
-  return `Ultrathink:\n${trimmed}`
 }

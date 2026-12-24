@@ -6,9 +6,11 @@ import { useConversationsCtxOptional } from '@/lib/conversations-context'
 import { bindingMatchesEvent } from '@/lib/keybindings/bindings'
 import { accountOf } from '@/lib/provider-accounts'
 import { cn } from '@/lib/utils'
+import { DEFAULT_SPEED } from '@/types/chat'
 import { AccountDot } from './AccountCard'
 import { ModelDetailsPopover } from './ModelDetailsPopover'
 import { DockedModelPicker } from './model-picker/DockedModelPicker'
+import { toggledFast } from './model-picker/lib/iii-models'
 import { ProviderModelPicker } from './model-picker/ProviderModelPicker'
 import type { ModelPickerAutomatic } from './model-picker/types'
 import {
@@ -20,7 +22,7 @@ import {
   modelNameFromId,
   providerPresentationFor,
 } from './model-picker-presentation'
-import { effectiveSpeed, TOGGLE_FAST_BINDING, toggledSpeed } from './speed'
+import { TOGGLE_FAST_BINDING } from './speed'
 
 // viewport: phone chrome — the sm and max-sm utilities here are the console's
 // phone-vs-desktop presentation (sheet width, stacked columns, 16px text), not
@@ -123,14 +125,18 @@ export function ModelPicker({
         // and its search keeps every key it is given.
         if (!open || !bindingMatchesEvent(TOGGLE_FAST_BINDING, event)) return
         if (lockedReason || input.switching) return
-        const next = toggledSpeed(
-          selected,
-          effectiveSpeed(selected, input.speed),
-        )
-        if (!next || !input.onSpeedChange) return
+        const next = toggledFast(selected, {
+          speed: input.speed ?? DEFAULT_SPEED,
+          modelOptions: input.modelOptions,
+        })
+        const change =
+          next &&
+          ('speed' in next ? input.onSpeedChange : input.onModelOptionsChange)
+        if (!next || !change) return
         event.preventDefault()
         event.stopPropagation()
-        input.onSpeedChange(next)
+        if ('speed' in next) input.onSpeedChange?.(next.speed)
+        else input.onModelOptionsChange?.(next.modelOptions)
       }}
     >
       <ProviderModelPicker

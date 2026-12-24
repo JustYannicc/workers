@@ -126,7 +126,7 @@ export const PROVIDERS: readonly ProviderListEntry[] = [
 const choice: HarnessChoice = {
   entries: [...HARNESSES],
   reasonFor: () => null,
-  noteFor: () => null,
+  note: null,
   onPick: () => ({ asks: false }),
   onOpen: () => {},
 }

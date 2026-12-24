@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import { catalogRowsToModelOptions, parseModelRows } from '@/lib/models-catalog'
+import type { ModelOption } from '@/types/chat'
 import {
-  fieldsFromSelections,
+  chosenOptions,
   optionDescriptorsOf,
   pickerModels,
-  selectionsFromFields,
+  toggledFast,
 } from './iii-models'
 
 const read = (row: object) =>
@@ -101,34 +102,69 @@ describe('the picker’s models', () => {
   })
 })
 
-describe('a chat’s effort and speed as choices', () => {
-  const descriptors = optionDescriptorsOf(
-    read({
-      reasoning_efforts: [{ effort: 'low' }, { effort: 'max' }],
-      speeds: [{ speed: 'fast' }],
-    }),
-  )
+describe('what a chat chose, as choices of the model', () => {
+  const field: ModelOption = {
+    id: 'a::1',
+    label: 'One',
+    reasoningEfforts: [{ effort: 'low' }, { effort: 'max' }],
+    speeds: [{ speed: 'fast' }],
+  }
+  const effort = {
+    id: 'effort',
+    label: 'Reasoning',
+    type: 'select' as const,
+    options: [
+      { id: 'low', label: 'Low', isDefault: true },
+      { id: 'max', label: 'Max' },
+    ],
+  }
+  // The person's own settings have Fast on.
+  const agent: ModelOption = {
+    id: 'b::1',
+    label: 'Agent',
+    optionDescriptors: [
+      effort,
+      { id: 'fastMode', label: 'Fast', type: 'boolean', currentValue: true },
+    ],
+  }
+  const standard = { thinkingLevel: 'default', speed: 'standard' }
 
-  it('goes there and back', () => {
-    const chosen = { thinkingLevel: 'max', speed: 'fast' }
-    const selections = selectionsFromFields(descriptors, chosen)
-    expect(selections).toEqual([
+  it('takes the speed from its field where the row has speeds', () => {
+    expect(
+      chosenOptions(field, {
+        thinkingLevel: 'max',
+        speed: 'fast',
+        modelOptions: [{ id: 'fastMode', value: false }],
+      }),
+    ).toEqual([
       { id: 'effort', value: 'max' },
       { id: 'fastMode', value: true },
     ])
-    expect(fieldsFromSelections(selections)).toEqual(chosen)
-    expect(fieldsFromSelections(undefined)).toEqual({
-      thinkingLevel: 'default',
-      speed: 'standard',
-    })
+    expect(
+      chosenOptions(field, { ...standard, thinkingLevel: 'xhigh' }),
+    ).toEqual([{ id: 'fastMode', value: false }])
   })
 
-  it('leaves out a level the model does not have', () => {
+  it('leaves an agent’s own Fast alone until someone chose', () => {
+    expect(chosenOptions(agent, { ...standard, speed: 'fast' })).toEqual([])
+    const off = [{ id: 'fastMode', value: false }]
+    expect(chosenOptions(agent, { ...standard, modelOptions: off })).toEqual(
+      off,
+    )
+  })
+
+  it('flips Fast where the model keeps it', () => {
+    expect(toggledFast(field, { speed: 'standard' })).toEqual({ speed: 'fast' })
+    const other = { id: 'ultracode', value: true }
     expect(
-      selectionsFromFields(descriptors, {
-        thinkingLevel: 'xhigh',
-        speed: 'standard',
-      }),
-    ).toEqual([{ id: 'fastMode', value: false }])
+      toggledFast(agent, { speed: 'standard', modelOptions: [other] }),
+    ).toEqual({ modelOptions: [other, { id: 'fastMode', value: false }] })
+    expect(
+      toggledFast(
+        { ...agent, optionDescriptors: [effort] },
+        { speed: 'standard' },
+      ),
+    ).toBeNull()
+    expect(toggledFast(undefined, { speed: 'standard' })).toBeNull()
   })
 })

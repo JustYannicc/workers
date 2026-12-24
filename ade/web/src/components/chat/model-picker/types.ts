@@ -7,11 +7,8 @@ export interface HarnessChoice {
   entries: HarnessEntry[]
   /** Why this chat can't run there now; null when it can. */
   reasonFor: (entry: HarnessEntry) => string | null
-  /**
-   * What picking there does to this chat beyond the choice; null for nothing.
-   * `entry` is null for a list with models of several harnesses.
-   */
-  noteFor: (entry: HarnessEntry | null) => string | null
+  /** What a pick in another harness does to this chat, where it can move. */
+  note: string | null
   /**
    * Run the chat there, on `model` (null: whatever that harness starts on).
    * `asks` when a question comes first, which the picker makes room for.

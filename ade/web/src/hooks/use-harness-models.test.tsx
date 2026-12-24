@@ -90,3 +90,19 @@ it('keeps the newer answer when two reads overtake each other', async () => {
   await act(async () => waiting[0](answer('agent', 'old')))
   expect(ids('agent')).toEqual(['agent::new'])
 })
+
+it('answers from what was drawn, so that a cached answer is never an old one', async () => {
+  let settle: (value: unknown) => void = () => {}
+  mocks.fetch.mockReturnValue(
+    new Promise((resolve) => {
+      settle = resolve
+    }),
+  )
+  await render(true)
+  const first = seen
+  await act(async () => settle(answer('openai', 'gpt-5')))
+  // The compiler keeps a call's result for as long as the function is the
+  // same one: it may not say something else later.
+  expect(first('iii').state).toBe('loading')
+  expect(seen('iii').state).toBe('ready')
+})

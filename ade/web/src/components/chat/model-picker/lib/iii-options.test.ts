@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { modelOptionsForSend, otherOptions } from './iii-options'
+import { changedOptions, modelOptionsForSend } from './iii-options'
 import type { ProviderOptionDescriptor } from './types'
 
 const mode = {
@@ -26,24 +26,20 @@ const optionDescriptors: ProviderOptionDescriptor[] = [
   },
   mode,
 ]
-const ultracode: ProviderOptionDescriptor = {
-  id: 'ultracode',
-  label: 'Ultracode',
-  type: 'boolean',
-}
-const on = { id: 'ultracode', value: true }
-const window1m = { id: 'contextWindow', value: '1m' }
-
-it('keeps a change to what the model offers, and leaves effort to its field', () => {
-  const next = [{ id: 'effort', value: 'high' }, on]
-  expect(otherOptions([ultracode], [], next)).toEqual([on])
-  expect(otherOptions([ultracode], [on], next)).toBeNull()
-  expect(otherOptions([ultracode], [on], [])).toEqual([])
-})
-
-it('keeps what only another model has, for the way back to it', () => {
-  expect(otherOptions([ultracode], [window1m], [on])).toEqual([window1m, on])
-  expect(otherOptions([], [window1m], [])).toBeNull()
+it('finds what a click changed in all the picker writes back', () => {
+  const ultracode: ProviderOptionDescriptor = {
+    id: 'ultracode',
+    label: 'Ultracode',
+    type: 'boolean',
+  }
+  const all = [optionDescriptors[0], ultracode]
+  // The level shown is the model's own; nobody chose it, so it stays that way.
+  const high = { id: 'effort', value: 'high' }
+  const on = { id: 'ultracode', value: true }
+  expect(changedOptions(all, [], [high, on])).toEqual([on])
+  expect(changedOptions(all, [on], [high, on])).toEqual([])
+  const low = { id: 'effort', value: 'low' }
+  expect(changedOptions(all, [on], [low, on])).toEqual([low])
 })
 
 it('sends only what the model lists, after a switch from one with Ultracode', () => {

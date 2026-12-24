@@ -298,7 +298,10 @@ import { HarnessMark } from './HarnessMark'
 import { JUDGE_CONTROL_ID, JudgeSetupPill } from './JudgeSetupPill'
 import { LimitCard } from './LimitCard'
 import { MessageList, resolveEmptyState } from './MessageList'
-import { selectionsFromFields } from './model-picker/lib/iii-models'
+import {
+  chosenOptions,
+  optionDescriptorsOf,
+} from './model-picker/lib/iii-models'
 import { modelOptionsForSend } from './model-picker/lib/iii-options'
 import type { HarnessChoice } from './model-picker/types'
 import { formatModelLabel } from './model-picker-presentation'
@@ -1924,11 +1927,14 @@ export function ChatView({
   const sendModelOptions = useMemo(() => {
     const match = modelOptions.find((o) => o.id === effectiveModel)
     if (!match || !conversation.modelOptions) return undefined
-    const offered = match.optionDescriptors ?? []
-    return modelOptionsForSend(offered, [
-      ...selectionsFromFields(offered, { thinkingLevel, speed }),
-      ...conversation.modelOptions,
-    ])
+    return modelOptionsForSend(
+      optionDescriptorsOf(match),
+      chosenOptions(match, {
+        thinkingLevel,
+        speed,
+        modelOptions: conversation.modelOptions,
+      }),
+    )
   }, [
     modelOptions,
     effectiveModel,
@@ -4549,12 +4555,9 @@ export function ChatView({
               entry,
             )
           },
-          noteFor: (entry) =>
-            draftHarness
-              ? null
-              : entry
-                ? `A model picked here continues this chat in ${entry.name}. You are asked first.`
-                : 'A model of another harness continues this chat there. You are asked first.',
+          note: draftHarness
+            ? null
+            : 'A model of another harness continues this chat there. You are asked first.',
           onPick: (entry, model, effort) => {
             if (!draftHarness) {
               void harnessSwitch.request(entry, { model, effort })

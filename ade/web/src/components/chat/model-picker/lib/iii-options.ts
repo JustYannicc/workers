@@ -6,29 +6,26 @@
  */
 import {
   buildExplicitProviderOptionSelectionsFromDescriptors,
+  buildProviderOptionSelectionsFromDescriptors,
   getProviderOptionDescriptors,
 } from './model-options'
 import type { ProviderOptionDescriptor, ProviderOptionSelection } from './types'
 
-/**
- * What a chat keeps beside effort and speed after a change: what the model
- * offers as it is now, and what only another model has as it was. Null when
- * nothing of it changed.
- */
-export function otherOptions(
-  offered: ReadonlyArray<ProviderOptionDescriptor>,
-  kept: ReadonlyArray<ProviderOptionSelection>,
+/** Of all the picker writes back after a click, what the click changed. */
+export function changedOptions(
+  descriptors: ReadonlyArray<ProviderOptionDescriptor>,
+  chosen: ReadonlyArray<ProviderOptionSelection>,
   next: ReadonlyArray<ProviderOptionSelection>,
-): ProviderOptionSelection[] | null {
-  const here = new Set(offered.map(({ id }) => id))
-  const now = next.filter(({ id }) => here.has(id))
-  const before = new Map(kept.map(({ id, value }) => [id, value]))
-  if (
-    now.every(({ id, value }) => before.get(id) === value) &&
-    kept.every(({ id }) => !here.has(id) || now.some((one) => one.id === id))
+): ProviderOptionSelection[] {
+  const shown = new Map(
+    buildProviderOptionSelectionsFromDescriptors(
+      getProviderOptionDescriptors({
+        caps: { optionDescriptors: descriptors },
+        selections: chosen,
+      }),
+    )?.map(({ id, value }) => [id, value]),
   )
-    return null
-  return [...kept.filter(({ id }) => !here.has(id)), ...now]
+  return next.filter(({ id, value }) => shown.get(id) !== value)
 }
 
 /**

@@ -46,7 +46,7 @@ export function ModelPickerProviderNotices({
           >
             {setupEntries.length > 1
               ? `Set up ${entry.displayName}`
-              : 'Open harness settings'}
+              : (entry.snapshot.setupLabel ?? 'Open harness settings')}
           </Button>
         </div>
       ))}

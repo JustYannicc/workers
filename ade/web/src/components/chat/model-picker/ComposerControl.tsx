@@ -6,7 +6,6 @@
  */
 import { mergeProps } from '@base-ui/react/merge-props'
 import { useRender } from '@base-ui/react/use-render'
-import type { ComponentType, SVGProps } from 'react'
 
 import { cn } from '@/lib/utils'
 
@@ -50,32 +49,4 @@ export function ComposerControl({
     props: mergeProps<'button'>(defaultProps, props),
     render,
   })
-}
-
-export function ComposerControlIcon({
-  icon: Icon,
-  className,
-  opticalSize = 'default',
-  size = 'sm',
-}: {
-  icon: ComponentType<SVGProps<SVGSVGElement>>
-  className?: string | undefined
-  opticalSize?: 'default' | 'large'
-  size?: ComposerControlSize
-}) {
-  return (
-    <Icon
-      aria-hidden="true"
-      className={cn(
-        'shrink-0',
-        size === 'xs'
-          ? 'size-3'
-          : opticalSize === 'large'
-            ? 'size-4.5'
-            : 'size-4',
-        className,
-      )}
-      data-composer-control-icon
-    />
-  )
 }

@@ -195,9 +195,7 @@ async function open(
 it('tells a started chat where it can go, and what a pick does', async () => {
   await open(started)
   expect(choice().reasonFor(claude)).toBeNull()
-  expect(choice().noteFor(claude)).toContain(
-    'continues this chat in Claude Code',
-  )
+  expect(choice().note).toContain('continues this chat there')
   expect(choice().reasonFor(BUILT_IN_HARNESS)).toBe(
     'iii can’t take over a chat yet',
   )
@@ -237,7 +235,7 @@ it('lets a draft pick its harness and model in place', async () => {
     messages: [],
     model: null,
   })
-  expect(choice().noteFor(claude)).toBeNull()
+  expect(choice().note).toBeNull()
   await act(async () => {
     choice().onPick(claude, PICK.model, PICK.effort)
   })

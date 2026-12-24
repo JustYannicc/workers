@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useSyncExternalStore } from 'react'
 import { withoutUnavailableProviders } from '@/hooks/use-model-picker-source'
 import {
   catalogRowsToModelOptions,
@@ -22,10 +22,25 @@ const LOADING: HarnessModels = { options: [], providers: [], state: 'loading' }
  * The last list each harness gave, for the whole tab: the picker opens on
  * what it showed before and re-reads behind it, so nothing blinks.
  */
-const lists = new Map<string, HarnessModels>()
+let lists: ReadonlyMap<string, HarnessModels> = new Map()
+const listeners = new Set<() => void>()
+
+function subscribe(onChange: () => void): () => void {
+  listeners.add(onChange)
+  return () => {
+    listeners.delete(onChange)
+  }
+}
+const readLists = () => lists
+
+/** A new map each time: what was drawn from the old one is drawn again. */
+function keep(harness: string, next: HarnessModels): void {
+  lists = new Map(lists).set(harness, next)
+  for (const listener of [...listeners]) listener()
+}
 
 export function resetHarnessModelsForTests(): void {
-  lists.clear()
+  lists = new Map()
 }
 
 /**
@@ -36,7 +51,7 @@ export function resetHarnessModelsForTests(): void {
 export function useHarnessModels(
   harnesses: readonly string[],
 ): (harness: string) => HarnessModels {
-  const [, redraw] = useState(0)
+  const known = useSyncExternalStore(subscribe, readLists, readLists)
   const key = JSON.stringify(harnesses)
 
   useEffect(() => {
@@ -62,8 +77,7 @@ export function useHarnessModels(
       }
       // A later read of the same harness has the newer answer.
       if (latest.get(harness) !== turn) return
-      lists.set(harness, next)
-      if (!closed) redraw((count) => count + 1)
+      keep(harness, next)
     }
 
     for (const harness of JSON.parse(key) as string[]) {
@@ -81,5 +95,5 @@ export function useHarnessModels(
     }
   }, [key])
 
-  return (harness) => lists.get(harness) ?? LOADING
+  return (harness) => known.get(harness) ?? LOADING
 }

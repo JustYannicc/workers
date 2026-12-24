@@ -1,6 +1,7 @@
 /**
- * iii's models in the shape the picker reads, and what was chosen for one in
- * the two fields a chat keeps (`thinkingLevel`, `speed`).
+ * iii's models in the shape the picker reads, and what was chosen for one: in
+ * the two fields every chat has (`thinkingLevel`, `speed`), and in
+ * `modelOptions` for all a model lists beside them.
  */
 import {
   DEFAULT_SPEED,
@@ -17,6 +18,7 @@ import {
   modelNameFromId,
   providerForModel,
 } from '../../model-picker-presentation'
+import { toggledSpeed } from '../../speed'
 import type { ModelEsque } from '../providerIconUtils'
 import type {
   ProviderOptionChoice,
@@ -163,53 +165,102 @@ export function pickerModels(
   ]
 }
 
-/** The options a chat's two fields can keep; without a speed only the effort. */
-export const storedInFields =
-  (withSpeed: boolean) =>
-  ({ id }: ProviderOptionDescriptor) =>
-    id === EFFORT || (withSpeed && (id === FAST_MODE || id === SERVICE_TIER))
+const isSpeed = (id: string) => id === FAST_MODE || id === SERVICE_TIER
 
-export interface ChosenFields {
+/** The model's effort, which every chat has a field for. */
+export const isEffort = ({ id }: ProviderOptionDescriptor) => id === EFFORT
+
+/**
+ * The model's speed, where the chat's field keeps it: only for a row with
+ * `speeds`. An agent that lists Fast as an option has a setting of its own for
+ * it, which a chat nobody changed leaves alone, so there it is kept like any
+ * other option: absent until someone chose.
+ */
+export const isSpeedField =
+  ({ speeds }: ModelOption) =>
+  ({ id }: ProviderOptionDescriptor) =>
+    isSpeed(id) && (speeds?.length ?? 0) > 0
+
+/** What a chat keeps for its model. */
+export interface ChosenOptions {
   thinkingLevel: ThinkingLevel
   speed: SpeedLevel
+  modelOptions?: ReadonlyArray<ProviderOptionSelection>
 }
 
-/** The chat's two fields as choices of the model's list; what it lacks is left out. */
-export function selectionsFromFields(
-  descriptors: ReadonlyArray<ProviderOptionDescriptor>,
-  { thinkingLevel, speed }: ChosenFields,
+/** All that was chosen for the model, as choices of its list. */
+export function chosenOptions(
+  option: ModelOption,
+  { thinkingLevel, speed, modelOptions = [] }: ChosenOptions,
 ): ProviderOptionSelection[] {
-  return descriptors.flatMap((descriptor): ProviderOptionSelection[] => {
-    const { id } = descriptor
-    if (descriptor.type === 'boolean')
-      return id === FAST_MODE ? [{ id, value: speed === SPEED_FAST }] : []
-    const value =
-      id === EFFORT
-        ? thinkingLevel
-        : id === SERVICE_TIER && speed !== DEFAULT_SPEED
-          ? speed
-          : null
-    return value !== null && descriptor.options.some((one) => one.id === value)
-      ? [{ id, value }]
-      : []
-  })
+  const speedField = isSpeedField(option)
+  const descriptors = optionDescriptorsOf(option)
+  const inField = new Set([
+    EFFORT,
+    ...descriptors.filter(speedField).map(({ id }) => id),
+  ])
+  return [
+    ...descriptors.flatMap((descriptor): ProviderOptionSelection[] => {
+      const { id } = descriptor
+      if (isEffort(descriptor))
+        return effortOn(descriptors, thinkingLevel) === DEFAULT
+          ? []
+          : [{ id, value: thinkingLevel }]
+      if (!speedField(descriptor)) return []
+      if (descriptor.type === 'boolean')
+        return [{ id, value: speed === SPEED_FAST }]
+      return speed !== DEFAULT_SPEED &&
+        descriptor.options.some((one) => one.id === speed)
+        ? [{ id, value: speed }]
+        : []
+    }),
+    ...modelOptions.filter(({ id }) => !inField.has(id)),
+  ]
 }
 
-/** The other way, for a harness and a chat that only know the two fields. */
-export function fieldsFromSelections(
-  selections: ReadonlyArray<ProviderOptionSelection> | undefined,
-): ChosenFields {
-  const chosen = (id: string) =>
-    selections?.find((selection) => selection.id === id)?.value
-  const effort = chosen(EFFORT)
-  const tier = chosen(SERVICE_TIER)
+/** The level where the model has it, else its own. */
+export function effortOn(
+  descriptors: ReadonlyArray<ProviderOptionDescriptor>,
+  wanted: ThinkingLevel,
+): ThinkingLevel {
+  const effort = descriptors.find(isEffort)
+  return effort?.type === 'select' &&
+    effort.options.some(({ id }) => id === wanted)
+    ? wanted
+    : DEFAULT
+}
+
+/** A chosen speed as the chat's field has it. */
+export const speedOf = ({ value }: ProviderOptionSelection): SpeedLevel =>
+  value === true
+    ? SPEED_FAST
+    : typeof value === 'string' && value !== DEFAULT
+      ? value
+      : DEFAULT_SPEED
+
+/** The chat's options with these changed, and every other as it was. */
+export const withOptions = (
+  kept: ReadonlyArray<ProviderOptionSelection>,
+  changed: ReadonlyArray<ProviderOptionSelection>,
+): ProviderOptionSelection[] => [
+  ...kept.filter(({ id }) => !changed.some((one) => one.id === id)),
+  ...changed,
+]
+
+/** What ⌘⇧E changes for this model; null when it has no Fast. */
+export function toggledFast(
+  option: ModelOption | undefined,
+  { speed, modelOptions = [] }: Omit<ChosenOptions, 'thinkingLevel'>,
+): { speed: SpeedLevel } | { modelOptions: ProviderOptionSelection[] } | null {
+  const inField = toggledSpeed(option, speed)
+  if (!option || inField) return inField ? { speed: inField } : null
+  const fast = optionDescriptorsOf(option).find(({ id }) => id === FAST_MODE)
+  if (fast?.type !== 'boolean') return null
+  const now =
+    modelOptions.find(({ id }) => id === FAST_MODE)?.value ?? fast.currentValue
   return {
-    thinkingLevel: typeof effort === 'string' ? effort : DEFAULT,
-    speed:
-      chosen(FAST_MODE) === true
-        ? SPEED_FAST
-        : typeof tier === 'string' && tier !== DEFAULT
-          ? tier
-          : DEFAULT_SPEED,
+    modelOptions: withOptions(modelOptions, [
+      { id: FAST_MODE, value: now !== true },
+    ]),
   }
 }

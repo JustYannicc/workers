@@ -26,6 +26,8 @@ export interface ProviderInstanceEntry {
     /** Why it is not ready, or what is wrong with its list. */
     readonly message?: string
     readonly subProviders?: ReadonlyArray<ServerProviderSubProvider>
+    /** What the button beside the message does, when not "open its settings". */
+    readonly setupLabel?: string
     readonly signedOut: boolean
   }
 }
@@ -37,11 +39,12 @@ export interface HarnessModelsState {
   readonly subProviders?: ReadonlyArray<ServerProviderSubProvider>
   /** What a ready harness still needs before it has a model to offer. */
   readonly notice?: string
+  readonly setupLabel?: string
 }
 
 export function providerInstanceEntry(
   harness: HarnessEntry,
-  { models, state, subProviders, notice }: HarnessModelsState,
+  { models, state, subProviders, notice, setupLabel }: HarnessModelsState,
   defaultHarness: string,
 ): ProviderInstanceEntry {
   const ready = harness.state === 'ready'
@@ -63,6 +66,7 @@ export function providerInstanceEntry(
     snapshot: {
       ...(message ? { message } : {}),
       ...(subProviders ? { subProviders } : {}),
+      ...(ready && notice && setupLabel ? { setupLabel } : {}),
       signedOut: harness.state === 'sign_in',
     },
   }

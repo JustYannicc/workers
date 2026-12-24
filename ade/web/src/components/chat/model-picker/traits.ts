@@ -9,7 +9,6 @@ import {
   buildProviderOptionSelectionsFromDescriptors,
   getProviderOptionCurrentLabel,
   getProviderOptionDescriptors,
-  isClaudeUltrathinkPrompt,
 } from './lib/model-options'
 import {
   getDescriptorStringValue,
@@ -31,13 +30,6 @@ type ProviderOptions = ReadonlyArray<ProviderOptionSelection>
  * the prompt keeps the picker from re-rendering on every keystroke.
  */
 export type PromptUltrathink = 'none' | 'prefix' | 'body'
-
-export function readPromptUltrathink(prompt: string): PromptUltrathink {
-  if (!isClaudeUltrathinkPrompt(prompt)) return 'none'
-  return isClaudeUltrathinkPrompt(prompt.replace(/^Ultrathink:\s*/i, ''))
-    ? 'body'
-    : 'prefix'
-}
 
 const SAVED_OPTION_LABELS: Readonly<Record<string, string>> = {
   agent: 'Agent',
@@ -283,6 +275,8 @@ export function traitsSelection({
     },
   }
 }
+
+export type TraitsSelection = ReturnType<typeof traitsSelection>
 
 export const ULTRATHINK_IN_BODY_NOTE =
   'Your prompt contains "ultrathink" in the text. Remove it to change this option.'

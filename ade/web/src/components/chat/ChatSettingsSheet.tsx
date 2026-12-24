@@ -45,6 +45,7 @@ import {
   providerForModel,
 } from './model-picker-presentation'
 import { ProviderConfigurationPanel } from './ProviderConfigurationPanel'
+import { ProviderIcon } from './ProviderIcon'
 
 type ChatSettingsPage =
   | 'settings'
@@ -371,7 +372,10 @@ export function ChatSettingsSheet({
               harness={harness}
               choice={harnessChoice}
               providers={modelProviders}
-              lockedReason={modelLockedReason}
+              lockedReason={
+                modelLockedReason ??
+                (modelOff ? 'The model can’t be changed right now.' : null)
+              }
               switching={modelSwitching}
               thinkingLevel={thinkingLevel}
               onChange={(next, effort) => {
@@ -384,7 +388,7 @@ export function ChatSettingsSheet({
               onSpeedChange={onSpeedChange}
               modelOptions={modelOptionChoices}
               onModelOptionsChange={onModelOptionsChange}
-              showReasoningEffort={showReasoningEffort}
+              takesEffort={showReasoningEffort}
               showProviderConfiguration={modelProviders === undefined}
               onAddProvider={() => navigation.push('add-provider')}
               loading={catalogLoading}
@@ -394,12 +398,37 @@ export function ChatSettingsSheet({
 
         {navigation.page === 'add-provider' ? (
           <SheetPage
-            title="Add a provider"
-            description="Provider workers from the workers registry."
+            title="Providers"
+            description="Set one up, or add another from the workers registry."
             onBack={navigation.back}
             backLabel="Back to models"
-            contentClassName="flex overflow-hidden"
+            contentClassName="flex flex-col overflow-hidden"
           >
+            {/* One that is there already has no row in the registry's list. */}
+            {providers.length > 0 ? (
+              <div className="max-h-2/5 shrink-0 overflow-y-auto px-4 pb-3">
+                <SheetMenuGroup>
+                  {providers.map((provider) => (
+                    <SheetMenuRow
+                      key={provider.id}
+                      label={
+                        formatProviderLabel(provider.id) ??
+                        provider.display_name
+                      }
+                      value={provider.configured === false ? 'Not set up' : ''}
+                      icon={
+                        <ProviderIcon
+                          iconSvg={provider.icon_svg}
+                          label={provider.display_name ?? provider.id}
+                          providerId={provider.id}
+                        />
+                      }
+                      onClick={() => openProviderConfiguration(provider.id)}
+                    />
+                  ))}
+                </SheetMenuGroup>
+              </div>
+            ) : null}
             <AddProviderPanel
               disabled={disabled || modelDisabled}
               onConfigureProvider={openProviderConfiguration}

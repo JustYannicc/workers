@@ -71,7 +71,7 @@ while #2640 keeps rows in place; favorites are listed by harness, not in an orde
 - [ ] Every other choice (agent's mode, context window) as one row with a menu beside it; switches in place
 - [x] Footer: speed (Standard, Fast, Ultrafast) and Ultracode
 - Footer: permissions. Left out, iii has a permissions picker of its own beside the model
-- [x] "Ultrathink" in the prompt shows as the level and locks the levels when it stands in the text
+- [ ] Not wired, no worker lists it: "Ultrathink" in the prompt shows as the level and locks the levels when it stands in the text
 - [x] An unavailable model shows what was chosen, unchangeable
 - [x] "No effort levels"
 - [ ] A value the agent reported is shown when nothing was chosen, and never sent

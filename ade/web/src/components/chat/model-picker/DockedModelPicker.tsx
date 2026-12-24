@@ -7,7 +7,7 @@
  */
 import { type ReactNode, type RefObject, useEffect, useRef } from 'react'
 import { cn } from '@/lib/utils'
-import { DockedPickerContext } from './ComposerEffortColumn'
+import { DockedPickerContext } from './ComposerOptionRows'
 import type { ModelPick, ModelPickerContentProps } from './lib/picker-props'
 import { ModelPickerContent } from './ModelPickerContent'
 
@@ -21,6 +21,8 @@ export interface DockedModelPickerProps
   /** Absent for a picker that chooses no effort (a worker's form). */
   effortColumn?: ReactNode
   footer?: ReactNode
+  /** The model's options can be looked at, not changed. */
+  optionsDisabled?: boolean
   className?: string
 }
 
@@ -53,6 +55,7 @@ export function DockedModelPicker({
   modelLabel,
   effortColumn,
   footer,
+  optionsDisabled = false,
   className,
   ...picker
 }: DockedModelPickerProps) {
@@ -87,7 +90,7 @@ export function DockedModelPicker({
   )
   if (!effortColumn) return content
   return (
-    <DockedPickerContext value={{ modelLabel }}>
+    <DockedPickerContext value={{ modelLabel, disabled: optionsDisabled }}>
       <div
         ref={rootRef}
         // On by hand: a model still on its way no longer takes the focus along.

@@ -20,7 +20,7 @@ afterEach(async () => {
 const capable = (capabilities: HarnessCapabilities): HarnessChoice => ({
   entries: [{ ...BUILT_IN_HARNESS, capabilities }],
   reasonFor: () => null,
-  noteFor: () => null,
+  note: null,
   onPick: () => ({ asks: false }),
   onOpen: () => {},
 })

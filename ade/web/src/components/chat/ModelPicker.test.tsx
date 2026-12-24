@@ -192,6 +192,38 @@ describe('a pick', () => {
     expect((levels as HTMLFieldSetElement).disabled).toBe(true)
   })
 
+  it('leaves every option as it is while the chat is locked', async () => {
+    const onOptions = vi.fn()
+    const own: ModelOption = {
+      id: 'claude::opus',
+      label: 'Opus',
+      optionDescriptors: [
+        {
+          id: 'effort',
+          label: 'Reasoning',
+          type: 'select',
+          options: [{ id: 'high', label: 'High', isDefault: true }],
+        },
+        { id: 'thinking', label: 'Show thinking', type: 'boolean' },
+      ],
+    }
+    const show = (lockedReason: string | null) =>
+      panel({
+        value: own.id,
+        options: [own],
+        onModelOptionsChange: onOptions,
+        lockedReason,
+      })
+    await show('No')
+    // A fieldset does not turn off this switch: it is no button.
+    await click('[role="switch"]')
+    expect(onOptions).not.toHaveBeenCalled()
+    expect(get('[role="switch"]').getAttribute('aria-disabled')).toBe('true')
+    await show(null)
+    await click('[role="switch"]')
+    expect(onOptions).toHaveBeenCalledWith([{ id: 'thinking', value: true }])
+  })
+
   it('is refused for a provider that is not set up, and only for that', async () => {
     await panel({
       providers: [PROVIDERS[0], provider('anthropic', { configured: false })],
@@ -226,7 +258,7 @@ describe('a pick', () => {
         { ...BUILT_IN_HARNESS, id: 'acp-one', name: 'One', capabilities: own },
       ],
       reasonFor: () => null,
-      noteFor: () => null,
+      note: null,
       onPick,
       onOpen: () => {},
     }
@@ -348,11 +380,52 @@ describe('effort and speed', () => {
     await act(async () => ultracode()?.click())
     expect(onOptions).toHaveBeenCalledTimes(1)
     const chosen = onOptions.mock.calls[0][0]
-    expect(chosen).toContainEqual({ id: 'ultracode', value: true })
-    expect(chosen.map(({ id }: { id: string }) => id)).not.toContain('effort')
+    expect(chosen).toEqual([{ id: 'ultracode', value: true }])
     expect(onEffort).not.toHaveBeenCalled()
     await show(chosen)
     expect(ultracode()?.getAttribute('aria-pressed')).toBe('true')
+  })
+
+  it('changes nothing but what was clicked', async () => {
+    const plain: ModelOption = { id: 'openai::plain', label: 'Plain' }
+    // The chat is on Fast; this model has no speeds, the next one no effort.
+    await panel({
+      value: SOL.id,
+      options: [{ ...SOL, speeds: undefined }, plain],
+      speed: 'fast',
+      onSpeedChange: onSpeed,
+    })
+    await click('[data-effort-level="High"]')
+    expect(onEffort).toHaveBeenCalledWith('high')
+    expect(onSpeed).not.toHaveBeenCalled()
+    onEffort.mockClear()
+    await panel({
+      value: plain.id,
+      options: [{ ...plain, speeds: [{ speed: 'fast' }] }],
+      thinkingLevel: 'high',
+      speed: 'standard',
+      onSpeedChange: onSpeed,
+    })
+    const fast = [...document.querySelectorAll('button')].find(
+      (button) => button.textContent === 'Fast',
+    )
+    await act(async () => fast?.click())
+    expect(onSpeed).toHaveBeenCalledWith('fast')
+    expect(onEffort).not.toHaveBeenCalled()
+  })
+
+  it('says what a pick elsewhere does only when the chat can move', async () => {
+    const choice = (reason: string | null): HarnessChoice => ({
+      entries: [BUILT_IN_HARNESS, { ...BUILT_IN_HARNESS, id: 'x', name: 'X' }],
+      reasonFor: () => reason,
+      note: 'You are asked first.',
+      onPick: () => ({ asks: true }),
+      onOpen: () => {},
+    })
+    await panel({ choice: choice(null) })
+    expect(get('[role="note"]').textContent).toBe('You are asked first.')
+    await panel({ choice: choice('This chat can’t switch yet') })
+    expect(document.querySelector('[role="note"]')).toBeNull()
   })
 
   it('hears ⌘⇧E in the open popup, which is outside the composer’s pane', async () => {

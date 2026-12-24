@@ -36,13 +36,16 @@ import { ComposerPickerFooter } from './ComposerPickerFooter'
 import type { DockedModelPickerProps } from './DockedModelPicker'
 import { describeComposerEffort } from './describeComposerEffort'
 import {
-  type ChosenFields,
-  fieldsFromSelections,
+  chosenOptions,
+  effortOn,
+  isEffort,
+  isSpeedField,
+  optionDescriptorsOf,
   pickerModels,
-  selectionsFromFields,
-  storedInFields,
+  speedOf,
+  withOptions,
 } from './lib/iii-models'
-import { otherOptions } from './lib/iii-options'
+import { changedOptions } from './lib/iii-options'
 import {
   AUTOMATIC_MODEL,
   OWN_MODEL,
@@ -52,10 +55,7 @@ import {
 } from './lib/iii-reasons'
 import { providerInstanceEntry } from './lib/instances'
 import type { ModelPick } from './lib/picker-props'
-import type {
-  ProviderOptionDescriptor,
-  ProviderOptionSelection,
-} from './lib/types'
+import type { ProviderOptionSelection } from './lib/types'
 import { PickerNote } from './PickerNote'
 import type { HarnessChoice, ModelPickerAutomatic } from './types'
 
@@ -79,7 +79,10 @@ export interface PickerBridgeInput {
   modelOptions?: ReadonlyArray<ProviderOptionSelection>
   /** Absent hides those options. */
   onModelOptionsChange?: (next: ProviderOptionSelection[]) => void
+  /** False for a field that stores only a model: no options at all. */
   showReasoningEffort?: boolean
+  /** False for a harness that takes no effort: its other options still show. */
+  takesEffort?: boolean
   automatic?: ModelPickerAutomatic
   /** Why nothing can be changed here; the models can still be looked at. */
   lockedReason?: string | null
@@ -92,6 +95,7 @@ export interface PickerBridgeInput {
   loading?: boolean
 }
 
+const DEFAULT_EFFORT: ThinkingLevel = 'default'
 const CHECKING = 'Checking whether this chat fits the model…'
 
 /** The chat's harness; without a catalogue iii, or a bare entry for an agent. */
@@ -123,6 +127,7 @@ export function usePickerBridge(
     thinkingLevel,
     speed = DEFAULT_SPEED,
     showReasoningEffort = true,
+    takesEffort = true,
     automatic,
     lockedReason = null,
     switching = false,
@@ -186,13 +191,18 @@ export function usePickerBridge(
                 ...models,
               ]
             : models,
-        ...(isOwn &&
-        entry.id === DEFAULT_HARNESS_ID &&
-        !reading &&
+        ...(entry.id === DEFAULT_HARNESS_ID &&
+        list.state === 'ready' &&
         list.options.length === 0
-          ? { notice: 'No models yet. Add a provider to get some.' }
+          ? {
+              notice: 'No models yet. Add a provider to get some.',
+              setupLabel: 'Add a provider',
+            }
           : list.options.length > 0 && offered.length === 0
-            ? { notice: 'All its models are hidden in Settings.' }
+            ? {
+                notice: `You hid all models of ${entry.name}.`,
+                setupLabel: 'Open settings',
+              }
             : {}),
       },
       DEFAULT_HARNESS_ID,
@@ -202,55 +212,78 @@ export function usePickerBridge(
     instanceEntries.map((entry) => [entry.instanceId, entry.models]),
   )
 
-  // The effort and speed each model was last at here, for the way back.
-  const remembered = useRef(new Map<string, ChosenFields>())
+  // The effort each model was last at here, for the way back.
+  const remembered = useRef(new Map<string, ThinkingLevel>())
   const memoryKey = (instanceId: string, id: ModelId) => `${instanceId}/${id}`
-  const ownModels = modelOptionsByInstance.get(harness) ?? []
-  // An agent's own mode has its pill beside the picker, and its own way there.
-  const inFields = storedInFields(input.onSpeedChange !== undefined)
-  const isOther = (descriptor: ProviderOptionDescriptor) =>
-    input.onModelOptionsChange !== undefined &&
-    descriptor.role !== 'mode' &&
-    !storedInFields(true)(descriptor)
-  const descriptorsOf = (instanceId: string, id: ModelId) =>
-    (
-      modelOptionsByInstance.get(instanceId)?.find((one) => one.slug === id)
-        ?.capabilities?.optionDescriptors ?? []
-    ).filter((descriptor) => inFields(descriptor) || isOther(descriptor))
+  const optionOf = (instanceId: string, id: ModelId) => {
+    const entry = entries.find((one) => one.id === instanceId)
+    return entry && listOf(entry).options.find((option) => option.id === id)
+  }
+  /** What can be changed here for a model. */
+  const descriptorsOf = (option: ModelOption | undefined) => {
+    if (!option) return []
+    const inSpeedField = isSpeedField(option)
+    return optionDescriptorsOf(option).filter((descriptor) =>
+      isEffort(descriptor)
+        ? takesEffort
+        : inSpeedField(descriptor)
+          ? input.onSpeedChange !== undefined
+          : // An agent's own mode has its pill beside the picker.
+            input.onModelOptionsChange !== undefined &&
+            descriptor.role !== 'mode',
+    )
+  }
+  const chosenModel = optionOf(harness, model)
+  const descriptors = descriptorsOf(chosenModel)
+  const fixed = lockedReason !== null || switching || reading
   const traits = {
     instanceId: harness,
     model,
-    models: ownModels.map((one) => ({
-      ...one,
-      capabilities: { optionDescriptors: descriptorsOf(harness, one.slug) },
-    })),
-    modelOptions: [
-      ...selectionsFromFields(descriptorsOf(harness, model), {
-        thinkingLevel,
-        speed,
-      }),
-      ...(input.modelOptions ?? []),
-    ],
+    models: (modelOptionsByInstance.get(harness) ?? []).map((one) =>
+      one.slug === model
+        ? { ...one, capabilities: { optionDescriptors: descriptors } }
+        : one,
+    ),
+    // A model that is away stays to be read, with what was chosen for it.
+    modelOptions: chosenModel
+      ? chosenOptions(chosenModel, {
+          thinkingLevel,
+          speed,
+          modelOptions: input.modelOptions,
+        })
+      : [
+          ...(thinkingLevel === DEFAULT_EFFORT
+            ? []
+            : [{ id: 'effort', value: thinkingLevel }]),
+          ...(input.modelOptions ?? []),
+        ],
     onModelOptionsChange: (
-      next: Parameters<typeof fieldsFromSelections>[0],
+      next: ReadonlyArray<ProviderOptionSelection> | undefined,
     ) => {
-      const fields = fieldsFromSelections(next)
+      if (fixed || !chosenModel) return
       playUiSound('tick')
-      if (value) {
-        remembered.current.set(memoryKey(harness, value), fields)
-        savePinnedModels(
-          rememberEffort(stored, value, harness, fields.thinkingLevel),
-        )
-      }
-      if (fields.thinkingLevel !== thinkingLevel)
-        input.onThinkingLevelChange(fields.thinkingLevel)
-      if (fields.speed !== speed) input.onSpeedChange?.(fields.speed)
-      const others = otherOptions(
-        descriptorsOf(harness, model).filter(isOther),
-        input.modelOptions ?? [],
+      const inSpeedField = isSpeedField(chosenModel)
+      const others: ProviderOptionSelection[] = []
+      for (const change of changedOptions(
+        descriptors,
+        traits.modelOptions,
         next ?? [],
-      )
-      if (others) input.onModelOptionsChange?.(others)
+      )) {
+        const descriptor = descriptors.find(({ id }) => id === change.id)
+        if (!descriptor) continue
+        if (isEffort(descriptor)) {
+          const effort = String(change.value)
+          remembered.current.set(memoryKey(harness, model), effort)
+          savePinnedModels(rememberEffort(stored, model, harness, effort))
+          input.onThinkingLevelChange(effort)
+        } else if (inSpeedField(descriptor)) {
+          input.onSpeedChange?.(speedOf(change))
+        } else others.push(change)
+      }
+      if (others.length > 0)
+        input.onModelOptionsChange?.(
+          withOptions(input.modelOptions ?? [], others),
+        )
     },
   }
   const { suffix, detail } =
@@ -258,18 +291,15 @@ export function usePickerBridge(
       ? describeComposerEffort(traits, 'label', 'sm')
       : { suffix: null, detail: null }
 
-  /** What a model starts at: where it was here, else what its favorite says. */
-  const startOf = (instanceId: string, id: ModelId): ChosenFields => {
-    const wanted = remembered.current.get(memoryKey(instanceId, id)) ?? {
-      thinkingLevel:
+  /** The effort a model starts at: where it was here, else its favorite's. */
+  const startOf = (instanceId: string, id: ModelId): ThinkingLevel =>
+    effortOn(
+      descriptorsOf(optionOf(instanceId, id)),
+      remembered.current.get(memoryKey(instanceId, id)) ??
         listedIn(stored, instanceId).find((one) => one.id === id && !one.off)
-          ?.effort ?? 'default',
-      speed,
-    }
-    return fieldsFromSelections(
-      selectionsFromFields(descriptorsOf(instanceId, id), wanted),
+          ?.effort ??
+        DEFAULT_EFFORT,
     )
-  }
 
   const pick = (instanceId: string, slug: string) => {
     playUiSound('switch')
@@ -278,28 +308,23 @@ export function usePickerBridge(
       onClose()
       return
     }
-    if (value)
-      remembered.current.set(memoryKey(harness, value), {
-        thinkingLevel,
-        speed,
-      })
+    if (value) remembered.current.set(memoryKey(harness, value), thinkingLevel)
     if (instanceId !== harness) {
       const entry = entries.find(({ id }) => id === instanceId)
       if (!entry || !choice) return
       const start = startOf(instanceId, slug)
       remembered.current.set(memoryKey(instanceId, slug), start)
       const id = slug === OWN_MODEL ? null : slug
-      const { asks } = choice.onPick(entry, id, start.thinkingLevel)
+      const { asks } = choice.onPick(entry, id, start)
       if (asks || id === null) onClose()
       return
     }
     // Its own model again: the chat's effort stands.
     if (slug === OWN_MODEL || slug === value) return
     const start = startOf(harness, slug)
-    const result = input.onChange(slug, start.thinkingLevel)
+    const result = input.onChange(slug, start)
     const apply = () => {
-      if (start.thinkingLevel !== thinkingLevel)
-        input.onThinkingLevelChange(start.thinkingLevel)
+      if (start !== thinkingLevel) input.onThinkingLevelChange(start)
     }
     // A model switch in a started chat: the effort only once it is made. The
     // host asks or says why not, behind the picker.
@@ -314,12 +339,18 @@ export function usePickerBridge(
   const addProvider =
     input.onAddProvider ?? (() => requestModelLibrary({ view: 'add-provider' }))
   const canConfigure = showProviderConfiguration && ctx !== null
-  const fixed = lockedReason !== null || switching || reading
+  // Said only where a pick can do it: most chats can't move to every harness.
+  const canMove = entries.some(
+    (entry) =>
+      entry.id !== harness && readable(entry) && !choice?.reasonFor(entry),
+  )
   const note = switching
     ? CHECKING
     : lockedReason
       ? null
-      : (choice?.noteFor(null) ?? null)
+      : canMove
+        ? (choice?.note ?? null)
+        : null
 
   return {
     suffix,
@@ -348,7 +379,7 @@ export function usePickerBridge(
             instanceId,
             instanceId === harness && slug === value
               ? thinkingLevel
-              : startOf(instanceId, slug).thinkingLevel,
+              : startOf(instanceId, slug),
           ),
         ),
       // One that needs signing in says so itself, and can be opened for that.
@@ -368,18 +399,22 @@ export function usePickerBridge(
       ...(choice || canConfigure
         ? {
             onOpenProviderSetup: (instanceId: string) =>
-              instanceId === DEFAULT_HARNESS_ID
-                ? addProvider()
-                : openGeneralSettingsRow([GENERAL_ANCHOR.harnesses]),
+              instanceId !== DEFAULT_HARNESS_ID
+                ? openGeneralSettingsRow([GENERAL_ANCHOR.harnesses])
+                : listOf(ownEntry(instanceId, choice)).options.length > 0
+                  ? (input.onAddProvider ?? requestModelLibrary)()
+                  : addProvider(),
           }
         : {}),
-      ...(canConfigure && harness === DEFAULT_HARNESS_ID
+      ...(canConfigure ||
+      choice?.entries.some(({ id }) => id === DEFAULT_HARNESS_ID)
         ? { onAddProvider: addProvider }
         : {}),
       listFooter:
         lockedReason || note ? (
           <PickerNote locked={lockedReason}>{note}</PickerNote>
         ) : null,
+      optionsDisabled: fixed,
       ...(showReasoningEffort
         ? {
             effortColumn: (

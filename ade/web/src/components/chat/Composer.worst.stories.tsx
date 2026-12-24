@@ -253,7 +253,7 @@ function ComposerCaseView({ c }: { c: ComposerCase }) {
       harnessChoice={{
         entries: c.harnesses.harnesses,
         reasonFor: () => null,
-        noteFor: () => null,
+        note: null,
         onPick: (entry, picked) => {
           setHarnessId(entry.id)
           if (picked) setModel(picked)

@@ -84,6 +84,7 @@ import type {
   SpeedLevel,
   ThinkingLevel,
 } from '@/types/chat'
+import { DEFAULT_SPEED } from '@/types/chat'
 import { AttachmentButton } from './AttachmentButton'
 import { GENERIC_COMPOSER_PLACEHOLDER } from './agent-defaults'
 import { AgentOptionsMenu } from './agent-options/AgentOptionsMenu'
@@ -122,6 +123,7 @@ import {
   $attachmentIdsInDraft,
   $insertPromptWithChips,
 } from './lexical/paste-prompt'
+import { toggledFast } from './model-picker/lib/iii-models'
 import type { ProviderOptionSelection } from './model-picker/lib/types'
 import type { HarnessChoice } from './model-picker/types'
 import {
@@ -130,7 +132,7 @@ import {
   queuedTargetFor,
 } from './queue-history'
 import { CYCLE_EFFORT_BINDING, effortOptionsFor } from './reasoning-efforts'
-import { TOGGLE_FAST_BINDING, toggledSpeed } from './speed'
+import { TOGGLE_FAST_BINDING } from './speed'
 import { useFileDrop } from './use-file-drop'
 
 // viewport: phone chrome — the sm and md utilities here are the console's
@@ -179,7 +181,7 @@ function ComposerActionsSlot({
   )
   if (!children) return null
   const visible = wide ? layout === 'wide' : layout === 'narrow'
-  return visible ? <>{children}</> : null
+  return visible ? children : null
 }
 
 /** Round icon action button (send / queue / stop) at the composer's edge. */
@@ -1277,10 +1279,16 @@ export function Composer({
   // ⌘⇧E flips Fast on a model that offers it (the Fast row names the chord).
   // True when it did: only then does the chord claim the key.
   const toggleFast = (): boolean => {
-    if (optionsDisabled || modelFixed || !onSpeedChange) return false
-    const next = toggledSpeed(selectedOption, speed)
+    if (optionsDisabled || modelFixed) return false
+    const next = toggledFast(selectedOption, {
+      speed: speed ?? DEFAULT_SPEED,
+      modelOptions: modelOptionChoices,
+    })
     if (!next) return false
-    onSpeedChange(next)
+    const change = 'speed' in next ? onSpeedChange : onModelOptionsChange
+    if (!change) return false
+    if ('speed' in next) onSpeedChange?.(next.speed)
+    else onModelOptionsChange?.(next.modelOptions)
     return true
   }
   const toggleFastRef = useRef(toggleFast)
