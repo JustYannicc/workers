@@ -2665,16 +2665,17 @@ pub async fn refresh_catalog(
     cell: &CatalogCell,
     semantic: &SemanticSearch,
 ) -> Result<bool, String> {
-    refresh_catalog_after(std::time::Duration::ZERO, iii, cell, semantic).await
+    CATALOG_ROUNDS
+        .refresh(catalog_round(iii, cell, semantic))
+        .await
 }
 
-/// [`refresh_catalog`], no sooner than `pause` after this call.
-async fn refresh_catalog_after(
-    pause: std::time::Duration,
+/// One round of [`CATALOG_ROUNDS`].
+fn catalog_round(
     iii: &IIIClient,
     cell: &CatalogCell,
     semantic: &SemanticSearch,
-) -> Result<bool, String> {
+) -> impl Future<Output = Result<bool, String>> + Send + use<> {
     let iii = iii.clone();
     let cell = cell.clone();
     let semantic = semantic.clone();
@@ -2690,14 +2691,12 @@ async fn refresh_catalog_after(
             .await
         }
     };
-    CATALOG_ROUNDS
-        .refresh_after(pause, async move {
-            CATALOG_REFRESH
-                .refresh(call, cell, semantic)
-                .await
-                .map_err(|_| "catalog_fetch_failed".to_string())
-        })
-        .await
+    async move {
+        CATALOG_REFRESH
+            .refresh(call, cell, semantic)
+            .await
+            .map_err(|_| "catalog_fetch_failed".to_string())
+    }
 }
 
 /// The engine's function-set changes.
@@ -2790,7 +2789,8 @@ fn register(iii: &Arc<IIIClient>, deps: &Deps) {
             let cell = refresh_cell.clone();
             let semantic = refresh_semantic.clone();
             async move {
-                let changed = refresh_catalog_after(CHANGE_PAUSE, &iii, &cell, &semantic)
+                let changed = CATALOG_ROUNDS
+                    .refresh_after(CHANGE_PAUSE, catalog_round(&iii, &cell, &semantic))
                     .await
                     .map_err(Error::Handler)?;
                 if changed {
