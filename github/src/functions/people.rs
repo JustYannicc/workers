@@ -1,22 +1,181 @@
-//! Who an issue or a pull request is assigned to.
+//! Who an issue or a pull request is assigned to, and who is asked for a review.
 //!
-//! gh sends the whole list on github.com, also when it is told to add one, and
-//! so takes away whom somebody else added meanwhile. These add and take off
-//! only those the call names, through REST.
+//! gh sends the whole list of either on github.com, also when it is told to add
+//! one, and so takes away whom somebody else added meanwhile. These add and take
+//! off only those the call names, through REST.
 
 use std::collections::BTreeSet;
 
 use iii_sdk::errors::Error;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::issue;
 use super::steps::{adding, after};
 use super::writes::{printed, send};
-use super::{OK, TextResponse, argv, expect_ok, push_each};
+use super::{OK, TextResponse, argv, expect_ok, issue, pr, push_each};
 use crate::config::Config;
 use crate::gh;
-use crate::reads::gh::{Repo, failure, push_host};
+use crate::reads::gh::{Repo, failure, push_host, rest};
 use crate::repo;
+
+pub const REVIEWERS_ID: &str = "github::pr::reviewers";
+pub const REVIEWERS_DESC: &str = "Ask people and teams to review a pull request, or no longer ask them. Somebody who reviewed it already is asked again. Only those named are touched. Answers who is asked now.";
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ReviewersRequest {
+    /// Target repository, "owner/name".
+    pub repo: repo::Repo,
+    /// Pull request number.
+    pub number: u64,
+    /// Whom to ask: logins, and teams of the repository's organization as
+    /// "org/team". GitHub tells each of them.
+    pub add: Option<Vec<String>>,
+    /// Whom not to ask any more. What they wrote stays.
+    pub remove: Option<Vec<String>>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ReviewersResponse {
+    /// Everybody whose review is asked for now: logins, and teams as
+    /// "org/team".
+    pub asked: Vec<String>,
+    /// Who was named and is not as the call wanted it: GitHub refuses none of
+    /// them. A team can have its members asked in its place.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// True when it was so already and nothing was written.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unchanged: bool,
+}
+
+/// Those a pull request waits for, as [`ReviewersResponse`] names them. A
+/// team that reviews is always one of the repository's owner.
+fn asked(pull: &Value, owner: &str) -> Vec<String> {
+    let names = |list: &str, name: &str| -> Vec<String> {
+        let all = pull[list].as_array().into_iter().flatten();
+        all.filter_map(|one| one[name].as_str().map(str::to_string))
+            .collect()
+    };
+    let mut found = names("requested_reviewers", "login");
+    let teams = names("requested_teams", "slug");
+    found.extend(teams.iter().map(|team| format!("{owner}/{team}")));
+    found
+}
+
+/// REST takes the people and the teams apart, and a team without its owner.
+fn body(names: &[String]) -> Value {
+    let (teams, people): (Vec<&str>, Vec<&str>) = names
+        .iter()
+        .map(String::as_str)
+        .partition(|name| name.contains('/'));
+    let teams: Vec<&str> = teams
+        .into_iter()
+        .filter_map(|team| team.rsplit('/').next())
+        .collect();
+    json!({ "reviewers": people, "team_reviewers": teams })
+}
+
+/// REST takes a team by its name alone, and would ask the one of that name in
+/// this organization for one of another.
+fn named_well(r: &ReviewersRequest, owner: &str) -> Result<(), Error> {
+    let refused = |why: String| failure("invalid_reviewer", format!("{why} Nothing was sent."));
+    let none = Vec::new();
+    let remove = r.remove.as_ref().unwrap_or(&none);
+    for name in r.add.iter().flatten().chain(remove) {
+        let ours = match name.split_once('/') {
+            Some((org, team)) => org.eq_ignore_ascii_case(owner) && !team.contains('/'),
+            None => true,
+        };
+        if !ours {
+            return Err(refused(format!(
+                "Only a team of {owner} can review there, as \"{owner}/team\"."
+            )));
+        }
+    }
+    if r.add.iter().flatten().any(|name| has(remove, name)) {
+        return Err(refused("Somebody is in both `add` and `remove`.".into()));
+    }
+    Ok(())
+}
+
+pub(crate) async fn reviewers(
+    cfg: &Config,
+    r: &ReviewersRequest,
+) -> Result<ReviewersResponse, Error> {
+    let repo = Repo::from(&r.repo);
+    named_well(r, &repo.owner)?;
+    let pull = repo.path(&format!("pulls/{}", r.number));
+    let before = asked(&rest(cfg, repo.host.as_deref(), &pull).await?, &repo.owner);
+    let named = |list: &Option<Vec<String>>, there: bool| -> Vec<String> {
+        let all = list.iter().flatten();
+        all.filter(|name| has(&before, name) == there)
+            .cloned()
+            .collect()
+    };
+    let (new, gone) = (named(&r.add, false), named(&r.remove, true));
+    if new.is_empty() && gone.is_empty() {
+        return Ok(ReviewersResponse {
+            asked: before,
+            note: None,
+            unchanged: true,
+        });
+    }
+    let mut now = before;
+    if !new.is_empty() {
+        let asked = ask_for(cfg, &repo, r.number, ("POST", &new)).await;
+        now = asked.map_err(|error| {
+            if gone.is_empty() {
+                error
+            } else {
+                adding(error, "Nobody was let off.")
+            }
+        })?;
+    }
+    if !gone.is_empty() {
+        let taken = ask_for(cfg, &repo, r.number, ("DELETE", &gone)).await;
+        let done = format!("The review of {} is asked for", new.join(", "));
+        let done = (!new.is_empty()).then_some(done);
+        let step = format!("no longer asking {}", gone.join(", "));
+        now = taken.map_err(|error| after(done.as_deref(), &step, error))?;
+    }
+    Ok(ReviewersResponse {
+        note: passed_over(&now, &new, &gone),
+        asked: now,
+        unchanged: false,
+    })
+}
+
+/// Whom GitHub's answer has otherwise than the call wanted.
+fn passed_over(now: &[String], new: &[String], gone: &[String]) -> Option<String> {
+    let of = |names: &[String], there: bool| -> Vec<String> {
+        let left = names.iter().filter(|name| has(now, name) == there);
+        left.cloned().collect()
+    };
+    let (missing, still) = (of(new, false), of(gone, true));
+    let all = [
+        ("Not among those asked now", missing),
+        ("Still asked", still),
+    ];
+    let all = all.iter().filter(|(_, names)| !names.is_empty());
+    let all: Vec<String> = all
+        .map(|(what, names)| format!("{what}: {}.", names.join(", ")))
+        .collect();
+    (!all.is_empty()).then(|| all.join(" "))
+}
+
+/// Asks them or lets them off. Answers who is asked afterwards.
+async fn ask_for(
+    cfg: &Config,
+    repo: &Repo,
+    number: u64,
+    (method, names): (&str, &[String]),
+) -> Result<Vec<String>, Error> {
+    let path = format!("pulls/{number}/requested_reviewers");
+    let answer = send(cfg, repo, (method, &path), &body(names), ".").await?;
+    let pull: Value = serde_json::from_str(&answer).unwrap_or_default();
+    Ok(asked(&pull, &repo.owner))
+}
 
 /// What an edit is asked for, of an issue or of a pull request.
 pub(crate) struct Edit<'a> {
@@ -42,6 +201,19 @@ pub(crate) async fn edit_issue(
         repo: &r.repo,
         number: r.number,
         args: issue::edit_but_people(r),
+        add: &r.add_assignees,
+        remove: &r.remove_assignees,
+    };
+    edit(cfg, asked).await
+}
+
+/// `github::pr::edit`, the same way.
+pub(crate) async fn edit_pull(cfg: &Config, r: &pr::EditRequest) -> Result<TextResponse, Error> {
+    let asked = Edit {
+        id: pr::EDIT_ID,
+        repo: &r.repo,
+        number: r.number,
+        args: pr::edit_but_people(r),
         add: &r.add_assignees,
         remove: &r.remove_assignees,
     };
@@ -171,6 +343,76 @@ async fn assign(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_with_an_owner_is_a_team() {
+        assert_eq!(
+            body(&["leo".into(), "acme/web".into()]),
+            json!({ "reviewers": ["leo"], "team_reviewers": ["web"] })
+        );
+        // GitHub wants the people named, also when there are none.
+        assert_eq!(
+            body(&["acme/web".into()]),
+            json!({ "reviewers": [], "team_reviewers": ["web"] })
+        );
+        let pull = json!({
+            "requested_reviewers": [{ "login": "Leo" }], "requested_teams": [{ "slug": "web" }]
+        });
+        let now = asked(&pull, "acme");
+        assert_eq!(now, ["Leo", "acme/web"]);
+        assert!(has(&now, "leo") && has(&now, "Acme/Web") && !has(&now, "web"));
+    }
+
+    #[test]
+    fn a_team_is_one_of_the_repositorys_owner() {
+        let check = |add: Value, remove: Value| {
+            let r = json!({ "repo": "acme/shop", "number": 7, "add": add, "remove": remove });
+            named_well(&serde_json::from_value(r).unwrap(), "acme")
+        };
+        assert!(check(json!(["leo", "Acme/web"]), json!(null)).is_ok());
+        for (add, remove) in [
+            (json!(["acme-labs/web"]), json!(null)),
+            (json!(["acme/b/web"]), json!(null)),
+            (json!(["/web"]), json!(null)),
+            (json!(null), json!(["acme-labs/web"])),
+            (json!(["leo"]), json!(["Leo"])),
+        ] {
+            let Err(Error::Remote { code, message, .. }) = check(add, remove) else {
+                panic!("it was taken");
+            };
+            assert_eq!(code, "invalid_reviewer");
+            assert!(message.ends_with("Nothing was sent."), "{message}");
+        }
+    }
+
+    #[test]
+    fn whom_github_passes_over_is_named() {
+        let all = |names: &[&str]| -> Vec<String> { names.iter().map(|n| n.to_string()).collect() };
+        let (now, new, gone) = (
+            all(&["Leo", "ana"]),
+            all(&["leo", "acme/web"]),
+            all(&["ana"]),
+        );
+        assert_eq!(
+            passed_over(&now, &new, &gone).as_deref(),
+            Some("Not among those asked now: acme/web. Still asked: ana.")
+        );
+        assert_eq!(passed_over(&now, &all(&["leo"]), &[]), None);
+    }
+
+    #[test]
+    fn an_edit_moves_the_milestone_and_leaves_the_people_to_others() {
+        let r: pr::EditRequest = serde_json::from_value(json!({
+            "repo": "o/r", "number": 7, "milestone": "2.4", "add_assignees": ["leo"]
+        }))
+        .unwrap();
+        assert_eq!(pr::edit_but_people(&r)[5..], ["--milestone", "2.4"]);
+        assert_eq!(pr::edit_args(&r)[7..], ["--add-assignee", "leo"]);
+        let r: pr::EditRequest =
+            serde_json::from_value(json!({ "repo": "o/r", "number": 7, "remove_milestone": true }))
+                .unwrap();
+        assert_eq!(pr::edit_args(&r)[5..], ["--remove-milestone"]);
+    }
 
     #[test]
     fn an_edit_with_labels_and_more_can_end_half_way() {

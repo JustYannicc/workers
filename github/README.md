@@ -649,6 +649,8 @@ merging or committing a change to a workflow file also needs `workflow`
 | `github::pr::review`, `github::pr::dismiss-review`, `github::pr::viewed`, `github::issue::reopen`, `github::issue::edit` | `repo` (`public_repo` for public ones) | Pull requests or Issues: write |
 | `github::pr::merge`, `github::pr::disable-auto-merge`, `github::pr::revert` | `repo`, and `workflow` when the change touches a workflow | Contents and Pull requests: write; Workflows: write when it touches one |
 | `github::branch::create`, `github::commit::create` | the same | Contents: write; Workflows: write when it touches one |
+| `github::pr::close`, `github::pr::reopen`, `github::pr::ready`, `github::pr::draft`, `github::pr::reviewers`, `github::pr::edit`, `github::pr::resolve`, `github::pr::leave-queue` | `repo` (`public_repo` for public ones) | Pull requests: write |
+| `github::pr::update-branch` | the same, and `workflow` when what arrives touches a workflow | Contents and Pull requests: write |
 | `github::run::rerun` | `repo` | Actions: write |
 
 A login that lacks one gets a clear answer instead of an empty one:
@@ -686,6 +688,48 @@ the default one in that moment still gets the commit.
 GitHub writes the commit in the name of the signed-in person and signs it. A
 file that is replaced stays executable if it was, and a new one never is. For
 many or large files, for a merge or a rebase, use git.
+
+## Work on one pull request
+
+Each of these needs approval, and each looks at GitHub before it writes.
+`unchanged: true` says that it was so already and nothing was written, a
+comment neither.
+
+| Function | Asks | Does |
+|---|---|---|
+| `github::pr::close`, `github::pr::reopen` | `{ repo, number, comment? }` | Closes it without merging, or opens it again, and then says why. A merged one is refused with `merged` |
+| `github::pr::ready`, `github::pr::draft` | `{ repo, number }` | Out of its draft, and back |
+| `github::pr::update-branch` | `{ repo, number, head_sha }` | Merges the base branch into its branch. `head_moved` when it has a newer commit than `head_sha`. GitHub does it a moment after the answer |
+| `github::pr::reviewers` | `{ repo, number, add?, remove? }` | Asks people and teams (`org/team`, of the repository's organization) for a review, or no longer asks them. Answers `{ asked, note? }`, everybody who is asked now, and whom GitHub passed over |
+| `github::pr::edit` | `{ repo, number, title?, body?, base?, add_labels?, remove_labels?, add_assignees?, remove_assignees?, milestone?, remove_milestone? }` | Changes what is named and leaves the rest |
+| `github::pr::leave-queue` | `{ repo, number }` | Takes it out of the merge queue. `pull.queue_place` of `github::item` is its place there |
+| `github::pr::resolve` | `{ repo, number, node_id, path, resolved }` | Resolves a thread on the code, or opens it again. `node_id` and `path` are the thread's, from `github::item` or `github::pr::files`; with another path it is refused, since nobody who approves the call can read the id |
+
+**Auto-merge may be waiting for it.** Where the branch asks for resolved
+conversations, or to be up to date, `resolve`, `ready` or `update-branch` can be
+the last thing that was missing: GitHub then merges by itself, with whatever runs
+on the base branch after that.
+
+**People are added and taken off by name.** `gh pr edit` and `gh issue edit` send
+GitHub the whole list of assignees and of reviewers, so they take away whom
+somebody else added in that moment. `github::pr::edit`, `github::issue::edit` and
+`github::pr::reviewers` send only the names of the call (but for the assignee
+`@copilot`, which only gh knows). GitHub passes over an assignee it can't take,
+without a word; that fails with `not_assigned`, and the message says what was
+done.
+
+**Half of a call.** A call that takes two steps, such as closing with a comment,
+can get through the first and not the second. It then fails with `half_done`,
+and its message says what is done, what is not, and why. Send only what is
+missing: nothing here is sent a second time by itself. After a `timeout`, an
+`HTTP 5xx` or a connection that broke nobody knows: read it with `github::item`
+first. gh itself sends labels apart from the rest of an edit and reports only
+the first failure. When an edit with both fails, some of it may be done, and the
+message says so.
+
+`github::pr::merge` takes `commit_title` and `commit_body` for the commit that a
+merge or a squash makes. A rebase makes none, and refuses them with
+`invalid_message`.
 
 ## The reads behind the native UI
 
@@ -752,16 +796,6 @@ one by then. A merge that waits for its
 checks (`auto`) holds only for the moment it is asked: what people with write
 access push later goes in too, once it passes. GitHub itself turns it off when
 somebody without write access pushes.
-
-**People are added and taken off by name.** `gh issue edit` sends GitHub the
-whole list of assignees, so it takes away whom somebody else added in that
-moment. `github::issue::edit` sends only the names of the call (but for
-`@copilot`, which only gh knows). GitHub passes over an assignee it can't take,
-without a word; that fails with `not_assigned`, and the message says what was
-done. When the title or a label got through and the people did not, the call
-fails with `half_done`: send only what is missing, not the call again. gh sends
-labels apart from the rest, so when it fails with both in a call, some of it may
-be done, and the message says so.
 
 gh ends well, with a warning, when there was nothing to do: a pull request
 that somebody merged first, an issue that was closed already, one that waits

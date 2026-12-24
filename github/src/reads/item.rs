@@ -143,6 +143,9 @@ pub struct Pull {
     pub queue: bool,
     /// True while it waits its turn in that queue.
     pub in_queue: bool,
+    /// Its place there.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub queue_place: Option<u64>,
     /// Review threads nobody resolved.
     pub open_threads: u64,
     /// The person's own review in force.
@@ -269,6 +272,9 @@ pub struct CommitRef {
 pub struct Thread {
     /// Its first comment, for github::pr::reply.
     pub comment_id: u64,
+    /// Itself, for github::pr::resolve.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub node_id: Option<String>,
     pub path: String,
     /// The line it is on now; null when the code moved.
     pub line: Option<u64>,
@@ -308,7 +314,7 @@ pub(crate) fn threads_of(comments: usize) -> String {
     format!(
         "
 fragment Threads on PullRequestReviewThreadConnection {{ nodes {{
-  isResolved isOutdated path line startLine originalLine diffSide
+  id isResolved isOutdated path line startLine originalLine diffSide
   comments(first: {comments}) {{ totalCount nodes {{
     fullDatabaseId author {{ ...Who }} body createdAt diffHunk pullRequestReview {{ fullDatabaseId }}
     isMinimized minimizedReason
@@ -353,7 +359,7 @@ pub(crate) fn query(ask: Ask) -> String {
       ... on PullRequest {{
         ...PullCard ...PullRow ...PullParts body closedAt mergedAt mergedBy {{ ...Who }} mergeCommit {{ abbreviatedOid }}
         locked repository {{ isArchived }}
-        headRefName baseRefName isCrossRepository isMergeQueueEnabled isInMergeQueue
+        headRefName baseRefName isCrossRepository isMergeQueueEnabled isInMergeQueue mergeQueueEntry {{ position }}
         viewerDidAuthor viewerCanUpdate viewerCanClose viewerCanReopen viewerCanEnableAutoMerge
         due: milestone {{ ...Progress }}
         viewerLatestReview {{ fullDatabaseId state commit {{ oid }} }}
@@ -474,6 +480,7 @@ pub(crate) fn threads(connection: &Value) -> Vec<(Option<u64>, Thread)> {
                 review,
                 Thread {
                     comment_id: id(&first["fullDatabaseId"])?,
+                    node_id: some(&t["id"]),
                     path: text(&t["path"]),
                     line: t["line"].as_u64(),
                     start_line: t["startLine"].as_u64(),
@@ -723,6 +730,7 @@ pub(crate) fn assess(data: &Value) -> Option<ItemResponse> {
             auto_method: some(&node["autoMergeRequest"]["mergeMethod"]).map(|m| m.to_lowercase()),
             queue: node["isMergeQueueEnabled"] == true,
             in_queue: node["isInMergeQueue"] == true,
+            queue_place: node["mergeQueueEntry"]["position"].as_u64(),
             open_threads,
             my_review: id(&mine["fullDatabaseId"])
                 .filter(|_| {

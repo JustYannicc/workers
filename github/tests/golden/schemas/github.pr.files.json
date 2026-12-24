@@ -193,6 +193,13 @@
             "minimum": 0.0,
             "type": "integer"
           },
+          "node_id": {
+            "description": "Itself, for github::pr::resolve.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "original_line": {
             "description": "The line it was written on.",
             "format": "uint64",

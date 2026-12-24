@@ -1,9 +1,19 @@
 {
-  "description": "Edit a pull request's title, body, base branch, or labels.",
+  "description": "Edit a pull request's title, body, base branch, labels, assignees, or milestone. Labels and people are added and taken off one by one, so nobody else's change is lost.",
   "function_id": "github::pr::edit",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "properties": {
+      "add_assignees": {
+        "description": "Logins to assign, 10 at most. `@me` is the signed-in person.",
+        "items": {
+          "type": "string"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
+      },
       "add_labels": {
         "description": "Labels to add.",
         "items": {
@@ -28,11 +38,28 @@
           "null"
         ]
       },
+      "milestone": {
+        "description": "Title of the milestone to put it in, in place of the one it has.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "number": {
         "description": "Pull request number.",
         "format": "uint64",
         "minimum": 0.0,
         "type": "integer"
+      },
+      "remove_assignees": {
+        "description": "Logins to take off. `@me` is the signed-in person.",
+        "items": {
+          "type": "string"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
       },
       "remove_labels": {
         "description": "Labels to remove.",
@@ -41,6 +68,13 @@
         },
         "type": [
           "array",
+          "null"
+        ]
+      },
+      "remove_milestone": {
+        "description": "Take it out of its milestone.",
+        "type": [
+          "boolean",
           "null"
         ]
       },

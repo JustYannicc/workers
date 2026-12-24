@@ -77,7 +77,12 @@ pub(crate) fn whole_commit(field: &str, sha: Option<&str>) -> Result<Option<Stri
 }
 
 /// One field of a pull request, through REST, which costs no points.
-async fn of_pull(cfg: &Config, repo: &Repo, number: u64, field: &str) -> Result<String, Error> {
+pub(crate) async fn of_pull(
+    cfg: &Config,
+    repo: &Repo,
+    number: u64,
+    field: &str,
+) -> Result<String, Error> {
     let mut args = argv(["api", &repo.path(&format!("pulls/{number}")), "--jq", field]);
     push_host(&mut args, repo.host.as_deref());
     printed(cfg, &args, None).await

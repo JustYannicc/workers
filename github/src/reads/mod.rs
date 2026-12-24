@@ -252,6 +252,7 @@ pub fn documents() -> Vec<(&'static str, String)> {
             crate::functions::commits::COMMIT_MUTATION.into(),
         ),
     ];
+    all.extend(crate::functions::work::documents());
     all.extend(crate::items::documents());
     all
 }

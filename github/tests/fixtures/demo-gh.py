@@ -600,7 +600,7 @@ class Graph:
         threads = []
         for t in i['threads']:
             comments = [{'isMinimized': False, 'minimizedReason': None, **c, 'author': self.person(c['author'])} for c in t['comments']]
-            threads.append({**t, 'comments': [{**c, 'replyTo': comments[0] if n else None} for n, c in enumerate(comments)]})
+            threads.append({**t, 'id': demo_work.thread_id(i, t), 'comments': [{**c, 'replyTo': comments[0] if n else None} for n, c in enumerate(comments)]})
         # GitHub works it out once somebody asks: `unsettled` more times it does not know.
         unknown = i['state'] != 'OPEN' or self.s.get('unsettled', 0) > 0
         merge = 'UNKNOWN' if self.s.get('unsettled', 0) > 0 else merge
@@ -609,7 +609,8 @@ class Graph:
             mergeable='UNKNOWN' if unknown else 'CONFLICTING' if i['conflicts'] else 'MERGEABLE', mergeStateStatus=merge, reviewDecision=decision,
             autoMergeRequest={'mergeMethod': i['auto']} if i['auto'] else None, reviewRequests=[{'requestedReviewer': self.person(w)} for w in waits],
             latestOpinionatedReviews=opinions, reviewThreads=threads, reviews=[t for t in talk if t['__typename'] == 'PullRequestReview'], closingIssuesReferences=lambda: [self.item(self.tie(r)) for r in i['closes']],
-            commits=self.commits(i, checks), headRefOid=oid, headRefName=i['head'], baseRefName=i.get('base', 'main'), isCrossRepository=False, isMergeQueueEnabled=False, isInMergeQueue=False,
+            commits=self.commits(i, checks), headRefOid=oid, headRefName=i['head'], baseRefName=i.get('base', 'main'), isCrossRepository=False, isMergeQueueEnabled=bool(i.get('queue')), isInMergeQueue=bool(i.get('queue')),
+            mergeQueueEntry={'position': i['queue']} if i.get('queue') else None,
             mergedAt=i['mergedAt'], mergedBy=self.person(i['mergedBy']) if i['mergedBy'] else None,
             mergeCommit={'abbreviatedOid': i.get('mergeSha')} if i.get('mergeSha') else None, viewerDidAuthor=mine, viewerCanEnableAutoMerge=merge == 'BLOCKED',
             viewerLatestReview=reviews[-1] if reviews else None, baseRefOid='1' * 40, statusCheckRollup=self.rollup(checks),
@@ -894,7 +895,7 @@ def carry_out(graph, query, variables, host='github.com'):
                 raise Missing(f"no {name} on {obj.get('__typename', 'this')}")
             v = obj[name]
             args = {k: fill(x) for k, x in args.items()}
-            v = v(**args) if name in ('search', 'nodes', 'repository', 'issueOrPullRequest', 'pullRequest', 'ref', 'object') and callable(v) and obj.get('__call__') else v() if callable(v) else v
+            v = v(**args) if name in ('search', 'nodes', 'repository', 'issueOrPullRequest', 'pullRequest', 'ref', 'object', 'node') and callable(v) and obj.get('__call__') else v() if callable(v) else v
             if isinstance(v, list) and inside and CONNECTION & set(names(inside)):
                 v = connection(v, name, args)
             if inside is None:
@@ -923,6 +924,12 @@ def carry_out(graph, query, variables, host='github.com'):
             return get
         return {**r, '__call__': True, 'issueOrPullRequest': one(None), 'pullRequest': one('pr')}
 
+    def node(id):
+        found = demo_work.node(graph, id)
+        if found is None:
+            errors.append({'type': 'NOT_FOUND', 'path': list(trail), 'message': f"Could not resolve to a node with the global id of '{id}'"})
+        return found
+
     errors, trail = [], []
     # What GitHub keeps back, by the field: a kind of error and its words.
     kept = graph.s.get('withheld', {}).get(root[0][2])
@@ -937,6 +944,11 @@ def carry_out(graph, query, variables, host='github.com'):
             except Refused as e:
                 return {'data': {name: None}, 'errors': [{'type': e.args[0], 'path': [name], 'message': e.args[1]}]}
         given = {k: fill(v) for k, v in args['input'].items()}
+        if name in demo_work.WRITES:
+            try:
+                return {'data': {name: demo_work.WRITES[name](graph, graph.now, given)}}
+            except demo_work.Refused as e:
+                return {'data': {name: None}, 'errors': [{'type': e.args[0], 'path': [name], 'message': e.args[1]}]}
         _, repo, number = given['pullRequestId'].split('_')
         viewed = graph.find(repo, int(number))['viewed']
         if given['path'] in viewed:
@@ -962,6 +974,7 @@ def carry_out(graph, query, variables, host='github.com'):
     top = {
         '__call__': True, 'viewer': {**PEOPLE[graph.s['login']], 'url': f"https://{host}/{graph.s['login']}", 'repositoriesContributedTo': lambda: sorted((graph.repo(r) for r in graph.s['repos']), key=lambda r: r['pushedAt'], reverse=True)},
         'rateLimit': {'resetAt': iso(reset), **graph.s['rate']}, 'repository': repository, 'search': search, 'nodes': by_id,
+        'node': node,
     }
     data = select(top, root, {})
     return {'data': data, **({'errors': errors} if errors else {})}
@@ -999,7 +1012,7 @@ def rows(given):
 
 
 SINGLE = ('--approve', '--request-changes', '--comment-review', '--squash', '--merge', '--rebase', '--auto', '--disable-auto', '--delete-branch',
-          '--remove-milestone', '--failed', '--log-failed', '--draft', '--paginate', '--include')
+          '--remove-milestone', '--undo', '--failed', '--log-failed', '--draft', '--paginate', '--include')
 
 
 def already(item, words):
@@ -1084,7 +1097,10 @@ def reviewed(state, item, kind, body, now, commit=None, comments=()):
 def rest(state, graph, now, args, stdin):
     f, plain = flags(args, SINGLE)
     path, method = plain[0].split('?')[0], f.get('-X', ['GET'])[0]
-    answer = demo_work.rest(graph, path, method, stdin)
+    try:
+        answer = demo_work.rest(graph, now, comment, path, method, stdin)
+    except demo_work.Refusal as e:
+        refuse(*e.args)
     if answer is not None:
         field = f.get('--jq', ['.'])[0][1:]
         print(answer[field] if field else json.dumps(answer))
@@ -1092,7 +1108,7 @@ def rest(state, graph, now, args, stdin):
     m = re.fullmatch(r'repos/acme/([\w-]+)/pulls/(\d+)', path)
     if m and method == 'GET' and graph.find(m[1], int(m[2]), 'pr'):
         item = graph.find(m[1], int(m[2]), 'pr')
-        found = {'head': {'sha': oid(item['sha'])}, 'base': {'ref': item.get('base', 'main')}}
+        found = {'head': {'sha': oid(item['sha'])}, 'base': {'ref': item.get('base', 'main')}, **demo_work.asked(graph, item)}
         asked = f.get('--jq', [''])[0]
         if asked in ('.head.sha', '.base.ref'):
             _, side, field = asked.split('.')
@@ -1224,6 +1240,8 @@ def command(state, graph, now, argv, stdin):
     elif verb == 'issue reopen':
         item.update(state='OPEN', reason='REOPENED', closedAt=None)
         item['talk'].append({'__typename': 'ReopenedEvent', 'createdAt': iso(now), 'actor': state['login']})
+    elif verb == 'pr ready':
+        demo_work.ready(item, '--undo' in f, fail, lambda say: print(say, file=sys.stderr))
     elif verb == 'pr review':
         kind = 'APPROVED' if '--approve' in f else 'CHANGES_REQUESTED' if '--request-changes' in f else 'COMMENTED'
         reviewed(state, item, kind, f.get('--body', [''])[0], now)

@@ -10,10 +10,12 @@ pub mod issue;
 pub mod passthrough;
 pub mod people;
 pub mod pr;
+pub mod pulls;
 pub mod release;
 pub mod repo;
 pub mod search;
 pub mod steps;
+pub mod work;
 pub mod writes;
 
 use std::future::Future;
@@ -328,6 +330,7 @@ fn register_merge(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter) {
                     async move {
                         let cfg = cell.read().await.clone();
                         req.head_sha = writes::whole_commit("head_sha", req.head_sha.as_deref())?;
+                        pulls::takes_message(&req)?;
                         writes::same_base(&cfg, &req).await?;
                         let out = gh::run(&cfg, &pr::merge_args(&req), None, None)
                             .await
@@ -499,14 +502,6 @@ pub fn register_all(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter)
         pr::CREATE_ID,
         pr::CREATE_DESC,
         pr::create_args,
-    );
-    register_text(
-        iii,
-        cell,
-        emitter,
-        pr::EDIT_ID,
-        pr::EDIT_DESC,
-        pr::edit_args,
     );
     register_merge(iii, cell, emitter);
     register_text(
@@ -779,6 +774,7 @@ pub fn register_all(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter)
         |r: &commits::CommitRequest| (r.about(), r.repo.as_str().into()),
         |cfg, r| async move { commits::commit(&cfg, &r).await },
     );
+    work::register(iii, cell, emitter);
 }
 
 // ---- argv-building helpers (pure; shared by the group modules) ----
@@ -964,6 +960,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
             commits::COMMIT_DESC,
         ),
     ];
+    all.extend(work::catalog());
     all.extend(crate::reads::catalog());
     all.extend(crate::items::catalog());
     all

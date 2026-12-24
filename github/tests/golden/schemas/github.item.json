@@ -811,6 +811,15 @@
           "queue": {
             "description": "True when the branch takes its pull requests through a merge queue.",
             "type": "boolean"
+          },
+          "queue_place": {
+            "description": "Its place there.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
           }
         },
         "required": [
@@ -1020,6 +1029,13 @@
             "format": "uint64",
             "minimum": 0.0,
             "type": "integer"
+          },
+          "node_id": {
+            "description": "Itself, for github::pr::resolve.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "original_line": {
             "description": "The line it was written on.",

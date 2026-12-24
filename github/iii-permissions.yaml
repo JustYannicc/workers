@@ -3,7 +3,8 @@
 #
 # Read-only queries (list/view/diff/checks/attention/search) are safe reads and
 # allowed without approval. Mutations (create/edit/merge/comment/reply/review/
-# close/rerun/cancel/workflow run/release create/branch create/commit create)
+# close/reopen/ready/draft/update-branch/reviewers/leave-queue/resolve/
+# rerun/cancel/workflow run/release create/branch create/commit create)
 # and both escape hatches (github::exec runs arbitrary gh commands; github::api
 # reaches any REST endpoint including writes) deliberately stay at the
 # needs_approval default.
