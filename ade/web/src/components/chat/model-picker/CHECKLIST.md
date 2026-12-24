@@ -5,6 +5,15 @@ Copyright (c) 2026 T3 Tools Inc.), read from its code and tests. A box is ticked
 the console with a test or a try written behind it. Everything in this folder came over unchanged
 in the first commit, so `git diff` against it shows every change made to it.
 
+## State of the files
+Adapted, with T3 Code's own tests green: `lib/*` (options, traits, search, order, backends),
+`modelPickerKeys.ts`, `providerIconUtils.ts`, `ProviderModelPicker.logic.ts`, `EffortGlyph.tsx`,
+`ComposerControl.tsx`.
+Still unchanged and importing T3 Code's packages: `ProviderModelPicker.tsx`, `ModelPickerContent.tsx`,
+`ModelPickerSidebar.tsx`, `ModelListRow.tsx`, `ComposerModelEffort.tsx`, `TraitsPicker.tsx`,
+`TraitsSpeed.tsx`, `ProviderInstanceIcon.tsx`, `useComposerProviderModel.ts`, `ui/*`,
+`lib/providerInstances.ts`.
+
 ## Trigger (`ProviderModelPicker`)
 - [ ] One button: harness logo, model's short name, effort as word or bars, bolt for Fast, workflow icon for Ultracode, context window
 - [ ] Its name for screen readers says model and options in full
