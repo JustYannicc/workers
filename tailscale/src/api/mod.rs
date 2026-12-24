@@ -8,6 +8,7 @@
 
 pub mod credentials;
 pub mod hujson;
+pub mod minted;
 pub mod secrets;
 pub mod this_node;
 

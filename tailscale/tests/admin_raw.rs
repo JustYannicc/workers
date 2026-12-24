@@ -140,6 +140,98 @@ async fn a_minted_credential_needs_a_name_and_is_stored() {
     );
 }
 
+/// A call that creates `answer` at `at` while its credential cannot be stored: the error, and the
+/// path of each deletion asked for.
+async fn unstored(
+    at: &str,
+    answer: serde_json::Value,
+    delete_status: u16,
+) -> (String, Vec<String>) {
+    let w = world(hook_token(), |_| {}).await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(answer))
+        .mount(&w.server)
+        .await;
+    Mock::given(method("DELETE"))
+        .respond_with(ResponseTemplate::new(delete_status))
+        .mount(&w.server)
+        .await;
+    w.engine.lock().unwrap().fail_store = true;
+    let mut input = call_input(HttpMethod::Post, at, Some(json!({})));
+    input.store_secret_as = Some("NEW_ONE".into());
+    let error = raw::call(&w.api, input).await.unwrap_err();
+    assert!(!error.contains("VALUE"), "{error}");
+    let deleted = w
+        .server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| r.method.as_str() == "DELETE")
+        .map(|r| r.url.path().to_string())
+        .collect();
+    (error, deleted)
+}
+
+#[tokio::test]
+async fn what_a_call_created_and_could_not_store_is_deleted_or_named() {
+    for (at, answer, path, what) in [
+        (
+            "/tailnet/-/keys",
+            json!({"id": "k1", "key": "tskey-client-VALUE"}),
+            "/api/v2/tailnet/-/keys/k1",
+            "key k1",
+        ),
+        (
+            "/tailnet/-/webhooks",
+            json!({"endpointId": "e1", "secret": "tskey-webhook-VALUE"}),
+            "/api/v2/webhooks/e1",
+            "webhook e1",
+        ),
+        (
+            "/tailnet/-/oauth-apps",
+            json!({"id": "a1", "clientSecret": "VALUE"}),
+            "/api/v2/tailnet/-/oauth-apps/a1",
+            "OAuth app a1",
+        ),
+    ] {
+        let (error, deleted) = unstored(at, answer.clone(), 200).await;
+        assert_eq!(deleted, [path], "{at}");
+        assert!(error.contains(&format!("{what} was deleted")), "{error}");
+        let (error, deleted) = unstored(at, answer, 500).await;
+        assert_eq!(deleted, [path], "{at}");
+        assert!(
+            error.contains(&format!("{what} could not be deleted")),
+            "{error}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn what_a_call_did_not_make_or_has_no_credential_is_named_and_never_deleted() {
+    for (at, answer, what) in [
+        (
+            "/webhooks/e1/rotate",
+            json!({"endpointId": "e1", "secret": "tskey-webhook-VALUE"}),
+            "webhook e1 stays",
+        ),
+        (
+            "/organizations/o1/tailnets",
+            json!({"id": "T1", "alreadyExists": true, "oauthClient": {"id": "c", "secret": "VALUE"}}),
+            "tailnet T1 stays",
+        ),
+        (
+            "/tailnet/-/keys",
+            json!({"id": "k2", "keyType": "federated"}),
+            "key k2 was made and stays",
+        ),
+    ] {
+        let (error, deleted) = unstored(at, answer, 200).await;
+        assert!(deleted.is_empty(), "{at}: {deleted:?}");
+        assert!(error.contains(what), "{error}");
+    }
+}
+
 #[tokio::test]
 async fn paths_cannot_leave_the_api_or_reach_the_token_endpoint() {
     let w = world(hook_token(), |_| {}).await;

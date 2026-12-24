@@ -3,7 +3,7 @@
 mod stand_in;
 
 use serde_json::json;
-use stand_in::{hook_token, world};
+use stand_in::{World, hook_token, world};
 use tailscale::functions::keys::{self, CreateInput, KeyInput, KeyType, ListInput};
 use wiremock::matchers::{body_partial_json, method, path, query_param};
 use wiremock::{Mock, ResponseTemplate};
@@ -93,6 +93,111 @@ async fn new_key_is_stored(takes_token: bool) {
         consumers,
         &vec!["tailscale".to_string(), "installer".to_string()]
     );
+}
+
+/// The API makes key k123 once, and answers its deletion, asked `deletes` times, with `status`.
+async fn makes_one_key(w: &World, deletes: u64, status: u16) {
+    Mock::given(method("POST"))
+        .and(path("/api/v2/tailnet/-/keys"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"id": "k123", "key": "tskey-auth-k123-VALUE"})),
+        )
+        .expect(1)
+        .mount(&w.server)
+        .await;
+    Mock::given(method("DELETE"))
+        .and(path("/api/v2/tailnet/-/keys/k123"))
+        .respond_with(ResponseTemplate::new(status).set_body_json(json!({"message": "no"})))
+        .expect(deletes)
+        .mount(&w.server)
+        .await;
+}
+
+#[tokio::test]
+async fn a_key_that_cannot_be_stored_is_deleted_again() {
+    let w = world(hook_token(), |_| {}).await;
+    makes_one_key(&w, 1, 200).await;
+    w.engine.lock().unwrap().fail_store = true;
+    let error = keys::create(&w.api, create_input("HUB_AUTH_KEY"))
+        .await
+        .unwrap_err();
+    assert!(error.starts_with("secret_unavailable:"), "{error}");
+    assert!(error.contains("key k123 was deleted"), "{error}");
+    assert!(!error.contains("VALUE"), "{error}");
+}
+
+#[tokio::test]
+async fn a_key_neither_stored_nor_deleted_is_named() {
+    let w = world(hook_token(), |_| {}).await;
+    makes_one_key(&w, 1, 403).await;
+    w.engine.lock().unwrap().fail_store = true;
+    let error = keys::create(&w.api, create_input("HUB_AUTH_KEY"))
+        .await
+        .unwrap_err();
+    assert!(error.starts_with("secret_unavailable:"), "{error}");
+    assert!(error.contains("key k123 could not be deleted"), "{error}");
+    assert!(error.contains("stays valid there"), "{error}");
+    assert!(!error.contains("VALUE"), "{error}");
+}
+
+#[tokio::test]
+async fn a_key_whose_store_landed_but_answered_an_error_is_kept() {
+    let w = world(hook_token(), |_| {}).await;
+    makes_one_key(&w, 0, 200).await;
+    w.engine.lock().unwrap().store_lands_then_fails = true;
+    let created = keys::create(&w.api, create_input("HUB_AUTH_KEY"))
+        .await
+        .unwrap();
+    assert_eq!(created.secret, "secret://HUB_AUTH_KEY");
+}
+
+#[tokio::test]
+async fn a_key_whose_name_was_taken_meanwhile_is_deleted_and_the_other_kept() {
+    let w = world(hook_token(), |_| {}).await;
+    makes_one_key(&w, 1, 200).await;
+    w.engine.lock().unwrap().written_before_store =
+        Some(("HUB_AUTH_KEY".into(), "someone else's".into()));
+    let error = keys::create(&w.api, create_input("HUB_AUTH_KEY"))
+        .await
+        .unwrap_err();
+    assert!(error.starts_with("secret_exists:"), "{error}");
+    assert!(error.contains("key k123 was deleted"), "{error}");
+    assert_eq!(
+        w.engine.lock().unwrap().secrets["HUB_AUTH_KEY"].0,
+        "someone else's"
+    );
+}
+
+#[tokio::test]
+async fn a_key_answered_without_its_value_is_deleted() {
+    let w = world(hook_token(), |_| {}).await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": "k9"})))
+        .mount(&w.server)
+        .await;
+    Mock::given(method("DELETE"))
+        .and(path("/api/v2/tailnet/-/keys/k9"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&w.server)
+        .await;
+    let error = keys::create(&w.api, create_input("HUB_AUTH_KEY"))
+        .await
+        .unwrap_err();
+    assert!(error.contains("key k9 was deleted"), "{error}");
+}
+
+#[tokio::test]
+async fn no_key_is_made_for_another_reader_while_the_secrets_worker_says_nothing() {
+    let w = world(hook_token(), |_| {}).await;
+    w.engine.lock().unwrap().fail_status = true;
+    let error = keys::create(&w.api, create_input("HUB_AUTH_KEY"))
+        .await
+        .unwrap_err();
+    assert!(error.contains("did not answer"), "{error}");
+    assert!(error.contains("nothing was created"), "{error}");
+    assert!(w.server.received_requests().await.unwrap().is_empty());
 }
 
 #[tokio::test]

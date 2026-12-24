@@ -238,7 +238,7 @@ fn refusal(pointer: &str) -> String {
 }
 
 /// Refuse early when `name` is taken, or when `consumers` are to read the key and the manager token
-/// that takes cannot be read, so a key is never minted only to be lost.
+/// that takes cannot be had, so a key is not minted only to be deleted again.
 pub async fn ensure_free(
     engine: &EngineCall,
     name: &str,
@@ -263,37 +263,59 @@ pub async fn ensure_free(
             ));
         }
     }
-    let shared = consumers.iter().any(|c| c != WORKER_NAME);
-    if shared && prove(engine, &mut json!({})).await {
-        return Err(
-            "secret_unavailable: a key other workers read takes the secrets worker's manager \
-             token, which this worker cannot read; run it as a user who can read the file \
-             secrets::status names (nothing was created)"
-                .to_string(),
-        );
+    // Only asked for here: whether the call that stores the key will carry the token.
+    if consumers.iter().any(|c| c != WORKER_NAME) {
+        let why = match attach_token(engine, &mut json!({})).await {
+            Proof::Attached | Proof::NotAsked => return Ok(()),
+            Proof::Unreadable => {
+                "which this worker cannot read; run it as a user who can read the file secrets::status names"
+            }
+            Proof::Unanswered => "and secrets::status, which says where it is, did not answer",
+        };
+        return Err(format!(
+            "secret_unavailable: a key other workers read takes the secrets worker's manager token, {why} (nothing was created)"
+        ));
     }
     Ok(())
 }
 
-/// Puts the secrets worker's manager token in `payload`, where that worker has one: a change made
-/// for the person takes it. An older one says nothing about it and gets the payload as it is.
-/// Answers whether the call goes without a token that worker has, which it then judges itself.
-pub async fn prove(engine: &EngineCall, payload: &mut Value) -> bool {
-    let status = engine(iii_secrets_manager::STATUS_FN.to_string(), json!({})).await;
-    let missing = match &status {
-        Ok(status) => {
-            iii_secrets_manager::attach(payload, status);
-            status.get("manager").is_some() && payload.get(iii_secrets_manager::FIELD).is_none()
-        }
-        Err(_) => false,
+/// What became of the manager token for a call.
+enum Proof {
+    Attached,
+    /// A secrets worker from before the token: it gets the payload as it is.
+    NotAsked,
+    /// It has one, and this worker cannot read it.
+    Unreadable,
+    /// It did not say whether it has one.
+    Unanswered,
+}
+
+async fn attach_token(engine: &EngineCall, payload: &mut Value) -> Proof {
+    let Ok(status) = engine(iii_secrets_manager::STATUS_FN.to_string(), json!({})).await else {
+        return Proof::Unanswered;
     };
-    if missing || status.is_err() {
-        tracing::warn!(
-            answered = status.is_ok(),
-            "the secrets worker's manager token could not be read; going on without it"
-        );
+    iii_secrets_manager::attach(payload, &status);
+    if payload.get(iii_secrets_manager::FIELD).is_some() {
+        Proof::Attached
+    } else if status.get("manager").is_some() {
+        Proof::Unreadable
+    } else {
+        Proof::NotAsked
     }
-    missing
+}
+
+/// Puts the secrets worker's manager token in `payload`, where that worker has one: a change made
+/// for the person takes it. Without it the call still goes, and that worker judges it.
+pub async fn prove(engine: &EngineCall, payload: &mut Value) {
+    let why = match attach_token(engine, payload).await {
+        Proof::Attached | Proof::NotAsked => return,
+        Proof::Unreadable => "it cannot be read",
+        Proof::Unanswered => "secrets::status did not answer",
+    };
+    tracing::warn!(
+        why,
+        "changing a secret without the secrets worker's manager token"
+    );
 }
 
 /// File `value` as `secret://NAME`, readable by this worker and `consumers`.

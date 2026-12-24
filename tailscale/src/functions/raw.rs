@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{FunctionSpec, register_api_fn, spec};
+use crate::api::minted::Minted;
 use crate::api::{Api, Body, HUJSON, Request, Response, check_path, secrets, this_node};
 
 pub const GET_ID: &str = "tailscale::api::get";
@@ -231,6 +232,7 @@ pub async fn call(api: &Api, input: CallInput) -> Result<RawOutput, String> {
             method, input.path
         ));
     }
+    let path = input.path.clone();
     let mut request = Request::new(method, input.path);
     request.query = query_pairs(&input.query)?;
     let mut sent_values: Vec<String> = Vec::new();
@@ -270,23 +272,29 @@ pub async fn call(api: &Api, input: CallInput) -> Result<RawOutput, String> {
         scrub_value(&mut body, value);
     }
     let withheld: Vec<String> = taken.iter().map(|w| w.path.clone()).collect();
-    let stored = match (&store_as, taken.as_slice()) {
-        (Some(name), [one]) => {
-            Some(secrets::store(api.engine(), name, &one.value, &input.consumers).await?)
+    let stored = match &store_as {
+        None => None,
+        Some(name) => {
+            let minted = Minted::from_answer(&path, &body);
+            Some(match taken.as_slice() {
+                [one] => minted.keep(api, name, &one.value, &input.consumers).await?,
+                // Not undone: a federated identity, for one, never has a credential to store.
+                [] => {
+                    return Err(format!(
+                        "api_error: the call succeeded but its answer carried no credential to store as secret://{name}; {} was made and stays at Tailscale",
+                        minted.what()
+                    ));
+                }
+                many => {
+                    return Err(format!(
+                        "api_error: the call succeeded but its answer carried {} credentials ({}); none was stored; {}",
+                        many.len(),
+                        withheld.join(", "),
+                        minted.undo(api).await
+                    ));
+                }
+            })
         }
-        (Some(name), []) => {
-            return Err(format!(
-                "api_error: the call succeeded but its answer carried no credential to store as secret://{name}"
-            ));
-        }
-        (Some(_), _) => {
-            return Err(format!(
-                "api_error: the call succeeded but its answer carried {} credentials ({}); none was stored",
-                taken.len(),
-                withheld.join(", ")
-            ));
-        }
-        (None, _) => None,
     };
     Ok(output(response, stored, withheld, body))
 }

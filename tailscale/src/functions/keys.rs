@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 use super::devices::strings;
 use super::{FunctionSpec, register_api_fn, spec};
+use crate::api::minted::Minted;
 use crate::api::{Api, Request, secrets, segment};
 
 pub const LIST_ID: &str = "tailscale::keys::list";
@@ -247,17 +248,12 @@ pub async fn create(api: &Api, input: CreateInput) -> Result<CreateOutput, Strin
     if let Some(seconds) = input.expiry_seconds {
         body["expirySeconds"] = json!(seconds);
     }
-    // Before the key exists, so a key is never minted only to be lost.
+    // Before the key exists, so none is minted only to be deleted again.
     secrets::ensure_free(api.engine(), &input.store_as, &input.consumers).await?;
     let (key, value) = mint(api, body).await?;
-    let secret = secrets::store(
-        api.engine(),
-        &input.store_as,
-        value.expose(),
-        &input.consumers,
-    )
-    .await
-    .map_err(|error| format!("{error}; delete key {} with keys::delete", key.id))?;
+    let secret = Minted::from_answer(&api.tailnet_path("/keys"), &json!({ "id": key.id }))
+        .keep(api, &input.store_as, value.expose(), &input.consumers)
+        .await?;
     Ok(CreateOutput { key, secret })
 }
 
@@ -279,24 +275,19 @@ impl std::fmt::Debug for KeyValue {
 
 /// POSTs `body` to `/keys` and takes the new key's value out of the answer; the key comes back
 /// without it. Every caller stores the value at once and returns only a reference, and deletes
-/// the key when it cannot.
+/// the key when it cannot. A key answered without its value is deleted here.
 pub async fn mint(api: &Api, body: Value) -> Result<(Key, KeyValue), String> {
-    let response = api
-        .send(Request::post(api.tailnet_path("/keys"), body))
-        .await?;
+    let path = api.tailnet_path("/keys");
+    let response = api.send(Request::post(path.clone(), body)).await?;
     let (clean, withheld) = secrets::withhold(response.body);
     let key = Key::from_api(&clean);
-    let value = withheld
-        .into_iter()
-        .find(|w| w.path == "/key")
-        .map(|w| KeyValue(w.value))
-        .ok_or_else(|| {
-            format!(
-                "api_error: key {} was created but the API answered without its value; delete it with keys::delete",
-                key.id
-            )
-        })?;
-    Ok((key, value))
+    match withheld.into_iter().find(|w| w.path == "/key") {
+        Some(found) => Ok((key, KeyValue(found.value))),
+        None => Err(format!(
+            "api_error: a key was created but the API answered without its value; {}",
+            Minted::from_answer(&path, &clean).undo(api).await
+        )),
+    }
 }
 
 /// The body of an auth key request.
