@@ -598,6 +598,9 @@ async fn no_text_of_a_call_sends_the_real_gh_to_another_host() {
             "github::issue::reopen" => full["number"] = json!(CLOSED),
             "github::pr::revert" => full["number"] = json!(MERGED),
             "github::linked-items::read" => full = linked(&[]),
+            "github::linked-items::find" => {
+                full = json!({ "host": "github.com", "scope": "acme/shop", "branch": "feat/x" });
+            }
             _ => {}
         }
         full
