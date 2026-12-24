@@ -9,6 +9,8 @@ use std::sync::{Arc, Mutex};
 mod held;
 #[path = "held_queue_tests.rs"]
 mod held_queue;
+#[path = "withdraw_tests.rs"]
+mod withdraw;
 
 #[derive(Default)]
 struct Data {
