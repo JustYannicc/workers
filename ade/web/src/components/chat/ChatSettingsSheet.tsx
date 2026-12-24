@@ -20,6 +20,7 @@ import { useModelAccounts } from '@/hooks/use-provider-accounts-value'
 import type { PermissionMode } from '@/lib/backend/approval-settings'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
 import { accountOf } from '@/lib/provider-accounts'
+import { cn } from '@/lib/utils'
 import { useUnsavedGuard } from '@/pages/Configuration/tabs/WorkersTab/useUnsavedGuard'
 import type {
   ModelId,
@@ -52,6 +53,12 @@ type ChatSettingsPage =
   | 'memory'
   | 'agent-options'
   | 'directory'
+
+const MODEL_PAGES: ReadonlySet<ChatSettingsPage> = new Set([
+  'model',
+  'add-provider',
+  'provider-config',
+])
 
 interface ChatSettingsSheetProps {
   open: boolean
@@ -199,11 +206,14 @@ export function ChatSettingsSheet({
   return (
     <BottomSheet open={open} onOpenChange={handleOpenChange}>
       <BottomSheetContent
-        className={
-          navigation.page === 'directory'
-            ? 'mx-auto h-[min(36rem,calc(100dvh-1.5rem))] max-w-115'
-            : 'mx-auto max-w-115'
-        }
+        className={cn(
+          'mx-auto max-w-115',
+          navigation.page === 'directory' &&
+            'h-[min(36rem,calc(100dvh-1.5rem))]',
+          // The composer's model sheet, and like it one height on all three
+          // pages: a search or a short list does not resize it.
+          MODEL_PAGES.has(navigation.page) && 'h-[min(82dvh,720px)]',
+        )}
       >
         {navigation.page === 'settings' ? (
           <SheetPage
@@ -370,11 +380,13 @@ export function ChatSettingsSheet({
               })
             }
             backLabel="Back to models"
-            contentClassName="overflow-hidden"
+            contentClassName="flex overflow-hidden"
           >
             <ProviderConfigurationPanel
               providerId={configurationProvider}
               onDirtyChange={configurationGuard.setDirty}
+              // Or a long save error widens it past the sheet, buttons and all.
+              className="min-w-0"
             />
           </SheetPage>
         ) : null}
