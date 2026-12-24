@@ -237,9 +237,10 @@ const WALKS = 4_000
 beforeEach(() => window.sessionStorage.clear())
 
 /**
- * The same, with short messages that are equal or stand in one another, each
- * with a file of its own. Nothing is typed without being sent, so of every
- * word and file there must be at least as many at the end.
+ * The same, with short messages that are equal or stand in one another, every
+ * other one with a file of its own. Nothing is typed without being sent, so of
+ * every word and file there must be at least as many at the end, but for what
+ * the person took out themselves.
  */
 function walkOfEqualOnes(seed: number, steps: number): string[] {
   window.sessionStorage.clear()
@@ -256,6 +257,7 @@ function walkOfEqualOnes(seed: number, steps: number): string[] {
   const chat: Sent[] = []
   const written: string[] = []
   const files: string[] = []
+  const takenOut = new Set<string>()
   const tokens = (text: string) => text.match(/\p{L}+/gu) ?? []
 
   const change = (event: Bare<MessageChange>) => {
@@ -299,9 +301,13 @@ function walkOfEqualOnes(seed: number, steps: number): string[] {
     () => {
       if (composer.text || composer.attachments.length > 0) return
       const text = ['go', 'go on', 'and go', ''][roll(4)]
+      written.push(...tokens(text))
+      if (text && roll(2)) {
+        enter({ text, attachments: [] })
+        return
+      }
       const id = `f${files.length + 1}`
       files.push(id)
-      written.push(...tokens(text))
       const file = { id, name: id, size: 1, type: 'text/plain' }
       enter({ text, attachments: [{ ...file, attachmentId: `srv-${id}` }] })
     },
@@ -312,6 +318,21 @@ function walkOfEqualOnes(seed: number, steps: number): string[] {
       if (!composer.text) return
       log.push('writes more')
       composer = { ...composer, text: `${composer.text} please` }
+    },
+    () => {
+      const file = composer.attachments[0]
+      if (!file || roll(3)) return
+      log.push(`takes out ${file.id}`)
+      takenOut.add(file.id)
+      composer = { ...composer, attachments: composer.attachments.slice(1) }
+    },
+    () => {
+      const message = queue[0]
+      if (!message || roll(3)) return
+      log.push(`changes ${message.id}`)
+      const text = `${message.text} now`.trim()
+      queue = queue.map((m) => (m === message ? { ...m, text } : m))
+      change({ kind: 'edited', id: message.id, text })
     },
     settleCall,
     () => {
@@ -368,7 +389,9 @@ function walkOfEqualOnes(seed: number, steps: number): string[] {
     }
   }
   const lost = files.find(
-    (id) => !all.some((m) => m.attachments.some((a) => a.id === id)),
+    (id) =>
+      !takenOut.has(id) &&
+      !all.some((m) => m.attachments.some((a) => a.id === id)),
   )
   return lost ? [...log, `LOST ${lost}`] : []
 }

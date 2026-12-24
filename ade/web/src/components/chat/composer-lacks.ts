@@ -56,9 +56,10 @@ function placeOf(words: string, text: string): number {
   let at = text.indexOf(wanted)
   if (at === -1) return -1
   // Asked of the platform, not of the spaces: Chinese has none.
-  const edges = new Set([text.length])
-  for (const { index } of WORDS.segment(text)) edges.add(index)
-  while (at !== -1 && !(edges.has(at) && edges.has(at + wanted.length))) {
+  const parts = WORDS.segment(text)
+  const isEdge = (i: number) =>
+    i === text.length || parts.containing(i)?.index === i
+  while (at !== -1 && !(isEdge(at) && isEdge(at + wanted.length))) {
     at = text.indexOf(wanted, at + 1)
   }
   return at

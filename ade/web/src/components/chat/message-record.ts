@@ -5,7 +5,8 @@ import {
   compareWithDraft,
   howLate,
   isLate,
-  leavesWith,
+  leaveWith,
+  removeFrom,
 } from './message-copies'
 
 /**
@@ -44,15 +45,16 @@ export interface MessageRecord {
   text: string
   attachments: Attachment[]
   state: SentState
-  /**
-   * All of it was put into the composer, and is the person's since.
-   */
-  copy?: boolean
+  /** It came back into the composer once. What of it was put there, or found
+   *  there, and did not go out since: its words, and files by their chip's
+   *  id. What stands there with a later message it was sent with counts for
+   *  that one. The person may have changed or deleted all of it. */
+  copy?: { words: boolean; files: readonly string[] }
   /** The saved draft does not know yet that its words left the composer, or
    *  came back into it: a reload now would show the composer from before. */
   draftBehind?: boolean
-  /** The later messages its copy, or part of it, was sent with. More than one
-   *  when that one came back too, and the words went out again. */
+  /** The later messages its words or files were in when they went out. More
+   *  than one when such a message came back too, and was sent again. */
   sentWith?: readonly string[]
   /** Names of files that did not outlive a reload. */
   lostFiles?: string[]
@@ -62,8 +64,7 @@ export type SentMessage = Pick<MessageRecord, 'id' | 'text' | 'attachments'>
 
 export type MessageChange =
   /** Before the call. `fromComposer`: Enter, and the composer is empty now;
-   *  false for what is sent past it, such as a question card's answer. A
-   *  queued message that is edited is `removed`, and `sent` under a new id. */
+   *  false for what is sent past it, such as a question card's answer. */
   | { kind: 'sent'; message: SentMessage; fromComposer: boolean }
   /** Its files are stored now, by their chip's id. */
   | { kind: 'files-stored'; id: string; stored: ReadonlyMap<string, string> }
@@ -84,6 +85,9 @@ export type MessageChange =
       messages: readonly (SentMessage & { sure: boolean })[]
       composer: ComposerContent
     }
+  /** It was changed where it waits in the queue, and kept its id. One that is
+   *  taken out for that and sent anew is `removed`, and `sent` again. */
+  | { kind: 'edited'; id: string; text: string }
   /** The person removed it for good. */
   | { kind: 'removed'; id: string }
   /** The draft is saved as the composer holds it, also when nothing had to be
@@ -136,9 +140,7 @@ function changed(
       const others = records.filter((r) => r.id !== message.id)
       return {
         records: [
-          ...(fromComposer
-            ? others.map((r) => leavesWith(message, r, others))
-            : others),
+          ...(fromComposer ? leaveWith(message, others) : others),
           {
             ...message,
             state: 'out',
@@ -178,7 +180,7 @@ function changed(
       }
       const state = sure ? 'refused' : 'unsure'
       // Its words came back already, whatever the person did with them since.
-      if (record.sentWith || record.copy) {
+      if (record.copy) {
         return {
           records: update(records, [id], (r) =>
             r.state === state ? r : { ...r, state },
@@ -198,8 +200,15 @@ function changed(
         })),
         change.composer,
       )
+    case 'edited':
+      return {
+        records: update(records, [change.id], (r) => ({
+          ...r,
+          text: change.text,
+        })),
+      }
     case 'removed':
-      return { records: records.filter((r) => r.id !== change.id) }
+      return { records: removeFrom(records, change.id) }
     case 'draft-saved':
       return {
         records: records.map((r) => {
@@ -251,8 +260,8 @@ function update(
  * What is in the chat goes, unless it can still matter: to an earlier message
  * that was sent with it, to a later one that has its words and may arrive as
  * well, or because the saved draft still has them. Of what is settled the
- * last few stay. One the harness has can still be taken back, so many more
- * of those do.
+ * last few stay, and what a reload could still lose. One the harness has can
+ * still be taken back, so many more of those do.
  */
 function tidy(records: readonly MessageRecord[]): readonly MessageRecord[] {
   const needed = new Set(records.flatMap((r) => r.sentWith ?? []))
@@ -271,6 +280,7 @@ function tidy(records: readonly MessageRecord[]): readonly MessageRecord[] {
   const oldest = (states: SentState[], stay: number) =>
     kept
       .filter((r) => states.includes(r.state) && !needed.has(r.id))
+      .filter((r) => !r.draftBehind)
       .slice(0, -stay)
   const old = new Set([
     ...oldest(['refused', 'withdrawn'], SETTLED_KEPT),

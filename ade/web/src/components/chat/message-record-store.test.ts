@@ -126,6 +126,41 @@ describe('after a reload', () => {
     expect(second.composer?.text).toBe('the plums\n\nthe plums')
   })
 
+  it('two equal messages, one copy saved: the other comes back too', () => {
+    send('1')
+    send('2')
+    messageRecordsOf('s').change({ ...refused, sure: true })
+    messageRecordsOf('s').change({ kind: 'draft-saved' })
+    const composer = { text: 'the plums', attachments: [] }
+    messageRecordsOf('s').change({ ...refused, id: '2', sure: true, composer })
+    const { loaded } = reload('the plums')
+    expect(loaded.composer?.text).toBe('the plums\n\nthe plums')
+    expect(loaded.returned).toEqual([{ id: '2', sure: true, lostFiles: [] }])
+  })
+
+  it('reworded, and both taken back: both come back', () => {
+    const files = [{ ...file, attachmentId: 'srv-1' }]
+    const chat = messageRecordsOf('s')
+    send('1', files)
+    chat.change(refused)
+    chat.change({
+      kind: 'sent',
+      message: { id: '2', text: 'these plums', attachments: files },
+      fromComposer: true,
+    })
+    chat.change({ kind: 'received', ids: ['1', '2'], composer: empty })
+    const messages = ['1', '2'].map((id) => ({
+      id,
+      text: '',
+      attachments: [],
+      sure: true,
+    }))
+    chat.change({ kind: 'taken-back', messages, composer: empty })
+    const { composer } = reload().loaded
+    expect(composer?.text).toBe('the plums\n\nthese plums')
+    expect(composer?.attachments).toHaveLength(1)
+  })
+
   it('a stored file that left with a removed message is not lost', () => {
     const files = [{ ...file, attachmentId: 'srv-1', file: undefined }]
     send('1', files)

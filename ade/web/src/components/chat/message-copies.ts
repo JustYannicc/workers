@@ -9,9 +9,25 @@ import { draftWithPulledBack, filesWithPulledBack } from './stop-queued'
  * `changeMessages` that compares texts; see `message-record`.
  */
 
+type Copy = NonNullable<MessageRecord['copy']>
+type Part = Pick<SentMessage, 'text' | 'attachments'>
+
+const NOTHING: Copy = { words: false, files: [] }
+
+/** Whether anything of `r` is in the composer on its own account. */
+const isBack = ({ copy }: MessageRecord) =>
+  copy !== undefined && (copy.words || copy.files.length > 0)
+
+/** That part of `r`. */
+const partBack = ({ copy = NOTHING, ...r }: MessageRecord): Part => ({
+  text: copy.words ? r.text : '',
+  attachments: r.attachments.filter((a) => copy.files.includes(a.id)),
+})
+
 /** Its words came back: its arrival is news. */
 export const isLate = (r: MessageRecord) =>
-  Boolean(r.copy) && (r.state === 'unsure' || r.state === 'refused')
+  Boolean(r.copy || r.sentWith) &&
+  (r.state === 'unsure' || r.state === 'refused')
 
 /** After a reload: where are the words the saved draft did not know about? */
 export function compareWithDraft(
@@ -21,19 +37,20 @@ export function compareWithDraft(
   const coming: MessageRecord[] = []
   const arrivedAfterAll: { id: string; is: 'copy' }[] = []
   const settled = new Map<string, MessageRecord>()
+  const inOrder = [...records].sort(longestFirst)
   let left = draft
-  for (const r of [...records].sort(longestFirst)) {
+  for (const r of inOrder) {
+    if (isBack(r) && !r.draftBehind) left = lacks(partBack(r), left).rest
+  }
+  for (const r of inOrder) {
     if (!r.draftBehind) continue
     const { draftBehind, copy, ...known } = r
-    if (r.sentWith) {
-      settled.set(r.id, { ...known, copy })
-      continue
-    }
-    const { missing, rest } = lacks(r, left)
+    const part = copy ? partBack(r) : r
+    const { missing, rest } = lacks(part, left)
     const isWhole = missing.text === '' && missing.attachments.length === 0
-    const isThere = hasPartOf(r, left)
+    const isThere = hasPartOf(part, left)
     if (isThere) left = rest
-    settled.set(r.id, { ...known, ...(isWhole && { copy: true }) })
+    settled.set(r.id, { ...known, ...(isWhole && { copy: copyOf(part) }) })
     if (r.state === 'received' || r.state === 'in-chat') {
       if (isThere) arrivedAfterAll.push({ id: r.id, is: 'copy' })
     } else if (!isWhole && (isThere || r.state !== 'unsure')) {
@@ -41,11 +58,14 @@ export function compareWithDraft(
     }
   }
   const next = records.map((r) => settled.get(r.id) ?? r)
-  const inOrder = records.flatMap(
-    (r) => coming.find((c) => c.id === r.id) ?? [],
-  )
-  return { ...comeBack(next, inOrder, draft, true), arrivedAfterAll }
+  const asSent = records.flatMap((r) => coming.find((c) => c.id === r.id) ?? [])
+  return { ...comeBack(next, asSent, draft, true), arrivedAfterAll }
 }
+
+const copyOf = (part: Part): Copy => ({
+  words: part.text.trim() !== '',
+  files: part.attachments.map((a) => a.id),
+})
 
 export function howLate(
   r: MessageRecord,
@@ -65,59 +85,87 @@ export function howLate(
   return before ? 'twice' : undefined
 }
 
-/** Whether the words of `r`, or one of its files, are in `content`. */
-function hasPartOf(r: MessageRecord, content: ComposerContent): boolean {
-  if (r.text.trim() !== '' && standsIn(r.text, content.text)) return true
-  const { missing } = lacks(r, content)
-  return missing.attachments.length < r.attachments.length
+/** Whether the words of `part`, or one of its files, are in `content`. */
+function hasPartOf(part: Part, content: ComposerContent): boolean {
+  if (part.text.trim() !== '' && standsIn(part.text, content.text)) return true
+  const { missing } = lacks(part, content)
+  return missing.attachments.length < part.attachments.length
 }
 
-/** `r`, once the composer went out as `message`, with the copy of `r` if that
- *  still was in there. */
-export function leavesWith(
+/** The composer went out as `message` and is empty now: with whatever came
+ *  back and still stood in it. */
+export function leaveWith(
   message: SentMessage,
-  r: MessageRecord,
   records: readonly MessageRecord[],
-): MessageRecord {
-  if (!r.copy || holdersOf(r, records).length > 0) return r
-  const attachments = isInComposer(r, records)
-    ? withoutDeleted(r.attachments, lacks(r, message).missing.attachments)
-    : r.attachments
-  if (!hasPartOf(r, message)) return { ...r, attachments }
-  return {
-    ...r,
-    attachments,
-    sentWith: [...(r.sentWith ?? []), message.id],
+): MessageRecord[] {
+  const linked = new Set<string>()
+  const deleted: Attachment[] = []
+  // Two equal ones came back, and one was deleted: only one goes out.
+  let left: ComposerContent = message
+  for (const r of records.filter(isBack).sort(longestFirst)) {
+    const { missing, rest } = lacks(partBack(r), left)
+    deleted.push(...missing.attachments)
+    if (!hasPartOf(partBack(r), left)) continue
+    linked.add(r.id)
+    left = rest
   }
+  return records.map((r) => {
+    const isCarried = carriersOf(r, records).length > 0
+    if (!isBack(r) && !isCarried) return r
+    const isIn = linked.has(r.id) || (isCarried && hasPartOf(r, message))
+    return {
+      ...r,
+      attachments: withoutDeleted(r.attachments, deleted),
+      copy: NOTHING,
+      ...(isIn && { sentWith: [...(r.sentWith ?? []), message.id] }),
+    }
+  })
 }
 
-/**
- * The later messages that have the words of `r` now: on their way, or
- * arrived, or coming back themselves in this same step. One that came back
- * already does not count: its words are in the composer, or went on.
- */
+/** The person removed it for good. What of it was in the composer stays, and
+ *  belongs to the message whose words it had. */
+export function removeFrom(
+  records: readonly MessageRecord[],
+  id: string,
+): MessageRecord[] {
+  const gone = records.find((r) => r.id === id)
+  const others = records.filter((r) => r.id !== id)
+  const heir = others.filter((r) => r.sentWith?.includes(id)).at(-1)
+  if (!gone || !heir || !isBack(gone)) return others
+  const { missing } = lacks(heir, partBack(gone))
+  const files = heir.attachments.filter((a) => !missing.attachments.includes(a))
+  const isThere = missing.text === ''
+  const copy = {
+    words: isThere || Boolean(heir.copy?.words),
+    files: [...(heir.copy?.files ?? []), ...files.map((a) => a.id)],
+  }
+  return others.map((r) => (r === heir ? { ...r, copy } : r))
+}
+
+/** The later messages that have words of `r` now: on their way, or arrived,
+ *  or coming back themselves in this same step. */
 function holdersOf(
   r: MessageRecord,
   records: readonly MessageRecord[],
   comingToo?: ReadonlySet<string>,
 ): MessageRecord[] {
-  return records.flatMap((later) => {
-    if (!r.sentWith?.includes(later.id)) return []
-    const has =
-      comingToo?.has(later.id) ||
-      ['out', 'received', 'in-chat'].includes(later.state) ||
-      (later.state === 'unsure' && !later.copy)
-    if (has) return [later]
-    // Sent on from there, with yet another message.
-    return holdersOf(later, records, comingToo).filter((h) => hasPartOf(r, h))
-  })
+  return records.filter(
+    (later) =>
+      r.sentWith?.includes(later.id) &&
+      (comingToo?.has(later.id) ||
+        ['out', 'received', 'in-chat'].includes(later.state) ||
+        (later.state === 'unsure' && !later.copy)),
+  )
 }
 
-/** Its copy was put into the composer and did not leave it, or came back with
- *  the message it left with. Not when the person removed that one. */
-const isInComposer = (r: MessageRecord, records: readonly MessageRecord[]) =>
-  Boolean(r.copy) &&
-  (!r.sentWith || records.some((later) => r.sentWith?.includes(later.id)))
+/** The later messages that came back into the composer with words of `r`. */
+function carriersOf(
+  r: MessageRecord,
+  records: readonly MessageRecord[],
+): MessageRecord[] {
+  if (!r.sentWith) return []
+  return records.filter((o) => r.sentWith?.includes(o.id) && isBack(o))
+}
 
 /**
  * Put these into the composer, ahead of what is there, in the order they were
@@ -134,30 +182,48 @@ export function comeBack(
   const others = records.filter((r) => !now.has(r.id))
   const all = [...others, ...coming]
   const parts = new Map<string, SentMessage & { lostFiles: string[] }>()
-  // Whose copy is in the composer: two equal messages need their words twice.
-  const claims = others.filter((r) => r.copy && !r.sentWith)
+  const copies = new Map<string, Copy>()
+  // What stands in the composer for whom: two equal messages need their words
+  // twice.
+  const claims = others.filter(isBack)
   for (const message of [...coming].sort(longestFirst)) {
-    const holders = holdersOf(message, all, now)
-    let part: Pick<SentMessage, 'text' | 'attachments'> = message
-    for (const holder of holders) part = lacks(part, holder).missing
-    if (message.copy || isOldDraft) {
-      const { missing } = lacks(part, unclaimed(composer, message, claims))
-      const isDeleted = holders.length === 0 && isInComposer(message, all)
-      part = {
-        text: missing.text,
-        attachments: isDeleted
-          ? withoutDeleted(missing.attachments, missing.attachments)
-          : missing.attachments,
-      }
-      if (holders.length === 0) claims.push(message)
+    let part: Part = message
+    for (const holder of holdersOf(message, all, now)) {
+      part = lacks(part, holder).missing
     }
+    let missing = part
+    let own = part
+    if (message.copy || isOldDraft) {
+      missing = lacks(part, unclaimed(composer, message, claims)).missing
+      const carriers = carriersOf(message, others)
+      for (const carrier of carriers) {
+        own = lacks(own, partBack(carrier)).missing
+      }
+      const wereThere = [message, ...carriers].flatMap(
+        (r) => r.copy?.files ?? [],
+      )
+      missing = {
+        text: missing.text,
+        attachments: withoutDeleted(
+          missing.attachments,
+          missing.attachments.filter((a) => wereThere.includes(a.id)),
+        ),
+      }
+    }
+    const ids = [...own.attachments, ...missing.attachments].map((a) => a.id)
+    const copy = {
+      words: (own.text || missing.text).trim() !== '',
+      files: [...new Set(ids)],
+    }
+    copies.set(message.id, copy)
+    claims.push({ ...message, copy })
     parts.set(message.id, {
       id: message.id,
-      text: part.text,
-      attachments: part.attachments.filter((a) => !isGone(a)),
+      text: missing.text,
+      attachments: missing.attachments.filter((a) => !isGone(a)),
       lostFiles: [
         ...(message.lostFiles ?? []),
-        ...part.attachments.filter(isGone).map((a) => a.name),
+        ...missing.attachments.filter(isGone).map((a) => a.name),
       ],
     })
   }
@@ -170,20 +236,18 @@ export function comeBack(
     for (const { id } of part.attachments) chips.add(id)
     return [part]
   })
-  const adds = (r?: SentMessage) =>
+  const adds = (r?: Part) =>
     r !== undefined && (r.text !== '' || r.attachments.length > 0)
   return {
     records: [
       ...others,
-      ...coming.map(({ sentWith, ...r }): MessageRecord => {
-        const later = sentWith?.filter((id) => all.some((o) => o.id === id))
-        return {
+      ...coming.map(
+        (r): MessageRecord => ({
           ...r,
-          ...(later?.length && { sentWith: later }),
-          copy: true,
+          copy: copies.get(r.id),
           ...(adds(parts.get(r.id)) && { draftBehind: true }),
-        }
-      }),
+        }),
+      ),
     ],
     ...(rows.some(adds) && {
       composer: {
@@ -216,13 +280,14 @@ function unclaimed(
   let left = composer
   const own = claims.filter((other) => !r.sentWith?.includes(other.id))
   for (const other of own.sort(longestFirst)) {
-    const isShorter = other.text.length < r.text.length
+    const part = partBack(other)
+    const isShorter = part.text.length < r.text.length
     const beside = isShorter ? lacks({ ...r, attachments: [] }, left) : null
     if (beside?.missing.text === '') {
-      const { rest } = lacks(other, { ...left, text: beside.rest.text })
+      const { rest } = lacks(part, { ...left, text: beside.rest.text })
       left = { ...rest, text: `${r.text}\n${rest.text}` }
     } else {
-      left = lacks(other, left).rest
+      left = lacks(part, left).rest
     }
   }
   return left

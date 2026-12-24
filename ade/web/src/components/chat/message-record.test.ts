@@ -337,6 +337,38 @@ describe('sent again', () => {
     ])
   })
 
+  it('many times: the next send does not wait for it', () => {
+    const c = chat().sends('0', 'the plums and the pears. '.repeat(80))
+    for (let i = 1; i <= 30; i += 1) c.notSent(`${i - 1}`).sendsIt(`${i}`)
+    const start = performance.now()
+    c.arrives('30').sends('next', 'the apples').arrives('0')
+    expect(performance.now() - start).toBeLessThan(1_000)
+    expect(c.last.arrivedAfterAll).toEqual([{ id: '0', is: 'twice' }])
+  })
+
+  it('three times, the middle one removed, the others taken back: once', () => {
+    const c = chat().sends('1', 'the plums').notSent('1', false).sendsIt('2')
+    c.notSent('2', false).arrives('2').sendsIt('3').arrives('1', '3')
+    c.does({ kind: 'removed', id: '2' }).allTakenBack('the plums', '1', '3')
+    expect(c.text).toBe('the plums')
+  })
+
+  it('the later one removed while its copy is in the composer: once', () => {
+    const c = chat().sends('1', 'the plums').notSent('1', false).sendsIt('2')
+    c.notSent('2', false).arrives('1', '2').does({ kind: 'removed', id: '2' })
+    expect(c.text).toBe('the plums')
+    c.sendsIt('3').arrives('3').allTakenBack('the plums', '1', '3')
+    expect(c.text).toBe('the plums')
+  })
+
+  it('one of two equal ones, the other deleted: both come back', () => {
+    const c = chat().sends('1', 'go').sends('2', 'go')
+    c.notSent('1', false).notSent('2', false)
+    c.text = 'go'
+    c.sendsIt('3').arrives('1', '2', '3').allTakenBack('go', '1', '2', '3')
+    expect(c.text).toBe('go\n\ngo')
+  })
+
   it('past the composer, such as an answer: its copy stays its own', () => {
     const c = chat().sends('1', 'ok').notSent('1', false)
     c.does({
@@ -428,6 +460,19 @@ describe('taken back out of the queue', () => {
     expect(c.text).toBe('go\n\ngo')
   })
 
+  it('a copy deleted before the next send claims nothing any more', () => {
+    const c = chat().sends('1', 'go').sends('3', 'go').notSent('1')
+    c.sends('2', 'other').notSent('3', false).arrives('3')
+    expect(c.text).toBe('go')
+    expect(c.takenBack('3', 'go').text).toBe('go')
+  })
+
+  it('changed in the queue: comes back as it was changed', () => {
+    const c = chat().sends('1', 'the plums').arrives('1')
+    c.does({ kind: 'edited', id: '1', text: 'the red plums' })
+    expect(c.takenBack('1', 'the red plums').text).toBe('the red plums')
+  })
+
   it('nobody can tell: it comes back, and is asked about', () => {
     const c = chat().sends('1', 'one').arrives('1').takenBack('1', 'one', false)
     expect(c.text).toBe('one')
@@ -488,6 +533,9 @@ it('keeps the last few that are settled, and all that are open', () => {
   for (let i = 0; i < SETTLED_KEPT + 5; i += 1) {
     c.sends(`${i}`, `message ${i}`).notSent(`${i}`)
   }
+  // A reload could still lose them.
+  expect(c.records).toHaveLength(SETTLED_KEPT + 6)
+  c.draftSaved()
   expect(c.records).toHaveLength(SETTLED_KEPT + 1)
   expect(c.state('open')).toBe('out')
   expect(c.state('4')).toBeUndefined()
