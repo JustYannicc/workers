@@ -2452,6 +2452,7 @@ export function ChatView({
   }, [backend, approvalSettings, announcer])
 
   const filesystemGrants = useFilesystemGrants(sessionId)
+  const addFilesystemGrant = filesystemGrants.addOptimistic
   const [filesystemDialogOpen, setFilesystemDialogOpen] = useState(false)
   const handleManageFilesystemAccess = useCallback(() => {
     setFilesystemDialogOpen(true)
@@ -2489,7 +2490,7 @@ export function ChatView({
         namespace,
       })
       if (requestedRoot && (action === 'session' || action === 'always')) {
-        filesystemGrants.addOptimistic(requestedRoot)
+        addFilesystemGrant(requestedRoot)
       }
       if (requestedRoot) {
         announcer.announce(
@@ -2504,7 +2505,7 @@ export function ChatView({
         )
       }
     }
-  }, [backend, announcer, filesystemGrants])
+  }, [backend, announcer, addFilesystemGrant])
 
   const ensureSession = conversationsCtx?.ensureSession
 
