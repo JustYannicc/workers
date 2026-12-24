@@ -759,8 +759,11 @@ export function ConversationSidebar({
   const [archiveReadOn, setArchiveReadOn] = useState(false)
 
   /* The folded section says it when one of its chats needs the person. */
-  const asksInArchive = [...inArchive, ...belowArchived].filter((c) => {
-    if (holds.get(c.id) !== 'asks') return false
+  const inEngineArchive = new Set(
+    [...inArchive, ...belowArchived].map((c) => c.id),
+  )
+  const asksInArchive = started.filter((c) => {
+    if (!inEngineArchive.has(c.id) || holds.get(c.id) !== 'asks') return false
     // Counted with the chat it belongs to, if that is here.
     const above = c.parentId ?? sideChatOf(c)
     return !above || !byId.has(above)

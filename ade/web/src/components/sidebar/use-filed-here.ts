@@ -14,6 +14,9 @@ const saidNotNow = () => {
   }
 }
 
+/** Filed here again by an undo, while the engine may still have them. */
+const onTheirWayBack = new Set<string>()
+
 const chats = (count: number) => (count === 1 ? '1 chat' : `${count} chats`)
 
 export interface FiledHere {
@@ -51,6 +54,13 @@ export function useFiledHere({
   const [moving, setMoving] = useState(false)
   const now = useRef({ held, filed })
   now.current = { held, filed }
+  const drawn = useRef(false)
+  useEffect(() => {
+    drawn.current = true
+    return () => {
+      drawn.current = false
+    }
+  }, [])
   const movable = useMemo(() => filed.filter((id) => !held(id)), [filed, held])
 
   const archiveEverywhere = useCallback(async () => {
@@ -62,13 +72,15 @@ export function useFiledHere({
     let why: unknown
     // One after the other: when the page goes, the rest is still filed here.
     for (const id of movable) {
+      // Without the list nobody says any more what works or was taken out.
+      if (!drawn.current) break
       // While the others went it began to work or to ask, or was taken out.
       if (now.current.held(id) || !now.current.filed.includes(id)) continue
       const result = await engine.set(id, true)
       if (result?.archived) {
         file(id, false)
         done.push(id)
-      } else {
+      } else if (!result || result.error !== undefined) {
         failed += 1
         why ??= result?.error
       }
@@ -84,10 +96,13 @@ export function useFiledHere({
       summary: () => `${chats(done.length)} archived everywhere`,
       undo: () => {
         // Filed here first, or they would show in the list in between.
-        for (const id of [...done].reverse()) file(id, true)
+        for (const id of [...done].reverse()) {
+          onTheirWayBack.add(id)
+          file(id, true)
+        }
         void engine.bringBack(done).then((still) => {
-          // Again: a list drawn anew meanwhile forgot what it still saw there.
-          for (const id of [...done].reverse()) file(id, !still.includes(id))
+          for (const id of still) file(id, false)
+          for (const id of done) onTheirWayBack.delete(id)
           const left = still.length
           if (left > 0)
             tellListFailure(
@@ -131,7 +146,8 @@ export function useForgetArchivedElsewhere(
     for (const { id, sessionMetadata } of engine?.chats ?? []) {
       if (typeof sessionMetadata?.archived_at !== 'number') continue
       there.add(id)
-      if (filedHere.has(id) && !seen.current.has(id)) file(id, false)
+      if (filedHere.has(id) && !seen.current.has(id) && !onTheirWayBack.has(id))
+        file(id, false)
     }
     seen.current = there
   }, [engine?.chats, filedHere, file])

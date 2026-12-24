@@ -57,6 +57,8 @@ export function useUndoableList(
       const at = archived ? -1 : pinnedIds.indexOf(id)
       if (at !== -1) setPin(id, null)
       const move = async (to: boolean) => {
+        // On its way there or back it may be filed here as well.
+        if (!to && inEngine) archiveChat(id, false)
         // One filed only in this browser is taken out of it only here.
         const result = archived && !inEngine ? null : await engine?.set(id, to)
         if (!result) archiveChat(id, to)

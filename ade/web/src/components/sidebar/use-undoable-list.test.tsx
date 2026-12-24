@@ -138,6 +138,13 @@ describe('where the engine keeps the archive', () => {
     expect(currentUndo()?.text).toBe('Chat unarchived')
   })
 
+  it('takes one that is on its way there out of this browser too', async () => {
+    await act(async () => filing.archiveChat('x', true))
+    await show(['x'], answers({ archived: false }))
+    await act(async () => list.archive('x'))
+    expect([...filing.archivedChats]).toEqual([])
+  })
+
   it('takes a chat filed only in this browser out of it only here', async () => {
     const set = answers()
     await act(async () => filing.archiveChat('old', true))

@@ -157,6 +157,20 @@ describe('the Archived section', () => {
     expect(row('helper')).not.toBeNull()
   })
 
+  it('does not say so of a side chat that has no row there', () => {
+    render([chat('open')], {
+      ...archive,
+      chats: [chat('a')],
+      below: [
+        chat('side', {
+          needsYou: 'question',
+          sessionMetadata: { side_chat_of: 'not held' },
+        }),
+      ],
+    })
+    expect(header()?.textContent).toBe('Archived1')
+  })
+
   it('says folded that a chat in it waits for the person', () => {
     render([chat('open')], {
       ...archive,
@@ -246,11 +260,16 @@ describe('chats archived only in this browser', () => {
         },
       )
     /** Set, a call waits until the test lets it go. */
-    const gate = { closed: false, open: [] as (() => void)[] }
+    const gate = {
+      closed: false,
+      open: [] as (() => void)[],
+      answer: undefined as boolean | undefined,
+    }
     const set = async (id: string, archived: boolean) => {
       calls.push(`${archived ? 'archive' : 'unarchive'} ${id}`)
       if (gate.closed)
         await new Promise<void>((resolve) => gate.open.push(resolve))
+      if (gate.answer !== undefined) return { archived: gate.answer }
       if (refuses.has(calls.at(-1) as string))
         return { archived: !archived, error: new Error('offline') }
       if (archived) there.set(id, 1)
@@ -364,6 +383,59 @@ describe('chats archived only in this browser', () => {
     await settle()
     expect(calls).toEqual(['archive a'])
     expect(filed()).toEqual([])
+  })
+
+  it('takes the one out whose own call is on its way', async () => {
+    file('a')
+    const { gate, show, there } = engine([chat('open'), chat('a')])
+    show()
+    await click(header())
+    gate.closed = true
+    await click(button('Archive 1 chat', await everywhere()))
+    // The store shows it archived at the click, and answers once for both.
+    there.set('a', 1)
+    show()
+    await click(await menuEntry('a', 'Unarchive'))
+    there.delete('a')
+    gate.answer = false
+    for (const go of gate.open) go()
+    await settle()
+    expect(filed()).toEqual([])
+    expect(host.querySelector('[role="alert"]')).toBeNull()
+  })
+
+  it('stops when the list is closed, and leaves the rest here', async () => {
+    file('a', 'b')
+    const { calls, gate, show } = engine([chat('open'), chat('a'), chat('b')])
+    show()
+    await click(header())
+    gate.closed = true
+    await click(button('Archive 2 chats', await everywhere()))
+    act(() => root.unmount())
+    root = createRoot(host)
+    show()
+    gate.open.shift()?.()
+    await settle()
+    expect(calls).toEqual(['archive a'])
+    expect(filed()).toEqual(['b'])
+  })
+
+  it('does not file one again that is taken out during the undo', async () => {
+    file('a', 'b')
+    const { gate, show } = engine([chat('open'), chat('a'), chat('b')])
+    show()
+    await click(header())
+    await click(button('Archive 2 chats', await everywhere()))
+    await settle()
+    gate.closed = true
+    await click(button('Undo'))
+    gate.open.shift()?.()
+    await settle()
+    await click(await menuEntry('a', 'Unarchive'))
+    gate.closed = false
+    gate.open.shift()?.()
+    await settle()
+    expect(filed()).toEqual(['b'])
   })
 
   it('files them again though the list is drawn anew during the undo', async () => {
