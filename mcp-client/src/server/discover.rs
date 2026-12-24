@@ -1,7 +1,9 @@
 //! How an http session starts. A server that answers `server/discover` is
-//! spoken to in MCP 2026-07-28; every other one gets the `initialize` it
-//! always got.
-use rmcp::model::{ServerNotification, SubscriptionFilter};
+//! spoken to in MCP 2026-07-28, where every request says that this client
+//! shows forms; every other server gets the `initialize` it always got.
+use rmcp::model::{
+    ElicitationCapability, FormElicitationCapability, ServerNotification, SubscriptionFilter,
+};
 use rmcp::service::{ClientLifecycleMode, ClientServiceExt};
 use tokio::time::error::Elapsed;
 
@@ -61,7 +63,7 @@ impl Server {
     /// is one request on a transport of its own, so `initialize` finds the
     /// server as it would without it, and what `initialize` answers decides
     /// the state. Only for a server that answered the probe before is its
-    /// failure the session's: an outage must not cost the entry its protocol.
+    /// failure the session's: an outage must not cost the entry its forms.
     pub(super) async fn start_http<T, E, A>(
         &self,
         open: impl Fn() -> T,
@@ -122,12 +124,15 @@ impl Server {
         T: IntoTransport<RoleClient, E, A>,
         E: Error + Send + Sync + 'static,
     {
+        let mut notifier = self.notifier();
+        let forms = ElicitationCapability::new().with_form(FormElicitationCapability::new());
+        notifier.info.capabilities.elicitation = Some(forms);
         let lifecycle = ClientLifecycleMode::Discover {
             preferred_versions: vec![ProtocolVersion::V_2026_07_28],
         };
         let served = timeout(
             patience,
-            self.notifier().serve_with_lifecycle(transport, lifecycle),
+            notifier.serve_with_lifecycle(transport, lifecycle),
         );
         let session = match served.await? {
             Ok(session) => uncached(session).await,

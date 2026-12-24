@@ -355,6 +355,49 @@ async fn an_unreadable_discover_answer_is_logged_once_without_its_content() {
     );
 }
 
+/// Private words of a held call: its arguments, its form, its answer and the
+/// server's state. None is a secret, so nothing scrubs them.
+const HELD: &str = "heldcall-41c9d8-do-not-print";
+
+#[tokio::test]
+async fn a_held_call_appears_in_no_log_status_error_event_or_vault() {
+    let logs = Captured::install();
+    let mock = McpMock::start().await;
+    mock.stateless().await;
+    mock.tools(json!([tool("echo")])).await;
+    let form = json!({"p": {"method": "elicitation/create", "params": {"message": HELD,
+        "requestedSchema": {"type": "object", "properties": {"note": {"type": "string"}}}}}});
+    let asked = support::mcp_mock::input_required(form, HELD);
+    let host = FakeHost::new();
+    let config = json!({"mcpServers": {"srv": {"type": "http", "url": mock.url()}}});
+    let m = connect(&host, config).await;
+    settle(&m, "srv", State::Ready).await;
+    let mut errors = Vec::new();
+    for note in [json!(HELD), json!([HELD])] {
+        mock.on_next_call("echo", asked.clone()).await;
+        errors.push(host.call(ECHO, json!({"text": HELD})).await.unwrap_err());
+        let id = &m.forms().forms[0].id;
+        assert!(
+            json!(m.forms()).to_string().contains(HELD),
+            "the page shows it"
+        );
+        let answer = json!({"id": id, "action": "accept", "content": {"p": {"note": note}}});
+        // The first is answered with the tool's error, the second refused.
+        match m.answer_form(serde_json::from_value(answer).unwrap()).await {
+            Ok(answered) => errors.push(json!(answered).to_string()),
+            Err(refused) => errors.push(refused),
+        }
+    }
+    errors.push(json!(host.form_events()).to_string());
+    errors.push(json!(host.told()).to_string());
+    assert_eq!(host.vault("MCP_CLIENT_SRV_OAUTH"), None);
+    let haystack = haystack(logs, &m, &host, &errors).await;
+    assert!(
+        !haystack.contains(HELD),
+        "leaked: a held call reached a log, a status or an event"
+    );
+}
+
 #[cfg(feature = "test-fixtures")]
 #[tokio::test]
 async fn sentinel_is_redacted_from_stderr_and_process_logs() {

@@ -1,5 +1,6 @@
 import { formatBytes, formatDuration } from '@iii-dev/console-ui/format'
 import { type AccessClass, type FunctionAccess, SOURCE_TEXT, serverAccess } from './access'
+import { waitingText } from './forms'
 import { blockOf, type GateKind, type GateStatus, type Verdict } from './gate-rules'
 import type {
   AuthKind,
@@ -37,6 +38,7 @@ export type RowActionId =
   | 'review'
   | 'turn_on'
   | 'review_access'
+  | 'answer'
 
 export interface RowPresentation {
   dot: Tone
@@ -230,7 +232,7 @@ export function countLabel(server: Server): string {
   return count(n, 'function', 'functions')
 }
 
-export function statusBarText(list: ServersList): string {
+export function statusBarText(list: ServersList, forms = 0): string {
   const { servers } = list
   const ready = servers.filter((s) => s.state === 'ready').length
   const registered = servers.reduce(
@@ -246,10 +248,11 @@ export function statusBarText(list: ServersList): string {
     `${ready} ready`,
     `${count(registered, 'function', 'functions')} registered`,
     `${attention} ${attention === 1 ? 'needs' : 'need'} attention`,
+    ...(forms > 0 ? [waitingText(forms)] : []),
   ].join(' · ')
 }
 
-const PINNED_WORDS = { connection: 'Connection', process: 'Process', access: 'Agent access' } as const
+const PINNED_WORDS = { connection: 'Connection', process: 'Process', access: 'Agent access', forms: 'Waiting for a person' } as const
 
 export interface PathHeads {
   first: string
