@@ -5,7 +5,8 @@
 //!
 //! Reading every fd link of every process is the expensive part, so owners
 //! are cached by inode and the fd walk only runs when a LISTEN inode has no
-//! live cached owner.
+//! cached owner that still holds it: a process between its fork and its exec
+//! holds its parent's sockets for a moment.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -49,12 +50,13 @@ pub fn open_files(pids: &[u32], keep: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
     out
 }
 
-pub fn environ_var(pid: u32, key: &str) -> Option<String> {
-    let environ = std::fs::read(format!("/proc/{pid}/environ")).ok()?;
-    environ.split(|byte| *byte == 0).find_map(|entry| {
-        let value = entry.strip_prefix(key.as_bytes())?.strip_prefix(b"=")?;
-        Some(String::from_utf8_lossy(value).into_owned())
-    })
+pub fn environ(pid: u32) -> Vec<String> {
+    std::fs::read(format!("/proc/{pid}/environ"))
+        .unwrap_or_default()
+        .split(|byte| *byte == 0)
+        .filter(|entry| !entry.is_empty())
+        .map(|entry| String::from_utf8_lossy(entry).into_owned())
+        .collect()
 }
 
 pub fn parent(pid: u32) -> Option<u32> {
@@ -93,7 +95,15 @@ pub fn listeners(
     rows.retain(|row| uid == 0 || row.uid == uid);
 
     let live: HashSet<u64> = rows.iter().map(|row| row.inode).collect();
-    owners.retain(|inode, pid| live.contains(inode) && table.get(*pid).is_some());
+    let mut held: HashMap<u32, Vec<u64>> = HashMap::new();
+    owners.retain(|inode, pid| {
+        live.contains(inode)
+            && table.get(*pid).is_some()
+            && held
+                .entry(*pid)
+                .or_insert_with(|| socket_inodes(*pid))
+                .contains(inode)
+    });
     if live.iter().any(|inode| !owners.contains_key(inode)) {
         owners.clear();
         for proc in table.iter() {
@@ -149,6 +159,20 @@ mod tests {
         // A second scan reuses the cached owners.
         let again = listeners(&table, &mut owners).unwrap();
         assert!(again.iter().any(|listener| listener.port == port));
+        // Not one that has let go of the socket, as a child has once it runs
+        // its own program.
+        let mut child = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        let table = scanner.processes();
+        for owner in owners.values_mut().filter(|owner| **owner == mine.pid) {
+            *owner = child.id();
+        }
+        let corrected = listeners(&table, &mut owners);
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(corrected.unwrap().contains(mine));
     }
 
     #[test]
@@ -161,14 +185,9 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         assert_eq!(found, vec![path]);
 
-        assert_eq!(
-            environ_var(std::process::id(), "PATH"),
-            std::env::var("PATH").ok()
-        );
-        assert_eq!(
-            environ_var(std::process::id(), "TMUX_WORKER_NO_SUCH_VAR"),
-            None
-        );
+        let path = std::env::var("PATH").unwrap();
+        assert!(environ(std::process::id()).contains(&format!("PATH={path}")));
+        assert!(environ(0).is_empty());
         assert!(start_ticks(std::process::id()).is_some_and(|ticks| ticks > 0));
     }
 }

@@ -347,10 +347,13 @@ signs in or signs out by itself, and renews a token only when
 the global one, not one a switch waits to make global. Claude Code panes on
 its folder keep running. `delete_files: true` deletes its folder too, only
 when it is a real folder directly inside the accounts folder (a link is never
-followed out of it), and is refused while Claude Code runs on it (a pane,
-or a sign-in from the app, until its Claude Code is gone), while any pane is
-being moved, or when tmux could not list its panes; it looks at the
-processes again first, never at a scan from a few seconds before.
+followed out of it), and is refused while a sign-in from the app runs on it
+(until its Claude Code is gone), while any pane is being moved, when tmux could
+not list its panes, or while Claude Code uses it. For that the worker asks every
+Claude Code process on this computer, in a pane or not, right before it
+deletes. One that doesn't let it see its folder counts as using it. Another
+user's does so only in a pane, or anywhere on macOS, which hides where it runs
+(and one that runs there through `node`, which can't be told from any other).
 
 `only_if_signed_out: true` is for a caller that cleans up with nobody asked
 (an account made for a sign-in that never came): an account that holds a
@@ -361,8 +364,8 @@ answers with one JSON object `{"code", "message"}`: `signed_in`, `signing_in`
 (a sign-in of it runs, or its Claude Code is still there; or one on
 `~/.claude` does, whose person may turn out to be this account's) or
 `unreadable` (its sign-in can't be read, is stored in a way this version
-doesn't know, or something holds its folder's locks). The refusals above come
-first, as the sentences they are.
+doesn't know, or something holds its folder's locks). The refusals above are
+sentences; the one for a folder in use comes last, right before it is deleted.
 
 ### Signing in
 
