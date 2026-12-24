@@ -75,6 +75,7 @@ import { StatusDot } from '@/components/ui/StatusDot'
 import { StatusPanel } from '@/components/ui/StatusPanel'
 import { TreeItemAction } from '@/components/ui/TreeItemAction'
 import { useChatProjects } from '@/hooks/use-chat-projects'
+import { useDocumentVisible } from '@/hooks/use-document-visible'
 import { useFolderChanges } from '@/hooks/use-folder-changes'
 import { useLazyAttachment } from '@/hooks/use-lazy-attachment'
 import { useLiveAnnouncer } from '@/hooks/use-live-announcer'
@@ -154,6 +155,7 @@ import {
 } from '@/lib/linked-items'
 import { requestPanelOpen } from '@/lib/panel-context'
 import { checksLabel } from '@/lib/pull-request-checks'
+import { useRunningServers } from '@/lib/running-servers'
 import { entryIdOfMessage } from '@/lib/sessions/entry-mapper'
 import { shortAge } from '@/lib/short-age'
 import { requestChatMessageFocus } from '@/lib/trace-links'
@@ -215,6 +217,7 @@ import {
 } from './ObserverDetailDialog'
 import type { ReorderTarget } from './ReorderHandle'
 import { ScriptMenuItems } from './ScriptMenuItems'
+import { ServersSection, serversOfChat } from './ServersSection'
 
 /** Sub-agents are what people come here for; every other section shows less. */
 const SUBAGENT_CAP = 5
@@ -317,6 +320,7 @@ type ContextFilter =
   | 'links'
   | 'attachments'
   | 'images'
+  | 'servers'
 
 const COMMON_SECTIONS: readonly Exclude<ContextFilter, 'all'>[] = [
   'checklists',
@@ -326,6 +330,7 @@ const COMMON_SECTIONS: readonly Exclude<ContextFilter, 'all'>[] = [
   'links',
   'attachments',
   'images',
+  'servers',
 ]
 
 const FILTER_LABELS: Record<Exclude<ContextFilter, 'all'>, string> = {
@@ -336,6 +341,7 @@ const FILTER_LABELS: Record<Exclude<ContextFilter, 'all'>, string> = {
   links: 'Links',
   attachments: 'Files',
   images: 'Images',
+  servers: 'Servers',
 }
 
 const PR_STATE_LABEL: Record<PullRequestRow['state'], string> = {
@@ -405,6 +411,9 @@ export function ChatContextPanel({
   useDateTimeFormat()
   const [filter, setFilter] = useState<ContextFilter>('all')
   const workingDir = conversation.workingDir ?? null
+  const order = useContextSections()
+  const hiddenSections = useHiddenSections()
+  const documentVisible = useDocumentVisible()
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
   const toggle = (key: string) =>
     setExpanded((current) => ({ ...current, [key]: !current[key] }))
@@ -957,6 +966,35 @@ export function ChatContextPanel({
         : [],
     [items, subagents],
   )
+  const serversKnown = order.some(({ id }) => id === 'servers')
+  const runningServers = useRunningServers(
+    active && documentVisible && serversKnown && !hiddenSections.has('servers'),
+  )
+  const agentNames = useMemo(
+    () =>
+      new Map([
+        ...engineSubagents.map(
+          (item) => [item.session_id, item.display ?? item.title] as const,
+        ),
+        ...subagents.map(
+          ({ child, appearance }) => [child.id, appearance.name] as const,
+        ),
+      ]),
+    [engineSubagents, subagents],
+  )
+  const chatTitles = useMemo(
+    () => new Map(conversations.map((chat) => [chat.id, chat.title] as const)),
+    [conversations],
+  )
+  const servers = useMemo(
+    () =>
+      serversOfChat(
+        runningServers,
+        new Set([conversation.id, ...agentNames.keys()]),
+      ),
+    [runningServers, conversation.id, agentNames],
+  )
+  const ownServers = servers.own.length + servers.ended.length
   const subagentTotal = subagents.length + engineSubagents.length
   const activeCount = subagents.filter(
     (s) => subagentRank(s.status) === 0,
@@ -1108,8 +1146,6 @@ export function ChatContextPanel({
     active,
     connectionState,
   })
-  const order = useContextSections()
-  const hiddenSections = useHiddenSections()
   const workerSections = useExtContextSections()
   const [emptyWorkerSections, setWorkerSectionEmpty] = useIdSet()
   const showsRow = (id: ProjectItemId) => !hiddenSections.has(id)
@@ -2141,6 +2177,14 @@ export function ChatContextPanel({
         </Section>
       ) : null,
   }
+  if (serversKnown && ownServers + servers.others.length > 0)
+    groups.servers = (
+      <ServersSection
+        servers={servers}
+        agentNames={agentNames}
+        chatTitles={chatTitles}
+      />
+    )
   // The common sections' counts: the empty pane, and the phone drawer's chips.
   const commonCounts = {
     checklists: finishedChecklists.length,
@@ -2150,7 +2194,9 @@ export function ChatContextPanel({
     links: links.length,
     attachments: attachmentCount,
     images: images.length,
+    servers: ownServers,
     total:
+      ownServers +
       finishedChecklists.length +
       (sideChats?.rows.length ?? 0) +
       subagentTotal +
@@ -2184,7 +2230,10 @@ export function ChatContextPanel({
     ...PROJECT_ITEMS.map(({ id }) => id).filter((id) => emptyRows[id]),
     ...(workingDir ? [] : ['project']),
     ...(tracking.items.length > 0 ? [] : ['tracking']),
-    ...COMMON_SECTIONS.filter((id) => commonCounts[id] === 0),
+    // Servers may show other chats' alone.
+    ...COMMON_SECTIONS.filter(
+      (id) => id !== 'servers' && commonCounts[id] === 0,
+    ),
     ...emptyWorkerSections,
     ...order.map(({ id }) => id).filter((id) => !groups[id]),
   ])

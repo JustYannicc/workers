@@ -2,6 +2,7 @@ Parts of the ADE console are adapted from other projects.
 
 T3 Code (https://github.com/pingdotgg/t3code)
 
+  ade/web/src/components/chat/ServersSection.tsx
   ade/web/src/lib/keeps-own-menu.ts
 
 MIT License
