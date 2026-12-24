@@ -4,6 +4,20 @@
 
 ### Added
 
+- **Running servers, by chat.** `shell::servers::list` says which programs
+  listen on a port, on which address, in which folder and from which chat they
+  were started, also when the command that started them has ended;
+  `shell::servers::on-changed` brings it live, without naming any chat. No
+  request is sent to any port, no argument is shown, and nothing is read while
+  nobody asks or observes.
+  `shell::servers::stop {id, asked?}` is the person's click and ends one server
+  with what it started, never its agent, terminal or iii (`also_ends` has the
+  ports of others that end with it);
+  `shell::servers::stop-own {id}` is an agent's, for its own chat's servers
+  only. Linux and macOS.
+- **A job says when a person stopped it.** `shell::status` and
+  `shell::on-job-finished` have `stopped_by: "person"` then, so that an agent
+  doesn't take it for a crash and start it again.
 - **A command carries the chat it was started from.** `shell::exec`,
   `shell::exec_bg` and terminals set `III_STARTED_FROM_SESSION` to the iii
   session id of their chat, and everything they start inherits it: a server

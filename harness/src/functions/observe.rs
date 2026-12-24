@@ -614,6 +614,8 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         // harness selector, and so is the write behind it.
         || function_id == crate::functions::switch::SWITCH_ID
         || function_id == crate::clients::session::SET_HARNESS_FN
+        // The person's control, until it can ask in every mode.
+        || function_id == "shell::servers::stop"
         || [
             "harness::state::",
             "provider::openai-codex::login::",
@@ -3227,6 +3229,7 @@ pub(crate) mod tests {
     }
 
     const AGENT_FORBIDDEN_CALLS: &[&str] = &[
+        "shell::servers::stop",
         "harness::ask::answer",
         "kanban::question::answer",
         "harness::state::get",
@@ -3853,6 +3856,8 @@ pub(crate) mod tests {
             "provider::openai-codex::authenticate",
             "provider-openai-codex::state-info",
             "engine::observers::list",
+            "shell::servers::list",
+            "shell::servers::stop-own",
         ] {
             assert!(
                 !agent_call_forbidden(id),

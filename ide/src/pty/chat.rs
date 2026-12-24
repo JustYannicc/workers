@@ -42,6 +42,23 @@ pub(crate) fn caller(stamped: Option<&str>) -> Option<String> {
         .or_else(calling)
 }
 
+/// Where the harness names the chat whose OWN turn makes the call
+/// (`OWN_TURN_STAMP` in `harness/src/clients/engine.rs`).
+const OWN_TURN_STAMP: &str = "__harness_own_turn";
+
+/// The chat whose own turn makes this call. The one answer here a right may
+/// rest on: the harness gives it only to calls its turn loop runs, in the
+/// call's metadata, which an agent can't set. [`calling`] also names the chat
+/// of a call another agent made through the harness, by that agent's word.
+pub(crate) fn own_turn() -> Option<String> {
+    iii_sdk::current_invocation()?
+        .metadata?
+        .get(OWN_TURN_STAMP)?
+        .as_str()
+        .filter(|session| !session.is_empty())
+        .map(str::to_string)
+}
+
 /// Why no more terminals open, and where the running ones are: they outlive
 /// the pane that showed them, so the ones in the way can be out of sight.
 pub(super) fn limit_message<'a>(

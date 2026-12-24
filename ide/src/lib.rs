@@ -19,6 +19,7 @@ pub mod observed;
 pub mod path;
 pub mod pty;
 pub mod scode;
+pub mod servers;
 pub mod target;
 pub mod telemetry;
 pub mod turn_events;

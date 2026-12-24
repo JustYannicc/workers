@@ -958,6 +958,7 @@ dependencies = [
  "iii-calling-chat",
  "iii-console-ui",
  "iii-helpers",
+ "iii-processes",
  "iii-sdk",
  "iii-worker-paths",
  "libc",
@@ -1067,6 +1068,17 @@ dependencies = [
  "tokio-tungstenite",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "iii-processes"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "schemars",
+ "serde",
+ "sysinfo",
+ "tracing",
 ]
 
 [[package]]

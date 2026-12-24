@@ -608,6 +608,17 @@ impl PtyManager {
         }
     }
 
+    /// Every terminal whose program still runs: its pid and its chat.
+    pub(crate) async fn running(&self) -> Vec<(u32, Option<String>)> {
+        self.sessions
+            .read()
+            .await
+            .values()
+            .filter(|session| !session_exited(session).unwrap_or(true))
+            .filter_map(|session| Some((session.pid?, session.conversation_id.clone())))
+            .collect()
+    }
+
     async fn session(&self, session_id: &str) -> Result<Arc<PtySession>, String> {
         let sessions = self.sessions.read().await;
         sessions

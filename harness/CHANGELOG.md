@@ -4,6 +4,12 @@
 
 ### Added
 
+- **An agent may stop its own chat's servers.** `shell::servers::stop-own` hears
+  from the call's metadata (`__harness_own_turn`) which chat's own turn calls it.
+  Only the turn loop sets that, also for a call the person released;
+  `harness::function::call`, where the chat is the caller's word, does not.
+  `shell::servers::stop`, the person's, is refused to agents, as a call, a
+  binding's target and an observed function.
 - **An agent's `shell::exec` names its session**, as its `shell::exec_bg` does:
   the harness puts the calling session on it, over one the model wrote, so a
   server the command leaves running can be shown with its chat.

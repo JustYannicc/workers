@@ -223,6 +223,9 @@ impl Drop for Stack {
         self.server.abort();
     }
 }
+/// Its calls are recorded with their metadata too.
+const STOP_OWN: &str = "shell::servers::stop-own";
+
 impl Stack {
     async fn new(parent_status: &str) -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -301,6 +304,12 @@ impl Stack {
                         store.calls.push((
                             "namespace of shell::kill-session-jobs".into(),
                             message["namespace"].clone(),
+                        ));
+                    }
+                    if function == STOP_OWN {
+                        store.calls.push((
+                            format!("metadata of {STOP_OWN}"),
+                            message["metadata"].clone(),
                         ));
                     }
                     (result, code)
@@ -2107,6 +2116,69 @@ async fn ordinary_stop_persists_abort_on_router_failure_but_deletion_fails_close
         );
         assert_eq!(stack.store.lock().unwrap().sessions.len(), 4, "{code}");
     }
+}
+
+/// `shell::servers::stop-own` acts on the calling chat's servers, so only this
+/// harness's own turn may name the chat. A call the person released is still
+/// that turn's; `harness::function::call` has the chat from its caller.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_a_turns_own_call_names_its_chat_for_stop_own() {
+    let stack = Stack::new("completed").await;
+    let named = |stack: &Stack| {
+        let store = stack.store.lock().unwrap();
+        let calls = store.calls.iter();
+        calls
+            .filter(|(id, _)| *id == format!("metadata of {STOP_OWN}"))
+            .map(|(_, metadata)| metadata["__harness_own_turn"].clone())
+            .collect::<Vec<_>>()
+    };
+    {
+        let mut store = stack.store.lock().unwrap();
+        let mut turn = store.state("harness_turn", "child2");
+        turn["options"]["functions"] = json!({"allow": ["*"]});
+        store.put("harness_turn", "child2", turn);
+    }
+    harness::functions::function_call::handle(
+        &stack.deps,
+        serde_json::from_value(json!({
+            "session_id": "child2",
+            "call": {"id": "c1", "function_id": STOP_OWN, "arguments": {"id": "1-2-3"}}
+        }))
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        named(&stack),
+        [Value::Null],
+        "the caller's word is not enough"
+    );
+
+    {
+        let mut store = stack.store.lock().unwrap();
+        let mut turn = store.state("harness_turn", "child1");
+        turn["status"] = json!("awaiting_functions");
+        turn["calls"] = json!({"held-1": {
+            "state": "pending",
+            "function_id": STOP_OWN,
+            "held_by": "gone::gate",
+            "held_arguments": {"id": "1-2-3"}
+        }});
+        store.put("harness_turn", "child1", turn);
+    }
+    harness::functions::function_resolve::handle(
+        &stack.deps,
+        serde_json::from_value(json!({
+            "session_id": "child1",
+            "turn_id": "t_child1",
+            "function_call_id": "held-1",
+            "action": "execute"
+        }))
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(named(&stack), [Value::Null, json!("child1")]);
 }
 
 /// MOT-5407: a stop reaps the background jobs of the whole stopped subtree,
