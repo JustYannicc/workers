@@ -20,6 +20,7 @@ import {
 } from '../../model-picker-presentation'
 import { toggledSpeed } from '../../speed'
 import type { ModelEsque } from '../providerIconUtils'
+import { selectableProviderOptionChoices } from './model-options'
 import type {
   ProviderOptionChoice,
   ProviderOptionDescriptor,
@@ -247,7 +248,10 @@ export function effortOn(
 
 const levelsOf = (descriptors: ReadonlyArray<ProviderOptionDescriptor>) => {
   const effort = descriptors.find(isEffort)
-  return effort?.type === 'select' ? effort.options : []
+  // Without those that are words in a prompt, which the picker leaves out too.
+  return effort?.type === 'select'
+    ? selectableProviderOptionChoices(effort)
+    : []
 }
 
 /** What ⌘⇧/ goes to: the model's next level, round and round. */

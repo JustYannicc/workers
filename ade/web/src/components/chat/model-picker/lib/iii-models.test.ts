@@ -3,6 +3,7 @@ import { catalogRowsToModelOptions, parseModelRows } from '@/lib/models-catalog'
 import type { ModelOption } from '@/types/chat'
 import {
   chosenOptions,
+  hasEffort,
   nextEffort,
   optionDescriptorsOf,
   pickerModels,
@@ -182,6 +183,19 @@ describe('what a chat chose, as choices of the model', () => {
       'low',
       'high',
     ])
+    // As Claude Code lists them: Ultrathink is a word in the prompt, no level.
+    const claude = {
+      ...agent,
+      optionDescriptors: [
+        {
+          ...effort,
+          options: [...effort.options, { id: 'ultrathink', label: 'U' }],
+          promptInjectedValues: ['ultrathink'],
+        },
+      ],
+    }
+    expect(nextEffort(claude, 'max')).toBe('low')
+    expect(hasEffort(claude, 'ultrathink')).toBe(false)
     // Levels only the newer list has; `low` is this model's own.
     expect(nextEffort(agent, 'default')).toBe('max')
     expect(nextEffort(agent, 'max')).toBe('low')

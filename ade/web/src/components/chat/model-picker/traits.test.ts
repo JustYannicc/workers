@@ -62,11 +62,14 @@ describe('what is chosen for a model', () => {
     const modelOptions = [{ id: 'effort', value: 'xhigh' }]
     const { traits, onModelOptionsChange } = open({ modelOptions })
     traits.changeBoolean('ultracode', true)
-    expect(onModelOptionsChange).toHaveBeenLastCalledWith([
-      { id: 'effort', value: 'xhigh' },
-      { id: 'contextWindow', value: '200k' },
-      { id: 'ultracode', value: true },
-    ])
+    expect(onModelOptionsChange).toHaveBeenLastCalledWith(
+      [
+        { id: 'effort', value: 'xhigh' },
+        { id: 'contextWindow', value: '200k' },
+        { id: 'ultracode', value: true },
+      ],
+      'ultracode',
+    )
     traits.changeSelect(select('contextWindow'), '1m')
     expect(onModelOptionsChange.mock.lastCall?.[0]).toContainEqual({
       id: 'contextWindow',

@@ -366,7 +366,7 @@ export function ChatSettingsSheet({
             contentClassName="flex overflow-hidden"
           >
             <ModelPickerPanel
-              onClose={() => onOpenChange(false)}
+              onClose={() => handleOpenChange(false)}
               value={model}
               options={modelOptions}
               harness={harness}
@@ -380,7 +380,7 @@ export function ChatSettingsSheet({
               thinkingLevel={thinkingLevel}
               onChange={(next, effort) => {
                 const result = onModelChange(next, effort)
-                if (result instanceof Promise) onOpenChange(false)
+                if (result instanceof Promise) handleOpenChange(false)
                 return result
               }}
               onThinkingLevelChange={onThinkingLevelChange}

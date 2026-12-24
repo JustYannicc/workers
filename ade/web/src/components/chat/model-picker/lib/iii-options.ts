@@ -6,30 +6,9 @@
  */
 import {
   buildExplicitProviderOptionSelectionsFromDescriptors,
-  getProviderOptionCurrentValue,
   getProviderOptionDescriptors,
 } from './model-options'
 import type { ProviderOptionDescriptor, ProviderOptionSelection } from './types'
-
-/** Of all the picker writes back after a click, what the click changed. */
-export function changedOptions(
-  descriptors: ReadonlyArray<ProviderOptionDescriptor>,
-  chosen: ReadonlyArray<ProviderOptionSelection>,
-  next: ReadonlyArray<ProviderOptionSelection>,
-): ProviderOptionSelection[] {
-  // As the column reads it: some options show nothing until one was chosen.
-  const selection = { instanceId: '', model: '', options: chosen }
-  const shown = new Map(
-    getProviderOptionDescriptors({
-      caps: { optionDescriptors: descriptors },
-      selections: chosen,
-    }).map((descriptor) => [
-      descriptor.id,
-      getProviderOptionCurrentValue(descriptor, selection),
-    ]),
-  )
-  return next.filter(({ id, value }) => shown.get(id) !== value)
-}
 
 /**
  * What goes with a send on this model, as `options.model_options`: of what was

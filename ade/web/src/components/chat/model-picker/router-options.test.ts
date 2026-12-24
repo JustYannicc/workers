@@ -57,10 +57,13 @@ describe('the options iii’s router lists', () => {
       { id: 'fastMode', label: 'Fast Mode', type: 'boolean' },
     ])
     traits.changeBoolean('fastMode', true)
-    expect(onModelOptionsChange).toHaveBeenCalledWith([
-      { id: 'effort', value: 'default' },
-      { id: 'fastMode', value: true },
-    ])
+    expect(onModelOptionsChange).toHaveBeenCalledWith(
+      [
+        { id: 'effort', value: 'default' },
+        { id: 'fastMode', value: true },
+      ],
+      'fastMode',
+    )
   })
 
   it('names Off and Default on the trigger', () => {

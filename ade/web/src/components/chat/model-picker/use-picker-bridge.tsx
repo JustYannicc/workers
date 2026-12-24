@@ -45,7 +45,6 @@ import {
   speedOf,
   withOptions,
 } from './lib/iii-models'
-import { changedOptions } from './lib/iii-options'
 import {
   AUTOMATIC_MODEL,
   OWN_MODEL,
@@ -262,31 +261,24 @@ export function usePickerBridge(
         ],
     onModelOptionsChange: (
       next: ReadonlyArray<ProviderOptionSelection> | undefined,
+      changedId: string,
     ) => {
-      if (fixed || !chosenModel) return
+      const change = next?.find(({ id }) => id === changedId)
+      const descriptor = descriptors.find(({ id }) => id === changedId)
+      if (fixed || !chosenModel || !change || !descriptor) return
       playUiSound('tick')
-      const inSpeedField = isSpeedField(chosenModel)
-      const others: ProviderOptionSelection[] = []
-      for (const change of changedOptions(
-        descriptors,
-        traits.modelOptions,
-        next ?? [],
-      )) {
-        const descriptor = descriptors.find(({ id }) => id === change.id)
-        if (!descriptor) continue
-        if (isEffort(descriptor)) {
-          const effort = String(change.value)
-          remembered.current.set(memoryKey(harness, model), effort)
-          savePinnedModels(rememberEffort(stored, model, harness, effort))
-          input.onThinkingLevelChange(effort)
-        } else if (inSpeedField(descriptor)) {
-          input.onSpeedChange?.(speedOf(change))
-        } else others.push(change)
-      }
-      if (others.length > 0)
+      if (isEffort(descriptor)) {
+        const effort = String(change.value)
+        remembered.current.set(memoryKey(harness, model), effort)
+        savePinnedModels(rememberEffort(stored, model, harness, effort))
+        input.onThinkingLevelChange(effort)
+      } else if (isSpeedField(chosenModel)(descriptor)) {
+        input.onSpeedChange?.(speedOf(change))
+      } else {
         input.onModelOptionsChange?.(
-          withOptions(input.modelOptions ?? [], others),
+          withOptions(input.modelOptions ?? [], [change]),
         )
+      }
     },
   }
   const { suffix, detail } =

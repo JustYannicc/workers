@@ -200,7 +200,11 @@ export interface TraitsMenuContentProps {
   modelOptions?: ProviderOptions | null | undefined
   reportedModelSelection?: ModelSelection | null | undefined
   allowPromptInjectedEffort?: boolean
-  onModelOptionsChange: (nextOptions: ProviderOptions | undefined) => void
+  /** Gets all options as they are after a click, and which one was clicked. */
+  onModelOptionsChange: (
+    nextOptions: ProviderOptions | undefined,
+    changedId: string,
+  ) => void
 }
 
 export type TraitsSelectionInput = TraitsMenuContentProps
@@ -260,7 +264,7 @@ export function traitsSelection({
           getTraitSelectChange(selected, descriptor, prompt, value)?.prompt ??
           prompt,
       )
-      updateModelOptions(change.modelOptions)
+      updateModelOptions(change.modelOptions, descriptor.id)
     },
     changeBoolean: (descriptorId: string, value: boolean) => {
       updateModelOptions(
@@ -271,6 +275,7 @@ export function traitsSelection({
             value,
           ),
         ),
+        descriptorId,
       )
     },
   }

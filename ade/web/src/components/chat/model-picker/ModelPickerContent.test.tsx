@@ -172,7 +172,8 @@ describe('the tabs', () => {
     await tab('Grok')
     expect(get('[data-provider-setup]').textContent).toContain('Sign in first')
     await click('[data-provider-setup] button')
-    expect(onClose).toHaveBeenCalled()
+    // Whoever opens it closes the picker, where that is needed.
+    expect(onClose).not.toHaveBeenCalled()
     expect(onSetup).toHaveBeenCalledWith('acp-grok')
   })
 

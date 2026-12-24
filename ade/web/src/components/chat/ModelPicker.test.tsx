@@ -461,6 +461,40 @@ describe('effort and speed', () => {
     expect(onPick).toHaveBeenCalledWith(other, SOL.id, 'high')
   })
 
+  it('writes the option that was clicked, and no other one', async () => {
+    const onOptions = vi.fn()
+    await panel({
+      value: 'a::one',
+      options: [
+        {
+          id: 'a::one',
+          label: 'One',
+          optionDescriptors: [
+            {
+              id: 'effort',
+              label: 'Reasoning',
+              type: 'select',
+              options: [{ id: 'high', label: 'High', isDefault: true }],
+            },
+            // Shows nothing until it is chosen.
+            {
+              id: 'variant',
+              label: 'Variant',
+              type: 'select',
+              options: [{ id: 'mid', label: 'Mid', isDefault: true }],
+              currentValue: 'mid',
+            },
+            { id: 'thinking', label: 'Show thinking', type: 'boolean' },
+          ],
+        },
+      ],
+      onModelOptionsChange: onOptions,
+    })
+    await click('[role="switch"]')
+    expect(onOptions).toHaveBeenCalledWith([{ id: 'thinking', value: true }])
+    expect(onEffort).not.toHaveBeenCalled()
+  })
+
   it('opens a page of the phone’s sheet without closing the sheet', async () => {
     const onAddProvider = vi.fn()
     const onClose = await panel({
