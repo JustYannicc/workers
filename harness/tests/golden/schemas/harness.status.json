@@ -906,6 +906,17 @@
             ],
             "description": "The person said it aloud, in a side chat: what its send said of it."
           },
+          "written": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Written"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The message as the person wrote it, when its send said so; gone once it is edited."
+          },
           "written_at": {
             "description": "When a person's own message was queued, in ms, or released after it was held; absent on any other row. Unlike `queued_at` it stays when the queue is reordered, and it tells a message that came with or after a stop from one that waited before it.",
             "format": "int64",
@@ -1681,6 +1692,52 @@
           "user"
         ],
         "type": "string"
+      },
+      "Written": {
+        "description": "A message as the person wrote it, before the client read files, mentions and skills into what it sends.",
+        "properties": {
+          "attachments": {
+            "default": [],
+            "items": {
+              "$ref": "#/definitions/WrittenAttachment"
+            },
+            "type": "array"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "type": "object"
+      },
+      "WrittenAttachment": {
+        "properties": {
+          "id": {
+            "description": "Absent for a file that was never stored.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "offset": {
+            "description": "Where in `text` it stood, in the client's own count.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
       }
     },
     "title": "Nullable_StatusReport"

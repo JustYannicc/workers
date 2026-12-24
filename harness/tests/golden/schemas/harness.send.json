@@ -392,6 +392,52 @@
             "type": "string"
           }
         ]
+      },
+      "Written": {
+        "description": "A message as the person wrote it, before the client read files, mentions and skills into what it sends.",
+        "properties": {
+          "attachments": {
+            "default": [],
+            "items": {
+              "$ref": "#/definitions/WrittenAttachment"
+            },
+            "type": "array"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "type": "object"
+      },
+      "WrittenAttachment": {
+        "properties": {
+          "id": {
+            "description": "Absent for a file that was never stored.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "offset": {
+            "description": "Where in `text` it stood, in the client's own count.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
       }
     },
     "properties": {
@@ -454,6 +500,17 @@
           "string",
           "null"
         ]
+      },
+      "written": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Written"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "The message as the person wrote it, when `message` has files, mentions or skills read into it: `harness::withdraw` gives it back."
       }
     },
     "required": [
