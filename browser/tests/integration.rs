@@ -4918,6 +4918,97 @@ async fn a_chromium_provider_supplies_the_launch_and_its_absence_falls_back() {
     client.shutdown_async().await;
 }
 
+/// Without `chromium_provider` no launch waits for a download: a worker that
+/// could supply a Chromium is never asked, a PDF render that has to start the
+/// browser is done well inside its deadline, and a sleeping tab closes at
+/// once although another tab's launch is under way.
+#[tokio::test]
+async fn an_unset_chromium_provider_holds_nothing_up() {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD;
+
+    let Some(h) = boot().await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let worker = "vendor-chromium";
+    let provider = register_worker(
+        &h.engine_ws,
+        InitOptions {
+            metadata: Some(iii_sdk::runtime::WorkerMetadata {
+                name: worker.to_string(),
+                ..Default::default()
+            }),
+            ..InitOptions::default()
+        },
+    );
+    let asked = Arc::new(AtomicUsize::new(0));
+    {
+        let asked = asked.clone();
+        provider.register_function(
+            format!("{worker}::browser::launch"),
+            RegisterFunction::new_async(move |_: serde_json::Value| {
+                asked.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    sleep(Duration::from_secs(100)).await;
+                    Ok::<_, iii_sdk::errors::Error>(json!({}))
+                }
+            }),
+        );
+    }
+    let client = register_worker(&h.engine_ws, InitOptions::default());
+    sleep(Duration::from_millis(800)).await;
+    let call = |function_id: &'static str, payload: serde_json::Value| {
+        let client = &client;
+        async move {
+            let began = std::time::Instant::now();
+            let out = client
+                .call(CallRequest {
+                    function_id: function_id.to_string(),
+                    payload,
+                    action: None,
+                    timeout_ms: Some(60_000),
+                })
+                .await
+                .unwrap_or_else(|error| panic!("{function_id}: {error:?}"));
+            (out, began.elapsed())
+        }
+    };
+    // Starting Chromium takes seconds on a slow machine; the waits a provider
+    // can cause are 90 s and two minutes.
+    let soon = Duration::from_secs(30);
+
+    let pdf = STANDARD.encode(marked_letter_pdf());
+    let (page, took) = call(
+        "browser::render-pdf-page",
+        json!({ "pdf": pdf, "page": 1, "format": "png" }),
+    )
+    .await;
+    assert_pdf_page(&page, 1);
+    assert!(took < soon, "the render took {took:?}");
+
+    let start = json!({ "url": serve_html("<title>a tab</title>hello") });
+    let (first, _) = call("browser::sessions::start", start.clone()).await;
+    // Closes the browser and leaves the tab asleep.
+    call("browser::clear-browser-data", json!({})).await;
+    let ((second, _), (stopped, took)) =
+        tokio::join!(call("browser::sessions::start", start), async {
+            sleep(Duration::from_millis(50)).await;
+            let session = json!({ "session_id": first["session_id"] });
+            call("browser::sessions::stop", session).await
+        });
+    assert!(second["session_id"].is_string(), "{second}");
+    assert_eq!(stopped["ok"], true, "{stopped}");
+    assert!(took < soon, "the stop took {took:?}");
+
+    let (status, _) = call("browser::chromium::status", json!({})).await;
+    assert!(status["provider"].is_null(), "{status}");
+    assert_eq!(asked.load(Ordering::SeqCst), 0, "the provider was asked");
+    eprintln!("unset provider: the stop beside a launch took {took:?}");
+    provider.shutdown_async().await;
+    client.shutdown_async().await;
+}
+
 /// A person asked for a step always finds the request: a viewer that opens
 /// after it was made reads it from `sessions::list`, where it stays until it
 /// is confirmed, times out, or its tab closes, and a page that does not
