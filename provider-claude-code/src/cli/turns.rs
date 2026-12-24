@@ -1440,6 +1440,8 @@ impl Worker {
                 turn.wake = key.starts_with(WAKE_PREFIX);
                 if turn.wake {
                     s.waking = false;
+                } else {
+                    crate::cli::earlier::begins_at(s, entry_id);
                 }
                 let ended = std::mem::take(&mut s.ended_without_turn);
                 // Claude Code's sign-in error that came before a wake's
@@ -1724,7 +1726,14 @@ impl Worker {
             });
             self.watch_slash(id, &turn_id);
         }
-        if let Some(earlier) = self.earlier_for(id, &text, entry.as_deref()).await {
+        let earlier = self.earlier_for(id, &prompt, entry.as_deref()).await;
+        if !self.turn_runs(id, &turn_id) {
+            // Stopped while they were rendered: typed now, they could run into
+            // the next message.
+            self.with(id, crate::cli::earlier::not_sent);
+            return;
+        }
+        if let Some(earlier) = earlier {
             prompt = format!("{earlier}\n\n{prompt}");
         }
         let typed = match self.pane(id) {

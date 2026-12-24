@@ -91,20 +91,58 @@ async fn a_harness_that_cannot_render_them_is_said_and_asked_again() {
     assert_eq!(asked(&w), [json!("e1"), json!("e1")]);
 }
 
-// Prevents: a new conversation, or one on an older harness, asked about at
-// every message.
+// Prevents: a new conversation asked about at every message.
 #[tokio::test]
-async fn nothing_before_and_an_older_harness_owe_nothing() {
-    for answer in [
-        Value::Null,
-        json!({ "__error": "function_not_found: Function harness::handoff::render not found" }),
-    ] {
-        let root = tempfile::tempdir().unwrap();
-        let w = started(root.path(), answer);
-        assert_eq!(w.earlier_for("c1", "Hi.", Some("e1")).await, None);
-        assert_eq!(owed(&w), None);
-        assert!(notices(&w).is_empty());
+async fn nothing_before_owes_nothing() {
+    let root = tempfile::tempdir().unwrap();
+    let w = started(root.path(), Value::Null);
+    assert_eq!(w.earlier_for("c1", "Hi.", Some("e1")).await, None);
+    assert_eq!(owed(&w), None);
+    assert!(notices(&w).is_empty());
+}
+
+// Prevents: the earlier messages lost for good, because the harness was just
+// starting again and looked like one that is too old for them.
+#[tokio::test]
+async fn a_harness_that_is_away_is_asked_again() {
+    let root = tempfile::tempdir().unwrap();
+    let away =
+        json!({ "__error": "function_not_found: Function harness::handoff::render not found" });
+    let w = started(root.path(), away);
+    assert_eq!(w.earlier_for("c1", "Fix it.", Some("e1")).await, None);
+    assert!(notices(&w).is_empty());
+    reply(&w, RENDER_FN, |_| json!({ "text": TEXT, "omitted": null }));
+    let next = w.earlier_for("c1", "And now?", Some("e2")).await;
+    assert_eq!(next.as_deref(), Some(TEXT));
+    assert_eq!(asked(&w), [json!("e1"), json!("e1")]);
+}
+
+#[test]
+fn a_path_or_a_quoted_word_is_no_command() {
+    for text in ["/review", "  /plugin:cmd now", "/a.b", "!ls", "& build it"] {
+        assert!(is_command(text), "{text}");
     }
+    for text in [
+        "/Users/me/app.ts fails",
+        "\"/clear\" the table",
+        "/ or here",
+        "Fix it.",
+    ] {
+        assert!(!is_command(text), "{text}");
+    }
+}
+
+// Prevents: an exchange typed in the terminal told to Claude Code once more.
+#[tokio::test]
+async fn a_prompt_typed_in_the_terminal_is_where_the_session_begins() {
+    let root = tempfile::tempdir().unwrap();
+    let w = started(root.path(), json!({ "text": TEXT, "omitted": null }));
+    w.with("c1", |s| begins_at(s, "e1"));
+    w.earlier_for("c1", "Fix it.", Some("e3")).await;
+    assert_eq!(asked(&w), [json!("e1")]);
+    // Only the first one counts.
+    w.with("c1", |s| begins_at(s, "e9"));
+    assert_eq!(owed(&w).unwrap().before.as_deref(), Some("e1"));
 }
 
 // Prevents: a worker that restarts before the message is typed forgetting that

@@ -19,6 +19,8 @@ use crate::cli::worker::Worker;
 
 pub(crate) const RENDER_FN: &str = "harness::handoff::render";
 const LIMIT_MS: u64 = 10_000;
+/// What the harness puts around the earlier messages.
+const BLOCK: &str = "<earlier_conversation>";
 
 /// The earlier messages, not in the session's transcript yet.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,6 +40,29 @@ pub fn arrived(s: &mut Sess) -> bool {
     s.earlier.take_if(|owed| owed.sent).is_some()
 }
 
+/// The person's prompt of the entry `entry`, typed in the terminal, is the
+/// session's first message, if it had none.
+pub fn begins_at(s: &mut Sess, entry: &str) {
+    if let Some(owed) = &mut s.earlier
+        && owed.before.is_none()
+        && !entry.is_empty()
+    {
+        owed.before = Some(entry.to_string());
+    }
+}
+
+/// Whether Claude Code reads `text` as a command, which it is only as the
+/// first thing in a message. A path is none.
+fn is_command(text: &str) -> bool {
+    let text = text.trim_start();
+    let Some(rest) = text.strip_prefix('/') else {
+        return text.starts_with(['!', '&']);
+    };
+    let name = rest.split(char::is_whitespace).next().unwrap_or_default();
+    let in_a_name = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_' | ':' | '.');
+    !name.is_empty() && name.chars().all(in_a_name)
+}
+
 /// That message never went off.
 pub fn not_sent(s: &mut Sess) {
     if let Some(owed) = &mut s.earlier {
@@ -45,8 +70,8 @@ pub fn not_sent(s: &mut Sess) {
     }
 }
 
-/// What the harness answered: the text, none when nothing came before (or
-/// the harness is too old to say), or why it could not.
+/// What the harness answered: the text, none when nothing came before, or
+/// why it could not.
 fn read(answer: anyhow::Result<Value>) -> Result<Option<String>, String> {
     match answer {
         Ok(Value::Null) => Ok(None),
@@ -54,14 +79,13 @@ fn read(answer: anyhow::Result<Value>) -> Result<Option<String>, String> {
             Some(text) => Ok(Some(text.to_string())),
             None => Err(format!("unexpected answer: {answer}")),
         },
-        Err(error) if error.downcast_ref::<CallError>().is_some_and(|e| e.missing) => Ok(None),
         Err(error) => Err(format!("{error:#}")),
     }
 }
 
 impl Worker {
     /// What goes in front of `text`, the message of the entry `entry`, as
-    /// typed. None for a command, which is one only because it comes first:
+    /// it goes in. None for a command, which is one only because it comes first:
     /// the next message brings the earlier ones. None too, and said in the
     /// Chat, when the harness can't render them: the conversation goes on, and
     /// they stay owed.
@@ -77,12 +101,20 @@ impl Worker {
             if owed.before.is_none() {
                 owed.before = entry.map(str::to_string);
             }
-            let command = text.trim_start().starts_with(['!', '/', '&']);
-            owed.before.clone().filter(|_| !command)
+            owed.before.clone().filter(|_| !is_command(text))
         });
         let before = before.flatten()?;
         let payload = json!({ "session_id": id, "before_entry_id": before });
-        match read(self.call(RENDER_FN, payload, LIMIT_MS).await) {
+        let answer = self.call(RENDER_FN, payload, LIMIT_MS).await;
+        if let Err(error) = &answer
+            && error.downcast_ref::<CallError>().is_some_and(|e| e.missing)
+        {
+            // Too old for it, or just starting again: they stay owed, and the
+            // next message asks once more.
+            tracing::debug!(session = %id, "the harness doesn't offer the earlier messages now");
+            return None;
+        }
+        match read(answer) {
             Ok(earlier) => {
                 self.with(id, |s| match &earlier {
                     Some(_) => s.earlier.iter_mut().for_each(|owed| owed.sent = true),
@@ -95,6 +127,29 @@ impl Worker {
                 self.say_deferred(id).await;
                 None
             }
+        }
+    }
+
+    /// The message that brought them arrived while the worker was away, in the
+    /// transcript lines up to `end` that nobody reads any more.
+    pub(crate) fn earlier_while_away(&self, id: &str, end: u64) {
+        let offset = self
+            .with(id, |s| {
+                let owed = s.earlier.as_ref()?;
+                owed.sent.then_some(s.offset)
+            })
+            .flatten();
+        let (Some(offset), Some(file)) = (offset, self.jsonl_path(id)) else {
+            return;
+        };
+        if end <= offset {
+            return;
+        }
+        let Ok(bytes) = crate::cli::mirror::read_at(&file, offset, end - offset) else {
+            return;
+        };
+        if String::from_utf8_lossy(&bytes).contains(BLOCK) {
+            self.with(id, arrived);
         }
     }
 
