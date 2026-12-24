@@ -2732,8 +2732,7 @@ in a private scope that no public state call reaches.
 Refused with `goal_refused { reason, session_id }`, with nothing written:
 
 - `not_a_person`: the message came from an agent, an observer, a schedule or
-  another worker. It has to come straight from a client, with an
-  `idempotency_key`.
+  another worker, not straight from the person's client.
 - `no_goal`: there is none to show, pause, resume or clear.
 - `open_card`: a question waits for the person, and a new goal would pass it.
 - `read_only`, `sub_agent`, `side_chat`: the chat can't have one.
