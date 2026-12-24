@@ -235,6 +235,23 @@ async fn a_side_chat_forks_into_an_ordinary_chat() {
     assert_eq!(forked.meta["forked_from"], json!(side));
 }
 
+// Prevents: a copy without the words that were meant for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_words_are_in_the_copy_or_there_is_no_copy() {
+    let fake = Fake::with_conversation().await;
+    let with = |draft: &str| json!({ "session_id": MAIN, "draft": draft });
+    let copy = fake.fork(with("With Postgres")).await.unwrap().session_id;
+    assert_eq!(
+        fake.calls_to("session::set-draft"),
+        [json!({ "session_id": copy, "draft": "With Postgres" })]
+    );
+    fake.fork(with(" ")).await.unwrap();
+    assert_eq!(fake.calls_to("session::set-draft").len(), 1);
+    assert_eq!(fake.sessions(), 3);
+    fake.fork(with("refused")).await.unwrap_err();
+    assert_eq!(fake.sessions(), 3, "the copy is gone again");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_same_click_twice_makes_one_fork() {
     let fake = Fake::with_conversation().await;

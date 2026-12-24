@@ -30,7 +30,7 @@ use crate::types::message::AgentMessage;
 use crate::types::turn::{IdemRecord, TurnRecord};
 
 pub const ID: &str = "harness::fork";
-pub const DESC: &str = "Internal control-plane: copy a chat up to a finished reply into a new chat of its own, { session_id, entry_id?, title?, idempotency_key? } -> { session_id: the copy, meta }. entry_id: the reply it ends with (default: the last finished one). It runs in the same harness, folder and project; nothing is sent, the original stays as it is. Refused with nothing_to_fork, still_answering, question_waits, cannot_fork, unsupported_by_harness, harness_unavailable or not_found.";
+pub const DESC: &str = "Internal control-plane: copy a chat up to a finished reply into a new chat of its own, { session_id, entry_id?, title?, draft?, idempotency_key? } -> { session_id: the copy, meta }. entry_id: the reply it ends with (default: the last finished one). draft: words left unsent in the copy's composer. It runs in the same harness, folder and project; nothing is sent, the original stays as it is. Refused with nothing_to_fork, still_answering, question_waits, cannot_fork, unsupported_by_harness, harness_unavailable or not_found.";
 
 /// What a side chat's metadata says of it, beyond [`side_chat::SPAWN_LINK_KEYS`]
 /// and [`side_chat::OWN_NAME_KEYS`]: a fork is none.
@@ -72,6 +72,10 @@ pub struct ForkRequest {
     /// The copy's title. Default: the original's with "(fork)" behind it.
     #[serde(default)]
     pub title: Option<String>,
+    /// Words that wait in the copy's composer, unsent. They are there when the
+    /// copy is, or there is no copy.
+    #[serde(default)]
+    pub draft: Option<String>,
     /// The same key again answers the copy made the first time.
     #[serde(default)]
     pub idempotency_key: Option<String>,
@@ -159,19 +163,20 @@ pub async fn handle(deps: &Deps, req: ForkRequest) -> Result<ForkResponse, Harne
     }
     let wanted = given(req.entry_id);
     let named = given(req.title);
+    let draft = given(req.draft);
     let (base, end) = cut(deps, &session, from, wanted.as_deref()).await?;
     let provisional = named.is_none();
     let title = named.unwrap_or_else(|| title_of_copy(&original.title));
     let (copy, _) = side_chat::copy_session(deps, from, &end, &title).await?;
-    let made = ready(
-        deps,
-        &session,
-        &original,
-        base.as_ref(),
-        &copy,
-        &end,
-        provisional,
-    );
+    let made = async {
+        let base = base.as_ref();
+        let meta = ready(deps, &session, &original, base, &copy, &end, provisional).await?;
+        if let Some(draft) = &draft {
+            let park = json!({ "session_id": copy, "draft": draft });
+            session.call_raw("session::set-draft", park).await?;
+        }
+        Ok::<_, HarnessError>(meta)
+    };
     let meta = match made.await {
         Ok(meta) => meta,
         Err(error) => {
