@@ -3263,7 +3263,7 @@ async fn a_conversation_that_names_no_account_follows_the_global_one() {
 /// A harness that declares `account_family: "codex"`, as acp-client's
 /// built-in Codex does, running session `s1`; the Codex owner answers
 /// `owner` (see [`Data::codex_owner`]).
-async fn codex_harness(metadata: Value, owner: Value) -> (Stack, tempfile::TempDir) {
+pub(crate) async fn codex_harness(metadata: Value, owner: Value) -> (Stack, tempfile::TempDir) {
     let mut registry = vec!["acp-codex::harness::describe", "acp-codex::harness::turn"];
     if !owner.is_null() {
         registry.push("provider::openai-codex::accounts::describe");
@@ -3299,7 +3299,7 @@ fn codex_owner_describe() -> Value {
 
 /// The Codex owner's list: Personal (built in) and Studio, `default` the
 /// default account.
-fn codex_accounts(default: Value) -> Value {
+pub(crate) fn codex_accounts(default: Value) -> Value {
     let account = |id: &str, name: &str| {
         json!({"id":id,"name":name,"color":"blue","builtin":id == "default","state":"ok",
             "usage":null,"used_by":{"conversations":0,"windows":0}})

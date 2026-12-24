@@ -30,8 +30,15 @@ pub(super) async fn next_account(
             };
             match resolve_foreign(deps, &record.session_id, family).await {
                 Resolved::None => Ok(None),
-                // Its owner is away, likely for a moment: nobody picked this one.
-                Resolved::Account(account) if account.source == AccountSource::Fallback => {
+                // Its owner is away, likely for a moment: nobody picked this
+                // one. Unless the turn ran on it already.
+                Resolved::Account(account)
+                    if account.source == AccountSource::Fallback
+                        && record
+                            .account
+                            .as_ref()
+                            .is_none_or(|ran| ran.id != account.id) =>
+                {
                     let away = account.why.unwrap_or_default();
                     Err(HarnessError::Dependency(away))
                 }

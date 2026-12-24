@@ -1592,6 +1592,7 @@ pub(crate) async fn finalize_locked(
     turn_id: &str,
     end: TurnEnd,
 ) -> Result<bool, HarnessError> {
+    let notice = end.error_notice.clone();
     let Some((finished, queued)) = settle(deps, session_id, turn_id, end).await? else {
         return Ok(false);
     };
@@ -1602,7 +1603,11 @@ pub(crate) async fn finalize_locked(
     {
         // [`settle`] left to the message that was to follow what the chat does
         // at a usage limit.
-        Box::pin(crate::limit_wait::foreign_turn_ended(deps, &finished, None)).await;
+        let notice = notice.as_deref();
+        Box::pin(crate::limit_wait::foreign_turn_ended(
+            deps, &finished, notice,
+        ))
+        .await;
     }
     started.map(|()| true)
 }

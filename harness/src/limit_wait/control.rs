@@ -48,7 +48,7 @@ pub struct WaitingForLimit {
 }
 
 /// Whether the chat carries on by itself after its failed turn `turn_id`, and
-/// when. `None` while a turn tries it.
+/// when. The turn that tries it is another one, so `None` for that.
 pub(crate) async fn waiting(
     deps: &Deps,
     session_id: &str,
@@ -60,7 +60,7 @@ pub(crate) async fn waiting(
     let wait = store::get(deps, session_id).await?.map(|wait| wait.shown);
     Ok(wait
         .filter(|wait| wait.state == WaitState::Waiting)
-        .filter(|wait| wait.trying.is_none() && wait.turn_id == turn_id)
+        .filter(|wait| wait.turn_id == turn_id)
         .and_then(|wait| {
             Some(WaitingForLimit {
                 until_ms: wait.due_at_ms?,

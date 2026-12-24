@@ -1,7 +1,7 @@
 //! The loop, over the stand-ins of the parent's `tests.rs`.
 use super::*;
 use crate::functions::ext_turn::swap_record;
-use crate::functions::ext_turn::tests::{Stack, request};
+use crate::functions::ext_turn::tests::{Stack, codex_accounts, codex_harness, request};
 use crate::limit_wait::tests::{
     HOUR, TURN, agent, at_limit, came, describe, end, failed_at_limit, hear_ends, hit,
     limit_failure, put_turn, set_carry_on, state, status, stored, told,
@@ -64,6 +64,7 @@ async fn a_harness_that_goes_down_meanwhile_starts_it_once() {
     })
     .await
     .unwrap();
+    assert!(status(&stack).await.is_some(), "the failure is not the end");
     came(&stack, "s1", 0).await;
     round(&stack).await;
     assert_eq!(stack.calls(TURN).len(), 2);
@@ -240,6 +241,53 @@ async fn a_chat_that_would_go_on_with_another_account_does_not_start() {
     round(&stack).await;
     assert_eq!(state(&stack).await, Some(WaitState::Off));
     assert_eq!(stack.calls(TURN).len(), 1);
+}
+
+// Prevents: a default account whose worker restarts just then taken for one the
+// person picked, or a chat that ran without it held up until it is back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn accounts_that_are_away_for_a_moment_are_no_pick() {
+    let turn = "acp-codex::harness::turn";
+    let without = ["acp-codex::harness::describe", turn];
+    let with = [
+        "acp-codex::harness::describe",
+        turn,
+        "provider::openai-codex::accounts::describe",
+        "provider::openai-codex::accounts::list",
+    ];
+    let (stack, _dir) = codex_harness(json!({}), codex_accounts(json!("studio"))).await;
+    stack
+        .data
+        .lock()
+        .unwrap()
+        .describe
+        .get_mut("acp-codex")
+        .unwrap()["capabilities"]["retry"] = json!(true);
+    set_carry_on(&stack.deps, true).await;
+    hit(&stack).await;
+    let picked = stored(&stack, "s1").await.unwrap().picked;
+    assert_eq!(picked.as_deref(), Some("studio"));
+
+    let stack = stack.with_registry(&without).await;
+    came(&stack, "s1", 0).await;
+    round(&stack).await;
+    assert_eq!(state(&stack).await, Some(WaitState::Waiting));
+    assert_eq!(stack.calls(turn).len(), 1);
+
+    let stack = stack.with_registry(&with).await;
+    round(&stack).await;
+    assert_eq!(stack.calls(turn).len(), 2);
+    let running = stack.record("s1").await.turn_id;
+    end(&stack, "s1", &running, json!({})).await;
+
+    // One that ran on the built-in account meanwhile goes on there.
+    let stack = stack.with_registry(&without).await;
+    hit(&stack).await;
+    let picked = stored(&stack, "s1").await.unwrap().picked;
+    assert_eq!(picked.as_deref(), Some("default"));
+    came(&stack, "s1", 0).await;
+    round(&stack).await;
+    assert_eq!(stack.calls(turn).len(), 4);
 }
 
 // Prevents: a parent that waits for hours for a sub-agent whose last try ended
