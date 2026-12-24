@@ -1,6 +1,6 @@
 # iii's tools in every harness
 
-Status: contract, draft 3. Nothing here is built yet.
+Status: contract, draft 4. Nothing here is built yet.
 
 An agent that iii starts (Claude Code, Codex, any ACP agent) gets iii's
 functions as MCP tools, tied to its chat. Its calls pass the same function
@@ -47,7 +47,7 @@ lowercase hex.
 | `harness::chat-key::register` | `session_id`, `digest` | `{ ok }`. Only for the connection that registers `<namespace>::harness::turn` of that chat's harness, checked by the engine's caller id as in `harness::ask::relay` |
 | `harness::chat-key::revoke` | `session_id` | `{ ok }`. The same caller |
 | `harness::chat-key::check` | `digest` | `{ session_id, harness, turn_id }`, `turn_id` null between turns. An unknown, replaced or revoked digest is always the same `chat_key.refused` |
-| `harness::tools::search` | proof, `query`, `limit?` | ids and descriptions this chat may call |
+| `harness::tools::search` | proof, `query`, `limit?` | ids and descriptions this chat may call. An empty `query` answers the names of the MCP servers in `mcp-client` that this chat may use, for the endpoint's instructions |
 | `harness::tools::describe` | proof, `function_ids` | their contracts |
 | `harness::tools::call` | proof, `function_id`, `namespace?`, `arguments`, `description`, `call_id`, `wait_ms?` | see below |
 | `harness::tools::result` | proof, `call_id`, `wait_ms?` | the same answer, for a call that was still waiting |
@@ -73,6 +73,9 @@ has neither.
   is still running, after `wait_ms`. Ask `harness::tools::result`. Some clients
   give up on a tool after a minute, so a held call must not depend on one request.
 
+A call that waited is checked against the chat's policy once more when it is
+released: what was allowed when it was asked may be switched off by then.
+
 The same `call_id` again never runs the function twice. A turn that ends or is
 stopped withdraws its waiting calls.
 
@@ -88,6 +91,8 @@ a key, and it records no payloads.
 
 - `mcp-server::chat::endpoint {}` answers `{ url }`. Not registered, or an error:
   start the agent without the tools, as before.
+- It turns iii's content blocks into MCP's. Images differ: iii says `mime`, MCP
+  `mimeType`.
 - The client sends `Authorization: Bearer <key>` on every request. Every request
   is checked again, so a revoked key stops at once.
 
@@ -95,9 +100,11 @@ a key, and it records no payloads.
 
 1. Ask `mcp-server::chat::endpoint`.
 2. Make a key, register its digest, and wait for the answer.
-3. Give the agent the MCP server `iii`, type `http`, with that URL and the
+3. Give the agent the MCP server `iii-chat`, type `http`, with that URL and the
    `Authorization` header. Never on a command line: other users can read those.
-   An agent that takes no HTTP servers starts without it.
+   An agent that takes no HTTP servers starts without it. The name is not `iii`,
+   because iii's own README tells people to add a server with that name, and then
+   the agent would use theirs, without the chat's key.
 4. Keep the key only in memory or in a file only its user can read. An agent that
    outlives the adapter keeps its key.
 5. Revoke it when the agent's session ends for good.
