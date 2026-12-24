@@ -278,7 +278,7 @@ function FileReferenceButton({
           }
         }}
       >
-        {children}
+        <InsideLink.Provider value={true}>{children}</InsideLink.Provider>
       </Pressable>
       {error ? (
         <span
@@ -336,9 +336,7 @@ function StorageLinkButton({
           })
         }}
       >
-        <InsideStorageLink.Provider value={true}>
-          {children}
-        </InsideStorageLink.Provider>
+        <InsideLink.Provider value={true}>{children}</InsideLink.Provider>
       </Pressable>
       {error ? (
         <span
@@ -353,9 +351,9 @@ function StorageLinkButton({
   )
 }
 
-/** Inside a storage link's button: inline code in its label stays code, so
-    `[`iii://storage/…`](iii://storage/…)` is one button, not two nested. */
-const InsideStorageLink = createContext(false)
+/** Inside a link: inline code in its label opens nothing of its own, so
+    `[`src/a.ts:3`](src/a.ts#L3)` is one button, not two nested. */
+const InsideLink = createContext(false)
 
 /** Inline code that is exactly one storage reference (no spaces around or in it). */
 const STORAGE_TOKEN_RE = /^iii:\/\/storage\/\S+$/i
@@ -391,6 +389,15 @@ function MarkdownLink({
   )
 }
 
+function openFileTitle({ path, range }: FileMentionRef): string {
+  const lines = !range
+    ? ''
+    : range.to === range.from
+      ? `:${range.from}`
+      : `:${range.from}-${range.to}`
+  return `open ${path}${lines} in the IDE (current file on disk)`
+}
+
 /** Route local file destinations to the originating chat's IDE and storage
     references to Storage; preserve ordinary web links. */
 function LinkTarget({
@@ -417,11 +424,7 @@ function LinkTarget({
         problem={problem}
         look="link"
         className={className}
-        title={
-          ref
-            ? `open ${ref.path}${ref.range ? `:${ref.range.from}-${ref.range.to}` : ''} in the IDE (current file on disk)`
-            : (problem ?? '')
-        }
+        title={ref ? openFileTitle(ref) : (problem ?? '')}
       >
         {children}
       </FileReferenceButton>
@@ -435,7 +438,7 @@ function LinkTarget({
       target="_blank"
       rel="noopener noreferrer"
     >
-      {children}
+      <InsideLink.Provider value={true}>{children}</InsideLink.Provider>
       <ArrowUpRight aria-hidden className="chat-link-arrow size-4" />
     </a>
   )
@@ -482,9 +485,9 @@ function InlineCode({
   rest: ComponentPropsWithoutRef<'code'>
 }) {
   const openFile = useOpenMessageFile()
-  const insideStorageLink = useContext(InsideStorageLink)
+  const insideLink = useContext(InsideLink)
   const storage =
-    text !== null && !insideStorageLink && STORAGE_TOKEN_RE.test(text)
+    text !== null && !insideLink && STORAGE_TOKEN_RE.test(text)
       ? parseStorageLink(text)
       : null
   if (storage) {
@@ -497,7 +500,7 @@ function InlineCode({
     )
   }
   const kind = text === null ? { kind: 'code' as const } : inlineCodeKind(text)
-  if (kind.kind === 'url') {
+  if (kind.kind === 'url' && !insideLink) {
     return (
       <a
         href={kind.href}
@@ -531,12 +534,12 @@ function InlineCode({
       </code>
     )
     const ref = text ? parseMarkdownFileLink(text) : null
-    if (openFile && ref) {
+    if (openFile && ref && !insideLink) {
       return (
         <FileReferenceButton
           reference={ref}
           look="inline-file"
-          title={`open ${ref.path} in the IDE (current file on disk)`}
+          title={openFileTitle(ref)}
         >
           {code}
         </FileReferenceButton>
