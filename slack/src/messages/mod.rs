@@ -24,6 +24,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::deps::Deps;
+use crate::httpio::now_unix;
 use crate::types::MessageEvent;
 use parse::Context;
 
@@ -117,7 +118,7 @@ pub fn register(iii: &Arc<IIIClient>) {
 
 /// A message found by either source.
 pub async fn arrived(deps: &Deps, message: &MessageArrived) {
-    if !deps.messages.first_time(&message.event_id) {
+    if !deps.iii.is_observed(ON_MESSAGE_FN) || !deps.messages.first_time(&message.event_id) {
         return;
     }
     let request = CallRequest {
@@ -134,7 +135,7 @@ pub async fn arrived(deps: &Deps, message: &MessageArrived) {
 /// A `message` or `app_mention` event of the bridge's, handled beside the
 /// bridge's own turn.
 pub fn from_bridge(deps: &Deps, event: &MessageEvent) {
-    if !deps.iii.is_observed(ON_MESSAGE_FN) {
+    if !deps.iii.is_observed(ON_MESSAGE_FN) && !deps.watches.any() {
         return;
     }
     let deps = deps.clone();
@@ -142,6 +143,7 @@ pub fn from_bridge(deps: &Deps, event: &MessageEvent) {
     tokio::spawn(async move {
         if let Some(message) = read_bridge_event(&deps, &event).await {
             arrived(&deps, &message).await;
+            crate::watches::offer(&deps, &message, now_unix() * 1000).await;
         }
     });
 }

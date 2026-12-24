@@ -27,6 +27,7 @@ Two surfaces in one worker:
 | `kv.rs` | thread↔session mapping, pending context buffer, approval callbacks (state) |
 | `ingress.rs` | observe `http::on-request` for the events + interactions routes per config; dispose on disable |
 | `messages/*` | `slack::on-message`: `parse` (one message of Slack's as the event), `own` (who the tokens are), `reading` and `look` (what to ask next, what is new), `pace` (Slack's rate limits), `poll` (the loop), `ask` (one read, with `Retry-After`) |
+| `watches/*` | `slack::message::*`: `thing` (links and ids), `rules` (what is told, when a watch ends; no clock, no engine), `functions` (the four functions), `mod` (the store in `state`, the calls) |
 | `surface.rs` | typed function catalog for golden schema tests |
 
 See [`internals.md`](internals.md) for the request/turn/stream flows and

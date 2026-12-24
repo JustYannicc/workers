@@ -3,10 +3,9 @@
 
 use std::time::{Duration, Instant};
 
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::look::{Look, News};
+use super::look::{Look, News, text};
 
 /// Between two looks at one conversation, when the pace leaves room.
 pub const INTERVAL: Duration = Duration::from_secs(15);
@@ -25,8 +24,7 @@ const REPLIES: &str = "conversations.replies";
 const SEARCH: &str = "search.messages";
 
 /// What is read as one thing.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Place {
     Channel {
         workspace: String,
@@ -184,6 +182,11 @@ impl Reading {
             (Job::Stretch(gap), _) => self.look.stretch(gap, page, more),
             (Job::Thread(thread), _) => self.look.thread(thread, page, more),
             (Job::OwnThread, Place::Thread { thread_ts, .. }) => {
+                // What Slack leaves in front of the replies of a deleted message.
+                self.gone = page.iter().any(|message| {
+                    text(message, "subtype") == Some("tombstone")
+                        && text(message, "ts") == Some(thread_ts.as_str())
+                });
                 let news = self.look.own_thread(thread_ts, page);
                 // A full page of a long thread: go on where it ended.
                 self.due = if more && !news.is_empty() {
@@ -231,6 +234,24 @@ impl Reading {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_thread_whose_first_message_is_deleted_is_gone() {
+        let now = Instant::now();
+        let thread = Place::Thread {
+            workspace: "default".into(),
+            channel: "C1".into(),
+            thread_ts: "1700000000.000100".into(),
+        };
+        let mut reading = Reading::new(Look::from("1700000001.000000"), now);
+        let mut read = |first: Value| {
+            let answer = json!({ "ok": true, "messages": [first] });
+            reading.take(&Job::OwnThread, &thread, &answer, now, INTERVAL);
+            reading.gone
+        };
+        assert!(!read(json!({ "ts": "1700000000.000100", "user": "U1" })));
+        assert!(read(json!({ "ts": "1700000000.000100", "subtype": "tombstone" })));
+    }
 
     #[test]
     fn a_conversation_that_fails_is_asked_less_and_less() {

@@ -1,5 +1,5 @@
 //! Reads the conversations somebody asks about, for an engine Slack's events
-//! cannot reach. Nothing is read that no observer names.
+//! cannot reach. Nothing is read that no observer names and no chat follows.
 //!
 //! Each [`step`] makes at most one request per method and workspace, when its
 //! [`Pace`] allows one, for whichever conversation has waited longest.
@@ -21,6 +21,7 @@ use crate::clients::slack::{Route, credentials};
 use crate::config::WorkerConfig;
 use crate::deps::Deps;
 use crate::httpio::now_unix;
+use crate::watches;
 
 const TICK: Duration = Duration::from_secs(1);
 
@@ -94,17 +95,22 @@ fn places(filters: &Value, cfg: &WorkerConfig) -> Vec<Place> {
 
 pub async fn run(deps: Arc<Deps>) {
     loop {
-        step(&deps, Instant::now()).await;
+        step(&deps, Instant::now(), now_unix() * 1000).await;
         tokio::time::sleep(TICK).await;
     }
 }
 
-/// Asks Slack what is due and announces what is new.
-pub async fn step(deps: &Deps, now: Instant) {
-    let wanted = observed(deps, &*deps.cfg().await);
+/// Asks Slack what is due, announces what is new and tells the watches. `now`
+/// paces the requests, `now_ms` is the time of day.
+pub async fn step(deps: &Deps, now: Instant, now_ms: i64) {
+    // A watch knows how far it had read, so its look goes before a new one.
+    let mut wanted = observed(deps, &*deps.cfg().await);
+    wanted.extend(watches::wanted(deps).await);
     for message in step_for(deps, wanted, now).await {
         arrived(deps, &message).await;
+        watches::offer(deps, &message, now_ms).await;
     }
+    watches::settle(deps, now_ms).await;
 }
 
 /// Reads what is due of `wanted` and may be asked now; a place that is new is

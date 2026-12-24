@@ -21,3 +21,6 @@ rules:
   - '!slack::on-secret-change'
   # Called only by the worker; anyone observes it.
   - '!slack::on-message'
+  - '!slack::message::on-event'
+  # Never asks Slack and shows no text. watch and unwatch keep needs_approval.
+  - slack::message::watch-status

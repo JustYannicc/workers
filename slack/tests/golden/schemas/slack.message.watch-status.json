@@ -1,0 +1,313 @@
+{
+  "description": "The state of a watch.",
+  "function_id": "slack::message::watch-status",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "properties": {
+      "watch_id": {
+        "description": "The id `watch` was called with.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "watch_id"
+    ],
+    "title": "WatchId",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Health": {
+        "properties": {
+          "held_messages": {
+            "description": "Messages that wait to be told: for an observer, or for the rest of a burst.",
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "last_error": {
+            "description": "Why the last read failed; absent when it did not.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "observed": {
+            "description": "Whether somebody observes slack::message::on-event for this watch.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "held_messages",
+          "observed"
+        ],
+        "type": "object"
+      },
+      "Kind": {
+        "oneOf": [
+          {
+            "description": "A message in the conversation itself.",
+            "enum": [
+              "message"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "An answer in a thread.",
+            "enum": [
+              "reply"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "A message from before whose text changed.",
+            "enum": [
+              "edited"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Slack's own line: somebody joined or left, the topic changed, a pin.",
+            "enum": [
+              "notice"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "MessageArrived": {
+        "description": "A message that arrived in a Slack conversation, without its text.",
+        "properties": {
+          "bot_id": {
+            "description": "The app that wrote it; absent for a person.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "bridge_answers": {
+            "description": "This worker's chat bridge answers the message in a chat of its own, so an observer that answers too would be the second one.",
+            "type": "boolean"
+          },
+          "channel": {
+            "description": "The conversation's id: a channel, a DM or a group DM.",
+            "type": "string"
+          },
+          "event_id": {
+            "description": "The workspace, conversation, `ts` and last edit: the same message has the same one, however it was found.",
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/definitions/Kind"
+          },
+          "link": {
+            "description": "The message in Slack.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "own": {
+            "description": "Written through one of this worker's own tokens in the workspace.",
+            "type": "boolean"
+          },
+          "subtype": {
+            "description": "Slack's own name for a special message, such as `channel_join` or `file_share`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "thread_ts": {
+            "description": "The message whose thread this one answers in; absent outside a thread.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ts": {
+            "description": "The message's id within the conversation.",
+            "type": "string"
+          },
+          "use_user_token": {
+            "description": "Pass it on to the function that reads the text: the token that found the message can read it.",
+            "type": "boolean"
+          },
+          "user": {
+            "description": "Who wrote it; absent for some integrations.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "workspace": {
+            "description": "The workspace's configured name, as the functions take it.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "bridge_answers",
+          "channel",
+          "event_id",
+          "kind",
+          "own",
+          "ts",
+          "use_user_token",
+          "workspace"
+        ],
+        "type": "object"
+      },
+      "Snapshot": {
+        "description": "The newest message seen in the thing, whoever wrote it.",
+        "properties": {
+          "channel_name": {
+            "description": "The channel's name, when the token may read it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_message": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/MessageArrived"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Absent until a message arrives after the watch began."
+          }
+        },
+        "type": "object"
+      },
+      "Status": {
+        "oneOf": [
+          {
+            "enum": [
+              "active",
+              "expired",
+              "stopped"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Not read for the first time yet.",
+            "enum": [
+              "preparing"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The channel was archived, or the thread deleted.",
+            "enum": [
+              "completed"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "StoppedBecause": {
+        "oneOf": [
+          {
+            "enum": [
+              "expired",
+              "unwatched"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The channel was archived, or the thread's first message deleted. What a person writes is never done.",
+            "enum": [
+              "done"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Nobody observed the watch for an hour.",
+            "enum": [
+              "no_observer"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Reading failed 8 times in a row.",
+            "enum": [
+              "unreadable"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Ten times in a row nothing but an app's answer to this worker's own message came.",
+            "enum": [
+              "no_progress"
+            ],
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "properties": {
+      "channel": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "expires_at": {
+        "format": "date-time",
+        "type": "string"
+      },
+      "health": {
+        "$ref": "#/definitions/Health"
+      },
+      "snapshot": {
+        "$ref": "#/definitions/Snapshot"
+      },
+      "status": {
+        "$ref": "#/definitions/Status"
+      },
+      "stopped_because": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/StoppedBecause"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "thread_ts": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "user": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "watch_id": {
+        "type": "string"
+      },
+      "workspace": {
+        "description": "The workspace's configured name.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "expires_at",
+      "health",
+      "snapshot",
+      "status",
+      "watch_id",
+      "workspace"
+    ],
+    "title": "WatchResponse",
+    "type": "object"
+  }
+}
