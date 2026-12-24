@@ -509,7 +509,12 @@ impl Turn {
             && !self.row.adopted
             && was != now
             && !same()
-            && !crate::builtin::moves_sessions(self.manager.options.builtins, &self.entry)
+            && !self.finds_sessions()
+    }
+
+    /// The agent finds a session by its id, in any folder and by any command.
+    fn finds_sessions(&self) -> bool {
+        crate::builtin::moves_sessions(self.manager.options.builtins, &self.entry)
     }
 
     /// Keeps the process the last turn left in `slot` when it can serve
@@ -743,8 +748,9 @@ impl Turn {
             .await;
         let reopened = match self.row.acp_session_id.clone() {
             None => None,
-            // Never offered to an agent started another way.
-            Some(_) if self.row.fingerprint != fingerprint => {
+            // Never offered to an agent started another way, unless it finds
+            // its sessions by their id.
+            Some(_) if self.row.fingerprint != fingerprint && !self.finds_sessions() => {
                 let name = &self.entry.name;
                 // A built-in's command changes only when what is installed does.
                 let why = if self.entry.builtin {
@@ -856,9 +862,11 @@ impl Turn {
             let known = set || self.row.start_mode.is_some() || self.row.mode_by_chat;
             let start = values.mode().and_then(|mode| mode.current);
             let start = start.filter(|_| !known);
-            if self.row.cwd != cwd || start.is_some() {
-                // Resumed in another folder: the next turn compares with this one.
+            if self.row.cwd != cwd || self.row.fingerprint != fingerprint || start.is_some() {
+                // Resumed in another folder or by another command: the next
+                // turn compares with this one.
                 self.row.cwd = cwd.to_string();
+                self.row.fingerprint = fingerprint;
                 self.row.start_mode = start.or(self.row.start_mode.take());
                 self.save().await;
             }

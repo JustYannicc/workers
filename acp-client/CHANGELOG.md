@@ -35,6 +35,11 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   approval-gate. If approval-gate goes away, a chat whose mode it had set
   counts as Manual. Other agents
   keep their own mode. The options view has a new `mode_follows`.
+- **A Codex chat keeps its session when the adapter changes.** Another version
+  of `codex-acp`, or the installed one in place of `npx`, started a new Codex
+  session with the earlier messages as text. Codex finds a session by its id,
+  so the chat now goes on in it. An older version that can't read it still
+  gets a new session, and the chat says so.
 - **A permission request that needs a card while one is open waits for its
   own.** It was declined with a notice before, so an agent that asks for
   several tools at once lost all but the first.
