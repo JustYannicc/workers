@@ -18,6 +18,7 @@
 pub mod agents;
 mod catalog_refresh;
 mod catalog_rounds;
+mod contract_reads;
 pub mod download;
 pub mod embed_provider;
 pub mod engine_fn;
