@@ -7,6 +7,7 @@ use iii_sdk::{IIIClient, RegisterFunction};
 use schemars::JsonSchema;
 use serde_json::{Value, json};
 
+use crate::ask;
 use crate::configuration::SharedConfig;
 use crate::draft::{self, DraftRequest, DraftResponse};
 use crate::kinds::{self, KindsRequest, KindsResponse, Registry};
@@ -28,7 +29,8 @@ writing::title, and writing/unknown_kind when no running worker brings the kind.
 
 pub const KINDS_ID: &str = "writing::kinds";
 const KINDS_DESC: &str = "List the kinds of text writing::draft knows: those of the running \
-workers, and those that only have saved settings (running: false).";
+workers, and those that only have saved settings (running: false). Also names the model that \
+writes while none is chosen.";
 
 pub fn register(iii: &Arc<IIIClient>, config: SharedConfig) {
     let registry = Arc::new(Registry::default());
@@ -76,9 +78,12 @@ pub fn register(iii: &Arc<IIIClient>, config: SharedConfig) {
     let list_kinds = RegisterFunction::new_async(move |_: KindsRequest| {
         let (engine, settings, known) = (engine.clone(), config.clone(), registry.clone());
         async move {
-            let running = known.running(engine.as_ref(), None).await.kinds;
             let config = settings.read().await.clone();
-            Ok::<KindsResponse, Error>(kinds::list(running, &config))
+            let (listed, automatic_model) = tokio::join!(
+                known.shown(engine.as_ref()),
+                ask::automatic_model(engine.as_ref(), &config.fallback_models),
+            );
+            Ok::<KindsResponse, Error>(kinds::list(listed.kinds, &config, automatic_model))
         }
     });
     iii.register_function(

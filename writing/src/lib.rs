@@ -14,6 +14,7 @@ pub mod register;
 pub mod router;
 pub mod title;
 pub mod title_prompt;
+pub mod ui;
 pub mod usage;
 
 pub use config::WritingConfig;

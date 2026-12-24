@@ -21,6 +21,8 @@
 
 ### Added
 
+- **Writing in Settings.** The page the `writing` worker brings has its name and icon in the list:
+  one place for the model, your style and your rules for titles and other short texts.
 - **Regenerate title.** In a chat's menu in the list, and in Conversation details: a small model
   reads the whole chat and writes its name again. It keeps the name when that still fits, and says
   so. While a name is being written, the first one of a new chat included, a light runs over it in

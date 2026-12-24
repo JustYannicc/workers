@@ -52,15 +52,11 @@ pub async fn write(
     now_ms: i64,
 ) -> Result<Written, WritingError> {
     let deadline = Instant::now() + TOTAL;
-    let (providers, models) = tokio::join!(
-        list(router, PROVIDERS_ID, "providers"),
-        list(router, MODELS_ID, "models"),
-    );
     let mut failures: Vec<String> = Vec::new();
-    let (providers, models) = match (providers, models) {
-        (Ok(providers), Ok(models)) => (providers, models),
+    let (providers, models) = match lists(router).await {
+        Ok(lists) => lists,
         // A chosen model can still answer without the lists.
-        (Err(error), _) | (_, Err(error)) => {
+        Err(error) => {
             failures.push(error);
             (Vec::new(), Vec::new())
         }
@@ -94,6 +90,15 @@ pub async fn write(
     } else {
         format!("no model could write now ({})", failures.join("; "))
     }))
+}
+
+/// The model asked first while none is chosen, as `provider::model`. `None`
+/// when no provider can write, or when the router doesn't answer.
+pub async fn automatic_model(router: &impl Router, fallback_models: &[String]) -> Option<String> {
+    let (providers, models) = lists(router).await.ok()?;
+    candidates(None, fallback_models, &providers, &models)
+        .first()
+        .map(ToString::to_string)
 }
 
 enum Failed {
@@ -195,6 +200,15 @@ fn completion(ask: &Ask, thinking: Thinking, candidate: &Candidate, now_ms: i64)
         payload["thinking_level"] = json!(level);
     }
     payload
+}
+
+/// The router's providers and its models.
+async fn lists(router: &impl Router) -> Result<(Vec<Value>, Vec<Value>), String> {
+    let (providers, models) = tokio::join!(
+        list(router, PROVIDERS_ID, "providers"),
+        list(router, MODELS_ID, "models"),
+    );
+    Ok((providers?, models?))
 }
 
 /// One of the router's lists.
