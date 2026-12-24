@@ -333,9 +333,6 @@ export interface NewDraft {
   placed?: boolean
 }
 
-/** A blank draft for a kept one to fill: no words, no model picked. */
-const blankConversation = () => emptyConversation(null, DEFAULT_THINKING_LEVEL)
-
 export function emptyConversation(
   defaultModel: ModelId | null,
   defaultThinkingLevel: ThinkingLevel,
@@ -3883,6 +3880,21 @@ export function useConversations(
     [missingSessionIds],
   )
 
+  /** A new chat as this browser starts one: its last model, effort and speed. */
+  const startChat = (draft?: NewDraft): Conversation =>
+    emptyConversation(
+      startingModel(
+        loadLastModel(),
+        catalogSig ? new Set(catalogSig.split('\u0001')) : null,
+        preferredModel,
+        firstCatalogKey,
+      ),
+      loadLastThinkingLevel() ?? DEFAULT_THINKING_LEVEL,
+      draft,
+      loadLastSpeed() ?? DEFAULT_SPEED,
+    )
+  const startChatRef = useRef(startChat)
+  startChatRef.current = startChat
   const handToSessionRef = useRef(
     async (_id: string, _text: string, _files: Attachment[]) => {},
   )
@@ -3899,7 +3911,7 @@ export function useConversations(
     setConversations,
     draftTextsRef,
     draftAttachmentsRef,
-    blank: blankConversation,
+    blank: useCallback(() => startChatRef.current(), []),
     handToSession: useCallback(
       (id: string, text: string, files: Attachment[]) =>
         handToSessionRef.current(id, text, files),
@@ -3944,30 +3956,13 @@ export function useConversations(
         requestComposerFocus()
         return pending.id
       }
-      const next = emptyConversation(
-        startingModel(
-          loadLastModel(),
-          catalogSig ? new Set(catalogSig.split('\u0001')) : null,
-          preferredModel,
-          firstCatalogKey,
-        ),
-        loadLastThinkingLevel() ?? DEFAULT_THINKING_LEVEL,
-        draft,
-        loadLastSpeed() ?? DEFAULT_SPEED,
-      )
+      const next = startChatRef.current(draft)
       if (!loadLastModel() && !preferredModel) seatedRef.current.add(next.id)
       setConversations((list) => [next, ...list])
       setActiveId(next.id)
       return next.id
     },
-    [
-      conversations,
-      activeId,
-      preferredModel,
-      catalogSig,
-      firstCatalogKey,
-      isWritten,
-    ],
+    [conversations, activeId, preferredModel, isWritten],
   )
 
   const discardDraft = useCallback(
