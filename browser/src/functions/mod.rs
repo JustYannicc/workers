@@ -26,6 +26,7 @@ pub mod obscura;
 pub mod pdf;
 pub mod pick;
 pub mod recording;
+pub mod render_pdf_page;
 pub mod resize;
 pub mod run;
 pub mod screenshot;
@@ -66,7 +67,8 @@ pub const SESSIONS_START_ID: &str = "browser::sessions::start";
 pub const SESSIONS_START_DESC: &str = "Open a browser tab (a session) and return its session_id. Tabs share one browser \
      profile (cookies, logins) and stay open until stopped or until an optional ttl_ms; an \
      unused tab sleeps and wakes on the next call. incognito=true opens a PRIVATE tab: nothing \
-     it does is saved, and inactivity closes it for good.";
+     it does is saved, and inactivity closes it for good; with `proxy` (one the operator \
+     allowed) that tab's traffic leaves through that proxy while other tabs are unaffected.";
 pub const SESSIONS_LIST_ID: &str = "browser::sessions::list";
 pub const SESSIONS_LIST_DESC: &str =
     "List every browser tab, live or asleep, with its current URL, title, and activity.";
@@ -277,6 +279,11 @@ pub const ZOOM_DESC: &str = "Zoom the page in, out, to a level (50-200 %) or bac
 pub const PDF_ID: &str = "browser::pdf";
 pub const PDF_DESC: &str = "Print the page to a PDF (the browser's Print -> Save as PDF). Returns it base64 with a \
      file name from the title.";
+pub const RENDER_PDF_PAGE_ID: &str = "browser::render-pdf-page";
+pub const RENDER_PDF_PAGE_DESC: &str = "Draw one page of a PDF given as base64 bytes and return it as an image, like \
+     browser::screenshot. Uses a separate Chromium context without a session or file URL. \
+     Page numbers start at 1. A page past the end draws the last page again. SDK traces may \
+     include the PDF and image unless III_DISABLE_TRACE_PAYLOADS=1 is set.";
 pub const HISTORY_LIST_ID: &str = "browser::history::list";
 pub const HISTORY_LIST_DESC: &str = "List the pages this session visited, newest first, for a history panel or address-bar \
      suggestions. Filter with query. browser::history moves back / forward / reloads instead.";
@@ -430,6 +437,10 @@ pub fn catalog() -> Vec<FunctionSpec> {
         ),
         spec::<zoom::ZoomInput, zoom::ZoomOutput>(ZOOM_ID, ZOOM_DESC),
         spec::<pdf::PdfInput, pdf::PdfOutput>(PDF_ID, PDF_DESC),
+        spec::<render_pdf_page::RenderPdfPageInput, render_pdf_page::RenderPdfPageOutput>(
+            RENDER_PDF_PAGE_ID,
+            RENDER_PDF_PAGE_DESC,
+        ),
         spec::<history_list::HistoryListInput, history_list::HistoryListOutput>(
             HISTORY_LIST_ID,
             HISTORY_LIST_DESC,
@@ -507,6 +518,7 @@ pub fn register_all(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     register_find_in_page(iii, sessions);
     register_zoom(iii, sessions);
     register_pdf(iii, sessions);
+    register_render_pdf_page(iii, sessions);
     register_history_list(iii, sessions);
     register_clear_data(iii, sessions);
     register_clear_browser_data(iii, sessions);
@@ -645,18 +657,29 @@ fn register_sessions_start(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         RegisterFunction::new_async(move |req: sessions::StartInput| {
             let sx = sx.clone();
             async move {
-                if let Some(url) = &req.url {
+                let incognito = req.incognito.unwrap_or(false);
+                let proxy = {
                     let config = sx.config.load();
-                    sessions::check_scheme(&config, url).map_err(handler_err)?;
-                    ensure_origin_permission(&config, url, OriginPermission::Access)?;
-                }
+                    if let Some(url) = &req.url {
+                        sessions::check_scheme(&config, url).map_err(handler_err)?;
+                        ensure_origin_permission(&config, url, OriginPermission::Access)?;
+                    }
+                    sessions::check_proxy(
+                        &config,
+                        incognito,
+                        req.proxy.as_deref(),
+                        req.proxy_bypass.as_deref(),
+                    )
+                    .map_err(handler_err)?
+                };
                 let (session, error, timed_out) = sx
                     .open(OpenRequest {
                         url: req.url,
                         headful: req.headful,
                         read_only: req.read_only.unwrap_or(false),
-                        incognito: req.incognito.unwrap_or(false),
+                        incognito,
                         ttl_ms: req.ttl_ms,
+                        proxy,
                     })
                     .await
                     .map_err(handler_err)?;
@@ -890,7 +913,6 @@ fn register_navigate(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let outcome = navigation.map_err(handler_err)?;
                 let (error, timed_out) = (outcome.error, outcome.timed_out);
 
-                let url = session.page.url().await.ok().flatten().unwrap_or(req.url);
                 // A url that was a file left the tab on its page: nothing to
                 // commit, and no title to read (the page is reloading, see
                 // `release_after_download`).
@@ -902,6 +924,9 @@ fn register_navigate(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 } else {
                     session.page.get_title().await.ok().flatten()
                 };
+                // After the title: a page busy past its load answers it only
+                // once done, and may have left (pushState) by then.
+                let url = session.page.url().await.ok().flatten().unwrap_or(req.url);
                 if !downloaded {
                     session.tab.commit_location(&url, title.as_deref());
                     if session.tab.persists() {
@@ -1537,8 +1562,6 @@ async fn press_key(session: &Session, name: &str) -> Result<(), Error> {
 }
 
 async fn perform_in(session: &Session, req: &act::ActInput, group: &str) -> Result<String, Error> {
-    // The agent's cursor marks an agent's action; a person's own tap from a
-    // viewer asks for none.
     let detail = match req.action.as_str() {
         "click" => {
             let (x, y) = action_point(session, req, group).await?;
@@ -2421,6 +2444,7 @@ fn register_doctor(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     allow_history_access: cfg.allow_history_access,
                     allow_cookie_import: cfg.allow_cookie_import,
                     attach_enabled: cfg.allow_attach,
+                    allowed_proxy_count: cfg.allowed_proxies.len() as u64,
                     recording_available,
                     issues,
                 })
@@ -2711,6 +2735,69 @@ fn register_zoom(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
             }
         })
         .description(ZOOM_DESC),
+    );
+}
+
+fn register_render_pdf_page(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
+    let sx = sessions.clone();
+    iii.register_function(
+        RENDER_PDF_PAGE_ID,
+        RegisterFunction::new_async(move |req: render_pdf_page::RenderPdfPageInput| {
+            let sx = sx.clone();
+            async move {
+                let cfg = sx.config.load_full();
+                let page = render_pdf_page::check_page(req.page).map_err(handler_err)?;
+                let png = matches!(
+                    req.format.as_deref().map(str::trim),
+                    Some("png") | Some("PNG")
+                );
+                let settle = req
+                    .settle_ms
+                    .unwrap_or(render_pdf_page::DEFAULT_SETTLE_MS)
+                    .min(cfg.max_timeout_ms);
+                let (rendered, pdf_bytes) =
+                    crate::pdf_render::render(&sx, cfg.render_pdf_timeout_ms, || {
+                        Ok(crate::pdf_render::Job {
+                            pdf: render_pdf_page::decode_pdf(&req.pdf, cfg.render_pdf_max_bytes)?,
+                            page,
+                            png,
+                            quality: cfg.screenshot_quality,
+                            width: cfg.viewport_width,
+                            height: cfg.viewport_height,
+                            settle: Duration::from_millis(settle),
+                            load_timeout: Duration::from_millis(cfg.clamp_timeout(req.timeout_ms)),
+                        })
+                    })
+                    .await
+                    .map_err(|e| handler_err(format!("rendering page {page} failed: {e}")))?;
+                let size = rendered.image.len();
+                Ok::<_, Error>(render_pdf_page::RenderPdfPageOutput {
+                    content: vec![
+                        screenshot::ContentBlock {
+                            r#type: "image".to_string(),
+                            mime: Some(if png { "image/png" } else { "image/jpeg" }.to_string()),
+                            data: Some(STANDARD.encode(&rendered.image)),
+                            text: None,
+                        },
+                        screenshot::ContentBlock {
+                            r#type: "text".to_string(),
+                            mime: None,
+                            data: None,
+                            text: Some(format!("Page {page} of the PDF ({size} bytes)")),
+                        },
+                    ],
+                    details: render_pdf_page::RenderPdfPageDetails {
+                        page,
+                        pdf_bytes,
+                        width: cfg.viewport_width,
+                        height: cfg.viewport_height,
+                        requests_fulfilled: rendered.fulfilled,
+                        requests_blocked: rendered.blocked,
+                    },
+                })
+            }
+        })
+        .description(RENDER_PDF_PAGE_DESC),
     );
 }
 
@@ -3448,9 +3535,14 @@ fn register_history(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     }
                     (false, _) => {}
                 }
+                // The url after the title, as in `browser::navigate`.
+                let title = if moved {
+                    session.page.get_title().await.ok().flatten()
+                } else {
+                    None
+                };
                 let url = session.page.url().await.ok().flatten().unwrap_or_default();
                 if moved {
-                    let title = session.page.get_title().await.ok().flatten();
                     session.tab.commit_location(&url, title.as_deref());
                     if session.tab.persists() {
                         sx.persist();

@@ -115,12 +115,13 @@ describe('prefilled chat draft', () => {
 })
 
 describe('applyCatalogModelFallback', () => {
-  it('preserves activity timestamps when replacing stale model ids', () => {
+  it('preserves activity timestamps when replacing stale draft model ids', () => {
     const fallback = 'provider::current-model'
     const sessions = [
       conversation({
-        id: 'stale-model',
+        id: 'draft-stale-model',
         model: 'provider::removed-model',
+        draft: true,
         updatedAt: 2_000,
       }),
       conversation({
@@ -139,6 +140,67 @@ describe('applyCatalogModelFallback', () => {
 
     expect(next.map((c) => c.model)).toEqual([fallback, fallback])
     expect(next.map((c) => c.updatedAt)).toEqual([2_000, 3_000])
+  })
+
+  it('keeps a sent chat on its model while its provider is missing from the catalog', () => {
+    // The Codex provider restarts mid-turn: its models leave the catalog for
+    // a moment. The chat must not move to Anthropic for its next turn.
+    const codex = 'openai-codex::codex/gpt-6.3-astra'
+    const anthropic = 'anthropic::claude-sonnet-5-5'
+    const sessions = [conversation({ id: 'sent', model: codex, draft: false })]
+
+    const next = applyCatalogModelFallback(
+      sessions,
+      new Set([anthropic]),
+      anthropic,
+      null,
+      anthropic,
+    )
+
+    expect(next).toBe(sessions)
+    expect(next[0].model).toBe(codex)
+  })
+
+  it('keeps a draft on a model its provider offered before it restarted', () => {
+    // The person picked Codex in a new chat; Codex restarts. The draft must
+    // not hop to Anthropic and back while it is away.
+    const codex = 'openai-codex::gpt-5.5'
+    const anthropic = 'anthropic::claude-sonnet-5-5'
+    const sessions = [conversation({ id: 'draft', model: codex, draft: true })]
+
+    const next = applyCatalogModelFallback(
+      sessions,
+      new Set([anthropic]),
+      anthropic,
+      null,
+      anthropic,
+      new Set([codex]),
+    )
+
+    expect(next).toBe(sessions)
+    expect(next[0].model).toBe(codex)
+  })
+
+  it('brings a draft seated on a fallback back to the saved pick', () => {
+    // The saved pick is Codex; the first read had only Anthropic, so the
+    // page seated the draft there. Now only Codex is offered: the draft
+    // returns to it (only the person's own pick is held through a restart).
+    const codex = 'openai-codex::gpt-5.5'
+    const anthropic = 'anthropic::claude-sonnet-5-5'
+    const sessions = [
+      conversation({ id: 'draft', model: anthropic, draft: true }),
+    ]
+
+    const next = applyCatalogModelFallback(
+      sessions,
+      new Set([codex]),
+      codex,
+      null,
+      codex,
+      new Set(),
+    )
+
+    expect(next[0].model).toBe(codex)
   })
 
   it('moves an untouched draft off the interim catalog pick once the provider default is known', () => {
@@ -243,8 +305,8 @@ describe('applyCatalogModelFallback', () => {
         fallback,
       ),
     ).toBe(foreign)
-    // An iii chat still moves off a model the catalogue lost.
-    const iii = [conversation({ id: 'iii', harness: 'iii' })]
+    // An iii draft still moves off a model the catalogue lost.
+    const iii = [conversation({ id: 'iii', harness: 'iii', draft: true })]
     expect(
       applyCatalogModelFallback(iii, new Set([fallback]), fallback)[0].model,
     ).toBe(fallback)

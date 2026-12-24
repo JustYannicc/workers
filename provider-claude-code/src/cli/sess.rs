@@ -15,6 +15,11 @@ use crate::cli::util::{BoundedMap, BoundedSet};
 /// restarts at its next Chat turn.
 pub const LAUNCH_VERSION: u32 = 1;
 
+/// The version of a launch whose daemon forgot the background session
+/// ([`Launch::forget`]): no [`LAUNCH_VERSION`], past or to come, is 0, so
+/// such a launch fits no start with no flag, in any provider.
+const FORGOTTEN: u32 = 0;
+
 /// How the background session was started.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Launch {
@@ -50,6 +55,27 @@ pub struct Launch {
     pub mode_reset: bool,
 }
 
+impl Launch {
+    /// A daemon forgot the background session (`claude rm`: before a
+    /// start with other permission flags, or a move) and nothing started
+    /// since (that start stopped, or held): what this records is no longer
+    /// saved anywhere, so the next start passes every flag again, whatever
+    /// the turn asks. Resumed with none, Claude Code would run it without
+    /// the worker's settings or the recorded permission flags. Said in
+    /// `version` ([`FORGOTTEN`]), the field every provider that reads the
+    /// record checks before a start with no flag: one rolled back to,
+    /// which ignores a field it does not know, starts it with every flag
+    /// too. The rest stays, for that start.
+    pub fn forget(&mut self) {
+        self.version = FORGOTTEN;
+    }
+
+    /// Whether [`Self::forget`] marked it.
+    pub fn forgotten(&self) -> bool {
+        self.version == FORGOTTEN
+    }
+}
+
 /// What a Chat turn wants `claude` to run with.
 #[derive(Debug, Clone, Default)]
 pub struct Want {
@@ -82,6 +108,20 @@ pub struct Turn {
     /// ([`Steer`]) was on its way: Claude Code runs it next, and this turn
     /// goes on until that ends.
     pub held: bool,
+    /// What the turn wants `claude` to run with, for a turn that types its
+    /// message: a run again after a sign-in error starts it the same way.
+    pub want: Option<Want>,
+    /// The transcript entry of the person's message the turn types, for a
+    /// run again that types it (it never reached Claude Code).
+    pub entry: Option<String>,
+    /// The turn already ran again after a Claude Code sign-in error
+    /// (`accounts.rs`): it does once, and a second one ends it.
+    pub sign_in_retried: bool,
+    /// From the end that found the sign-in error until the turn's message
+    /// is typed again: a new turn that replaces it meanwhile reports it.
+    pub recovering: bool,
+    /// The account whose sign-in the turn runs again on, for its words.
+    pub sign_in_label: Option<String>,
 }
 
 impl Turn {
@@ -97,6 +137,11 @@ impl Turn {
             stopping: false,
             untyped: false,
             held: false,
+            want: None,
+            entry: None,
+            sign_in_retried: false,
+            recovering: false,
+            sign_in_label: None,
         }
     }
 }
@@ -352,6 +397,43 @@ pub struct Sess {
     /// A restart the turns want waits for Claude Code to be idle, and the
     /// Chat was told so (once, until it happens).
     pub restart_held_told: bool,
+    /// A move to another account waits (D392), and the Chat was told so:
+    /// the account in use it was to move to (`in_use.rs`). Told again for
+    /// another account.
+    pub move_held_told: Option<String>,
+    /// The account Claude Code runs on, and whether the conversation's
+    /// metadata says so yet (D390, `in_use.rs`).
+    pub in_use: crate::cli::in_use::InUse,
+    /// "Switch now" stops what holds a move (`switch.rs`), as many as run:
+    /// what the stop causes opens no Chat turn meanwhile, and any other
+    /// wake waits in [`Self::wake_after_switch`].
+    pub switching: u32,
+    /// The tasks a stop for a switch ends (sub-agents' ids, background
+    /// commands'), each until when (ms): what Claude Code says of them opens
+    /// no turn, also after the switch, until their end is told or the time
+    /// is over.
+    pub stop_tasks: std::collections::HashMap<String, u64>,
+    /// The stop of a switch typed into Claude Code (Escape for its answer,
+    /// its stop of sub-agents): its output until the switch ends is what
+    /// the stop caused.
+    pub stop_output: bool,
+    /// The wakes that came during a switch, each reason once: their turn
+    /// opens once the switch ends.
+    pub wake_after_switch: Vec<String>,
+    /// One "Switch now" at a time; a second one waits for the first.
+    pub switch: std::sync::Arc<tokio::sync::Mutex<()>>,
+    /// The account a "Switch now" stopped Claude Code for and has not
+    /// started it on yet: the worker's next start finishes it.
+    pub switch_to: Option<crate::cli::accounts::SessAccount>,
+    /// The last "Switch now" that answered: to which account, how many had
+    /// answered then, and its answer, for one that waited for it.
+    pub last_switch: Option<(String, u64, Value)>,
+    /// What a "Switch now" stopped before Claude Code starts on the new
+    /// account: the start's notice names it (D391).
+    pub switch_ended: Option<crate::cli::in_use::Ended>,
+    /// Claude Code's sign-in error in a wake whose Chat turn had not come
+    /// yet: that turn fails on it when it comes (D396).
+    pub early_failure: Option<crate::cli::accounts::Failure>,
 }
 
 impl Sess {
@@ -416,6 +498,17 @@ impl Sess {
             prompt_owed: None,
             ready_wait: false,
             restart_held_told: false,
+            move_held_told: None,
+            in_use: Default::default(),
+            switching: 0,
+            stop_tasks: Default::default(),
+            stop_output: false,
+            wake_after_switch: Vec::new(),
+            switch: Default::default(),
+            switch_to: None,
+            last_switch: None,
+            switch_ended: None,
+            early_failure: None,
             term_card: None,
             term_missed: 0,
             dialog_since: None,
@@ -481,6 +574,14 @@ pub struct SavedSession {
         skip_serializing_if = "crate::cli::background::Tracker::is_empty"
     )]
     pub background: crate::cli::background::Tracker,
+    /// The account its Claude Code runs on, and whether its metadata says
+    /// so yet (D390).
+    #[serde(default, skip_serializing_if = "crate::cli::in_use::InUse::is_empty")]
+    pub in_use: crate::cli::in_use::InUse,
+    /// A "Switch now" stopped Claude Code for this account and had not
+    /// started it there yet (`switch.rs`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub switch_to: Option<crate::cli::accounts::SessAccount>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -493,4 +594,187 @@ pub struct SavedChild {
     pub done: bool,
     #[serde(default)]
     pub last_ts: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// provider-claude-code as of 1c3e03b06 (released as 0.9.1): its launch
+    /// record and its decision to resume a session with no flag, copied as
+    /// they were (`sess.rs`; `skip.rs`; `turns.rs`, `ensure_claude_for`),
+    /// with what they read of the turn passed in. Frozen: never changed with
+    /// the code above.
+    mod at_1c3e03b06 {
+        use std::path::PathBuf;
+
+        use serde::Deserialize;
+
+        pub const LAUNCH_VERSION: u32 = 1;
+        const FLAG: &str = "--dangerously-skip-permissions";
+
+        #[derive(Debug, Clone, PartialEq, Deserialize)]
+        pub struct Launch {
+            pub version: u32,
+            pub hooks: bool,
+            pub stream: bool,
+            pub model: Option<String>,
+            pub effort: Option<String>,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            pub config_dir: Option<PathBuf>,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            pub skip_permissions: Option<bool>,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            pub skip_seen: Option<bool>,
+            #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+            pub mode_reset: bool,
+        }
+
+        /// What `ensure_claude_for` read of the turn: `Want`'s fields.
+        pub struct Want {
+            pub model: Option<String>,
+            pub effort: Option<String>,
+            pub skip_permissions: Option<bool>,
+        }
+
+        fn in_args(claude_args: &[String]) -> bool {
+            claude_args.iter().any(|a| a == FLAG)
+        }
+
+        fn runs_skipping(launch: Option<&Launch>, delegated: bool) -> bool {
+            !delegated
+                && launch.is_some_and(|l| l.skip_permissions.or(l.skip_seen).unwrap_or(false))
+        }
+
+        fn wanted(on: bool, delegated: bool, claude_args: &[String]) -> bool {
+            !delegated && (on || in_args(claude_args))
+        }
+
+        fn fits(
+            want: Option<bool>,
+            launch: Option<&Launch>,
+            delegated: bool,
+            claude_args: &[String],
+        ) -> bool {
+            want.is_none_or(|on| {
+                launch.is_none()
+                    || wanted(on, delegated, claude_args) == runs_skipping(launch, delegated)
+            })
+        }
+
+        /// `resume_as_it_was`: true, it ran `bg::start(.., Some(uuid), &[])`
+        /// for a session with a transcript, no flag at all.
+        pub fn resume_as_it_was(
+            launch: Option<Launch>,
+            want: &Want,
+            folder: Option<PathBuf>,
+            wanted: Option<PathBuf>,
+            delegated: bool,
+            claude_args: &[String],
+        ) -> bool {
+            let moving = folder != wanted;
+            let fits_folder = !moving && launch.as_ref().is_some_and(|l| l.config_dir == wanted);
+            let fits_flags = launch.as_ref().is_some_and(|l| {
+                l.version == LAUNCH_VERSION
+                    && want
+                        .model
+                        .as_ref()
+                        .is_none_or(|m| Some(m) == l.model.as_ref())
+                    && want
+                        .effort
+                        .as_ref()
+                        .is_none_or(|e| Some(e) == l.effort.as_ref())
+            });
+            let fits_skip = fits(
+                want.skip_permissions,
+                launch.as_ref(),
+                delegated,
+                claude_args,
+            );
+            let fits_mode = launch.as_ref().is_none_or(|l| !l.mode_reset);
+            fits_flags && fits_folder && fits_skip && fits_mode
+        }
+    }
+
+    // Prevents: a provider rolled back to one from before the mark (0.9.1)
+    // resuming with no flag a session whose daemon forgot it, as it ignores
+    // a field it does not know: Claude Code would run without the worker's
+    // settings or the recorded permission flags (PR #2313 review).
+    #[test]
+    fn a_forgotten_launch_starts_with_every_flag_in_a_provider_from_before_the_mark() {
+        let folder = Some(PathBuf::from("/home/dev/.claude-accounts/work"));
+        let mut launch = Launch {
+            version: LAUNCH_VERSION,
+            hooks: true,
+            stream: true,
+            model: Some("opus".into()),
+            effort: Some("high".into()),
+            config_dir: folder.clone(),
+            skip_permissions: Some(true),
+            skip_seen: None,
+            mode_reset: false,
+        };
+        // What sessions.json holds, read by that provider.
+        let read_there = |launch: &Launch| -> at_1c3e03b06::Launch {
+            serde_json::from_slice(&serde_json::to_vec(launch).unwrap()).unwrap()
+        };
+        // Every turn in the same folder: asking nothing, or what the start
+        // recorded.
+        let turns = [
+            (None, None, None),
+            (None, None, Some(true)),
+            (Some("opus"), Some("high"), None),
+            (Some("opus"), Some("high"), Some(true)),
+        ];
+        let resumes_with_no_flag = |launch: &at_1c3e03b06::Launch| -> Vec<bool> {
+            turns
+                .iter()
+                .map(|(model, effort, skip)| {
+                    let want = at_1c3e03b06::Want {
+                        model: model.map(str::to_string),
+                        effort: effort.map(str::to_string),
+                        skip_permissions: *skip,
+                    };
+                    at_1c3e03b06::resume_as_it_was(
+                        Some(launch.clone()),
+                        &want,
+                        folder.clone(),
+                        folder.clone(),
+                        false,
+                        &[],
+                    )
+                })
+                .collect()
+        };
+        // One a daemon holds: resumed with no flag, by every such turn (the
+        // record is the same version as theirs: a new LAUNCH_VERSION, which
+        // they restart every session for, needs this test seen again).
+        const _: () = assert!(LAUNCH_VERSION == at_1c3e03b06::LAUNCH_VERSION);
+        assert!(
+            resumes_with_no_flag(&read_there(&launch))
+                .iter()
+                .all(|plain| *plain)
+        );
+        launch.forget();
+        assert!(launch.forgotten());
+        let bytes = serde_json::to_vec(&launch).unwrap();
+        let text = String::from_utf8(bytes.clone()).unwrap();
+        assert!(text.contains(r#""version":0"#), "{text}");
+        assert!(!text.contains("forgotten"), "{text}");
+        let there: at_1c3e03b06::Launch = serde_json::from_slice(&bytes).unwrap();
+        assert!(resumes_with_no_flag(&there).iter().all(|plain| !plain));
+        // The rest as it was, for the start with every flag.
+        assert_eq!(
+            (
+                there.model.as_deref(),
+                there.effort.as_deref(),
+                there.skip_permissions,
+                there.config_dir.as_ref()
+            ),
+            (Some("opus"), Some("high"), Some(true), folder.as_ref())
+        );
+        // This provider reads the mark back.
+        let again: Launch = serde_json::from_slice(&bytes).unwrap();
+        assert!(again.forgotten());
+    }
 }

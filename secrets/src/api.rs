@@ -7,8 +7,9 @@
 //!
 //! Value-carrying types, including [`CompareAndSetRequest`], hold values in
 //! [`SecretString`], so their derived `Debug`
-//! prints `[REDACTED]`. Requests ignore unknown fields: the engine stamps
-//! `_caller_worker_id` into every invocation payload.
+//! prints `[REDACTED]`. A request is a JSON object. Its
+//! `_caller_worker_id` is set by this worker from the caller the engine
+//! names, never taken from the sender.
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -101,7 +102,7 @@ pub struct SecretMeta {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fell_back_from: Option<String>,
     /// The worker that created it with `secrets::compare-and-set`; absent
-    /// when it was created with `secrets::set` or `secrets::import`.
+    /// for its own use; absent when it was created for the person.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_by: Option<String>,
 }
@@ -126,7 +127,11 @@ pub struct SetRequest {
     /// Omit to keep the current description; an empty string clears it.
     #[serde(default)]
     pub description: Option<String>,
-    /// Engine-stamped id of the calling connection; any client value is overwritten.
+    /// Proves the call acts for the person: `III_SECRETS_MANAGER_TOKEN`, or the
+    /// content of the file `secrets::status` names in `manager`.
+    #[serde(default, skip_serializing)]
+    pub manager_token: Option<SecretString>,
+    /// Id of the calling connection as the engine names it; any client value is dropped.
     #[serde(rename = "_caller_worker_id", default)]
     #[schemars(skip)]
     pub caller_worker_id: Option<String>,
@@ -145,6 +150,9 @@ pub struct CompareAndSetRequest {
     pub value: SecretString,
     /// Required on creation and must include the caller. Existing grants are preserved.
     pub consumers: Option<Vec<String>>,
+    /// Lets a new secret name other consumers besides the caller.
+    #[serde(default, skip_serializing)]
+    pub manager_token: Option<SecretString>,
     #[serde(rename = "_caller_worker_id", default)]
     #[schemars(skip)]
     pub caller_worker_id: Option<String>,
@@ -164,7 +172,11 @@ pub struct AccessRequest {
     /// variable, whether or not it is set yet).
     #[serde(default)]
     pub store: StoreKind,
-    /// Engine-stamped id of the calling connection; any client value is overwritten.
+    /// Proves the call acts for the person: `III_SECRETS_MANAGER_TOKEN`, or the
+    /// content of the file `secrets::status` names in `manager`.
+    #[serde(default, skip_serializing)]
+    pub manager_token: Option<SecretString>,
+    /// Id of the calling connection as the engine names it; any client value is dropped.
     #[serde(rename = "_caller_worker_id", default)]
     #[schemars(skip)]
     pub caller_worker_id: Option<String>,
@@ -176,7 +188,11 @@ pub struct NameRequest {
     /// `vault` (default) or `env`.
     #[serde(default)]
     pub store: StoreKind,
-    /// Engine-stamped id of the calling connection; any client value is overwritten.
+    /// Proves the call acts for the person: `III_SECRETS_MANAGER_TOKEN`, or the
+    /// content of the file `secrets::status` names in `manager`.
+    #[serde(default, skip_serializing)]
+    pub manager_token: Option<SecretString>,
+    /// Id of the calling connection as the engine names it; any client value is dropped.
     #[serde(rename = "_caller_worker_id", default)]
     #[schemars(skip)]
     pub caller_worker_id: Option<String>,
@@ -206,7 +222,11 @@ pub struct MoveRequest {
     pub name: Option<String>,
     #[serde(default)]
     pub dry_run: bool,
-    /// Engine-stamped id of the calling connection; any client value is overwritten.
+    /// Proves the call acts for the person: `III_SECRETS_MANAGER_TOKEN`, or the
+    /// content of the file `secrets::status` names in `manager`.
+    #[serde(default, skip_serializing)]
+    pub manager_token: Option<SecretString>,
+    /// Id of the calling connection as the engine names it; any client value is dropped.
     #[serde(rename = "_caller_worker_id", default)]
     #[schemars(skip)]
     pub caller_worker_id: Option<String>,
@@ -240,7 +260,7 @@ pub struct ResolveRequest {
     /// `secret://NAME`, `env://NAME`, or a bare `NAME` (the vault).
     #[serde(rename = "ref")]
     pub reference: String,
-    /// Engine-stamped id of the calling connection; any client value is overwritten.
+    /// Id of the calling connection as the engine names it; any client value is dropped.
     #[serde(rename = "_caller_worker_id", default)]
     #[schemars(skip)]
     pub caller_worker_id: Option<String>,
@@ -267,7 +287,11 @@ pub struct ImportRequest {
     /// Omit to keep the current description; an empty string clears it.
     #[serde(default)]
     pub description: Option<String>,
-    /// Engine-stamped id of the calling connection; any client value is overwritten.
+    /// Proves the call acts for the person: `III_SECRETS_MANAGER_TOKEN`, or the
+    /// content of the file `secrets::status` names in `manager`.
+    #[serde(default, skip_serializing)]
+    pub manager_token: Option<SecretString>,
+    /// Id of the calling connection as the engine names it; any client value is dropped.
     #[serde(rename = "_caller_worker_id", default)]
     #[schemars(skip)]
     pub caller_worker_id: Option<String>,
@@ -347,6 +371,18 @@ pub struct StatusResponse {
     /// Name patterns (`*` a wildcard) whose values stay sealed in vault.json
     /// whatever `backend` says; empty when none.
     pub keep_in_vault: Vec<String>,
+    /// Where the token that lets a call change any secret is.
+    pub manager: ManagerInfo,
+}
+
+/// Where the manager token is, never the token itself.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct ManagerInfo {
+    /// `env` when III_SECRETS_MANAGER_TOKEN supplies it, else `file`.
+    pub token_source: KeySourceKind,
+    /// The file that holds it, when `token_source` is `file`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub token_file: Option<String>,
 }
 
 /// Why the master key cannot be used. A `KEY_UNAVAILABLE` error carries the

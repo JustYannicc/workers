@@ -121,6 +121,42 @@ async fn the_first_message_streams_thinking_text_a_tool_call_and_reports_complet
 }
 
 #[tokio::test]
+async fn a_shell_command_that_reports_its_output_only_in_meta_shows_it() {
+    // pi-acp's live frames for one `ls`: a terminal item, then the output and
+    // the exit only in `_meta`.
+    let info = json!({"terminal_info": {"terminal_id": "b1", "cwd": "/work"}});
+    let output = json!({"terminal_output": {"terminal_id": "b1", "data": "a.txt\n"}});
+    let exit = json!({"terminal_exit": {"terminal_id": "b1", "exit_code": 0, "signal": null}});
+    let update = |status: &str, meta: Value| json!({"sessionUpdate": "tool_call_update", "toolCallId": "b1", "status": status, "_meta": meta});
+    let updates = [
+        json!({"sessionUpdate": "tool_call", "toolCallId": "b1", "title": "bash", "kind": "execute",
+               "status": "pending", "content": [{"type": "terminal", "terminalId": "b1"}], "_meta": info}),
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "b1", "title": "ls", "kind": "execute",
+               "status": "in_progress", "locations": []}),
+        update("in_progress", json!({})),
+        update("in_progress", output),
+        update("completed", exit),
+        msg("Done"),
+    ];
+    let script = json!({"prompts": [{"updates": updates, "stop_reason": "end_turn"}]});
+    let s = boot(script, json!({}), fast_run()).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    s.completed("s1", "t1").await;
+
+    let entries = s.host.transcript("s1");
+    let ids: Vec<&str> = entries.iter().map(|e| e["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["e_t1_1_assistant", "e_t1_b1", "e_t1_2_assistant"]);
+    assert_eq!(
+        entries[0]["message"]["content"][0]["arguments"],
+        json!({"title": "ls", "kind": "execute", "locations": [], "progress": "a.txt\n"})
+    );
+    assert_eq!(
+        entries[1]["message"]["content"],
+        json!([{"type": "text", "text": "a.txt\n"}])
+    );
+}
+
+#[tokio::test]
 async fn usage_is_reported_as_progress() {
     // The delay lets the progress report go out while the prompt still runs.
     let script = json!({"prompts": [{"delay_ms": 50, "updates": [usage(10, 1000), msg("ok")]}]});
@@ -494,7 +530,7 @@ async fn not_signed_in_fails_with_the_agents_sign_in_text_until_it_works() {
     let entry = &s.host.transcript("s1")[0]["message"];
     assert_eq!(
         entry["content"],
-        json!([{"type": "text", "text": "Run `fake login` in the terminal"}])
+        json!([{"type": "text", "text": "Sign in from Settings › Harnesses in the ADE (Run `fake login` in the terminal)"}])
     );
     assert_eq!(entry["stop_reason"], "error");
     assert_eq!(state(&s).await, "sign_in");
@@ -522,9 +558,14 @@ async fn a_sign_in_failure_names_the_agents_terminal_command() {
     let described = s.host.invoke("acp-fake::harness::describe", json!({}));
     let detail = described.await.unwrap()["detail"].clone();
     let entry = s.host.transcript("s1")[0]["message"].clone();
+    let run = if cfg!(unix) {
+        "Sign in from Settings › Harnesses in the ADE, or run `"
+    } else {
+        "Run `"
+    };
     for text in [&entry["content"][0]["text"], &detail] {
         let text = text.as_str().unwrap_or_default();
-        assert!(text.starts_with("Run `"), "text: {text}");
+        assert!(text.starts_with(run), "text: {text}");
         assert!(
             text.ends_with(" --cli login` in a terminal"),
             "text: {text}"
@@ -677,11 +718,11 @@ async fn the_first_prompt_of_a_new_session_carries_the_iii_note() {
         "iii call compose::operation operation_id=<id>",
         "iii observe <function::id> --once --timeout-ms <ms>",
         "If your `iii` has no `observe` command, poll with a pause instead.",
-        "call `harness::spawn` with `task`, `model` and `parent_session_id` set to `$III_SESSION_ID`",
+        "call `harness::spawn` with `task`, `model`, `parent_session_id` set to `$III_SESSION_ID` and `display` `{\"name\": \"<two or three words>\"}`",
         "`function_id` `session::on-status-changed` and `filters` `{\"input.session_id\": {\"$eq\": \"<that session>\"}, \"input.previous_status\": {\"$eq\": \"working\"}, \"input.status\": {\"$in\": [\"done\", \"error\"]}}`",
         "when its `report` is `all`",
-        "arm the observe below now",
-        "and `expects_wake` is false; otherwise observe the same way again",
+        "observe it as below now",
+        "and `observing` is false; otherwise observe the same way again",
         "iii call harness::status session_id=<that session> verbose=true",
         "a failed turn's reason is in `result_error` and `failure`",
         "use it and remove the observer as below",

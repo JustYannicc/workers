@@ -1,9 +1,10 @@
-//! Who may resolve a value, and who may change one.
+//! Who may resolve a value, and whose secret it is.
 //!
-//! The engine overwrites `_caller_worker_id` on every invocation with the id
-//! of the connection that made it, so a caller cannot claim another worker's
-//! identity. That id maps to a worker name through `engine::workers::list`
-//! (cached; refreshed on a miss, since a new connection means a new id). A
+//! The engine names the connection that made a call in the invocation's
+//! `caller`, outside the payload, so a caller cannot claim another worker's
+//! identity; an id in the payload itself is ignored. The connection's id maps
+//! to a worker name through `engine::workers::list` (cached; refreshed on a
+//! miss, since a new connection means a new id). A
 //! caller registered in another namespace than this worker never matches: a
 //! second Compose project on the same engine with its own `llm-router` does
 //! not get this project's keys.
@@ -14,7 +15,6 @@ use iii_sdk::{CallRequest, IIIClient};
 use serde_json::{Value, json};
 use tokio::sync::RwLock;
 
-use crate::config::default_managers;
 use crate::error::{SecretsError, codes};
 
 const WORKERS_LIST: &str = "engine::workers::list";
@@ -31,14 +31,8 @@ pub fn is_authorized(consumers: &[String], caller: Option<&str>) -> bool {
     }
 }
 
-/// What `managers` may hold besides worker names: a connection the engine
-/// stamps an id for but does not list as a worker. The Console's page is
-/// one: it calls through ADE's proxy with the browser SDK, which registers
-/// no worker name (iii 0.27).
-pub const UNLISTED: &str = "(unlisted)";
-
-/// Whether `name` matches a `managers` entry: exactly, or with `*` standing
-/// for any run of characters (`iii-cli:*` for the CLI's connections).
+/// Whether `name` matches `pattern`: exactly, or with `*` standing for any
+/// run of characters. For the configuration's `keep_in_vault`.
 pub fn name_matches(pattern: &str, name: &str) -> bool {
     if !pattern.contains('*') {
         return pattern == name;
@@ -58,27 +52,8 @@ pub fn name_matches(pattern: &str, name: &str) -> bool {
     true
 }
 
-/// Who called, as far as the engine says: a worker by its name, a
-/// connection it stamped but lists as no worker, or neither (no id, or a
-/// worker of another namespace).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Caller {
-    Named(String),
-    Unlisted,
-    Unknown,
-}
-
-impl Caller {
-    pub fn name(&self) -> Option<&str> {
-        match self {
-            Self::Named(name) => Some(name),
-            _ => None,
-        }
-    }
-}
-
-/// Whether `caller` is a secret's only consumer: a worker that is not a
-/// manager may delete such a secret, and no other.
+/// Whether `caller` is a secret's only consumer: without the manager token
+/// ([`crate::manager`]), a worker may delete such a secret and no other.
 pub fn sole_consumer(consumers: &[String], caller: Option<&str>) -> bool {
     consumers.len() == 1 && is_authorized(consumers, caller)
 }
@@ -129,13 +104,11 @@ pub fn authorized_name<'a>(identity: &'a WorkerIdentity, own_namespace: &str) ->
     }
 }
 
-/// id → identity cache over `engine::workers::list`, and the configured
-/// managers: the workers that may change any secret.
+/// id → identity cache over `engine::workers::list`.
 pub struct CallerDirectory {
     iii: Arc<IIIClient>,
     own_namespace: String,
     cache: RwLock<HashMap<String, WorkerIdentity>>,
-    managers: std::sync::RwLock<Vec<String>>,
 }
 
 impl CallerDirectory {
@@ -148,33 +121,6 @@ impl CallerDirectory {
             iii,
             own_namespace,
             cache: RwLock::new(HashMap::new()),
-            managers: std::sync::RwLock::new(default_managers()),
-        }
-    }
-
-    /// Replace the managers with the configuration's list.
-    pub fn set_managers(&self, managers: Vec<String>) {
-        *self.managers.write().unwrap_or_else(|p| p.into_inner()) = managers;
-    }
-
-    /// Whether `caller` (a worker name, `None` when unidentified) is a manager.
-    pub fn is_manager(&self, caller: Option<&str>) -> bool {
-        match caller {
-            Some(name) if !name.is_empty() => self.manages(&Caller::Named(name.to_owned())),
-            _ => false,
-        }
-    }
-
-    /// Whether `caller` is a manager: a worker whose name a `managers` entry
-    /// matches, or an unlisted connection when `managers` holds [`UNLISTED`].
-    pub fn manages(&self, caller: &Caller) -> bool {
-        let managers = self.managers.read().unwrap_or_else(|p| p.into_inner());
-        match caller {
-            Caller::Named(name) => managers
-                .iter()
-                .any(|entry| entry != UNLISTED && name_matches(entry, name)),
-            Caller::Unlisted => managers.iter().any(|entry| entry == UNLISTED),
-            Caller::Unknown => false,
         }
     }
 
@@ -185,26 +131,11 @@ impl CallerDirectory {
         &self,
         caller_worker_id: Option<&str>,
     ) -> Result<Option<String>, SecretsError> {
-        Ok(self
-            .identify(caller_worker_id)
-            .await?
-            .name()
-            .map(str::to_owned))
-    }
-
-    /// Who called: see [`Caller`]. An id that is no listed worker is
-    /// [`Caller::Unlisted`] only after a fresh listing, never from the cache.
-    pub async fn identify(&self, caller_worker_id: Option<&str>) -> Result<Caller, SecretsError> {
         let Some(id) = caller_worker_id.map(str::trim).filter(|id| !id.is_empty()) else {
-            return Ok(Caller::Unknown);
-        };
-        let named = |identity: &WorkerIdentity| match authorized_name(identity, &self.own_namespace)
-        {
-            Some(name) => Caller::Named(name.to_owned()),
-            None => Caller::Unknown,
+            return Ok(None);
         };
         if let Some(identity) = self.cache.read().await.get(id) {
-            return Ok(named(identity));
+            return Ok(authorized_name(identity, &self.own_namespace).map(str::to_owned));
         }
         let list = self
             .iii
@@ -223,9 +154,12 @@ impl CallerDirectory {
             })?;
         // Replacing (not merging) the map also forgets disconnected workers.
         let workers = parse_workers(&list);
-        let caller = workers.get(id).map_or(Caller::Unlisted, named);
+        let name = workers
+            .get(id)
+            .and_then(|identity| authorized_name(identity, &self.own_namespace))
+            .map(str::to_owned);
         *self.cache.write().await = workers;
-        Ok(caller)
+        Ok(name)
     }
 }
 
@@ -268,41 +202,22 @@ mod tests {
     }
 
     #[test]
-    fn manager_entries_match_names_exactly_or_by_pattern() {
+    fn patterns_match_exactly_or_by_star() {
         for (pattern, name, matches) in [
-            ("ade", "ade", true),
-            ("ade", "ade2", false),
-            ("iii-cli:*", "iii-cli:call", true),
-            ("iii-cli:*", "iii-cli:", true),
-            ("iii-cli:*", "iii-cli", false),
-            ("iii-cli:*", "xiii-cli:call", false),
-            ("*:call", "iii-cli:call", true),
+            ("OP_TOKEN", "OP_TOKEN", true),
+            ("OP_TOKEN", "OP_TOKEN2", false),
+            ("OP_*", "OP_TOKEN", true),
+            ("OP_*", "OP_", true),
+            ("OP_*", "OP", false),
+            ("OP_*", "XOP_TOKEN", false),
+            ("*_KEY", "A_KEY", true),
             ("a*b*c", "abc", true),
             ("a*b*c", "axxbyyc", true),
             ("a*b*c", "acb", false),
             ("*", "anything", true),
-            (UNLISTED, "(unlisted)", true),
         ] {
             assert_eq!(name_matches(pattern, name), matches, "{pattern} ~ {name}");
         }
-    }
-
-    #[tokio::test]
-    async fn an_unlisted_connection_manages_only_when_managers_say_so() {
-        let directory = CallerDirectory::new(Arc::new(IIIClient::new("ws://127.0.0.1:9")));
-        assert!(directory.manages(&Caller::Named("ade".into())));
-        assert!(!directory.manages(&Caller::Unlisted));
-        assert!(!directory.manages(&Caller::Unknown));
-        directory.set_managers(names(&["ade", UNLISTED, "iii-cli:*", "connect"]));
-        assert!(directory.manages(&Caller::Unlisted));
-        assert!(directory.manages(&Caller::Named("iii-cli:call".into())));
-        assert!(directory.manages(&Caller::Named("connect".into())));
-        // The entry names no worker: a worker that calls itself that is not a manager.
-        assert!(!directory.manages(&Caller::Named(UNLISTED.into())));
-        assert!(!directory.manages(&Caller::Named("todoist".into())));
-        assert!(!directory.manages(&Caller::Unknown));
-        assert!(directory.is_manager(Some("iii-cli:call")));
-        assert!(!directory.is_manager(None));
     }
 
     #[test]

@@ -12,10 +12,6 @@ pub const CONFIG_NAME: &str = "Secrets";
 pub const CONFIG_DESCRIPTION: &str = "Where the vault, key and env file live.";
 pub const DEFAULT_DATA_DIR: &str = "data/secrets";
 pub const DEFAULT_ENV_FILE: &str = ".env";
-/// The console, acting for the person.
-pub fn default_managers() -> Vec<String> {
-    vec!["ade".to_owned()]
-}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
@@ -39,11 +35,6 @@ pub struct SecretsConfig {
     /// secret the backend itself needs, such as its own token's key.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keep_in_vault: Vec<String>,
-    /// Worker names that may create, set, share, import and delete any
-    /// secret. Any other worker writes its own with secrets::compare-and-set
-    /// (itself the only consumer of a new one), and may delete a vault secret
-    /// it is the only consumer of.
-    pub managers: Vec<String>,
 }
 
 impl Default for SecretsConfig {
@@ -54,7 +45,6 @@ impl Default for SecretsConfig {
             env_file: DEFAULT_ENV_FILE.to_owned(),
             backend: None,
             keep_in_vault: Vec::new(),
-            managers: default_managers(),
         }
     }
 }
@@ -105,8 +95,6 @@ impl SecretsConfig {
         if let Some(backend) = &config.backend {
             backend.target()?;
         }
-        config.managers = crate::names::normalize_consumers(config.managers)
-            .map_err(|_| "managers must be worker names".to_owned())?;
         Ok(config)
     }
 
@@ -136,7 +124,7 @@ mod tests {
     fn defaults_match_the_manifest() {
         assert_eq!(
             SecretsConfig::default().to_json(),
-            json!({"data_dir":"data/secrets","key_file":null,"env_file":".env","managers":["ade"]})
+            json!({"data_dir":"data/secrets","key_file":null,"env_file":".env"})
         );
     }
 
@@ -218,15 +206,12 @@ mod tests {
         assert!(SecretsConfig::schema()["properties"]["keep_in_vault"].is_object());
     }
 
+    /// A list a fork of 0.2.6 stored is read past: names decide nothing now.
     #[test]
-    fn managers_default_to_the_console_and_are_trimmed() {
-        let config = SecretsConfig::from_json(&json!({})).unwrap();
-        assert_eq!(config.managers, ["ade"]);
-        let config = SecretsConfig::from_json(&json!({"managers":[" ade ","","connect"]})).unwrap();
-        assert_eq!(config.managers, ["ade", "connect"]);
-        let config = SecretsConfig::from_json(&json!({"managers":[]})).unwrap();
-        assert!(config.managers.is_empty());
-        assert!(SecretsConfig::from_json(&json!({"managers":"ade"})).is_err());
+    fn a_stored_managers_list_is_ignored() {
+        let config = SecretsConfig::from_json(&json!({"managers":["ade","connect"]})).unwrap();
+        assert_eq!(config, SecretsConfig::default());
+        assert!(config.to_json().get("managers").is_none());
     }
 
     #[test]
@@ -235,6 +220,5 @@ mod tests {
         assert!(schema["properties"]["data_dir"].is_object());
         assert!(schema["properties"]["key_file"].is_object());
         assert!(schema["properties"]["env_file"].is_object());
-        assert!(schema["properties"]["managers"].is_object());
     }
 }

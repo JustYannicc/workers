@@ -74,7 +74,7 @@ pub struct SecretRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_resolved_by: Option<String>,
     /// The worker that created it with `secrets::compare-and-set`; absent
-    /// when it was created with `secrets::set` or `secrets::import`.
+    /// for its own use; absent when it was created for the person.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_by: Option<String>,
     /// `names::mask` of the value.

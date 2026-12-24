@@ -7,7 +7,7 @@ use std::future::Future;
 use std::sync::Arc;
 
 use iii_sdk::errors::Error;
-use iii_sdk::{IIIClient, RegisterFunction};
+use iii_sdk::{IIIClient, InvocationCtx, RegisterFunction};
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -24,15 +24,22 @@ use crate::detect::{Detector, SourceKind};
 use crate::envwatch::EnvWatch;
 use crate::error::{SecretsError, codes};
 use crate::events::{self, ChangedEvent};
+use crate::manager::ManagerToken;
 use crate::names::{parse_reference, validate_name};
+use crate::secret::SecretString;
 use crate::store::{MoveOutcome, Store, validate_detect_names};
 use crate::vault::SecretRecord;
+
+/// Where the request types read the caller's connection id.
+const CALLER_FIELD: &str = "_caller_worker_id";
 
 /// Everything a handler needs.
 pub struct Ctx {
     pub iii: Arc<IIIClient>,
     pub store: Arc<Store>,
     pub callers: CallerDirectory,
+    /// What lets a call change any secret.
+    pub manager: ManagerToken,
     pub detector: Detector,
     /// Follows the env file the store reads; replaced when the configuration
     /// points it elsewhere ([`crate::envwatch::follow`]).
@@ -48,49 +55,38 @@ impl Ctx {
         }
     }
 
-    /// The caller's worker name, as the engine-stamped id names it (never the
-    /// request), and whether it is one of the configuration's managers.
-    async fn caller(
-        &self,
-        caller_worker_id: Option<&str>,
-    ) -> Result<(Option<String>, bool), SecretsError> {
-        let caller = self.callers.identify(caller_worker_id).await?;
-        let manager = self.callers.manages(&caller);
-        Ok((caller.name().map(str::to_owned), manager))
-    }
-
     /// Creating, sharing, importing and writing a secret with `secrets::set`
-    /// are the managers'. A worker writes its own secrets with
+    /// take the manager token. A worker writes its own secrets with
     /// `secrets::compare-and-set`; otherwise it could add itself to a
     /// secret's consumers and resolve it, or give a consumer a value of its
     /// choosing.
     async fn manager_only(
         &self,
+        token: Option<&SecretString>,
         caller_worker_id: Option<&str>,
         what: &str,
     ) -> Result<(), SecretsError> {
-        match self.caller(caller_worker_id).await? {
-            (_, true) => Ok(()),
-            (caller, false) => Err(refused(caller.as_deref(), what)),
+        if self.manager.proves(token)? {
+            return Ok(());
         }
+        // The name only words the message, so a failed lookup is no reason
+        // to answer anything but the refusal.
+        let caller = self.callers.name_of(caller_worker_id).await.ok().flatten();
+        Err(self.refused(caller.as_deref(), what))
     }
 
-    /// Under the vault lock: a manager may not write into or share a secret
-    /// a worker that is not a manager created. That worker would be its
-    /// consumer, and could have taken the name before the person stored a
-    /// key under it.
-    fn not_worker_created(
-        &self,
-    ) -> impl Fn(Option<&SecretRecord>) -> Result<(), SecretsError> + Send + Sync + '_ {
-        move |record| match record.and_then(|record| record.created_by.as_deref()) {
-            Some(creator) if !self.callers.is_manager(Some(creator)) => Err(SecretsError::new(
-                codes::SECRET_FORBIDDEN,
-                format!(
-                    "worker `{creator}` created this secret and is its consumer; delete it first, or use another name"
-                ),
-            )),
-            _ => Ok(()),
-        }
+    fn refused(&self, caller: Option<&str>, what: &str) -> SecretsError {
+        let who = caller.map_or_else(
+            || "this caller".to_owned(),
+            |name| format!("worker `{name}`"),
+        );
+        SecretsError::new(
+            codes::SECRET_FORBIDDEN,
+            format!(
+                "{who} may not {what} without the manager token ({}). A worker writes its own secrets with secrets::compare-and-set",
+                self.manager.hint()
+            ),
+        )
     }
 
     /// Log one change and call `secrets::on-changed` with it.
@@ -100,17 +96,19 @@ impl Ctx {
     }
 }
 
-fn refused(caller: Option<&str>, what: &str) -> SecretsError {
-    let who = caller.map_or_else(
-        || "an unidentified caller".to_owned(),
-        |name| format!("worker `{name}`"),
-    );
-    SecretsError::new(
-        codes::SECRET_FORBIDDEN,
-        format!(
-            "{who} may not {what}: only the secrets configuration's managers may; a worker writes its own secrets with secrets::compare-and-set"
-        ),
-    )
+/// Under the vault lock: nobody writes into, or shares, a secret a worker
+/// created for its own use. That worker is its consumer, and could have taken
+/// the name before the person stored a key under it.
+fn not_worker_created(record: Option<&SecretRecord>) -> Result<(), SecretsError> {
+    match record.and_then(|record| record.created_by.as_deref()) {
+        Some(creator) => Err(SecretsError::new(
+            codes::SECRET_FORBIDDEN,
+            format!(
+                "worker `{creator}` created this secret and is its consumer; delete it first, or use another name"
+            ),
+        )),
+        None => Ok(()),
+    }
 }
 
 /// Register `secrets::on-changed` and every function.
@@ -125,7 +123,7 @@ pub fn register(ctx: &Arc<Ctx>) {
     register_fn::<CompareAndSetRequest, CompareAndSetResponse, _, _>(
         ctx,
         ids::COMPARE_AND_SET,
-        "Atomically replace a vault secret if its value matches expected; null expects absence. Only an authorized consumer may update; creation requires the calling worker as the only consumer (a manager may name others). Existing consumers are preserved. Returns only swapped, never a value.",
+        "Atomically replace a vault secret if its value matches expected; null expects absence. Only an authorized consumer may update; creation requires the calling worker as the only consumer (others take the manager token). Existing consumers are preserved. Returns only swapped, never a value.",
         compare_and_set,
     );
     register_fn::<AccessRequest, SecretMeta, _, _>(
@@ -143,7 +141,7 @@ pub fn register(ctx: &Arc<Ctx>) {
     register_fn::<MoveRequest, MoveResponse, _, _>(
         ctx,
         ids::MOVE_TO_BACKEND,
-        "Managers only. Without name, or with dry_run, list the vault secrets whose value is still in vault.json. With name, move that secret's value to the configured backend worker: it is put there, read back and compared, and only then does the record point at it, with the same name and readers; the copy in vault.json goes. One secret per call; one the backend already keeps is skipped. Never a value.",
+        "Takes the manager token. Without name, or with dry_run, list the vault secrets whose value is still in vault.json. With name, move that secret's value to the configured backend worker: it is put there, read back and compared, and only then does the record point at it, with the same name and readers; the copy in vault.json goes. One secret per call; one the backend already keeps is skipped. Never a value.",
         move_to_backend,
     );
     register_fn::<BackendReferencesRequest, BackendReferencesResponse, _, _>(
@@ -207,6 +205,7 @@ fn register_fn<Req, Resp, F, Fut>(
         let ctx = shared.clone();
         let handler = handler.clone();
         async move {
+            let payload = with_caller(payload, iii_sdk::current_invocation().as_ref());
             let request = parse_request::<Req>(payload)?;
             match handler(ctx, request).await {
                 Ok(response) => Ok::<Resp, Error>(response),
@@ -235,12 +234,36 @@ pub fn schema<T: JsonSchema>() -> Value {
     serde_json::to_value(schemars::schema_for!(T)).expect("schema serializes")
 }
 
+/// `payload` with `_caller_worker_id` set to the connection the engine says
+/// made the call, which travels outside the payload, or without the field when
+/// the engine names none: an id in the payload is never believed.
+///
+/// An activation names no caller. An observer chose this function as its
+/// target, and on a call through one the engine reports the host's connection:
+/// taking that would lend the host's rights to whoever placed the observer.
+fn with_caller(mut payload: Value, invocation: Option<&InvocationCtx>) -> Value {
+    if let Value::Object(fields) = &mut payload {
+        fields.remove(CALLER_FIELD);
+        let id = invocation
+            .filter(|invocation| invocation.activation.is_none())
+            .and_then(|invocation| invocation.caller.as_ref()?.worker_id.clone());
+        if let Some(id) = id {
+            fields.insert(CALLER_FIELD.to_owned(), Value::String(id));
+        }
+    }
+    payload
+}
+
 /// Deserialize without quoting the input back: only a missing field is
 /// named, every other mismatch gets the same fixed message.
+///
+/// Only an object is a request, or nothing at all. serde also reads a struct
+/// from an array, where [`with_caller`] has no field to set.
 pub fn parse_request<T: DeserializeOwned>(payload: Value) -> Result<T, SecretsError> {
     let payload = match payload {
         Value::Null => Value::Object(Default::default()),
-        payload => payload,
+        payload @ Value::Object(_) => payload,
+        _ => return Err(SecretsError::invalid_request("request must be an object")),
     };
     serde_json::from_value(payload).map_err(|error| {
         let text = error.to_string();
@@ -256,8 +279,12 @@ pub fn parse_request<T: DeserializeOwned>(payload: Value) -> Result<T, SecretsEr
 }
 
 async fn set(ctx: Arc<Ctx>, request: SetRequest) -> Result<SecretMeta, SecretsError> {
-    ctx.manager_only(request.caller_worker_id.as_deref(), "set a secret")
-        .await?;
+    ctx.manager_only(
+        request.manager_token.as_ref(),
+        request.caller_worker_id.as_deref(),
+        "set a secret",
+    )
+    .await?;
     let (meta, event) = match request.store {
         StoreKind::Vault => {
             ctx.store
@@ -266,7 +293,7 @@ async fn set(ctx: Arc<Ctx>, request: SetRequest) -> Result<SecretMeta, SecretsEr
                     &request.value,
                     request.consumers,
                     request.description,
-                    &ctx.not_worker_created(),
+                    &not_worker_created,
                 )
                 .await?
         }
@@ -292,7 +319,11 @@ async fn compare_and_set(
     // A worker-backed swap's budget counts from here, the caller lookup
     // included.
     let started = std::time::Instant::now();
-    let (caller, manager) = ctx.caller(request.caller_worker_id.as_deref()).await?;
+    let manager = ctx.manager.proves(request.manager_token.as_ref())?;
+    let caller = ctx
+        .callers
+        .name_of(request.caller_worker_id.as_deref())
+        .await?;
     let event = ctx
         .store
         .compare_and_set_checked(
@@ -314,8 +345,12 @@ async fn compare_and_set(
 }
 
 async fn access(ctx: Arc<Ctx>, request: AccessRequest) -> Result<SecretMeta, SecretsError> {
-    ctx.manager_only(request.caller_worker_id.as_deref(), "share a secret")
-        .await?;
+    ctx.manager_only(
+        request.manager_token.as_ref(),
+        request.caller_worker_id.as_deref(),
+        "share a secret",
+    )
+    .await?;
     // Taking consumers away is always the person's to do, even from a secret
     // a worker created; adding any is not.
     let narrows = |record: Option<&SecretRecord>| {
@@ -327,13 +362,12 @@ async fn access(ctx: Arc<Ctx>, request: AccessRequest) -> Result<SecretMeta, Sec
     };
     let (meta, event) = match request.store {
         StoreKind::Vault => {
-            let check = ctx.not_worker_created();
             ctx.store
                 .access_checked(&request.name, request.consumers.clone(), |record| {
                     if narrows(record) {
                         Ok(())
                     } else {
-                        check(record)
+                        not_worker_created(record)
                     }
                 })
                 .await?
@@ -349,16 +383,23 @@ async fn access(ctx: Arc<Ctx>, request: AccessRequest) -> Result<SecretMeta, Sec
 }
 
 async fn delete(ctx: Arc<Ctx>, request: NameRequest) -> Result<DeleteResponse, SecretsError> {
-    // A worker that is not a manager may delete a vault secret it is the
-    // only consumer of, as it is under the vault lock.
-    let (caller, manager) = ctx.caller(request.caller_worker_id.as_deref()).await?;
+    let manager = ctx.manager.proves(request.manager_token.as_ref())?;
+    // Without the token, a worker may delete a vault secret it is the only
+    // consumer of, as it is under the vault lock.
+    let caller = if manager {
+        None
+    } else {
+        ctx.callers
+            .name_of(request.caller_worker_id.as_deref())
+            .await?
+    };
     let event = match request.store {
         StoreKind::Vault if manager => ctx.store.delete(&request.name).await?,
         StoreKind::Vault => {
             ctx.store
                 .delete_checked(&request.name, |record| match record {
                     Some(record) if sole_consumer(&record.consumers, caller.as_deref()) => Ok(()),
-                    _ => Err(refused(
+                    _ => Err(ctx.refused(
                         caller.as_deref(),
                         "delete a secret it is not the only consumer of",
                     )),
@@ -366,7 +407,7 @@ async fn delete(ctx: Arc<Ctx>, request: NameRequest) -> Result<DeleteResponse, S
                 .await?
         }
         StoreKind::Env if manager => ctx.store.delete_env(&request.name).await?,
-        StoreKind::Env => return Err(refused(caller.as_deref(), "stop sharing a variable")),
+        StoreKind::Env => return Err(ctx.refused(caller.as_deref(), "stop sharing a variable")),
     };
     if let Some(event) = &event {
         ctx.changed(event);
@@ -381,6 +422,7 @@ async fn move_to_backend(
     request: MoveRequest,
 ) -> Result<MoveResponse, SecretsError> {
     ctx.manager_only(
+        request.manager_token.as_ref(),
         request.caller_worker_id.as_deref(),
         "move a secret to the backend",
     )
@@ -481,8 +523,12 @@ async fn detect(ctx: Arc<Ctx>, request: DetectRequest) -> Result<DetectResponse,
 }
 
 async fn import(ctx: Arc<Ctx>, request: ImportRequest) -> Result<SecretMeta, SecretsError> {
-    ctx.manager_only(request.caller_worker_id.as_deref(), "import a secret")
-        .await?;
+    ctx.manager_only(
+        request.manager_token.as_ref(),
+        request.caller_worker_id.as_deref(),
+        "import a secret",
+    )
+    .await?;
     validate_name(&request.name)?;
     let names = [request.name.clone()];
     let found = ctx
@@ -513,7 +559,7 @@ async fn import(ctx: Arc<Ctx>, request: ImportRequest) -> Result<SecretMeta, Sec
                     &found.value,
                     request.consumers,
                     request.description,
-                    &ctx.not_worker_created(),
+                    &not_worker_created,
                 )
                 .await?
         }
@@ -539,12 +585,17 @@ async fn import(ctx: Arc<Ctx>, request: ImportRequest) -> Result<SecretMeta, Sec
 }
 
 async fn status(ctx: Arc<Ctx>, _: EmptyRequest) -> Result<StatusResponse, SecretsError> {
-    ctx.store.status().await
+    // The answer names the token's file, so the file must be there: it may
+    // have been deleted to replace the token. A failure is reported by the
+    // call that needs it.
+    let _ = ctx.manager.current();
+    ctx.store.status(ctx.manager.info()).await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use iii_sdk::{Activation, Caller};
     use serde_json::json;
 
     #[test]
@@ -559,5 +610,62 @@ mod tests {
             .unwrap_err();
         assert!(!error.message.contains("sk-live-pasted"), "{error}");
         parse_request::<EmptyRequest>(Value::Null).unwrap();
+    }
+
+    #[test]
+    fn only_an_object_is_a_request() {
+        fn refused<T: DeserializeOwned>() {
+            for payload in [json!([]), json!(["A"]), json!("A"), json!(1), json!(true)] {
+                let error = parse_request::<T>(payload).err().unwrap();
+                assert_eq!(error.code, codes::INVALID_REQUEST);
+                assert_eq!(error.message, "request must be an object");
+            }
+        }
+        refused::<ResolveRequest>();
+        refused::<CompareAndSetRequest>();
+        refused::<SetRequest>();
+        refused::<AccessRequest>();
+        refused::<NameRequest>();
+        refused::<ImportRequest>();
+        refused::<DetectRequest>();
+        refused::<EmptyRequest>();
+    }
+
+    #[test]
+    fn the_caller_is_the_one_the_engine_names_outside_the_payload() {
+        let invocation = |worker_id: Option<&str>, activation| InvocationCtx {
+            function_id: ids::RESOLVE.into(),
+            invocation_id: "i-1".into(),
+            caller: Some(Caller {
+                worker_id: worker_id.map(str::to_owned),
+                ..Caller::default()
+            }),
+            activation,
+            observe_depth: 0,
+            metadata: None,
+            traceparent: None,
+            baggage: None,
+        };
+        let caller = |invocation: Option<InvocationCtx>| {
+            let sent = json!({"ref":"secret://A","_caller_worker_id":"sent"});
+            let payload = with_caller(sent, invocation.as_ref());
+            parse_request::<ResolveRequest>(payload)
+                .unwrap()
+                .caller_worker_id
+        };
+        assert_eq!(
+            caller(Some(invocation(Some("w-1"), None))).as_deref(),
+            Some("w-1")
+        );
+        assert_eq!(caller(Some(invocation(None, None))), None);
+        assert_eq!(caller(None), None);
+        let activation = Activation {
+            observer_id: "o-1".into(),
+            activation_id: None,
+        };
+        assert_eq!(
+            caller(Some(invocation(Some("host"), Some(activation)))),
+            None
+        );
     }
 }

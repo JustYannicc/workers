@@ -310,7 +310,7 @@ pub async fn pre_generate(
     input: PreGenerateInput,
     observed: bool,
 ) -> Result<HookResponse, Error> {
-    let cfg = deps.config().await;
+    let cfg = deps.capture_config().await;
     if input.session_id.is_empty() {
         return Ok(HookResponse::pass());
     }
@@ -1653,7 +1653,7 @@ pub async fn turn_completed(
     deps: &Arc<Deps>,
     input: TurnCompletedInput,
 ) -> Result<AckResponse, Error> {
-    let cfg = deps.config().await;
+    let cfg = deps.capture_config().await;
     // The bank the turn was injected with; forgotten either way.
     let bank = input
         .turn_id
@@ -1712,8 +1712,9 @@ fn is_sub_agent(parent: Option<&Value>, parent_session_id: Option<&str>) -> bool
 /// which the next turn's pass would otherwise sweep into ITS bank — is
 /// extracted into the bank it was injected with (`bank`: what the hook
 /// recorded, `None` when this process never saw the turn). A turn that ran
-/// without memory, or with extraction off (`enabled` false: turned back
-/// on, it never reads what was said meanwhile), only steps the cursor past
+/// without memory, or with extraction off or held by local-only mode
+/// (`enabled` false: turned back on, it never reads what was said meanwhile),
+/// only steps the cursor past
 /// itself, which needs its end, or the skip could swallow the next turn too.
 pub(crate) fn plan_extraction(
     input: &TurnCompletedInput,
@@ -1830,9 +1831,16 @@ const RECALL_HINT: &str = "The recalled memories are only the closest matches to
      message, not the whole bank: if the task needs something they miss and `memory::recall` is \
      available to you, call it with a sharper query.";
 
+/// What extraction left out is still in the conversation it was said in. Not
+/// for a scripted or automation run: [`crate::scope::own_bank`] refuses it.
+const PAST_HINT: &str = "If the user points at something said before and recall does not have \
+     it, search this bank's past conversations with `memory::conversations`, if it is available \
+     to you, before you answer that you do not know: 2 or 3 distinctive words, as every word \
+     must match.";
+
 /// Extraction reads only user and assistant messages, so a finding seen only
-/// in tool output is lost unless the agent notes it.
-const NOTE_HINT: &str = "One exception: extraction reads your messages, not tool output. If \
+/// in a function result is lost unless the agent notes it.
+const NOTE_HINT: &str = "One exception: extraction reads your messages, not function results. If \
      `memory::save` is available to you and you verified a finding that a later session would \
      need and that you do not state in your messages (the cause of a failing command, for \
      example), save it as one self-contained sentence with no secret in it. Most turns need no \
@@ -1853,9 +1861,9 @@ pub(crate) fn ambient_header(bank_name: &str, capture: Capture) -> String {
         format!(
             "Memory is automatic here: durable memories and preferences from this conversation \
              are extracted and saved after each turn, and relevant memories are provided to you \
-             when they exist. {RECALL_HINT} Later sessions in this bank start with only what is \
-             recalled from it. When the user asks you to remember something, acknowledge it — no \
-             save call is needed."
+             when they exist. {RECALL_HINT} {PAST_HINT} Later sessions in this bank start with \
+             only what is recalled from it. When the user asks you to remember something, \
+             acknowledge it — no save call is needed."
         )
     };
     let body = match capture {
@@ -1863,9 +1871,9 @@ pub(crate) fn ambient_header(bank_name: &str, capture: Capture) -> String {
         Capture::Noted => format!("{} {NOTE_HINT}", extracted()),
         Capture::Save => format!(
             "Relevant memories are provided to you when they exist, but nothing from this \
-             conversation is captured automatically. {RECALL_HINT} Later sessions in this bank \
-             start with only what is recalled from it: if `memory::save` is available to you, \
-             save what one would need with it."
+             conversation is captured automatically. {RECALL_HINT} {PAST_HINT} Later sessions in \
+             this bank start with only what is recalled from it: if `memory::save` is available \
+             to you, save what one would need with it."
         ),
         Capture::Scripted => format!(
             "Relevant memories are provided to you when they exist, but nothing from this \
@@ -2522,6 +2530,13 @@ mod tests {
             "no save call is needed",
         ] {
             assert!(noted.contains(promise), "missing: {promise}");
+        }
+        // Only a turn `memory::conversations` answers is told of it.
+        for header in [&captured, &noted, &save] {
+            assert!(header.contains("`memory::conversations`"), "{header}");
+        }
+        for header in [&scripted, &automation] {
+            assert!(!header.contains("memory::conversations"), "{header}");
         }
     }
 

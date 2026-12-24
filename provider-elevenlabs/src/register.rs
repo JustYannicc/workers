@@ -35,11 +35,13 @@ pub fn declaration() -> ProviderDeclaration {
         // Listing gates the router's refresh-on-config-change call, which
         // must fire so the live voices' models appear as soon as a key lands.
         supports_model_listing: Some(true),
+        supports_voice_listing: None,
         // Speech only: no chat model to start with.
         default_models: None,
         default_thinking_level: None,
         context_overflow_hint: None,
         credential_optional: None,
+        locality: None,
         // A static slice so a fresh install has speech models to pick before
         // the first refresh; refresh_models replaces it with the live list.
         models: Some(static_models()),
@@ -113,15 +115,21 @@ pub async fn declare_and_refresh(iii: IIIClient, http: reqwest::Client) {
     }
 }
 
+pub(crate) fn http_client() -> reqwest::Client {
+    llm_router::provider_scaffold::http::client_builder()
+        .connect_timeout(Duration::from_secs(10))
+        // xi-api-key is not stripped on cross-host redirects, so never follow one.
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .expect("reqwest client")
+}
+
 pub async fn register_provider(iii: IIIClient) -> Result<(), Error> {
     // Shared per-process cache for the registration token and the resolve
     // response (see llm_router::provider_scaffold::cache). Invalidated on
     // router::on-ready and on upstream auth errors.
     let cache = ScaffoldCache::new();
-    let http = reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(10))
-        .build()
-        .expect("reqwest client");
+    let http = http_client();
     let voices = Voices::new();
 
     {

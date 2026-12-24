@@ -136,12 +136,12 @@ impl Pane {
         Ok(())
     }
 
-    /// Pastes `text` as one bracketed paste, then presses Enter, unless
-    /// `stopped` says the turn was stopped while the paste settled: the
-    /// draft is erased instead. Answers whether Enter was pressed.
+    /// Pastes `text` as one bracketed paste, as [`typed_text`] has it, then
+    /// presses Enter, unless `stopped` says the turn was stopped while the
+    /// paste settled: the draft is erased instead. Answers whether Enter was
+    /// pressed.
     pub async fn paste_and_enter(&self, text: &str, stopped: impl Fn() -> bool) -> Result<bool> {
-        // The terminal must not read the end-of-paste marker inside the text.
-        let text = text.replace("\u{1b}[201~", "");
+        let text = typed_text(text);
         let mut bytes = b"\x1b[200~".to_vec();
         bytes.extend_from_slice(text.as_bytes());
         bytes.extend_from_slice(b"\x1b[201~");
@@ -184,6 +184,196 @@ fn screen_text(screen: &vt100::Screen) -> String {
         .map(|row| row.trim_end().to_string())
         .collect();
     rows.join("\n")
+}
+
+/// What Claude Code closes on, when it is the whole message.
+const CLOSING_WORDS: [&str; 6] = ["exit", "quit", ":q", ":q!", ":wq", ":wq!"];
+
+/// `text` as it is typed into Claude Code: without what the terminal reads as
+/// keys, without the characters nobody sees that Claude Code takes out itself,
+/// and with an end where the Enter sends. The same text again gives the same.
+///
+/// - What [`seen`] says of its characters.
+/// - A `!` that only comes first once the unseen before it is gone stays text,
+///   behind a space: Claude Code runs what follows a first `!` in the shell,
+///   with no permission question. So does one with nothing after it: the
+///   Enter sends nothing, and the next message would run in the shell. And a
+///   `/` with no letter after it: Claude Code would answer how a command is
+///   written, and send nothing.
+/// - One of the [`CLOSING_WORDS`] alone gets a full stop: the model reads the
+///   word, and Claude Code doesn't close.
+/// - An end the Enter would pick from a list, or go on after, gets a space,
+///   and a `/name` alone a new line ([`ends_open`]). Claude Code trims both.
+pub fn typed_text(text: &str) -> String {
+    let mut typed = seen(text);
+    let shell = typed.starts_with('!') && (!text.starts_with('!') || typed.trim() == "!");
+    let nameless = typed
+        .strip_prefix('/')
+        .is_some_and(|name| !name.starts_with(|c: char| c.is_ascii_alphabetic()));
+    if shell || nameless {
+        typed.insert(0, ' ');
+    }
+    if CLOSING_WORDS.contains(&typed.trim()) {
+        typed.truncate(typed.trim_end().len());
+        typed.push('.');
+    }
+    if let Some(end) = ends_open(&typed) {
+        typed.truncate(typed.trim_end_matches([' ', '\t']).len());
+        typed.push(end);
+    }
+    typed
+}
+
+/// What has to follow `typed` for the Enter to send it as it is, if anything:
+///
+/// - after a last `\`, the Enter makes a new line;
+/// - after an unfinished `:name` or `@./path`, it picks an emoji or a file;
+/// - after a `/name` alone, it runs the command that is most like it:
+///   `/ex` closes Claude Code, and `/cl` clears the conversation.
+fn ends_open(typed: &str) -> Option<char> {
+    let command = typed.trim_end_matches([' ', '\t']);
+    if command.starts_with('/') && !command.contains(char::is_whitespace) {
+        return Some('\n');
+    }
+    let last = typed.rsplit(char::is_whitespace).next()?;
+    (last.ends_with('\\') || last.contains([':', '@'])).then_some(' ')
+}
+
+/// `text` without what doesn't show:
+///
+/// - Every control character but the ends of lines and a tab: an Escape
+///   begins the marker that ends the paste, and what follows it is typed as
+///   keys. All go at once, so what is left never makes up another marker.
+/// - What draws nothing, such as the marks around a phone number copied on a
+///   phone. Claude Code drops it at the Enter and then may wait for a second
+///   one ("review your prompt"), which never comes: 2.1.355 for a mark that
+///   sets a direction and in a command, 2.1.277 to 2.1.315 for any of them.
+///   In front of a `/` or a `!` it would also hide a command from whoever
+///   looks for one here.
+/// - It stays where it shapes what is beside it ([`shapes`]): 👩‍🚀 is whole.
+///
+/// Each of Unicode's ends of a line becomes a new line, as Claude Code makes
+/// them: U+000B is the one Word puts inside a paragraph.
+pub fn seen(text: &str) -> String {
+    let mut shown = String::with_capacity(text.len());
+    let mut unseen = String::new();
+    let mut before = None;
+    let lines = text.replace(['\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}'], "\n");
+    for after in lines.chars().map(Some).chain([None]) {
+        if let Some(c) = after.filter(|c| !draws(*c)) {
+            unseen.push(c);
+            continue;
+        }
+        // A flag's letters, which mean nothing one by one.
+        if before == Some('\u{1f3f4}') && FLAG.is_match(&unseen) {
+            shown.push_str(&unseen);
+        } else {
+            // One, or an emoji's selector and its joiner: the rest repeats it.
+            let mut last = None;
+            for c in unseen.chars().filter(|c| shapes(*c, before, after)) {
+                if last.is_none()
+                    || c == '\u{200d}' && matches!(last, Some('\u{fe0e}' | '\u{fe0f}'))
+                {
+                    shown.push(c);
+                    last = Some(c);
+                }
+            }
+        }
+        unseen.clear();
+        shown.extend(after);
+        before = after;
+    }
+    shown
+}
+
+/// Whether `c` shows: neither a control character, but for the ends of lines
+/// and a tab, nor one of Unicode's `Default_Ignorable_Code_Point`, nor a mark
+/// of a note between lines (U+FFF9 to U+FFFB) or of how hieroglyphs are laid
+/// out.
+pub(crate) fn draws(c: char) -> bool {
+    match c {
+        '\n' | '\t' | '\r' => true,
+        '\u{ad}'
+        | '\u{34f}'
+        | '\u{61c}'
+        | '\u{115f}'..='\u{1160}'
+        | '\u{17b4}'..='\u{17b5}'
+        | '\u{180b}'..='\u{180f}'
+        | '\u{200b}'..='\u{200f}'
+        | '\u{202a}'..='\u{202e}'
+        | '\u{2060}'..='\u{206f}'
+        | '\u{3164}'
+        | '\u{fe00}'..='\u{fe0f}'
+        | '\u{feff}'
+        | '\u{ffa0}'
+        | '\u{fff0}'..='\u{fffb}'
+        | '\u{13430}'..='\u{1343f}'
+        | '\u{1bca0}'..='\u{1bca3}'
+        | '\u{1d173}'..='\u{1d17a}'
+        | '\u{e0000}'..='\u{e0fff}' => false,
+        _ => !c.is_control(),
+    }
+}
+
+/// The letters of England's, Scotland's or Wales's flag, after its 🏴.
+static FLAG: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(
+        r"^\x{E0067}\x{E0062}(\x{E0065}\x{E006E}\x{E0067}|\x{E0073}\x{E0063}\x{E0074}|\x{E0077}\x{E006C}\x{E0073})\x{E007F}$",
+    )
+    .unwrap()
+});
+
+/// The letters and marks that U+200C and U+200D join, or keep apart: Arabic
+/// and Persian (but for the stretch U+0640), Syriac, the scripts of India,
+/// Burmese, Khmer.
+static JOINED: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(
+        r"[\p{L}\p{M}&&[\x{600}-\x{63F}\x{641}-\x{77F}\x{8A0}-\x{DFF}\x{1000}-\x{109F}\x{1780}-\x{17FF}]]",
+    )
+    .unwrap()
+});
+
+/// An emoji, but for the digits and a flag's two letters.
+static EMOJI: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(r"[\p{Emoji}&&[^0-9#*\x{1F1E6}-\x{1F1FF}]]").unwrap()
+});
+
+/// Whether `c`, which draws nothing, shapes what is `before` or `after` it.
+/// Never more than what Claude Code leaves there: it waits for the rest.
+fn shapes(c: char, before: Option<char>, after: Option<char>) -> bool {
+    let is = |side: Option<char>, class: &regex::Regex| {
+        side.is_some_and(|c| class.is_match(c.encode_utf8(&mut [0; 4])))
+    };
+    let within = |side: Option<char>, script: fn(char) -> bool| side.is_some_and(script);
+    match c {
+        // Between the emoji of one, or after a letter that joins.
+        '\u{200d}' => is(before, &JOINED) || is(before, &EMOJI) && is(after, &EMOJI),
+        // Also before one, for a Persian ending on a Latin word.
+        '\u{200c}' => {
+            is(before, &JOINED) || is(after, &JOINED) && before.is_some_and(|c| !c.is_whitespace())
+        }
+        // An emoji drawn as one, or as text; a keycap.
+        '\u{fe0e}' | '\u{fe0f}' => {
+            is(before, &EMOJI)
+                || matches!(before, Some('0'..='9' | '#' | '*')) && after == Some('\u{20e3}')
+        }
+        // Where a text written from right to left begins or ends.
+        '\u{61c}' | '\u{200e}' | '\u{200f}' => {
+            let rtl = |c| {
+                matches!(c, '\u{590}'..='\u{8ff}' | '\u{fb1d}'..='\u{fdff}' | '\u{fe70}'..='\u{fefc}'
+                    | '\u{1e800}'..='\u{1efff}')
+            };
+            within(before, rtl) != within(after, rtl)
+        }
+        // Where a word ends: Thai, Lao, Burmese and Khmer have no space there.
+        '\u{200b}' => {
+            let spaceless = |c| matches!(c, '\u{e00}'..='\u{eff}' | '\u{1000}'..='\u{109f}' | '\u{1780}'..='\u{17ff}');
+            within(before, spaceless) && within(after, spaceless)
+        }
+        '\u{17b4}' | '\u{17b5}' => within(before, |c| matches!(c, '\u{1780}'..='\u{17ff}')),
+        '\u{180b}'..='\u{180f}' => within(before, |c| matches!(c, '\u{1800}'..='\u{18af}')),
+        _ => false,
+    }
 }
 
 /// The Backspaces that erase a pasted draft: one per character, eight per
@@ -329,6 +519,199 @@ pub fn account_question(screen: &str) -> Option<AccountQuestion> {
         });
     }
     None
+}
+
+/// Whether the terminal shows Claude Code waiting only on its sign-in: its
+/// choice of how to sign in at the bottom (a dialog titled "Login" or
+/// "Select login method", with its "Select login method:" line, as its
+/// `/login` draws it), the account question ([`account_question`]), or, with
+/// no dialog open, its prompt right under one of its own sign-in error lines
+/// (as Claude Code 2.1.348 leaves a turn its sign-in refused: "⎿  Not logged
+/// in · Please run /login", "∷ Please run /login · API Error: 401 …", the
+/// prompt reading "Once fixed, resend your message"). A permission dialog
+/// never is, nor any other choice that waits on the person, nor an error
+/// line work came after.
+pub fn sign_in_wait(screen: &str) -> bool {
+    static LOGIN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?im)^\s*select\s+login\s+method\b").unwrap()
+    });
+    // The dialog's own title: what its body says counts for nothing.
+    static LOGIN_TITLE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)^(login|select\s+login\s+method\b.*)$").unwrap()
+    });
+    if permission_dialog(screen).is_some() {
+        return false;
+    }
+    match open_dialog(screen) {
+        Some(dialog) => {
+            account_question(screen).is_some()
+                || (dialog
+                    .lines()
+                    .next()
+                    .is_some_and(|title| LOGIN_TITLE.is_match(title.trim()))
+                    && LOGIN.is_match(&dialog))
+        }
+        None => last_output(screen).is_some_and(crate::cli::accounts::is_claude_codes_sign_in_line),
+    }
+}
+
+/// Whether the terminal shows a choice that waits on the person other than
+/// its sign-in's ([`sign_in_wait`]): a permission dialog, or any other
+/// dialog open at the bottom.
+pub fn other_choice(screen: &str) -> bool {
+    permission_dialog(screen).is_some() || (open_dialog(screen).is_some() && !sign_in_wait(screen))
+}
+
+/// Whether the terminal shows Claude Code quiet enough to restart on its
+/// sign-in while its daemon lists it idle: waiting only on its sign-in
+/// ([`sign_in_wait`]), or at its prompt with no choice of the person's
+/// ([`other_choice`]), which a dialog whose footer a hint such as "ctrl+d
+/// again to cancel" took still is: the last `❯` on the screen is its
+/// prompt's, not a dialog's option (`❯ 1. Yes`, one of two or more
+/// numbered lines: one alone is text typed at the prompt), its box closes
+/// under it (its frame right under it, or under more lines of a draft when
+/// the box's frame is right over it; with no frame, only Claude Code's mode
+/// and shortcuts lines follow), and nothing under it reads as a dialog's
+/// body (its question, its options whatever mark points at them, a frame
+/// besides the prompt box's, or any other line: the account question's
+/// "❯ Go Back" over a hint is a dialog). What follows the box's frame is
+/// its footer (mode, status line, a hint). Never while it works (work began
+/// after its daemon listed it idle): its running spinner over the prompt's
+/// box ("✶ Lollygagging…", "✻ Harmonizing… (16m 46s · ↓ 110.0k tokens)",
+/// tips under it), or "esc to interrupt" in its footer, which a narrow
+/// pane may cut. A transcript line or a draft that quotes those words is
+/// neither. None while nothing is drawn (a client attached anew): it
+/// cannot say.
+pub fn quiet_for_restart(screen: &str) -> Option<bool> {
+    // Claude Code's spinner while it works: its glyph first, at the line's
+    // start (what Claude Code wrote is indented under its `●`, a code
+    // block's "* item…" included), what it does ending in "…", then its
+    // clock and counters, if any. A finished turn's line has no "…"
+    // ("✻ Sautéed for 0s · done 6:41 PM").
+    static SPINNER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"^[·✢✳✶✻✽*]\s*[^\s(…][^(…]*…(?:\s*\(.*)?$").unwrap()
+    });
+    // The same spinner indented (another version, a narrow pane), only in
+    // its working shape: one of its own glyphs (never "*", a list's or a
+    // code block's), and its clock, or "esc to interrupt", right after the
+    // "…". A reply's "* step… (5s)" is none.
+    static SPINNER_INDENTED: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?i)^\s+[·✢✳✶✻✽]\s*[^\s(…][^(…]*…\s*\((?:\d+[smh]\b|esc to interrupt\b)",
+        )
+        .unwrap()
+    });
+    static INTERRUPT: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"(?i)\besc to interrupt\b").unwrap());
+    // What Claude Code draws right under its prompt with no frame between:
+    // its mode and shortcuts lines.
+    static IDLE_FOOTER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)\bfor shortcuts\b|\bshift\+tab\b|^[⏵⏸]").unwrap()
+    });
+    static NUMBERED: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"^(?:[❯›>▸▶]\s*)?\d+\.\s+\S").unwrap());
+    static ASK: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"(?i)^do you want\b").unwrap());
+    if screen.trim().is_empty() {
+        return None;
+    }
+    // As drawn (its indent kept), and trimmed.
+    let drawn: Vec<&str> = screen
+        .lines()
+        .map(str::trim_end)
+        .filter(|l| !l.trim().is_empty())
+        .collect();
+    let lines: Vec<&str> = drawn.iter().map(|l| l.trim()).collect();
+    let last_prompt = lines.iter().rposition(|l| l.starts_with('❯'));
+    // Its running spinner over the prompt's box, up to the person's message
+    // (tips under it, wrapped in a narrow pane), or "esc to interrupt" in
+    // the footer under the box.
+    let working = last_prompt.is_some_and(|p| {
+        let spinner = drawn[..p]
+            .iter()
+            .rev()
+            .filter(|l| !DIALOG_FRAME.is_match(l.trim()))
+            .take_while(|l| !l.trim().starts_with('❯'))
+            .take(12)
+            .any(|l| SPINNER.is_match(l) || SPINNER_INDENTED.is_match(l));
+        let below = &lines[p + 1..];
+        let footer = match below.iter().position(|l| DIALOG_FRAME.is_match(l)) {
+            Some(end) => &below[end + 1..],
+            None => below,
+        };
+        spinner || footer.iter().any(|l| INTERRUPT.is_match(l))
+    });
+    if working {
+        return Some(false);
+    }
+    if sign_in_wait(screen) {
+        return Some(true);
+    }
+    if other_choice(screen) {
+        return Some(false);
+    }
+    let Some(prompt) = last_prompt else {
+        return Some(false);
+    };
+    let below = &lines[prompt + 1..];
+    let numbered = |l: &str| NUMBERED.is_match(l);
+    // The prompt's box closes right under its `❯`, or under more lines of
+    // a draft (several lines, or one a narrow pane wraps) when its frame is
+    // right over the `❯`; with no frame, only its mode and shortcuts lines
+    // follow it. A draft's lines are no dialog's: what follows is read from
+    // the box's bottom frame on. Unless the `❯` is on a numbered line and
+    // another numbered line is in the box: a dialog framed the same way
+    // ("❯ 1. Yes", "2. No") cannot be told from such a draft, and holds.
+    let framed = prompt > 0 && DIALOG_FRAME.is_match(lines[prompt - 1]);
+    let bottom = below.iter().position(|l| DIALOG_FRAME.is_match(l));
+    let none: &[&str] = &[];
+    let (boxed, inside, after) = match bottom {
+        Some(0) => (true, none, below),
+        Some(end) if framed => (true, &below[..end], &below[end..]),
+        Some(_) => (false, none, below),
+        None => (below.iter().all(|l| IDLE_FOOTER.is_match(l)), none, below),
+    };
+    let on_an_option = numbered(lines[prompt]);
+    // The options around it, up to the dialog's frame or rule, and in its
+    // box when the `❯` is on one.
+    let options = usize::from(on_an_option)
+        + if on_an_option {
+            inside.iter().filter(|l| numbered(l)).count()
+        } else {
+            0
+        }
+        + lines[..prompt]
+            .iter()
+            .rev()
+            .take_while(|l| !DIALOG_FRAME.is_match(l) && !DIALOG_RULE.is_match(l))
+            .filter(|l| numbered(l))
+            .count()
+        + after.iter().filter(|l| numbered(l)).count();
+    if on_an_option && options > 1 {
+        return Some(false);
+    }
+    let body = !boxed
+        || after.iter().any(|l| ASK.is_match(l) || numbered(l))
+        || after.iter().filter(|l| DIALOG_FRAME.is_match(l)).count() > 1;
+    Some(!body)
+}
+
+/// The last line of output above the prompt's box at the bottom of the
+/// terminal (its frame, then its `❯` line, the last `❯` on the screen: a
+/// dialog's options under it mean no prompt shows), without the mark
+/// Claude Code draws before it (`⎿`, `∷`, `●`, `⏺`, `✻`).
+fn last_output(screen: &str) -> Option<&str> {
+    let lines: Vec<&str> = screen
+        .split('\n')
+        .map(str::trim_end)
+        .filter(|l| !l.trim().is_empty())
+        .collect();
+    let prompt = (0..lines.len())
+        .rev()
+        .find(|i| lines[*i].trim_start().starts_with('❯'))
+        .filter(|i| *i > 0 && DIALOG_FRAME.is_match(lines[*i - 1]))?;
+    let line = lines[..prompt - 1].last()?;
+    Some(line.trim_start_matches(|c: char| c.is_whitespace() || "⎿∷●⏺✻".contains(c)))
 }
 
 /// The option the dialog's `❯` points at, as drawn after it, without its
@@ -525,7 +908,7 @@ pub fn screen_of(capture: &str) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     // Prevents: an answer for an overwrite of `draft  final.txt` given to
@@ -567,6 +950,223 @@ mod tests {
         assert_eq!(screen_of("❯ hello\n? for shortcuts"), None);
     }
 
+    // Prevents: a pasted text that ends its own paste, whose rest is typed as
+    // keys, by a marker put together again once the one inside it is taken out.
+    #[test]
+    fn a_pasted_text_never_ends_its_own_paste() {
+        for text in [
+            "fix\u{1b}[201~\r!touch pwned\r",
+            "fix\u{1b}[20\u{1b}[201~1~\r!touch pwned\r",
+            "fix\u{1b}\u{1b}[201~[201~\r!touch pwned\r",
+            "fix\u{9b}201~\r!touch pwned\r",
+        ] {
+            let typed = typed_text(text);
+            assert!(!typed.contains(['\u{1b}', '\u{9b}']), "{typed:?}");
+        }
+        assert_eq!(typed_text("a\u{0}b\u{7}\u{7f}\u{84}\tc\r\nd"), "ab\tc\r\nd");
+    }
+
+    // Prevents: words that stick together where a line ended, as in a text
+    // copied from Word, whose line ends inside a paragraph are U+000B.
+    #[test]
+    fn every_end_of_a_line_is_typed_as_one() {
+        for end in ['\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}'] {
+            assert_eq!(typed_text(&format!("one{end}two")), "one\ntwo", "{end:?}");
+        }
+    }
+
+    // Prevents: a turn that never begins, because Claude Code took an unseen
+    // character out of the prompt and waits for a second Enter.
+    #[test]
+    fn what_nobody_sees_is_not_typed() {
+        for (text, typed) in [
+            // A phone number as a phone's contacts copy it.
+            (
+                "Call \u{202a}+55 11 5555-0100\u{202c} today",
+                "Call +55 11 5555-0100 today",
+            ),
+            ("see \u{2068}Mira\u{2069} now", "see Mira now"),
+            ("\u{feff}Hello\u{200b} world", "Hello world"),
+            ("Do\u{ad}nau 10\u{2060}km", "Donau 10km"),
+            ("a\u{200d}b auf\u{200c}lage shop\u{fe0f}", "ab auflage shop"),
+            ("Hi\u{e0061}\u{e0062} there\u{3164}\u{ffa0}", "Hi there"),
+            ("a\u{61c}b\u{1bca0}c\u{1d173}d", "abcd"),
+            // Beside what it doesn't shape.
+            ("Shipped 🎉\u{200b} by Mira", "Shipped 🎉 by Mira"),
+            ("🎉\u{200d} café\u{200d} да\u{200c}м", "🎉 café дам"),
+            ("a\u{200d}👩 🇧🇷\u{200d}🎉 ـ\u{200d}م", "a👩 🇧🇷🎉 ـم"),
+            (
+                "🎉\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f}",
+                "🎉",
+            ),
+            ("ok —\u{200f} 日本\u{200b}語 é\u{fe0f}", "ok — 日本語 é"),
+            ("ש\u{34f}ל\u{200f}ש \u{1100}\u{1160}", "שלש \u{1100}"),
+            ("ok ✓\u{fe0f} a →\u{fe0f} b 1\u{fe0f}", "ok ✓ a → b 1"),
+            ("ใช้\u{200b}GitHub ก\u{200b} ข", "ใช้GitHub ก ข"),
+            ("می \u{200c}خواهم a\u{200d}م", "می خواهم aم"),
+            // Twice, where once does.
+            (
+                "م\u{200c}\u{200c}ن ❤\u{fe0f}\u{fe0f}\u{200d}\u{200d}🔥",
+                "م\u{200c}ن ❤\u{fe0f}\u{200d}🔥",
+            ),
+            ("م\u{200d}\u{200c}ن", "م\u{200d}ن"),
+            // Flags it leaves as a black one: Texas, Northern Ireland.
+            ("a\u{17b4}b x\u{180b}y 🏴\u{e0067}\u{e007f}", "ab xy 🏴"),
+            (
+                "🏴\u{e0075}\u{e0073}\u{e0074}\u{e0078}\u{e007f} 🏴\u{e0067}\u{e0062}\u{e006e}\u{e0069}\u{e0072}\u{e007f}",
+                "🏴 🏴",
+            ),
+            (
+                "Mira\u{fff9}shop\u{fffb} \u{13000}\u{13430}\u{13000}",
+                "Mirashop \u{13000}\u{13000}",
+            ),
+            // A command shows as one, to Claude Code and to who looks for it.
+            ("\u{200b}/cost now", "/cost now"),
+            ("/co\u{ad}st now", "/cost now"),
+            ("\u{200b}\u{2060}", ""),
+        ] {
+            assert_eq!(typed_text(text), typed, "{text:?}");
+        }
+    }
+
+    // Prevents: an emoji taken apart, or a word that reads as another.
+    #[test]
+    fn what_shapes_an_emoji_or_a_word_is_typed() {
+        for text in [
+            "👩‍🚀 👨‍👩‍👧 ❤️‍🔥 ✍🏽 1️⃣ #️⃣ ©️ 🏴‍☠️ ☎\u{fe0e}",
+            "🏴\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f} won",
+            "🏴\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f} 🏴\u{e0067}\u{e0062}\u{e0077}\u{e006c}\u{e0073}\u{e007f}",
+            "می\u{200c}خواهم PDF\u{200c}ها را ببینم ه\u{200d} م",
+            "क\u{94d}\u{200d}ष क\u{94d}\u{200c}ष",
+            "ශ්\u{200d}\u{dbb}ී",
+            "abc \u{200f}שלום\u{200f} 5\u{200f}שח",
+            "ᠪ\u{180b}ᠠ ᠨ\u{180e}ᠠ",
+            "ก\u{200b}ข ក\u{200b}ខ",
+            "ក\u{17b4} ក\u{17b5}ខ",
+            "olá, ação — “ok” … \u{a0}日本",
+        ] {
+            assert_eq!(typed_text(text), text);
+        }
+    }
+
+    // Prevents: a message that closes the person's Claude Code.
+    #[test]
+    fn a_word_that_closes_claude_code_is_typed_as_a_sentence() {
+        for word in CLOSING_WORDS {
+            let said = |text: &str| typed_text(text).trim_end().to_string();
+            assert_eq!(said(word), format!("{word}."));
+            assert_eq!(said(&format!(" {word}\u{200b}\n")), format!(" {word}."));
+        }
+        for text in ["exit now", "Exit", "please quit", "exit.", "/exit now", "q"] {
+            assert_eq!(typed_text(text), text);
+        }
+    }
+
+    // Prevents: a message that Claude Code obeys, or answers itself, though
+    // nobody wrote a command: only a `!` that was the first character runs
+    // in the shell. And a `!` alone, which is never sent: its turn doesn't
+    // end, and the next message runs in the shell.
+    #[test]
+    fn what_only_looks_like_a_command_is_typed_as_text() {
+        for (text, typed) in [
+            ("!ls", "!ls"),
+            ("\u{200b}!ls", " !ls"),
+            ("\u{7}\u{202a}!ls", " !ls"),
+            ("!", " !"),
+            ("! \n\u{200b}", " ! \n"),
+            ("!!", "!!"),
+            ("/", " /"),
+            ("/ or \\ here", " / or \\ here"),
+            ("//todo", " //todo"),
+            ("/cost now", "/cost now"),
+        ] {
+            assert_eq!(typed_text(text), typed, "{text:?}");
+        }
+    }
+
+    // Prevents: a message that stays in the field, with a line more or with
+    // an emoji or a file picked in it, and one that runs another command
+    // than the one written (`/ex` closed Claude Code).
+    #[test]
+    fn the_end_of_a_message_lets_the_enter_send_it() {
+        for text in [
+            "see dir\\",
+            "nice :tada",
+            "(nice :tada",
+            "one\n:tada",
+            "in @./sr",
+            "in @/usr/li",
+            "in @\"./sr",
+        ] {
+            assert_eq!(typed_text(text), format!("{text} "));
+            assert_eq!(typed_text(&format!("{text}\u{200b}")), format!("{text} "));
+        }
+        for (text, typed) in [
+            ("/ex", "/ex\n"),
+            ("/hel ", "/hel\n"),
+            ("\u{200b}/cost", "/cost\n"),
+            ("/review @./sr", "/review @./sr "),
+        ] {
+            assert_eq!(typed_text(text), typed);
+        }
+        for text in [
+            "a\\ b",
+            "at 10:30 we",
+            "in @./src and",
+            "nice :tada\n",
+            "ok",
+        ] {
+            assert_eq!(typed_text(text), text);
+        }
+    }
+
+    #[test]
+    fn typing_a_text_again_changes_nothing() {
+        let parts = [
+            "a",
+            "é",
+            "日",
+            "👩",
+            "🏴",
+            " ",
+            "\n",
+            "\t",
+            "/",
+            "!",
+            "1",
+            ":",
+            "@",
+            "\\",
+            "\u{20e3}",
+            "\u{200b}",
+            "\u{200c}",
+            "\u{200d}",
+            "\u{fe0f}",
+            "\u{202a}",
+            "\u{2060}",
+            "\u{e0067}",
+            "\u{e007f}",
+            "\u{1b}",
+            "[201~",
+            "\u{ad}",
+            "\u{b}",
+            "ก",
+            "ک",
+            "exit",
+            ":q",
+        ];
+        let mut seed = 20_261_222u64;
+        for _ in 0..20_000 {
+            let mut text = String::new();
+            for _ in 0..8 {
+                seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+                text.push_str(parts[(seed >> 33) as usize % parts.len()]);
+            }
+            let typed = typed_text(&text);
+            assert_eq!(typed_text(&typed), typed, "{text:?}");
+        }
+    }
+
     #[test]
     fn a_stopped_draft_is_erased_key_by_key() {
         assert_eq!(erase_draft("olá\nok"), vec![0x7f; 6]);
@@ -599,6 +1199,324 @@ mod tests {
     /// account started, after a message was typed (as drawn on the VPS).
     const BELONGS: &str = "⏺ Done.\n\n❯ Quero que recarregue a skill\n▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\n This session belongs to another account\n\n Started as    another account\n Logged in as  sergio@filho.org\n\n ❯ Exit Claude Code\n   Change login\n   Copy to sergio@filho.org and continue\n\n enter to confirm · esc to exit\n";
     const COPY: &str = "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\n Copy this session to sergio@filho.org?\n Continuing this conversation in a new account shares its history, including the files that Claude read, with that account.\n\n   Continue\n ❯ Go Back\n\n enter to confirm · esc to cancel\n";
+
+    /// A screen as Claude Code 2.1.348 drew it in a 160-column terminal:
+    /// `{frame}`, `{rule}` and `{dashes}` are its full-width lines.
+    pub(crate) fn drawn(screen: &str) -> String {
+        screen
+            .replace("{frame}", &"─".repeat(160))
+            .replace("{rule}", &"▔".repeat(160))
+            .replace("{dashes}", &"╌".repeat(160))
+    }
+
+    /// The bottom of a session whose turn Claude Code 2.1.348 refused for
+    /// want of a sign-in (its folder's credentials emptied), as captured
+    /// live (`claude attach`, 2026-12-16): its daemon listed it idle.
+    pub(crate) const REFUSED_NOT_LOGGED_IN: &str = "❯ Say ok once more\n  ⎿  Not logged in · Please run /login\n\n{frame}\n❯ Once fixed, resend your message\n{frame}\n  ⏵⏵ auto mode on (shift+tab to cycle)";
+
+    /// The same for a turn the API refused with a 401 after a tool ran.
+    pub(crate) const REFUSED_401: &str = "❯ Read the notes again\n\n  Read 1 file\n\n∷ Please run /login · API Error: 401 Invalid bearer token\n\n{frame}\n❯ Once fixed, resend your message\n{frame}\n  ⏵⏵ auto mode on (shift+tab to cycle)";
+
+    /// Claude Code 2.1.348's `/login`, captured live: its daemon listed it
+    /// `waiting`, `waitingFor: "dialog open"`.
+    pub(crate) const LOGIN: &str = "● ok\n\n{rule}\n  Login\n\n  Claude Code can be used with your Claude subscription or billed based on API usage through your Console account.\n\n  Select login method:\n\n  ❯ 1. Claude account with subscription · Individual, Team, or Enterprise\n    2. Anthropic Console account · API usage billing\n    3. 3rd-party platform · Bedrock, Microsoft Foundry, Google Vertex AI\n\n  esc to cancel";
+
+    /// Claude Code 2.1.348 asking about a Bash command, captured live (its
+    /// folder written as /home/dev/app): its daemon listed it `waiting`,
+    /// `waitingFor: "permission prompt"`.
+    pub(crate) const PERMISSION: &str = "❯ Write the probe file\n\n● Running 1 shell command…\n  ⎿  $ echo probe > /home/dev/app/probe.txt\n\n{frame}\n Bash command\n Write the probe file\n\n{dashes}\n echo probe > /home/dev/app/probe.txt\n{dashes}\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, and always allow access to /home/dev/app from this project\n   3. Yes, and switch to auto mode · auto mode handles these prompts for you\n   4. No\n\n tab to amend · esc to cancel\n{frame} ok ─";
+
+    /// Claude Code at work, as the tmux worker's fixture keeps it: its
+    /// spinner's clock and counters, a tip under it, and "esc to interrupt"
+    /// only in the footer under the prompt's box.
+    const WORKING: &str = "● I'll read the configuration first.\n\n● Read(src/config.rs)\n  ⎿  Read 123 lines\n\n✻ Harmonizing… (16m 46s · ↓ 110.0k tokens · thought for 4s)\n  ⎿  Tip: Use /btw to ask a quick side question without interrupting Claude's current work\n\n{frame}\n❯ \n{frame}\n  ⏵⏵ bypass permissions on (shift+tab to cycle) · esc to interrupt · ← for agents · ↓ to manage\n  ● main\n  ◯ fork  Checking the parser";
+
+    /// Claude Code 2.1.348 at work 8 seconds into a turn, captured live: no
+    /// clock yet on its spinner.
+    const WORKING_EARLY: &str = "❯ Read the notes please\n✶ Lollygagging…\n{frame}\n❯ \n{frame}\n  ⏵⏵ auto mode on (shift+tab to cycle) · esc to interrupt";
+
+    /// A draft of two lines in Claude Code 2.1.348's prompt box under its
+    /// refusal of the sign-in, captured live.
+    const DRAFT_TWO_LINES: &str = "  Thought for 1s, read 1 file\n∷ Please run /login · API Error: 401 Invalid bearer token\n{frame}\n❯ First line of the draft\n  second line of the draft\n{frame}\n  ⏵⏵ auto mode on (shift+tab to cycle)";
+
+    /// A draft a pane 40 columns wide wraps, captured live (what Claude
+    /// Code drew over the box included).
+    const DRAFT_WRAPPED: &str = "∷ Please run /login · API Error:\n  401 Invalid bearer token\n          ctrl+y to paste deleted text\n{frame}\n❯ First line of the draftRead the\n  notes in the docs folder and tell me\n  what they say\n{frame}\n  ⏵⏵ auto mode on (shift+tab to cycle)";
+
+    /// Claude Code 2.1.348's idle prompt under a reply with a list (drawn
+    /// with "-") and a code block whose line starts with "* " and ends in
+    /// "…", indented under the reply, captured live.
+    const REPLY_WITH_CODE: &str = "❯ Plan it\n● Here is the plan:\n  - Read the notes first…\n  - Then fix the login page…\n  - A dash item…\n  * inside code…\n✻ Sautéed for 0s · done 7:25 PM\n                                                                                                    ◐ medium · /effort\n{frame}\n❯ \n{frame}\n  ⏵⏵ auto mode on (shift+tab to cycle) · ← for agents";
+
+    /// Claude Code 2.1.348's refusal of the sign-in after a thought and a
+    /// tool call (a Read), captured live: the thought is drawn with no
+    /// spinner glyph.
+    const REFUSED_AFTER_THINKING: &str = "❯ Read the notes\n  Thought for 1s, read 1 file\n∷ Please run /login · API Error: 401 Invalid bearer token\n{frame}\n❯ Once fixed, resend your message\n{frame}\n  ⏵⏵ auto mode on (shift+tab to cycle)";
+
+    /// Claude Code 2.1.348 at work in a pane 40 columns wide, captured
+    /// live: the tip under its spinner takes three lines.
+    const WORKING_NARROW: &str = "❯ Read the notes please\n✢ Lollygagging… (56s)\n  ⎿  Tip: Use /btw to ask a side\n     question without interrupting\n     Claude\n{frame}\n❯ \n{frame}\n  ⏵⏵ auto mode on · esc to interrupt";
+
+    /// An older permission dialog at the bottom of a session.
+    const PERMISSION_OLD: &str = "────────────────────────────────────────\n Bash command\n   npm test\n   Run the tests\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, and don't ask again for npm test commands in /home/dev/app\n   3. No, and tell Claude what to do differently (esc)\n\n esc to cancel";
+
+    // Prevents: a restart after a refused sign-in taking a Claude Code that
+    // waits on a permission decision (or any other choice of the person's)
+    // for one that waits on its sign-in, or missing one that does: its
+    // login choice, the account question, and the prompt Claude Code
+    // leaves under its sign-in error (all as captured live) are; a
+    // permission dialog, a picker, an error line work came after, are not.
+    #[test]
+    fn only_a_sign_in_wait_reads_as_one() {
+        for screen in [
+            drawn(REFUSED_NOT_LOGGED_IN),
+            drawn(REFUSED_401),
+            drawn(LOGIN),
+            BELONGS.to_string(),
+            COPY.to_string(),
+        ] {
+            assert!(sign_in_wait(&screen), "{screen}");
+        }
+        // A permission dialog whose command's description reads like the
+        // login choice is still a permission dialog.
+        let described = PERMISSION_OLD.replace(
+            "   Run the tests",
+            "   Select login method on the staging site",
+        );
+        // Work that came after the error line, and a permission dialog
+        // under it.
+        let worked_on = REFUSED_401.replace(
+            "\n\n{frame}\n❯ Once fixed",
+            "\n● Running 1 shell command…\n\n{frame}\n❯ Once fixed",
+        );
+        let asked_after = format!(
+            "{}\n{}",
+            drawn("∷ Please run /login · API Error: 401 Invalid bearer token"),
+            drawn(PERMISSION)
+        );
+        for screen in [
+            drawn(PERMISSION),
+            PERMISSION_OLD.to_string(),
+            described,
+            drawn(&worked_on),
+            asked_after,
+            "Select model\n❯ 1. Opus\n  2. Haiku\nEnter to confirm · Esc to exit".to_string(),
+            "⏺ Run /login, then Select login method: Claude account.\n──\n❯ \n──\n? for shortcuts"
+                .to_string(),
+            "❯ \n? for shortcuts".to_string(),
+            String::new(),
+        ] {
+            assert!(!sign_in_wait(&screen), "{screen}");
+        }
+        // The live permission dialog reads as one.
+        assert!(permission_dialog(&drawn(PERMISSION)).is_some());
+        // A dialog whose question is not one of a permission dialog's verbs,
+        // and whose body names the login choice: its title is not Claude
+        // Code's login choice.
+        let delete = "{rule}\n Do you want to delete the staging login?\n Select login method: password\n ❯ 1. Yes\n   2. No\n\n esc to cancel";
+        assert_eq!(permission_dialog(&drawn(delete)), None);
+        assert!(!sign_in_wait(&drawn(delete)));
+        assert!(other_choice(&drawn(delete)));
+        // A choice of the person's at the bottom; none, or the sign-in's.
+        for screen in [PERMISSION, PERMISSION_OLD] {
+            assert!(other_choice(&drawn(screen)), "{screen}");
+        }
+        for screen in [LOGIN, REFUSED_401, "❯ \n? for shortcuts"] {
+            assert!(!other_choice(&drawn(screen)), "{screen}");
+        }
+        assert!(!other_choice(BELONGS));
+    }
+
+    // Prevents: a Claude Code its daemon lists idle restarted on its
+    // sign-in while its terminal shows a permission dialog whose footer a
+    // hint took ("ctrl+d again to cancel": no dialog reads there then), or
+    // shows nothing yet (a client attached anew), as if it sat at its
+    // prompt (PR #2313 review).
+    #[test]
+    fn only_a_prompt_with_no_choice_is_quiet_for_a_restart() {
+        let hint = PERMISSION.replace("tab to amend · esc to cancel", "ctrl+d again to cancel");
+        assert_ne!(hint, PERMISSION);
+        // Read as no dialog at all, yet its options show.
+        assert_eq!(open_dialog(&drawn(&hint)), None);
+        assert_eq!(permission_dialog(&drawn(&hint)), None);
+        assert!(!other_choice(&drawn(&hint)));
+        assert!(!sign_in_wait(&drawn(&hint)));
+        assert_eq!(quiet_for_restart(&drawn(&hint)), Some(false));
+        // Under a refused turn's prompt box, too.
+        let under = format!("{REFUSED_401}\n{hint}");
+        assert!(!sign_in_wait(&drawn(&under)));
+        assert_eq!(quiet_for_restart(&drawn(&under)), Some(false));
+        for screen in [PERMISSION, PERMISSION_OLD] {
+            assert_eq!(quiet_for_restart(&drawn(screen)), Some(false), "{screen}");
+        }
+        // At its prompt, after a refusal or not; or on its sign-in only.
+        for screen in [
+            REFUSED_NOT_LOGGED_IN,
+            REFUSED_401,
+            LOGIN,
+            "❯ \n? for shortcuts",
+        ] {
+            assert_eq!(quiet_for_restart(&drawn(screen)), Some(true), "{screen}");
+        }
+        // Nothing drawn yet: it cannot say.
+        for screen in ["", "\n   \n"] {
+            assert_eq!(quiet_for_restart(screen), None, "{screen:?}");
+        }
+        // Its options pointed at with another mark, its footer a hint: the
+        // last `❯` is the person's message above it, and its body under it
+        // holds the restart.
+        let marked = hint.replace("❯ 1. Yes", "› 1. Yes");
+        assert_ne!(marked, hint);
+        let last = drawn(&marked)
+            .lines()
+            .rev()
+            .find(|l| l.trim().starts_with('❯'))
+            .map(str::trim)
+            .map(str::to_string);
+        assert_eq!(last.as_deref(), Some("❯ Write the probe file"));
+        assert!(!other_choice(&drawn(&marked)) && !sign_in_wait(&drawn(&marked)));
+        assert_eq!(quiet_for_restart(&drawn(&marked)), Some(false));
+        // Text typed at the prompt that starts as an option does ("1. …"):
+        // one numbered line is no dialog's options; two are.
+        let typed = "● ok\n\n{frame}\n❯ 1. Add the probe file\n{frame}\n  ⏵⏵ auto mode on (shift+tab to cycle)";
+        assert_eq!(quiet_for_restart(&drawn(typed)), Some(true));
+        let options = "● ok\n\n{frame}\n Pick one\n ❯ 1. Add the probe file\n   2. Leave it\n";
+        assert_eq!(quiet_for_restart(&drawn(options)), Some(false));
+        // The account question (unnumbered options) whose footer a hint
+        // took: a dialog all the same, its "❯ Go Back" no prompt. With its
+        // footer it is a wait on the sign-in.
+        for question in [COPY, BELONGS] {
+            assert!(sign_in_wait(&drawn(question)));
+            assert_eq!(quiet_for_restart(&drawn(question)), Some(true));
+            let hinted = question
+                .replace("enter to confirm · esc to cancel", "ctrl+d again to cancel")
+                .replace("enter to confirm · esc to exit", "ctrl+d again to cancel");
+            assert_ne!(hinted, question);
+            assert!(!sign_in_wait(&drawn(&hinted)) && !other_choice(&drawn(&hinted)));
+            assert_eq!(quiet_for_restart(&drawn(&hinted)), Some(false), "{hinted}");
+        }
+        // Claude Code's live screens: its prompt box, its footer under it.
+        for screen in [
+            "● ok\n✻ Worked for 0s · done 2:36 PM\n{frame}\n❯ \n{frame}\n  ⏵⏵ auto mode on (shift+tab to cycle) · ← for agents",
+            "● ok\n{frame}\n❯ \n{frame}\n  my status line · main · 42%\n  Press Ctrl-C again to exit",
+        ] {
+            assert_eq!(quiet_for_restart(&drawn(screen)), Some(true), "{screen}");
+        }
+        // A transcript line that quotes the spinner's words over a refused
+        // turn is no spinner.
+        let quoted = REFUSED_401.replace(
+            "  Read 1 file\n",
+            "  Read 1 file\n\n● The spinner reads (esc to interrupt) while it works.\n",
+        );
+        assert_ne!(quoted, REFUSED_401);
+        assert_eq!(quiet_for_restart(&drawn(&quoted)), Some(true));
+        // Nor is a draft at the prompt that quotes them.
+        let draft = REFUSED_401.replace(
+            "❯ Once fixed, resend your message",
+            "❯ What does \"esc to interrupt\" mean?",
+        );
+        assert_ne!(draft, REFUSED_401);
+        assert_eq!(quiet_for_restart(&drawn(&draft)), Some(true));
+        // A draft of two lines, or one a narrow pane wraps, in the prompt's
+        // box (2.1.348, captured live), numbered or not: still its prompt.
+        // So is its prompt under a refusal that followed a thought and a
+        // tool call, and under a reply whose code block holds "* item…"
+        // (captured live).
+        let numbered = "● ok\n{frame}\n❯ 1. Fix the login page\n  2. Run the tests\n{frame}\n  ⏵⏵ auto mode on (shift+tab to cycle)";
+        // A wrapped draft whose row reads as an option (PR #2313 review).
+        let wrapped_numbered =
+            DRAFT_WRAPPED.replace("  notes in the docs folder and tell me", "  2. Add a test");
+        assert_ne!(wrapped_numbered, DRAFT_WRAPPED);
+        // A code block's "* item…" with words, or a clock, in parentheses
+        // after it; an indented spinner glyph with no clock.
+        for instead in [
+            "  * inside code… (see notes)",
+            "  * step… (5s)",
+            "  ✢ step…",
+        ] {
+            let screen = REPLY_WITH_CODE.replace("  * inside code…", instead);
+            assert_ne!(screen, REPLY_WITH_CODE);
+            assert_eq!(quiet_for_restart(&drawn(&screen)), Some(true), "{screen}");
+        }
+        // A numbered line typed alone in the box.
+        let one_numbered = "● ok\n{frame}\n❯ 1. Fix the login page\n{frame}\n  ⏵⏵ auto mode on (shift+tab to cycle)";
+        for draft in [
+            DRAFT_TWO_LINES,
+            DRAFT_WRAPPED,
+            REFUSED_AFTER_THINKING,
+            one_numbered,
+            &wrapped_numbered,
+            REPLY_WITH_CODE,
+        ] {
+            assert_eq!(quiet_for_restart(&drawn(draft)), Some(true), "{draft}");
+        }
+        // The `❯` on a numbered line with another numbered line in the box:
+        // a dialog framed so ("❯ 1. Yes", "2. No", a hint under it) cannot
+        // be told from such a draft, and holds; so does the draft (PR #2313
+        // review).
+        let framed_dialog = "● ok\n{frame}\n❯ 1. Yes\n  2. No\n{frame}\n  ctrl+d again to cancel";
+        for screen in [framed_dialog, numbered] {
+            assert_eq!(quiet_for_restart(&drawn(screen)), Some(false), "{screen}");
+        }
+        // The same numbered lines with a title between the frame and the
+        // `❯`: a dialog's options.
+        let options = numbered.replace("{frame}\n❯", "{frame}\n Pick one\n❯");
+        assert_eq!(quiet_for_restart(&drawn(&options)), Some(false));
+        // Its spinner with more after the clock, as older versions draw it.
+        assert_eq!(
+            quiet_for_restart(&drawn(
+                "✻ Working… (12s · ↑ 1.2k tokens) · esc to interrupt\n{frame}\n❯ \n{frame}\n  ? for shortcuts"
+            )),
+            Some(false)
+        );
+        // Claude Code at work, as it draws it (2.1.348, captured live): its
+        // spinner over the box with or without its clock, tips under it
+        // wrapped in a narrow pane, "esc to interrupt" in the footer only;
+        // and with that tail cut by a narrow pane.
+        for screen in [
+            WORKING,
+            WORKING_EARLY,
+            WORKING_NARROW,
+            &WORKING.replace(
+                "  ⏵⏵ bypass permissions on (shift+tab to cycle) · esc to interrupt · ← for agents · ↓ to manage",
+                "  ⏵⏵ bypass permissions on",
+            ),
+            &WORKING_EARLY.replace(" · esc to interrupt", ""),
+            &WORKING_NARROW.replace(" · esc to interrupt", ""),
+            // Its spinner out of sight (a long task list under it), its
+            // footer still saying so.
+            "● Working through the list\n{frame}\n❯ \n{frame}\n  ⏵⏵ bypass permissions on (shift+tab to cycle) · esc to interrupt",
+            // Its spinner indented (another version, a narrow pane), with
+            // its clock or "esc to interrupt", the footer saying nothing
+            // (PR #2313 review).
+            &WORKING_NARROW
+                .replace("✢ Lollygagging… (56s)", "  ✢ Lollygagging… (56s)")
+                .replace(" · esc to interrupt", ""),
+            "❯ Plan it\n   ✻ Working… (esc to interrupt)\n{frame}\n❯ \n{frame}\n  ? for shortcuts",
+        ] {
+            assert_eq!(quiet_for_restart(&drawn(screen)), Some(false), "{screen}");
+        }
+        // Its spinner out of sight, the real screen's footer still says so.
+        let footer_only: String = WORKING
+            .lines()
+            .filter(|l| !l.starts_with("✻ Harmonizing"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_ne!(footer_only, WORKING);
+        assert_eq!(quiet_for_restart(&drawn(&footer_only)), Some(false));
+        // At work over its prompt (work began after its daemon listed it
+        // idle), after a refusal or not.
+        for screen in [
+            "⏺ Reading 3 files…\n✻ Working… (esc to interrupt)\n❯ ".to_string(),
+            REFUSED_401.replace(
+                "\n\n{frame}\n❯ Once fixed",
+                "\n\n✻ Working… (esc to interrupt)\n{frame}\n❯ Once fixed",
+            ),
+        ] {
+            assert_ne!(screen, REFUSED_401);
+            assert_eq!(quiet_for_restart(&drawn(&screen)), Some(false), "{screen}");
+        }
+    }
 
     // Prevents: the prompt's `❯` in the account question taken for the
     // prompt, and the message's Enter choosing "Exit Claude Code" (the Easy

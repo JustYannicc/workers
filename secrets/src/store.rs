@@ -16,8 +16,8 @@ use tokio::sync::{Mutex, MutexGuard};
 
 use crate::access::is_authorized;
 use crate::api::{
-    DetectResponse, DetectResult, DetectedSource, KeyHealth, KeySourceKind, SecretMeta,
-    StatusResponse, StoreKind,
+    DetectResponse, DetectResult, DetectedSource, KeyHealth, KeySourceKind, ManagerInfo,
+    SecretMeta, StatusResponse, StoreKind,
 };
 use crate::backend::{Caller, DEFAULT_TIMEOUT_MS, MIN_TIMEOUT_MS, Target};
 use crate::config::SecretsConfig;
@@ -1008,7 +1008,7 @@ impl Store {
             if sole_creator && current.is_none() && grants.len() != 1 {
                 return Err(SecretsError::new(
                     codes::SECRET_FORBIDDEN,
-                    "a worker creates a secret with itself as its only consumer; a manager shares it with others",
+                    "a worker creates a secret with itself as its only consumer; naming others takes the manager token",
                 ));
             }
             let expected = match (current.as_ref(), expected) {
@@ -1022,7 +1022,9 @@ impl Store {
                 value,
                 consumers: current.is_none().then(|| consumers.clone()).flatten(),
                 description: None,
-                created_by: current.is_none().then_some(caller).flatten(),
+                created_by: (sole_creator && current.is_none())
+                    .then_some(caller)
+                    .flatten(),
                 check: None,
             };
             // Where the new value goes, and where the one compared is: the
@@ -1688,7 +1690,7 @@ impl Store {
         Ok(DetectResponse { results })
     }
 
-    pub async fn status(&self) -> Result<StatusResponse, SecretsError> {
+    pub async fn status(&self, manager: ManagerInfo) -> Result<StatusResponse, SecretsError> {
         let mut guard = self.state.lock().await;
         let state = &mut *guard;
         let (vault_id, count, version) = {
@@ -1717,6 +1719,7 @@ impl Store {
             key,
             backend: state.backend.as_ref().map(|target| target.worker.clone()),
             keep_in_vault: state.keep_in_vault.clone(),
+            manager,
         })
     }
 
@@ -2368,7 +2371,10 @@ mod tests {
                 .expose(),
             VALUE
         );
-        let status = reopened.status().await.unwrap();
+        let status = reopened
+            .status(crate::manager::ManagerToken::default().info())
+            .await
+            .unwrap();
         assert_eq!(status.count, 1);
         assert_eq!(status.version, crate::vault::VAULT_VERSION);
         assert_eq!(status.key_source, KeySourceKind::File);
@@ -2397,7 +2403,11 @@ mod tests {
             .join(".iii/secrets.key");
         paths.key_file = Some(inside.clone());
         let store = Store::new(paths.clone(), EnvKey::default());
-        let key = store.status().await.unwrap().key;
+        let key = store
+            .status(crate::manager::ManagerToken::default().info())
+            .await
+            .unwrap()
+            .key;
         // The fix creates the vault's default key file, outside the project,
         // named literally.
         let outside = fx.paths.key_path(&vault_id(&fx)).unwrap();
@@ -2445,7 +2455,14 @@ mod tests {
             let mut fixed = paths;
             fixed.key_file = Some(outside.clone());
             let store = Store::new(fixed, EnvKey::default());
-            assert!(store.status().await.unwrap().key.ok);
+            assert!(
+                store
+                    .status(crate::manager::ManagerToken::default().info())
+                    .await
+                    .unwrap()
+                    .key
+                    .ok
+            );
             store.set("A", &VALUE.into(), None, None).await.unwrap();
         }
 
@@ -2460,7 +2477,7 @@ mod tests {
                 .join(".home/.config/iii/secrets"),
         );
         let key = Store::new(paths, EnvKey::default())
-            .status()
+            .status(crate::manager::ManagerToken::default().info())
             .await
             .unwrap()
             .key;
@@ -2480,7 +2497,14 @@ mod tests {
         let file = fx.paths.key_path(&vault_id(&fx)).unwrap();
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
         let fresh = Store::new(fx.paths.clone(), EnvKey::default());
-        assert!(fresh.status().await.unwrap().key.ok);
+        assert!(
+            fresh
+                .status(crate::manager::ManagerToken::default().info())
+                .await
+                .unwrap()
+                .key
+                .ok
+        );
         assert_eq!(crate::fsutil::mode_of(&file).unwrap(), 0o644);
         fresh.set("B", &VALUE.into(), None, None).await.unwrap();
         assert_eq!(crate::fsutil::mode_of(&file).unwrap(), 0o600);
@@ -2491,7 +2515,11 @@ mod tests {
         // A vault that has never sealed anything: no key file yet, not a fault.
         let fx = fixture();
         let fresh = Store::new(fx.paths.clone(), EnvKey::default());
-        let key = fresh.status().await.unwrap().key;
+        let key = fresh
+            .status(crate::manager::ManagerToken::default().info())
+            .await
+            .unwrap()
+            .key;
         assert!(!key.ok);
         assert_eq!(key.reason, Some(KeyReason::NoMasterKey));
         assert_eq!(key.fix, None);
@@ -2507,7 +2535,10 @@ mod tests {
             .unwrap();
         std::fs::remove_file(&expected).unwrap();
         let lost = Store::new(fx.paths.clone(), EnvKey::default());
-        let status = lost.status().await.unwrap();
+        let status = lost
+            .status(crate::manager::ManagerToken::default().info())
+            .await
+            .unwrap();
         assert_eq!(status.count, 1);
         assert!(!status.key.ok);
         assert_eq!(status.key.reason, Some(KeyReason::Missing));
@@ -2516,7 +2547,11 @@ mod tests {
         // A malformed key file.
         std::fs::write(&expected, "not-a-key\n").unwrap();
         let malformed = Store::new(fx.paths.clone(), EnvKey::default());
-        let key = malformed.status().await.unwrap().key;
+        let key = malformed
+            .status(crate::manager::ManagerToken::default().info())
+            .await
+            .unwrap()
+            .key;
         assert_eq!(key.reason, Some(KeyReason::Malformed));
         assert_eq!(key.fix, None);
 
@@ -2525,7 +2560,11 @@ mod tests {
         let mut paths = fx.paths.clone();
         paths.key_dir = None;
         let homeless = Store::new(paths, EnvKey::default());
-        let key = homeless.status().await.unwrap().key;
+        let key = homeless
+            .status(crate::manager::ManagerToken::default().info())
+            .await
+            .unwrap()
+            .key;
         assert_eq!(key.reason, Some(KeyReason::NoLocation));
         assert_eq!(key.key_file, None);
         assert_eq!(key.fix, None);
@@ -2539,7 +2578,11 @@ mod tests {
             .unwrap();
         let other = MasterKey::generate().unwrap().to_base64().to_string();
         let wrong = Store::new(fx.paths.clone(), EnvKey::from_value(Some(other)));
-        let key = wrong.status().await.unwrap().key;
+        let key = wrong
+            .status(crate::manager::ManagerToken::default().info())
+            .await
+            .unwrap()
+            .key;
         assert!(!key.ok);
         assert_eq!(key.reason, None);
         assert_eq!(key.fix, None);
@@ -2550,13 +2593,24 @@ mod tests {
         let fx = fixture();
         let env_key = MasterKey::generate().unwrap().to_base64().to_string();
         let store = Store::new(fx.paths.clone(), EnvKey::from_value(Some(env_key)));
-        let before = store.status().await.unwrap().key;
+        let before = store
+            .status(crate::manager::ManagerToken::default().info())
+            .await
+            .unwrap()
+            .key;
         assert_eq!(
             serde_json::to_value(&before).unwrap(),
             serde_json::json!({"ok": true, "env_var": "III_SECRETS_KEY"})
         );
         store.set("A", &VALUE.into(), None, None).await.unwrap();
-        assert!(store.status().await.unwrap().key.ok);
+        assert!(
+            store
+                .status(crate::manager::ManagerToken::default().info())
+                .await
+                .unwrap()
+                .key
+                .ok
+        );
 
         // A malformed III_SECRETS_KEY is reported as such, with no key file.
         let fx = fixture();
@@ -2564,7 +2618,11 @@ mod tests {
             fx.paths.clone(),
             EnvKey::from_value(Some("dG9vIHNob3J0".into())),
         );
-        let key = bad.status().await.unwrap().key;
+        let key = bad
+            .status(crate::manager::ManagerToken::default().info())
+            .await
+            .unwrap()
+            .key;
         assert_eq!(key.reason, Some(KeyReason::Malformed));
         assert_eq!(key.key_file, None);
     }
@@ -2585,7 +2643,10 @@ mod tests {
             .set("A", &VALUE.into(), Some(vec!["w".into()]), None)
             .await
             .unwrap();
-        let status = store.status().await.unwrap();
+        let status = store
+            .status(crate::manager::ManagerToken::default().info())
+            .await
+            .unwrap();
         assert_eq!(status.key_source, KeySourceKind::Env);
         assert!(status.key_path.is_none());
         assert!(
@@ -2893,7 +2954,12 @@ mod tests {
         );
         assert!(!std::fs::read_to_string(&path).unwrap().contains("E="));
         assert_eq!(
-            store.status().await.unwrap().env_file.as_deref(),
+            store
+                .status(crate::manager::ManagerToken::default().info())
+                .await
+                .unwrap()
+                .env_file
+                .as_deref(),
             staging.to_str()
         );
     }
@@ -2946,7 +3012,14 @@ mod tests {
         );
         let on_disk = std::fs::read_to_string(fx.paths.vault_path()).unwrap();
         assert!(!on_disk.contains("\"env\""), "{on_disk}");
-        assert_eq!(store.status().await.unwrap().env_count, 0);
+        assert_eq!(
+            store
+                .status(crate::manager::ManagerToken::default().info())
+                .await
+                .unwrap()
+                .env_count,
+            0
+        );
     }
 
     #[tokio::test]
@@ -5341,19 +5414,32 @@ mod tests {
     async fn status_says_where_new_secrets_go() {
         let fx = fixture();
         let (store, _stand_in) = stand_in_store(&fx).await;
-        let status = store.status().await.unwrap();
+        let status = store
+            .status(crate::manager::ManagerToken::default().info())
+            .await
+            .unwrap();
         assert_eq!(status.backend.as_deref(), Some("vault-keeper"));
         assert!(status.keep_in_vault.is_empty());
         store
             .set_keep_in_vault(vec!["ONEPASSWORD_*_KEY".into()])
             .await;
         assert_eq!(
-            store.status().await.unwrap().keep_in_vault,
+            store
+                .status(crate::manager::ManagerToken::default().info())
+                .await
+                .unwrap()
+                .keep_in_vault,
             ["ONEPASSWORD_*_KEY"]
         );
         // No backend: the field is absent, which a caller reads as vault.json.
         store.set_backend(None).await;
-        let status = serde_json::to_value(store.status().await.unwrap()).unwrap();
+        let status = serde_json::to_value(
+            store
+                .status(crate::manager::ManagerToken::default().info())
+                .await
+                .unwrap(),
+        )
+        .unwrap();
         assert!(status.get("backend").is_none(), "{status}");
         assert_eq!(
             status["keep_in_vault"],
