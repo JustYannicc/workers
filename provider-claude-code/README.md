@@ -334,6 +334,40 @@ tool. The worker gives it three things:
 A conversation that started before the note existed may go on without it:
 Claude Code keeps the system prompt a conversation began with.
 
+#### As tools
+
+When the `mcp-server` and `harness` workers offer iii's functions to chats
+([contract](../tech-specs/2026-12-chat-tools/README.md)), a session also gets
+them as the MCP server `iii-chat`, with the tools `iii_search`, `iii_describe`,
+`iii_call` and `iii_result`. Their calls pass the conversation's function policy
+and the approval gate, as those of iii's own agent, and answer only while a turn
+runs. Your own MCP servers stay; one of yours with the same name gives way to
+this one.
+
+- **The key** that ties them to the conversation is in
+  `<state_dir>/claude-mcp/<session id>.json`, which only your user can read and
+  `--mcp-config` names. It is on no command line and in no log; the harness gets
+  only its SHA-256. Each start of Claude Code has a new one, and the one before
+  stops working. A running session keeps its own, through a restart of the
+  worker too. It ends with the conversation. An agent with a shell runs as
+  your user and can read the file, as it can read your other files.
+- **Who asks.** Claude Code asks before each MCP tool. Where the harness says
+  that the approval gate decides about the conversation's calls, the session's
+  settings allow these tools (`mcp__iii-chat`), so you are asked once. Without that
+  word, in an agent's sub-agent, or with an `--mcp-config` of your own in
+  `claude_args`, Claude Code goes on asking. Your own `deny` and `ask` rules
+  hold either way.
+- **The note** names the tools in place of the shell commands they replace.
+- **Where an organization manages MCP servers** (`managed-mcp.json`, or
+  `disableSideloadFlags` in its managed settings), Claude Code would not start
+  with this one. The worker asks it before a start with a short `claude -p` that
+  sends nothing and runs no hook, and sessions then start without the tools.
+  After a change of that policy, restart the worker.
+- **Without them** (no endpoint, a harness that takes no key, `iii_cli: false`)
+  Claude Code starts as described above, and the log says why in one line. An
+  engine address that may hold a credential does not turn them off: the session
+  is not told it, and its note then says nothing about the shell.
+
 The session's `III_URL` replaces one from your shell or your Claude Code
 settings: the worker's settings file takes precedence over the user, project
 and local ones. To reach another engine for one call, use

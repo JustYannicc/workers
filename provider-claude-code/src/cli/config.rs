@@ -113,6 +113,9 @@ pub struct Config {
     /// The engine address sessions get as `III_URL`, with the note on
     /// calling iii functions; none, neither (`harness_config` in `main.rs`).
     pub engine_url: Option<String>,
+    /// Whether sessions get iii at all. The tools need no `engine_url`, which
+    /// they never show (`chat_tools.rs`).
+    pub iii_cli: bool,
 }
 
 /// `~/…` against `home`; anything else as it is.
@@ -158,6 +161,7 @@ impl Config {
                 .and_then(|p| p.others_content_patterns.clone())
                 .unwrap_or_else(|| OTHERS_CONTENT.iter().map(|p| p.to_string()).collect()),
             engine_url: None,
+            iii_cli: file.iii_cli != Some(false),
         }))
     }
 
@@ -178,10 +182,18 @@ impl Config {
     pub fn delegated_settings_file(&self) -> PathBuf {
         self.state_dir.join("claude-settings-delegated.json")
     }
-    /// The settings the conversation `id` starts with. Its name is the id's
-    /// own, or its hash when the id could name another file, or another
-    /// conversation's.
+    /// The settings the conversation `id` starts with.
     pub fn conversation_settings_file(&self, id: &str) -> PathBuf {
+        self.conversation_file("claude-settings", id)
+    }
+    /// The MCP server of iii's tools it starts with, the chat's key in it
+    /// (`chat_tools.rs`).
+    pub fn conversation_mcp_file(&self, id: &str) -> PathBuf {
+        self.conversation_file("claude-mcp", id)
+    }
+    /// Its name is the id's own, or its hash when the id could name another
+    /// file, or another conversation's.
+    fn conversation_file(&self, folder: &str, id: &str) -> PathBuf {
         let plain = !id.is_empty()
             && id.len() <= 100
             && id
@@ -193,9 +205,7 @@ impl Config {
             use sha2::{Digest, Sha256};
             format!("~{:x}", Sha256::digest(id.as_bytes()))
         };
-        self.state_dir
-            .join("claude-settings")
-            .join(format!("{name}.json"))
+        self.state_dir.join(folder).join(format!("{name}.json"))
     }
     pub fn attach_dir(&self) -> PathBuf {
         self.state_dir.join("attachments")

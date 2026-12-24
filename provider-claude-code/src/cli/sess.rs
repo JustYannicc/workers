@@ -63,6 +63,10 @@ pub struct Launch {
     /// shared before.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub own_settings: bool,
+    /// It was started with the file of iii's tools (`chat_tools.rs`), which
+    /// must be there for it to start again, and what holds for the key in it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tools: Option<crate::cli::chat_tools::Given>,
 }
 
 impl Launch {
@@ -955,6 +959,7 @@ mod tests {
             mode_reset: false,
             waits_ms: None,
             own_settings: true,
+            tools: None,
         };
         // What sessions.json holds, read by that provider.
         let read_there = |launch: &Launch| -> at_1c3e03b06::Launch {

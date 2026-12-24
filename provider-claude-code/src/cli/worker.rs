@@ -76,6 +76,9 @@ pub struct Worker {
     /// What Claude Code starts with (`hooks::settings`), for each
     /// conversation's own file. Made at the boot.
     pub(crate) settings: std::sync::OnceLock<Value>,
+    /// Claude Code takes no MCP server from the worker (`chat_tools.rs`): no
+    /// start brings one until the worker starts again.
+    pub(crate) mcp_refused: AtomicBool,
     /// A save is due, and one writer (a delayed or retrying save) owns it.
     save_pending: AtomicBool,
     /// Held from the snapshot through the rename: one writer of
@@ -679,6 +682,7 @@ impl Worker {
             resumed,
             boot_error: std::sync::OnceLock::new(),
             settings: std::sync::OnceLock::new(),
+            mcp_refused: AtomicBool::new(false),
             save_pending: AtomicBool::new(false),
             saving: Mutex::new(()),
             grants: Default::default(),
@@ -1298,6 +1302,7 @@ pub(crate) mod tests_support {
             debug: false,
             others_content: Vec::new(),
             engine_url: None,
+            iii_cli: false,
         };
         Worker::new(IIIClient::new("ws://127.0.0.1:9"), config)
     }
@@ -1818,6 +1823,7 @@ mod tests {
                 mode_reset: false,
                 waits_ms: None,
                 own_settings: true,
+                tools: None,
             });
         });
         w.save_state();

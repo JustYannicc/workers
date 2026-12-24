@@ -1027,6 +1027,7 @@ mod tests {
             debug: false,
             others_content: Vec::new(),
             engine_url: None,
+            iii_cli: false,
         };
         let worker = Worker::new(iii, config);
         worker

@@ -137,7 +137,7 @@ pub enum Started {
     NotTrusted,
 }
 
-async fn claude(
+pub(crate) async fn claude(
     config: &Config,
     cwd: Option<&Path>,
     args: &[String],
@@ -1446,6 +1446,7 @@ case "$1" in agents) cat "$OUT/rows" ;; rm) echo "removed $2" ;; esac"#,
             debug: false,
             others_content: Vec::new(),
             engine_url: None,
+            iii_cli: false,
         };
         (dir, config)
     }

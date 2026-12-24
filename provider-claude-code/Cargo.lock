@@ -1016,6 +1016,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "iii-chat-tools"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.3.4",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "iii-filter"
 version = "0.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1519,6 +1528,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "iii-chat-tools",
  "iii-sdk",
  "libc",
  "llm-router",

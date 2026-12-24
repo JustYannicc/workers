@@ -4,6 +4,21 @@
 
 ### Added
 
+- **iii's functions as MCP tools in Claude Code.** A session starts with the
+  server `iii-chat` (`iii_search`, `iii_describe`, `iii_call`, `iii_result`), tied to
+  its conversation, under its function policy and approval gate, beside your own
+  MCP servers. Its key is in `claude-mcp/<session id>.json` in the state folder
+  (mode 0600), new at each start, and goes with the conversation. Where the
+  harness says that the approval gate decides about the conversation's calls,
+  Claude Code does not ask about these tools as well; it does in an agent's
+  sub-agent, and with an `--mcp-config` in `claude_args`. The note such a session
+  gets names the tools and is shorter. A session that runs when you update goes
+  on without them and gets them the next time Claude Code starts for it, under
+  the same Claude session id; one in a git worktree of its own at its next
+  change of model, effort or account. Needs `mcp-server` and `harness` with the
+  chats' endpoint and keys; with an older one, with `iii_cli: false`, or where an
+  organization keeps other MCP servers out of Claude Code, nothing changes, and
+  the log says why.
 - **Messages from other Claude Code sessions** (held-messages). A message
   Claude Code holds ("Held message from another session") is a `cc_msg_` card
   with `held_message`: the sender, the text, and Deliver, Always deliver in

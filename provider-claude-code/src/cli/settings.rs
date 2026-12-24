@@ -70,20 +70,28 @@ impl World {
 
 impl Worker {
     /// Writes the settings file the conversation `id` starts with; `waits_ms`
-    /// goes in `Launch::waits_ms`. Not for one deleted while its start
+    /// goes in `Launch::waits_ms`, and with `allow_tools` Claude Code need not
+    /// ask about iii's tools (`chat_tools.rs`). Not for one deleted while its start
     /// waited: nothing would remove the file.
     pub(crate) fn write_conversation_settings(
         &self,
         id: &str,
         waits_ms: Option<u64>,
+        allow_tools: bool,
     ) -> Result<()> {
         let delegated = self
             .with(id, |s| s.delegated)
             .context("the conversation was deleted")?;
-        self.write_settings_of(id, delegated, waits_ms)
+        self.write_settings_of(id, delegated, waits_ms, allow_tools)
     }
 
-    fn write_settings_of(&self, id: &str, delegated: bool, waits_ms: Option<u64>) -> Result<()> {
+    fn write_settings_of(
+        &self,
+        id: &str,
+        delegated: bool,
+        waits_ms: Option<u64>,
+        allow_tools: bool,
+    ) -> Result<()> {
         // The boot makes them before anything can start Claude Code.
         let mut settings = self.settings.get().cloned().unwrap_or_else(|| json!({}));
         hooks::for_conversation(&mut settings, id, NS);
@@ -93,6 +101,8 @@ impl Worker {
         settings["env"][crate::cli::inbox::TIMEOUT_ENV] = json!(waits);
         if delegated {
             crate::cli::delegated::restrict(&mut settings);
+        } else if allow_tools {
+            crate::cli::chat_tools::allow(&mut settings);
         }
         hooks::write_settings(&self.config.conversation_settings_file(id), &settings)
     }
@@ -106,6 +116,7 @@ impl Worker {
     /// files stay as they are.
     pub(crate) fn refresh_conversation_settings(&self) {
         self.drop_half_written();
+        self.restore_mcp_configs();
         if self.settings.get().is_none() {
             return;
         }
@@ -128,7 +139,9 @@ impl Worker {
                 .collect()
         };
         for (id, delegated, waits_ms) in own {
-            if let Err(error) = self.write_settings_of(&id, delegated, waits_ms) {
+            // The key in its file may be a later one than its record's: a
+            // session its daemon starts by itself asks about the tools.
+            if let Err(error) = self.write_settings_of(&id, delegated, waits_ms, false) {
                 tracing::warn!(session = %id, error = format!("{error:#}"), "writing the conversation's Claude Code settings failed; its next start tries again");
             }
         }
@@ -143,6 +156,7 @@ impl Worker {
         for (folder, name) in [
             (shared.clone(), ".claude-settings"),
             (shared.join("claude-settings"), "."),
+            (shared.join("claude-mcp"), "."),
         ] {
             if !std::fs::symlink_metadata(&folder).is_ok_and(|m| m.is_dir()) {
                 continue;
@@ -177,12 +191,18 @@ impl Worker {
         if !w.deleted[at].left.is_empty() {
             return;
         }
-        if !w.sessions.contains_key(id)
-            && let Err(error) = std::fs::remove_file(self.config.conversation_settings_file(id))
-            && error.kind() != std::io::ErrorKind::NotFound
-        {
-            tracing::warn!(session = %id, %error, "removing the deleted conversation's Claude Code settings failed; the next start tries again");
-            return;
+        if !w.sessions.contains_key(id) {
+            for file in [
+                self.config.conversation_settings_file(id),
+                self.config.conversation_mcp_file(id),
+            ] {
+                if let Err(error) = std::fs::remove_file(file)
+                    && error.kind() != std::io::ErrorKind::NotFound
+                {
+                    tracing::warn!(session = %id, %error, "removing the deleted conversation's Claude Code settings failed; the next start tries again");
+                    return;
+                }
+            }
         }
         w.deleted.remove(at);
     }
@@ -278,7 +298,7 @@ impl Worker {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
     use std::time::Duration;
@@ -323,6 +343,7 @@ case "$1" in
     fi
     echo "$bg [$III_SESSION_ID]" >> "$OUT/shells"
     echo "backgrounded · $bg" ;;
+  -p) cat "$OUT/managed" 2>/dev/null || echo "No conversation found with session ID: $4"; exit 1 ;;
   agents)
     [ -e "$OUT/broken" ] && exit 1
     rows=
@@ -340,6 +361,14 @@ esac
 "#;
 
     fn worker(root: &Path) -> Arc<Worker> {
+        worker_on(root, None, &[])
+    }
+
+    pub(crate) fn worker_on(
+        root: &Path,
+        engine_url: Option<&str>,
+        claude_args: &[&str],
+    ) -> Arc<Worker> {
         use std::os::unix::fs::PermissionsExt;
         let out = root.join("out");
         for dir in ["jobs", "ended"] {
@@ -354,7 +383,7 @@ esac
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
         let config = Config {
             claude_bin: bin,
-            claude_args: Vec::new(),
+            claude_args: claude_args.iter().map(|a| a.to_string()).collect(),
             config_dir: root.join("claude-config"),
             config_dir_env: None,
             state_dir: root.join("state"),
@@ -363,20 +392,21 @@ esac
             compact: false,
             debug: false,
             others_content: Vec::new(),
-            engine_url: None,
+            engine_url: engine_url.map(str::to_string),
+            iii_cli: engine_url.is_some(),
         };
         let w = Worker::new(iii_sdk::IIIClient::new("ws://127.0.0.1:9"), config);
         tests_support::record_calls(&w);
         w
     }
 
-    fn read(path: PathBuf) -> String {
+    pub(crate) fn read(path: PathBuf) -> String {
         std::fs::read_to_string(path).unwrap_or_default()
     }
 
     /// Sends `text` to the conversation, on `model`, and waits until it is
     /// typed into Claude Code.
-    async fn say(w: &Arc<Worker>, root: &Path, session: &str, text: &str, model: &str) {
+    pub(crate) async fn say(w: &Arc<Worker>, root: &Path, session: &str, text: &str, model: &str) {
         let payload = json!({
             "session_id": session, "turn_id": format!("t_{text}"), "harness": "claude-code",
             "cwd": root.join("acme-web").to_string_lossy(), "model": model,
@@ -395,7 +425,7 @@ esac
         }
     }
 
-    fn shells(root: &Path) -> Vec<String> {
+    pub(crate) fn shells(root: &Path) -> Vec<String> {
         read(root.join("out/shells"))
             .lines()
             .map(str::to_string)
@@ -403,7 +433,7 @@ esac
     }
 
     /// The background session ends by itself, as after an hour unused.
-    fn end(w: &Worker, root: &Path, session: &str) {
+    pub(crate) fn end(w: &Worker, root: &Path, session: &str) {
         let bg = w.with(session, |s| s.bg.clone()).flatten().unwrap();
         std::fs::write(root.join("out/ended").join(bg), "").unwrap();
         w.set_pane(session, None);
@@ -525,7 +555,7 @@ esac
     }
 
     /// The worker starts again on what `w` saved.
-    async fn again(w: &Arc<Worker>) -> Arc<Worker> {
+    pub(crate) async fn again(w: &Arc<Worker>) -> Arc<Worker> {
         w.save_now().await.unwrap();
         w.stop();
         let again = Worker::new(
@@ -538,7 +568,7 @@ esac
     }
 
     /// Has the background session `bg` work in a git worktree of its own.
-    fn in_a_worktree(root: &Path, bg: &str) {
+    pub(crate) fn in_a_worktree(root: &Path, bg: &str) {
         let job = root.join(format!("claude-config/jobs/{bg}/state.json"));
         let mut state: Value = serde_json::from_str(&read(job.clone())).unwrap();
         state["worktreePath"] = json!("/w/tree");
@@ -729,7 +759,7 @@ esac
             let s = crate::cli::sess::Sess::new(id, "/w/acme-web");
             let launching = s.launching.clone();
             w.world().sessions.insert(id.into(), s);
-            w.write_conversation_settings(id, None).unwrap();
+            w.write_conversation_settings(id, None, false).unwrap();
             let file = w.config.conversation_settings_file(id);
             let start = launching.clone().lock_owned().await;
             w.forget(id).await;
@@ -766,7 +796,7 @@ esac
         let s = crate::cli::sess::Sess::new("s_ana", "/w/acme-web");
         let launching = s.launching.clone();
         w.world().sessions.insert("s_ana".into(), s);
-        w.write_conversation_settings("s_ana", None).unwrap();
+        w.write_conversation_settings("s_ana", None, false).unwrap();
         let file = w.config.conversation_settings_file("s_ana");
         {
             // Deleted, and about to remove the file.
@@ -788,7 +818,7 @@ esac
         }
         assert!(!file.exists());
         let _start = launching.lock().await;
-        assert!(w.write_conversation_settings("s_ana", None).is_err());
+        assert!(w.write_conversation_settings("s_ana", None, false).is_err());
         assert!(!file.exists());
     }
 
@@ -802,7 +832,7 @@ esac
         for id in ["s_ana", "s_leo"] {
             let s = crate::cli::sess::Sess::new(id, "/w/acme-web");
             w.world().sessions.insert(id.into(), s);
-            w.write_conversation_settings(id, None).unwrap();
+            w.write_conversation_settings(id, None, false).unwrap();
         }
         let file = |id: &str| w.config.conversation_settings_file(id);
         let error = anyhow::Error::new(bg::Unnamed::new("00000009", "not listed"));
@@ -837,7 +867,7 @@ esac
             s.delegated = delegated;
             w.world().sessions.insert(id.into(), s);
             if id != "s_mira" {
-                w.write_conversation_settings(id, None).unwrap();
+                w.write_conversation_settings(id, None, false).unwrap();
             }
             w.keep_unnamed(id, delegated, &w.config, &error);
         }

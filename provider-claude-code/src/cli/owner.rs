@@ -660,6 +660,7 @@ esac
             debug: false,
             others_content: Vec::new(),
             engine_url: None,
+            iii_cli: false,
         };
         std::fs::create_dir_all(&config.state_dir).unwrap();
         let w = Worker::with_accounts(
@@ -755,6 +756,7 @@ esac
                 mode_reset: false,
                 waits_ms: None,
                 own_settings: true,
+                tools: None,
             });
         });
         let want = crate::cli::sess::Want {
@@ -818,6 +820,7 @@ esac
                 mode_reset: false,
                 waits_ms: None,
                 own_settings: true,
+                tools: None,
             })
         });
         let want = crate::cli::sess::Want {

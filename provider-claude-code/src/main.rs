@@ -97,12 +97,12 @@ fn harness_config(path: &str, url: &str) -> Option<cli::config::Config> {
     let harness = file.harness.unwrap_or_default();
     match cli::config::Config::from_file(&harness) {
         Ok(Some(mut config)) => {
-            if harness.iii_cli != Some(false) {
+            if config.iii_cli {
                 config.engine_url = agent_engine_url(url);
                 if config.engine_url.is_none() {
                     // This warning does not print the URL: it may hold a credential.
                     tracing::warn!(
-                        "the engine URL has a user name, a password, a path, a query string or a fragment, or is not a URL; Claude Code sessions get no III_URL and no note on calling iii functions"
+                        "the engine URL has a user name, a password, a path, a query string or a fragment, or is not a URL; Claude Code sessions get no III_URL and are not told to call iii functions from their shell"
                     );
                 }
             }
