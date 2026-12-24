@@ -194,6 +194,7 @@ impl Worker {
             s.deleted_children = saved.deleted_children;
             s.left = saved.left;
             s.delegated = saved.delegated;
+            s.earlier = saved.earlier;
             s.steers = saved
                 .steers
                 .into_iter()
@@ -407,6 +408,7 @@ impl Worker {
                 deleted_children: s.deleted_children.clone(),
                 left: s.left.clone(),
                 delegated: s.delegated,
+                earlier: s.earlier.clone(),
                 steers: s.steers.clone(),
                 background: s.background.stored(),
                 in_use: s.in_use.clone(),
@@ -1329,8 +1331,12 @@ pub(crate) mod tests_support {
     }
 
     /// From now on `w`'s engine calls are kept, each answered `{}`.
+    /// Nothing came before any conversation, unless [`reply`] says otherwise.
     pub fn record_calls(w: &Worker) {
         *w.calls.lock().unwrap() = Some(Vec::new());
+        (w.replies.lock().unwrap())
+            .entry(crate::cli::earlier::RENDER_FN.into())
+            .or_insert_with(|| Arc::new(|_: &Value| Value::Null));
     }
 
     /// From now on `w`'s recorded calls to `function` answer `reply(payload)`

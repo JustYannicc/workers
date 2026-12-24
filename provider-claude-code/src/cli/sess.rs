@@ -397,6 +397,9 @@ pub struct Sess {
     /// harness hands it over again when its start call timed out after this
     /// worker typed it, and Claude Code then continues instead.
     pub typed_entry: Option<String>,
+    /// What its Claude Code session has to hear of the conversation before it
+    /// (`earlier.rs`).
+    pub earlier: Option<crate::cli::earlier::Owed>,
     /// Held while Claude Code starts or restarts for the conversation: one
     /// launch at a time, which owns the background session and its pane.
     pub launching: std::sync::Arc<tokio::sync::Mutex<()>>,
@@ -618,6 +621,7 @@ impl Sess {
             turn: None,
             unsent: None,
             typed_entry: None,
+            earlier: None,
             launching: Default::default(),
             retrying: Default::default(),
             steers: Vec::new(),
@@ -818,6 +822,9 @@ pub struct SavedSession {
     /// An iii agent's sub-agent (`delegated.rs`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub delegated: bool,
+    /// [`Sess::earlier`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub earlier: Option<crate::cli::earlier::Owed>,
     /// Messages sent into the turn that Claude Code had not shown yet.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub steers: Vec<Steer>,
