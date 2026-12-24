@@ -5100,3 +5100,5 @@ async fn metrics_of_a_foreign_session_with_an_active_observer_are_not_complete()
 mod held_queue;
 #[path = "ext_turn_steer_tests.rs"]
 mod steer;
+#[path = "withdraw_ext_tests.rs"]
+mod withdraw;
