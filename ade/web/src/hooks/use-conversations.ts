@@ -41,6 +41,10 @@ import {
   type SystemPromptAddon,
   type SystemPromptState,
 } from '@/components/chat/system-prompt-selection'
+import {
+  createDraftHandover,
+  type DraftHandover,
+} from '@/hooks/lib/draft-handover'
 import { getChatProjectsState } from '@/hooks/use-chat-projects'
 import {
   createDraftAttachmentStore,
@@ -62,6 +66,7 @@ import {
 import { getChatCapabilities } from '@/lib/chat-capabilities'
 import { retireChatDraftSeed } from '@/lib/chat-draft-seeds'
 import { summarizeChatTitle } from '@/lib/chat-title'
+import { chatWindowSession } from '@/lib/chat-window-identity'
 import { ringForCompletionEvent } from '@/lib/completion-bell'
 import { claimDraftSend, requestComposerFocus } from '@/lib/composer-insert'
 import {
@@ -1848,7 +1853,7 @@ export function withoutUnsentMessage(
   }
 }
 
-export interface ConversationsApi {
+export interface ConversationsApi extends DraftHandover {
   /** The sidebar's conversations (an archived conversation's sessions left
    * out, chat-archive §7). */
   conversations: Conversation[]
@@ -2478,7 +2483,10 @@ export function useConversations(
     newChatDraftOwnerRef.current = null
     saveNewChatDraft('')
   }, [])
-  const [activeId, setActiveId] = useState<string | null>(() => loadActiveId())
+  // A chat's own window is on that chat, and leaves the main window's alone.
+  const [activeId, setActiveId] = useState<string | null>(
+    () => chatWindowSession() ?? loadActiveId(),
+  )
   const interimModelRef = useRef<ModelId | null>(null)
   // Every model this page has seen offered: one missing from a later read
   // belongs to a provider that is restarting, not one that is gone.
@@ -2538,7 +2546,8 @@ export function useConversations(
    * before a delete never brings that session back, whatever a directory
    * refresh did to its tombstone since. */
   const deletesRef = useRef({ count: 0, at: new Map<string, number>() })
-  const pendingSelectIdRef = useRef<string | null>(null)
+  // A chat's own window waits for its chat, whatever the list has first.
+  const pendingSelectIdRef = useRef<string | null>(chatWindowSession())
   const pendingCompletionBellRef = useRef(
     new Map<string, PendingCompletionBell>(),
   )
@@ -3794,7 +3803,7 @@ export function useConversations(
   }, [catalogSig, catalogReady, preferredModel, firstCatalogKey])
 
   useEffect(() => {
-    saveActiveId(activeId)
+    if (chatWindowSession() === null) saveActiveId(activeId)
   }, [activeId])
 
   /* The sidebar's conversations: every record but an archived
@@ -4954,6 +4963,23 @@ export function useConversations(
     [],
   )
 
+  const draftHandover = useMemo(
+    () =>
+      createDraftHandover({
+        shared: serverEnabled === true,
+        conversation: (id) => conversationsRef.current.find((c) => c.id === id),
+        patch: patchConversation,
+        texts: draftTextsRef.current,
+        attachments: draftAttachmentsRef.current,
+        lastSaved: lastSavedDraftRef.current,
+        uploads: draftUploadChainRef.current,
+        saves: draftSaveChainRef.current,
+        flush: flushDraft,
+        isSaved: draftSaveIsRedundant,
+      }),
+    [serverEnabled, patchConversation, flushDraft],
+  )
+
   /* A hidden tab may be a refresh in progress — flush the pending save so
      the debounce window doesn't swallow the last keystrokes. */
   useEffect(() => {
@@ -5012,6 +5038,7 @@ export function useConversations(
     getDraftText,
     setDraftAttachments,
     getDraftAttachments,
+    ...draftHandover,
   }
 }
 
