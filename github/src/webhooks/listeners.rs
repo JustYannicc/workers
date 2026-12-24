@@ -6,7 +6,8 @@
 //! repository hook once no live watch remains there. The tunnel stops
 //! with its last lease.
 
-use super::types::{Data, EventFilter, Watch, WatchState};
+use super::ends::StoppedBecause;
+use super::types::{Data, EventFilter, Watch};
 use chrono::{DateTime, Duration, Utc};
 use std::collections::BTreeSet;
 
@@ -93,8 +94,7 @@ pub fn expire_orphans(data: &mut Data, now: DateTime<Utc>, grace: Duration) -> V
         if listened {
             w.orphaned_at = None;
         } else if since.is_some_and(|t| now - t >= grace) {
-            w.status = WatchState::Stopped;
-            w.orphaned_at = None;
+            w.end(StoppedBecause::NoObserver);
             stopped.push(id);
         }
     }

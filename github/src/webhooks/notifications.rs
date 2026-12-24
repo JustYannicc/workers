@@ -390,6 +390,8 @@ pub(super) fn review_notice(event: &PrEvent, policy: &NotificationPolicy, noise:
             | "merged"
             | "closed"
             | "expired"
+            | "unreadable"
+            | "no_progress"
     )
 }
 

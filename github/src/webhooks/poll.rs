@@ -58,6 +58,7 @@ fn take_in(w: &mut Watch, look: &Look) -> Result<News> {
     }
     w.snapshot = normalize::snapshot(&look.pr, &w.snapshot)?;
     w.error = None;
+    w.limits.read();
     look.remember(w);
     let standing = standing::news(w);
     if first {
@@ -184,7 +185,7 @@ impl Service {
                     continue;
                 }
                 Err(e) => {
-                    self.unread(&things, &e)?;
+                    self.unread(&things, &e, whole).await?;
                     if !e.may_be_one_of_them() {
                         clock.refused(now);
                         return Err(e);
@@ -197,7 +198,7 @@ impl Service {
             clock.answered(looks.rate);
             let looks: Vec<_> = things.into_iter().zip(looks.found).collect();
             let _guard = self.operations.lock().await;
-            for id in self.absorb(&looks).await? {
+            for id in self.absorb(&looks, whole).await? {
                 clock.saw(&id, now, whole);
             }
             // It keeps the error in health, and maintenance publishes again.
@@ -242,7 +243,17 @@ impl Service {
                 return Err(e);
             }
         };
-        self.absorb(&[(thing, Ok(look))]).await?;
+        self.absorb(&[(thing, Ok(look))], true).await?;
+        self.store()?.change(|d| {
+            // It ends like one whose observer left, unless somebody comes.
+            let unheard = |w: &Watch| w.live() && !listeners::observed(d, id, w);
+            if d.watches.get(id).is_some_and(unheard)
+                && let Some(w) = d.watches.get_mut(id)
+            {
+                w.orphaned_at.get_or_insert(Utc::now());
+            }
+            Ok(())
+        })?;
         // The look that is running took its list before this watch was there.
         if let Ok(mut clock) = self.clock.try_lock() {
             clock.saw(id, Instant::now(), true);
@@ -256,6 +267,7 @@ impl Service {
     async fn absorb(
         &self,
         looks: &[(Thing, std::result::Result<Look, Problem>)],
+        whole: bool,
     ) -> Result<Vec<String>> {
         let policy = self.policy(&self.store()?.read()?).await;
         self.store()?.change(|d| {
@@ -270,7 +282,7 @@ impl Service {
                     let (events, standing) = match look {
                         Ok(look) => take_in(w, look)?,
                         Err(problem) => {
-                            w.error = Some(Failure::from(problem.clone()).to_string());
+                            unread(d, &id, &problem.clone().into(), whole, &policy);
                             Default::default()
                         }
                     };
@@ -291,19 +303,34 @@ impl Service {
     }
 
     /// GitHub gave no answer at all: every watch asked about says why.
-    fn unread(&self, things: &[Thing], e: &Failure) -> Result<()> {
+    async fn unread(&self, things: &[Thing], e: &Failure, whole: bool) -> Result<()> {
+        let policy = self.cell.read().await.webhooks.notifications.clone();
         self.store()?.change(|d| {
-            for id in things
-                .iter()
-                .flat_map(|t| watches_of(d, t))
-                .collect::<Vec<_>>()
-            {
-                if let Some(w) = d.watches.get_mut(&id) {
-                    w.error = Some(e.to_string());
-                }
+            let ids: Vec<_> = things.iter().flat_map(|t| watches_of(d, t)).collect();
+            for id in ids {
+                unread(d, &id, e, whole, &policy);
             }
             Ok(())
         })
+    }
+}
+
+/// A look at a watch failed. Only whole looks count towards giving up: the ones
+/// at running checks come four times as often.
+fn unread(
+    d: &mut Data,
+    id: &str,
+    e: &Failure,
+    whole: bool,
+    policy: &notifications::NotificationPolicy,
+) {
+    let Some(w) = d.watches.get_mut(id) else {
+        return;
+    };
+    if !whole {
+        w.error = Some(e.to_string());
+    } else if w.unread(e) {
+        ends::end(d, id, ends::StoppedBecause::Unreadable, policy);
     }
 }
 

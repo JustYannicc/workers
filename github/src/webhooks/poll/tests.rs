@@ -271,7 +271,9 @@ async fn a_merge_is_the_last_event_and_ends_the_looks() {
     let told = fake.told();
     assert_eq!(told.len(), 1);
     assert!(told[0].final_event && told[0].kind == "merged");
-    assert_eq!(fake.s.status("w1").unwrap().status, WatchState::Completed);
+    let status = fake.s.status("w1").unwrap();
+    assert_eq!(status.status, WatchState::Completed);
+    assert_eq!(status.stopped_because, Some(ends::StoppedBecause::Done));
     let asked = fake.calls().len();
     fake.s.poll(true).await.unwrap();
     assert_eq!(fake.calls().len(), asked);
@@ -458,4 +460,66 @@ async fn a_restarted_worker_tells_nothing_twice_and_loses_nothing() {
     let told = fake.told();
     assert_eq!(told.len(), 1);
     assert_eq!(told[0].detail.body.as_deref(), Some("while it was down"));
+}
+
+#[tokio::test]
+async fn eight_failed_looks_in_a_row_end_it_and_a_passing_trouble_never_does() {
+    let fake = Fake::started().await;
+    let because = || fake.s.status("w1").unwrap().stopped_because;
+    fake.edit(|state| state["fail"] = json!("error connecting to api.github.com"));
+    for _ in 0..12 {
+        assert!(fake.s.poll(true).await.is_err());
+    }
+    assert_eq!(because(), None, "a lost connection comes back");
+    let gone = |state: &mut Value| state["nodes"].as_object_mut().unwrap().clear();
+    fake.edit(|state| {
+        state["fail"] = Value::Null;
+        gone(state);
+    });
+    for _ in 0..7 {
+        fake.s.poll(true).await.unwrap();
+    }
+    assert_eq!(because(), None);
+    fake.edit(|state| state["nodes"]["owner/repo#1"] = pr(1));
+    fake.s.poll(true).await.unwrap();
+    fake.edit(gone);
+    for _ in 0..7 {
+        fake.s.poll(true).await.unwrap();
+    }
+    assert_eq!(because(), None, "one good look starts over");
+    assert_eq!(fake.kinds(), [""; 0]);
+    fake.s.poll(true).await.unwrap();
+    assert_eq!(because(), Some(ends::StoppedBecause::Unreadable));
+    let told = fake.told();
+    assert_eq!(told.len(), 1);
+    assert!(told[0].final_event && told[0].kind == "unreadable");
+    // It can be read again: the same call lets it go on.
+    fake.edit(|state| state["nodes"]["owner/repo#1"] = pr(1));
+    let again = fake.watch("w1", 1).await.unwrap();
+    assert_eq!(
+        (again.status, again.stopped_because),
+        (WatchState::Active, None)
+    );
+}
+
+#[tokio::test]
+async fn a_watch_nobody_ever_observes_ends_after_the_grace() {
+    let fake = Fake::started().await;
+    fake.edit(|state| state["nodes"]["owner/repo#2"] = pr(2));
+    fake.watch("w2", 2).await.unwrap();
+    let marked = |id: &str| fake.s.store().unwrap().read().unwrap().watches[id].orphaned_at;
+    assert!(marked("w1").is_none() && marked("w2").is_some());
+    let past = Some(Utc::now() - chrono::Duration::minutes(61));
+    fake.change(|d| d.watches.get_mut("w2").unwrap().orphaned_at = past);
+    fake.s.maintain().await.unwrap();
+    let status = fake.s.status("w2").unwrap();
+    assert_eq!(
+        status.stopped_because,
+        Some(ends::StoppedBecause::NoObserver)
+    );
+    assert_eq!(
+        fake.kinds(),
+        [""; 0],
+        "nobody is there to hear a last event"
+    );
 }

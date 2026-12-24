@@ -95,7 +95,7 @@ pub fn finish_if_needed(w: &mut Watch) -> bool {
     let done = w.snapshot.merged
         || (w.spec.stop_on == StopOn::Closed && w.snapshot.state.as_deref() == Some("closed"));
     if done {
-        w.status = WatchState::Completed;
+        w.end(super::ends::StoppedBecause::Done);
     }
     done
 }

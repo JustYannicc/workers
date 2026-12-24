@@ -3,6 +3,9 @@
 //! github::on-called.
 mod actionable;
 mod api_error;
+pub mod ends;
+#[cfg(test)]
+mod ends_tests;
 mod held;
 #[cfg(test)]
 mod held_tests;
@@ -112,6 +115,10 @@ impl Failure {
             iii_sdk::Error::Remote { code, message, .. } => Self::Read { code, message },
             other => Self::Engine(other),
         }
+    }
+    /// A failure that passes by itself.
+    fn passes(&self) -> bool {
+        matches!(self, Self::Read { code, .. } if matches!(code.as_str(), "offline" | "rate_limited" | "timeout" | "github_error"))
     }
     /// GitHub gave up on the request as a whole, which one thing in it can
     /// cause. The other codes are about the login or the connection.
@@ -249,7 +256,7 @@ impl Service {
         Ok(WatchResponse {
             watch_id: id.into(), repo: w.spec.repo.clone(), number: w.spec.number,
             status, via: if polls { WatchVia::Polling } else { WatchVia::Webhooks },
-            snapshot: w.snapshot.clone(),
+            stopped_because: w.stopped_because, snapshot: w.snapshot.clone(),
             health: Health {
                 enabled: self.config.enabled, pending_jobs: d.jobs.len(),
                 last_error: w.error.clone().or_else(|| hook.and_then(|h| h.error.clone())).or(d.last_error),
@@ -356,16 +363,34 @@ impl Service {
                     }
                     let current_policy = &notifications::effective(current_target, &policy);
                     if payload.kind == notifications::DIGEST_KIND {
-                        let head = d
-                            .watches
-                            .get(&event.watch_id)
-                            .and_then(|w| w.snapshot.head_sha.as_deref());
+                        let watch = d.watches.get(&event.watch_id);
+                        let head = watch.and_then(|w| w.snapshot.head_sha.as_deref());
                         let mut digest = (**payload).clone();
-                        if notifications::prune_digest(&mut digest, head) {
+                        let mut any = notifications::prune_digest(&mut digest, head);
+                        if any && ends::exhausted(&d, &event.watch_id, &digest, &policy) {
+                            // The last event joins the digests that wait, this one too.
+                            let because = ends::StoppedBecause::NoProgress;
+                            let waiting = self.store()?.change(|data| {
+                                ends::end(data, &event.watch_id, because, &policy);
+                                Ok(data.jobs.get(id).cloned())
+                            })?;
+                            if let Some(Job::ReviewNotify { payload, .. }) = waiting {
+                                digest = *payload;
+                                any = notifications::prune_digest(&mut digest, head);
+                            }
+                        }
+                        if any {
                             self.notify(&current_target.id, serde_json::to_value(&digest)?)
                                 .await?;
                         }
-                        self.ack_job(id)?;
+                        self.store()?.change(|data| {
+                            if any && let Some(w) = data.watches.get_mut(&event.watch_id) {
+                                w.told(&digest);
+                            }
+                            data.jobs.remove(id);
+                            data.publications.remove(id);
+                            Ok(())
+                        })?;
                         self.cleanup().await?;
                         return self.operation_response();
                     }

@@ -255,6 +255,53 @@
         ],
         "type": "object"
       },
+      "StoppedBecause": {
+        "description": "Why a watch ended.",
+        "oneOf": [
+          {
+            "description": "Merged, or closed where that ends it.",
+            "enum": [
+              "done"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "`expires_at` has passed.",
+            "enum": [
+              "expired"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Somebody called unwatch. No last event.",
+            "enum": [
+              "unwatched"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Nobody observed it for `orphan_grace_minutes`. No last event.",
+            "enum": [
+              "no_observer"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "It could not be read eight times in a row.",
+            "enum": [
+              "unreadable"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Ten notifications in a row had nothing but comments and reviews.",
+            "enum": [
+              "no_progress"
+            ],
+            "type": "string"
+          }
+        ]
+      },
       "WatchState": {
         "enum": [
           "preparing",
@@ -303,6 +350,17 @@
       },
       "status": {
         "$ref": "#/definitions/WatchState"
+      },
+      "stopped_because": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/StoppedBecause"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Why it ended, once it has."
       },
       "via": {
         "allOf": [

@@ -41,7 +41,9 @@ fn actionable(event: &PrEvent, policy: &NotificationPolicy) -> Option<Actionable
     };
     let mut supersedes_workflow = false;
     let semantic = if event.final_event {
-        hash(("final", &event.kind))
+        // A watch that went on can end the same way again.
+        let again = matches!(event.kind.as_str(), "unreadable" | "no_progress");
+        hash(("final", &event.kind, again.then_some(&event.event_id)))
     } else if is_standing(&event.kind) {
         if event.kind == ALL_PASSED && !policy.notify_all_passed {
             return None;

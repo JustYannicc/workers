@@ -18,7 +18,10 @@ pub(super) fn consumer_id(installation: &str, watch_id: &str) -> String {
 pub(super) const TUNNEL_JOB_PREFIX: &str = "lifecycle:tunnel:";
 
 fn terminal_state(w: &Watch) -> WatchState {
-    if w.snapshot.merged
+    use ends::StoppedBecause::{NoProgress, Unreadable};
+    if matches!(w.stopped_because, Some(NoProgress | Unreadable)) || w.unwanted() {
+        WatchState::Stopped
+    } else if w.snapshot.merged
         || (w.spec.stop_on == StopOn::Closed && w.snapshot.state.as_deref() == Some("closed"))
     {
         WatchState::Completed
@@ -53,6 +56,11 @@ impl Service {
         let spec = req.validate()?;
         let max_days = self.cell.read().await.webhooks.max_watch_days;
         let polls = self.polls();
+        let now = Utc::now();
+        let in_range = |spec: &WatchSpec| {
+            let longest = now + chrono::Duration::days(i64::from(max_days));
+            spec.expires_at > now && spec.expires_at <= longest
+        };
         let new = self.store()?.change(|d| {
             if let Some(w) = d.watches.get_mut(&spec.watch_id) {
                 // The same thing again is the watch that runs, as it was started.
@@ -61,20 +69,16 @@ impl Service {
                 }
                 // Re-watching resumes a stopped watch (for example one stopped
                 // after losing its listeners); completed and expired stay terminal.
-                if w.status == WatchState::Stopped && w.spec.expires_at > Utc::now() {
-                    w.status = WatchState::Preparing;
-                    w.error = None;
-                    w.orphaned_at = None;
+                if w.status == WatchState::Stopped && in_range(&spec) {
+                    w.spec = spec.clone();
+                    w.resume();
                     if !polls {
                         ensure_repo(d, &spec.repo);
                     }
                 }
                 return Ok(false);
             }
-            let now = Utc::now();
-            if spec.expires_at <= now
-                || spec.expires_at > now + chrono::Duration::days(i64::from(max_days))
-            {
+            if !in_range(&spec) {
                 return Err(Failure::Invalid(format!(
                     "expires_at must be in the future and at most {max_days} days away (webhooks.max_watch_days; never above 30, the tunnel lease limit)"
                 )));
@@ -94,6 +98,8 @@ impl Service {
                     orphaned_at: None,
                     progress: Default::default(),
                     standing: Default::default(),
+                    stopped_because: None,
+                    limits: Default::default(),
                     held: Vec::new(),
                 },
             );
@@ -644,7 +650,7 @@ impl Service {
         self.store()?.change(|d| {
             let w = d.watches.get_mut(id).ok_or(Failure::NotFound)?;
             if w.live() {
-                w.status = WatchState::Stopped;
+                w.end(ends::StoppedBecause::Unwatched);
             }
             Ok(())
         })?;
@@ -785,8 +791,7 @@ impl Service {
             if grace == 0 {
                 for id in &orphans {
                     if let Some(w) = d.watches.get_mut(id) {
-                        w.status = WatchState::Stopped;
-                        w.orphaned_at = None;
+                        w.end(ends::StoppedBecause::NoObserver);
                     }
                 }
             }
@@ -848,24 +853,14 @@ impl Service {
     async fn maintain_locked(&self) -> Result<OperationResponse> {
         let policy = self.cell.read().await.webhooks.notifications.clone();
         self.store()?.change(|d| {
-            let mut expired = Vec::new();
-            for w in d
+            let expired: Vec<_> = d
                 .watches
-                .values_mut()
+                .values()
                 .filter(|w| w.live() && w.spec.expires_at <= Utc::now())
-            {
-                w.status = WatchState::Expired;
-                expired.push(normalize::make_event(
-                    w,
-                    Category::Pr,
-                    "expired",
-                    "lifecycle",
-                    0,
-                    true,
-                ));
-            }
-            for event in expired {
-                normalize::persist_event_with_policy(d, event, "expiry", &policy);
+                .map(|w| w.spec.watch_id.clone())
+                .collect();
+            for id in expired {
+                ends::end(d, &id, ends::StoppedBecause::Expired, &policy);
             }
             Ok(())
         })?;

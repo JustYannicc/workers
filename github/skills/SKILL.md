@@ -219,6 +219,11 @@ A watch is kept alive by the `github::pr::on-event` observers that listen to it
 - Observers disposed while the worker was offline are reconciled at most every
   five minutes: a subscriber with no observer at two reconciliations in a row
   is dropped.
+- `stopped_because` says why a watch ended: `done`, `expired`, `unreadable`
+  (eight failed looks in a row) and `no_progress` (ten digests in a row with
+  nothing but comments) come with one last event, `final_event: true`;
+  `no_observer` and `unwatched` do not. After `no_progress`, ask the person
+  before you watch again.
 - Calling `github::pr::watch` again with the same `watch_id` and spec resumes a
   stopped watch; completed (merged/closed) and expired watches stay terminal.
 - `expires_at` must be within `webhooks.max_watch_days` (1..=30, default 30):

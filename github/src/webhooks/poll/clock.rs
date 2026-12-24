@@ -117,6 +117,8 @@ mod tests {
             orphaned_at: None,
             progress: Default::default(),
             standing: Default::default(),
+            stopped_because: None,
+            limits: Default::default(),
             held: Vec::new(),
         };
         if let Some(status) = check {

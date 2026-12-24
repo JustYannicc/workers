@@ -132,6 +132,7 @@ pub(crate) fn heard_again(d: &Data) -> Vec<String> {
         .iter()
         .filter(|(id, w)| {
             (!w.held.is_empty() || d.notification_state.contains_key(&left_key(id)))
+                && !w.unwanted()
                 && observed(d, id, w)
         })
         .map(|(id, _)| id.clone())
