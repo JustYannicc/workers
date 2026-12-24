@@ -1326,6 +1326,7 @@ function conversationFromMeta(
     subagentAppearance: decodeSubagentAppearance(md.subagent_display),
     hierarchyResolved: true,
     forkedFrom: meta.forked_from,
+    forkPoint: meta.fork_point,
     parentId:
       typeof md.parent_session_id === 'string'
         ? md.parent_session_id

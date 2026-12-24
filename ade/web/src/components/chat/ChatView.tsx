@@ -88,6 +88,7 @@ import {
   useClaudeAccounts,
 } from '@/lib/backend/claude-accounts'
 import { contextItemCount, useContextItems } from '@/lib/backend/context-items'
+import { harnessForks } from '@/lib/backend/fork-chat'
 import {
   getTurnStatus,
   type HarnessImageBlock,
@@ -181,6 +182,7 @@ import {
   expandSlashInvocations,
   loadedSkillIds,
   parseCompactCommand,
+  parseForkCommand,
   slashChip,
 } from '@/lib/slash-commands'
 import { loadLastModel, saveNewChatNoProject } from '@/lib/storage'
@@ -295,6 +297,9 @@ import { checklistRefreshKey, checklistShown } from './checklist/checklist'
 import { useChecklist } from './checklist/use-checklist'
 import { requestClaudeAccountsDialog } from './claude-accounts-dialog-request'
 import { bindComposerHandoff } from './composer-handoff'
+import { ForkedFrom } from './fork/ForkRows'
+import { ForkContext } from './fork/fork-links'
+import { useForkChat } from './fork/use-fork-chat'
 import { HarnessMark } from './HarnessMark'
 import { HarnessPicker } from './HarnessPicker'
 import { JUDGE_CONTROL_ID, JudgeSetupPill } from './JudgeSetupPill'
@@ -776,6 +781,10 @@ export function ChatView({
   // Side chats from the engine (`harness::side-chat::*`), several per
   // conversation; without them the pane keeps its own one-fork side chat.
   const engineSideChats = asideEnabled && chatCaps.sideChats
+  // A side chat and a fork are copies: none where the harness can't go on
+  // from an earlier message. An engine without its own keeps the ADE's.
+  const copiesGoOn = harnessForks(harnessId, harnessControls)
+  const sideChatsWork = asideEnabled && (!engineSideChats || copiesGoOn)
   const conversationMetadata = conversation.sessionMetadata
   const dismissedPrKeys = useMemo(
     () =>
@@ -929,7 +938,7 @@ export function ChatView({
   )
   const sideChatValue = useMemo(
     () =>
-      asideEnabled
+      sideChatsWork
         ? {
             ask: askInSideChat,
             quotedIds: new Set(heldQuotes.map((quote) => quote.messageId)),
@@ -943,7 +952,7 @@ export function ChatView({
           }
         : null,
     [
-      asideEnabled,
+      sideChatsWork,
       askInSideChat,
       heldQuotes,
       engineSideChats,
@@ -952,6 +961,27 @@ export function ChatView({
       openSideChat,
     ],
   )
+  const forksHere =
+    realBackend && chatCaps.fork && copiesGoOn && !side && !readOnly
+  const started = conversation.draft !== true
+  const { links: forkLinks, forkFromHere } = useForkChat({
+    conversation,
+    known: listedConversations,
+    canFork: forksHere && started,
+    onDraft: conversationsCtx?.setDraftText,
+    onFailed: (why) => {
+      onAppendMessage(conversation.id, makeSystemNotice(why, 'error'))
+      announcer.announceAssertive(why)
+    },
+  })
+  // Nothing copied is in sight to stand under: the line opens the chat.
+  const forkedFromAtTop =
+    !side &&
+    forkLinks.original?.under === null &&
+    conversation.hydrated !== false &&
+    conversation.history?.hasMore !== true ? (
+      <ForkedFrom {...forkLinks.original} />
+    ) : undefined
   // A quote card's way back: land this transcript on its source message.
   const [quoteFocusId, setQuoteFocusId] = useState<string | null>(null)
   const sideQuotesValue = useMemo(
@@ -3678,6 +3708,16 @@ export function ChatView({
   const onQuoteSent = side?.onQuoteSent
   const submitWithQuote = useCallback(
     async (payload: ComposerSubmitPayload) => {
+      // Never a message to the agent, also where nothing can be forked yet.
+      const fork = forksHere ? parseForkCommand(payload.text) : null
+      if (fork) {
+        const forked = await forkFromHere(fork.words)
+        // Files stay in this chat's composer; without a copy the words do too.
+        if (!forked) restoreDraft(payload)
+        else if (payload.attachments.length > 0)
+          restoreDraft({ ...payload, text: '' })
+        return
+      }
       if (!sideQuote) return submit(payload)
       const prefix = sideChatQuote(sideQuote.text, sideQuote.full)
       sendingQuoteRef.current = {
@@ -3696,7 +3736,7 @@ export function ChatView({
         sendingQuoteRef.current = null
       }
     },
-    [submit, sideQuote, onQuoteSent],
+    [submit, sideQuote, onQuoteSent, forksHere, forkFromHere, restoreDraft],
   )
   const handleSubmit = useMemo(
     () => withScreenWakeLock(submitWithQuote),
@@ -4513,21 +4553,25 @@ export function ChatView({
               enabled: () => asideVisible,
               run: hideAside,
             },
-            {
-              id: 'ask-in-side-chat',
-              title: 'Ask in side chat',
-              detail: 'Ask a quick question without leaving this chat',
-              keywords: ['side panel', 'question', 'quote', 'btw'],
-              run: () => {
-                const picked = selectionQuote(
-                  viewRef.current,
-                  messagesRef.current,
-                  conversation.agentProfile?.name,
-                )
-                if (picked) askInSideChat(picked.quote)
-                else showAside('side-chat')
-              },
-            },
+            ...(sideChatsWork
+              ? [
+                  {
+                    id: 'ask-in-side-chat',
+                    title: 'Ask in side chat',
+                    detail: 'Ask a quick question without leaving this chat',
+                    keywords: ['side panel', 'question', 'quote', 'btw'],
+                    run: () => {
+                      const picked = selectionQuote(
+                        viewRef.current,
+                        messagesRef.current,
+                        conversation.agentProfile?.name,
+                      )
+                      if (picked) askInSideChat(picked.quote)
+                      else showAside('side-chat')
+                    },
+                  },
+                ]
+              : []),
           ]
         : []),
     ])
@@ -4540,6 +4584,7 @@ export function ChatView({
     streamingIndicator,
     readOnly,
     asideEnabled,
+    sideChatsWork,
     asideVisible,
     hideAside,
     showAside,
@@ -5054,7 +5099,7 @@ export function ChatView({
                               ? side.empty
                               : continuedEmpty
                                 ? continuedLine
-                                : undefined
+                                : forkedFromAtTop
                           }
                           agentName={conversation.agentProfile?.name}
                           sessionId={conversation.id}
@@ -5385,6 +5430,7 @@ export function ChatView({
                 agentPicker={agentPicker}
                 harnessPicker={harnessPicker}
                 harnessControls={harnessControls}
+                canFork={forksHere && started}
                 harness={harnessUi ? harnessId : undefined}
                 modelProviders={
                   ownModelList ? ownModels.presentProviders : undefined
@@ -5489,10 +5535,14 @@ export function ChatView({
       <div
         className={`flex min-h-0 min-w-0 flex-1${asideSide === 'left' ? ' flex-row-reverse' : ''}`}
       >
-        {view}
+        <ForkContext.Provider value={side ? null : forkLinks}>
+          {view}
+        </ForkContext.Provider>
         {asideEnabled ? (
           <>
-            <SelectionToolbar read={readSelection} onAsk={askInSideChat} />
+            {sideChatsWork ? (
+              <SelectionToolbar read={readSelection} onAsk={askInSideChat} />
+            ) : null}
             <ChatAside
               conversation={conversation}
               side={asideSide}

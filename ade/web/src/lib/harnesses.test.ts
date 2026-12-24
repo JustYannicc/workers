@@ -94,6 +94,7 @@ describe('the harness catalogue (chat harnesses M2)', () => {
       stop: true,
       switch_from: false,
       switch_to: false,
+      fork: false,
       background: false,
     })
     expect(catalog.harnesses[2].detail).toBe('Run beta login on this computer')

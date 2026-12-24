@@ -13,6 +13,7 @@
  * | `contextItems`   | `harness::context-items`    | the pane parses the loaded transcript         |
  * | `chatSettings`   | `harness::chat-settings::get` | no Session descriptions setting             |
  * | `sideChats`      | `harness::side-chat::open`  | the ADE's own client-side fork, one per chat  |
+ * | `fork`           | `harness::fork`             | no Fork button and no `/fork`                 |
  * | `mergeFork`      | `harness::merge-fork`       | no "Merge into" on a fork                     |
  * | `harnessRetry`   | `harness::retry`            | today's Claude Code screens (phase 4)         |
  * | `tmuxAccounts`   | `tmux::accounts::list`      | "Install tmux" (with `harnessRetry`)          |
@@ -59,6 +60,8 @@ export interface ChatCapabilities {
   contextItems: boolean
   chatSettings: boolean
   sideChats: boolean
+  /** `harness::fork`: a chat can be copied into a chat of its own. */
+  fork: boolean
   /** `harness::merge-fork`: a fork can go back into the chat it came from. */
   mergeFork: boolean
   /** `harness::retry`: phase 4's harness (the limit card's re-run). */
@@ -122,6 +125,7 @@ export const CAPABILITY_FUNCTIONS = {
   contextItems: 'harness::context-items',
   chatSettings: 'harness::chat-settings::get',
   sideChats: 'harness::side-chat::open',
+  fork: 'harness::fork',
   mergeFork: 'harness::merge-fork',
   harnessRetry: 'harness::retry',
   tmuxAccounts: 'tmux::accounts::list',
@@ -142,6 +146,7 @@ export const NO_CHAT_CAPABILITIES: ChatCapabilities = {
   contextItems: false,
   chatSettings: false,
   sideChats: false,
+  fork: false,
   mergeFork: false,
   harnessRetry: false,
   tmuxAccounts: false,
@@ -233,6 +238,7 @@ export function capabilitiesFromCatalog(response: unknown): ChatCapabilities {
     contextItems: ids.has(CAPABILITY_FUNCTIONS.contextItems),
     chatSettings: ids.has(CAPABILITY_FUNCTIONS.chatSettings),
     sideChats: ids.has(CAPABILITY_FUNCTIONS.sideChats),
+    fork: ids.has(CAPABILITY_FUNCTIONS.fork),
     mergeFork: ids.has(CAPABILITY_FUNCTIONS.mergeFork),
     harnessRetry: ids.has(CAPABILITY_FUNCTIONS.harnessRetry),
     tmuxAccounts: ids.has(CAPABILITY_FUNCTIONS.tmuxAccounts),

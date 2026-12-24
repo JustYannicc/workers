@@ -20,6 +20,11 @@
 
 ### Added
 
+- **Fork a chat from any reply.** The new button under a reply, or `/fork` for the last one, makes a
+  chat of its own with everything up to there, in the same project and folder. Nothing is sent;
+  words behind `/fork` wait in the new chat's composer. The new chat says "Forked from ‹chat›", and
+  the reply it was made at shows "Open fork". Needs a harness with `harness::fork`. Fork and Side
+  chat are hidden in chats whose agent can't go on from an earlier message (`capabilities.fork`).
 - **A fork goes back into the chat it came from.** "Merge into ‹source›" in a forked chat's menu
   puts what was added there into the source, whose agent reads it with your next message. The
   source shows "Merged from ‹fork›", with a link to it and the text the agent gets. Needs a harness

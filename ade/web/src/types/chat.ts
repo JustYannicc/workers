@@ -797,6 +797,8 @@ export interface Conversation {
   messages: Message[]
   /** The chat `session::fork` copied this one from. */
   forkedFrom?: string
+  /** The entry it was cut at: its id there, and here. */
+  forkPoint?: { source_entry_id: string; entry_id: string }
   /** Whether authoritative session metadata established root vs child. */
   hierarchyResolved?: boolean
   /**
