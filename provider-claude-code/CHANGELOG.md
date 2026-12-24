@@ -93,15 +93,6 @@
   it handed the message over, and the hand-over waited for the start. The end
   of a turn left behind is now reported 3 s after the start, and only if the
   harness has not handed the turn over by then.
-- **A message to a continued conversation is no longer left unsent.** When
-  Claude Code had to be continued (after a restart of the computer, say), the
-  message could be typed before Claude Code read its input: it stood in the
-  input line, never sent, and the turn ran until the person stopped it. The
-  worker waited for the prompt on the screen, which a continued session draws
-  from its last screen first. It now also waits until Claude Code turns
-  bracketed paste on, at most 10 s. Claude Code can still drop the text
-  while it loads the conversation, so the worker looks for it in the input
-  line before the Enter, and pastes it again while the line stays empty.
 - **An answer from the Chat reaches the permission dialog of an MCP tool
   that has a title.** Claude Code 2.1.356 writes the title there, not the
   tool's name, so a tool that asks the person each time was said to be
