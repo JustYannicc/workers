@@ -3,7 +3,7 @@
 //! which drops the reqwest response mid-body and closes the connection.
 use crate::PROVIDER_ID;
 use crate::accounts::CallAuth;
-use crate::errors::{USAGE_LIMIT_REACHED, classify, usage_limit_details};
+use crate::errors::{LIMIT_REACHED_HEADER, USAGE_LIMIT_REACHED, classify, usage_limit_details};
 use crate::sse::{PartialState, build_final, build_partial, handle_chunk, synthetic_error_event};
 use futures::StreamExt;
 use llm_router::chat::speed::{StandardFallback, fallback_warning, refused_fast};
@@ -97,6 +97,19 @@ fn usage_limit_message(body: &str) -> String {
     }
 }
 
+/// A refused request, read: its status, which kind of limit it is about when
+/// the backend said so ([`LIMIT_REACHED_HEADER`]), and its body.
+async fn read_refusal(resp: reqwest::Response) -> (reqwest::StatusCode, Option<String>, String) {
+    let status = resp.status();
+    let reached = resp
+        .headers()
+        .get(LIMIT_REACHED_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    (status, reached, resp.text().await.unwrap_or_default())
+}
+
 async fn run_upstream(
     client: reqwest::Client,
     mut args: UpstreamArgs,
@@ -178,12 +191,11 @@ async fn run_upstream(
     // A rejected priority tier runs once more at standard. The backend's
     // fast and standard traffic share the plan's limits, so a 429 is not
     // retried. Reading the body consumes the response: a failure is held as
-    // (status, text).
+    // (status, reached, text).
     let settled = if resp.status().is_success() {
         Ok(resp)
     } else {
-        let status = resp.status();
-        let text = resp.text().await.unwrap_or_default();
+        let (status, reached, text) = read_refusal(resp).await;
         let reason = refused_fast(status.as_u16(), &text).filter(|_| status.as_u16() != 429);
         match (args.standard_fallback.take(), reason) {
             (Some(fallback), Some(reason)) => {
@@ -202,10 +214,7 @@ async fn run_upstream(
                 }
                 match retry.json(&fallback.body).send().await {
                     Ok(r) if r.status().is_success() => Ok(r),
-                    Ok(r) => {
-                        let status = r.status();
-                        Err((status, r.text().await.unwrap_or_default()))
-                    }
+                    Ok(r) => Err(read_refusal(r).await),
                     Err(e) => {
                         let _ = tx
                             .send(synthetic_error_event(
@@ -218,15 +227,15 @@ async fn run_upstream(
                     }
                 }
             }
-            _ => Err((status, text)),
+            _ => Err((status, reached, text)),
         }
     };
     let resp = match settled {
         Ok(resp) => resp,
-        Err((status, text)) => {
+        Err((status, reached, text)) => {
             // The backend sends a used-up plan as a 429.
             let details = (status.as_u16() == 429)
-                .then(|| usage_limit_details(&text, crate::now_ms()))
+                .then(|| usage_limit_details(&text, reached.as_deref(), crate::now_ms()))
                 .flatten();
             let event = failure_event(status, details, text, &args.model);
             let _ = tx.send(event).await;
@@ -460,6 +469,9 @@ mod tests {
     const USAGE_LIMIT: &str = "HTTP/1.1 429 Too Many Requests\r\ncontent-type: application/json\r\nconnection: close\r\n\r\n{\"error\":{\"type\":\"usage_limit_reached\",\"message\":\"The usage limit has been reached\",\"plan_type\":\"plus\",\"resets_at\":1800000000,\"resets_in_seconds\":3600}}";
     /// The same body on a status other than 429.
     const USAGE_LIMIT_ON_400: &str = "HTTP/1.1 400 Bad Request\r\ncontent-type: application/json\r\nconnection: close\r\n\r\n{\"error\":{\"type\":\"usage_limit_reached\",\"message\":\"x\",\"resets_at\":1800000000}}";
+    /// The same body and status, when the workspace is out of credits.
+    const OUT_OF_CREDITS: &str = "HTTP/1.1 429 Too Many Requests\r\ncontent-type: application/json\r\nx-codex-rate-limit-reached-type: workspace_member_credits_depleted\r\nconnection: close\r\n\r\n{\"error\":{\"type\":\"usage_limit_reached\",\"message\":\"The usage limit has been reached\",\"resets_at\":1800000000}}";
+    const PLAN_LIMIT: &str = "HTTP/1.1 429 Too Many Requests\r\ncontent-type: application/json\r\nx-codex-rate-limit-reached-type: rate_limit_reached\r\nconnection: close\r\n\r\n{\"error\":{\"type\":\"usage_limit_reached\",\"message\":\"The usage limit has been reached\",\"resets_at\":1800000000}}";
     const TOO_FAST: &str = "HTTP/1.1 429 Too Many Requests\r\ncontent-type: application/json\r\nconnection: close\r\n\r\n{\"error\":{\"type\":\"rate_limit_error\",\"message\":\"Rate limit reached. Try again in 2s.\"}}";
     const NOT_INCLUDED: &str = "HTTP/1.1 429 Too Many Requests\r\ncontent-type: application/json\r\nconnection: close\r\n\r\n{\"error\":{\"type\":\"usage_not_included\",\"message\":\"Codex is not included in your plan\",\"plan_type\":\"free\"}}";
 
@@ -497,6 +509,28 @@ mod tests {
             Some(ErrorDetails::usage_limit(None, Some(1_800_000_000_000)))
         );
         assert_eq!(bodies.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_header_tells_a_limit_from_an_empty_balance() {
+        for (responses, details) in [
+            (vec![OUT_OF_CREDITS], None),
+            (vec![TIER_REJECTED, OUT_OF_CREDITS], None),
+            (
+                vec![PLAN_LIMIT],
+                Some(ErrorDetails::usage_limit(None, Some(1_800_000_000_000))),
+            ),
+        ] {
+            let (url, _bodies) = stub_seq(responses).await;
+            let events = drain(spawn_upstream(reqwest::Client::new(), fast_args(url), None)).await;
+            let error = the_error(&events);
+            let kind = match details {
+                Some(_) => ErrorKind::RateLimited,
+                None => ErrorKind::Permanent,
+            };
+            assert_eq!(error.error_kind, Some(kind));
+            assert_eq!(error.error_details, details);
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]

@@ -23,6 +23,12 @@ pub fn classify(status: Option<u16>, message: &str) -> ErrorKind {
     }
 }
 
+/// The header that says which kind of limit a `usage_limit_reached` answer is
+/// about. Codex knows `rate_limit_reached` (the plan's own limit, which
+/// resets), `workspace_{owner,member}_credits_depleted` and
+/// `workspace_{owner,member}_usage_limit_reached` (a spend cap).
+pub const LIMIT_REACHED_HEADER: &str = "x-codex-rate-limit-reached-type";
+
 /// The message of a usage-limit error frame (see [`usage_limit_details`]).
 pub const USAGE_LIMIT_REACHED: &str = "This Codex account has reached its usage limit.";
 
@@ -30,14 +36,24 @@ pub const USAGE_LIMIT_REACHED: &str = "This Codex account has reached its usage 
 /// caller reads it on a 429 only. The backend answers a used-up plan with
 /// `{"error":{"type":"usage_limit_reached","resets_at":<unix s>,"resets_in_seconds":<s>,…}}`.
 /// A rate limit that passes in seconds (`rate_limit_error`) and a plan
-/// without Codex (`usage_not_included`) have types of their own. The reset is
-/// `resets_at`, else `resets_in_seconds` from `now_ms`. The body names no
-/// window. The same reader as provider-openai's: each provider keeps its own
-/// error classification.
-pub fn usage_limit_details(body: &str, now_ms: i64) -> Option<ErrorDetails> {
+/// without Codex (`usage_not_included`) have types of their own.
+///
+/// The same type also says that a workspace is out of credits or that a spend
+/// cap is reached. Those need someone to pay or to raise the cap, so they are
+/// no usage limit: the body's `code` is then `spend_limit_reached`, or
+/// `reached`, the answer's [`LIMIT_REACHED_HEADER`], is anything but
+/// `rate_limit_reached`.
+///
+/// The reset is `resets_at`, else `resets_in_seconds` from `now_ms`. The body
+/// names no window. The reader is provider-openai's, but for those two checks:
+/// each provider keeps its own error classification.
+pub fn usage_limit_details(body: &str, reached: Option<&str>, now_ms: i64) -> Option<ErrorDetails> {
     let v = serde_json::from_str::<Value>(body).ok()?;
     let err = v.get("error")?;
-    if err.get("type").and_then(Value::as_str) != Some("usage_limit_reached") {
+    if err.get("type").and_then(Value::as_str) != Some("usage_limit_reached")
+        || err.get("code").and_then(Value::as_str) == Some("spend_limit_reached")
+        || reached.is_some_and(|reached| reached != "rate_limit_reached")
+    {
         return None;
     }
     let positive_ms = |seconds: f64| {
@@ -179,22 +195,48 @@ mod tests {
     #[test]
     fn a_usage_limit_body_has_its_reset() {
         assert_eq!(
-            usage_limit_details(USAGE_LIMIT_BODY, 0),
+            usage_limit_details(USAGE_LIMIT_BODY, None, 0),
             Some(ErrorDetails::usage_limit(None, Some(1_788_773_623_000)))
         );
         let body =
             r#"{"error":{"type":"usage_limit_reached","message":"x","resets_in_seconds":60}}"#;
         assert_eq!(
-            usage_limit_details(body, 1_000),
+            usage_limit_details(body, None, 1_000),
             Some(ErrorDetails::usage_limit(None, Some(61_000)))
         );
         // No readable reset still reports the limit.
         let body =
             r#"{"error":{"type":"usage_limit_reached","resets_at":"soon","resets_in_seconds":-5}}"#;
         assert_eq!(
-            usage_limit_details(body, 1_000),
+            usage_limit_details(body, None, 1_000),
             Some(ErrorDetails::usage_limit(None, None))
         );
+    }
+
+    #[test]
+    fn a_spend_limit_is_not_a_usage_limit() {
+        let body = r#"{"error":{"type":"usage_limit_reached","code":"spend_limit_reached","message":"You've reached your spend limit.","resets_at":1788773623}}"#;
+        assert_eq!(usage_limit_details(body, None, 0), None);
+        assert_eq!(
+            usage_limit_details(body, Some("rate_limit_reached"), 0),
+            None
+        );
+        assert_eq!(classify(Some(429), body), ErrorKind::Permanent);
+    }
+
+    #[test]
+    fn only_the_plans_own_limit_in_the_header_is_a_usage_limit() {
+        let read = |reached| usage_limit_details(USAGE_LIMIT_BODY, Some(reached), 0);
+        assert!(read("rate_limit_reached").is_some());
+        for reached in [
+            "workspace_owner_credits_depleted",
+            "workspace_member_credits_depleted",
+            "workspace_owner_usage_limit_reached",
+            "workspace_member_usage_limit_reached",
+            "something_new",
+        ] {
+            assert_eq!(read(reached), None, "{reached}");
+        }
     }
 
     #[test]
@@ -211,7 +253,7 @@ mod tests {
             r#"{"error":{"type":"usage_not_included","message":"Codex is not included in your plan","plan_type":"free"}}"#,
             r#"{"error":{"message":"You exceeded your current quota.","type":"insufficient_quota","code":"insufficient_quota"}}"#,
         ] {
-            assert_eq!(usage_limit_details(body, 0), None, "{body}");
+            assert_eq!(usage_limit_details(body, None, 0), None, "{body}");
         }
     }
 

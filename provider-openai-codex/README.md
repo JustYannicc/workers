@@ -306,7 +306,10 @@ is removed by hand.
   `rate_limited` with `error_details {usage_limit, resets_at_ms?}`, so the
   router does not retry it (see llm-router's README) and the harness ends the
   turn with `llm.usage_limit`. A rate limit that passes in seconds and a plan
-  without Codex (`usage_not_included`) carry no such details.
+  without Codex (`usage_not_included`) carry no such details. Neither do an
+  empty balance and a spend cap, which use the same type but say so in the
+  error's `code` (`spend_limit_reached`) or in the header
+  `x-codex-rate-limit-reached-type`: they are `permanent`.
 
 ## Fast mode
 
