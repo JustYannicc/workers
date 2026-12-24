@@ -164,7 +164,7 @@ it('saves where a pinned chat was dropped, on the row it left behind', async () 
       row.getAttribute('data-conversation-id'),
     )
   await send('dragstart', 'chat-1')
-  await send('dragover', 'chat-2')
+  await send('dragenter', 'chat-2')
   expect(pins()).toEqual(['chat-2', 'chat-1'])
   // It is under the pointer now, which has not moved: that alone allows a drop.
   expect(await send('dragenter', 'chat-1')).toBe(true)

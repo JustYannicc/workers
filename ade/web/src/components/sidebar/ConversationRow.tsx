@@ -440,6 +440,8 @@ export function ConversationRow({
           'data-drop': reorder?.dropEdge,
           draggable: reorder ? !renaming : undefined,
           onDragStart: reorder?.onDragStart,
+          // Coming in counts as moving: after it a pointer can rest, and let go.
+          onDragEnter: reorder?.onDragOver,
           onDragOver: reorder?.onDragOver,
           onDrop: reorder?.onDrop,
           onDragEnd: reorder?.onDragEnd,
