@@ -18,6 +18,7 @@ use serde_json::json;
 use crate::cache::{AgentCache, PERMISSION_OPTIONS};
 use crate::config::AgentEntry;
 use crate::descriptors::EFFORT;
+use crate::habits::{Habits, Modes};
 use crate::manager::Manager;
 use crate::options::{AgentOption, ChatRecord, FAST_MODE, MOVED, OptionValue, check};
 
@@ -95,15 +96,21 @@ struct Plan {
 }
 
 /// The ids that decide what the agent asks, as far as anybody knows them.
+/// `modes` can name one of the agent's own: then its `mode` is something else.
 pub(crate) fn mode_ids(
+    modes: &Modes,
     live: &AgentCache,
     shared: &AgentCache,
     record: &ChatRecord,
 ) -> BTreeSet<String> {
-    (live.known_modes().chain(shared.known_modes()))
-        .chain(record.picks.iter().cloned())
-        .chain(PERMISSION_OPTIONS.map(str::to_string))
-        .collect()
+    let mut ids: BTreeSet<String> = match modes.own_id() {
+        Some(id) => BTreeSet::from([id.to_string()]),
+        None => (live.known_modes().chain(shared.known_modes()))
+            .chain(PERMISSION_OPTIONS.map(str::to_string))
+            .collect(),
+    };
+    ids.extend(record.picks.iter().cloned());
+    ids
 }
 
 /// A person set or reset `id` after the turn began: newer than its list.
@@ -275,7 +282,7 @@ impl Manager {
         let (options, effort) = offered(live, &shared);
         let model = live.turn_model(asked, &shared);
         let record = self.chat_record(session_id, &entry.key);
-        let modes = mode_ids(live, &shared, &record);
+        let modes = mode_ids(&Habits::of(entry).modes, live, &shared, &record);
         let mut defaults: Picks = (options.iter())
             .filter_map(|o| Some((o.id.clone(), shared.default_of(&model, &o.id)?)))
             .collect();

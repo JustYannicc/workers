@@ -8,7 +8,7 @@
 //! one's process first. Also the stop of a removed agent, the shutdown, and
 //! the boot sweep that settles the turns a stopped worker left.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -47,8 +47,12 @@ pub const SESSION_SCOPE: &str = "acp_client_session";
 pub const RPC_TIMEOUT: Duration = Duration::from_secs(30);
 /// `session/resume` and `session/load`, which may replay a long conversation.
 pub const RESUME_TIMEOUT: Duration = Duration::from_secs(120);
+/// Kiro lists it well within 100 ms of the answer.
+const MODEL_LISTED: Duration = Duration::from_secs(2);
 /// How long a cancelled prompt has to answer before its process is stopped.
 pub const CANCEL_GRACE: Duration = Duration::from_secs(10);
+/// Kiro was seen to drop one sent within half a second of the prompt.
+const CANCEL_HOLD: Duration = Duration::from_secs(2);
 pub const PROGRESS_EVERY: Duration = Duration::from_secs(5);
 /// `session/close` at the idle stop; the process is stopped either way.
 pub const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -142,7 +146,11 @@ impl SessionRow {
 pub struct RunTimings {
     pub rpc: Duration,
     pub resume: Duration,
+    /// How long a model set before the agent listed any may take to show.
+    pub model_listed: Duration,
     pub cancel_grace: Duration,
+    /// How long a stop's `session/cancel` waits for the agent to begin.
+    pub cancel_hold: Duration,
     pub stop_grace: Duration,
     /// At most one streamed transcript write per batch.
     pub stream_batch: Duration,
@@ -164,7 +172,9 @@ impl Default for RunTimings {
         RunTimings {
             rpc: RPC_TIMEOUT,
             resume: RESUME_TIMEOUT,
+            model_listed: MODEL_LISTED,
             cancel_grace: CANCEL_GRACE,
+            cancel_hold: CANCEL_HOLD,
             stop_grace: process::STOP_GRACE,
             stream_batch: STREAM_BATCH,
             progress_every: PROGRESS_EVERY,
@@ -441,6 +451,8 @@ pub(crate) struct Live {
     pub(crate) session_id: String,
     /// What the agent last told about this session's options.
     pub(crate) values: AgentCache,
+    /// The options written in this session since the process opened it.
+    pub(crate) written: BTreeSet<String>,
     /// The entry key the process was started with.
     pub(crate) key: String,
     /// Of the entry the process was started with.
@@ -507,10 +519,13 @@ impl TurnSender {
 
     /// False when the turn reads no more events.
     pub(crate) fn send(&self, event: TurnEvent) -> bool {
-        if event.stops() {
+        let stops = event.stops();
+        let sent = self.events.send(event).is_ok();
+        // Flagged after it is queued: whoever wakes on the flag finds the stop.
+        if stops {
             self.stopping.send_replace(true);
         }
-        self.events.send(event).is_ok()
+        sent
     }
 
     /// Waits until the turn is told to stop.
