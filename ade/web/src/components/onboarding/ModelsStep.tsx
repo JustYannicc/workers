@@ -2,6 +2,7 @@ import { LoaderCircle } from '@iii-workers/icons'
 import type * as React from 'react'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { DeviceSignIn } from '@/components/chat/DeviceSignIn'
+import { ProviderIcon } from '@/components/chat/ProviderIcon'
 import {
   RegistrySearch,
   useRegistryProviders,
