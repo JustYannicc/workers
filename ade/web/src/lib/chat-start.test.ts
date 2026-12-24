@@ -12,6 +12,7 @@ vi.mock('@/lib/working-dir', () => ({
   fetchNewChatWorkingDir: async () => mocks.prefill,
 }))
 
+import { setChatCapabilitiesForTests } from './chat-capabilities'
 import {
   beginChatStart,
   chatStarted,
@@ -176,4 +177,13 @@ it('lets one send start a chat, and Stop end the wait', async () => {
   expect(stopChatStart('c-x')).toBe(false)
   expect(heard).toHaveBeenCalledTimes(2)
   off()
+})
+
+it('waits for a harness that is coming up, and takes an old one as it is', async () => {
+  mocks.functions = ['harness::send', CREATE]
+  expect(await startNewChat(chat())).toEqual(plain)
+  setChatCapabilitiesForTests({ chatSettings: true })
+  await expect(startNewChat(chat())).rejects.toThrow('still starting')
+  setChatCapabilitiesForTests(null)
+  expect(created()).toHaveLength(0)
 })

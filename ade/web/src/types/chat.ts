@@ -716,9 +716,10 @@ export interface Conversation {
    */
   noProject?: boolean
   /**
-   * A new chat that goes on in `workingDir` as it is, such as another chat's
-   * worktree: it gets none of its own. Local to the draft; picking another
-   * folder clears it.
+   * This chat works in `workingDir` and nowhere else, such as a worktree
+   * (session metadata `keep_folder`): a new one gets none of its own, and when
+   * the folder is gone the chat says so instead of going on in the default
+   * one. Picking another folder clears it.
    */
   keepFolder?: boolean
   /**

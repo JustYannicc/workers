@@ -6,7 +6,7 @@ import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { ChatBackend } from '@/lib/backend'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
 import { type ChatStart, isChatStarting } from '@/lib/chat-start'
-import { heldMessage } from '@/lib/held-message'
+import { heldMessages } from '@/lib/held-message'
 import type { Conversation } from '@/types/chat'
 import type { ComposerSubmitPayload } from './Composer'
 
@@ -21,6 +21,7 @@ const mocks = vi.hoisted(() => ({
   setDraftAttachments: vi.fn(),
   append: vi.fn(),
   updateDir: vi.fn(),
+  gone: false,
   stream: vi.fn<ChatBackend['stream']>(async function* () {}),
   newChatHere: undefined as undefined | (() => void),
   open: vi.fn(),
@@ -44,7 +45,10 @@ vi.mock('@/lib/chat-start', async (importOriginal) => ({
 }))
 vi.mock('@/lib/working-dir', async (importOriginal) => ({
   ...(await importOriginal<object>()),
-  activateWorkingDir: async (path: string) => ({ status: 'valid', path }),
+  activateWorkingDir: async (path: string) =>
+    mocks.gone
+      ? { status: 'recovered', path: '/w/default' }
+      : { status: 'valid', path },
   fetchDefaultWorkingDir: async () => null,
   fetchNewChatWorkingDir: async () => null,
 }))
@@ -136,6 +140,7 @@ beforeEach(async () => {
   localStorage.clear()
   vi.clearAllMocks()
   mocks.order = []
+  mocks.gone = false
   host = document.createElement('div')
   document.body.append(host)
   root = createRoot(host)
@@ -213,12 +218,19 @@ it("sends a new chat's first message in its worktree, made before the session", 
   const wait = await sendAndWait()
   expect(mocks.order).toEqual(['worktree'])
   // A reload now finds the message again, whatever is typed meanwhile.
-  expect(heldMessage()).toEqual({ chatId: 'c-new', text: 'Go' })
+  expect(heldMessages()).toEqual([
+    {
+      chatId: 'c-new',
+      text: 'Go',
+      choices: expect.objectContaining({ workingDir: '/w/acme' }),
+    },
+  ])
   await wait.finish()
   expect(mocks.order).toEqual(['worktree', 'session'])
   expect(mocks.session).toHaveBeenCalledWith('c-new', 'Go', {
     workingDir: '/w/acme.chat-1',
     projectId: 'prj_a',
+    keepFolder: true,
   })
   expect(mocks.stream).toHaveBeenCalledWith(
     'Go',
@@ -230,7 +242,7 @@ it("sends a new chat's first message in its worktree, made before the session", 
     expect.objectContaining({ content: 'Fetching from origin failed.' }),
   )
   // Sent: it must not come back after the next reload.
-  expect(heldMessage()).toBeNull()
+  expect(heldMessages()).toEqual([])
   expect(isChatStarting('c-new')).toBe(false)
 })
 
@@ -262,7 +274,7 @@ it('gives the message and its files back when it is stopped, from any view', asy
   expect(mocks.stream).not.toHaveBeenCalled()
   expect(mocks.setDraftText).toHaveBeenCalledWith('c-new', 'Go')
   expect(mocks.setDraftAttachments).toHaveBeenCalledWith('c-new', [file])
-  expect(heldMessage()).toBeNull()
+  expect(heldMessages()).toEqual([])
   // Free again: the next send asks for the worktree, which is still made.
   expect(mocks.composer?.submitBlocked).toBe(false)
   mocks.start.mockResolvedValue(inWorktree)
@@ -317,4 +329,22 @@ it('opens another chat in this folder as it is, in the same project', async () =
       text: '',
     }),
   )
+})
+
+it('stays where it was when its worktree is gone, and says so at the next message', async () => {
+  mocks.gone = true
+  const chat = { ...draft, draft: undefined, started: true }
+  await show({ ...chat, keepFolder: true })
+  await send()
+  expect(mocks.updateDir).not.toHaveBeenCalled()
+  expect(mocks.stream).not.toHaveBeenCalled()
+  expect(mocks.append).toHaveBeenCalledWith(
+    'c-new',
+    expect.objectContaining({
+      content: expect.stringContaining('no longer exists (/w/acme)'),
+    }),
+  )
+  // Any other chat goes on in the default folder, as before.
+  await show(chat)
+  expect(mocks.updateDir).toHaveBeenCalledWith('c-new', '/w/default')
 })

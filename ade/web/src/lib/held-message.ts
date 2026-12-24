@@ -1,42 +1,66 @@
 /**
  * The first message of a new chat while its worktree is being made, so that a
- * reload in between brings it back, files included. The text and the chat's
- * id are this tab's (`sessionStorage`): another tab must not offer a message
- * that this one is about to send. Files go to IndexedDB under that id.
+ * reload in between brings it back, files and choices included. One entry for
+ * each chat, for this tab only (`sessionStorage`): another tab must not offer
+ * a message that this one is about to send. Files go to IndexedDB under the
+ * chat's id.
  *
  * Everything here is best effort: without storage only a reload in the middle
  * of the wait loses the message.
  */
-import type { Attachment } from '@/types/chat'
+import type { Attachment, Conversation } from '@/types/chat'
 
-const KEY = 'iii-starting-chat'
+const KEY = 'iii-starting-chat:'
+/** What the person chose for the chat before it had a session to keep it. */
+const CHOICES = [
+  'title',
+  'titleManual',
+  'model',
+  'thinkingLevel',
+  'speed',
+  'harness',
+  'agentProfile',
+  'systemPrompt',
+  'skills',
+  'memoryBank',
+  'workingDir',
+  'keepFolder',
+  'noProject',
+  'projectId',
+] as const satisfies readonly (keyof Conversation)[]
 const STORE = 'files'
 
 export interface HeldMessage {
   chatId: string
   text: string
+  choices: Partial<Pick<Conversation, (typeof CHOICES)[number]>>
 }
 
 export function holdMessage(
-  held: HeldMessage,
+  chat: Conversation,
+  text: string,
   attachments: readonly Attachment[],
 ): void {
+  const choices = Object.fromEntries(CHOICES.map((key) => [key, chat[key]]))
   try {
-    sessionStorage.setItem(KEY, JSON.stringify(held))
+    sessionStorage.setItem(
+      KEY + chat.id,
+      JSON.stringify({ text, choices, at: Date.now() }),
+    )
   } catch {
     return
   }
   if (attachments.length > 0)
     void files('readwrite', (store) =>
-      store.put([...attachments], held.chatId),
+      store.put([...attachments], chat.id),
     ).catch(() => undefined)
 }
 
 /** The message is sent, or back in the composer. */
 export function releaseMessage(chatId: string): void {
-  if (heldMessage()?.chatId !== chatId) return
   try {
-    sessionStorage.removeItem(KEY)
+    if (sessionStorage.getItem(KEY + chatId) === null) return
+    sessionStorage.removeItem(KEY + chatId)
   } catch {
     // nothing was held then
   }
@@ -45,15 +69,20 @@ export function releaseMessage(chatId: string): void {
   )
 }
 
-/** What a reload interrupted; null in the ordinary case. */
-export function heldMessage(): HeldMessage | null {
+/** What a reload interrupted, oldest first; empty in the ordinary case. */
+export function heldMessages(): HeldMessage[] {
   try {
-    const held = JSON.parse(sessionStorage.getItem(KEY) ?? 'null')
-    return typeof held?.chatId === 'string' && typeof held.text === 'string'
-      ? { chatId: held.chatId, text: held.text }
-      : null
+    return Object.keys(sessionStorage)
+      .filter((key) => key.startsWith(KEY))
+      .map((key) => ({
+        ...JSON.parse(sessionStorage.getItem(key) ?? '{}'),
+        chatId: key.slice(KEY.length),
+      }))
+      .filter((held) => typeof held.text === 'string')
+      .sort((a, b) => a.at - b.at)
+      .map(({ chatId, text, choices }) => ({ chatId, text, choices }))
   } catch {
-    return null
+    return []
   }
 }
 

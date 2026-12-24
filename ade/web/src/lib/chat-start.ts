@@ -14,6 +14,7 @@ import {
   PROJECTS_CREATE_FUNCTION_ID,
   projectOf,
 } from '@/lib/backend/projects'
+import { getChatCapabilities } from '@/lib/chat-capabilities'
 import {
   type CreatedWorktree,
   parseGlobalWorktrees,
@@ -148,7 +149,12 @@ async function wanted(chat: NewChat): Promise<Wanted | ChatStart> {
   if (harness.size === 0) throw new Error('the harness is not there. Try again')
   const dir = chat.workingDir ?? (await fetchNewChatWorkingDir())
   const plain: ChatStart = { folder: dir, worktree: null }
-  if (!harness.has(CHAT_SETTINGS_GET_FUNCTION_ID)) return plain
+  if (!harness.has(CHAT_SETTINGS_GET_FUNCTION_ID)) {
+    // It was there when the page last looked: a harness that is coming up.
+    if (getChatCapabilities().chatSettings)
+      throw new Error('the harness is still starting. Try again')
+    return plain
+  }
   const [settings, list] = await Promise.all([
     getChatSettings(),
     harness.has(PROJECTS_CREATE_FUNCTION_ID)

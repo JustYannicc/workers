@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
 import { beginChatStart } from '@/lib/chat-start'
-import { heldMessage, holdMessage } from '@/lib/held-message'
+import { heldMessages, holdMessage } from '@/lib/held-message'
 import { getIiiClient } from '@/lib/iii-client'
 import {
   ensureSession,
@@ -17,6 +17,7 @@ import {
 } from '@/lib/sessions/api'
 import { subscribeSessionDirectory } from '@/lib/sessions/events'
 import type { SessionMeta } from '@/lib/sessions/types'
+import type { Conversation } from '@/types/chat'
 import { type ConversationsApi, useConversations } from './use-conversations'
 
 vi.mock('@/lib/iii-client', () => ({ getIiiClient: vi.fn() }))
@@ -83,6 +84,9 @@ afterEach(async () => {
   root = null
 })
 
+const hold = (id: string, text: string, choices: Partial<Conversation> = {}) =>
+  holdMessage({ id, ...choices } as Conversation, text, [])
+
 describe('the new chat across a browser restart', () => {
   it('comes back with what was typed in it', async () => {
     await boot()
@@ -144,13 +148,14 @@ describe('the new chat across a browser restart', () => {
       api.ensureSession(id, 'go', {
         workingDir: '/w/acme.chat-1',
         projectId: 'prj_a',
+        keepFolder: true,
       }),
     )
     setChatCapabilitiesForTests(null)
     const stored = vi.mocked(ensureSession).mock.calls[0][0].metadata
     expect(JSON.stringify(stored)).toContain('/w/acme.chat-1')
     expect(JSON.stringify(stored)).not.toContain('"/w/acme"')
-    expect(stored).toMatchObject({ project_id: 'prj_a' })
+    expect(stored).toMatchObject({ project_id: 'prj_a', keep_folder: true })
     const chat = api.conversations.find((c) => c.id === id)
     expect(chat).toMatchObject({
       workingDir: '/w/acme.chat-1',
@@ -243,13 +248,44 @@ describe('the new chat across a browser restart', () => {
   })
 
   it('brings back a first message a reload stopped, before what was typed since', async () => {
-    holdMessage({ chatId: 'c-held', text: 'Go' }, [])
+    hold('c-held', 'Go', { workingDir: '/w/acme', harness: 'alpha' })
     await boot()
-    expect(newChat()).toMatchObject({ id: 'c-held', draftText: 'Go' })
+    expect(newChat()).toMatchObject({
+      id: 'c-held',
+      draftText: 'Go',
+      workingDir: '/w/acme',
+      harness: 'alpha',
+    })
     await act(async () => {})
-    expect(heldMessage()).toBeNull()
+    expect(heldMessages()).toEqual([])
     await boot()
     expect(api.getDraftText(newChat().id)).toBe('Go')
+  })
+
+  it('brings back the messages of two chats that were starting', async () => {
+    hold('c-one', 'First')
+    hold('c-two', 'Second')
+    await boot()
+    await act(async () => {})
+    expect(api.getDraftText('c-one')).toBe('First')
+    expect(api.getDraftText('c-two')).toBe('Second')
+    // The new chat's slot has room for one: the other one stays held.
+    expect(heldMessages().map((held) => held.chatId)).toEqual(['c-two'])
+  })
+
+  it("opens a chat in another chat's folder and project, set in one go", async () => {
+    await boot()
+    let id = ''
+    await act(async () => {
+      id = api.createNew({ text: '' })
+      api.setWorkingDir(id, '/w/acme.chat-1', { keep: true, remember: false })
+      void api.moveToProject(id, 'prj_a')
+    })
+    expect(api.conversations.find((c) => c.id === id)).toMatchObject({
+      workingDir: '/w/acme.chat-1',
+      keepFolder: true,
+      projectId: 'prj_a',
+    })
   })
 
   it('starts empty once what was typed was sent', async () => {

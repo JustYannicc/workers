@@ -21,7 +21,8 @@
   out. If the worktree cannot be made, nothing is sent and the text goes back into the composer; a
   folder in no git repository is used as it is. Stop ends the wait and gives the message back, and a
   reload in between keeps it, files included. The worktree does not become the next chat's
-  folder, and the chat stays in its project. Needs an IDE worker with `shell::worktree::create` and
+  folder, and the chat stays in its project. When the worktree is gone, the chat says so and waits
+  for another folder instead of going on in the default one. Needs an IDE worker with `shell::worktree::create` and
   a harness whose chat settings have `worktrees`.
 - **New chat in this folder.** The menu of the folder row in a chat's side panel opens a new, unsent
   chat that works in the same folder, also when that is a worktree. It gets no worktree of its own,

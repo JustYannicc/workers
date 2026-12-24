@@ -82,7 +82,7 @@ import {
   getHarnessCatalog,
   sessionHarnessId,
 } from '@/lib/harnesses'
-import { heldFiles, heldMessage, releaseMessage } from '@/lib/held-message'
+import { heldFiles, heldMessages, releaseMessage } from '@/lib/held-message'
 import { getIiiClient, type IIIConnectionState } from '@/lib/iii-client'
 import { findMentions } from '@/lib/mentions/token'
 import { getMentionViewState } from '@/lib/mentions/views'
@@ -1076,6 +1076,7 @@ export function metadataFor(
     | 'speed'
     | 'titleManual'
     | 'workingDir'
+    | 'keepFolder'
     | 'memoryBank'
     | 'systemPrompt'
     | 'agentProfile'
@@ -1112,6 +1113,7 @@ export function metadataFor(
     mode: _legacyMode,
     title_manual: _titleManual,
     fs_scope: _fsScope,
+    keep_folder: _keepFolder,
     memory_bank: _memoryBank,
     system_prompt: _systemPrompt,
     agent_profile: _agentProfile,
@@ -1128,6 +1130,7 @@ export function metadataFor(
     ...(c.speed && c.speed !== DEFAULT_SPEED ? { speed: c.speed } : {}),
     ...(c.titleManual ? { title_manual: true } : {}),
     ...(c.workingDir ? { fs_scope: { root: c.workingDir } } : {}),
+    ...(c.workingDir && c.keepFolder ? { keep_folder: true } : {}),
     ...(c.memoryBank ? { memory_bank: c.memoryBank } : {}),
     ...(systemPrompt ? { system_prompt: systemPrompt } : {}),
     ...(agentProfile ? { agent_profile: agentProfile } : {}),
@@ -1142,6 +1145,7 @@ export const CONSOLE_METADATA_KEYS = [
   'speed',
   'title_manual',
   'fs_scope',
+  'keep_folder',
   'memory_bank',
   'system_prompt',
   'agent_profile',
@@ -1171,7 +1175,10 @@ export function consoleMetadataPatch(
 }
 
 /** What a new session starts with instead of its draft's: a worktree. */
-export type SessionStart = Pick<Conversation, 'workingDir' | 'projectId'>
+export type SessionStart = Pick<
+  Conversation,
+  'workingDir' | 'projectId' | 'keepFolder'
+>
 
 /**
  * The `project_id` a new session is created with (chat-projects D8): the
@@ -1315,6 +1322,7 @@ function conversationFromMeta(
       ((md.fs_scope as Record<string, unknown>).root as string).length > 0
         ? ((md.fs_scope as Record<string, unknown>).root as string)
         : null,
+    keepFolder: md.keep_folder === true || undefined,
     memoryBank:
       typeof md.memory_bank === 'string' && md.memory_bank.length > 0
         ? md.memory_bank
@@ -2449,16 +2457,15 @@ export function useConversations(
       undefined,
       loadLastSpeed() ?? DEFAULT_SPEED,
     )
-    // A reload stopped its first message on the way: back in the composer.
-    const held = heldMessage()
-    if (held)
-      return [
-        {
-          ...draft,
-          id: held.chatId,
-          draftText: [held.text, typed].filter(Boolean).join('\n\n'),
-        },
-      ]
+    // A reload stopped their first message on the way: back in the composer,
+    // the oldest first. New chat hands out the others, one after the other.
+    const held = heldMessages().map(({ chatId, text, choices }, at) => ({
+      ...draft,
+      ...choices,
+      id: chatId,
+      draftText: at === 0 ? [text, typed].filter(Boolean).join('\n\n') : text,
+    }))
+    if (held.length > 0) return held
     return [typed ? { ...draft, draftText: typed } : draft]
   })
   const conversationsRef = useRef(conversations)
@@ -3854,6 +3861,8 @@ export function useConversations(
         draft,
         loadLastSpeed() ?? DEFAULT_SPEED,
       )
+      // At once: its folder, project and files are often set in the same tick.
+      conversationsRef.current = [next, ...conversationsRef.current]
       setConversations((list) => [next, ...list])
       setActiveId(next.id)
       return next.id
@@ -4396,7 +4405,7 @@ export function useConversations(
       editMeta(id, (c) => {
         const next: Conversation = {
           ...applyConversationMetadataPatch(c, { workingDir: dir }),
-          keepFolder: c.draft && opts?.keep ? true : undefined,
+          keepFolder: opts?.keep || undefined,
         }
         // A folder picked for a "No project" draft ends its no-project state.
         return dir && next.noProject ? { ...next, noProject: undefined } : next
@@ -4726,7 +4735,7 @@ export function useConversations(
         forgetNewChatDraft(id)
         retireChatDraftSeed(id)
         saveDraftText(id, '')
-        patchConversation(id, (c) => ({
+        const sent = (c: Conversation): Conversation => ({
           ...mergeConversationMeta(
             { ...c, draft: false, hydrated: false },
             resp.meta,
@@ -4740,7 +4749,13 @@ export function useConversations(
           // through applyEntryUpsert, so the optimistic user row and any
           // events that race the fetch survive.
           hydrated: false,
-        }))
+        })
+        // At once: a message given back in the same tick is this session's
+        // draft, not the new chat's.
+        conversationsRef.current = conversationsRef.current.map((c) =>
+          c.id === id ? sent(c) : c,
+        )
+        patchConversation(id, sent)
         // Typed while the chat started: the session keeps it from now on.
         const typed = draftTextsRef.current.get(id)
         if (typed) queueDraftSaveRef.current(id, { text: typed })
@@ -4959,15 +4974,18 @@ export function useConversations(
     [serverEnabled, patchConversation, storeDraftAttachments, queueDraftSave],
   )
 
-  // The files of a message a reload stopped, once, behind its text.
+  // The files of the messages a reload stopped, once, behind their text. The
+  // first message moves into the new chat's slot; the others stay held until
+  // they are sent, because that slot has room for one.
   // biome-ignore lint/correctness/useExhaustiveDependencies: once, on boot.
   useEffect(() => {
-    const held = heldMessage()
-    if (!held) return
-    saveNewChatDraft(conversationsRef.current[0]?.draftText ?? held.text)
-    void heldFiles(held.chatId).then((found) => {
-      if (found.length > 0) setDraftAttachments(held.chatId, found)
-      releaseMessage(held.chatId)
+    heldMessages().forEach(({ chatId, text }, at) => {
+      if (at === 0)
+        saveNewChatDraft(conversationsRef.current[0]?.draftText ?? text)
+      void heldFiles(chatId).then((found) => {
+        if (found.length > 0) setDraftAttachments(chatId, found)
+        if (at === 0) releaseMessage(chatId)
+      })
     })
   }, [])
 

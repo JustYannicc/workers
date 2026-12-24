@@ -1043,6 +1043,8 @@ export function ChatView({
   } | null>(null)
   const [workingDirResolving, setWorkingDirResolving] = useState(false)
   const chatStarting = useChatStarting(conversation.id)
+  const conversationNowRef = useRef(conversation)
+  conversationNowRef.current = conversation
   const harnessBlocked = conversationsCtx
     ? isChatBlockedByHarness(conversationsCtx.harnessStatus)
     : false
@@ -2368,7 +2370,7 @@ export function ChatView({
   // A sub-agent's folder is the one its spawn chose (often a run worktree):
   // when it is gone, the chat is never moved to the default project behind
   // the person's back. `undefined` tells the caller the folder is missing.
-  // Nor is one opened to go on in another chat's folder.
+  // Nor is a chat with a worktree, its own or another chat's.
   const keepMissingWorkingDir =
     Boolean(conversation.parentId) || conversation.keepFolder === true
   const reconcileWorkingDir = useCallback(
@@ -2440,14 +2442,14 @@ export function ChatView({
   // default project. A send still reconciles, like any chat.
   useEffect(() => {
     if (!workingDirEnabled || conversation.draft || streamingIndicator) return
-    if (conversation.parentId) return
+    if (keepMissingWorkingDir) return
     const dir = conversation.workingDir
     if (!dir) return
     void reconcileWorkingDir(dir)
   }, [
     workingDirEnabled,
     conversation.draft,
-    conversation.parentId,
+    keepMissingWorkingDir,
     conversation.workingDir,
     streamingIndicator,
     reconcileWorkingDir,
@@ -2762,7 +2764,8 @@ export function ChatView({
       try {
         if (begun) {
           holdMessage(
-            { chatId: conversationId, text: payload.text },
+            conversationNowRef.current,
+            payload.text,
             payload.attachments,
           )
           try {
@@ -2803,6 +2806,7 @@ export function ChatView({
               start?.folder
                 ? {
                     workingDir: start.folder,
+                    ...(start.worktree ? { keepFolder: true } : {}),
                     ...(start.projectId ? { projectId: start.projectId } : {}),
                   }
                 : undefined,
@@ -2823,6 +2827,9 @@ export function ChatView({
         }
         if (begun) {
           chatStarted(conversationId)
+          if (start?.folder) workingDirRef.current = start.folder
+          if (start?.notice)
+            onAppendMessage(conversationId, makeSystemNotice(start.notice))
           // Stop came while the session was being created.
           if (stopped()) return
         }
@@ -2834,10 +2841,6 @@ export function ChatView({
       }
 
       const worktree = start?.worktree
-      if (start?.folder) workingDirRef.current = start.folder
-      if (start?.notice)
-        onAppendMessage(conversationId, makeSystemNotice(start.notice))
-
       let workingDirForSend = start?.folder ?? conversation.workingDir
       if (worktree) {
         // Just made, so nothing to check; and the check answers with the
@@ -4461,7 +4464,7 @@ export function ChatView({
         keywords: ['cancel', 'interrupt', 'abort'],
         shortcut: 'Escape',
         firesWhileTyping: true,
-        enabled: () => working || streamingIndicator,
+        enabled: () => working || streamingIndicator || chatStarting,
         run: handleStop,
       },
       ...(asideEnabled
@@ -4518,6 +4521,7 @@ export function ChatView({
     handleStop,
     working,
     streamingIndicator,
+    chatStarting,
     readOnly,
     asideEnabled,
     asideVisible,
