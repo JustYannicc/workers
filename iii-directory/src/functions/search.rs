@@ -141,6 +141,12 @@ const OWN_NAMESPACE_BAGGAGE_KEY: &str = "iii.own_namespace";
 static CATALOG_ROUNDS: CatalogRounds = CatalogRounds::new();
 static CATALOG_REFRESH: CatalogRefresh = CatalogRefresh::new();
 
+/// Pause between a change and the refresh it starts. A page of the console
+/// registers its functions over seconds, and the engine reports up to ten
+/// changes a second: they share one refresh. A new function is found this much
+/// later.
+const CHANGE_PAUSE: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// The live catalog: one row per distinct copy of an id, the rows of one id
 /// naming disjoint namespaces. A search ranks one row per id
 /// ([`search_copies`]).
@@ -2659,6 +2665,16 @@ pub async fn refresh_catalog(
     cell: &CatalogCell,
     semantic: &SemanticSearch,
 ) -> Result<bool, String> {
+    refresh_catalog_after(std::time::Duration::ZERO, iii, cell, semantic).await
+}
+
+/// [`refresh_catalog`], no sooner than `pause` after this call.
+async fn refresh_catalog_after(
+    pause: std::time::Duration,
+    iii: &IIIClient,
+    cell: &CatalogCell,
+    semantic: &SemanticSearch,
+) -> Result<bool, String> {
     let iii = iii.clone();
     let cell = cell.clone();
     let semantic = semantic.clone();
@@ -2675,7 +2691,7 @@ pub async fn refresh_catalog(
         }
     };
     CATALOG_ROUNDS
-        .refresh(async move {
+        .refresh_after(pause, async move {
             CATALOG_REFRESH
                 .refresh(call, cell, semantic)
                 .await
@@ -2774,7 +2790,7 @@ fn register(iii: &Arc<IIIClient>, deps: &Deps) {
             let cell = refresh_cell.clone();
             let semantic = refresh_semantic.clone();
             async move {
-                let changed = refresh_catalog(&iii, &cell, &semantic)
+                let changed = refresh_catalog_after(CHANGE_PAUSE, &iii, &cell, &semantic)
                     .await
                     .map_err(Error::Handler)?;
                 if changed {
