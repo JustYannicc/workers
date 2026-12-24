@@ -73,19 +73,34 @@ pub(crate) fn refused(session_id: &str, reason: &str, message: impl Into<String>
     )
 }
 
-/// Starts a fresh session in the chat and draws the line as `line_id`.
-/// Answers whether it did: with nothing said since the last line, or ever,
-/// the session is fresh already. A refusal (`clear_refused` with a `reason`)
-/// writes nothing.
+/// The transcript entry of the line that the send with `entry_id` draws: that
+/// entry itself for a bare `/clear`, one beside it when a message follows.
+fn line_id(entry_id: &str, bare: bool) -> String {
+    match bare {
+        true => entry_id.to_string(),
+        false => format!("{entry_id}_fresh"),
+    }
+}
+
+/// Starts a fresh session in the chat: draws the line for the send with
+/// `entry_id`, `bare` when it is only the command. Answers whether it did:
+/// with nothing said since the last line, or ever, the session is fresh
+/// already. A refusal (`clear_refused` with a `reason`) writes nothing.
+/// Asked again for the same send, also after its message was written, it finds
+/// its own line and changes nothing.
 ///
 /// `target` is the agent worker that runs the chat, none for iii's own loop.
-/// The caller holds the session's lock, and no turn of the chat runs.
+/// The caller holds the session's lock and its place in `deps.compactions`,
+/// and calls after the end of the last turn is stored, never while it runs:
+/// this changes the stored turn, so read it again afterwards.
 pub(crate) async fn begin(
     deps: &Deps,
     session_id: &str,
     target: Option<&ForeignTarget>,
-    line_id: &str,
+    entry_id: &str,
+    bare: bool,
 ) -> Result<bool, HarnessError> {
+    let line_id = line_id(entry_id, bare);
     let refuse = |reason: &str, message: String| refused(session_id, reason, message);
     let session = deps.session().await;
     let metadata = session.metadata_of(session_id).await?.ok_or_else(|| {
@@ -104,16 +119,15 @@ pub(crate) async fn begin(
         let message = "This chat belongs to a sub-agent. Clear the chat that started it instead.";
         return Err(refuse("not_clearable", message.into()));
     }
+    let path = session.messages_without_images(session_id).await?;
+    let drawn = path.iter().any(|entry| entry.entry_id == line_id);
+    let silent = |entry: &LoadedEntry| entry.message.is_none();
+    if drawn || since_line(&path).iter().all(silent) {
+        return Ok(false);
+    }
     if crate::ask_store::open_count(deps, session_id).await? > 0 {
         let message = "This chat waits for your answer. Answer or dismiss it first, then clear.";
         return Err(refuse("open_card", message.into()));
-    }
-    let path = session.messages_without_images(session_id).await?;
-    if since_line(&path)
-        .iter()
-        .all(|entry| entry.message.is_none())
-    {
-        return Ok(false);
     }
     match target {
         Some(target) => let_go(deps, session_id, target).await?,
@@ -125,46 +139,53 @@ pub(crate) async fn begin(
     }
     let line = line(AgentMessage::now_ms());
     session
-        .append_custom(session_id, COMPACTION, line, line_id, None)
+        .append_custom(session_id, COMPACTION, line, &line_id, None)
         .await?;
-    if let Err(error) = tell_what_goes_on(deps, session_id, line_id).await {
+    if let Err(error) = tell_what_goes_on(deps, session_id, &line_id).await {
         tracing::warn!(session_id, %error, "the fresh session was not told what still runs from before");
     }
     Ok(true)
 }
 
+/// Says in the chat why a fresh session that waited its turn was refused.
+/// Nobody waits for the answer of that send any more. One notice per
+/// `attempt`: a number that is new each time the person lets it try again.
+pub async fn say_refused(
+    deps: &Deps,
+    session_id: &str,
+    entry_id: &str,
+    attempt: i64,
+    error: &HarnessError,
+) -> Result<(), HarnessError> {
+    let refusal: Value = serde_json::from_str(&error.to_string()).unwrap_or_default();
+    let why = match refusal["message"].as_str() {
+        Some(message) => message.to_string(),
+        None => format!("The fresh session could not start: {error}"),
+    };
+    let notice = json!({ "reason": "clear_refused", "message": why });
+    let id = format!("{entry_id}_refused_{attempt}");
+    let session = deps.session().await;
+    session
+        .append_custom(session_id, "notice", notice, &id, None)
+        .await
+}
+
 /// What was started above the line goes on and reports into the fresh
-/// session. The agent there never heard of it, so it is told once, and the
-/// person sees the same: a `notice`, which the handoff passes on to an agent
-/// worker, and a `model_notice` for iii's own loop.
+/// session: watches, reminders, and sub-agents through the report that is
+/// observed for each. The agent there never heard of it, so it is told once,
+/// and the person sees the same: a `notice`, which the handoff passes on to an
+/// agent worker that asks for it, and a `model_notice` for iii's own loop.
 async fn tell_what_goes_on(
     deps: &Deps,
     session_id: &str,
     line_id: &str,
 ) -> Result<(), HarnessError> {
-    let session = deps.session().await;
-    let children = session.children(session_id).await?;
-    let working = children
-        .iter()
-        .filter(|child| !child.read_only && child.status.as_deref() == Some("working"))
-        .count();
-    let agents = match working {
-        0 => None,
-        1 => Some("a sub-agent".to_string()),
-        n => Some(format!("{n} sub-agents")),
-    };
-    let watches = observers(deps, session_id).await?;
-    let on = [
-        agents,
-        watches.map(|labels| format!("observers ({labels})")),
-    ];
-    let on: Vec<String> = on.into_iter().flatten().collect();
-    if on.is_empty() {
+    let Some(labels) = observers(deps, session_id).await? else {
         return Ok(());
-    }
+    };
+    let session = deps.session().await;
     let message = format!(
-        "Still running from before this fresh session: {}. They report here, about work that was discussed above.",
-        on.join(" and ")
+        "Still running from before this fresh session: {labels}. What they report here is about work discussed above."
     );
     let shown = json!({ "reason": "fresh_session", "message": message });
     session

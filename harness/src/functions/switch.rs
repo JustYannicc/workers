@@ -424,4 +424,4 @@ pub async fn handle(deps: &Deps, req: SwitchRequest) -> Result<SwitchResponse, H
 
 #[cfg(test)]
 #[path = "switch_tests.rs"]
-mod tests;
+pub(crate) mod tests;

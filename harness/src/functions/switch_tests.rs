@@ -77,7 +77,7 @@ async fn finished_turn(stack: &Stack) -> String {
     .unwrap();
     turn
 }
-fn observer(label: &str, created_at: i64) -> Binding {
+pub(crate) fn observer(label: &str, created_at: i64) -> Binding {
     Binding {
         id: format!("sub_{created_at}"),
         observer_id: Some(format!("sub_{created_at}")),
@@ -100,7 +100,7 @@ fn observer(label: &str, created_at: i64) -> Binding {
         created_at,
     }
 }
-async fn store_observer(stack: &Stack, binding: &Binding) {
+pub(crate) async fn store_observer(stack: &Stack, binding: &Binding) {
     crate::state::cas_binding(&stack.deps.iii, None, binding, 1000)
         .await
         .unwrap();

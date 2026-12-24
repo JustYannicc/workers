@@ -774,7 +774,7 @@ async fn clear(
         let message = "This chat is being compacted. Wait until that is done, then clear.";
         return refuse("compacting", message);
     };
-    let cleared = crate::fresh::begin(deps, &session_id, target, &line_id).await?;
+    let cleared = crate::fresh::begin(deps, &session_id, target, &line_id, true).await?;
     remember_command(deps, &req, &session_id, &turn_id, &line_id).await;
     Ok(SendResponse {
         cleared: Some(cleared),

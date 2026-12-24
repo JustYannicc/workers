@@ -2,6 +2,7 @@ use super::*;
 use crate::functions::ext_turn::tests::{Stack, foreign_session, report_req, request, start};
 use crate::functions::ext_turn::{self, TurnReportRequest};
 use crate::functions::send::{SendResponse, handle};
+use crate::functions::switch::tests::{observer, store_observer};
 use crate::types::turn::{SkillAck, TurnStatus};
 
 const TIMEOUT: u64 = 1_000;
@@ -148,10 +149,7 @@ async fn the_fresh_agent_is_told_once_what_still_runs() {
     let stack = agents_chat().await;
     let turn = start(&stack, "Old secret").await;
     ends(&stack, &turn, json!({})).await;
-    stack.data.lock().unwrap().children = vec![
-        json!({ "session_id": "c1", "status": "working", "metadata": { "parent_session_id": "s1" } }),
-        json!({ "session_id": "c2", "status": "done", "metadata": { "parent_session_id": "s1" } }),
-    ];
+    store_observer(&stack, &observer("CI of the login fix", 2)).await;
     assert_eq!(clear(&stack).await.unwrap().cleared, Some(true));
     // Being told is nothing said: the session is still fresh.
     assert_eq!(clear(&stack).await.unwrap().cleared, Some(false));
@@ -163,7 +161,7 @@ async fn the_fresh_agent_is_told_once_what_still_runs() {
     };
     let told = crate::handoff::render(&stack.deps, earlier).await.unwrap();
     let told = told.unwrap().text;
-    assert_eq!(told.matches("a sub-agent").count(), 1, "{told}");
+    assert_eq!(told.matches("CI of the login fix").count(), 1, "{told}");
     assert!(!told.contains("Old secret"), "{told}");
 }
 
@@ -190,6 +188,44 @@ async fn a_repeated_clear_is_answered_like_the_first() {
         (Some(true), Some(true))
     );
     assert_eq!(stack.calls("acp-fake::harness::release").len(), 1);
+}
+
+/// The harness dies after a waiting send drew its line and wrote its message,
+/// and starts it again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_send_that_starts_again_keeps_its_own_line() {
+    let stack = agents_chat().await;
+    let turn = start(&stack, "Old secret").await;
+    ends(&stack, &turn, json!({})).await;
+    let route = crate::functions::harnesses::resolve_route(&stack.deps, None, Some("s1"));
+    let (crate::functions::harnesses::Route::Foreign(target), _) = route.await.unwrap() else {
+        panic!("another harness runs the chat")
+    };
+    let begin = || begin(&stack.deps, "s1", Some(&target), "e_q_1", false);
+    assert!(begin().await.unwrap());
+    let message = json!({ "entry_id": "e_q_1", "message": { "role": "user",
+        "content": [{ "type": "text", "text": "New topic" }], "timestamp": 1 } });
+    {
+        let mut data = stack.data.lock().unwrap();
+        data.messages.get_mut("s1").unwrap().push(message);
+    }
+    assert!(!begin().await.unwrap());
+    assert_eq!(lines(&stack).len(), 1);
+    assert_eq!(stack.calls("acp-fake::harness::release").len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refusal_nobody_waits_for_is_said_once_per_attempt() {
+    let stack = agents_chat().await;
+    let error = refused("s1", "open_card", "Answer it first.");
+    for attempt in [1, 1, 2] {
+        say_refused(&stack.deps, "s1", "e_q_1", attempt, &error)
+            .await
+            .unwrap();
+    }
+    let said = stack.appended("s1");
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert_eq!(said[1]["custom"]["data"]["message"], "Answer it first.");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
