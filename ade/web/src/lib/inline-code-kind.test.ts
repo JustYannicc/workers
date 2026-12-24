@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { inlineCodeKind, inlineFileIcon } from './inline-code-kind'
+import {
+  inlineCodeKind,
+  inlineFileIcon,
+  inlineFileIconSvg,
+} from './inline-code-kind'
 
 describe('inlineCodeKind', () => {
   it('links a bare web address', () => {
@@ -25,7 +29,24 @@ describe('inlineCodeKind', () => {
     expect(inlineFileIcon('logs/app.log')).toBe('log')
   })
 
+  it('marks the files an agent hands over as results', () => {
+    for (const [name, icon] of [
+      ['data/orders.csv', 'table'],
+      ['orders.tsv', 'table'],
+      ['stall.xlsx', 'table'],
+      ['plan.docx', 'word'],
+      ['talk.pptx', 'powerpoint'],
+      ['notes.txt', 'document'],
+      ['sales.ipynb', 'python'],
+      ['orchard.epub', 'document'],
+    ]) {
+      expect(inlineCodeKind(name)).toEqual({ kind: 'file', icon })
+      expect(inlineFileIconSvg(icon)).not.toBeNull()
+    }
+  })
+
   it('leaves code that only looks like a file name alone', () => {
+    expect(inlineFileIcon('editor.doc')).toBeNull()
     expect(inlineFileIcon('console.log')).toBeNull()
     expect(inlineFileIcon('res.json')).toBeNull()
     expect(inlineFileIcon('event.key')).toBeNull()

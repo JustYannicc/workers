@@ -26,6 +26,7 @@ const AMBIGUOUS_EXT = new Set([
   'json',
   'key',
   'data',
+  'doc',
   'lock',
   'font',
   'db',
