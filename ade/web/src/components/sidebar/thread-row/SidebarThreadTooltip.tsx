@@ -122,7 +122,13 @@ export function SidebarThreadTooltip({
           <Path path={project.path} />
         </Line>
       ) : null}
-      {thread.branch ? <Line icon={GitBranch}>{thread.branch}</Line> : null}
+      {thread.branch ? (
+        <Line icon={GitBranch}>
+          <span className="flex min-w-0" dir="ltr">
+            <MiddleTruncatePath path={thread.branch} />
+          </span>
+        </Line>
+      ) : null}
       {thread.worktreePath ? (
         <Line icon={FolderGit2}>
           <Path path={thread.worktreePath} />

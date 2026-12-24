@@ -4,7 +4,7 @@
  *
  * Changed for iii: the samples are conversations, with what the list knows
  * about one beside it: its pin, an unread finish and its sub-agents at work.
- * There is one machine, no snooze and no branch.
+ * There is one machine and no snooze.
  */
 import type { ChatProject } from '@/lib/backend/projects'
 import { AWAITING_ANSWER_REASON } from '@/lib/chat-activity'
@@ -26,6 +26,7 @@ interface PreviewSpec {
   readonly status: PreviewStatus
   readonly project: 0 | 1
   readonly harness: string
+  readonly branch: string | null
   readonly pullRequest: {
     readonly number: number
     readonly state: 'open' | 'draft' | 'merged' | 'closed'
@@ -54,6 +55,14 @@ const TITLES = [
   'Review the onboarding copy',
   'Upgrade the editor to the new API',
   'Find out why the sidebar jumps when the window is resized in split view',
+] as const
+
+const BRANCHES = [
+  'feature/mobile-workflows',
+  'fix/deploy-check',
+  'feature/settings-rename',
+  'perf/build-cache',
+  'fix/sidebar-jumps-when-the-window-is-resized-in-split-view',
 ] as const
 
 /** The samples' harnesses, for a row that looks its logo up. */
@@ -91,6 +100,7 @@ const EXAMPLES: ReadonlyArray<PreviewSpec> = [
     status: 'working',
     project: 0,
     harness: 'claude-code',
+    branch: BRANCHES[0],
     pullRequest: { number: 18642, state: 'open' },
     issues: 2,
     minutesAgo: 4,
@@ -101,6 +111,7 @@ const EXAMPLES: ReadonlyArray<PreviewSpec> = [
     status: 'input',
     project: 1,
     harness: 'acp-codex',
+    branch: BRANCHES[2],
     pullRequest: null,
     issues: 0,
     minutesAgo: 12,
@@ -110,6 +121,7 @@ const EXAMPLES: ReadonlyArray<PreviewSpec> = [
     status: 'done',
     project: 0,
     harness: 'claude-code',
+    branch: BRANCHES[1],
     pullRequest: { number: 18630, state: 'merged' },
     issues: 1,
     minutesAgo: 35,
@@ -119,6 +131,7 @@ const EXAMPLES: ReadonlyArray<PreviewSpec> = [
     status: 'approval',
     project: 1,
     harness: 'iii',
+    branch: BRANCHES[3],
     pullRequest: { number: 18660, state: 'draft' },
     issues: 0,
     minutesAgo: 50,
@@ -128,6 +141,7 @@ const EXAMPLES: ReadonlyArray<PreviewSpec> = [
     status: 'waiting',
     project: 0,
     harness: 'acp-gemini',
+    branch: BRANCHES[3],
     pullRequest: null,
     issues: 3,
     minutesAgo: 9,
@@ -138,6 +152,7 @@ const EXAMPLES: ReadonlyArray<PreviewSpec> = [
     status: 'failed',
     project: 0,
     harness: 'acp-codex',
+    branch: BRANCHES[4],
     pullRequest: { number: 18501, state: 'closed' },
     issues: 0,
     minutesAgo: 300,
@@ -147,6 +162,7 @@ const EXAMPLES: ReadonlyArray<PreviewSpec> = [
     status: 'idle',
     project: 0,
     harness: 'iii',
+    branch: null,
     pullRequest: null,
     issues: 0,
     minutesAgo: 2880,
@@ -195,6 +211,7 @@ function randomSpecs(random: () => number): ReadonlyArray<PreviewSpec> {
       status,
       project: random() < 0.6 ? 0 : 1,
       harness: pick(PREVIEW_HARNESSES).id,
+      branch: random() < 0.7 ? pick(BRANCHES) : null,
       pullRequest:
         random() < 0.5
           ? {
@@ -295,7 +312,12 @@ function previewConversation(
     harness: spec.harness,
     projectId: project.id,
     workingDir: project.folders[0],
-    sessionMetadata: { linked_items: linkedItems(spec) },
+    sessionMetadata: {
+      linked_items: linkedItems(spec),
+      ...(spec.branch
+        ? { git: { folder: project.folders[0], branch: spec.branch } }
+        : {}),
+    },
     createdAt: at - 30 * 60_000,
     updatedAt: at,
     ...stateOf(spec.status, at),

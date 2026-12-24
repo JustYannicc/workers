@@ -11,12 +11,11 @@ import {
 } from '@/lib/sidebar-row-layout'
 
 /**
- * Items a layout can name and the list has nothing to show for yet. It knows a
- * chat's folder, and would have to ask git about each one for its branch.
+ * Items a layout can name and the list has nothing to show for: there is one
+ * machine, and a chat's terminals are not in its row's data.
  */
 const NOT_OFFERED: ReadonlySet<SidebarRowItemId> = new Set([
   'environment',
-  'branch',
   'terminals',
 ])
 

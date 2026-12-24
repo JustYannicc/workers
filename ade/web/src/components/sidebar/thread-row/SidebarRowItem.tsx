@@ -15,6 +15,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/shadcn/tooltip'
+import { MiddleTruncatePath } from '@/components/ui/MiddleTruncatePath'
 import type { SidebarRowToken } from '@/lib/sidebar-row-layout'
 import { textDirection } from '@/lib/text-direction'
 import { cn } from '@/lib/utils'
@@ -136,8 +137,9 @@ function SidebarRowItem({
           className={cn('flex items-center gap-1.5', TEXT_CLASS_NAME, flex)}
         >
           {icon}
-          <span className="min-w-0 truncate" dir="ltr">
-            {label}
+          {/* The hover card names it whole, so no tooltip of its own. */}
+          <span className="flex min-w-0" dir="ltr">
+            <MiddleTruncatePath path={label} title="" />
           </span>
         </span>
       )

@@ -175,9 +175,8 @@ describe('the editor', () => {
       'issues',
       'agents',
     ])
-    expect(shown('hidden')).toEqual([])
-    // The layout still names them, for when the list knows a chat's branch.
-    expect(saved('hidden')).toEqual(['branch'])
+    expect(shown('hidden')).toEqual(['branch'])
+    // The layout still names them, for when the list has them.
     expect(saved('bottom')).toEqual(
       expect.arrayContaining(['environment', 'terminals']),
     )
@@ -228,11 +227,11 @@ describe('the editor', () => {
     await pickUp('time', hidden)
     expect(document.querySelector('[data-insertion-mark]')).toBeNull()
     await letGo(hidden)
-    expect(shown('hidden')).toEqual([])
+    expect(shown('hidden')).toEqual(['branch'])
     inSight = 1000
     await pickUp('time', hidden)
     await letGo(hidden)
-    expect(shown('hidden')).toEqual(['time'])
+    expect(shown('hidden')).toEqual(['time', 'branch'])
   })
 
   it('announces every spacer that is removed, however it goes', async () => {
@@ -363,7 +362,7 @@ describe('the preview', () => {
       ['+2', '2 linked issues'],
     ])
     await press('ArrowDown', chip('pullRequest'))
-    expect(shown('hidden')).toEqual(['pullRequest'])
+    expect(shown('hidden')).toEqual(['branch', 'pullRequest'])
     expect(names().map(([text]) => text)).toEqual(['+2'])
   })
 

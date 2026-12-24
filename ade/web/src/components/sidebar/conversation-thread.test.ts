@@ -79,6 +79,14 @@ describe('conversationThread', () => {
   })
 })
 
+it('names the branch the harness found in the chat’s folder', () => {
+  const git = { folder: '/work/shop', branch: 'fix/till' }
+  const at = (workingDir: string) =>
+    conversationThread(chat({ workingDir, sessionMetadata: { git } })).branch
+  expect(at('/work/shop')).toBe('fix/till')
+  expect(at('/work/site')).toBeNull()
+})
+
 it('keeps a used-up limit on the row after a look, with its reset', () => {
   const seen = conversationThread(chat(atLimit), { failureSeen: true })
   expect(resolveThreadListRowStatus(seen)).toBe('limited')

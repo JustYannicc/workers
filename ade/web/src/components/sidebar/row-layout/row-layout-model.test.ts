@@ -61,9 +61,9 @@ describe('items that are not offered', () => {
   it('keep a layout that names one, though the editor does not show it', () => {
     const own = resolveSidebarRowLayout({
       top: ['projectIcon', 'projectName', 'spacer', 'time'],
-      middle: ['title', 'branch:compact'],
+      middle: ['title', 'environment:compact'],
       bottom: ['spacer', 'agents'],
-      hidden: ['environment', 'terminals'],
+      hidden: ['branch', 'terminals'],
     })
     expect(ids(offeredSidebarRowLayout(own), 'middle')).toEqual(['title'])
     const moved = moveOfferedSidebarRowToken(own, 'time', 'bottom', 0)

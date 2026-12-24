@@ -6,6 +6,7 @@
 import type { ReactNode } from 'react'
 import { getModelPresentation } from '@/components/chat/model-picker-presentation'
 import { type ChatProject, projectOf } from '@/lib/backend/projects'
+import { chatBranch } from '@/lib/chat-git'
 import { type RowActivity, rowActivity } from '@/lib/chat-row-activity'
 import { rowStatus, rowStatusSince } from '@/lib/chat-row-status'
 import {
@@ -141,7 +142,7 @@ export function conversationThread(
   return {
     id: conversation.id,
     title: conversation.title,
-    branch: null,
+    branch: chatBranch(conversation),
     worktreePath: null,
     providerInstanceHistory: earlierHarnessIds(conversation),
     modelSelection: {
