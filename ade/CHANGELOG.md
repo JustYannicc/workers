@@ -13,6 +13,16 @@
 
 ### Added
 
+- **A question from the agent takes the composer's place.** It sits on top of the message box, so
+  it can't scroll away. Pick an option (number keys work, on a Mac with Option while you type) and
+  the next question follows; the last one sends. What you type in the box answers the question on
+  screen instead. The X closes a question without an answer, and the row folds away. A message you
+  were writing is set aside and comes back afterwards, with anything you typed as an answer and
+  didn't send. While a question is open, no message goes out by itself: the agent would take it
+  for the answer. A question that arrives while you type waits until you pause or press send. What
+  a page hands to the chat meanwhile (a picked element, a file) joins your message, not the
+  answer. Questions from Claude Code and other agents show there too; a sub-agent's only once the
+  agent above it has passed it on. The card in the chat stays as a record.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it

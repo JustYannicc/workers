@@ -289,7 +289,7 @@ const actionPressSpring = {
 } as const
 
 /** The project row chevron folds the editor away on phones. */
-interface ComposerProps {
+export interface ComposerProps {
   model: ModelId | null
   modelOptions: ModelOption[]
   catalogLoading?: boolean
@@ -430,6 +430,12 @@ interface ComposerProps {
    * pickers live in the settings sheet. Wider layouts are unchanged.
    */
   compact?: boolean
+  /**
+   * What is written here answers the agent's question: these stand in place of
+   * send, with Stop beside them while a turn runs, and the field keeps
+   * `idlePlaceholder`.
+   */
+  answerActions?: ReactNode
   /** Initial editor content (applied once on mount). */
   initialContent?: (editor: LexicalEditor) => void
   /**
@@ -648,6 +654,7 @@ export function Composer({
   attachmentSessionId,
   header,
   compact = false,
+  answerActions,
   initialContent,
   initialText,
   onTextChange,
@@ -1373,8 +1380,19 @@ export function Composer({
 
   const reduceMotion = useReducedMotion()
   const renderActionButton = () =>
-    isStreaming &&
-    !(queueWhileStreaming && (hasText || attachments.length > 0)) ? (
+    answerActions ? (
+      <>
+        {answerActions}
+        {isStreaming ? renderSendOrStop(true) : null}
+      </>
+    ) : (
+      renderSendOrStop(
+        isStreaming &&
+          !(queueWhileStreaming && (hasText || attachments.length > 0)),
+      )
+    )
+  const renderSendOrStop = (stop?: boolean) =>
+    stop ? (
       <Tooltip>
         <TooltipTrigger
           render={
@@ -1447,7 +1465,7 @@ export function Composer({
         placeholder={
           blocked
             ? blockedPlaceholder
-            : isStreaming
+            : isStreaming && !answerActions
               ? queueWhileStreaming
                 ? 'Queue a message…'
                 : 'Generating a response…'
