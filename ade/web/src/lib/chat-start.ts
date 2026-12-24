@@ -109,9 +109,27 @@ type NewChat = Pick<
 /** Worktrees made for a chat whose message then did not go out. */
 const unused = new Map<string, { from: string; start: Promise<ChatStart> }>()
 
+/** Handed back by `keepChatStart`, with the choices they were made for. */
+const kept = new Map<string, { from: string; start: ChatStart }>()
+const choicesOf = (chat: Pick<NewChat, 'workingDir' | 'projectId'>) =>
+  JSON.stringify([chat.workingDir ?? null, chat.projectId ?? null])
+
+/**
+ * A start whose chat has no session after all: that chat's next try gets it,
+ * as long as `chat` still has the same folder and project. For one of
+ * `startChatsTogether`, which nobody else keeps.
+ */
+export function keepChatStart(
+  chat: Pick<NewChat, 'id' | 'workingDir' | 'projectId'>,
+  start: ChatStart,
+): void {
+  kept.set(chat.id, { from: choicesOf(chat), start })
+}
+
 /** The chat's session exists, so its worktree is taken. */
 export function chatStarted(chatId: string): void {
   unused.delete(chatId)
+  kept.delete(chatId)
 }
 
 /**
@@ -124,6 +142,8 @@ export function chatStarted(chatId: string): void {
 export async function startNewChat(chat: NewChat): Promise<ChatStart | null> {
   if (!chat.draft || chat.parentId || chat.keepFolder || chat.noProject)
     return null
+  const back = kept.get(chat.id)
+  if (back?.from === choicesOf(chat)) return back.start
   const how = await wanted(chat)
   if (!('from' in how)) return how
   const from = JSON.stringify([how.dir, how.projectId, how.from])

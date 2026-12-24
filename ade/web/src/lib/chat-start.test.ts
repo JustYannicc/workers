@@ -17,6 +17,7 @@ import {
   beginChatStart,
   chatStarted,
   isChatStarting,
+  keepChatStart,
   onChatStarts,
   startChatsTogether,
   startNewChat,
@@ -230,6 +231,19 @@ describe('several chats at once', () => {
     }
     await expect(startChatsTogether(from, 4)).rejects.toThrow('disk full')
     expect(removed().sort()).toEqual(['/w/acme.1', '/w/acme.2'])
+  })
+
+  it("gives a start back to its chat's next try, until it is taken", async () => {
+    const [start] = await startChatsTogether(from, 1)
+    const next = chat(from)
+    keepChatStart(next, start)
+    expect(await startNewChat(next)).toBe(start)
+    // Another folder was picked meanwhile: that one isn't for it.
+    const moved = { ...next, workingDir: '/w/other' }
+    expect(await startNewChat(moved)).not.toBe(start)
+    chatStarted(next.id)
+    expect(await startNewChat(next)).toEqual(plain)
+    expect(created()).toHaveLength(1)
   })
 
   it('starts nothing where no worktree can be made', async () => {
