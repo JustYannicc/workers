@@ -56,6 +56,11 @@ describe('commands and scripts', () => {
   it('reads the other ways to give a command, and covers a secret in it', () => {
     expect(words('exec', { argv: ['ls', '-la'] })?.title).toBe('Ran ls -la in a sandbox')
     expect(words('exec', { cmd: 'API_KEY=abc deploy' })?.title).toBe('Ran API_KEY=••• deploy in a sandbox')
+    // Masked before the quoting, which would hide where the secret ends.
+    const script = "API_KEY='hunter2' deploy"
+    const shown = "Ran sh -c 'API_KEY=••• deploy' in a sandbox"
+    expect(words('exec', { cmd: 'sh', args: ['-c', script] })?.title).toBe(shown)
+    expect(words('exec', { argv: ['sh', '-c', script] })?.title).toBe(shown)
     expect(withoutSecrets('git clone https://me:pw@x.dev/a')).toBe('git clone https://•••@x.dev/a')
   })
 

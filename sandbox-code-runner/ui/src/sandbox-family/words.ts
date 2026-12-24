@@ -9,6 +9,7 @@ import type { FunctionCallMessage, FunctionCallRowSummary } from '@iii-dev/conso
 import {
   type ActionForms,
   actionTitle,
+  argsWithoutSecrets,
   type CallState,
   callState,
   failedEntries,
@@ -64,10 +65,12 @@ function failureLine(message: FunctionCallMessage): string | undefined {
 
 /** The command as the opened card writes it. */
 function commandLine(input: Fields): string | undefined {
+  const cmd = text(input.cmd)
+  const argv = strings(input.argv)
   const line = formatExecCommand({
-    cmd: text(input.cmd),
-    args: strings(input.args),
-    argv: strings(input.argv),
+    cmd: cmd && withoutSecrets(cmd),
+    args: argsWithoutSecrets(cmd ?? '', strings(input.args)),
+    argv: [...argv.slice(0, 1), ...argsWithoutSecrets(argv[0] ?? '', argv.slice(1))],
   }).trim()
   return line ? withoutSecrets(line) : undefined
 }

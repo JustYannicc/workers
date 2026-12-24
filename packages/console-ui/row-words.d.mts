@@ -61,6 +61,14 @@ export declare function namedFiles(paths: readonly unknown[]):
 export declare function withoutSecrets(command: string): string
 
 /**
+ * The arguments of a command, each without its credentials. For a call that
+ * has them apart: use it before you quote and join them, then
+ * `withoutSecrets` on the line. A quote in an argument hides where a secret
+ * ends once it is quoted.
+ */
+export declare function argsWithoutSecrets(command: string, args: readonly string[]): string[]
+
+/**
  * Why a command or a script that ended did not succeed (`exit 3 · no such
  * file`, `killed`, `timed out`), from an answer with `exit_code`, `timed_out`,
  * `stderr` and `stdout`. Undefined when it did, or when nothing tells.

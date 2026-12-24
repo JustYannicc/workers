@@ -99,6 +99,36 @@ export function withoutSecrets(command) {
   )
 }
 
+const SECRET = '(?:token|secret|password|passwd|api-?key)'
+const SECRET_FLAG = new RegExp(`^--?(?!-|no-)[\\w-]*${SECRET}$`, 'i')
+/** `--token=x`, `API_KEY=x` and `Authorization: x`, up to the value. */
+const NAMED_SECRET = new RegExp(
+  `^(?:--?(?!-|no-)[\\w-]*${SECRET}=|\\w*(?:token|secret|password|passwd|api_?key|secret_\\w*key|private_key)=|[\\w-]*(?:authorization|cookie|token|api-key|secret)\\s*:\\s*)`,
+  'i',
+)
+
+/** Before they are quoted: a quote inside an argument is written as `'\''`,
+    where the end of a secret can't be told. An argument knows its own end, and
+    the one before it says what it is. */
+export function argsWithoutSecrets(command, args) {
+  const isCurl = (word) => /(?:^|[\\/])curl(?:\.exe)?$/.test(word)
+  return args.map((arg, i) => {
+    const before = args[i - 1] ?? ''
+    if (SECRET_FLAG.test(before) && !arg.startsWith('-')) return '•••'
+    if ([command, ...args.slice(0, i)].some(isCurl)) {
+      const signIn = /^(?:-u|--user)$/.test(before)
+        ? /^([^:]*:).+$/s
+        : /^((?:-u|--user=)[^:]*:).+$/s
+      if (signIn.test(arg)) return arg.replace(signIn, '$1•••')
+    }
+    // What `sh -c` runs is a line of its own, not one value.
+    const named = /^-\w*c$/.test(before) ? null : NAMED_SECRET.exec(arg)
+    return named
+      ? `${named[0]}•••`
+      : withoutSecrets(arg.replace(/^([\w+.-]+:\/\/)[^/@]+@/, '$1•••@'))
+  })
+}
+
 /** `TypeError: x`, `json.decoder.JSONDecodeError: x`, `Error [CODE]: x` */
 const NAMES_THE_ERROR = /^[\w.]*(?:Error|Exception|Interrupt)\b/
 

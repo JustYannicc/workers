@@ -262,7 +262,8 @@ rowSummary(message) {
   succeeded.
 - For commands, `commandFailure(output)` says why one did not succeed, and
   `withoutSecrets(line)` takes the usual credentials out. Use it for every
-  command and error line you put on a row.
+  command and error line you put on a row. If the call has its arguments
+  apart, run `argsWithoutSecrets(command, args)` first, before you quote them.
 - The input can be half written while the call streams, and the output missing.
   Everything is plain text; the console cuts it to one line.
 
@@ -297,7 +298,7 @@ These subpaths **bundle** (React-free code the console itself uses):
 - `@iii-dev/console-ui/format` — `formatRelative`, `formatDuration`,
   `formatBytes`, `errorMessage`, `errorCode`, `copyText`.
 - `@iii-dev/console-ui/row-words` — `callState`, `actionTitle`, `namedFiles`,
-  `failedEntries`, `commandFailure`, `withoutSecrets` (*Say what happened* above).
+  `failedEntries`, `commandFailure`, `withoutSecrets`, `argsWithoutSecrets` (*Say what happened* above).
 
 Literal shapes (`@iii-dev/console-ui/index.d.ts`, `hooks.d.mts`):
 
