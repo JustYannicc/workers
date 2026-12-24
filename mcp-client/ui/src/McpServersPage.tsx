@@ -37,7 +37,9 @@ import {
   entryRefs,
   sameJson,
 } from './config-model'
+import { FormsView } from './FormsView'
 import { FunctionDetail } from './FunctionDetail'
+import { formsOf } from './forms'
 import { ImportDialog } from './ImportDialog'
 import { type GateRead, gateDeps, probeVerdicts, readGate, writeBlock } from './gate-io'
 import { gateStatus, orphanBlocks, type Verdict } from './gate-rules'
@@ -394,8 +396,9 @@ export function McpServersPage({
     setLevel('detail')
   }
   const onAction = async (name: string, action: RowActionId) => {
-    if (!(await pickServer({ server: name, item: { kind: action === 'review_access' ? 'access' : 'connection' } })))
-      return
+    const kind = action === 'review_access' ? 'access' : action === 'answer' ? 'forms' : 'connection'
+    if (!(await pickServer({ server: name, item: { kind } }))) return
+    if (action === 'answer') setLevel('detail')
     const s = data.list?.servers.find((row) => row.name === name)
     if (action === 'retry' || action === 'restart') reconnect(name)
     else if (s && action === 'review') void approve(s)
@@ -702,6 +705,7 @@ export function McpServersPage({
                               onSelect={pickItem}
                               accessRow={accessRow}
                               accessAlert={status ? reviewAccessPanel(status, server.name) : null}
+                              waiting={formsOf(data.forms, server.name).length}
                               onRetryLists={() => reconnect(server.name)}
                             />
                           ) : null}
@@ -788,6 +792,14 @@ export function McpServersPage({
                               ) : null}
                             </ConnectionView>
                           ) : null}
+                          {server && item?.kind === 'forms' ? (
+                            <FormsView
+                              key={server.name}
+                              api={api}
+                              forms={formsOf(data.forms, server.name)}
+                              onAnswered={data.refresh}
+                            />
+                          ) : null}
                           {server && item?.kind === 'process' ? (
                             <ProcessView key={server.name} api={api} server={server} cwd={cwdOf(server.name)} />
                           ) : null}
@@ -821,7 +833,7 @@ export function McpServersPage({
             className="mcp-ui-status"
             end={narrow ? undefined : 'Arrow keys move between columns · Mod+Enter runs the test'}
           >
-            {statusBarText(data.list)}
+            {statusBarText(data.list, data.forms.length)}
           </StatusBar>
         ) : null}
       </PageShell>

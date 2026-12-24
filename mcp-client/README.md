@@ -329,6 +329,29 @@ The worker announces the [MCP Apps](https://modelcontextprotocol.io/extensions/a
 
 The worker does not show views itself.
 
+## Calls that wait for a person
+
+A server may want a person to approve or complete a tool call before it runs, as Google's Workspace servers do for sending mail, sharing and trashing. In MCP 2026-07-28 it then answers the call with a form (`input_required`), and the client repeats the call with the person's answer.
+
+- The worker asks every http server first whether it speaks that version (`server/discover`) and tells one that does that it shows forms. Any other server gets the `initialize` it always got, without a word about forms, and so does one that has not answered within 3 s; Reconnect asks again. stdio servers are always `initialize`d.
+- A call that needs a form returns an error at once: `waiting_for_person: nothing was done yet`. The form waits on the MCP client page. Neither the worker nor an agent ever answers it.
+- `mcp-client::forms::list` returns the open forms. `mcp-client::forms::answer` takes `{id, action, content}`: `accept` with the values as `content.<part>.<field>`, checked against the form, or `decline` or `cancel` without them.
+
+```bash
+iii call mcp-client::forms::answer --json '{"id": "<id>", "action": "accept", "content": {"approval_choice": {"approval_choice": "ALLOW_ONCE"}}}'
+```
+
+```json
+{"outcome": "done", "message": null, "result": {"content": [{"type": "text", "text": "…"}]}}
+```
+
+- The answer goes out once, with the call's own arguments, and only while the entry, its credentials and its sign-in are the ones the form was opened with. A change of any of them drops the form. `outcome` is `done`, `failed`, `asked_again` (the server wants one more form, five at most for one call) or `unknown`: no reply came, and the answer is never sent again.
+- When the call came from a chat, the chat is told that the form was answered and how the call ended, in this worker's own words. The result itself goes to whoever answered, not to the chat.
+- Forms are kept in the worker's memory only, 20 per server at most, for seven days. A restart loses them, and the call has to be made again.
+- `mcp-client::on-forms-changed` is raised when a form opens and when it is answered, expires or is dropped, with its id, server and tool and nothing it says.
+- Text, choices, several choices, numbers, whole numbers and yes/no fields are supported. A request to open a web page, a field of another kind and a server that only asks for the call to be repeated later are refused with the reason. A default the server suggests is not shown.
+- `mcp-client::managed::invoke` never waits for a person: it answers `TOOL_REFUSED`.
+
 ## Resources and prompts
 
 - A server that advertises `resources` gets `mcp::<server>::resources::list` and `mcp::<server>::resources::read`, and `mcp::<server>::resources::templates` when it lists a resource template.
@@ -349,10 +372,12 @@ The page has three columns, and their heads spell the function id: `mcp::` over 
 | Column | Shows | Answers |
 |---|---|---|
 | 1, `mcp::` | Every configured server with a state dot, one line of state (`mcp.linear.app · API key`, `stdio · pid 48213`, "Needs sign-in"), and its tool count or the one action that fixes it | Which servers work, and what to do about each one that does not |
-| 2, `<server>::` | The pinned rows Connection, Process (stdio only) and Agent access, then the groups Tools, Resources and Prompts with a search field and a count. A tool that writes carries a "Writes" or "Destructive" chip. | What the server offers, under which ids, and what agents may call on it without asking |
+| 2, `<server>::` | The pinned rows Forms (while a call waits for a person), Connection, Process (stdio only) and Agent access, then the groups Tools, Resources and Prompts with a search field and a count. A tool that writes carries a "Writes" or "Destructive" chip. | What the server offers, under which ids, and what agents may call on it without asking |
 | 3, `<function>` | The selected function's description, its inputs and a Test tab, or the selected pinned row's view | What a function does, and what it returns for real inputs |
 
 **Test** calls the real `mcp::*` function. Run tool sends the form's payload; a tool that writes asks first, with the payload shown, and the note under the button says whether the server marked the tool or its name was guessed. The result shows its time, size and blocks, with the raw reply behind a disclosure. Under it, a CLI line with the same payload (`iii call mcp::linear::list_issues limit=5`) copies to the clipboard. `resources::read` replaces the form with a uri field and a picker over `resources::list`; a template puts its text into the field with the first `{variable}` selected for you to fill in. A prompt shows its arguments as a form, and Get prompt shows the messages with their roles. Mod+Enter runs all three.
+
+**When a call waits for a person**, the server's row in column 1 carries Answer with the number of its forms, and the status bar counts them all. The form's own choices are its buttons when it asks one thing; otherwise its fields are filled in and sent. None is chosen in advance, and Decline is always there. What the call returned then shows in place of the form.
 
 **When a server is broken**, its row in column 1 carries the one next step: Sign in, Update key, Share, Fix, Retry, Restart, Review or Turn on. Pressing it selects the server and its Connection view in column 3, where the stage track (Config, Approval, Secret, Connect, Authorize, Tools) shows how far the connection got. Column 2 says what is wrong in a panel above Connection, with the worker's own error text. A ready server whose approval-gate rules let an agent run one of its writes without asking carries Review access instead, which opens its Agent access view. A stdio server's Process view shows the command line, the restarts against the budget, the last exit and the redacted stderr tail.
 
@@ -399,7 +424,7 @@ References are rewritten into the two forms this worker reads, because the confi
 - Inside `fp::pipe`, `fp::batch` and code-runner guest code, the approval gate sees only the outer call. Approving it, or answering "always" for it, approves every MCP write in it.
 - `fp::pipe` and `fp::batch` check every `::` suffix of a step id, so an MCP tool is refused as a step when `<server>::<tool>` is itself an id `fp` refuses (the list is `forbidden_unprefixed_step` in [`fp/src/pipe.rs`](https://github.com/iii-hq/workers/blob/main/fp/src/pipe.rs)). Every tool of a server named `harness`, `configuration`, `oauth`, `router`, `provider`, `run`, `approval`, `stream`, `iii`, `hook-fanout`, `mesh-node` or `mcp-client` is refused, and every tool of `session` other than its reads. Single ids are refused too, among them `workflow::start`, `workflow-result::submit`, `state::claim-namespace`, `database` tools other than `query` while the approval gate runs, and any tool named `on-config-change`. Such a server works everywhere else: pick another name to use its tools as steps.
 - Secrets never appear in the configuration, in this worker's logs and traces, in `mcp-client::servers::list` or in error texts. A URL that is a reference is shown as the reference.
-- Tool descriptions, tool results, resource bodies and prompt messages are untrusted text from a third party. Do not give one agent MCP tools together with shell or secret access without the [approval gate](https://github.com/iii-hq/workers/blob/main/approval-gate/README.md).
+- Tool descriptions, tool results, forms, resource bodies and prompt messages are untrusted text from a third party. Do not give one agent MCP tools together with shell or secret access without the [approval gate](https://github.com/iii-hq/workers/blob/main/approval-gate/README.md).
 - `readOnlyHint` is the server's word. A server can mark a tool that writes as read-only, and the page then counts it among the reads. A rule is written only after a person confirms a list of every function with where its class came from, and a tool that appears later, or that a server newly marks read-only, is held until a person updates the rules.
 - An allow rule stays in force until a person presses Update rules, even after the server stops marking that tool read-only. The page shows it as "1 write allowed without asking" and the worker logs one warning, but nobody is told while the page is closed.
 - Writes are held for a person only where the approval gate runs; elsewhere the harness default allow `*` leaves them open, and the page says "No approval gate · writes open". `https://mcp.linear.app/mcp/readonly` is the hard switch: Linear itself serves only its read tools there, on every stack.

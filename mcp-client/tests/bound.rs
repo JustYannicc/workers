@@ -143,6 +143,14 @@ async fn a_read_follows_one_sign_in_across_restart_but_never_another_sign_in() {
         }
     }
     mock.delay("tools/call", std::time::Duration::ZERO).await;
+    // A read that asks for a person is refused, and opens no form.
+    let asked = support::mcp_mock::input_required(support::mcp_mock::approval_form(), "s");
+    mock.on_next_call("echo", asked).await;
+    assert_eq!(
+        m.managed_invoke(READER, request("echo")).await.err(),
+        Some(Code::ToolRefused)
+    );
+    assert!(m.forms().forms.is_empty());
     let ok = m.managed_invoke(READER, request("echo")).await.unwrap();
     assert_eq!(ok.result["content"][0]["text"], "hi");
     mock.wait_for_get_stream().await;

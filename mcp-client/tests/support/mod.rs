@@ -9,7 +9,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use mcp_client::config::{RawConfig, fingerprint};
-use mcp_client::host::{FunctionDef, Handler, Host, Registration, SecretError, ServerEvent};
+use mcp_client::host::{
+    FormEvent, FunctionDef, Handler, Host, Registration, SecretError, ServerEvent,
+};
 use mcp_client::server::{Manager, ManagerOptions, Timings};
 use serde_json::{Value, json};
 
@@ -60,6 +62,7 @@ pub fn fast_timings() -> Timings {
     let ms = Duration::from_millis;
     Timings {
         http_handshake: ms(3_000),
+        discover: ms(1_000),
         stdio_start: ms(6_000),
         list: ms(3_000),
         call: ms(1_000),
@@ -72,6 +75,7 @@ pub fn fast_timings() -> Timings {
         stop_grace: ms(500),
         relist_min_interval: ms(300),
         callback_wait: ms(6_000),
+        form: Duration::from_secs(60),
     }
 }
 
@@ -218,6 +222,9 @@ struct State {
     handlers: HashMap<String, Handler>,
     ops: Vec<RegOp>,
     events: Vec<ServerEvent>,
+    form_events: Vec<FormEvent>,
+    /// What the chats were told: session and text.
+    told: Vec<(String, String)>,
     port: Option<u16>,
     unreachable: bool,
 }
@@ -311,6 +318,14 @@ impl FakeHost {
         self.state().events.clone()
     }
 
+    pub fn form_events(&self) -> Vec<FormEvent> {
+        self.state().form_events.clone()
+    }
+
+    pub fn told(&self) -> Vec<(String, String)> {
+        self.state().told.clone()
+    }
+
     pub fn set_manual(&self, value: Value) {
         self.state().manual = value;
     }
@@ -389,6 +404,14 @@ impl Host for FakeHost {
 
     fn emit(&self, event: ServerEvent) {
         self.state().events.push(event);
+    }
+
+    fn emit_form(&self, event: FormEvent) {
+        self.state().form_events.push(event);
+    }
+
+    fn tell_chat(&self, session: &str, text: String) {
+        self.state().told.push((session.into(), text));
     }
 
     async fn http_port(&self) -> Option<u16> {

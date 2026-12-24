@@ -13,7 +13,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::functions::{Coalescer, ON_SERVERS_CHANGED};
+use crate::functions::{Coalescer, ON_FORMS_CHANGED, ON_SERVERS_CHANGED};
 
 pub type CallFuture = Pin<Box<dyn Future<Output = Result<Value, String>> + Send>>;
 pub type Handler = Arc<dyn Fn(Value) -> CallFuture + Send + Sync>;
@@ -56,6 +56,23 @@ pub enum EventKind {
     Stderr,
 }
 
+/// A form a server asked for: which call it is for, never what it says.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct FormEvent {
+    pub id: String,
+    pub server: String,
+    pub tool: String,
+    pub change: FormChange,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FormChange {
+    Opened,
+    /// Answered, expired or dropped.
+    Settled,
+}
+
 #[async_trait::async_trait]
 pub trait Host: Send + Sync + 'static {
     async fn manual_config(&self) -> Result<crate::config::RawConfig, String> {
@@ -77,6 +94,9 @@ pub trait Host: Send + Sync + 'static {
         value: &str,
     ) -> Result<bool, SecretError>;
     fn emit(&self, event: ServerEvent);
+    fn emit_form(&self, event: FormEvent);
+    /// Sends `text` into the chat `session`, where a harness runs.
+    fn tell_chat(&self, session: &str, text: String);
     /// The engine's http port, when it runs the http worker.
     async fn http_port(&self) -> Option<u16>;
 }
@@ -115,25 +135,30 @@ fn mcp_ids(list: &Value) -> HashSet<String> {
         .collect()
 }
 
+/// Calls this worker's event function `id` when something observes it.
+fn raise(engine: &Arc<IIIClient>, id: &'static str, event: Value) {
+    // Unobserved also before `WorkerRegistered` and on an engine without
+    // observe v2, where calling the private function would fail.
+    if !engine.is_observed(id) {
+        return;
+    }
+    let iii = engine.clone();
+    tokio::spawn(async move {
+        let request = CallRequest {
+            action: Some(CallAction::Void),
+            ..CallRequest::new(id, event)
+        };
+        if let Err(error) = iii.call(request).await {
+            tracing::debug!(%error, "{id} call failed");
+        }
+    });
+}
+
 impl EngineHost {
     pub fn new(iii: Arc<IIIClient>) -> Arc<EngineHost> {
         let engine = iii.clone();
-        // Unobserved also before `WorkerRegistered` and on an engine without
-        // observe v2, where calling the private function would fail.
         let events = Coalescer::new(Arc::new(move |event: ServerEvent| {
-            if !engine.is_observed(ON_SERVERS_CHANGED) {
-                return;
-            }
-            let iii = engine.clone();
-            tokio::spawn(async move {
-                let request = CallRequest {
-                    action: Some(CallAction::Void),
-                    ..CallRequest::new(ON_SERVERS_CHANGED, json!(event))
-                };
-                if let Err(error) = iii.call(request).await {
-                    tracing::debug!(%error, "{ON_SERVERS_CHANGED} call failed");
-                }
-            });
+            raise(&engine, ON_SERVERS_CHANGED, json!(event));
         }));
         Arc::new(EngineHost { iii, events })
     }
@@ -217,6 +242,30 @@ impl Host for EngineHost {
 
     fn emit(&self, event: ServerEvent) {
         self.events.push(event);
+    }
+
+    fn emit_form(&self, event: FormEvent) {
+        raise(&self.iii, ON_FORMS_CHANGED, json!(event));
+    }
+
+    fn tell_chat(&self, session: &str, text: String) {
+        let iii = self.iii.clone();
+        // Without an `idempotency_key`: the harness takes a send with one for
+        // the person's own message. A chat somebody deleted is not made again.
+        let payload = json!({
+            "session_id": session,
+            "message": text,
+            "options": { "require_existing_session": true },
+        });
+        tokio::spawn(async move {
+            let request = CallRequest {
+                timeout_ms: Some(10_000),
+                ..CallRequest::new("harness::send", payload)
+            };
+            if let Err(error) = iii.call(request).await {
+                tracing::debug!(%error, "a chat was not told how its form ended");
+            }
+        });
     }
 
     async fn http_port(&self) -> Option<u16> {

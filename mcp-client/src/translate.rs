@@ -522,6 +522,13 @@ pub fn failure_text(server: &str, failure: &CallFailure) -> String {
             code: -32602,
             message,
         } => format!("invalid_argument: {message}"),
+        // The server needs a form and this connection never offered one.
+        CallFailure::JsonRpc {
+            code: -32021,
+            message,
+        } => format!(
+            "MCP error -32021: {message} (forms work on a connection made with MCP 2026-07-28: an operator can reconnect `{server}` on the MCP client page to try again)"
+        ),
         CallFailure::JsonRpc { code, message } => format!("MCP error {code}: {message}"),
         CallFailure::Timeout { secs } => format!(
             "no answer from {server} after {secs} s. outcome unknown: check before retrying a write"

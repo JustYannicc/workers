@@ -91,6 +91,16 @@ fn generation(text: &str) -> Option<String> {
     .then(|| id.to_owned())
 }
 
+/// 128 random bits as 32 lower-case hex characters.
+pub(crate) fn random_id() -> Result<String, &'static str> {
+    let mut bytes = [0u8; 16];
+    rustls::crypto::ring::default_provider()
+        .secure_random
+        .fill(&mut bytes)
+        .map_err(|_| "no random bytes to be had")?;
+    Ok(format!("{:032x}", u128::from_be_bytes(bytes)))
+}
+
 /// The OAuth session of one server. Clones share one refresh mutex, so one
 /// store per server, cloned into every rmcp manager, makes the guard per
 /// server. No `Debug`: it reads and writes tokens.
@@ -129,12 +139,7 @@ impl VaultCredentialStore {
     }
 
     fn new_generation() -> Result<String, AuthError> {
-        let mut bytes = [0u8; 16];
-        rustls::crypto::ring::default_provider()
-            .secure_random
-            .fill(&mut bytes)
-            .map_err(|_| store_error("could not start a login"))?;
-        Ok(format!("{:032x}", u128::from_be_bytes(bytes)))
+        random_id().map_err(|_| store_error("could not start a login"))
     }
 
     pub(crate) fn for_login(mut self) -> Result<Self, AuthError> {
