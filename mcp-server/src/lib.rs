@@ -18,10 +18,12 @@
 //!   * [`directory_bridge`]: agent profiles and skills from iii-directory.
 //!   * [`chats`]: the MCP endpoint for the chats iii starts, on a loopback
 //!     listener of its own.
-//!   * [`rbac_guard`]: refuses to start unless behind rbac-proxy.
+//!   * [`rbac_guard`]: refuses to serve `/mcp` unless behind rbac-proxy.
+//!   * [`boot`]: when the chats run although `/mcp` may not be served.
 //!   * [`sessions`]: Streamable HTTP sessions and their observers.
 //!   * [`manifest`]: the `--manifest` payload.
 
+pub mod boot;
 pub mod bus;
 pub mod chats;
 pub mod config;

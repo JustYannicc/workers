@@ -1,10 +1,11 @@
 //! `mcp-server` binary entry. Connects to the iii engine (normally through
-//! rbac-proxy), refuses to start unless that connection is proxied or
+//! rbac-proxy), refuses to serve `/mcp` unless that connection is proxied or
 //! `III_MCP_DANGEROUSLY_RUN_WITHOUT_RBAC` is set, registers `mcp-server::handler`
 //! and `mcp-server::observed` once the http worker is known to listen on loopback
 //! (or `III_MCP_DANGEROUSLY_ALLOW_PUBLIC_HTTP` is set), serves
 //! `POST`/`GET`/`DELETE <api_path>`, ends idle MCP sessions, then sleeps on
-//! Ctrl+C.
+//! Ctrl+C. The endpoint for the chats iii starts ([`chats`]) runs beside that,
+//! or alone when `/mcp` may not be served or is not asked for ([`boot`]).
 //!
 //! All real logic lives under [`mcp-server`]; tests under `tests/` reuse the
 //! same modules to drive the bridge in-process.
@@ -18,11 +19,12 @@ use std::sync::Arc;
 use std::time::Duration;
 use tracing_subscriber::EnvFilter;
 
+use iii_mcp_server::config::Chats;
 use iii_mcp_server::engine::SdkEngine;
 use iii_mcp_server::http_guard;
 use iii_mcp_server::rbac_guard::{self, Decision};
 use iii_mcp_server::sessions::Sessions;
-use iii_mcp_server::{config, functions, manifest};
+use iii_mcp_server::{boot, chats, config, functions, manifest};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -101,6 +103,10 @@ async fn run() -> Result<()> {
         (None, None) => None,
         _ => anyhow::bail!("restricted mode requires a bundle checksum"),
     };
+    anyhow::ensure!(
+        bundle.is_none() || cfg.chats != Chats::Only,
+        "restricted mode and `chats: only` exclude each other"
+    );
     if cli.check_bundle {
         return Ok(());
     }
@@ -146,9 +152,15 @@ async fn run() -> Result<()> {
             cfg.middleware_function_ids.clone(),
         );
         functions::register_reload_target(&iii, &ctx, routes);
+        chats::register_unserved(&iii);
         tokio::signal::ctrl_c().await?;
         iii.shutdown_async().await;
         return Ok(());
+    }
+
+    // Neither guard applies: what they guard is never registered.
+    if cfg.chats == Chats::Only {
+        return boot::serve_chats_alone(&iii, &cfg, None).await;
     }
 
     // RBAC first: nothing is registered or served until the connection is
@@ -163,7 +175,12 @@ async fn run() -> Result<()> {
     .map_err(|e| e.to_string());
     let dangerous =
         rbac_guard::parse_dangerous(std::env::var(rbac_guard::DANGEROUS_ENV).ok().as_deref());
-    let mode = match rbac_guard::decide(&rbac_guard::classify_probe(probe), dangerous, &url) {
+    let probe = rbac_guard::classify_probe(probe);
+    let alone = boot::chats_run_without_rbac(cfg.chats, bundle.is_some(), &probe, &dangerous);
+    let mode = match rbac_guard::decide(&probe, dangerous, &url) {
+        Decision::Refuse(message) if alone => {
+            return boot::serve_chats_alone(&iii, &cfg, Some(&message)).await;
+        }
         Decision::Refuse(message) => {
             eprintln!("{message}");
             iii.shutdown_async().await;
@@ -206,7 +223,11 @@ async fn run() -> Result<()> {
     .await
     .map_err(|e| e.to_string());
     let public = http_guard::parse_flag(std::env::var(http_guard::PUBLIC_HTTP_ENV).ok().as_deref());
+    let alone = boot::chats_run_beside_public_http(cfg.chats, &status, &public);
     match http_guard::decide(status, public, &cfg.api_path, &cfg.middleware_function_ids) {
+        http_guard::Bind::Refuse(message) if alone => {
+            return boot::serve_chats_alone(&iii, &cfg, Some(&message)).await;
+        }
         http_guard::Bind::Refuse(message) => {
             eprintln!("{message}");
             iii.shutdown_async().await;
@@ -230,6 +251,11 @@ async fn run() -> Result<()> {
         Arc::new(mode),
     );
     functions::register_all(&iii, &ctx);
+    if cfg.chats == Chats::Also
+        && let Err(error) = chats::start(&iii, cfg.chat_port).await
+    {
+        tracing::error!("not serving the chats iii starts: {error:#}");
+    }
 
     // The routes live as long as the connection; dropping the handles keeps
     // them. They are served once the observer of the http worker's reloads

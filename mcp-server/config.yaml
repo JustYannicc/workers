@@ -24,6 +24,13 @@ max_observers_per_session: 100
 # Observations held per session; the oldest are dropped beyond it.
 max_buffered_observations: 500
 
+# MCP for the chats iii starts, on 127.0.0.1. also: beside api_path, and alone
+# while that may not be served. only: without api_path. never: not at all.
+chats: also
+# Its port. Agents keep the address they were started with, so change it only
+# while none runs.
+chat_port: 3117
+
 # All gateway tools are enabled by default. Use [] for none, or list exact names.
 # tools: [iii_call, iii_status]
 # Set false to omit and reject the top-level void argument of iii_call.

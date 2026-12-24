@@ -20,7 +20,10 @@ through nine gateway tools by default:
 - agent profiles and skills come from the `iii-directory` worker.
 
 It runs **behind [`rbac-proxy`](../rbac-proxy)**, so RBAC decides what MCP
-clients may call and observe, and refuses to start otherwise.
+clients may call and observe, and refuses to serve `/mcp` otherwise.
+
+The agents iii starts itself get their tools another way, tied to their chat:
+see [Chats](#chats).
 
 ## Setup
 
@@ -46,7 +49,7 @@ iii call configuration::get --json '{"id": "default-http"}'
 # then set the same value with "host": "127.0.0.1"
 iii call configuration::set --json '{"id": "default-http", "value": { ..., "host": "127.0.0.1" }}'
 ```
-`mcp-server` will not start yet: it is not behind rbac-proxy until step 4.
+`mcp-server` does not serve `/mcp` yet: it is not behind rbac-proxy until step 4.
 
 ### 2. Provide an auth function
 
@@ -231,6 +234,100 @@ Every MCP client can then call every function on the engine; the server logs
 a warning and tells every client in its `initialize` instructions and
 `iii_status`.
 
+## Chats
+
+An agent that iii starts, such as Claude Code or Codex, gets iii's functions
+as MCP tools tied to its chat. They come from a listener of its own on
+`127.0.0.1`, not from `/mcp`:
+
+- the harness adapter asks `mcp-server::chat::endpoint {}` for the `{ url }`,
+  and gives the agent an MCP server `iii-chat` with that URL and a key that
+  belongs to the chat;
+- the agent sends the key as `Authorization: Bearer iii_chat_...` on every
+  request, and `mcp-server` asks the harness about it on every request, so a
+  revoked key stops at once;
+- the harness decides about each call, by the same function policy and the
+  same approvals as for iii's own agent.
+
+The endpoint grants nothing by itself. A missing, wrong or revoked key gets
+401. When the harness does not answer, nobody gets in (503). The function
+answers an error when the harness does not check keys, and the agent then
+starts without the tools.
+
+| Tool | What it does |
+|---|---|
+| `iii_search` | Find functions the chat may call, by what they do. |
+| `iii_describe` | Read the input and output of up to 10 functions of one `namespace`. |
+| `iii_call` | Call a `function` with a `payload`. The `description` is what a person reads who has to approve the call. |
+| `iii_result` | Get the answer of a call that is still waiting. |
+
+In Claude Code a described function also becomes a tool of its own, with the
+function's own input schema: `mail::send` is `mail__send`. A chat keeps the
+20 described last. Codex does not re-read its tools during a chat unless its
+`mcp_tool_list_changed` feature is on, so it gets the four tools only. So does
+every other client. A function whose input schema is a choice at the top
+(`oneOf`, `anyOf`, `allOf`) stays out of the list, because Anthropic's API
+refuses such a tool; `iii_call` still reaches it.
+
+When the chat may use MCP servers of [`mcp-client`](../mcp-client), the
+server's instructions name them.
+
+A request waits up to 45 seconds for a call that needs a person or takes long,
+since some clients give up after a minute. Then the agent is told to ask
+`iii_result`. The same request sent twice runs the function once. Between two
+turns of its chat, a call is answered with an error that says so.
+
+The key stays in this worker: the engine, its traces and the logs only see
+its SHA-256. A request is refused if it names another Host, has an `Origin` or
+a forwarding header such as `X-Forwarded-For`, or holds the key in its
+arguments. A proxy that rewrites Host and adds no such header is not noticed,
+but it still needs a key. An answer that holds the key is withheld. An MCP session only works with the key that opened it. A chat
+can have 16 requests open at once.
+
+Known limits:
+
+- Agents that can read each other's files can use each other's keys, and an
+  agent with a shell can reach the engine's open port without this endpoint.
+- If a client gives up before the answer, the agent never learns the call's id:
+  the card stays open until the turn ends, and a new attempt is a second call.
+- While `mcp-server` is down, another program on this machine can take its port
+  and receive the keys of agents that are still running.
+
+### Chats without the rest
+
+`chats` in `config.yaml` decides:
+
+| Value | What is served |
+|---|---|
+| `also` (default) | `/mcp` and the chats. While `/mcp` may not be served, because the worker is not behind rbac-proxy or the http worker is reachable from other machines, the chats alone. |
+| `only` | The chats, and never `/mcp`. |
+| `never` | `/mcp`, and never the chats. |
+
+When the chats run alone, `/mcp` and its functions are not registered at all.
+The log says as an error why `/mcp` is missing, unless you chose `only`.
+[Restricted mode](#restricted-reads) never serves chats.
+Nothing here changes when `/mcp` may be served.
+
+The endpoint listens on port 3117. It stays the same over a restart, because an
+agent that runs on keeps the address it was started with. If the port is taken,
+the log says so and no chat gets the tools (with `chats: only` the worker
+stops): set another `chat_port`. Of several `mcp-server` workers on one engine
+only one can serve chats, so give the others `chats: never`.
+
+Behind rbac-proxy, expose `harness::chat-key::check` and `harness::tools::*`,
+and let the worker register `mcp-server::chat::endpoint` under exactly that id:
+no `function_registration_prefix` and no `registration_namespace`. The harness
+takes a key's digest only from the connection that registered the function.
+Therefore:
+
+- `rbac.loopback_auth` does not work with chats, because it always sets a
+  prefix. Use an auth function, or run a second `mcp-server` container with
+  `chats: only` that connects to the engine itself;
+- a `middleware_function_id` does not work with chats either, because the
+  harness would see the middleware as the caller;
+- `iii_call` on `/mcp` refuses these harness functions, since it uses the same
+  connection.
+
 ## The RBAC check
 
 Before registering anything, `mcp-server` calls `rbac-proxy::session`, which
@@ -240,7 +337,7 @@ connection straight to the engine gets `function_not_found`.
 | Situation | Outcome |
 |---|---|
 | Behind rbac-proxy | Starts. If the proxy's `expose_functions` include `match("*")` **and** it has no auth function, it logs a warning. When the proxy admits connections with `rbac.loopback_auth`, the warning says that every process on this machine can call every function. |
-| Not behind rbac-proxy | Refuses to start (exit 1), with the message below. |
+| Not behind rbac-proxy | Does not serve `/mcp`, and logs the message below as an error. Only the [chats](#chats-without-the-rest) are served; with `chats: never` or in restricted mode the worker exits (1). |
 | Not behind rbac-proxy, `III_MCP_DANGEROUSLY_RUN_WITHOUT_RBAC=true` or `1` | Starts, warns in the log, `initialize` instructions and `iii_status`. |
 | `III_MCP_DANGEROUSLY_RUN_WITHOUT_RBAC` set to anything else | Refuses, naming the accepted values. |
 | Behind rbac-proxy with the flag set | Starts; logs at `info` that the flag is ignored. |
@@ -266,8 +363,9 @@ can register functions on the engine directly could register a fake
 identity, so RBAC decides what "agents via MCP" may do as a whole.
 
 Next, `mcp-server` reads `http::status`. If the http worker listens anywhere but
-loopback (`0.0.0.0`, `::`, a LAN or public address), or its bind cannot be
-read, it refuses to start and says how to bind it to `127.0.0.1`;
+loopback (`0.0.0.0`, `::`, a LAN or public address), it does not serve `/mcp`,
+says how to bind it to `127.0.0.1` and serves only the chats (with
+`chats: never` it exits). If the bind cannot be read, it refuses to start;
 `III_MCP_DANGEROUSLY_ALLOW_PUBLIC_HTTP=true` (or `1`) serves anyway, with a
 warning. The check repeats after every reload of the http worker: `mcp-server`
 observes `http::on-config-change`, and a rebind to a public address withdraws
@@ -433,6 +531,8 @@ session_idle_ttl_secs: 1800
 max_sessions: 16
 max_observers_per_session: 100
 max_buffered_observations: 500
+chats: also
+chat_port: 3117
 ```
 
 To offer only synchronous calls and server status, add these settings and

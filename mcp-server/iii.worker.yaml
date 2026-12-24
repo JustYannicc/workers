@@ -12,7 +12,7 @@ description: MCP 2025-06-18 Streamable HTTP server for the iii engine — iii_ca
 dependencies:
   # Serves POST/DELETE <api_path> through the http worker's http::on-request.
   http: "latest"
-  # The MCP server refuses to start unless its engine connection goes through
+  # The MCP server refuses to serve /mcp unless its engine connection goes through
   # rbac-proxy (or III_MCP_DANGEROUSLY_RUN_WITHOUT_RBAC=true).
   rbac-proxy: "latest"
   # iii_secret_store writes credentials to the secrets vault.

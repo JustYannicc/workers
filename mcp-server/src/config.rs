@@ -1,6 +1,8 @@
 //! Endpoint, gateway tools, Origin allow-list and session limits. Reject
 //! unknown keys so an unsupported restriction cannot silently do nothing.
 
+use std::num::NonZeroU16;
+
 use anyhow::Result;
 use serde::{Deserialize, Deserializer, de};
 
@@ -50,6 +52,26 @@ pub struct McpConfig {
     /// loopback http bind, since nothing reaches the engine through it.
     #[serde(default)]
     pub interface_only: bool,
+    /// The endpoint for the chats iii starts ([`crate::chats`]).
+    #[serde(default)]
+    pub chats: Chats,
+    /// Its loopback port. Fixed, because an agent that runs on over a restart
+    /// keeps the address it was started with.
+    #[serde(default = "default_chat_port")]
+    pub chat_port: NonZeroU16,
+}
+
+/// Whether this worker serves the chats iii starts.
+#[derive(Deserialize, Debug, Clone, Copy, Default, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum Chats {
+    /// Beside `api_path`, or alone while that may not be served.
+    #[default]
+    Also,
+    /// Nothing else: `api_path` is not wanted, so nothing asks for rbac-proxy
+    /// or the http worker.
+    Only,
+    Never,
 }
 
 impl McpConfig {
@@ -108,6 +130,10 @@ fn default_max_buffered_observations() -> usize {
     500
 }
 
+fn default_chat_port() -> NonZeroU16 {
+    const { NonZeroU16::new(3117).unwrap() }
+}
+
 impl Default for McpConfig {
     fn default() -> Self {
         Self {
@@ -121,6 +147,8 @@ impl Default for McpConfig {
             max_observers_per_session: default_max_observers_per_session(),
             max_buffered_observations: default_max_buffered_observations(),
             interface_only: false,
+            chats: Chats::default(),
+            chat_port: default_chat_port(),
         }
     }
 }
@@ -165,6 +193,28 @@ mod tests {
         assert!(!c.interface_only);
         let c: McpConfig = serde_yaml_ng::from_str("interface_only: true").unwrap();
         assert!(c.interface_only);
+    }
+
+    #[test]
+    fn chats_are_served_beside_mcp_unless_told_otherwise() {
+        let chats = |yaml: &str| serde_yaml_ng::from_str::<McpConfig>(yaml).map(|c| c.chats);
+        assert_eq!(McpConfig::default().chats, Chats::Also);
+        assert_eq!(chats("{}").unwrap(), Chats::Also);
+        assert_eq!(chats("chats: only").unwrap(), Chats::Only);
+        assert_eq!(chats("chats: never").unwrap(), Chats::Never);
+        assert!(chats("chats: true").is_err());
+    }
+
+    #[test]
+    fn chats_have_one_port_that_stays() {
+        let port =
+            |yaml: &str| serde_yaml_ng::from_str::<McpConfig>(yaml).map(|c| c.chat_port.get());
+        assert_eq!(McpConfig::default().chat_port.get(), 3117);
+        assert_eq!(port("{}").unwrap(), 3117);
+        assert_eq!(port(include_str!("../config.yaml")).unwrap(), 3117);
+        assert_eq!(port("chat_port: 3200").unwrap(), 3200);
+        // 0 would be another port at every start.
+        assert!(port("chat_port: 0").is_err());
     }
 
     #[test]
