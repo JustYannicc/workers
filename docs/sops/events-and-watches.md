@@ -32,6 +32,13 @@ A worker that has no data that changes, or whose changes nobody could act on,
 has no event. List it with the reason in
 [`.github/workers-without-events.txt`](../../.github/workers-without-events.txt).
 
+CI boots a changed worker and warns when a function that changes data has no
+event beside it, or when a `watch` lacks `unwatch`, `watch-status` or its event.
+It reads the verb in a function's name (`create`, `set`, `delete`, …), so it can
+be wrong; the list is the answer then, too. Check an interface you captured
+yourself with
+`python3 .github/scripts/worker_events.py --worker <slug> --interface worker-interface.json`.
+
 ## Watches
 
 A watch follows one thing for one chat, until it is done. It is four functions
