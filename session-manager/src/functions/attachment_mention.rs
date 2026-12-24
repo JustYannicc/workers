@@ -37,6 +37,9 @@ pub fn provider() -> MentionProvider {
         .details(read_attachment::FUNCTION_ID, "attachment_id")
 }
 
+/// What the console calls a quote in a draft (`ade/web/src/lib/cites/cite.ts`).
+const CITE_MIME: &str = "text/x-iii-cite";
+
 pub async fn search(
     deps: &Deps,
     req: MentionSearchRequest,
@@ -109,6 +112,8 @@ pub fn search_attachments<'a>(
     let query = query.to_lowercase();
     let mut hits: Vec<(u8, &AttachmentMeta)> = attachments
         .iter()
+        // A quote parked with a draft is no file of the chat.
+        .filter(|meta| meta.mime != CITE_MIME)
         .filter_map(|meta| {
             let tier = if query.is_empty() {
                 Some(0)
@@ -225,6 +230,14 @@ mod tests {
         assert_eq!(ids("sales rep"), ["a_word"]);
         assert_eq!(ids("a_other"), ["a_other"]);
         assert!(ids("zzz").is_empty());
+    }
+
+    #[test]
+    fn a_quote_parked_with_a_draft_is_not_offered() {
+        let mut quote = meta("a_quote", "Quote from a report", 9);
+        quote.mime = CITE_MIME.into();
+        assert!(search_attachments(&[quote.clone()], "quote", 10).is_empty());
+        assert!(search_attachments(&[quote], "", 10).is_empty());
     }
 
     #[test]

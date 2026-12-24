@@ -187,12 +187,12 @@ describe('entrySegments', () => {
     expect(msg).toMatchObject({
       content: 'see  and  too [quote 9]',
       attachments: [
-        { name: 'a.zip', offset: 9 },
         { name: 'Quote from a terminal', offset: 4 },
+        { name: 'a.zip', offset: 9 },
       ],
     })
     const chips = (msg as { attachments: Attachment[] }).attachments
-    expect(citeOf(chips[1])).toEqual(cite)
+    expect(citeOf(chips[0])).toEqual(cite)
   })
 
   /* A pasted screenshot IS the message's content for a vision model. Dropping

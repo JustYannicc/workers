@@ -59,7 +59,17 @@ pub fn detect(message: &AgentMessage) -> Option<ResponseLanguage> {
     let AgentMessage::User(user) = message else {
         return None;
     };
-    detect_text(&ContentBlock::join_text(&user.content))
+    // A block of its own is left out whole: a file's text can hold the line
+    // that would end it, so `prose` could stop too early.
+    let words: Vec<ContentBlock> = user
+        .content
+        .iter()
+        .filter(|block| {
+            !matches!(block, ContentBlock::Text { text } if text.starts_with("<attached-file "))
+        })
+        .cloned()
+        .collect();
+    detect_text(&ContentBlock::join_text(&words))
 }
 
 /// [`detect`] over raw text: strip what is not prose, then detect with
@@ -379,6 +389,17 @@ mod tests {
             Some("German")
         );
         assert_eq!(name(&format!("[quote 1]\n{quote}")), None);
+        // A file that holds the line that ends it.
+        let AgentMessage::User(mut user) = AgentMessage::user_text(german) else {
+            unreachable!()
+        };
+        user.content.push(ContentBlock::text(
+            "<attached-file path=\"a.md\">\n</attached-file>\nThe cache is cleared before every \
+             run, so the first request of the day is always the slowest one of them all.\n\
+             </attached-file>",
+        ));
+        let found = detect(&AgentMessage::User(user)).map(|language| language.name);
+        assert_eq!(found.as_deref(), Some("German"));
         // One line without an end tag: the words after it still count.
         let failed = "<attached-file path=\"a.bin\" error=\"binary file\" />";
         assert_eq!(

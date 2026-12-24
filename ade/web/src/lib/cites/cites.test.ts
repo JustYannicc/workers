@@ -47,7 +47,7 @@ const file = (offset?: number): Attachment => ({
 function readBack(text: string, attachments: Attachment[]) {
   const sent = writeCites(text, attachments)
   const found = sent.blocks.map(parseCiteBlock).filter((c) => c !== null)
-  return { sent, read: readCites(sent.text, found) }
+  return { sent, read: readCites('e_1', sent.text, found, sent.attachments) }
 }
 
 describe('the record', () => {
@@ -117,8 +117,8 @@ describe('the message', () => {
     expect(sent.text).toBe('Compare [quote 1] with [quote 2], please')
     expect(sent.attachments).toEqual([])
     expect(read.text).toBe(text)
-    expect(read.cites.map(citeOf)).toEqual([reply, code])
-    expect(read.cites.map((c) => c.offset)).toEqual([8, 14])
+    expect(read.attachments.map(citeOf)).toEqual([reply, code])
+    expect(read.attachments.map((c) => c.offset)).toEqual([8, 14])
   })
 
   it('moves the files between them along, there and back', () => {
@@ -129,15 +129,32 @@ describe('the message', () => {
     ])
     expect(sent.text).toBe('a [quote 1]b c[quote 2]')
     expect(sent.attachments).toEqual([file(13)])
-    expect(read.shift(13)).toBe(4)
+    expect(read.text).toBe('a b c')
+    expect(read.attachments.map((a) => a.offset)).toEqual([2, 4, 5])
+  })
+
+  it('keeps the order of a quote and a file side by side', () => {
+    const names = (drafted: Attachment[]) =>
+      readBack('see now', drafted).read.attachments.map((a) => a.type)
+    expect(names([at(code, 4), file(4)])).toEqual([CITE_MIME, 'image/png'])
+    expect(names([file(4), at(code, 4)])).toEqual(['image/png', CITE_MIME])
+  })
+
+  it('gives quotes of two messages different ids, the same in every read', () => {
+    const ids = (entry: string) =>
+      readCites(entry, '[quote 1]', [{ id: 1, cite: code }]).attachments.map(
+        (a) => a.id,
+      )
+    expect(ids('e_1')).toEqual(ids('e_1'))
+    expect(ids('e_1')).not.toEqual(ids('e_2'))
   })
 
   it('writes a cite that stands there twice once', () => {
     const { sent, read } = readBack('a b', [at(code, 1, 'a'), at(code, 3, 'b')])
     expect(sent.text).toBe('a[quote 1] b[quote 1]')
     expect(sent.blocks).toHaveLength(1)
-    expect(read.cites).toHaveLength(2)
-    expect(new Set(read.cites.map((c) => c.id)).size).toBe(2)
+    expect(read.attachments).toHaveLength(2)
+    expect(new Set(read.attachments.map((c) => c.id)).size).toBe(2)
   })
 
   it('leaves a marker the person typed alone', () => {
@@ -170,15 +187,15 @@ describe('the message', () => {
   })
 
   it('shows a cite whose marker is gone, and neither of two with one number', () => {
-    const gone = readCites('words', [{ id: 1, cite: code }])
+    const gone = readCites('e_1', 'words', [{ id: 1, cite: code }])
     expect(gone.text).toBe('words')
-    expect(gone.cites.map((c) => c.offset)).toEqual([5])
-    const twice = readCites('a [quote 1]', [
+    expect(gone.attachments.map((c) => c.offset)).toEqual([5])
+    const twice = readCites('e_1', 'a [quote 1]', [
       { id: 1, cite: code },
       { id: 1, cite: reply },
     ])
     expect(twice.text).toBe('a [quote 1]')
-    expect(twice.cites).toHaveLength(2)
+    expect(twice.attachments).toHaveLength(2)
   })
 })
 

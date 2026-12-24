@@ -588,14 +588,15 @@ async function realListQueued(
       b.type === 'text' && typeof b.text === 'string' ? [b.text] : [],
     )
     const cited = texts.map(parseCiteBlock)
-    const { text, cites } = readCites(
+    const { text, attachments } = readCites(
+      row.entry_id,
       texts.filter((_, i) => !cited[i]).join('\n'),
       cited.filter((cite) => cite !== null),
     )
     return {
       id: row.entry_id,
       text,
-      ...(cites.length > 0 ? { attachments: cites } : {}),
+      ...(attachments.length > 0 ? { attachments } : {}),
       queuedAt: row.queued_at,
       channel: row.channel,
       origin: row.origin,

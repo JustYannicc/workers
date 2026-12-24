@@ -2919,7 +2919,9 @@ export function ChatView({
         role: 'user',
         content: payload.text,
         attachments:
-          payload.attachments.length > 0 ? payload.attachments : undefined,
+          payload.attachments.length > 0 && !isCompact
+            ? payload.attachments
+            : undefined,
         createdAt: Date.now(),
         ...(isCompact ? { command: true } : {}),
       }
@@ -3011,6 +3013,10 @@ export function ChatView({
               trimmed,
               messageId,
             )
+            // The command takes no files or quotes: they wait in the draft.
+            if (payload.attachments.length > 0) {
+              restoreDraft({ ...payload, text: '' })
+            }
           } catch (err) {
             await notSent(`compact failed: ${errText(err)}`)
           }

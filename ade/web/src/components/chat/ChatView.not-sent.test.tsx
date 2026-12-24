@@ -187,6 +187,20 @@ it('without a model, the message is still in the composer', async () => {
 
 const working = { ...chat, status: 'working' as const }
 
+it('/compact leaves the files in the composer', async () => {
+  const sendCompactCommand = vi.fn(async () => {})
+  await open(chat, { id: 'real', sendCompactCommand })
+  await write('/compact keep the names', 'plan.txt')
+  await send()
+  expect(sendCompactCommand).toHaveBeenCalledOnce()
+  expect(files()).toEqual(['plan.txt'])
+  expect(editor().textContent).not.toContain('/compact')
+  expect(said.find((m) => m.role === 'user')).not.toHaveProperty(
+    'attachments',
+    expect.anything(),
+  )
+})
+
 it('a quote goes out in the words and a block, and comes back if refused', async () => {
   const cite: Cite = {
     version: 1,

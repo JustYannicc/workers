@@ -73,6 +73,14 @@ describe('expandTextAttachments', () => {
     )
   })
 
+  it('never cuts a character in half', async () => {
+    const long = `${'x'.repeat(MAX_TEXT_CHARS - 1)}🚀🚀`
+    const stored = { ...file('big.log', long), attachmentId: 'a_1' }
+    const { blocks } = await expandTextAttachments([stored])
+    expect(blocks[0].isWellFormed()).toBe(true)
+    expect(blocks[0]).toContain(`"offset":${MAX_TEXT_CHARS - 1}}`)
+  })
+
   it('refuses a file over the byte ceiling', async () => {
     const attachment = file('huge.log', 'x')
     const oversized: Attachment = { ...attachment, size: MAX_TEXT_BYTES + 1 }

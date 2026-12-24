@@ -683,7 +683,10 @@ export function imageBlockAttachment(
  *
  * A cite's block becomes its chip again, at the place of its `[quote 1]`.
  */
-function splitUserContent(blocks: ContentBlock[]): {
+function splitUserContent(
+  entryId: string,
+  blocks: ContentBlock[],
+): {
   text: string
   attachments: Attachment[]
 } {
@@ -747,18 +750,7 @@ function splitUserContent(blocks: ContentBlock[]): {
       text += block.text
     }
   }
-  const attachments = mergeFileChips(slots)
-  if (cited.length === 0) return { text, attachments }
-  const read = readCites(text, cited)
-  return {
-    text: read.text,
-    attachments: [
-      ...attachments.map((a) =>
-        a.offset === undefined ? a : { ...a, offset: read.shift(a.offset) },
-      ),
-      ...read.cites,
-    ],
-  }
+  return readCites(entryId, text, cited, mergeFileChips(slots))
 }
 
 /** One chip and where it came from, so a `file` reference can find its twin. */
@@ -942,7 +934,10 @@ export function entrySegments(
             skill_update?: unknown
           }
         | undefined
-      const { text, attachments } = splitUserContent(message.content)
+      const { text, attachments } = splitUserContent(
+        item.entry_id,
+        message.content,
+      )
       if (
         origin?.skill_update === true ||
         /^e_.+_skills_\d+$/.test(item.entry_id)

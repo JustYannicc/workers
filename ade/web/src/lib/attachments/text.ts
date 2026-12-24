@@ -17,6 +17,7 @@ import {
   ATTACHED_FILE_PREFIX,
   type AttachmentFailure,
   type AttachmentReadSummary,
+  cutText,
   escapeAttr,
   extensionOf,
   failureBlock,
@@ -138,7 +139,7 @@ export async function expandTextAttachments(
     try {
       const full = await (attachment.file as File).text()
       const truncated = full.length > MAX_TEXT_CHARS
-      const text = truncated ? full.slice(0, MAX_TEXT_CHARS) : full
+      const text = cutText(full, MAX_TEXT_CHARS)
 
       const attrs = [
         `path="${escapeAttr(attachment.name)}"`,
@@ -155,7 +156,7 @@ export async function expandTextAttachments(
         const rest = attachment.attachmentId
           ? ` Read the rest with ${READ_ATTACHMENT_FUNCTION_ID} ${JSON.stringify({ attachment_id: attachment.attachmentId, offset })}.`
           : ''
-        preamble = `This is the first ${MAX_TEXT_CHARS} of ${full.length} characters.${rest}\n\n`
+        preamble = `This is the first ${text.length} of ${full.length} characters.${rest}\n\n`
       }
       blocks.push(
         `${ATTACHED_FILE_PREFIX}${attrs.join(' ')}>\n${preamble}${text}\n</attached-file>`,

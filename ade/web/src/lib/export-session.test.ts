@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { citeAttachment } from '@/lib/cites/cite'
 
 const mockCall = vi.hoisted(() => vi.fn())
 vi.mock('@/lib/iii-client', () => ({
@@ -144,6 +145,26 @@ describe('conversationToMarkdown', () => {
     )
     expect(out).not.toContain('AAAABBBBCCCCDDDD')
     expect(out).not.toContain('data:image/png')
+  })
+
+  it('writes out a quote with its comment', () => {
+    const user: UserMessage = {
+      id: 'u1',
+      role: 'user',
+      content: 'look',
+      createdAt: 1,
+      attachments: [
+        citeAttachment({
+          version: 1,
+          text: 'pears\nplums',
+          comment: 'why these?',
+          source: { kind: 'terminal', name: 'dev', from_line: 1, to_line: 2 },
+        }),
+      ],
+    }
+    expect(conversationToMarkdown(baseConversation([user]))).toContain(
+      'look\n\nQuote from a terminal:\n> pears\n> plums\nComment: why these?',
+    )
   })
 
   /* A chip hydrated from a `file` block lists like any other: name, type and
