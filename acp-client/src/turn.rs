@@ -18,7 +18,7 @@ use crate::between::{self, Between, Parked};
 use crate::cache::{AgentCache, OptionKind, ProbeStatus, SelectOption};
 use crate::config::{AgentEntry, AutoAllow};
 use crate::elicitation::{self, Form, MAX_NOTICE_MESSAGE_CHARS};
-use crate::habits::Habits;
+use crate::habits::{self, Habits};
 use crate::handoff::{self, Handoff, Omitted, Rendered, range_hint};
 use crate::launch::TurnEnd;
 use crate::manager::Manager;
@@ -1599,6 +1599,14 @@ impl Turn {
             };
         let batch = self.timings().stream_batch;
         let mut kill_at: Option<Instant> = None;
+        // A stop's `session/cancel` for an agent that would drop it now: sent
+        // once the agent began, at this time at the latest.
+        let mut cancel_at: Option<Instant> = None;
+        let mut begun = !Habits::of(&self.entry).drops_early_cancel;
+        let acp_session_id = live.acp_session_id.clone();
+        let cancel = || {
+            let _ = rpc.notify("session/cancel", json!({"sessionId": acp_session_id}));
+        };
         let mut last_inbound = Instant::now();
         // The messages after an update being prepared wait for it, so the
         // transcript keeps their order.
@@ -1615,10 +1623,15 @@ impl Turn {
             }
             // Never polled while `kill_at` is unset.
             let kill = sleep_until(kill_at.unwrap_or_else(Instant::now));
+            let release = sleep_until(cancel_at.unwrap_or_else(Instant::now));
             let quiet = sleep_until(last_inbound + turn_idle);
             tokio::select! {
                 Some(message) = live.inbound.recv(), if preparing.is_none() => {
                     last_inbound = Instant::now();
+                    begun = begun || habits::begun(&message, &acp_session_id);
+                    if begun && cancel_at.take().is_some() {
+                        cancel();
+                    }
                     let end = match message {
                         Inbound::Fence(id) => {
                             // Another request's fence (an earlier turn's prompt, a
@@ -1730,9 +1743,13 @@ impl Turn {
                         self.note(&event);
                         self.cancelling = true;
                         if kill_at.is_none() {
-                            let params = json!({"sessionId": live.acp_session_id});
-                            let _ = rpc.notify("session/cancel", params);
-                            kill_at = Some(Instant::now() + self.timings().cancel_grace);
+                            let now = Instant::now();
+                            match begun {
+                                true => cancel(),
+                                false => cancel_at = Some(now + self.timings().cancel_hold),
+                            }
+                            // From the person's stop, not from the cancel.
+                            kill_at = Some(now + self.timings().cancel_grace);
                         }
                         // ACP: the client answers a cancelled prompt's
                         // pending permission request `cancelled`.
@@ -1748,6 +1765,10 @@ impl Turn {
                     self.show_waiting(live).await;
                 }
                 () = kill, if kill_at.is_some() => break Ended::Killed,
+                () = release, if cancel_at.is_some() => {
+                    cancel_at = None;
+                    cancel();
+                }
                 // A pending cancel has its own deadline; a card waits for
                 // the person, not the agent.
                 () = quiet, if kill_at.is_none() && self.question.is_none() && preparing.is_none() => break Ended::Quiet,
@@ -1763,6 +1784,10 @@ impl Turn {
                 }
             }
         };
+        // The turn ended while it was held: the agent still hears of the stop.
+        if cancel_at.is_some() {
+            cancel();
+        }
         // The update being prepared came before anything still queued. A
         // turn that reads on finishes it; one stopped or ended drops it, and
         // what it parked goes at the turn's end.

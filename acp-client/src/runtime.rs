@@ -50,6 +50,8 @@ pub const RESUME_TIMEOUT: Duration = Duration::from_secs(120);
 const MODEL_LISTED: Duration = Duration::from_secs(2);
 /// How long a cancelled prompt has to answer before its process is stopped.
 pub const CANCEL_GRACE: Duration = Duration::from_secs(10);
+/// Kiro was seen to drop one sent within half a second of the prompt.
+const CANCEL_HOLD: Duration = Duration::from_secs(2);
 pub const PROGRESS_EVERY: Duration = Duration::from_secs(5);
 /// `session/close` at the idle stop; the process is stopped either way.
 pub const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -146,6 +148,8 @@ pub struct RunTimings {
     /// How long a model set before the agent listed any may take to show.
     pub model_listed: Duration,
     pub cancel_grace: Duration,
+    /// How long a stop's `session/cancel` waits for the agent to begin.
+    pub cancel_hold: Duration,
     pub stop_grace: Duration,
     /// At most one streamed transcript write per batch.
     pub stream_batch: Duration,
@@ -169,6 +173,7 @@ impl Default for RunTimings {
             resume: RESUME_TIMEOUT,
             model_listed: MODEL_LISTED,
             cancel_grace: CANCEL_GRACE,
+            cancel_hold: CANCEL_HOLD,
             stop_grace: process::STOP_GRACE,
             stream_batch: STREAM_BATCH,
             progress_every: PROGRESS_EVERY,

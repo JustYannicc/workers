@@ -11,6 +11,8 @@ use std::time::{Duration, Instant};
 
 use acp_client::runtime::{RunTimings, SESSION_SCOPE};
 use serde_json::{Value, json};
+#[cfg(unix)]
+use support::fake_agent::as_program;
 use support::{Started, ask_open_echo, boot, boot_with, eventually, fast_run};
 
 fn msg(text: &str) -> Value {
@@ -348,4 +350,61 @@ async fn ask_after_cancel(top: Value) {
         .into_iter()
         .any(|(id, _)| id == "harness::ask::open");
     assert!(!opened, "a card was opened after the cancel");
+}
+
+/// Kiro drops a cancel that comes before it began: it gets it once it did.
+#[cfg(unix)]
+#[tokio::test]
+async fn kiro_gets_the_cancel_once_it_began() {
+    let step = json!({"delay_ms": 600, "updates": [msg("begun")], "then": "stall"});
+    let (_dir, entry) = as_program("kiro-cli");
+    let run = RunTimings {
+        cancel_hold: Duration::from_secs(60),
+        cancel_grace: Duration::from_secs(20),
+        ..fast_run()
+    };
+    let s = boot(json!({"prompts": [step]}), entry, run).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    prompted(&s).await;
+    // The stop itself is answered at once.
+    assert_eq!(cancel(&s, "s1", "t1").await, json!({"cancelling": true}));
+    assert!(logged(&s, "session/cancel").is_empty());
+    assert_eq!(s.completed("s1", "t1").await["status"], "cancelled");
+    assert_eq!(logged(&s, "session/cancel").len(), 1);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_kiro_that_says_nothing_gets_the_cancel_after_the_hold() {
+    let (_dir, entry) = as_program("kiro-cli");
+    let run = RunTimings {
+        cancel_hold: Duration::from_millis(500),
+        cancel_grace: Duration::from_secs(20),
+        ..fast_run()
+    };
+    let s = boot(json!({"prompts": [{"then": "stall"}]}), entry, run).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    prompted(&s).await;
+    cancel(&s, "s1", "t1").await;
+    assert!(logged(&s, "session/cancel").is_empty());
+    // The stalled prompt answers the cancel only.
+    assert_eq!(s.completed("s1", "t1").await["status"], "cancelled");
+    assert_eq!(logged(&s, "session/cancel").len(), 1);
+    assert_eq!(live_sessions(&s).await, 1);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn the_time_to_the_kill_runs_from_the_stop_not_from_the_held_cancel() {
+    let (_dir, entry) = as_program("kiro-cli");
+    let run = RunTimings {
+        cancel_hold: Duration::from_secs(60),
+        ..fast_run()
+    };
+    let s = boot(json!({"prompts": [{"then": "stall"}]}), entry, run).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    prompted(&s).await;
+    cancel(&s, "s1", "t1").await;
+    assert_eq!(s.completed("s1", "t1").await["status"], "cancelled");
+    assert_eq!(live_sessions(&s).await, 0);
 }

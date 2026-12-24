@@ -3,9 +3,12 @@
 
 use std::path::Path;
 
+use serde_json::Value;
+
 use crate::cache::{AgentCache, OptionKind};
 use crate::config::AgentEntry;
 use crate::options::{AgentOption, ChatMode, Kind, OptionValue};
+use crate::rpc::Inbound;
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct Habits {
@@ -15,6 +18,9 @@ pub(crate) struct Habits {
     /// A new session lists its models only a moment later, and a model set
     /// before that is in force once the agent lists it as the current one.
     pub(crate) models_come_late: bool,
+    /// It drops a `session/cancel` that comes before it began the prompt, and
+    /// runs the turn to its end.
+    pub(crate) drops_early_cancel: bool,
     pub(crate) modes: Modes,
 }
 
@@ -42,6 +48,7 @@ const CODEX: Modes = Modes {
 const NONE: Habits = Habits {
     writes: &[],
     models_come_late: false,
+    drops_early_cancel: false,
     modes: CODEX,
 };
 
@@ -70,6 +77,7 @@ const FX: Habits = Habits {
 /// every new session: with it on, Kiro asks for nothing.
 const KIRO: Habits = Habits {
     models_come_late: true,
+    drops_early_cancel: true,
     modes: Modes {
         option: Some("autopilot"),
         steps: &["off", "on"],
@@ -167,6 +175,31 @@ impl Modes {
     }
 }
 
+/// Whether `message` shows that the agent works on the prompt of `session`:
+/// it says or does something, asks something, or tells so itself (Kiro).
+pub(crate) fn begun(message: &Inbound, session: &str) -> bool {
+    let update = match message {
+        Inbound::Request { params, .. } => return params["sessionId"] == session,
+        Inbound::Notification { method, params }
+            if method == "session/update" && params["sessionId"] == session =>
+        {
+            &params["update"]
+        }
+        _ => return false,
+    };
+    match update["sessionUpdate"].as_str().unwrap_or_default() {
+        "agent_message_chunk"
+        | "agent_thought_chunk"
+        | "tool_call"
+        | "tool_call_update"
+        | "plan" => true,
+        "session_info_update" => {
+            update.pointer("/_meta/kiro/kind").and_then(Value::as_str) == Some("turn_start")
+        }
+        _ => false,
+    }
+}
+
 /// A value in a word, a switch's as `on` or `off`.
 fn word(value: &OptionValue) -> &str {
     match value {
@@ -230,6 +263,27 @@ mod tests {
         for other in ["opencode", "fx-agent", "/opt/fx/run"] {
             assert_eq!(habits(other), &NONE);
         }
+    }
+
+    #[test]
+    fn only_work_on_the_own_prompt_shows_that_it_began() {
+        let update = |session: &str, update: Value| Inbound::Notification {
+            method: "session/update".into(),
+            params: serde_json::json!({"sessionId": session, "update": update}),
+        };
+        let kind = |kind: &str| serde_json::json!({"sessionUpdate": kind});
+        assert!(begun(&update("s", kind("agent_thought_chunk")), "s"));
+        assert!(!begun(&update("child", kind("tool_call")), "s"));
+        // The person's own message, sent back, and a list of commands.
+        for other in ["user_message_chunk", "available_commands_update"] {
+            assert!(!begun(&update("s", kind(other)), "s"), "{other}");
+        }
+        let info = |kind: &str| {
+            let meta = serde_json::json!({"kiro": {"kind": kind}});
+            serde_json::json!({"sessionUpdate": "session_info_update", "_meta": meta})
+        };
+        assert!(begun(&update("s", info("turn_start")), "s"));
+        assert!(!begun(&update("s", info("title")), "s"));
     }
 
     #[test]

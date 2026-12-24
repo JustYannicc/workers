@@ -12,6 +12,8 @@ use acp_client::host::Host;
 use acp_client::manager::Manager;
 use acp_client::options::SCOPE;
 use serde_json::{Value, json};
+#[cfg(unix)]
+use support::fake_agent::as_program;
 use support::{FakeHost, Started, boot, boot_with, eventually, fast_run, options};
 
 const GET: &str = "acp-fake::harness::options::get";
@@ -1960,17 +1962,6 @@ async fn a_reset_the_agent_lists_no_mode_for_waits_until_it_does() {
     assert_eq!(given(&s), ["auto", "default"]);
     let record = s.host.state_value(SCOPE, "s1").unwrap();
     assert_eq!(record["waiting"], json!([]), "{record}");
-}
-
-/// The fake agent under the name of another program, which is what an
-/// agent's habits go by. The folder holds the program.
-#[cfg(unix)]
-fn as_program(name: &str) -> (tempfile::TempDir, Value) {
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join(name);
-    std::os::unix::fs::symlink(support::fake_agent::BIN, &file).unwrap();
-    let entry = json!({"command": file});
-    (dir, entry)
 }
 
 /// An agent with fx's modes that says it is in `ask`.

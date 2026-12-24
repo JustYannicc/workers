@@ -264,6 +264,9 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   moment after it opened a session, so the pick was dropped without a word.
   The worker now sets it anyway and waits up to 2 s for Kiro to confirm it;
   if it doesn't, the turn fails and says so.
+- **Stop pressed right after sending reaches Kiro.** Kiro drops a cancel that
+  comes before it began the prompt, and worked on to the end. It gets the
+  cancel once it begins, after 2 s at the latest; the chat stops at once.
 - **An engine URL with a path or a fragment is no longer passed to agents.** It
   may hold a secret, and `iii call` refuses it. As with a user name, a password
   or a query string, agents get no `III_URL` and no note: their `iii` tool then
