@@ -3054,13 +3054,22 @@ custom type `observer_fired`.
 
 `harness::waiting::list { session_id }` (internal) is what a chat waits for, in one
 list for every client: `{ waiting, now_ms, items, unknown? }`. An item is a sub-agent,
-an observer, a timer or a card that needs a person, a sub-agent's card also in the
-conversation at the top: `{ id, kind, state, title?, since_ms?, until_ms?, session_id?,
-can_stop }`. `state` is `waiting` (the agent goes on by itself after it; `waiting` at
-the top says whether there is one), `running` (nobody waits for it, such as a
-sub-agent that only reports a failure), `needs_you`, or `stuck` (a minute past its
-deadline and still there). `unknown` names what could not be read, so that a client
-never takes a failed read for "nothing". `harness::waiting::stop { session_id, id }`
+a command, an observer, a timer or a card that needs a person, a sub-agent's card also
+in the conversation at the top: `{ id, kind, state, title?, since_ms?, until_ms?,
+session_id?, server_id?, can_stop }`. `state` is `waiting` (the agent goes on by itself
+after it; `waiting` at the top says whether there is one), `running` (nobody waits for
+it, such as a dev server), `needs_you`, or `stuck` (a minute past its deadline and still
+there). `unknown` names what could not be read, so that a client never takes a failed
+read for "nothing".
+
+The commands come from the workers that run them: `shell::list-session-jobs` for iii's
+own agent (`running`, or `waiting` once an observer is on the job's end, which it then
+stands for) and `<harness>::background::list` for another harness's (`waiting`, because
+its agent goes on when one ends; a monitor is `running`). One that listens on a port in
+`shell::servers::list` is a `server`: `running`, with that list's id as `server_id`.
+`title` is the agent's words for the command or the program's name, never the command
+line, which can hold a password. No event says that a command has ended: read the list
+every few seconds while it has one. `harness::waiting::stop { session_id, id }`
 (internal) ends one item that says `can_stop`, and answers `{ stopped }`.
 
 While a session is observing, `harness::status` answers `observing: true`,

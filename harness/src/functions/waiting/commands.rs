@@ -1,0 +1,432 @@
+//! The commands other workers run for a chat: the shell's jobs for iii's own agent, a
+//! harness's background list for its agent, and which of them are servers.
+
+use std::collections::BTreeMap;
+
+use futures_util::future::join_all;
+use iii_sdk::protocol::{CallRequest, CallRequestWithMetadata};
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+
+use super::{End, Entry, Kind, State, observer_entry_id, tells};
+use crate::bindings::Binding;
+use crate::deps::Deps;
+use crate::error::HarnessError;
+use crate::functions::harnesses::{BACKGROUND_SUFFIXES, III};
+use crate::functions::stop::shell_namespaces;
+
+const JOB_FINISHED: &str = "shell::on-job-finished";
+const SESSION_JOBS: &str = "shell::list-session-jobs";
+const SERVERS: &str = "shell::servers::list";
+
+/// Reading is for a screen that waits: a worker this slow is not asked longer.
+const READ_TIMEOUT_MS: u64 = 5_000;
+
+/// A row of `shell::list-session-jobs`.
+#[derive(Debug, Deserialize)]
+struct Job {
+    job_id: String,
+    program: String,
+    started_at_ms: i64,
+}
+
+/// A row of a harness's `background::list` (chat-harnesses H26).
+#[derive(Debug, Deserialize)]
+struct Background {
+    id: String,
+    kind: String,
+    state: String,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    subagent_session_id: Option<String>,
+    started_at_ms: i64,
+    #[serde(default)]
+    deadline_ms: Option<i64>,
+    /// Its process groups, as `shell::servers::list` names them.
+    #[serde(default)]
+    groups: Vec<String>,
+}
+
+/// A row of `shell::servers::list`.
+#[derive(Debug, Deserialize)]
+struct Server {
+    id: String,
+    name: String,
+    #[serde(default)]
+    job_id: Option<String>,
+    #[serde(default)]
+    group: Option<String>,
+    can_stop: bool,
+    #[serde(default)]
+    ask_first: bool,
+}
+
+/// What the other workers run for a chat.
+#[derive(Default)]
+pub(super) struct Running {
+    /// Each with the namespace of its shell.
+    jobs: Vec<(Option<String>, Job)>,
+    background: Vec<(String, Background)>,
+    servers: Vec<Server>,
+    /// The first read that failed. What is there is true all the same.
+    failed: Option<HarnessError>,
+}
+
+impl Running {
+    pub async fn read(deps: &Deps, session_id: &str) -> Self {
+        let (shells, background) = tokio::join!(
+            shell_jobs(deps, session_id),
+            background_of(deps, session_id)
+        );
+        let mut running = Self::default();
+        for (namespace, jobs) in shells {
+            let jobs = running.keep(jobs);
+            let jobs = jobs.into_iter().map(|job| (namespace.clone(), job));
+            running.jobs.extend(jobs);
+        }
+        running.background = running.keep(background);
+        // Reading the ports takes a look at the whole machine: only to tell a server
+        // from a command that ends.
+        if !(running.jobs.is_empty() && running.background.is_empty())
+            && !deps.function_known_absent(SERVERS).await
+        {
+            let servers = ask(deps, None, SERVERS, json!({}), READ_TIMEOUT_MS).await;
+            running.servers = running.keep(servers.and_then(|answer| rows(answer, "servers")));
+        }
+        running
+    }
+
+    /// Their entries, and the first read that failed. A job whose end the agent
+    /// observes takes its observer out of `observers`; `children` are the sub-agents
+    /// listed already.
+    pub fn entries(
+        self,
+        session_id: &str,
+        bindings: &[Binding],
+        children: &[Entry],
+        observers: &mut Vec<Entry>,
+    ) -> (Vec<Entry>, Option<HarnessError>) {
+        let awaited = awaited_jobs(session_id, bindings);
+        let mut entries = jobs(self.jobs, &self.servers, &awaited, observers);
+        entries.extend(background(self.background, &self.servers, children));
+        (entries, self.failed)
+    }
+
+    fn keep<T>(&mut self, read: Result<Vec<T>, HarnessError>) -> Vec<T> {
+        read.unwrap_or_else(|error| {
+            self.failed.get_or_insert(error);
+            Vec::new()
+        })
+    }
+}
+
+/// The background jobs of iii's own agent, by shell. An older shell cannot name them.
+async fn shell_jobs(
+    deps: &Deps,
+    session_id: &str,
+) -> Vec<(Option<String>, Result<Vec<Job>, HarnessError>)> {
+    if deps.function_known_absent(SESSION_JOBS).await {
+        return Vec::new();
+    }
+    let read = |namespace: Option<String>| async move {
+        let payload = json!({ "session_ids": [session_id] });
+        let answer = ask(
+            deps,
+            namespace.clone(),
+            SESSION_JOBS,
+            payload,
+            READ_TIMEOUT_MS,
+        )
+        .await;
+        (namespace, answer.and_then(|answer| rows(answer, "jobs")))
+    };
+    join_all(shell_namespaces(deps).await.into_iter().map(read)).await
+}
+
+/// The commands another harness's agent runs, each with its harness.
+async fn background_of(
+    deps: &Deps,
+    session_id: &str,
+) -> Result<Vec<(String, Background)>, HarnessError> {
+    let stored = deps.session().await.stored(session_id).await?;
+    let harness = stored.and_then(|session| session.harness);
+    let Some(harness) = harness.filter(|harness| !harness.is_empty() && harness != III) else {
+        return Ok(Vec::new());
+    };
+    let function_id = format!("{harness}{}", BACKGROUND_SUFFIXES[0]);
+    if deps.function_known_absent(&function_id).await {
+        return Ok(Vec::new());
+    }
+    let payload = json!({ "session_id": session_id });
+    let answer = ask(deps, None, &function_id, payload, READ_TIMEOUT_MS).await?;
+    let items = rows(answer, "items")?;
+    Ok(items.into_iter().map(|i| (harness.clone(), i)).collect())
+}
+
+/// A job runs along until something observes its end; then it takes the observer's
+/// place, because that is what the agent waits for.
+fn jobs(
+    jobs: Vec<(Option<String>, Job)>,
+    servers: &[Server],
+    awaited: &BTreeMap<String, String>,
+    observers: &mut Vec<Entry>,
+) -> Vec<Entry> {
+    let mut entry = |(namespace, job): (Option<String>, Job)| {
+        let server = servers
+            .iter()
+            .find(|server| server.job_id.as_ref() == Some(&job.job_id));
+        let observer = awaited.get(&job.job_id).and_then(|id| {
+            let at = observers.iter().position(|observer| observer.id == *id)?;
+            Some(observers.remove(at))
+        });
+        let kind = if server.is_some() {
+            Kind::Server
+        } else {
+            Kind::Command
+        };
+        // Its own Stop asks a server to end; a kill does not.
+        let end = match server {
+            Some(server) if server.can_stop && !server.ask_first => End::Server(server.id.clone()),
+            _ => End::Job {
+                namespace,
+                job_id: job.job_id.clone(),
+            },
+        };
+        let program = Some(job.program).filter(|program| !program.is_empty());
+        let state = observer.as_ref().map_or(State::Running, |o| o.state);
+        Entry {
+            until_ms: observer.as_ref().and_then(|o| o.until_ms),
+            title: observer
+                .and_then(|o| o.title)
+                .or_else(|| server.map(|server| server.name.clone()))
+                .or(program),
+            since_ms: Some(job.started_at_ms),
+            server_id: server.map(|server| server.id.clone()),
+            ..Entry::new(format!("command:{}", job.job_id), kind, state, Some(end))
+        }
+    };
+    jobs.into_iter().map(&mut entry).collect()
+}
+
+/// Another harness wakes its agent when a command ends, so that is waited for; a
+/// server and a monitor go on until they are stopped.
+fn background(
+    items: Vec<(String, Background)>,
+    servers: &[Server],
+    children: &[Entry],
+) -> Vec<Entry> {
+    let own = |(_, item): &(String, Background)| {
+        // A sub-agent that is listed names its own.
+        let child = item.subagent_session_id.as_ref();
+        let listed =
+            child.is_some_and(|id| children.iter().any(|c| c.session_id.as_ref() == Some(id)));
+        matches!(&*item.state, "running" | "stopping") && !listed
+    };
+    let entry = |(harness, item): (String, Background)| {
+        let is_its = |server: &&Server| {
+            server
+                .group
+                .as_ref()
+                .is_some_and(|g| item.groups.contains(g))
+        };
+        let server = servers.iter().find(is_its);
+        let (kind, state) = match (&*item.kind, server) {
+            (_, Some(_)) => (Kind::Server, State::Running),
+            ("monitor", None) => (Kind::Monitor, State::Running),
+            _ => (Kind::Command, State::Waiting),
+        };
+        let id = format!("command:{}", item.id);
+        let end = End::Background {
+            harness,
+            id: item.id,
+        };
+        Entry {
+            title: item
+                .description
+                .filter(|words| !words.trim().is_empty())
+                .or_else(|| server.map(|server| server.name.clone())),
+            since_ms: Some(item.started_at_ms),
+            until_ms: item.deadline_ms,
+            server_id: server.map(|server| server.id.clone()),
+            ..Entry::new(id, kind, state, Some(end))
+        }
+    };
+    items.into_iter().filter(own).map(entry).collect()
+}
+
+/// Calls another worker. Its refusal is the error, in its words.
+pub(super) async fn ask(
+    deps: &Deps,
+    namespace: Option<String>,
+    function_id: &str,
+    payload: Value,
+    timeout_ms: u64,
+) -> Result<Value, HarnessError> {
+    let request: CallRequestWithMetadata = CallRequest {
+        function_id: function_id.to_string(),
+        payload,
+        action: None,
+        timeout_ms: Some(timeout_ms),
+    }
+    .into();
+    let request = match namespace {
+        Some(namespace) => request.namespace(namespace),
+        None => request,
+    };
+    let answer = deps.iii.call(request).await;
+    answer.map_err(|error| HarnessError::Dependency(format!("{function_id}: {error}")))
+}
+
+fn rows<T: DeserializeOwned>(mut answer: Value, key: &str) -> Result<Vec<T>, HarnessError> {
+    let rows = answer.get_mut(key).map(Value::take).unwrap_or_default();
+    serde_json::from_value(rows)
+        .map_err(|error| HarnessError::Dependency(format!("malformed {key}: {error}")))
+}
+
+/// The jobs whose end the agent observes, each with its observer's entry.
+fn awaited_jobs(session_id: &str, bindings: &[Binding]) -> BTreeMap<String, String> {
+    let job = |b: &Binding| {
+        let source = b
+            .source
+            .as_ref()
+            .filter(|s| s.function_id == JOB_FINISHED)?;
+        let job_id = source.args.as_ref()?["job_id"].as_str()?;
+        Some((job_id.to_string(), observer_entry_id(b)))
+    };
+    let telling = bindings.iter().filter(|b| tells(b, session_id));
+    telling.filter_map(job).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::{NOW, child, observer, states};
+    use super::super::{observers, subagents};
+    use super::*;
+
+    fn server(change: Value) -> Server {
+        let mut server = json!({ "id": "42-1:5173", "name": "vite", "can_stop": true });
+        server
+            .as_object_mut()
+            .unwrap()
+            .extend(change.as_object().unwrap().clone());
+        serde_json::from_value(server).unwrap()
+    }
+
+    // Prevents: a command said to be waited for that nobody waits for, and one that is
+    // waited for listed twice, as itself and as its observer.
+    #[test]
+    fn a_job_is_waited_for_when_its_end_is_observed() {
+        let on_end = |id: &str, job: &str| {
+            observer(id, |b| {
+                b["source"] = json!({ "function_id": JOB_FINISHED, "args": { "job_id": job } });
+                b["dedup_key"] = json!({ "action": format!("{job} is done") });
+            })
+        };
+        let bindings = [on_end("o1", "tests"), on_end("o2", "ended")];
+        let mut observers = observers("s", &bindings, NOW);
+        let job = |id: &str| Job {
+            job_id: id.into(),
+            program: "npm".into(),
+            started_at_ms: NOW,
+        };
+        let running = ["tests", "dev", "theirs", "build"].map(|id| (None, job(id)));
+        let servers = [
+            server(json!({ "job_id": "dev" })),
+            server(json!({ "job_id": "theirs", "ask_first": true })),
+        ];
+
+        let awaited = awaited_jobs("s", &bindings);
+        let entries = jobs(running.into(), &servers, &awaited, &mut observers);
+
+        assert_eq!(
+            states(&entries),
+            [
+                ("command:tests", State::Waiting),
+                ("command:dev", State::Running),
+                ("command:theirs", State::Running),
+                ("command:build", State::Running)
+            ]
+        );
+        let titles: Vec<_> = entries
+            .iter()
+            .map(|e| e.title.as_deref().unwrap())
+            .collect();
+        assert_eq!(titles, ["tests is done", "vite", "vite", "npm"]);
+        assert_eq!(entries[1].kind, Kind::Server);
+        assert_eq!(entries[1].end, Some(End::Server("42-1:5173".into())));
+        // Its Stop would want a question first; the job's own does not.
+        assert!(matches!(entries[2].end, Some(End::Job { .. })));
+        assert_eq!(states(&observers), [("observer:o2", State::Waiting)]);
+    }
+
+    // Prevents: a dev server that seems to keep the agent waiting for good, and a
+    // sub-agent's command listed beside the sub-agent that runs it.
+    #[test]
+    fn another_harnesss_command_is_waited_for_unless_it_goes_on() {
+        let item = |id: &str, kind: &str, state: &str, more: Value| {
+            let mut item = json!({
+                "id": id, "kind": kind, "state": state, "started_at_ms": NOW,
+                "command": "npm test --token=s3cret",
+            });
+            let more = more.as_object().unwrap().clone();
+            item.as_object_mut().unwrap().extend(more);
+            let item: Background = serde_json::from_value(item).unwrap();
+            ("claude-code".to_string(), item)
+        };
+        let items = vec![
+            item(
+                "b1",
+                "shell",
+                "running",
+                json!({ "description": "Run the tests" }),
+            ),
+            item("b2", "shell", "running", json!({ "groups": ["42-1"] })),
+            item("b3", "monitor", "stopping", json!({})),
+            item("b4", "shell", "exited", json!({})),
+            item(
+                "b5",
+                "shell",
+                "running",
+                json!({ "subagent_session_id": "a" }),
+            ),
+            item(
+                "b6",
+                "shell",
+                "running",
+                json!({ "subagent_session_id": "gone" }),
+            ),
+        ];
+        let children = subagents("s", &[], &[child("a", "working")]);
+
+        let entries = background(items, &[server(json!({ "group": "42-1" }))], &children);
+
+        assert_eq!(
+            states(&entries),
+            [
+                ("command:b1", State::Waiting),
+                ("command:b2", State::Running),
+                ("command:b3", State::Running),
+                ("command:b6", State::Waiting)
+            ]
+        );
+        let titles: Vec<_> = entries.iter().map(|e| e.title.as_deref()).collect();
+        assert_eq!(titles, [Some("Run the tests"), Some("vite"), None, None]);
+        assert_eq!(entries[1].server_id.as_deref(), Some("42-1:5173"));
+        assert!(!serde_json::to_string(&entries).unwrap().contains("s3cret"));
+    }
+
+    // Prevents: an answer of another shape taken for "nothing runs", or a panic on it.
+    #[test]
+    fn a_malformed_answer_is_an_error() {
+        for answer in [json!({}), json!("no"), json!([]), json!({ "jobs": {} })] {
+            assert!(rows::<Job>(answer.clone(), "jobs").is_err(), "{answer}");
+        }
+        assert!(
+            rows::<Job>(json!({ "jobs": [] }), "jobs")
+                .unwrap()
+                .is_empty()
+        );
+    }
+}
