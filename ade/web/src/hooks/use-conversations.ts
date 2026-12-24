@@ -86,7 +86,7 @@ import {
   sessionHarnessId,
 } from '@/lib/harnesses'
 import { getIiiClient, type IIIConnectionState } from '@/lib/iii-client'
-import { publishLiveDraft } from '@/lib/live-drafts'
+import { publishLiveDraft, replaceLiveDraft } from '@/lib/live-drafts'
 import { findMentions } from '@/lib/mentions/token'
 import { getMentionViewState } from '@/lib/mentions/views'
 import { newSessionId } from '@/lib/session-id'
@@ -1897,8 +1897,9 @@ export interface ConversationsApi {
   missingConversationIds: ReadonlySet<string>
   createNew: (draft?: NewDraft) => string
   /**
-   * Drop an unsent chat, text and files. `undo` brings it back, `commit` lets
-   * go of the rest. `null` when `id` is no unsent chat with something in it.
+   * Drop what a chat holds unsent, text and files: an unsent chat goes with
+   * it, a started one keeps an empty composer. `undo` brings it back, `commit`
+   * lets go of the rest. `null` when there is nothing unsent in it.
    */
   discardDraft: (id: string) => {
     undo: () => void
@@ -5169,6 +5170,54 @@ export function useConversations(
     [serverEnabled, patchConversation, storeDraftAttachments, queueDraftSave],
   )
 
+  /** Empty a started chat's composer; what is returned undoes it. */
+  const emptyComposer = useCallback(
+    (id: string) => {
+      const chat = conversationsRef.current.find((c) => c.id === id)
+      if (!chat || chat.draft) return null
+      const held = () => ({
+        text: getDraftText(id) ?? '',
+        files:
+          draftAttachmentsRef.current.get(id) ??
+          conversationsRef.current.find((c) => c.id === id)?.draftAttachments ??
+          [],
+      })
+      const { text, files } = held()
+      if (!text.trim() && files.length === 0) return null
+      const fill = (words: string, chips: Attachment[]) => {
+        setDraftText(id, words)
+        // As an edit: a removal would delete the stored files at once.
+        setDraftAttachments(id, chips, { reason: 'edit' })
+        // It may be open beside this list.
+        replaceLiveDraft(id, words)
+      }
+      const isEmpty = () => {
+        const now = held()
+        return !now.text.trim() && now.files.length === 0
+      }
+      const release = () => {
+        if (serverEnabled)
+          void releaseRemovedDraftAttachments(id, files, held().files, 'remove')
+      }
+      fill('', [])
+      return {
+        replacement: null,
+        undo: () => {
+          if (isEmpty()) fill(text, files)
+          // Something new was written there since: that stays, and nothing
+          // will ask for these files again.
+          else release()
+        },
+        commit: release,
+      }
+    },
+    [serverEnabled, getDraftText, setDraftText, setDraftAttachments],
+  )
+  const discardUnsent = useCallback(
+    (id: string) => discardDraft(id) ?? emptyComposer(id),
+    [discardDraft, emptyComposer],
+  )
+
   const getDraftAttachments = useCallback(
     (id: string): Attachment[] | undefined => {
       // A recorded empty list is a real answer (the chips went out on a
@@ -5208,7 +5257,7 @@ export function useConversations(
     olderConversations,
     missingConversationIds,
     createNew,
-    discardDraft,
+    discardDraft: discardUnsent,
     beginFirstSend,
     restoreDraft,
     select,
