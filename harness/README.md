@@ -2662,8 +2662,7 @@ empty summary and `cleared: true`; the agent gets nothing from above it: no
 message, no summary, no to-do list, and no failed turn from before is run
 again. The model, the folder, the title, memory and the money spent stay.
 Sub-agents and observers from before go on and report into the fresh session; a
-notice below the line says so once, in the chat and to the agent (not yet to
-Claude Code, whose worker doesn't read `harness::handoff::render`).
+notice below the line says so once, in the chat and to the agent.
 
 In another harness (`capabilities.clear`) its worker first lets go of its agent
 session (`<namespace>::harness::release`), and never sees the command. Refused
