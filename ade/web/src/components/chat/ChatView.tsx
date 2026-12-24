@@ -127,6 +127,12 @@ import {
 } from '@/lib/chat-aside'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
 import { handoffMessage, summarizeForHandoff } from '@/lib/chat-handoff'
+import {
+  type CreatedWorktree,
+  worktreeForNewChat,
+  worktreeNotice,
+  worktreeTaken,
+} from '@/lib/chat-worktree'
 import { ACCOUNT_ROW_LABEL, globalRefusal } from '@/lib/claude-accounts-words'
 import { claimDraftSend, requestComposerFocus } from '@/lib/composer-insert'
 import {
@@ -418,7 +424,11 @@ interface ChatViewProps {
   onUpdateThinkingLevel: (id: string, level: ThinkingLevel) => void
   /** Persist the chat's inference speed; absent hides the Speed switch. */
   onUpdateSpeed?: (id: string, speed: SpeedLevel) => void
-  onUpdateWorkingDir: (id: string, dir: string | null) => void
+  onUpdateWorkingDir: (
+    id: string,
+    dir: string | null,
+    opts?: { remember?: boolean },
+  ) => void
   /**
    * Open a new chat in this pane from the given choices and send its text
    * as the first message once it can: how another agent profile is picked
@@ -2728,6 +2738,35 @@ export function ChatView({
         return
       }
 
+      // Before the session exists: a failure keeps the draft, and nothing
+      // runs in the person's own checkout instead.
+      let worktree: CreatedWorktree | null = null
+      if (workingDirEnabled && conversation.draft) {
+        setWorkingDirResolving(true)
+        try {
+          worktree = await worktreeForNewChat({
+            id: conversationId,
+            draft: conversation.draft,
+            parentId: conversation.parentId,
+            projectId: conversation.projectId,
+            workingDir: conversation.workingDir,
+          })
+        } catch (err) {
+          restoreDraft(payload)
+          onAppendMessage(
+            conversationId,
+            makeSystemNotice(
+              `could not make this chat's worktree, so nothing was sent: ${errText(err)}`,
+              'error',
+            ),
+          )
+          return
+        } finally {
+          setWorkingDirResolving(false)
+        }
+        if (stopped()) return
+      }
+
       // Materialise draft conversations in session-manager before the first
       // write (no-op for existing sessions and mock backends).
       if (backend.id === 'real' && ensureSession) {
@@ -2748,7 +2787,17 @@ export function ChatView({
         }
       }
 
-      let workingDirForSend = conversation.workingDir
+      if (worktree) {
+        worktreeTaken(conversationId)
+        workingDirRef.current = worktree.folder
+        onUpdateWorkingDir(conversationId, worktree.folder, { remember: false })
+        onAppendMessage(
+          conversationId,
+          makeSystemNotice(worktreeNotice(worktree)),
+        )
+      }
+
+      let workingDirForSend = worktree?.folder ?? conversation.workingDir
       if (workingDirEnabled && workingDirForSend) {
         const reconciled = await reconcileWorkingDir(workingDirForSend)
         if (reconciled === undefined) {
@@ -3528,6 +3577,10 @@ export function ChatView({
       conversation.model,
       conversation.skills,
       conversation.workingDir,
+      conversation.draft,
+      conversation.parentId,
+      conversation.projectId,
+      onUpdateWorkingDir,
       effectiveModel,
       thinkingLevel,
       sendSpeed,
