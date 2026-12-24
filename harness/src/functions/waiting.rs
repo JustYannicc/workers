@@ -182,7 +182,7 @@ fn subagents(session_id: &str, bindings: &[Binding], children: &[SessionLink]) -
             } else {
                 State::Running
             },
-            title: child.title.clone(),
+            title: child.name.clone(),
             since_ms: None,
             until_ms: None,
             session_id: Some(child.session_id.clone()),
@@ -347,7 +347,7 @@ mod tests {
             parent_session_id: "s".into(),
             parent_turn_id: None,
             status: Some(status.into()),
-            title: Some(format!("Agent {id}")),
+            name: Some(format!("Agent {id}")),
             read_only: false,
         }
     }
