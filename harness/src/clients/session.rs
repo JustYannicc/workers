@@ -13,6 +13,9 @@ use crate::error::HarnessError;
 use crate::types::content::ContentBlock;
 use crate::types::message::AgentMessage;
 
+/// The page [`SessionClient::first_user_messages`] reads.
+pub const FIRST_MESSAGES: usize = 20;
+
 /// One active-path entry as returned by `session::messages`.
 #[derive(Debug, Clone, Deserialize)]
 pub struct LoadedEntry {
@@ -947,6 +950,26 @@ impl SessionClient {
         include_custom: bool,
     ) -> Result<Vec<LoadedEntry>, HarnessError> {
         self.read_path(session_id, include_custom, false).await
+    }
+
+    /// The first user messages of the active path: at most [`FIRST_MESSAGES`].
+    pub async fn first_user_messages(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<LoadedEntry>, HarnessError> {
+        let payload = json!({
+            "session_id": session_id,
+            "roles": ["user"],
+            "limit": FIRST_MESSAGES,
+            "include_image_data": false,
+        });
+        let response = self.call("session::messages", payload).await?;
+        Ok(response["messages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|item| serde_json::from_value(item.clone()).ok())
+            .collect())
     }
 
     /// The whole active path for the hand-off, every page, with the custom
