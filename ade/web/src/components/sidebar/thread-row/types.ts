@@ -36,6 +36,10 @@ export interface SidebarThreadRowProps {
   pullRequestList?: ReactNode
   isActive?: boolean
   isPinned?: boolean
+  /** Asleep: how long it still sleeps takes the time's place, whatever it does. */
+  snooze?: { readonly until?: number }
+  /** It woke from a snooze and wasn't opened since. */
+  hasWoken?: boolean
   /** Filed away: it steps back until it is pointed at. */
   isSettled?: boolean
   /** What waits unsent in its composer: the first words, or its files. */
@@ -47,8 +51,6 @@ export interface SidebarThreadRowProps {
   /** `keyboard`: the button had the focus, and is gone with the draft. */
   onDiscardDraft?: (keyboard: boolean) => void
   onContextMenu?: (event: MouseEvent) => void
-  /** The snooze button and its menu, first among the controls. */
-  snooze?: ReactNode
   onFileDropThreads?: (files: File[]) => void
   /** A sample row in the layout editor: no hover card, and it takes no files. */
   preview?: boolean

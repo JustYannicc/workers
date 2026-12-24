@@ -18,6 +18,7 @@ import { ChatMenuContent, ChatMenuItem } from '@/components/ui/ChatMenu'
 import { MiddleTruncatePath } from '@/components/ui/MiddleTruncatePath'
 import { Pressable } from '@/components/ui/Pressable'
 import { type ChatProject, tildePath } from '@/lib/backend/projects'
+import type { ConversationGroup } from '@/lib/conversation-groups'
 import { cn } from '@/lib/utils'
 import type { ReorderHandlers } from './ConversationSidebar'
 import { FolderHoverCard } from './FolderHoverCard'
@@ -52,6 +53,8 @@ interface ConversationGroupHeaderProps {
   menu?: ReactNode
   /** The Archived section, or a project filed in it. */
   archived?: boolean
+  /** What stands aside below the list: the snoozed chats. */
+  shelf?: ConversationGroup['shelf']
   /** How many chats in it wait for the person. */
   asks?: number
   /** Drag to rearrange the projects. */
@@ -81,6 +84,7 @@ export function ConversationGroupHeader({
   onCreateIn,
   menu,
   archived = false,
+  shelf,
   reorder,
   harnessId,
 }: ConversationGroupHeaderProps) {
@@ -152,6 +156,7 @@ export function ConversationGroupHeader({
       title={title}
       onClick={onToggle}
       data-archived={archived || undefined}
+      data-shelf={shelf}
       className={cn(
         'conversation-group-header iii-ui-motion-control mt-1.5 flex w-full min-w-0 items-center rounded-sm border-0 bg-transparent pr-3 pl-2.5 text-left font-inter font-medium text-ink-ghost transition-colors hover:bg-surface-hover hover:text-ink-faint',
         narrow ? 'min-h-11 text-sm' : 'min-h-7 text-sm',

@@ -408,6 +408,8 @@ interface ChatViewProps {
   density?: 'route' | 'dock'
   /** The chat's title, the header's label ('Chat' when absent). */
   panelTitle?: string
+  /** What the list says of this chat, on a line above the composer. */
+  statusLine?: ReactNode
   /** Close the hosting pane — the header's standard ✕ when present. */
   onRequestClose?: () => void
   /** The pane's command registrar: chat's keys and palette rows. */
@@ -509,6 +511,7 @@ export function ChatView({
   catalogLoading: contextCatalogLoading,
   density = 'route',
   panelTitle,
+  statusLine,
   onRequestClose,
   commands,
   onBack,
@@ -5168,6 +5171,7 @@ export function ChatView({
                     ' The working-directory picker requires the shell worker.'}
                 </p>
               )}
+              {statusLine}
               {/* The harness holds the session to the functions it was opened
                   with, so nothing typed here brings back another. A fork
                   carries the id of the chat it came from: it isn't held. */}

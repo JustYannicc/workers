@@ -87,8 +87,7 @@ export function SidebarStatusSlot({
         <X aria-hidden className="size-4" />
       </RowButton>
     ) : null
-  const hasStatusSlotControls =
-    Boolean(controls) || Boolean(row.snooze) || discard !== null
+  const hasStatusSlotControls = Boolean(controls) || discard !== null
   return (
     <span className="group/sidebar-status-slot relative ml-auto flex h-5 shrink-0 items-center justify-end text-xs">
       <span
@@ -123,7 +122,6 @@ export function SidebarStatusSlot({
           )}
         >
           {discard}
-          {row.snooze}
           {controls}
         </span>
       ) : null}

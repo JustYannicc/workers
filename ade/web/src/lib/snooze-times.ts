@@ -248,6 +248,19 @@ export function snoozeWakeLabel(
   return `${Math.ceil(minutes / DAY_MINUTES)}d`
 }
 
+/** The same for a screen reader, which hears a moment and no countdown. */
+export function snoozedUntilText(until: number | undefined): string {
+  if (until === undefined) return 'snoozed until you wake it'
+  const when = new Date(until).toLocaleString(undefined, {
+    weekday: 'short',
+    month: 'short',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+  })
+  return `snoozed until ${when}`
+}
+
 export type SnoozeUnit = 'minutes' | 'hours' | 'days'
 
 export type CustomSnoozeInput =

@@ -40,6 +40,7 @@ import { rowActivity, rowActivityLabel } from '@/lib/chat-row-activity'
 import { rowStatus, spokenRowStatus } from '@/lib/chat-row-status'
 import type { ConversationDetailsDraft } from '@/lib/conversation-details'
 import { CONVERSATION_KIND_TAGS } from '@/lib/conversation-view'
+import { snoozedUntilText } from '@/lib/snooze-times'
 import type { Conversation, ConversationKind } from '@/types/chat'
 import { ArrangeMenuItems } from './ArrangeMenu'
 import {
@@ -48,6 +49,11 @@ import {
   conversationThread,
 } from './conversation-thread'
 import { ListedConversations } from './listed-conversations'
+import {
+  type RowSnoozeActions,
+  RowSnoozeButton,
+  SnoozeMenuEntry,
+} from './RowSnooze'
 import { SidebarThreadRow } from './thread-row/SidebarThreadRow'
 
 interface ConversationRowProps {
@@ -111,6 +117,12 @@ interface ConversationRowProps {
   onToggleArchive?: () => void
   /** Why it can't be archived by itself (`ArrangeMenuItems`). */
   archivedWith?: string
+  /** Putting it to sleep and waking it; absent on an engine without snooze. */
+  snooze?: RowSnoozeActions
+  /** When it wakes, while it is asleep; absent: not by itself. */
+  wakesAt?: number
+  /** It woke by itself and was not opened since. */
+  woke?: boolean
   /** What waits unsent in its composer: its first words, or its files. */
   unsentText?: string
   /** `keyboard`: the button had the focus, and is gone with the draft. */
@@ -149,6 +161,9 @@ export function ConversationRow({
   archived = false,
   onToggleArchive,
   archivedWith,
+  snooze,
+  wakesAt,
+  woke = false,
   unsentText,
   onDiscardDraft,
   onDropFiles,
@@ -161,6 +176,7 @@ export function ConversationRow({
   const [detailsUsed, setDetailsUsed] = useState(false)
   if (renaming && !detailsUsed) setDetailsUsed(true)
   const [menuOpen, setMenuOpen] = useState(false)
+  const [snoozeOpen, setSnoozeOpen] = useState(false)
   /* Where a right-click opened the menu; else it hangs from its ⋯. */
   const [menuAt, setMenuAt] = useState<{ x: number; y: number } | null>(null)
   const rowRef = useRef<HTMLDivElement>(null)
@@ -177,6 +193,8 @@ export function ConversationRow({
   const status =
     activity === 'error' && failureSeen ? null : rowStatus(activity)
   const { project } = view
+  const asleep = snooze?.asleep === true
+  const sleep = asleep ? { until: wakesAt } : undefined
   const handedOffFrom = thread.providerInstanceHistory
   const kindTag = kind ? CONVERSATION_KIND_TAGS[kind] : undefined
   const PinIcon = pinned ? PinOff : Pin
@@ -241,6 +259,14 @@ export function ConversationRow({
       onContextMenu={(e) => e.stopPropagation()}
     >
       {pinShortcut}
+      {snooze ? (
+        <RowSnoozeButton
+          {...snooze}
+          title={conversation.title}
+          open={snoozeOpen}
+          onOpenChange={setSnoozeOpen}
+        />
+      ) : null}
       {archiveShortcut}
       <DropdownMenu
         open={menuOpen}
@@ -319,6 +345,7 @@ export function ConversationRow({
             <PinIcon aria-hidden />
             {pinned ? 'Unpin' : 'Pin'}
           </ChatMenuItem>
+          {snooze ? <SnoozeMenuEntry {...snooze} /> : null}
           <ArrangeMenuItems
             move={reorder}
             archived={archived}
@@ -376,6 +403,8 @@ export function ConversationRow({
         isPinned={pinned}
         // Filed away, or a sub-agent that is done for now: quieter than the rest.
         isSettled={archived || activity === 'inactive'}
+        snooze={sleep}
+        hasWoken={woke}
         unsentDraft={unsentText}
         pullRequestBadge={view.badges?.pullRequests}
         issueBadge={view.badges?.issues}
@@ -401,7 +430,7 @@ export function ConversationRow({
         }}
         onFileDropThreads={onDropFiles}
         controls={controls}
-        controlsHeld={menuOpen}
+        controlsHeld={menuOpen || snoozeOpen}
         tag={
           kindTag ? (
             <span
@@ -420,7 +449,9 @@ export function ConversationRow({
           'aria-label': `open ${conversation.title}`,
           'aria-description':
             [
+              sleep ? snoozedUntilText(sleep.until) : null,
               status ? spokenRowStatus(status, activityLabel) : null,
+              woke && !status && !sleep ? 'woke from snooze' : null,
               project && !view.underProject ? `in ${project.name}` : null,
               view.badges?.label || null,
               unsentText ? `not sent: ${unsentText}` : null,
@@ -438,6 +469,7 @@ export function ConversationRow({
           'data-menu-open': menuOpen || undefined,
           'data-pinned': pinned || undefined,
           'data-archived': archived || undefined,
+          'data-asleep': asleep || undefined,
           'data-depth': depth,
           'data-activity': activity,
           'data-dragging': reorder?.dragging || undefined,

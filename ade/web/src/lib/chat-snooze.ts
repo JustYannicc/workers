@@ -125,6 +125,24 @@ export function asleepChats(
   return asleep
 }
 
+/**
+ * The snooze of every main row that is out of the way: its own, or for a side
+ * chat or a sub-agent that stands alone, the one of its main chat.
+ */
+export function asleepRows(
+  roots: readonly { conversation: Conversation }[],
+  asleep: ReadonlyMap<string, ChatSnooze>,
+  byId: ReadonlyMap<string, Conversation>,
+): ReadonlyMap<string, ChatSnooze> {
+  if (asleep.size === 0) return asleep
+  const rows = new Map<string, ChatSnooze>()
+  for (const { conversation } of roots) {
+    const snooze = asleep.get(mainChatOf(conversation, byId).id)
+    if (snooze) rows.set(conversation.id, snooze)
+  }
+  return rows
+}
+
 /** Why a chat can't be snoozed: its own words in the menu. */
 export type SnoozeHold = 'Goes with its main chat' | 'Needs your approval first'
 

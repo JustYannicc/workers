@@ -1,11 +1,15 @@
 import { useEffect, useMemo, useState } from 'react'
+import type { NeedsYou } from '@/lib/backend/needs-you'
 import { serialRefresh } from '@/lib/backend/serial-refresh'
 import type { ChatBackend } from '@/lib/backend/types'
 import { isFunctionNotFound } from '@/lib/errors'
 import { joinedCopies } from '@/lib/joined-copies'
 import type { ChatNeed, Conversation } from '@/types/chat'
 
-const NONE: ReadonlyMap<string, ChatNeed> = new Map()
+/** As the harness gave them, with since when each chat waits. */
+type Needs = ReadonlyMap<string, ChatNeed> & Pick<NeedsYou, 'since'>
+
+const NONE: Needs = new Map()
 /** A read that failed is tried again after this, then twice as late each time. */
 const RETRY_MS = 2_000
 const RETRY_AT_MOST_MS = 60_000
@@ -18,8 +22,8 @@ const RETRY_AT_MOST_MS = 60_000
 export function useNeedsYou(
   backend: Pick<ChatBackend, 'listNeedsYou' | 'onNeedsYouChanged'>,
   enabled: boolean,
-): ReadonlyMap<string, ChatNeed> {
-  const [needs, setNeeds] = useState(NONE)
+): Needs {
+  const [needs, setNeeds] = useState<Needs>(NONE)
   const { listNeedsYou, onNeedsYouChanged } = backend
   useEffect(() => {
     if (!enabled || !listNeedsYou) return
@@ -63,17 +67,25 @@ const withNeed = joinedCopies<ChatNeed | undefined>((c, needsYou) => {
   return rest
 })
 
+const withSince = joinedCopies<number | undefined>((c, needsYouSince) => {
+  if (needsYouSince !== undefined) return { ...c, needsYouSince }
+  const { needsYouSince: _gone, ...rest } = c
+  return rest
+})
+
 /** Join the needs onto the list, keeping every untouched row's identity. */
 export function withNeedsYou(
   conversations: Conversation[],
-  needs: ReadonlyMap<string, ChatNeed>,
+  needs: Needs,
 ): Conversation[] {
   let changed = false
   const next = conversations.map((c) => {
     const needsYou = needs.get(c.id)
-    if (needsYou === c.needsYou) return c
+    const since = needsYou && needs.since?.get(c.id)
+    if (needsYou === c.needsYou && since === c.needsYouSince) return c
     changed = true
-    return withNeed(c, needsYou)
+    const joined = needsYou === c.needsYou ? c : withNeed(c, needsYou)
+    return since === joined.needsYouSince ? joined : withSince(joined, since)
   })
   return changed ? next : conversations
 }
@@ -81,7 +93,7 @@ export function withNeedsYou(
 /** The list with what each chat needs from the person, while it is shown. */
 export function useConversationsWithNeeds(
   conversations: Conversation[],
-  needs: ReadonlyMap<string, ChatNeed>,
+  needs: Needs,
 ): Conversation[] {
   return useMemo(
     () => withNeedsYou(conversations, needs),

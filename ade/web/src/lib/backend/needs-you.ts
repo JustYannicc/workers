@@ -34,7 +34,14 @@ const STRENGTH: Record<ChatNeed, number> = {
   approval: 3,
 }
 
+/** What each session waits for, and since when as far as the harness says it:
+ *  the newest of several. */
+export type NeedsYou = Map<string, ChatNeed> & {
+  since?: ReadonlyMap<string, number>
+}
+
 interface NeedsYouRow {
+  since_ms?: unknown
   session_id?: unknown
   root_session_id?: unknown
   kind?: unknown
@@ -50,7 +57,7 @@ interface NeedsYouRow {
  */
 export async function listNeedsYou(
   client: Pick<IiiClient, 'call'>,
-): Promise<Map<string, ChatNeed>> {
+): Promise<NeedsYou> {
   const response = await client.call<{ items?: NeedsYouRow[] } | null>(
     LIST_FN,
     {},
@@ -58,6 +65,7 @@ export async function listNeedsYou(
     { timeoutMs: READ_TIMEOUT_MS },
   )
   const needs = new Map<string, ChatNeed>()
+  const since = new Map<string, number>()
   for (const item of response?.items ?? []) {
     const { session_id, root_session_id, kind, harness } = item
     const goesOn = kind === 'question' && harness === DEFAULT_HARNESS_ID
@@ -69,9 +77,11 @@ export async function listNeedsYou(
       if (typeof id !== 'string') continue
       const known = needs.get(id)
       if (!known || STRENGTH[need] > STRENGTH[known]) needs.set(id, need)
+      if (typeof item.since_ms === 'number')
+        since.set(id, Math.max(since.get(id) ?? 0, item.since_ms))
     }
   }
-  return needs
+  return since.size > 0 ? Object.assign(needs, { since }) : needs
 }
 
 /**
