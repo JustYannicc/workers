@@ -1,9 +1,10 @@
 //! Refreshes the search catalog. The engine's list says which functions exist;
-//! a contract that gets no answer keeps its previous version, and is asked for
-//! again.
+//! only contracts that may have changed are read ([`ContractReads`]), and one
+//! that gets no answer keeps its previous version and is asked for again.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
+use std::sync::Arc;
 use std::time::Duration;
 
 use iii_sdk::errors::Error;
@@ -12,6 +13,7 @@ use tokio::sync::Mutex;
 use tokio::task::AbortHandle;
 use tokio::time::Instant;
 
+use crate::functions::contract_reads::{ContractReads, DOUBT_PAUSE, names_workers, registrations};
 use crate::functions::search::{
     CATALOG_TIMEOUT_MS, CatalogCell, CatalogState, activate_catalog, catalog_from_entries,
     listed_functions, pool_info_entries,
@@ -42,6 +44,9 @@ pub struct CatalogRefresh {
 struct State {
     /// The retry that waits for its pause.
     retry: Option<AbortHandle>,
+    /// Reads the contracts in doubt while there are any.
+    rereads: Option<AbortHandle>,
+    contracts: ContractReads,
     /// Listed functions the engine was asked for and did not answer, and how
     /// often in a row. It outlives a round: changes that keep coming start a
     /// new one each, and must not have it begin with the same silent batches.
@@ -72,15 +77,17 @@ impl CatalogRefresh {
         C: Fn(&'static str, Value) -> F + Send + Sync + 'static,
         F: Future<Output = Result<Value, Error>> + Send + 'static,
     {
+        let call = Arc::new(call);
         let mut state = self.state.lock().await;
         let state = state.get_or_insert_default();
-        // This round asks for everything, what the older one misses included.
+        // This round also asks for what the older one misses.
         if let Some(older) = state.retry.take() {
             older.abort();
         }
         let mut round = Round::default();
         let mut left = RETRIES;
-        let result = round.run(&call, &cell, &semantic, state, &mut left).await;
+        let result = round.run(&*call, &cell, &semantic, state, &mut left).await;
+        self.reread_doubtful(state, &call, &cell, &semantic);
         if !round.is_complete() {
             let retries = self.retry(round, call, cell, semantic);
             state.retry = Some(tokio::spawn(retries).abort_handle());
@@ -91,7 +98,7 @@ impl CatalogRefresh {
     async fn retry<C, F>(
         &'static self,
         mut round: Round,
-        call: C,
+        call: Arc<C>,
         cell: CatalogCell,
         semantic: SemanticSearch,
     ) where
@@ -106,7 +113,8 @@ impl CatalogRefresh {
             let mut state = self.state.lock().await;
             let state = state.get_or_insert_default();
             left -= 1;
-            let _ = round.run(&call, &cell, &semantic, state, &mut left).await;
+            let _ = round.run(&*call, &cell, &semantic, state, &mut left).await;
+            self.reread_doubtful(state, &call, &cell, &semantic);
             if round.is_complete() {
                 let functions = cell.read().await.len();
                 tracing::info!(functions, "discovery catalog complete again");
@@ -114,9 +122,63 @@ impl CatalogRefresh {
             }
         }
     }
+
+    /// Start [`Self::rereads`] if there is something to read and it does not run.
+    fn reread_doubtful<C, F>(
+        &'static self,
+        state: &mut State,
+        call: &Arc<C>,
+        cell: &CatalogCell,
+        semantic: &SemanticSearch,
+    ) where
+        C: Fn(&'static str, Value) -> F + Send + Sync + 'static,
+        F: Future<Output = Result<Value, Error>> + Send + 'static,
+    {
+        let runs = state.rereads.as_ref().is_some_and(|it| !it.is_finished());
+        if !runs && !state.next_doubtful().is_empty() {
+            let rereads = self.rereads(call.clone(), cell.clone(), semantic.clone());
+            state.rereads = Some(tokio::spawn(rereads).abort_handle());
+        }
+    }
+
+    /// Read the contracts in doubt, a few batches after each pause, until none
+    /// is left. What gets no answer stays in doubt.
+    async fn rereads<C, F>(&'static self, call: Arc<C>, cell: CatalogCell, semantic: SemanticSearch)
+    where
+        C: Fn(&'static str, Value) -> F + Send + Sync + 'static,
+        F: Future<Output = Result<Value, Error>> + Send + 'static,
+    {
+        loop {
+            tokio::time::sleep(DOUBT_PAUSE).await;
+            let mut state = self.state.lock().await;
+            let known = state.get_or_insert_default();
+            let unanswered = known.next_doubtful();
+            if unanswered.is_empty() {
+                // Under the lock: a round after this one starts them again.
+                known.rereads = None;
+                return;
+            }
+            let mut round = Round {
+                listed: Some(known.contracts.listed().to_vec()),
+                unanswered,
+                ..Round::default()
+            };
+            let previous = cell.read().await.clone();
+            if let Some(error) = round.ask(&*call, known, &previous).await {
+                tracing::debug!(%error, "some contracts were not read again");
+            }
+            // What is missing, and whether a retry waits, is as before.
+            let catalog = round.catalog(&previous);
+            activate_catalog(&cell, &semantic, catalog, cell.state()).await;
+        }
+    }
 }
 
 impl State {
+    fn next_doubtful(&self) -> Vec<(String, String)> {
+        self.contracts.next_doubtful(CATALOG_INFO_BATCH)
+    }
+
     fn missing(&self, listed: &[(String, String)]) -> usize {
         let missing = |pair: &&(String, String)| !self.answered.contains_key(*pair);
         listed.iter().filter(missing).count()
@@ -128,9 +190,10 @@ impl State {
 struct Round {
     /// `None` until the engine answered `functions::list`.
     listed: Option<Vec<(String, String)>>,
-    /// Listed functions whose contract the engine has not answered for.
+    /// Those whose contract is to be read and that got no answer yet.
     unanswered: Vec<(String, String)>,
-    /// The engine's answers, and previous contracts of unanswered functions.
+    /// The engine's answers in one pass, and the previous contracts of all
+    /// other listed functions.
     entries: HashMap<(String, String), Value>,
 }
 
@@ -154,11 +217,12 @@ impl Round {
     {
         let mut removed = false;
         if self.listed.is_none() {
+            let asked = Instant::now();
             let list = call("engine::functions::list", json!({}))
                 .await
                 .map_err(|error| error.to_string());
-            match list.and_then(|list| listed_functions(&list)) {
-                Ok(listed) => {
+            match list.and_then(|list| Ok((listed_functions(&list)?, list))) {
+                Ok((listed, list)) => {
                     let pairs: HashSet<_> = listed.iter().collect();
                     known.silent.retain(|pair, _| pairs.contains(pair));
                     known
@@ -178,8 +242,25 @@ impl Round {
                         Some(left) => removed = activate_catalog(cell, semantic, left, state).await,
                         None => cell.set_state(state),
                     }
-                    self.unanswered = listed.clone();
+                    // Before any contract is read: a worker that connects in
+                    // between then counts as a new one at the next change.
+                    let workers = match names_workers(&list) {
+                        true => call("engine::workers::list", json!({})).await,
+                        false => Ok(Value::Null),
+                    };
+                    let workers = workers.unwrap_or_else(|error| {
+                        tracing::debug!(%error, "no list of workers: every contract is read");
+                        Value::Null
+                    });
+                    let registrations = registrations(&list, &workers);
+                    known.contracts.list(&listed, registrations, asked);
+                    let changed = |pair: &&(String, String)| known.contracts.may_have_changed(pair);
+                    self.unanswered = listed.iter().filter(changed).cloned().collect();
                     self.listed = Some(listed);
+                    if self.unanswered.is_empty() {
+                        cell.set_state(CatalogState::default());
+                        return Ok(removed);
+                    }
                 }
                 Err(error) => {
                     tracing::warn!(%error, retries_left, "catalog list failed; the catalog stays");
@@ -198,9 +279,7 @@ impl Round {
         if self.unanswered.len() < before {
             *retries_left = RETRIES;
         }
-        // Meant: a changed function keeps its old contract until a retry reads
-        // the new one, since a search finds it by an old one and not by none.
-        self.keep(&previous);
+        let catalog = self.catalog(&previous);
         let listed = self.listed.as_deref().unwrap_or_default();
         let missing = known.missing(listed);
         if !self.unanswered.is_empty() {
@@ -215,7 +294,6 @@ impl Round {
                 "catalog incomplete: kept older contracts, missing functions are not searchable"
             );
         }
-        let catalog = catalog_from_entries(listed, &self.entries);
         // Nothing to search is a failure too, even if the engine refused some.
         let failed = !self.unanswered.is_empty()
             && (self.unanswered.len() == listed.len() || catalog.is_empty());
@@ -224,6 +302,9 @@ impl Round {
             failed,
             retried: *retries_left > 0 && !self.unanswered.is_empty(),
         };
+        // The catalog has them now, and a later pass takes them from there: by
+        // then a contract may have been read again.
+        self.entries.clear();
         let changed = activate_catalog(cell, semantic, catalog, state).await;
         if failed {
             return Err("catalog info failed for every function".into());
@@ -271,7 +352,8 @@ impl Round {
         // An engine that answers nothing for one timeout, from the start or from
         // some batch on, is asked for no more: later changes and the worker's
         // start wait for this pass. What it did not ask for is unanswered too.
-        let mut last_answer = Instant::now();
+        let started = Instant::now();
+        let mut last_answer = started;
         let give_up = Duration::from_millis(CATALOG_TIMEOUT_MS);
         loop {
             while batches.len() < CATALOG_INFO_IN_FLIGHT
@@ -281,7 +363,9 @@ impl Round {
                 let payload = json!({ "function_ids": ids, "namespace": namespace });
                 let response = call("engine::functions::info", payload);
                 for id in ids {
-                    *known.silent.entry((namespace.clone(), id)).or_default() += 1;
+                    let pair = (namespace.clone(), id);
+                    known.contracts.tried(&pair);
+                    *known.silent.entry(pair).or_default() += 1;
                 }
                 batches.spawn(async move { (namespace, response.await) });
             }
@@ -311,6 +395,9 @@ impl Round {
         // An entry's own error ("forbidden", "not_found") is an answer too.
         self.unanswered.retain(|pair| !answers.contains_key(pair));
         known.silent.retain(|pair, _| !answers.contains_key(pair));
+        for (pair, entry) in &answers {
+            known.contracts.answered(pair, entry, started);
+        }
         let gone = |entry: &Value| entry["error"] == "not_found";
         let answered = answers
             .iter()
@@ -320,21 +407,32 @@ impl Round {
         first_error
     }
 
-    /// Fill in the contracts `previous` has for unanswered functions.
+    /// The catalog of the answers and, for every other function, its contract in
+    /// `previous`.
+    fn catalog(&mut self, previous: &[ToolSchema]) -> Vec<ToolSchema> {
+        // Meant: a changed function keeps its old contract until a retry reads
+        // the new one, since a search finds it by an old one and not by none.
+        self.keep(previous);
+        catalog_from_entries(self.listed.as_deref().unwrap_or_default(), &self.entries)
+    }
+
+    /// Fill in the contracts `previous` has for functions without an answer.
     fn keep(&mut self, previous: &[ToolSchema]) {
         let mut rows: HashMap<&str, Vec<&ToolSchema>> = HashMap::new();
         for row in previous {
             rows.entry(&row.name).or_default().push(row);
         }
-        for pair in &self.unanswered {
+        for pair in self.listed.iter().flatten().chain(&self.unanswered) {
+            if self.entries.contains_key(pair) {
+                continue;
+            }
             let (namespace, id) = pair;
             let row = rows
                 .get(id.as_str())
                 .and_then(|rows| rows.iter().find(|row| row.namespaces.contains(namespace)));
             if let Some(row) = row {
-                self.entries.entry(pair.clone()).or_insert_with(
-                    || json!({ "description": row.description, "parameters": row.parameters }),
-                );
+                let entry = json!({ "description": row.description, "parameters": row.parameters });
+                self.entries.insert(pair.clone(), entry);
             }
         }
     }
@@ -361,3 +459,7 @@ fn still_listed(
 #[cfg(test)]
 #[path = "catalog_refresh_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "contract_reads_tests.rs"]
+mod contract_reads_tests;
