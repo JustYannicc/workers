@@ -158,7 +158,7 @@
         ]
       },
       "groups": {
-        "description": "Names its process groups: a server of `shell::servers::list` with one of them as `group` belongs to this command. Absent until its processes were found.",
+        "description": "Names its process groups: a server of `shell::servers::list` with one of them as `group` belongs to this command. Absent until its processes were found, which does not raise `rev`.",
         "items": {
           "type": "string"
         },
@@ -452,7 +452,7 @@
         ]
       },
       "groups": {
-        "description": "Names its process groups: a server of `shell::servers::list` with one of them as `group` belongs to this command. Absent until its processes were found.",
+        "description": "Names its process groups: a server of `shell::servers::list` with one of them as `group` belongs to this command. Absent until its processes were found, which does not raise `rev`.",
         "items": {
           "type": "string"
         },

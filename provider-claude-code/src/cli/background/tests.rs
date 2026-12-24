@@ -691,6 +691,8 @@ async fn stop_ends_a_real_shell_and_says_who_stopped_it() {
     });
     let key = iii_processes::group_key(pid as u32).unwrap();
     assert_eq!(listed["items"][0]["groups"], json!([key]));
+    // From here on, only what the stop tells.
+    record_calls(&w);
     let stop = || BackgroundStopRequest {
         session_id: "s1".into(),
         id: "bstop1".into(),
