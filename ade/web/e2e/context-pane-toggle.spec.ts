@@ -5,8 +5,8 @@ import { expect, test } from './context-tracking-stack'
  * chat-projects §1.3.4 / §1.3.6: the header's pane button, Mod+Alt+0 and the
  * palette's "Show context pane" / "Hide context pane" open AND close the
  * pane in each of its three forms, and the button's name follows:
- * - the overlay drawer beside a chat under 900px (the default workspace at
- *   1440, the chat beside the traces pane, D48; or a narrower window),
+ * - the overlay drawer beside a chat under 900px (the chat beside another
+ *   pane at 1440, D48; or a narrower window),
  * - the fixed column when the chat has room,
  * - the phone's right drawer.
  * The review of round 1 found the drawer's second press did nothing.
@@ -92,7 +92,7 @@ test('the context pane opens and closes as a drawer, a column and on a phone', a
   const { aside, button, cycle, palette } = pane(page)
   await expect(button).toBeVisible()
 
-  // The drawer: at 1440 beside the traces pane, else in a narrower window.
+  // The drawer: at 1440 beside another pane, else in a narrower window.
   const startedAsDrawer = (await aside.getAttribute('data-drawer')) !== null
   if (!startedAsDrawer) await page.setViewportSize({ width: 1000, height: 900 })
   await expect(aside).toHaveAttribute('data-drawer', 'closed')

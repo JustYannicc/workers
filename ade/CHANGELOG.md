@@ -4,6 +4,9 @@
 
 ### Changed
 
+- **A new workspace opens with the chat alone.** Traces no longer opens beside it by itself; it is
+  still in the pane menus and the command palette. A saved layout stays as it is. A
+  console whose layout was never changed has none saved, so it opens with the chat alone too.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP

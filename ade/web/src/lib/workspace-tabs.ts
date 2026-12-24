@@ -670,14 +670,15 @@ function isValidTab(v: unknown): v is WorkspaceTab {
   )
 }
 
-/** A fresh workspace: the classic chat-beside-traces layout, one tab. */
+/** A fresh workspace: one tab with the chat alone. */
 export function defaultTabs(): WorkspaceTab[] {
-  return [{ id: 'tab-home', columns: 2, screens: [CHAT_SCREEN, 'traces'] }]
+  return [{ id: 'tab-home', columns: 1, screens: [CHAT_SCREEN] }]
 }
 
 /**
- * The classic chat-beside-traces tab — the one the strip lands on when no
- * active pointer is recorded (or the recorded one no longer exists).
+ * The classic chat-beside-traces tab, which a fresh workspace had before the
+ * chat came alone: in a saved layout with no active pointer (or one whose tab
+ * no longer exists) the strip lands on it.
  */
 export function isDefaultLayoutTab(tab: WorkspaceTab): boolean {
   return tab.screens[0] === CHAT_SCREEN && tab.screens[1] === 'traces'
