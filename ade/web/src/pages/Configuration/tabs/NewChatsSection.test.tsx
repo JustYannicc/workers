@@ -198,5 +198,5 @@ it('says what the harness refused, and shows what was there', async () => {
   mocks.set.mockRejectedValueOnce({ code: 'bad_setting', message: 'No' })
   await click('[aria-label="Reset model"]')
   expect(get('[role="alert"]').textContent).toBe('Not saved: No')
-  expect(get(TRIGGER).textContent).toContain('SOL')
+  expect(get(TRIGGER).textContent).toContain('Sol')
 })
