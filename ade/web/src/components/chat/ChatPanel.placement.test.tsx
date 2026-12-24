@@ -97,7 +97,7 @@ afterEach(async () => {
 it('says in the open chat that it sleeps, and wakes it from there', async () => {
   await render([chat('a', { snoozed: { at: 1 } }), chat('b')], 'a')
   expect(host.querySelector('main')?.textContent).toBe('Snoozed·Wake now')
-  await act(async () => host.querySelector('main button')?.click())
+  await act(async () => host.querySelector<HTMLElement>('main button')?.click())
   expect(set).toHaveBeenCalledExactlyOnceWith('a', null)
   // Awake as soon as it asks for something, whatever the engine says yet.
   const listNeedsYou = async () => new Map([['a', 'approval']])

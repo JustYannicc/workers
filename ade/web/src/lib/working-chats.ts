@@ -67,7 +67,7 @@ const isTyped = (message: Message): boolean =>
 
 /** The person's last message that is loaded, else when this turn began. */
 function lastSentAt(chat: Conversation): number | undefined {
-  const message = chat.messages.findLast(isTyped)
+  const message = chat.messages.filter(isTyped).at(-1)
   const began =
     chat.statusSince?.status === 'working' ? chat.statusSince.since : undefined
   return message ? message.createdAt : began
