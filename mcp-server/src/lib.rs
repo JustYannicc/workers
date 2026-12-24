@@ -16,11 +16,14 @@
 //!   * [`gateway`]: the gateway tools (`iii_call`, `iii_secret_store`,
 //!     `iii_observe`, ...).
 //!   * [`directory_bridge`]: agent profiles and skills from iii-directory.
+//!   * [`chats`]: the MCP endpoint for the chats iii starts, on a loopback
+//!     listener of its own.
 //!   * [`rbac_guard`]: refuses to start unless behind rbac-proxy.
 //!   * [`sessions`]: Streamable HTTP sessions and their observers.
 //!   * [`manifest`]: the `--manifest` payload.
 
 pub mod bus;
+pub mod chats;
 pub mod config;
 pub mod directory_bridge;
 pub mod engine;
