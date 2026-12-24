@@ -305,6 +305,9 @@ impl Worker {
             if id == "github::pr::update-branch" {
                 least.insert("head_sha".into(), json!(SHA));
             }
+            if id == "github::comment::reactions" {
+                least.insert("node_ids".into(), json!(["x"]));
+            }
             found.push(Takes {
                 id: id.clone(),
                 least,
@@ -608,6 +611,8 @@ async fn no_text_of_a_call_sends_the_real_gh_to_another_host() {
             "github::pr::ready" => full["number"] = json!(DRAFT),
             // Nobody is asked and let off in one call.
             "github::pr::reviewers" => full["remove"] = json!(["y"]),
+            // What that server's comments say is x.
+            "github::comment::edit" => full["body"] = json!("y"),
             "github::pr::revert" => full["number"] = json!(MERGED),
             _ => {}
         }

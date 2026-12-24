@@ -650,6 +650,8 @@ merging or committing a change to a workflow file also needs `workflow`
 | `github::pr::merge`, `github::pr::disable-auto-merge`, `github::pr::revert` | `repo`, and `workflow` when the change touches a workflow | Contents and Pull requests: write; Workflows: write when it touches one |
 | `github::branch::create`, `github::commit::create` | the same | Contents: write; Workflows: write when it touches one |
 | `github::pr::close`, `github::pr::reopen`, `github::pr::ready`, `github::pr::draft`, `github::pr::reviewers`, `github::pr::edit`, `github::pr::resolve`, `github::pr::leave-queue` | `repo` (`public_repo` for public ones) | Pull requests: write |
+| `github::comment::edit`, `github::comment::delete`, `github::comment::react` | the same | Issues or Pull requests: write, by where the comment is |
+| `github::comment::read`, `github::comment::reactions` | `repo` for private repositories, none for public ones | Issues and Pull requests: read |
 | `github::pr::update-branch` | the same, and `workflow` when what arrives touches a workflow | Contents and Pull requests: write |
 | `github::run::rerun` | `repo` | Actions: write |
 
@@ -730,6 +732,39 @@ message says so.
 `github::pr::merge` takes `commit_title` and `commit_body` for the commit that a
 merge or a squash makes. A rebase makes none, and refuses them with
 `invalid_message`.
+
+## Comments and reactions
+
+`github::item` and `github::pr::files` give each comment and each review a
+`node_id`, and `can_edit` and `can_delete` to those that the signed-in person
+wrote and may change. The item itself has a `node_id` too, for reactions.
+
+| Function | Asks | Does |
+|---|---|---|
+| `github::comment::read` | `{ repo, number, node_id }` | Read-only. One comment or review with all of its text |
+| `github::comment::edit` | `{ repo, number, node_id, was, body }` | Changes the text of one's own comment, on the conversation or on the code, or of one's own review. `was` is all of the text it has |
+| `github::comment::delete` | `{ repo, number, node_id, was }` | Deletes one's own comment for good, and answers its text. GitHub deletes no review that was sent (`unsupported`) |
+| `github::comment::react` | `{ repo, number, node_id, reaction, on }` | Gives a reaction or takes it back: `thumbs_up`, `thumbs_down`, `laugh`, `hooray`, `confused`, `heart`, `rocket`, `eyes` |
+| `github::comment::reactions` | `{ repo, node_ids, fresh? }` | Read-only. How many of each there are, and which are one's own (`mine`), for 50 things at most. What was deleted meanwhile, or can't be read, is in `gone` and never one without reactions |
+
+GitHub lets anybody who can write in a repository change what others said there.
+These functions don't: `not_yours`. A `node_id` says by itself what it is of, so
+each write looks first whether that is the repository and the number of the
+call, which is what a person reads before they approve it.
+
+**The text that was read.** Nobody can tell from an id which comment it is, so
+an edit and a delete carry its text in `was`, and are refused with `changed` when
+it says something else: it was edited meanwhile, or it is another one. An edit
+replaces all of a text. `github::item` cuts a long one and says `cut: true`;
+sending that back would delete the rest, so the start alone is refused too, and
+`github::comment::read` gives the whole. To delete a comment its start is enough.
+How lines end makes no difference. What changes between the look and the write, a
+moment, is not seen: GitHub has no condition for it.
+
+Reactions are read apart because their price grows with the comments. GitHub
+counts a list for every one of them: in `github::item`, with up to 3,000
+comments, that would be some 30 points in place of one. Ask for those that are
+on the screen.
 
 ## The reads behind the native UI
 

@@ -241,10 +241,18 @@ pub(crate) fn resolve_mutation(resolved: bool) -> String {
 
 /// An id says by itself what it is of. The call names a repository and a
 /// number for whoever approves it, so they have to be the ones.
-pub(crate) fn is_of(found: &Value, of: &Value, number: u64) -> bool {
-    let named = |v: &Value| v["nameWithOwner"].as_str().map(str::to_lowercase);
-    let repo = named(&found["repository"]);
-    repo.is_some() && repo == named(&of["repository"]) && of["number"] == number
+fn is_of(found: &Value, of: &Value, number: u64) -> bool {
+    same_repo(found, of) && of["number"] == number
+}
+
+/// Whether both are in one repository. GitHub names it as it is called now,
+/// also when the call used an older name.
+pub(crate) fn same_repo(one: &Value, other: &Value) -> bool {
+    let named = |v: &Value| {
+        let name = v["repository"]["nameWithOwner"].as_str();
+        name.map(str::to_lowercase)
+    };
+    named(one).is_some() && named(one) == named(other)
 }
 
 pub(crate) async fn resolve(cfg: &Config, r: &ResolveRequest) -> Result<TextResponse, Error> {

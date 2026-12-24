@@ -122,7 +122,7 @@ an address: another host is refused unless a person listed it in
   with code `gh_not_found` (functions still register without it).
 - Mutations (create/edit/merge/revert/comment/reply/review/dismiss-review/
   viewed/disable-auto-merge/close/reopen/ready/draft/update-branch/reviewers/
-  leave-queue/resolve/rerun/cancel/workflow run/release
+  leave-queue/resolve/comment edit/delete/react/rerun/cancel/workflow run/release
   create/branch create/commit create) and both escape hatches are approval-gated by
   default;
   the read-only surface is allowed (see iii-permissions.yaml).
@@ -170,6 +170,9 @@ an address: another host is refused unless a person listed it in
   comment's id; returns the new comment's URL.
 - `github::issue::*` — list, view, create, edit (people, labels, milestone),
   comment, close, reopen.
+- `github::comment::*` — edit and delete one's own comments, react, and read
+  one comment or the reactions, by the `node_id` that `github::item` gives.
+  `was` is the text it has now: of one that is `cut`, read the whole first.
 - `github::repo::*` — view, list, recent, overview, choices (its labels,
   people and milestones).
 - `github::run::*` — list, view, rerun, cancel, failed-log (Actions runs).

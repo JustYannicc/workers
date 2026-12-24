@@ -1,0 +1,46 @@
+//! Registers the reads for working on one pull request or issue.
+
+use iii_sdk::IIIClient;
+
+use super::reactions::{self, ReactionsRequest, ReactionsResponse};
+use super::register;
+use crate::configuration::ConfigCell;
+use crate::functions::comments::{self, ReadRequest, ReadResponse};
+use crate::functions::{FunctionSpec, spec};
+
+/// Keep in lockstep with [`catalog`].
+pub(super) fn register_all(iii: &IIIClient, cell: &ConfigCell) {
+    register(
+        iii,
+        cell,
+        comments::READ_ID,
+        comments::READ_DESC,
+        |c, r| async move { comments::read(&c, &r).await },
+    );
+    register(
+        iii,
+        cell,
+        reactions::REACTIONS_ID,
+        reactions::REACTIONS_DESC,
+        |c, r| async move { reactions::reactions(&c, &r).await },
+    );
+}
+
+pub(super) fn catalog() -> Vec<FunctionSpec> {
+    vec![
+        spec::<ReadRequest, ReadResponse>(comments::READ_ID, comments::READ_DESC),
+        spec::<ReactionsRequest, ReactionsResponse>(
+            reactions::REACTIONS_ID,
+            reactions::REACTIONS_DESC,
+        ),
+    ]
+}
+
+pub(super) fn documents() -> Vec<(&'static str, String)> {
+    vec![("reactions", reactions::query(2))]
+}
+
+/// Something was written: what is kept is no longer new.
+pub(super) fn forget() {
+    reactions::KEPT.forget();
+}

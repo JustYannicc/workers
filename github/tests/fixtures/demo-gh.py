@@ -551,8 +551,7 @@ class Graph:
                 author = t['commit']['author']
                 t['commit'] = {**t['commit'], 'author': {'name': author['name'], 'user': self.person(author['user']) if author['user'] else None}}
             if 'fullDatabaseId' in t:
-                kind = 'pull' if i['kind'] == 'pr' else 'issues'
-                t['url'] = f"https://github.com/acme/{i['repo']}/{kind}/{i['number']}#issuecomment-{t['fullDatabaseId']}"
+                t.update(demo_work.of_comment(self, i, t, t['__typename']))
             if isinstance(t.get('closer'), str):
                 t['closer'] = self.item(self.tie(t['closer']))
             if isinstance(t.get('source'), str):
@@ -599,7 +598,7 @@ class Graph:
         oid = i['sha'] + '0' * (40 - len(i['sha']))
         threads = []
         for t in i['threads']:
-            comments = [{'isMinimized': False, 'minimizedReason': None, **c, 'author': self.person(c['author'])} for c in t['comments']]
+            comments = [{'isMinimized': False, 'minimizedReason': None, **c, 'author': self.person(c['author']), **demo_work.of_comment(self, i, c, 'PullRequestReviewComment')} for c in t['comments']]
             threads.append({**t, 'id': demo_work.thread_id(i, t), 'comments': [{**c, 'replyTo': comments[0] if n else None} for n, c in enumerate(comments)]})
         # GitHub works it out once somebody asks: `unsettled` more times it does not know.
         unknown = i['state'] != 'OPEN' or self.s.get('unsettled', 0) > 0
@@ -796,7 +795,7 @@ def parse(text):
 
 
 CONNECTION = {'nodes', 'edges', 'totalCount', 'pageInfo', 'issueCount', 'checkRunCountsByState', 'statusContextCountsByState'}
-KINDS = {'Actor': {'User', 'Bot'}}
+KINDS = {'Actor': {'User', 'Bot'}, 'Reactable': {'IssueComment', 'PullRequestReview', 'PullRequestReviewComment', 'Issue', 'PullRequest'}}
 
 
 def points(query, variables):

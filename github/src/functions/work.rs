@@ -1,8 +1,9 @@
 //! Registers what a page needs to work on one pull request or issue: the
-//! writes of [`super::pulls`] and [`super::people`].
+//! writes of [`super::pulls`], [`super::people`] and [`super::comments`].
 
 use iii_sdk::IIIClient;
 
+use super::comments::{self, DeleteRequest, DeleteResponse, ReactRequest};
 use super::people::{self, ReviewersRequest, ReviewersResponse};
 use super::pr::{EDIT_DESC, EDIT_ID, EditRequest, edit_args};
 use super::pulls::{self, PullRequest, ResolveRequest, TurnRequest, UpdateRequest};
@@ -94,6 +95,30 @@ pub(super) fn register(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitt
         },
         |cfg, r| async move { pulls::resolve(&cfg, &r).await },
     );
+    register_write(
+        iii,
+        cell,
+        emitter,
+        (comments::EDIT_ID, comments::EDIT_DESC),
+        |r: &comments::EditRequest| heard(r.number, "edit a comment", &r.repo),
+        |cfg, r| async move { comments::edit(&cfg, &r).await },
+    );
+    register_write(
+        iii,
+        cell,
+        emitter,
+        (comments::DELETE_ID, comments::DELETE_DESC),
+        |r: &DeleteRequest| heard(r.number, "delete a comment", &r.repo),
+        |cfg, r| async move { comments::delete(&cfg, &r).await },
+    );
+    register_write(
+        iii,
+        cell,
+        emitter,
+        (comments::REACT_ID, comments::REACT_DESC),
+        |r: &ReactRequest| heard(r.number, "react", &r.repo),
+        |cfg, r| async move { comments::react(&cfg, &r).await },
+    );
 }
 
 /// `github::pr::edit` stands where it always did.
@@ -107,6 +132,9 @@ pub(super) fn catalog() -> Vec<FunctionSpec> {
         spec::<ReviewersRequest, ReviewersResponse>(people::REVIEWERS_ID, people::REVIEWERS_DESC),
         spec::<PullRequest, TextResponse>(pulls::LEAVE_ID, pulls::LEAVE_DESC),
         spec::<ResolveRequest, TextResponse>(pulls::RESOLVE_ID, pulls::RESOLVE_DESC),
+        spec::<comments::EditRequest, TextResponse>(comments::EDIT_ID, comments::EDIT_DESC),
+        spec::<DeleteRequest, DeleteResponse>(comments::DELETE_ID, comments::DELETE_DESC),
+        spec::<ReactRequest, TextResponse>(comments::REACT_ID, comments::REACT_DESC),
     ]
 }
 
@@ -119,5 +147,14 @@ pub(crate) fn documents() -> Vec<(&'static str, String)> {
         ("thread", pulls::THREAD_QUERY.into()),
         ("resolve", pulls::resolve_mutation(true)),
         ("unresolve", pulls::resolve_mutation(false)),
+        ("comment", comments::COMMENT_QUERY.into()),
+        ("reacted", comments::REACTED_QUERY.into()),
+        ("edit comment", comments::EDITS[0].1.into()),
+        ("edit review", comments::EDITS[1].1.into()),
+        ("edit line comment", comments::EDITS[2].1.into()),
+        ("delete comment", comments::DELETES[0].1.into()),
+        ("delete line comment", comments::DELETES[1].1.into()),
+        ("react", comments::react_mutation(true)),
+        ("react back", comments::react_mutation(false)),
     ]
 }

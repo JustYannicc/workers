@@ -92,6 +92,9 @@ pub struct ItemResponse {
     pub late: Option<Problem>,
     /// Ask again after this many milliseconds, when nothing runs.
     pub refresh_ms: u64,
+    /// Itself, for github::comment::react and github::comment::reactions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub node_id: Option<String>,
     /// What the lists say about it.
     pub card: Card,
     /// Its text (markdown), as its author wrote it, 20,000 characters at most.
@@ -231,6 +234,17 @@ pub struct Entry {
     /// The comment's id, or the review's (for github::pr::dismiss-review).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<u64>,
+    /// The same comment or review, for github::comment::edit, delete, react
+    /// and reactions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub node_id: Option<String>,
+    /// The signed-in person wrote it, and may change its text. That takes all of
+    /// it: when it is `cut`, github::comment::read has the whole.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub can_edit: bool,
+    /// They wrote it, and may delete it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub can_delete: bool,
     /// Markdown, as its author wrote it, 20,000 characters at most.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
@@ -297,6 +311,17 @@ pub struct Thread {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct ThreadComment {
     pub id: u64,
+    /// The same comment, for github::comment::edit, delete, react and
+    /// reactions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub node_id: Option<String>,
+    /// The signed-in person wrote it, and may change its text. That takes all of
+    /// it: when it is `cut`, github::comment::read has the whole.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub can_edit: bool,
+    /// They wrote it, and may delete it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub can_delete: bool,
     pub who: Person,
     pub at: String,
     /// Markdown, as its author wrote it, 20,000 characters at most.
@@ -316,8 +341,8 @@ pub(crate) fn threads_of(comments: usize) -> String {
 fragment Threads on PullRequestReviewThreadConnection {{ nodes {{
   id isResolved isOutdated path line startLine originalLine diffSide
   comments(first: {comments}) {{ totalCount nodes {{
-    fullDatabaseId author {{ ...Who }} body createdAt diffHunk pullRequestReview {{ fullDatabaseId }}
-    isMinimized minimizedReason
+    id fullDatabaseId author {{ ...Who }} body createdAt diffHunk pullRequestReview {{ fullDatabaseId }}
+    isMinimized minimizedReason viewerDidAuthor viewerCanUpdate viewerCanDelete
   }} }}
 }} }}"
     )
@@ -325,7 +350,7 @@ fragment Threads on PullRequestReviewThreadConnection {{ nodes {{
 
 const TALK: &str = "pageInfo { hasPreviousPage } edges { cursor node {
       __typename
-      ... on IssueComment { fullDatabaseId url author { ...Who } body createdAt isMinimized minimizedReason }
+      ... on IssueComment { id fullDatabaseId url author { ...Who } body createdAt isMinimized minimizedReason viewerDidAuthor viewerCanUpdate viewerCanDelete }
       ... on AssignedEvent { createdAt actor { ...Who } assignee { ... on User { __typename login name } ... on Bot { __typename login } } }
       ... on UnassignedEvent { createdAt actor { ...Who } assignee { ... on User { __typename login name } ... on Bot { __typename login } } }
       ... on MilestonedEvent { createdAt actor { ...Who } milestoneTitle }
@@ -335,7 +360,7 @@ const TALK: &str = "pageInfo { hasPreviousPage } edges { cursor node {
       ... on CrossReferencedEvent { createdAt actor { ...Who } source { __typename ... on PullRequest { ...Tied } ... on Issue { number title issueState: state repository { nameWithOwner } } } }";
 
 const PULL_TALK: &str = "
-      ... on PullRequestReview { fullDatabaseId url author { ...Who } body submittedAt createdAt state isMinimized minimizedReason }
+      ... on PullRequestReview { id fullDatabaseId url author { ...Who } body submittedAt createdAt state isMinimized minimizedReason viewerDidAuthor viewerCanUpdate }
       ... on PullRequestCommit { commit { abbreviatedOid messageHeadline committedDate author { name user { login name } } } }
       ... on HeadRefForcePushedEvent { createdAt actor { ...Who } afterCommit { abbreviatedOid messageHeadline } }
       ... on ReviewRequestedEvent { createdAt actor { ...Who } requestedReviewer { ... on User { __typename login name } ... on Bot { __typename login } ... on Team { __typename team: name } } }
@@ -394,6 +419,14 @@ fn start(s: &str, most: usize) -> (String, bool) {
         Some((i, _)) => (s[..i].to_string(), true),
         None => (s.to_string(), false),
     }
+}
+
+/// What a read gives of a text that it cuts: the start that one alone has room
+/// for, and the one that is left of it in a crowded answer.
+pub(crate) fn starts(text: &str) -> Vec<String> {
+    let all = [BODY_CHARS, START_CHARS].map(|most| start(text, most));
+    let cut = all.into_iter().filter(|(_, cut)| *cut);
+    cut.map(|(part, _)| part).collect()
 }
 
 fn chars(text: &str) -> usize {
@@ -467,6 +500,12 @@ fn tie(node: &Value) -> Option<Tie> {
     })
 }
 
+/// Whether the person wrote it and GitHub lets them do this to it. To what
+/// others wrote these functions do nothing, whatever GitHub allows.
+fn own(node: &Value, may: &str) -> bool {
+    node["viewerDidAuthor"] == true && node[may] == true
+}
+
 /// The threads, each with the id of the review that opened it.
 pub(crate) fn threads(connection: &Value) -> Vec<(Option<u64>, Thread)> {
     nodes(connection)
@@ -496,6 +535,9 @@ pub(crate) fn threads(connection: &Value) -> Vec<(Option<u64>, Thread)> {
                             let (said, cut) = body(&c["body"]);
                             Some(ThreadComment {
                                 id: id(&c["fullDatabaseId"])?,
+                                node_id: some(&c["id"]),
+                                can_edit: own(c, "viewerCanUpdate"),
+                                can_delete: own(c, "viewerCanDelete"),
                                 who: Person::read(&c["author"]),
                                 at: text(&c["createdAt"]),
                                 body: said,
@@ -526,6 +568,9 @@ fn entry(node: &Value) -> Option<Entry> {
             &node["author"]
         }),
         id: id(&node["fullDatabaseId"]),
+        node_id: some(&node["id"]),
+        can_edit: own(node, "viewerCanUpdate"),
+        can_delete: own(node, "viewerCanDelete"),
         body: None,
         cut: false,
         url: some(&node["url"]),
@@ -766,6 +811,7 @@ pub(crate) fn assess(data: &Value) -> Option<ItemResponse> {
     let rate = Rate::read(data);
     Some(ItemResponse {
         viewer,
+        node_id: some(&node["id"]),
         host: facts::host_of(&data["viewer"]),
         read_at: String::new(),
         late: None,

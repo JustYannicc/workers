@@ -16,7 +16,9 @@ pub(crate) mod limit;
 pub mod media;
 pub mod overview;
 pub mod pending;
+pub mod reactions;
 pub(crate) mod who;
+mod work;
 
 use std::future::Future;
 use std::sync::Arc;
@@ -40,6 +42,7 @@ pub(crate) fn forget() {
     overview::CHOICES.forget();
     item::KEPT.forget();
     files::KEPT.forget();
+    work::forget();
     crate::items::forget();
 }
 
@@ -149,11 +152,12 @@ pub fn register_all(iii: &IIIClient, cell: &ConfigCell) {
         media::MEDIA_DESC,
         |c, r| async move { media::media(&c, &r).await },
     );
+    work::register_all(iii, cell);
 }
 
 /// The wire surface of the reads, in registration order.
 pub fn catalog() -> Vec<FunctionSpec> {
-    vec![
+    let mut all = vec![
         spec::<pending::PendingRequest, pending::PendingResponse>(
             pending::PENDING_ID,
             pending::PENDING_DESC,
@@ -189,7 +193,9 @@ pub fn catalog() -> Vec<FunctionSpec> {
             artifacts::ARTIFACT_DESC,
         ),
         spec::<media::MediaRequest, media::MediaResponse>(media::MEDIA_ID, media::MEDIA_DESC),
-    ]
+    ];
+    all.extend(work::catalog());
+    all
 }
 
 /// The GraphQL documents, for a test against GitHub's schema.
@@ -253,6 +259,7 @@ pub fn documents() -> Vec<(&'static str, String)> {
         ),
     ];
     all.extend(crate::functions::work::documents());
+    all.extend(work::documents());
     all.extend(crate::items::documents());
     all
 }

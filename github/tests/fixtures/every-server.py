@@ -34,7 +34,7 @@ VALUES = {
     "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "viewerPermission": "ADMIN",
     "conclusion": "SUCCESS", "status": "COMPLETED", "hasIssuesEnabled": True,
     "oid": SHA, "number": 1, "databaseId": 1, "line": 1, "originalLine": 1, "additions": 1, "deletions": 1,
-    "changedFiles": 1, "size": 1, "diskUsage": 1, "url": "https://ghe.example/x",
+    "changedFiles": 1, "size": 1, "diskUsage": 1, "url": "https://ghe.example/x/pull/1", "viewerDidAuthor": True,
 }
 LISTS = {"nodes", "edges", "fields", "enumValues", "inputFields", "issueTemplates",
          "pullRequestTemplates", "reactionGroups"}

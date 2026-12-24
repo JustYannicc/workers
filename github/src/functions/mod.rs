@@ -4,6 +4,7 @@
 
 pub mod actions;
 pub mod attention;
+pub mod comments;
 pub mod commits;
 pub mod info;
 pub mod issue;

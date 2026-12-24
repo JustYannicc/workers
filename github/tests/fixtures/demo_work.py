@@ -41,11 +41,77 @@ def node(graph, node_id):
     """What an id is of, or nothing."""
     for item, thread in threads(graph, node_id):
         return {**thread, '__typename': 'PullRequestReviewThread', 'id': node_id, 'pullRequest': graph.item(item)}
+    for its_id, item, _, row in comments(graph):
+        if its_id == node_id:
+            kind = row.get('__typename', 'PullRequestReviewComment')
+            return {'body': row['body'], 'repository': graph.repo(item['repo']), **of_comment(graph, item, row, kind)}
     for item in graph.s['items']:
         found = graph.item(item)
         if found['id'] == node_id:
-            return found
+            return {**found, 'reactionGroups': reacted(graph, node_id)}
     return None
+
+
+def comments(graph):
+    """Each comment and review with its id and the item it is in, the list that has it, and what it is."""
+    for item in graph.s['items']:
+        for row in item['talk']:
+            if 'fullDatabaseId' in row:
+                review = row['__typename'] == 'PullRequestReview'
+                yield ('PRR_' if review else 'IC_') + row['fullDatabaseId'], item, item['talk'], row
+        for thread in item.get('threads', []):
+            for row in thread['comments']:
+                yield 'PRRC_' + row['fullDatabaseId'], item, thread['comments'], row
+
+
+REACTIONS = ('THUMBS_UP', 'THUMBS_DOWN', 'LAUGH', 'HOORAY', 'CONFUSED', 'HEART', 'ROCKET', 'EYES')
+
+
+def reacted(graph, node_id):
+    given = graph.s.get('reactions', {}).get(node_id, {})
+    return [{'content': c, 'viewerHasReacted': graph.s['login'] in given.get(c, []), 'reactors': {'totalCount': len(given.get(c, []))}} for c in REACTIONS]
+
+
+def of_comment(graph, item, row, kind):
+    """What GitHub says of a comment besides its words."""
+    prefix, place = {'IssueComment': ('IC_', 'issuecomment-'), 'PullRequestReview': ('PRR_', 'issuecomment-'),
+                     'PullRequestReviewComment': ('PRRC_', 'discussion_r')}[kind]
+    node_id, author = prefix + row['fullDatabaseId'], row['author']
+    mine = (author if isinstance(author, str) else author['login']) == graph.s['login']
+    return {'__typename': kind, 'id': node_id, 'url': f"{url_of(item)}#{place}{row['fullDatabaseId']}", 'viewerDidAuthor': mine,
+            # Who can write in a repository may change what others said there.
+            'viewerCanUpdate': True, 'viewerCanDelete': kind != 'PullRequestReview', 'reactionGroups': reacted(graph, node_id)}
+
+
+def edit_comment(key):
+    def write(graph, now, given):
+        for node_id, item, _, row in comments(graph):
+            if node_id == given[key]:
+                if not given['body'].strip():
+                    raise Refused('UNPROCESSABLE', 'Body cannot be blank')
+                row['body'] = given['body']
+        return {'clientMutationId': None}
+    return write
+
+
+def delete_comment(graph, now, given):
+    for node_id, item, rows, row in list(comments(graph)):
+        if node_id == given['id']:
+            rows.remove(row)
+            # A thread goes with its last comment.
+            item['threads'] = [t for t in item.get('threads', []) if t['comments']]
+    return {'clientMutationId': None}
+
+
+def react(on):
+    def write(graph, now, given):
+        who = graph.s.setdefault('reactions', {}).setdefault(given['subjectId'], {}).setdefault(given['content'], [])
+        if on:
+            who.append(graph.s['login'])
+        else:
+            who.remove(graph.s['login'])
+        return {'clientMutationId': None}
+    return write
 
 
 def turn_thread(resolved):
@@ -67,6 +133,13 @@ WRITES = {
     'resolveReviewThread': turn_thread(True),
     'unresolveReviewThread': turn_thread(False),
     'dequeuePullRequest': dequeue,
+    'updateIssueComment': edit_comment('id'),
+    'updatePullRequestReview': edit_comment('pullRequestReviewId'),
+    'updatePullRequestReviewComment': edit_comment('pullRequestReviewCommentId'),
+    'deleteIssueComment': delete_comment,
+    'deletePullRequestReviewComment': delete_comment,
+    'addReaction': react(True),
+    'removeReaction': react(False),
 }
 
 
