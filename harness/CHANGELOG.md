@@ -54,8 +54,8 @@
   noticed the stop only when everything had answered. Now a stop does not wait
   for a lock that is taken: it is written down when the lock is free, and a turn
   that prepares stops waiting for its hooks. Sessions without a running turn are
-  still dealt with before the answer, and deleting a session still waits for the
-  confirmation.
+  still dealt with before the answer, a stop that is answered early outlives a
+  restart, and deleting a session still waits for the confirmation.
 - **A send no longer asks the engine for its function list.** Every send looked
   there for the directory worker, to find a stored default prompt, and waited for
   the answer: a second on a busy engine. The harness's own copy of the registry

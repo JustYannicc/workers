@@ -4940,6 +4940,60 @@ mod after_a_stop {
         written.await.expect("the stop goes on by itself");
     }
 
+    // Prevents: a Stop the person was told of being lost, because the harness
+    // started again before it was written on the turn.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_restart_finishes_a_stop_that_was_answered_early() {
+        let stack = running().await;
+        let _step = stack.deps.locks.guard("s").await;
+        assert!(stop(&stack).await);
+        let read = || async {
+            let read = crate::state::get_turn_unhydrated(&stack.deps.iii, "s", 1_000);
+            read.await.unwrap().unwrap()
+        };
+        assert!(!read().await.abort);
+
+        // The next process knows only what is stored. It has one turn it cannot
+        // read, which must not cost the others their stop.
+        let unreadable = json!({ "session_id": "broken", "turn_id": "t-broken", "asked_at": 1 });
+        crate::state::state_set(&stack.deps.iii, stop::SCOPE, "broken", unreadable, 1_000)
+            .await
+            .unwrap();
+        stack.data.lock().unwrap().state.insert(
+            (crate::state::TURN_SCOPE.into(), "broken".into()),
+            json!("no turn"),
+        );
+        let next = Deps {
+            locks: Default::default(),
+            cancels: Default::default(),
+            ..stack.deps.clone()
+        };
+        let notes = stop::flag_cut_at_boot(&next).await;
+        assert_eq!(notes.len(), 2);
+        let flagged = read().await;
+        assert!(flagged.abort && flagged.stopped_at.is_some());
+        stop::finish_cut(&next, notes).await;
+        // The one it could not read keeps its note.
+        assert_eq!(stop::flag_cut_at_boot(&next).await.len(), 1);
+    }
+
+    // Prevents: a note that was left over stopping a later turn.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_note_is_about_one_turn() {
+        let stack = running().await;
+        let note = json!({ "session_id": "s", "turn_id": "t-before", "asked_at": 1 });
+        crate::state::state_set(&stack.deps.iii, stop::SCOPE, "s", note, 1_000)
+            .await
+            .unwrap();
+
+        let notes = stop::flag_cut_at_boot(&stack.deps).await;
+        stop::finish_cut(&stack.deps, notes).await;
+
+        let turn = crate::state::get_turn_unhydrated(&stack.deps.iii, "s", 1_000);
+        assert!(!turn.await.unwrap().unwrap().abort);
+        assert!(stop::flag_cut_at_boot(&stack.deps).await.is_empty());
+    }
+
     /// A stop that was asked for at `asked_at` and only now looks at the turn.
     async fn stop_from(stack: &Stack, asked_at: i64) -> bool {
         let req = StopRequest {
