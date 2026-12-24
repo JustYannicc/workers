@@ -1,0 +1,363 @@
+import { describe, expect, it } from 'vitest'
+import type { Attachment } from '@/types/chat'
+import { type ComposerContent, standsIn } from './composer-lacks'
+import {
+  changeMessages,
+  type MessageChange,
+  type MessageRecord,
+  type MessageStep,
+  messagesOnTheirWay,
+  messagesToAsk,
+  SETTLED_KEPT,
+} from './message-record'
+
+const file = (id: string, name = 'plan.txt'): Attachment => ({
+  id,
+  name,
+  size: 3,
+  type: 'text/plain',
+  file: new File(['abc'], name),
+})
+const names = (files: readonly Attachment[]) => files.map((f) => f.name)
+const ids = (rows: readonly { id: string }[]) => rows.map((r) => r.id)
+
+type Without<T> = T extends { composer: ComposerContent }
+  ? Omit<T, 'composer'>
+  : T
+
+/** A chat with its composer, which takes what each step says. */
+function chat() {
+  let records: readonly MessageRecord[] = []
+  let last: MessageStep = { records, returned: [], arrivedAfterAll: [] }
+  const c = {
+    text: '',
+    files: [] as Attachment[],
+    get records() {
+      return records
+    },
+    get last() {
+      return last
+    },
+    state: (id: string) => records.find((r) => r.id === id)?.state,
+    does: (change: Without<MessageChange>) => {
+      last = changeMessages(records, {
+        ...change,
+        composer: { text: c.text, attachments: c.files },
+      } as MessageChange)
+      records = last.records
+      if (last.composer) {
+        c.text = last.composer.text
+        c.files = last.composer.attachments
+      }
+      return c
+    },
+    /** Write this, and Enter. */
+    sends: (id: string, text: string, attachments: Attachment[] = []) => {
+      c.text = ''
+      c.files = []
+      return c.does({
+        kind: 'sent',
+        message: { id, text, attachments },
+        fromComposer: true,
+      })
+    },
+    /** Enter on what the composer holds. */
+    sendsIt: (id: string) => c.sends(id, c.text, c.files),
+    notSent: (id: string, sure = true) =>
+      c.does({ kind: 'not-sent', id, sure }),
+    arrives: (...which: string[]) => c.does({ kind: 'received', ids: which }),
+    inChat: (...which: string[]) => c.does({ kind: 'in-chat', ids: which }),
+    allTakenBack: (text: string, ...which: string[]) =>
+      c.does({
+        kind: 'taken-back',
+        messages: which.map((id) => ({
+          id,
+          text,
+          attachments: [],
+          sure: true,
+        })),
+      }),
+    takenBack: (id: string, text: string, sure = true) =>
+      c.does({
+        kind: 'taken-back',
+        messages: [{ id, text, attachments: [], sure }],
+      }),
+  }
+  return c
+}
+
+describe('a send', () => {
+  it('that arrives leaves nothing behind', () => {
+    const c = chat().sends('1', 'the plums')
+    expect(ids(messagesOnTheirWay(c.records))).toEqual(['1'])
+    c.arrives('1')
+    expect(messagesOnTheirWay(c.records)).toEqual([])
+    expect(c.inChat('1').records).toEqual([])
+    expect(c.text).toBe('')
+    // The call's own answer is lost, and the harness asked late.
+    c.notSent('1')
+    expect(c.text).toBe('')
+  })
+
+  it('that is refused comes back with its files, ahead of newer words', () => {
+    const c = chat().sends('1', 'the plums', [file('a')])
+    c.text = 'something new'
+    c.files = [file('b', 'new.txt')]
+    c.notSent('1')
+    expect(c.text).toBe('the plums\n\nsomething new')
+    expect(names(c.files)).toEqual(['plan.txt', 'new.txt'])
+    expect(c.files[1].offset).toBe('the plums\n\n'.length)
+    expect(c.last.returned).toEqual([{ id: '1', sure: true, lostFiles: [] }])
+  })
+
+  it('that may have arrived comes back too, and is asked about', () => {
+    const c = chat().sends('1', 'the plums').notSent('1', false)
+    expect(c.text).toBe('the plums')
+    expect(c.last.returned).toEqual([{ id: '1', sure: false, lostFiles: [] }])
+    expect(ids(messagesToAsk(c.records))).toEqual(['1'])
+  })
+
+  it('comes back once, however often it is reported', () => {
+    const c = chat().sends('1', 'the plums').notSent('1', false)
+    c.text = ''
+    c.notSent('1', false).notSent('1')
+    expect(c.text).toBe('')
+    expect(c.last.returned).toEqual([])
+    expect(messagesToAsk(c.records)).toEqual([])
+  })
+
+  it('keeps the files that were stored on the way', () => {
+    const c = chat().sends('1', 'the plums', [file('a')])
+    c.does({ kind: 'files-stored', id: '1', stored: new Map([['a', 'srv']]) })
+    c.notSent('1')
+    expect(c.files[0].attachmentId).toBe('srv')
+  })
+
+  it('removed for good is not brought back', () => {
+    const c = chat().sends('1', 'the plums').does({ kind: 'removed', id: '1' })
+    expect(c.notSent('1').text).toBe('')
+  })
+})
+
+describe('late arrivals', () => {
+  it('are said while a copy can be sent again, once', () => {
+    const c = chat().sends('1', 'the plums').notSent('1').arrives('1')
+    expect(c.last.arrivedAfterAll).toEqual([{ id: '1', is: 'copy' }])
+    expect(c.inChat('1').last.arrivedAfterAll).toEqual([])
+    expect(c.records).toEqual([])
+  })
+
+  it('are not said when the person has deleted the copy', () => {
+    const c = chat().sends('1', 'the plums').notSent('1')
+    c.text = 'something else'
+    expect(c.arrives('1').last.arrivedAfterAll).toEqual([])
+  })
+
+  it('are said when it was sent again: it went out twice', () => {
+    const c = chat().sends('1', 'the plums').notSent('1').sendsIt('2')
+    c.arrives('2')
+    expect(c.arrives('1').last.arrivedAfterAll).toEqual([
+      { id: '1', is: 'twice' },
+    ])
+  })
+})
+
+describe('sent again', () => {
+  it('and arrived: the first one does not come back', () => {
+    const c = chat().sends('1', 'the plums').notSent('1', false).sendsIt('2')
+    c.arrives('2').notSent('1')
+    expect(c.text).toBe('')
+    expect(c.takenBack('1', 'the plums').text).toBe('')
+    expect(c.last.returned).toEqual([])
+  })
+
+  it.each([
+    ['the first', ['1', '2']],
+    ['the second', ['2', '1']],
+  ])('and both refused, %s first: it is there once', (_which, order) => {
+    const c = chat().sends('1', 'the plums').notSent('1', false).sendsIt('2')
+    for (const id of order) c.notSent(id)
+    expect(c.text).toBe('the plums')
+  })
+
+  it('with more words: the later message has all of them', () => {
+    const c = chat().sends('1', 'the plums').notSent('1', false)
+    c.text += ' and the pears'
+    c.sendsIt('2').notSent('2').notSent('1')
+    expect(c.text).toBe('the plums and the pears')
+  })
+
+  it('and the later one removed: the first still comes back', () => {
+    const c = chat().sends('1', 'the plums').notSent('1', false).sendsIt('2')
+    c.arrives('1', '2').does({ kind: 'removed', id: '2' })
+    c.takenBack('1', 'the plums')
+    expect(c.text).toBe('the plums')
+    expect(ids(c.last.returned)).toEqual(['1'])
+  })
+
+  it('refused, and that copy deleted: the first still comes back', () => {
+    const c = chat().sends('1', 'the plums').notSent('1', false).sendsIt('2')
+    c.arrives('1').notSent('2')
+    c.text = ''
+    expect(c.takenBack('1', 'the plums').text).toBe('the plums')
+  })
+
+  it('without its file: the file comes back alone', () => {
+    const c = chat()
+      .sends('1', 'the plums', [file('a')])
+      .notSent('1', false)
+    c.files = []
+    c.sendsIt('2').arrives('1', '2').inChat('2')
+    c.takenBack('1', 'the plums')
+    expect(c.text).toBe('')
+    expect(names(c.files)).toEqual(['plan.txt'])
+  })
+
+  it('three times, and all taken back: it is there once', () => {
+    const c = chat().sends('1', 'the plums').notSent('1', false).sendsIt('2')
+    c.notSent('2', false).sendsIt('3').arrives('1', '2', '3')
+    c.allTakenBack('the plums', '1', '2', '3')
+    expect(c.text).toBe('the plums')
+  })
+
+  it('past the composer, such as an answer: its copy stays its own', () => {
+    const c = chat().sends('1', 'ok').notSent('1', false)
+    c.does({
+      kind: 'sent',
+      message: { id: '2', text: 'Tree: ok', attachments: [] },
+      fromComposer: false,
+    })
+    expect(c.arrives('1').last.arrivedAfterAll).toEqual([
+      { id: '1', is: 'copy' },
+    ])
+  })
+
+  it('a file alone, sent again', () => {
+    const c = chat()
+      .sends('1', '', [file('a')])
+      .notSent('1')
+      .sendsIt('2')
+    expect(c.takenBack('1', '').files).toEqual([])
+    expect(names(c.notSent('2').files)).toEqual(['plan.txt'])
+  })
+
+  it('a file alone has nothing to do with the next message', () => {
+    const c = chat()
+      .sends('1', '', [file('a')])
+      .notSent('1', false)
+    c.sends('2', 'something else')
+    expect(names(c.takenBack('1', '').files)).toEqual(['plan.txt'])
+  })
+})
+
+describe('taken back out of the queue', () => {
+  it('comes back whole beside longer words that contain it', () => {
+    const c = chat().sends('1', 'yes').notSent('1').sendsIt('2').arrives('2')
+    c.text = 'yes, and also the docs'
+    c.takenBack('2', 'yes')
+    expect(c.text).toBe('yes\n\nyes, and also the docs')
+  })
+
+  it('cannot be reported as lost afterwards', () => {
+    // Its call hangs, a Stop takes it out, the person sends it again.
+    const c = chat().sends('1', 'the plums').takenBack('1', 'the plums')
+    c.sendsIt('2').arrives('2')
+    expect(c.notSent('1').text).toBe('')
+    expect(c.state('1')).toBe('withdrawn')
+  })
+
+  it('comes back as it was written, not as the queue has it', () => {
+    const c = chat()
+      .sends('1', 'the plums', [file('a')])
+      .arrives('1')
+    c.takenBack('1', '<attached-file>…</attached-file> the plums')
+    expect(c.text).toBe('the plums')
+    expect(names(c.files)).toEqual(['plan.txt'])
+  })
+
+  it('without a record, as the queue has it: another device sent it', () => {
+    expect(chat().takenBack('9', 'the pears').text).toBe('the pears')
+  })
+
+  it('two equal messages, one copy deleted: both are there', () => {
+    const c = chat().sends('1', 'go').sends('2', 'go')
+    c.notSent('1', false).notSent('2', false)
+    expect(c.text).toBe('go\n\ngo')
+    c.text = 'go'
+    expect(c.allTakenBack('go', '1', '2').text).toBe('go\n\ngo')
+  })
+
+  it('nobody can tell: it comes back, and is asked about', () => {
+    const c = chat().sends('1', 'one').arrives('1').takenBack('1', 'one', false)
+    expect(c.text).toBe('one')
+    expect(ids(messagesToAsk(c.records))).toEqual(['1'])
+  })
+
+  /** May have arrived, and did: its copy stands in the composer. */
+  const late = () => {
+    const c = chat()
+      .sends('1', 'the plums', [file('a')])
+      .notSent('1', false)
+    return c.arrives('1')
+  }
+
+  it('its copy deleted: all of it comes back', () => {
+    const c = late()
+    c.text = ''
+    c.files = []
+    c.takenBack('1', 'the plums')
+    expect(c.text).toBe('the plums')
+    expect(names(c.files)).toEqual(['plan.txt'])
+  })
+
+  it('its copy still there, with more around it: said, not doubled', () => {
+    const c = late()
+    c.text = 'And the plums!'
+    c.takenBack('1', 'the plums')
+    expect(c.text).toBe('And the plums!')
+    expect(c.files).toHaveLength(1)
+    expect(ids(c.last.returned)).toEqual(['1'])
+    expect(c.last.composer).toBeUndefined()
+  })
+
+  it('its file attached again by hand: not doubled', () => {
+    const c = late()
+    c.files = [file('by-hand')]
+    expect(ids(c.takenBack('1', 'the plums').files)).toEqual(['by-hand'])
+  })
+
+  it('a file taken out of the copy is sent anew, or named when it is gone', () => {
+    const stored = { ...file('a'), attachmentId: 'deleted-with-the-chip' }
+    const c = chat()
+      .sends('1', 'the plums', [
+        stored,
+        { ...stored, id: 'b', name: 'gone.txt', file: undefined },
+      ])
+      .notSent('1', false)
+    c.files = []
+    c.takenBack('1', 'the plums')
+    expect(names(c.files)).toEqual(['plan.txt'])
+    expect(c.files[0]).not.toHaveProperty('attachmentId')
+    expect(c.last.returned[0].lostFiles).toEqual(['gone.txt'])
+  })
+})
+
+it('keeps the last few that are settled, and all that are open', () => {
+  const c = chat().sends('open', 'the first of all')
+  for (let i = 0; i < SETTLED_KEPT + 5; i += 1) {
+    c.sends(`${i}`, `message ${i}`).notSent(`${i}`)
+  }
+  expect(c.records).toHaveLength(SETTLED_KEPT + 1)
+  expect(c.state('open')).toBe('out')
+  expect(c.state('4')).toBeUndefined()
+})
+
+it.each([
+  ['the plums', 'And the plums!', true],
+  ['the plums', 'the plumsy ones', false],
+  ['- a\n- b', 'first:\n- a\n- b', true],
+  ['', 'anything', true],
+  ['the plums', '', false],
+])('%j stands in %j: %s', (words, text, there) => {
+  expect(standsIn(words, text)).toBe(there)
+})
