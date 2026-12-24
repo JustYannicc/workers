@@ -19,7 +19,7 @@ use crate::cache::{AgentCache, OptionKind, ProbeStatus, SelectOption};
 use crate::config::{AgentEntry, AutoAllow};
 use crate::descriptors::EFFORT;
 use crate::elicitation::{self, Form, MAX_NOTICE_MESSAGE_CHARS};
-use crate::habits::{self, Habits};
+use crate::habits::{self, Habits, Modes};
 use crate::handoff::{self, Handoff, Omitted, Rendered, range_hint};
 use crate::launch::TurnEnd;
 use crate::manager::Manager;
@@ -857,7 +857,7 @@ impl Turn {
                 }
             })
             .await;
-        let modes = &Habits::of(&self.entry).modes;
+        let modes = Modes::of(&self.entry, [&values]);
         if new.is_some() {
             self.row.acp_session_id = Some(id.clone());
             self.row.fingerprint = fingerprint;
@@ -1242,7 +1242,7 @@ impl Turn {
         // The option the chat's permission mode sets: the agent's mode, but
         // for an agent that keeps what it asks in another.
         let habits = Habits::of(&self.entry);
-        let modes = &habits.modes;
+        let modes = Modes::of(&self.entry, [&live.values, &shared]);
         let asking = model_options::mode_ids(modes, &live.values, &shared, &record);
         let model = (live.values).turn_model(self.req.model.as_deref(), &shared);
         let ruled = modes.id(&live.values).or_else(|| modes.id(&shared));

@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use crate::cache::AgentCache;
 use crate::config::{AgentEntry, AutoAllow, HARNESS_PREFIX};
-use crate::habits::{Habits, Modes};
+use crate::habits::Modes;
 use crate::host::{
     Host, NOT_DURABLE, private_get, private_restore, private_restore_once, private_set,
 };
@@ -235,7 +235,7 @@ fn view(
     chat: Option<ChatMode>,
     row: Option<&SessionRow>,
 ) -> Value {
-    let modes = &Habits::of(entry).modes;
+    let modes = Modes::of(entry, cache);
     let options = options_in(modes, cache, model);
     let mode = cache.and_then(AgentCache::mode_id);
     let ruled = cache.and_then(|cache| modes.id(cache));
@@ -418,7 +418,7 @@ impl Manager {
     pub async fn options_set(&self, key: &str, req: OptionsSet) -> Result<Value, String> {
         let (entry, cache) = self.snapshot(key)?;
         let model = req.model.as_deref();
-        let modes = &Habits::of(&entry).modes;
+        let modes = Modes::of(&entry, cache.as_ref());
         let options = options_in(modes, cache.as_ref(), model);
         let option = (options.iter())
             .find(|o| o.id == req.id)

@@ -39,7 +39,8 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   rules, and the mode of fx 0.0.13. On Manual fx asks and Autopilot is off;
   on Auto fx reviews its own calls and Autopilot is off; on Full both keep
   what they started in. So a Kiro chat on Manual or Auto now asks where it
-  ran on Autopilot before. Later versions of fx keep their own mode: they
+  ran on Autopilot before. That goes for Kiro behind a wrapper as well, told
+  by its switch. Later versions of fx keep their own mode: they
   save each one they are given for all new sessions.
 - **A permission request that needs a card while one is open waits for its
   own.** It was declined with a notice before, so an agent that asks for

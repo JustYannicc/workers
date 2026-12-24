@@ -222,7 +222,7 @@ A mode picked in the agent's own list wins in that chat, also on Full: from then
 - When Codex does not take the mode, the turn fails and says so.
 - Codex is told by its modes: any agent that offers both `workspace-write` and `agent`, so an entry of your own that runs its adapter too. Another agent keeps its own mode, and one whose mode does not ask runs its commands with no card, on Manual too, but for the two below.
 
-fx 0.0.13 and Kiro follow the chat's mode by the same rules. Both are told by their program (`fx`, `kiro-cli`), so an entry of your own that runs it too:
+fx 0.0.13 and Kiro follow the chat's mode by the same rules. fx is told by its program, `fx`, so in an entry of your own too. Behind a wrapper of another name it isn't recognised, and keeps the mode it starts in, whatever the chat's is. Kiro is told by its program, `kiro-cli`, and its Autopilot also by itself (below):
 
 | The chat's mode | fx's mode | Kiro's Autopilot |
 |---|---|---|
@@ -233,6 +233,7 @@ fx 0.0.13 and Kiro follow the chat's mode by the same rules. Both are told by th
 - fx 0.0.13 follows the mode saved in its own settings until a client writes one, whatever it reports. So the worker writes its mode once each time it opens a session, also the one it reports, and sends no message when fx refuses it. A new session reports `ask` and stays in it on Auto.
 - fx 0.0.14 and later keep their own mode, whatever the chat's is, and show it. They save each mode a client sets as yours, for every new fx session and the terminal too, so the worker sets none. A mode you pick in a chat is saved by fx that way.
 - Kiro's `mode` is its list of agents, not of permissions: a `mode` in Kiro's entry, or one picked in a chat, leaves Autopilot to the chat's mode. Picking Autopilot in a chat makes that chat ask, as picking a mode does. Picking one of Kiro's agents does not.
+- An option `autopilot` that is a switch, or a list of only `on` and `off`, follows the chat like Kiro's, whatever program the entry runs, so Kiro behind a wrapper follows it too. An agent that has Codex's modes follows it with those instead. Behind a wrapper nobody can tell that `mode` is a list of agents, so picking one there does make the chat ask.
 
 An agent that can reach the engine (`iii call`) can also change settings there, the chat's mode included.
 

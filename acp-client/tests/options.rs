@@ -2194,8 +2194,11 @@ fn sent(s: &Started) -> Vec<(String, Value)> {
 #[cfg(unix)]
 #[tokio::test]
 async fn kiros_autopilot_follows_the_chat_and_goes_back() {
-    for (switch, on_value, off_value) in autopilot_forms() {
-        let (_dir, entry) = as_program("kiro-cli");
+    // Behind a wrapper too.
+    let programs = ["kiro-cli", "wrapper"].into_iter();
+    let cases = programs.flat_map(|program| autopilot_forms().map(|form| (program, form)));
+    for (program, (switch, on_value, off_value)) in cases {
+        let (_dir, entry) = as_program(program);
         let s = following(kiro(&switch), entry, "manual").await;
         run(&s, "s1", "t1").await;
         let view = get(&s, "s1").await;
@@ -2259,7 +2262,7 @@ async fn a_picked_agent_of_kiros_does_not_make_the_chat_ask() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn a_written_out_auto_allow_or_another_program_leaves_autopilot_alone() {
+async fn a_written_out_auto_allow_leaves_autopilot_alone_and_so_does_one_that_is_no_switch() {
     let (switch, ..) = autopilot_forms().into_iter().next().unwrap();
     let (_dir, entry) = as_program("kiro-cli");
     let top = json!({"auto_allow": false});
@@ -2269,7 +2272,8 @@ async fn a_written_out_auto_allow_or_another_program_leaves_autopilot_alone() {
     assert!(sent(&s).is_empty());
 
     let (_dir, other) = as_program("other");
-    let s = following(kiro(&switch), other, "manual").await;
+    let more = select("autopilot", "on", &["on", "off", "careful"]);
+    let s = following(kiro(&more), other, "manual").await;
     run(&s, "s1", "t1").await;
     assert!(sent(&s).is_empty());
     assert_eq!(get(&s, "s1").await["mode_follows"], false);

@@ -37,6 +37,8 @@ pub(crate) struct Modes {
     steps: &'static [&'static str],
     /// The step a chat on Auto gives.
     auto: usize,
+    /// The agent's `mode` says nothing about what it asks.
+    mode_is_other: bool,
 }
 
 /// `workspace-write` asks the person before it leaves the workspace, `agent`
@@ -45,6 +47,18 @@ const CODEX: Modes = Modes {
     option: None,
     steps: &["workspace-write", "agent", "agent-full-access"],
     auto: 1,
+    mode_is_other: false,
+};
+
+/// Kiro's switch, on in every new session: with it on, Kiro asks for nothing.
+/// Any agent that has one follows the chat with it, since Kiro behind a
+/// wrapper can't be told by its program. Only of Kiro is it known that its
+/// `mode` is something else.
+const AUTOPILOT: Modes = Modes {
+    option: Some("autopilot"),
+    steps: &["off", "on"],
+    auto: 0,
+    mode_is_other: false,
 };
 
 /// An agent with Codex's modes follows the chat under any program's name.
@@ -72,21 +86,18 @@ const FX: Habits = Habits {
     writes: &[OptionKind::Mode],
     // `code` has fx review its own calls.
     modes: Modes {
-        option: None,
         steps: &["ask", "code"],
-        auto: 1,
+        ..CODEX
     },
 };
 
-/// Kiro's `mode` is its list of agents. What it asks is up to a switch, on in
-/// every new session: with it on, Kiro asks for nothing.
+/// Kiro's `mode` is its list of agents.
 const KIRO: Habits = Habits {
     models_come_late: true,
     drops_early_cancel: true,
     modes: Modes {
-        option: Some("autopilot"),
-        steps: &["off", "on"],
-        auto: 0,
+        mode_is_other: true,
+        ..AUTOPILOT
     },
     ..NONE
 };
@@ -115,6 +126,24 @@ impl Habits {
 }
 
 impl Modes {
+    /// Those of the agent `entry` runs, which lists its options in `values`.
+    pub(crate) fn of<'a>(
+        entry: &AgentEntry,
+        values: impl IntoIterator<Item = &'a AgentCache>,
+    ) -> &'static Modes {
+        let known = &Habits::of(entry).modes;
+        if known != &CODEX {
+            return known;
+        }
+        let listed = values.into_iter().flat_map(AgentCache::chat_options);
+        let listed: Vec<AgentOption> = listed.collect();
+        let has_codexs = listed.iter().any(|o| o.permission && CODEX.fit(o));
+        match !has_codexs && listed.iter().any(is_autopilot) {
+            true => &AUTOPILOT,
+            false => known,
+        }
+    }
+
     /// The mode a chat on `chat` gives an agent whose session started in
     /// `start`. It only ever makes an agent ask more, so it takes the place
     /// of a start mode known to ask less and of no other, such as Codex's
@@ -192,14 +221,23 @@ impl Modes {
     }
 
     /// True when picking `option` in a chat is picking what the agent asks.
-    /// Where another option says that, the agent's `mode` doesn't. Before
+    /// Where the agent's `mode` is something else, that one isn't. Before
     /// [`Modes::told`]: `permission` is as the agent's list has it.
     pub(crate) fn asks_by(&self, option: &AgentOption) -> bool {
         match self.option {
-            Some(id) => option.id == id,
-            None => option.permission,
+            Some(id) if self.mode_is_other => option.id == id,
+            _ => option.permission,
         }
     }
+}
+
+/// A switch, or a list of `on` and `off` and nothing else, called like Kiro's.
+fn is_autopilot(option: &AgentOption) -> bool {
+    let only_two = match &option.kind {
+        Kind::Boolean => true,
+        Kind::Select(choices) => choices.len() == 2,
+    };
+    AUTOPILOT.option == Some(option.id.as_str()) && only_two && AUTOPILOT.fit(option)
 }
 
 /// Whether `message` shows that the agent works on the prompt of `session`:
@@ -347,6 +385,42 @@ mod tests {
     }
 
     #[test]
+    fn an_autopilot_is_told_by_itself() {
+        let raw = serde_json::json!({"agents": {
+            "other": {"command": "wrapper"}, "kiro": {"command": "kiro-cli"}, "fx": {"command": "fx"}}});
+        let agents = crate::config::parse(&crate::config::RawConfig::from_value(&raw)).agents;
+        let of = |agent: &str, options: Value| {
+            let mut values = AgentCache::new("fp");
+            values.absorb_session(&serde_json::json!({"configOptions": options}));
+            Modes::of(&agents[agent], [&values])
+        };
+        let select = |id: &str, values: &[&str]| {
+            let values = values.iter();
+            let values: Vec<Value> = values
+                .map(|value| serde_json::json!({"value": value, "name": value}))
+                .collect();
+            serde_json::json!({"id": id, "name": id, "type": "select",
+                "currentValue": values[0]["value"], "options": values})
+        };
+        let switch = serde_json::json!({"id": "autopilot", "name": "Autopilot",
+            "type": "boolean", "currentValue": true});
+        let list = select("autopilot", &["on", "off"]);
+        for option in [&switch, &list] {
+            assert_eq!(of("other", serde_json::json!([option])), &AUTOPILOT);
+            assert_eq!(of("kiro", serde_json::json!([option])), &KIRO.modes);
+            assert_eq!(of("fx", serde_json::json!([option])), &FX.modes);
+        }
+        // Something else of that name, and none.
+        let more = select("autopilot", &["on", "off", "careful"]);
+        for options in [serde_json::json!([more]), serde_json::json!([])] {
+            assert_eq!(of("other", options), &CODEX);
+        }
+        // Codex's modes say more than a switch does.
+        let modes = select("mode", &["workspace-write", "agent"]);
+        assert_eq!(of("other", serde_json::json!([modes, switch])), &CODEX);
+    }
+
+    #[test]
     fn kiros_switch_is_off_in_a_chat_that_asks_whatever_its_form() {
         let on_off = option("autopilot", select(&["on", "off"]));
         let switch = option("autopilot", Kind::Boolean);
@@ -363,6 +437,12 @@ mod tests {
             // What a row from before this kept: Kiro's agent.
             assert_eq!(modes.value(Some(&option), "kiro_default"), None);
             assert!(modes.asks_by(&option));
+            let agents = AgentOption {
+                permission: true,
+                ..self::option("mode", select(&["kiro_default", "planner"]))
+            };
+            // Of an agent nobody knows, a mode can be what it asks.
+            assert!(!modes.asks_by(&agents) && AUTOPILOT.asks_by(&agents));
         }
     }
 }
