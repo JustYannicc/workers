@@ -1,0 +1,282 @@
+//! The list as the worker holds it: fetched when a person looks, kept on
+//! disk for when there is no network, and never fetched on its own.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use super::fetch::Fetch;
+use super::page::{Page, page};
+use super::{Agent, MAX_LIST, Platform, Registry};
+use crate::manager::Manager;
+use crate::writer::now_ms;
+
+const ADDRESS: &str = "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json";
+const FRESH: Duration = Duration::from_secs(60 * 60);
+/// After a failure the list is not asked for again this soon.
+const RETRY: Duration = Duration::from_secs(60);
+const FILE: &str = "registry.json";
+const MAX_ROWS: usize = 200;
+
+/// Where the worker gets agents, and where it puts them. The default has
+/// neither, so a test never reaches the network or the person's folder.
+#[derive(Clone, Default)]
+pub struct Place {
+    pub fetch: Option<Arc<dyn Fetch>>,
+    pub folder: Option<PathBuf>,
+}
+
+#[derive(Default)]
+pub(crate) struct Shelf {
+    held: Mutex<Option<Held>>,
+    /// One fetch at a time; what comes meanwhile waits for it.
+    fetching: tokio::sync::Mutex<Option<Failed>>,
+}
+
+#[derive(Clone)]
+struct Held {
+    registry: Arc<Registry>,
+    read_at_ms: i64,
+}
+
+struct Failed {
+    at_ms: i64,
+    why: String,
+}
+
+/// The list on disk, as the registry sent it: it is read and checked again.
+#[derive(Serialize, Deserialize)]
+struct Kept {
+    read_at_ms: i64,
+    list: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ListRequest {
+    /// Words to look for. They are never sent anywhere. Without any, the whole list.
+    #[serde(default)]
+    pub search: String,
+    /// At most this many rows, 1 to 200. Default 50.
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ShowRequest {
+    /// The agent's id in the list.
+    pub id: String,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct List {
+    /// When the list was read from the registry, in milliseconds since 1970.
+    pub read_at_ms: i64,
+    /// Why the list is an older one, for the person. None: it is not.
+    pub problem: Option<String>,
+    /// The best fit first.
+    pub agents: Vec<Row>,
+    /// How many more fit than are listed.
+    pub more: usize,
+    /// How many entries of the registry are left out because iii can't use them.
+    pub left_out: usize,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct Row {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub description: String,
+    pub authors: Vec<String>,
+    /// The iii harness that runs this agent.
+    pub harness: Option<String>,
+    /// Why it can't be installed here, for the person. None: it may be.
+    pub refusal: Option<String>,
+}
+
+impl Row {
+    fn of(agent: &Agent, here: Option<Platform>) -> Self {
+        Self {
+            id: agent.id.clone(),
+            name: agent.name.clone(),
+            version: agent.version.clone(),
+            description: agent.description.clone(),
+            authors: agent.authors.clone(),
+            harness: agent.harness.map(str::to_string),
+            refusal: agent.refusal(here),
+        }
+    }
+}
+
+impl Manager {
+    /// The agents of the public list that fit the words.
+    pub async fn registry_list(&self, req: ListRequest) -> Result<List, String> {
+        let (held, problem) = self.shelf.list(&self.options.registry).await?;
+        let limit = req.limit.unwrap_or(50).clamp(1, MAX_ROWS);
+        let found = held.registry.search(&req.search, limit);
+        let here = Platform::here();
+        Ok(List {
+            read_at_ms: held.read_at_ms,
+            problem,
+            agents: found.agents.iter().map(|a| Row::of(a, here)).collect(),
+            more: found.more,
+            left_out: held.registry.left_out.len(),
+        })
+    }
+
+    /// The page of one agent. Asks its publisher's server about the
+    /// download, so it is for a person who opened that agent.
+    pub async fn registry_show(&self, req: ShowRequest) -> Result<Page, String> {
+        let place = &self.options.registry;
+        let (held, _) = self.shelf.list(place).await?;
+        let agent = held.registry.agent(&req.id);
+        let agent = agent.ok_or("The registry has no such agent, or not any more.")?;
+        let here = Platform::here();
+        let download = agent.download_here(here);
+        let seen = match (download, &place.fetch) {
+            (Some(download), Some(fetch)) if agent.refusal(here).is_none() => {
+                Some(fetch.look(&download.address).await)
+            }
+            _ => None,
+        };
+        let folder = place.folder.as_deref().unwrap_or(Path::new(""));
+        Ok(page(agent, here, seen.as_ref(), folder, computer()))
+    }
+}
+
+impl Shelf {
+    /// The list, and why it is an older one than asked for. An error only
+    /// when there is none at all.
+    async fn list(&self, place: &Place) -> Result<(Held, Option<String>), String> {
+        if let Some(held) = self.held().filter(Held::is_fresh) {
+            return Ok((held, None));
+        }
+        let mut failed = self.fetching.lock().await;
+        if let Some(held) = self.held().filter(Held::is_fresh) {
+            return Ok((held, None));
+        }
+        let soon = |failed: &&Failed| recent(failed.at_ms, RETRY);
+        let why = match failed.as_ref().filter(soon) {
+            Some(failed) => failed.why.clone(),
+            None => match self.fetch(place).await {
+                Ok(held) => {
+                    *failed = None;
+                    return Ok((held, None));
+                }
+                Err(why) => {
+                    tracing::warn!(%why, "could not read the list of ACP agents");
+                    let at_ms = now_ms();
+                    *failed = Some(Failed {
+                        at_ms,
+                        why: why.clone(),
+                    });
+                    why
+                }
+            },
+        };
+        let old = match self.held() {
+            Some(held) => Some(held),
+            None => read(place).await,
+        };
+        let old = old.ok_or_else(|| format!("The list of agents can't be read. {why}"))?;
+        self.hold(old.clone());
+        Ok((old, Some(why)))
+    }
+
+    async fn fetch(&self, place: &Place) -> Result<Held, String> {
+        // One kept by the worker before a restart may still be fresh.
+        if self.held().is_none()
+            && let Some(kept) = read(place).await.filter(Held::is_fresh)
+        {
+            self.hold(kept.clone());
+            return Ok(kept);
+        }
+        let fetch = place.fetch.as_ref().ok_or("There is no way to it.")?;
+        let text = fetch.get(ADDRESS, MAX_LIST).await?;
+        let registry = Registry::read(&text)?;
+        // An empty list says that something is wrong there, not that all
+        // agents are gone.
+        if registry.agents.is_empty() {
+            return Err("The registry sent an empty list.".into());
+        }
+        let held = Held {
+            registry: Arc::new(registry),
+            read_at_ms: now_ms(),
+        };
+        self.hold(held.clone());
+        if let Err(error) = keep(place, held.read_at_ms, text).await {
+            tracing::warn!(%error, "could not keep the list of ACP agents");
+        }
+        Ok(held)
+    }
+
+    fn held(&self) -> Option<Held> {
+        let held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        held.clone()
+    }
+
+    fn hold(&self, held: Held) {
+        *self.held.lock().unwrap_or_else(PoisonError::into_inner) = Some(held);
+    }
+}
+
+impl Held {
+    fn is_fresh(&self) -> bool {
+        recent(self.read_at_ms, FRESH)
+    }
+}
+
+/// Less than `limit` ago. A time to come is of a clock that was set back.
+fn recent(at_ms: i64, limit: Duration) -> bool {
+    let ago = now_ms() - at_ms;
+    u128::try_from(ago).is_ok_and(|ago| ago < limit.as_millis())
+}
+
+async fn read(place: &Place) -> Option<Held> {
+    let file = place.folder.as_ref()?.join(FILE);
+    let read = tokio::task::spawn_blocking(move || std::fs::read(file));
+    let kept: Kept = serde_json::from_slice(&read.await.ok()?.ok()?).ok()?;
+    let registry = Registry::read(kept.list.as_bytes()).ok()?;
+    Some(Held {
+        registry: Arc::new(registry),
+        read_at_ms: kept.read_at_ms,
+    })
+}
+
+async fn keep(place: &Place, read_at_ms: i64, text: Vec<u8>) -> Result<(), String> {
+    let Some(folder) = place.folder.clone() else {
+        return Ok(());
+    };
+    let list = String::from_utf8(text).map_err(|e| e.to_string())?;
+    let kept = serde_json::to_vec(&Kept { read_at_ms, list }).map_err(|e| e.to_string())?;
+    let write = move || -> std::io::Result<()> {
+        std::fs::create_dir_all(&folder)?;
+        let mut file = tempfile::NamedTempFile::new_in(&folder)?;
+        std::io::Write::write_all(&mut file, &kept)?;
+        file.persist(folder.join(FILE))?;
+        Ok(())
+    };
+    let written = tokio::task::spawn_blocking(write).await;
+    written
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+/// This computer's name, as the page says where an agent goes.
+fn computer() -> Option<String> {
+    #[cfg(unix)]
+    let name = {
+        let mut name = [0u8; 256];
+        // SAFETY: the buffer is `name.len()` bytes long, and one byte is
+        // left for the end that a cut name may lack.
+        let done = unsafe { libc::gethostname(name.as_mut_ptr().cast(), name.len() - 1) };
+        let end = name.iter().position(|b| *b == 0).unwrap_or(0);
+        (done == 0).then(|| String::from_utf8_lossy(&name[..end]).into_owned())
+    };
+    #[cfg(not(unix))]
+    let name = std::env::var("COMPUTERNAME").ok();
+    name.map(|name| super::check::shown(&name, 100))
+        .filter(|name| !name.is_empty())
+}

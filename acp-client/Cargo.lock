@@ -14,10 +14,12 @@ dependencies = [
  "iii-console-ui",
  "iii-helpers",
  "iii-sdk",
+ "iii-worker-paths",
  "libc",
  "mention-contract",
  "portable-pty",
  "process-wrap",
+ "reqwest",
  "schemars",
  "serde",
  "serde_json",
@@ -821,6 +823,10 @@ dependencies = [
  "tracing",
  "uuid",
 ]
+
+[[package]]
+name = "iii-worker-paths"
+version = "0.1.0"
 
 [[package]]
 name = "indexmap"

@@ -62,6 +62,10 @@ impl Platform {
         Self::parse(&format!("{os}-{arch}{libc}"))
     }
 
+    pub(super) fn is_mac(self) -> bool {
+        self.os == Os::Darwin
+    }
+
     /// The platforms whose downloads run here, the best one first: Windows on
     /// ARM also runs programs for x86.
     pub(super) fn runs(self) -> impl Iterator<Item = Self> {

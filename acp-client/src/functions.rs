@@ -18,6 +18,7 @@ use crate::options::{OptionsGet, OptionsReset, OptionsSet};
 use crate::permission::AnswerRequest;
 use crate::preview::{PreviewRequest, PreviewResponse};
 use crate::reconcile::{Wanted, WantedSet};
+use crate::registry::shelf::{ListRequest, ShowRequest};
 use crate::runtime::{AdoptRequest, CancelRequest, ReleaseRequest, SteerRequest, TurnRequest};
 use crate::sessions::SessionsRequest;
 use crate::task::{TaskRequest, TaskResponse};
@@ -25,6 +26,8 @@ use crate::task::{TaskRequest, TaskResponse};
 pub const AGENTS_LIST: &str = "acp-client::agents::list";
 pub const AGENTS_PROBE: &str = "acp-client::agents::probe";
 pub const SESSIONS_PREVIEW: &str = "acp-client::sessions::preview";
+pub const REGISTRY_LIST: &str = "acp-client::registry::list";
+pub const REGISTRY_SHOW: &str = "acp-client::registry::show";
 pub const SIGN_IN_START: &str = "acp-client::sign_in::start";
 pub const SIGN_IN_CHOOSE: &str = "acp-client::sign_in::choose";
 pub const SIGN_IN_STATUS: &str = "acp-client::sign_in::status";
@@ -372,7 +375,36 @@ pub fn register_static(iii: &IIIClient, manager: &Arc<Manager>) {
         )
         .metadata(internal()),
     );
+    register_registry(iii, manager);
     register_sign_in(iii, manager);
+}
+
+/// For the person's app: the agents they can install.
+fn register_registry(iii: &IIIClient, manager: &Arc<Manager>) {
+    let m = manager.clone();
+    iii.register_function(
+        REGISTRY_LIST,
+        RegisterFunction::new_async(move |request: ListRequest| {
+            let m = m.clone();
+            async move { m.registry_list(request).await.map_err(Error::Handler) }
+        })
+        .description(
+            "The agents of the public ACP registry that fit the words, the best fit first; a row with a refusal can't be installed on this computer, and says why. The registry is asked at most once an hour; without it the last list is answered, with a problem that says so. The words are never sent.",
+        )
+        .metadata(internal()),
+    );
+    let m = manager.clone();
+    iii.register_function(
+        REGISTRY_SHOW,
+        RegisterFunction::new_async(move |request: ShowRequest| {
+            let m = m.clone();
+            async move { m.registry_show(request).await.map_err(Error::Handler) }
+        })
+        .description(
+            "What installing one agent of the public ACP registry would bring onto this computer: the exact address, size, checksum, folder, command and variables, with a fingerprint of all of it. Asks the publisher's server for the size, so call it only for an agent the person opened. Installs nothing.",
+        )
+        .metadata(internal()),
+    );
 }
 
 /// For the person's app: what the agent writes travels under `secret`,

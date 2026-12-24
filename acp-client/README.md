@@ -105,6 +105,16 @@ An agent's command is looked up on the agent PATH, and the agent gets it as its 
 
 Changing `command`, `args` or `env` starts the agent again to learn what it offers; a new `name`, `mode` or `cwd` does not.
 
+## The public list of agents
+
+`acp-client::registry::list {search?, limit?}` looks through the [ACP registry](https://agentclientprotocol.com), the public list of agents that speak ACP, and `acp-client::registry::show {id}` tells what installing one of them would bring onto this computer. Both are for the person's app, and neither installs anything.
+
+- **When the worker asks.** The list is fetched when somebody looks, at most once an hour, never at the start and never in the background. The last one is kept in `data/acp-agents` of the project folder; without a connection it is answered with a `problem` that says why it is an old one. The words of a search stay in the worker. The publisher's server is asked for a download's size only by `show`.
+- **What is left out.** An entry whose address, command, arguments or variables could be something else than they read as: an address that is not plain `https` to a name, a command outside its download, characters that can't be seen, or a variable that decides which program runs (`PATH`, `NODE_OPTIONS`, `LD_PRELOAD` and the like). `left_out` counts them. Codex's adapter is not offered: the worker runs the version it was tested with.
+- **What has a `refusal`.** An agent iii has a harness of its own for, one with no version for this computer, one whose publisher names no checksum, and one that comes from npm or Python's package index.
+- **The page** `show` answers has the exact address and the one its redirects end at, the size, the checksum, the folder, the command, the variables, and a `fingerprint` of all of it. When anything changes, so does the fingerprint.
+- **The connection** goes only to addresses on the public internet, checked on the address it really connects to and again at each redirect, and through no proxy.
+
 ## Built-in agents
 
 **Warning:** on a new install the worker looks for each known agent CLI below on the agent PATH, starts each one it finds and can run once to probe it (not Codex or pi without its adapter and without `npx`, below), and makes each a Chat harness `acp-<key>`. With `auto_allow` on (the default), those agents run commands and change files on this computer with no approval from iii. [pi](#pi) does so even with `auto_allow` off, unless you add the extension in its section. With `codex` and `npx` installed and no `codex-acp`, the worker downloads `@agentclientprotocol/codex-acp@2.13.0` from npm at its first start and runs it, with no question asked; to avoid it, install the adapter, set `"agents": {"codex": {"disabled": true}}`, or set `"auto_detect": false`. The same holds for `pi` and `npx` with no `pi-acp`: the worker downloads `pi-acp@0.0.36`, a community package, and runs it; to avoid it, install the adapter, set `"agents": {"pi": {"disabled": true}}`, or set `"auto_detect": false`. `"auto_detect": false` in the entry turns detection off.

@@ -24,6 +24,7 @@ use crate::host::{Host, state_get, state_set};
 use crate::options::Records;
 use crate::probe::{ProbeTimings, probe};
 use crate::reconcile::Registry;
+use crate::registry::shelf::{Place, Shelf};
 use crate::runtime::{RunTimings, Runs};
 use crate::sign_in::{SignInTimings, SignIns};
 
@@ -89,6 +90,8 @@ pub struct ManagerOptions {
     /// for the agent (`iii/acp/uploads`); `None` is the worker's user's.
     pub uploads_cache: Option<PathBuf>,
     pub sign_in: SignInTimings,
+    /// Where agents a person installs come from and go to.
+    pub registry: Place,
     /// Run at the start of each detection, on its blocking thread, so a test
     /// can hold a detection the way a dead mount would.
     #[cfg(feature = "test-fixtures")]
@@ -167,6 +170,8 @@ pub struct Manager {
     /// Set first by `shutdown`: no apply, probe or timer runs after it.
     closing: AtomicBool,
     pub(crate) sign_ins: SignIns,
+    /// The public list of ACP agents.
+    pub(crate) shelf: Shelf,
     /// The options each chat picked.
     pub(crate) records: Records,
     /// The order of each conversation's `account_in_use` writes.
@@ -197,6 +202,7 @@ impl Manager {
             rechecks: Mutex::new(None),
             closing: AtomicBool::new(false),
             sign_ins: SignIns::default(),
+            shelf: Shelf::default(),
             records: Records::default(),
             in_use: crate::account::InUseOrders::default(),
             names: crate::names::Names::default(),

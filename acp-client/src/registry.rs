@@ -16,8 +16,11 @@ use crate::builtin::names_package;
 use crate::config::{CLAUDE_CODE_ADAPTER, CLAUDE_CODE_ADAPTER_ENV};
 
 mod check;
+pub mod fetch;
+pub mod page;
 mod platform;
 mod search;
+pub mod shelf;
 
 pub use platform::Platform;
 pub use search::Found;

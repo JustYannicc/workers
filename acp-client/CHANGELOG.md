@@ -7,6 +7,11 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 ### Added
 
+- **The agents of the public ACP registry can be looked through.**
+  `acp-client::registry::list` searches the list, and
+  `acp-client::registry::show` tells what installing one agent would bring
+  onto this computer: address, size, checksum, folder, command and variables,
+  with a fingerprint of all of it. Neither installs anything.
 - **Files in a reply open on a click.** The note on iii asks for each file a
   reply names as a link to its absolute path, with the line, as
   `[retry.ts:47](/abs/path/retry.ts:47)`. The console opens that without
