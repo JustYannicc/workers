@@ -6,6 +6,7 @@
  */
 import { Workflow as WorkflowIcon } from '@iii-workers/icons'
 import type { ReactNode } from 'react'
+import { levelNote } from '@/lib/level-notes'
 import { cn } from '@/lib/utils'
 import type { ComposerControlSize } from './ComposerControl'
 import { EffortGlyph, FastBolt, resolveEffortGlyph } from './EffortGlyph'
@@ -55,18 +56,17 @@ export function describeComposerEffort(
       .effort?.descriptor ?? null
   const ultrathink =
     visibility.ultrathinkPromptControlled && reasoning === primary
+  const level =
+    reasoning?.type === 'select'
+      ? getDescriptorStringValue(
+          reasoning,
+          modelSelection,
+          traits.reportedModelSelection,
+        )
+      : null
   const glyph =
     reasoning?.type === 'select'
-      ? resolveEffortGlyph(
-          reasoning,
-          ultrathink
-            ? 'ultrathink'
-            : getDescriptorStringValue(
-                reasoning,
-                modelSelection,
-                traits.reportedModelSelection,
-              ),
-        )
+      ? resolveEffortGlyph(reasoning, ultrathink ? 'ultrathink' : level)
       : null
   // Workflow levels such as Ultracode always show their name; the setting names every level.
   const word = glyph
@@ -105,8 +105,10 @@ export function describeComposerEffort(
     suffix: (
       <span
         className={cn(
-          // The class a narrow composer hides it by, before it cuts the name.
-          'composer-model-effort flex shrink-0 items-center gap-1.5 text-muted-foreground group-hover/model-trigger:text-foreground group-data-pressed/model-trigger:text-foreground group-data-popup-open/model-trigger:text-foreground',
+          // The class a narrow composer hides it by, before it cuts the name. Not
+          // a level that changes what the chat does: the name gives way to it.
+          !levelNote(level ?? '') && 'composer-model-effort',
+          'flex shrink-0 items-center gap-1.5 text-muted-foreground group-hover/model-trigger:text-foreground group-data-pressed/model-trigger:text-foreground group-data-popup-open/model-trigger:text-foreground',
           // A word space after the model name: the regular trigger's gap is wider than one.
           size === 'sm' && '-ms-0.5',
         )}

@@ -326,12 +326,8 @@ export function useAgentOptions({
         } catch (err) {
           const text = errText(err)
           // It may arrive after another model was picked, and its list read.
-          if (link.alive)
-            setErrors((shown) =>
-              canRetry(link.confirmed, id)
-                ? [...others(shown), { id, text }]
-                : others(shown),
-            )
+          const told = canRetry(link.confirmed, id) ? [{ id, text }] : []
+          if (link.alive) setErrors((shown) => [...others(shown), ...told])
           return [...refusals, { harness: link.harness, id, err, link }]
         }
       })

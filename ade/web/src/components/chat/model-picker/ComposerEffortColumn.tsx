@@ -6,8 +6,9 @@
  */
 
 import { Check as CheckIcon } from '@iii-workers/icons'
-import { type KeyboardEvent, use } from 'react'
+import { type KeyboardEvent, use, useId } from 'react'
 import { Pressable } from '@/components/ui/Pressable'
+import { levelNote } from '@/lib/level-notes'
 import { cn } from '@/lib/utils'
 import {
   COLUMN_ROW,
@@ -43,6 +44,8 @@ function ColumnRow(props: {
   label: string
   /** Shown on hover; the column is too narrow to print it under the label. */
   description?: string | undefined
+  /** What must be known before picking it: printed under the label, with the description. */
+  note?: string | undefined
   selected: boolean
   /** The column's one tab stop: the selected level, else the first when none shows as selected. */
   tabStop: boolean
@@ -50,6 +53,7 @@ function ColumnRow(props: {
   disabled?: boolean
   onPick: () => void
 }) {
+  const noteId = useId()
   const rowProps = {
     type: 'button',
     role: 'radio',
@@ -78,6 +82,24 @@ function ColumnRow(props: {
       ) : null}
     </>
   )
+  if (props.note)
+    return (
+      <Pressable
+        {...rowProps}
+        className={cn(COLUMN_ROW, 'h-auto flex-wrap gap-y-1 py-1.5')}
+        aria-label={props.label}
+        aria-describedby={noteId}
+      >
+        {content}
+        <span
+          id={noteId}
+          className="flex w-full flex-col gap-1 text-muted-foreground text-xs"
+        >
+          {props.description ? <span>{props.description}</span> : null}
+          <span>{props.note}</span>
+        </span>
+      </Pressable>
+    )
   if (!props.description) return <Pressable {...rowProps}>{content}</Pressable>
   return (
     <RowTooltip
@@ -244,6 +266,7 @@ function EffortRows(props: {
           selected={option.id === value}
           tabStop={shown ? option.id === value : index === 0}
           description={option.description}
+          note={levelNote(option.id)}
           // One that is called so needs no second word for it.
           isDefault={option.isDefault && !option.label.startsWith('Default')}
           disabled={locked}

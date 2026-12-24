@@ -205,6 +205,8 @@ export function ModelPickerContent(props: ModelPickerContentProps) {
     ),
   )
   const isSearching = searchQuery.trim().length > 0
+  /** Still on the words it was opened with, before anyone typed. */
+  const isAsked = isSearching && searchQuery === initialQuery
   const visibleEntries = instanceEntries.filter(isProviderInstancePickerVisible)
   const sidebarEntries = [
     ...visibleEntries.filter(
@@ -376,18 +378,21 @@ export function ModelPickerContent(props: ModelPickerContentProps) {
         open
         virtualized
         // `true` marks the first match of what is typed only. Base UI's own
-        // `'always'` is missing from the type; it marks it from the start.
-        autoHighlight={
-          (searchQuery !== '' && searchQuery === initialQuery
-            ? 'always'
-            : true) as boolean
-        }
+        // `'always'`, missing from the type, also marks it on opening, unless
+        // there is a value: it would mark that one, wherever it is.
+        autoHighlight={(isAsked ? 'always' : true) as boolean}
         items={allPickerRowKeys(flatModels, subProvidersByInstance)}
         filteredItems={rows.keys}
         filter={null}
         inputValue={searchQuery}
         multiple={onToggleModel !== undefined}
-        value={onToggleModel ? [...selectedModelKeys] : activeModelKey}
+        value={
+          onToggleModel
+            ? [...selectedModelKeys]
+            : isAsked
+              ? null
+              : activeModelKey
+        }
         onItemHighlighted={(key, details) => {
           highlightedRef.current = typeof key === 'string' ? key : null
           if (details.reason === 'keyboard' && details.index >= 0)

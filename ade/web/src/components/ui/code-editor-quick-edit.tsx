@@ -34,6 +34,7 @@ import {
 } from '@/components/shadcn/tooltip'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
 import { formatBinding } from '@/lib/keybindings/bindings'
+import { isTakenOver } from '@/lib/level-notes'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
 import { cn } from '@/lib/utils'
 
@@ -86,9 +87,10 @@ export function loadQuickEditModel(): {
   thinkingLevel: string
 } {
   try {
+    const effort = localStorage.getItem(QUICK_EDIT_EFFORT_KEY)
     return {
       model: localStorage.getItem(QUICK_EDIT_MODEL_KEY),
-      thinkingLevel: localStorage.getItem(QUICK_EDIT_EFFORT_KEY) || 'default',
+      thinkingLevel: effort && isTakenOver(effort) ? effort : 'default',
     }
   } catch {
     return { model: null, thinkingLevel: 'default' }

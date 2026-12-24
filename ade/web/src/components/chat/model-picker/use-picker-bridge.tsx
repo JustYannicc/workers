@@ -12,6 +12,7 @@ import {
   harnessPickable,
 } from '@/lib/harnesses'
 import { useHiddenModels } from '@/lib/hidden-models'
+import { isTakenOver } from '@/lib/level-notes'
 import { requestModelLibrary } from '@/lib/model-library/open'
 import type { ProviderListEntry } from '@/lib/models-catalog'
 import {
@@ -215,7 +216,9 @@ export function usePickerBridge(
 
   // The effort each model was last at here, for the way back.
   const remembered = useRef(new Map<string, ThinkingLevel>())
-  const memoryKey = (instanceId: string, id: ModelId) => `${instanceId}/${id}`
+  const remember = (instanceId: string, id: ModelId, level: ThinkingLevel) => {
+    if (isTakenOver(level)) remembered.current.set(`${instanceId}/${id}`, level)
+  }
   const optionOf = (instanceId: string, id: ModelId) => {
     const entry = entries.find((one) => one.id === instanceId)
     return entry && listOf(entry).options.find((option) => option.id === id)
@@ -271,7 +274,7 @@ export function usePickerBridge(
       playUiSound('tick')
       if (isEffort(descriptor)) {
         const effort = String(change.value)
-        remembered.current.set(memoryKey(harness, model), effort)
+        remember(harness, model, effort)
         savePinnedModels(rememberEffort(stored, model, harness, effort))
         input.onThinkingLevelChange(effort)
       } else if (isSpeedField(chosenModel)(descriptor)) {
@@ -298,7 +301,7 @@ export function usePickerBridge(
           : entries.find((entry) => entry.id === instanceId)?.capabilities
               .effort,
       ),
-      remembered.current.get(memoryKey(instanceId, id)) ??
+      remembered.current.get(`${instanceId}/${id}`) ??
         listedIn(stored, instanceId).find((one) => one.id === id && !one.off)
           ?.effort ??
         DEFAULT_EFFORT,
@@ -311,12 +314,12 @@ export function usePickerBridge(
       onClose()
       return
     }
-    if (value) remembered.current.set(memoryKey(harness, value), thinkingLevel)
+    if (value) remember(harness, value, thinkingLevel)
     if (instanceId !== harness) {
       const entry = entries.find(({ id }) => id === instanceId)
       if (!entry || !choice) return
       const start = startOf(instanceId, slug)
-      remembered.current.set(memoryKey(instanceId, slug), start)
+      remember(instanceId, slug, start)
       const id = slug === OWN_MODEL ? null : slug
       const { asks } = choice.onPick(entry, id, start)
       if (asks || id === null) onClose()

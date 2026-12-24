@@ -14,7 +14,12 @@
 
 import { useSyncExternalStore } from 'react'
 import { DEFAULT_HARNESS_ID } from '@/lib/harnesses'
-import type { ModelId, ThinkingLevel } from '@/types/chat'
+import {
+  DEFAULT_THINKING_LEVEL,
+  type ModelId,
+  type ThinkingLevel,
+} from '@/types/chat'
+import { isTakenOver } from './level-notes'
 
 export interface PinnedModel {
   id: ModelId
@@ -43,6 +48,12 @@ const STORAGE_KEY = 'iii-chat-favorite-models'
 const FORMER_KEY = 'iii-chat-pinned-models'
 const CHANGE_EVENT = 'iii-pinned-models-change'
 
+/** A favorite starts chats, so not at a level only a person may switch on. */
+const withStartingEffort = (entry: PinnedModel): PinnedModel =>
+  isTakenOver(entry.effort)
+    ? entry
+    : { ...entry, effort: DEFAULT_THINKING_LEVEL }
+
 function isPinnedModel(value: unknown): value is PinnedModel {
   if (!value || typeof value !== 'object') return false
   const row = value as Record<string, unknown>
@@ -63,7 +74,9 @@ export function loadPinnedModels(): PinnedModel[] {
         localStorage.getItem(FORMER_KEY) ??
         '[]',
     )
-    return Array.isArray(parsed) ? dedupe(parsed.filter(isPinnedModel)) : []
+    return Array.isArray(parsed)
+      ? dedupe(parsed.filter(isPinnedModel).map(withStartingEffort))
+      : []
   } catch {
     return []
   }
@@ -179,7 +192,7 @@ export function toggleStar(
   effort: ThinkingLevel,
 ): PinnedModel[] {
   const its = listedIn(stored, harness).find((entry) => entry.id === id)
-  if (!its) return [...stored, { id, effort, harness }]
+  if (!its) return [...stored, withStartingEffort({ id, effort, harness })]
   const now = withStar(stored, its, its.off ? undefined : harness)
   return stored.map((entry) => (entry === its ? now : entry))
 }
@@ -210,6 +223,7 @@ export function rememberEffort(
   harness: string,
   effort: ThinkingLevel,
 ): PinnedModel[] {
+  if (!isTakenOver(effort)) return [...stored]
   const its = listedIn(stored, harness).find((entry) => entry.id === id)
   return stored.map((entry) => (entry === its ? { ...entry, effort } : entry))
 }

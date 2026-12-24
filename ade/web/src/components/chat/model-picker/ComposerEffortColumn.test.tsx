@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { ComposerEffortColumn } from './ComposerEffortColumn'
@@ -107,6 +108,35 @@ it('lists the levels, marks the default and takes a pick', async () => {
   expect(get('[data-effort-level="Medium"]').ariaChecked).toBe('true')
   await click(get('[data-effort-level="Extra High"]'))
   expect(chosenFor('effort')).toBe('xhigh')
+})
+
+it('prints what must be known of a level under it, and only there', async () => {
+  const words = 'Keep working on long-running tasks'
+  await open([
+    {
+      id: 'effort',
+      label: 'Reasoning',
+      type: 'select',
+      options: [
+        { id: 'ultra', label: 'Ultra', description: 'The most' },
+        { id: 'persistent', label: 'Persistent', description: words },
+      ],
+    },
+  ])
+  expect(get('[data-effort-level="Ultra"]').textContent).toBe('Ultra')
+  const level = get('[data-effort-level="Persistent"]')
+  expect(level.ariaLabel).toBe('Persistent')
+  const said = get(`[id="${level.getAttribute('aria-describedby')}"]`)
+  expect(said.textContent).toContain(words)
+  expect(said.textContent).toContain('until you stop it')
+  // A narrow composer hides the level by this class, but never this one.
+  const onButton = () =>
+    renderToStaticMarkup(describeComposerEffort(traits, 'label', 'sm').suffix)
+  expect(onButton()).toContain('composer-model-effort')
+  await click(level)
+  expect(chosenFor('effort')).toBe('persistent')
+  expect(onButton()).toContain('Persistent')
+  expect(onButton()).not.toContain('composer-model-effort')
 })
 
 it('has Ultracode and Fast in the footer, each a click away', async () => {

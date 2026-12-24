@@ -8,7 +8,7 @@ import type { ModelOption, SpeedLevel, ThinkingLevel } from '../src/types/chat'
 
 const query = new URLSearchParams(window.location.search)
 const EFFORTS = ['low', 'medium', 'high', 'xhigh'].map((effort) => ({ effort }))
-// `levels` gives every model these instead, and an option under them.
+// `levels` gives every model these instead, and `option` one under them.
 const optionDescriptors: ModelOption['optionDescriptors'] = query.has('levels')
   ? [
       {
@@ -16,19 +16,25 @@ const optionDescriptors: ModelOption['optionDescriptors'] = query.has('levels')
         label: 'Reasoning',
         type: 'select',
         role: 'reasoning',
-        options: (query.get('levels') ?? '')
-          .split(',')
-          .map((label) => ({ id: label.toLowerCase(), label })),
+        options: (query.get('levels') ?? '').split(',').map((label) => ({
+          id: label.toLowerCase(),
+          label,
+          description: 'Keep working on long-running tasks',
+        })),
       },
-      {
-        id: 'contextWindow',
-        label: 'Context window',
-        type: 'select',
-        options: [
-          { id: '200k', label: '200k', isDefault: true },
-          { id: '1m', label: '1M' },
-        ],
-      },
+      ...(query.has('option')
+        ? [
+            {
+              id: 'contextWindow',
+              label: 'Context window',
+              type: 'select' as const,
+              options: [
+                { id: '200k', label: '200k', isDefault: true },
+                { id: '1m', label: '1M' },
+              ],
+            },
+          ]
+        : []),
     ]
   : undefined
 

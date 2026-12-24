@@ -127,4 +127,16 @@ describe('star, unstar, effort', () => {
     expect(rememberEffort(list, 'a::1', 'iii', 'high')[0].effort).toBe('high')
     expect(rememberEffort(list, 'nope::1', 'iii', 'high')).toEqual(list)
   })
+
+  it('never keeps a level that goes on for days: a favorite starts chats', () => {
+    expect(rememberEffort(list, 'a::1', 'iii', 'persistent')).toEqual(list)
+    expect(toggleStar([], 'a::1', 'iii', 'persistent')[0].effort).toBe(
+      'default',
+    )
+    localStorage.setItem(
+      'iii-chat-favorite-models',
+      JSON.stringify([{ id: 'a::1', effort: 'persistent' }]),
+    )
+    expect(loadPinnedModels()).toEqual([{ id: 'a::1', effort: 'default' }])
+  })
 })

@@ -1045,8 +1045,8 @@
 }
 
 @container (max-width: 480px) {
-  /* "GPT-6.…" could be any of them: the logo, which the chat's header has too,
-     goes before the name is cut. */
+  /* "GPT-6.…" could be any of them: the logo goes before the name is cut. The
+     chat's header has it, for any harness but iii. */
   .composer-mobile-toolbar
   :is([data-composer-secondary-trait], [data-model-picker-trigger-icon]) {
     display: none;

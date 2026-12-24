@@ -7,7 +7,6 @@ import {
   RegistrySearch,
   useRegistryProviders,
 } from '@/components/RegistrySearch'
-import { ProviderIcon } from '@/components/chat/ProviderIcon'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { KEY_PROVIDERS, SUBSCRIPTION_PROVIDERS } from '@/lib/onboarding/catalog'
 import { ownersOf } from '@/lib/onboarding/functions'

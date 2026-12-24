@@ -337,6 +337,17 @@ describe('opened by a request', () => {
     expect(onChange).toHaveBeenCalledWith(SOL.id, 'default')
   })
 
+  it('marks the first match, not the chat’s model further down', async () => {
+    await render({ value: SOL.id, openRequest: 0 })
+    await render({ value: SOL.id, openRequest: 1, openQuery: 'openai' })
+    const [first] = rows()
+    expect(first).not.toBe(SOL.id)
+    expect(rows()).toContain(SOL.id)
+    expect(get(row(first ?? '')).hasAttribute('data-highlighted')).toBe(true)
+    await enter()
+    expect(onChange).toHaveBeenCalledWith(first, 'default')
+  })
+
   it('opens on the list without words, and says when nothing matches', async () => {
     await render({ openRequest: 0 })
     await render({ openRequest: 1, openQuery: 'no such model' })
