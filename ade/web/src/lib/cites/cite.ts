@@ -26,7 +26,10 @@ export type CiteSource =
       /** Up to 32 characters around the quote, to find it again. */
       before: string
       after: string
-      /** Whose words they are. Absent: the agent's. */
+      /**
+       * Whose words they are. Absent: the agent's. A label to show and to
+       * tell the agent; nothing may be allowed because of it.
+       */
       said_by?: 'person' | 'function'
     }
   | {

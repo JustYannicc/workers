@@ -214,6 +214,7 @@ fn public_meta(meta: &SessionMeta) -> Option<Value> {
     if let Some(object) = value.as_object_mut() {
         object.remove("draft");
         object.remove("draft_attachments");
+        object.remove("draft_attachment_offsets");
     }
     Some(value)
 }
