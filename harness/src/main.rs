@@ -167,6 +167,11 @@ async fn main() -> Result<()> {
     let held = harness::held_queue::hold_at_boot(&deps)
         .await
         .context("holding the messages queued before the restart")?;
+    // Claim the private state namespace before its first read (the next line), so
+    // that read never misses the not-yet-registered `harness::state::*`.
+    harness::state::claim_private_namespace_at_boot(&iii, cfg.session_timeout_ms).await;
+    // Before `harness::turn` is there to go on with a turn the person stopped.
+    let cut_stops = harness::functions::stop::flag_cut_at_boot(&deps).await;
     functions::register_all(&iii, &deps);
     // iii's model list is llm-router's: announce its changes as
     // `harness::harnesses::on-models-changed`.
@@ -201,9 +206,6 @@ async fn main() -> Result<()> {
     // LAST: observe configuration changes.
     let _config_observer = configuration::observe_config_changes(&iii, cell, handles);
 
-    // Claim the private state namespace before its first read (recover), so
-    // that read never misses the not-yet-registered `harness::state::*`.
-    harness::state::claim_private_namespace_at_boot(&iii, cfg.session_timeout_ms).await;
     harness::functions::delete_session_tree::recover(&deps)
         .await
         .context("recovering durable session deletions")?;
@@ -221,6 +223,11 @@ async fn main() -> Result<()> {
     tracing::info!(
         "harness ready: harness::* functions + observers + turn events + hook points + reactive function-registry cache"
     );
+
+    {
+        let deps = deps.clone();
+        tokio::spawn(async move { harness::functions::stop::finish_cut(&deps, cut_stops).await });
+    }
 
     // Cards of the iii model the person already answered by a message, left
     // open by a harness that did not settle them then (or a settle a restart
