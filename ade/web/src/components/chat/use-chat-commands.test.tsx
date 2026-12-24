@@ -8,6 +8,8 @@ import type { Attachment } from '@/types/chat'
 import { useChatCommands } from './use-chat-commands'
 
 const call = vi.hoisted(() => vi.fn())
+const listed = vi.hoisted(() => vi.fn())
+vi.mock('@/lib/slash-lists', () => ({ findListedWorkerCommand: listed }))
 vi.mock('@/lib/iii-client', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   getIiiClient: async () => ({ call }),
@@ -23,13 +25,16 @@ let host: {
     | 'showSideChat'
     | 'addToDraft'
     | 'giveBack'
-    | 'warn']: ReturnType<typeof vi.fn<Host[K]>>
+    | 'warn'
+    | 'say']: ReturnType<typeof vi.fn<Host[K]>>
 }
 let current: ReturnType<typeof useChatCommands>
 
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   call.mockReset()
+  listed.mockReset()
+  listed.mockReturnValue(null)
   call.mockResolvedValue({ session_id: 'side-1', meta: {} })
   host = {
     openModelPicker: vi.fn(),
@@ -38,6 +43,7 @@ beforeEach(() => {
     addToDraft: vi.fn((_id, typed) => typed.text),
     giveBack: vi.fn(async () => {}),
     warn: vi.fn(),
+    say: vi.fn(),
   }
   root = createRoot(document.createElement('div'))
 })
@@ -52,6 +58,7 @@ async function chat(over: Partial<Host> = {}) {
   function Probe() {
     current = useChatCommands({
       conversationId: 'main',
+      harness: undefined,
       enabled: true,
       loading: false,
       inSideChat: false,
@@ -214,6 +221,58 @@ describe('/clear', () => {
     expect(await run('/clear')).toBe(true)
     expect(host.warn).toHaveBeenCalledWith('Needs a newer harness worker.')
     expect(host.armFreshSession).not.toHaveBeenCalled()
+  })
+})
+
+describe('a command of a worker', () => {
+  const command = {
+    name: 'standup',
+    description: '',
+    worker: 'kanban',
+    functionId: 'kanban::command::standup',
+  }
+  beforeEach(() => listed.mockReturnValue({ command, rest: 'Friday' }))
+
+  it('puts its answer into the composer and never sends it', async () => {
+    call.mockResolvedValue({ insert: 'Since Monday …', notice: '3 tickets' })
+    await chat()
+    expect(await run('/standup Friday')).toBe(true)
+    expect(call).toHaveBeenCalledWith(
+      'kanban::command::standup',
+      { text: 'Friday', session_id: 'main' },
+      expect.anything(),
+    )
+    expect(host.giveBack).toHaveBeenCalledWith({
+      text: 'Since Monday …',
+      attachments: [],
+    })
+    expect(host.say).toHaveBeenCalledWith('kanban: 3 tickets')
+  })
+
+  it('says so when it has nothing to say', async () => {
+    call.mockResolvedValue({ insert: 7 })
+    await chat()
+    await run('/standup Friday')
+    expect(host.giveBack).not.toHaveBeenCalled()
+    expect(host.say).toHaveBeenCalledWith('kanban: done, with no answer.')
+  })
+
+  it('gives the words back when it fails, or nobody knows which is meant', async () => {
+    call.mockRejectedValue(new Error('no tickets'))
+    await chat()
+    const typed = { text: '/standup Friday', attachments: [] }
+    await current.run(typed)
+    expect(host.giveBack).toHaveBeenLastCalledWith(typed)
+    expect(host.warn).toHaveBeenLastCalledWith(
+      expect.stringContaining('no tickets'),
+    )
+    call.mockClear()
+    listed.mockReturnValue({ choices: ['/a:plan', '/b:plan'] })
+    await run('/plan')
+    expect(call).not.toHaveBeenCalled()
+    expect(host.warn).toHaveBeenLastCalledWith(
+      expect.stringContaining('/a:plan, /b:plan'),
+    )
   })
 })
 

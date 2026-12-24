@@ -61,7 +61,7 @@ interface SlashCommandsPluginProps {
  The query is a plain slug or the `/skill:<id>` form (ids are
    `/`-separated paths); a bare second `/` ("/home/…") disarms the palette
  at once instead of shadowing a typed path. */
-const SLASH_PATTERN = /(^|\s|\()(\/(skill:[\w./-]*|[\p{L}\p{M}\p{N}_-]*))$/u
+const SLASH_PATTERN = /(^|\s|\()(\/(skill:[\w./-]*|[\p{L}\p{M}\p{N}_:-]*))$/u
 /* Another harness's agent names its commands with `:` and `.`
  (`plugin:cmd`, `mcp:server:prompt`). */
 const AGENT_SLASH_PATTERN =

@@ -2745,6 +2745,7 @@ export function ChatView({
   }, [])
   const chatCommands = useChatCommands({
     conversationId: conversation.id,
+    harness: harnessUi ? harnessId : undefined,
     enabled: backend.id === 'real' && !readOnly,
     loading: !chatCaps.loaded,
     inSideChat: Boolean(side),
@@ -2784,6 +2785,7 @@ export function ChatView({
     },
     warn: (text) =>
       onAppendMessage(conversation.id, makeSystemNotice(text, 'warn')),
+    say: (text) => onAppendMessage(conversation.id, makeSystemNotice(text)),
   })
   const runChatCommandRef = useRef(chatCommands.run)
   runChatCommandRef.current = chatCommands.run

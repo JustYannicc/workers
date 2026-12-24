@@ -31,6 +31,11 @@
 
 ### Added
 
+- **Workers bring commands of their own.** A function with a `command` in its metadata is in the
+  `/` menu while its worker runs, with the worker's name beside it. It gets what you write after
+  the command and answers with words for the composer, which you send yourself, or a line in the
+  chat. When iii, the chat's agent or another worker has the same name, it is written
+  `/worker:name`. How to add one: the skill `ade/commands`.
 - **`/clear` starts a fresh session in the same chat.** After it a line above the composer says that
   your next message starts one; its X keeps the current session. Then "New session" stands in the
   chat: everything above it stays on screen, and the agent sees none of it. Files and skills you

@@ -53,8 +53,11 @@ describe('agentSlashTriggerFn', () => {
       matchingString: 'a.b',
       replaceableString: '/a.b',
     })
-    // iii conversations keep the slug.
-    expect(slashTriggerFn('/plugin:', editor)).toBeNull()
+    // iii's own menu has `/worker:name`, but no dot.
+    expect(slashTriggerFn('/kanban:pl', editor)?.matchingString).toBe(
+      'kanban:pl',
+    )
+    expect(slashTriggerFn('/a.b', editor)).toBeNull()
   })
 
   it('keeps the boundary and still stays out of a typed path', () => {

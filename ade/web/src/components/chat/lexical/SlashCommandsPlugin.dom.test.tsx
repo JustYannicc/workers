@@ -347,3 +347,27 @@ it("reads the new harness's commands when it changes under the open menu", async
   await settle()
   expect(rows()).toEqual(['login', 'review'])
 })
+
+it('lists what workers bring, under names of their own', async () => {
+  const brought = (worker: string, name: string) => ({
+    function_id: `${worker}::command`,
+    worker_name: worker,
+    metadata: { command: { name, description: `from ${worker}` } },
+  })
+  answers = {
+    [SKILLS]: () => skills('review'),
+    [COMMANDS]: () => commands('init'),
+    'engine::functions::list': () => ({
+      functions: [brought('kanban', 'standup'), brought('notes', 'init')],
+    }),
+  }
+  await open('/', 'acp-workers')
+  expect(rows()).toEqual(['init', 'standup', 'notes:init', 'review'])
+  await act(async () => root.render(null))
+  const { editor } = await open('/stand', 'acp-workers')
+  expect(rows()).toEqual(['standup'])
+  await press('Enter')
+  expect(editor.getEditorState().read(() => $getRoot().getTextContent())).toBe(
+    '/standup ',
+  )
+})
