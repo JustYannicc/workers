@@ -193,7 +193,45 @@ async fn a_refusal_leaves_nothing_behind() {
         sh(&r.repo, &["branch", "--format=%(refname:short)"]),
         "main"
     );
-    assert!(create(ask(r.dir.path(), None), cfg()).await.is_err());
+}
+
+/// A chat that only prefers a worktree tells these apart by the code.
+#[tokio::test]
+async fn a_folder_that_can_have_no_worktree_says_so_by_its_code() {
+    let r = repos();
+    let plain = create(ask(r.dir.path(), None), cfg()).await.unwrap_err();
+    assert_eq!(plain.code, "S223");
+    let empty = r.dir.path().join("empty");
+    std::fs::create_dir(&empty).unwrap();
+    sh(&empty, &["init", "-q", "-b", "main"]);
+    let unborn = create(ask(&empty, None), cfg()).await.unwrap_err();
+    assert_eq!(unborn.code, "S223", "{}", unborn.message);
+}
+
+#[tokio::test]
+async fn goes_on_in_the_same_subfolder_when_the_worktree_has_it() {
+    let r = repos();
+    std::fs::create_dir_all(r.remote.join("web/app")).unwrap();
+    commit(&r.remote, "web/app/a.txt", "a");
+    for sub in ["web/app", "only-here"] {
+        std::fs::create_dir_all(r.repo.join(sub)).unwrap();
+    }
+    let web = create(ask(&r.repo.join("web/app"), Some("a")), cfg())
+        .await
+        .unwrap();
+    assert_eq!(
+        PathBuf::from(&web.folder),
+        Path::new(&web.path).join("web/app")
+    );
+    let lost = create(ask(&r.repo.join("only-here"), Some("b")), cfg())
+        .await
+        .unwrap();
+    assert_eq!(lost.folder, lost.path);
+    // From one worktree into another.
+    let next = create(ask(Path::new(&web.folder), Some("c")), cfg())
+        .await
+        .unwrap();
+    assert!(next.folder.ends_with("repo.c/web/app"), "{}", next.folder);
 }
 
 #[tokio::test]

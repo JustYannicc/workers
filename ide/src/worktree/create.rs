@@ -46,6 +46,9 @@ fn yes() -> bool {
 pub struct CreateResponse {
     /// The worktree's folder.
     pub path: String,
+    /// Where to go on: the subfolder `path` was asked for, inside the
+    /// worktree. The worktree's own folder when it has no such subfolder.
+    pub folder: String,
     pub branch: String,
     /// `false` when the branch already had this worktree.
     pub created: bool,
@@ -72,13 +75,33 @@ fn refuse(message: impl Into<String>) -> FsError {
     FsError::new("S210", message)
 }
 
+/// No worktree can be made of this folder, whatever else is asked for: a
+/// caller that only prefers one goes on in the folder itself.
+fn cannot(message: impl Into<String>) -> FsError {
+    FsError::new("S223", message)
+}
+
+/// `cwd`'s subfolder below the checkout it is in, looked up in `worktree`.
+fn same_subfolder(checkouts: &[Listed], cwd: &Path, worktree: &Path) -> String {
+    let below = checkouts
+        .iter()
+        .filter_map(|wt| cwd.strip_prefix(&wt.path).ok())
+        .min_by_key(|below| below.components().count());
+    let folder = below
+        .map(|below| worktree.join(below))
+        .and_then(|folder| folder.canonicalize().ok())
+        .filter(|folder| folder.is_dir() && folder.starts_with(worktree))
+        .unwrap_or_else(|| worktree.to_path_buf());
+    folder.to_string_lossy().into_owned()
+}
+
 async fn listed(cwd: &Path) -> Result<Vec<Listed>, FsError> {
     let out = git(cwd, &["worktree", "list", "--porcelain", "-z"], QUICK).await?;
     if out.code == Some(129) {
-        return Err(refuse("worktrees need git 2.36 or newer"));
+        return Err(cannot("worktrees need git 2.36 or newer"));
     }
     if !out.ok() {
-        return Err(refuse(format!(
+        return Err(cannot(format!(
             "{} is not in a git repository",
             cwd.display()
         )));
@@ -135,10 +158,10 @@ pub async fn create(req: CreateRequest, cfg: Arc<ShellConfig>) -> Result<CreateR
     let worktrees = listed(&cwd).await?;
     let main = worktrees
         .first()
-        .ok_or_else(|| refuse(format!("{} is not in a git repository", cwd.display())))?;
+        .ok_or_else(|| cannot(format!("{} is not in a git repository", cwd.display())))?;
     // `<repo>.<branch>` beside a submodule would land in the superproject.
     if main.path.to_string_lossy().contains("/.git/") {
-        return Err(refuse("worktrees of a submodule are not supported"));
+        return Err(cannot("worktrees of a submodule are not supported"));
     }
     let repo = main.path.as_path();
     let branch = match &req.branch {
@@ -156,6 +179,7 @@ pub async fn create(req: CreateRequest, cfg: Arc<ShellConfig>) -> Result<CreateR
             )));
         }
         return Ok(CreateResponse {
+            folder: same_subfolder(&worktrees, &cwd, &wt.path),
             path,
             branch,
             created: false,
@@ -191,6 +215,7 @@ pub async fn create(req: CreateRequest, cfg: Arc<ShellConfig>) -> Result<CreateR
     let notes: Vec<String> = [base_note, hook_note].into_iter().flatten().collect();
     Ok(CreateResponse {
         path: folder.to_string_lossy().into_owned(),
+        folder: same_subfolder(&worktrees, &cwd, &folder),
         branch,
         created: true,
         base,

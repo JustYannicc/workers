@@ -731,7 +731,8 @@ fn register_worktree(iii: &iii_sdk::IIIClient, state: &AppState) {
              `chat-<id>`) starts from `base`, by default the default branch, fetched first so \
              that it starts from the remote's newest commit; `from_remote: false` skips the \
              fetch. An existing branch is checked out, or its worktree returned with `created: \
-             false`. Returns { path, branch, created, base?, commit?, note? }.",
+             false`. Returns { path, folder, branch, created, base?, commit?, note? }; `folder` is \
+             the asked-for subfolder inside it. S223: no worktree can be made of this folder.",
         )
         .metadata(serde_json::json!({ "internal": true })),
     );

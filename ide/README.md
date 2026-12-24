@@ -248,6 +248,7 @@ out explicitly below:
 | `C216` | Underlying I/O error. | `S216` |
 | `C218` | File exceeds `max_read_bytes`/`max_write_bytes`. | `S218` |
 | `C220` | Path resolves inside a configured root but outside the per-call `scope_root` the session is scoped to. | `S220` |
+| `S223` | `shell::worktree::create` cannot make a worktree of this folder: no git repository, no commit yet, a submodule, or a git older than 2.36. |
 | `C221` | Optimistic whole-file save conflict: the file no longer matches `expected_revision`; no bytes were written. | n/a |
 | `C230` | Worker templates unavailable: `code.templates.dir` holds no template manifest, or the templates repo cannot be cloned and no cached copy exists. | n/a |
 | `C231` | `coder::scaffold-worker` named a template that does not exist or has no `worker:` block. | n/a |
@@ -376,7 +377,7 @@ Errors carry `{ code, message }`:
 | `base` | Where a new branch starts: a branch, tag or commit. Left out: the default branch. Refused for a branch that exists. |
 | `from_remote` | Default `true`: fetch the base branch and start from the remote's newest commit. Without that branch on a remote, the local one counts. `false` starts from what is here. |
 
-It answers `{ path, branch, created, base?, commit?, note? }`. `created: false` means the branch already had this worktree. `note` is one sentence for the person: the remote could not be reached, local commits were left out, or the `post-checkout` hook failed. A refused or failed call leaves no folder and no branch behind. The folder must be inside `fs.host_roots` when those are set.
+It answers `{ path, folder, branch, created, base?, commit?, note? }`. `folder` is the subfolder `path` named, inside the worktree. `created: false` means the branch already had this worktree. `note` is one sentence for the person: the remote could not be reached, local commits were left out, or the `post-checkout` hook failed. A refused or failed call leaves no folder and no branch behind. The folder must be inside `fs.host_roots` when those are set.
 
 ## Two surfaces, one contract
 

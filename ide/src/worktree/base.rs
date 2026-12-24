@@ -127,9 +127,10 @@ pub async fn resolve(repo: &Path, base: Option<&str>, from_remote: bool) -> Resu
     {
         return Ok(start);
     }
-    let commit = commit_of(repo, &name)
-        .await?
-        .ok_or_else(|| FsError::new("S210", format!("{name} is not a commit")))?;
+    let commit = commit_of(repo, &name).await?.ok_or_else(|| match base {
+        Some(_) => FsError::new("S210", format!("{name} is not a commit")),
+        None => FsError::new("S223", "the repository has no commit yet"),
+    })?;
     Ok(Start {
         rev: name.clone(),
         name,
