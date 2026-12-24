@@ -26,14 +26,17 @@ export function harnessForks(
   return harnessId === DEFAULT_HARNESS_ID || capabilities.fork
 }
 
+/** The harness gives a large chat a minute to be copied. */
+const WAIT_MS = 90_000
+
 /**
  * Forks the chat and answers the copy's id. `entryId` is the reply it ends
- * with, by default the last finished one; `draft` waits in the copy's
- * composer, unsent. A refusal rejects with the harness's own sentence.
+ * with, by default the last finished one. A refusal rejects with the
+ * harness's own sentence.
  */
 export async function forkChat(
   sessionId: string,
-  { entryId, draft }: { entryId?: string; draft?: string } = {},
+  entryId?: string,
 ): Promise<string> {
   const client = await getIiiClient()
   const request = {
@@ -42,23 +45,30 @@ export async function forkChat(
     // One click makes one copy, also when its answer got lost.
     idempotency_key: newMessageId(),
   }
-  const ask = () => client.call<{ session_id: string }>(FORK_FUNCTION, request)
-  let copy: string
+  const ask = async () => {
+    const wait = { timeoutMs: WAIT_MS }
+    type Copy = { session_id: string }
+    return (await client.call<Copy>(FORK_FUNCTION, request, wait)).session_id
+  }
   try {
-    copy = (await ask()).session_id
+    return await ask()
   } catch (error) {
     // The harness said no: asking again changes nothing.
     const refused = parseProjectError(error)?.message
     if (refused) throw new Error(refused)
-    try {
-      copy = (await ask()).session_id
-    } catch (again) {
-      throw new Error(parseProjectError(again)?.message ?? errText(again))
-    }
   }
-  if (draft) {
-    // The caller keeps the words as well, so a copy without them loses none.
-    await setSessionDraft(copy, draft).catch(() => {})
+  try {
+    return await ask()
+  } catch (error) {
+    throw new Error(parseProjectError(error)?.message ?? errText(error))
   }
-  return copy
+}
+
+/**
+ * Parks the words behind `/fork` with the copy, for a reload and for other
+ * windows; this one shows them already. Once: tried again later, it could
+ * bring back words that were sent by then.
+ */
+export async function keepWords(copy: string, words: string): Promise<void> {
+  await setSessionDraft(copy, words).catch(() => {})
 }

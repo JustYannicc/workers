@@ -234,7 +234,9 @@ export function harnessEntry(
     description: '',
     worker: id,
     state: 'ready',
-    capabilities: ALL_HARNESS_CAPABILITIES,
+    // Whether its chats can be copied is unknown while its worker is away:
+    // the harness says so, and which one is missing.
+    capabilities: { ...ALL_HARNESS_CAPABILITIES, fork: true },
   }
 }
 

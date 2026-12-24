@@ -964,15 +964,14 @@ export function ChatView({
   const forksHere =
     realBackend && chatCaps.fork && copiesGoOn && !side && !readOnly
   const started = conversation.draft !== true
+  const forkFailedRef = useRef((_why: string) => {})
   const { links: forkLinks, forkFromHere } = useForkChat({
     conversation,
     known: listedConversations,
     canFork: forksHere && started,
+    working: isStreaming || conversation.status === 'working',
     onDraft: conversationsCtx?.setDraftText,
-    onFailed: (why) => {
-      onAppendMessage(conversation.id, makeSystemNotice(why, 'error'))
-      announcer.announceAssertive(why)
-    },
+    onFailed: (why) => forkFailedRef.current(why),
   })
   // Nothing copied is in sight to stand under: the line opens the chat.
   const forkedFromAtTop =
@@ -980,7 +979,7 @@ export function ChatView({
     forkLinks.original?.under === null &&
     conversation.hydrated !== false &&
     conversation.history?.hasMore !== true ? (
-      <ForkedFrom {...forkLinks.original} />
+      <ForkedFrom original={forkLinks.original} />
     ) : undefined
   // A quote card's way back: land this transcript on its source message.
   const [quoteFocusId, setQuoteFocusId] = useState<string | null>(null)
@@ -2234,6 +2233,10 @@ export function ChatView({
    * users hear them via the polite/assertive ARIA live regions
    * rendered at the bottom of the component. */
   const announcer = useLiveAnnouncer()
+  forkFailedRef.current = (why) => {
+    onAppendMessage(conversation.id, makeSystemNotice(why, 'error'))
+    announcer.announceAssertive(why)
+  }
   const announcedApprovalIdsRef = useRef(new Set<string>())
 
   /* Wrap the backend's resolver in a stable callback so MessageList
@@ -3708,14 +3711,31 @@ export function ChatView({
   const onQuoteSent = side?.onQuoteSent
   const submitWithQuote = useCallback(
     async (payload: ComposerSubmitPayload) => {
-      // Never a message to the agent, also where nothing can be forked yet.
-      const fork = forksHere ? parseForkCommand(payload.text) : null
-      if (fork) {
-        const forked = await forkFromHere(fork.words)
-        // Files stay in this chat's composer; without a copy the words do too.
-        if (!forked) restoreDraft(payload)
-        else if (payload.attachments.length > 0)
+      // Where chats can be forked it is never a message to the agent.
+      const fork = parseForkCommand(payload.text)
+      if (fork && realBackend && !chatCaps.loaded) {
+        await composerCleared()
+        restoreDraft(payload)
+        forkFailedRef.current(
+          'The chat is still loading. Send /fork again in a moment.',
+        )
+        return
+      }
+      if (fork && forksHere) {
+        const here = conversation.id
+        await composerCleared()
+        // Files stay in this chat's composer. The words wait in its draft,
+        // unseen, until the copy has them: a reload brings them back.
+        if (payload.attachments.length > 0) {
           restoreDraft({ ...payload, text: '' })
+        }
+        const typed = conversationsCtx?.getDraftText(here) ?? ''
+        if (!typed) conversationsCtx?.setDraftText(here, payload.text)
+        const forked = await forkFromHere(fork.words)
+        if (conversationsCtx?.getDraftText(here) === payload.text) {
+          conversationsCtx.setDraftText(here, '')
+        }
+        if (!forked) restoreDraft({ text: payload.text, attachments: [] })
         return
       }
       if (!sideQuote) return submit(payload)
@@ -3736,7 +3756,18 @@ export function ChatView({
         sendingQuoteRef.current = null
       }
     },
-    [submit, sideQuote, onQuoteSent, forksHere, forkFromHere, restoreDraft],
+    [
+      submit,
+      sideQuote,
+      onQuoteSent,
+      forksHere,
+      forkFromHere,
+      restoreDraft,
+      realBackend,
+      chatCaps.loaded,
+      conversationsCtx,
+      conversation.id,
+    ],
   )
   const handleSubmit = useMemo(
     () => withScreenWakeLock(submitWithQuote),

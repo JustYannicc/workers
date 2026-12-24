@@ -1129,7 +1129,7 @@ function ReplyFooter({
           <MessagesSquare className="size-4 shrink-0" aria-hidden />
         </IconButton>
       ) : null}
-      <ForkReplyButton entryId={entryIdOfMessage(message.id)} />
+      <ForkReplyButton reply={message} />
       {sideReplies && message.content ? (
         <Button
           type="button"
@@ -1167,7 +1167,7 @@ function ReplyFooter({
               Side chat
             </ChatMenuItem>
           ) : null}
-          <ForkReplyMenuItem entryId={entryIdOfMessage(message.id)} />
+          <ForkReplyMenuItem reply={message} />
           {sideChat && message.content ? (
             <ChatMenuItem
               onClick={() =>

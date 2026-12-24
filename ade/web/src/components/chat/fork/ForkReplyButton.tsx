@@ -1,29 +1,30 @@
 // The button and its words are T3 Code's (AssistantForkButton in
 // TimelineAssistantRows.tsx). Copyright (c) 2026 T3 Tools Inc., MIT.
 import { GitFork } from '@iii-workers/icons'
-import { useContext, useState } from 'react'
+import { useContext } from 'react'
 import { ChatMenuItem } from '@/components/ui/ChatMenu'
 import { IconButton } from '@/components/ui/IconButton'
+import { entryIdOfMessage } from '@/lib/sessions/entry-mapper'
+import type { AssistantMessage } from '@/types/chat'
 import { ForkContext } from './fork-links'
 
-/** The fork of the reply `entryId`, or `null` where a chat can't be forked. */
-function useForkHere(entryId: string) {
-  const fork = useContext(ForkContext)?.fork
-  const [busy, setBusy] = useState(false)
+/** The fork of `reply`, or `null` where or while there can't be one. */
+function useForkHere(reply: AssistantMessage) {
+  const links = useContext(ForkContext)
+  const fork = links?.fork
   if (!fork) return null
+  const since = links.answeringSince
+  if (since !== null && reply.createdAt >= since) return null
+  const entryId = entryIdOfMessage(reply.id)
   return {
-    busy,
-    run: () => {
-      if (busy) return
-      setBusy(true)
-      void fork(entryId).finally(() => setBusy(false))
-    },
+    busy: links.forking.has(entryId),
+    run: () => void fork(entryId),
   }
 }
 
 /** Beside Copy on wide screens; on phones it is in the menu. */
-export function ForkReplyButton({ entryId }: { entryId: string }) {
-  const here = useForkHere(entryId)
+export function ForkReplyButton({ reply }: { reply: AssistantMessage }) {
+  const here = useForkHere(reply)
   if (!here) return null
   return (
     <IconButton
@@ -35,23 +36,21 @@ export function ForkReplyButton({ entryId }: { entryId: string }) {
       disabled={here.busy}
       onClick={here.run}
     >
-      <GitFork
-        className={
-          here.busy
-            ? 'size-4 shrink-0 motion-safe:animate-pulse'
-            : 'size-4 shrink-0'
-        }
-        aria-hidden
-      />
+      <GitFork className="size-4 shrink-0" aria-hidden />
     </IconButton>
   )
 }
 
-export function ForkReplyMenuItem({ entryId }: { entryId: string }) {
-  const here = useForkHere(entryId)
+export function ForkReplyMenuItem({ reply }: { reply: AssistantMessage }) {
+  const here = useForkHere(reply)
   if (!here) return null
   return (
-    <ChatMenuItem className="sm:hidden" onClick={here.run}>
+    <ChatMenuItem
+      className="sm:hidden"
+      data-message-action="fork-menu"
+      disabled={here.busy}
+      onClick={here.run}
+    >
       <GitFork aria-hidden />
       Fork from this response
     </ChatMenuItem>

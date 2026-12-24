@@ -1,13 +1,14 @@
 // @vitest-environment jsdom
-import { act, type ReactNode } from 'react'
+import { act, type ReactNode, useContext } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setMentionSessionOpener } from '@/lib/mentions/open-session'
 import { iiiMentionRuntime, setMentionRuntime } from '@/lib/mentions/runtime'
+import { getChatMessageFocus } from '@/lib/trace-links'
 import type { Conversation, Message } from '@/types/chat'
 import { ForkReplyButton } from './ForkReplyButton'
 import { ForkLinesUnder } from './ForkRows'
-import { copiesOf, ForkContext, originalOf } from './fork-links'
+import { copiesOf, ForkContext, type ForkLinks, originalOf } from './fork-links'
 import { useForkChat } from './use-fork-chat'
 
 const call = vi.hoisted(() => vi.fn())
@@ -40,7 +41,13 @@ beforeEach(() => {
     get: async (_provider, id) =>
       id === 'gone'
         ? null
-        : { id, label: `Title of ${id}`, open: { session: id } },
+        : {
+            id,
+            label: `Title of ${id}`,
+            open: { session: id },
+            // The session's record, as session-manager answers it.
+            data: { metadata: { fs_scope: { root: '/w' } } },
+          },
   })
   forgetOpener = setMentionSessionOpener(opened)
   container = document.createElement('div')
@@ -98,28 +105,40 @@ function Chat({
   conversation = chat(),
   known,
   canFork = true,
+  working = false,
   words,
+  peek,
 }: {
   conversation?: Conversation
   known?: Conversation[]
   canFork?: boolean
+  working?: boolean
   words?: string
+  peek?: ReactNode
 }) {
   const { links, forkFromHere } = useForkChat({
     conversation,
     known,
     canFork,
+    working,
     onDraft: drafted,
     onFailed: failed,
   })
   return (
     <ForkContext.Provider value={links}>
+      {peek}
       {conversation.messages.map((m) => (
         <div key={m.id} data-row={m.id}>
           <ForkLinesUnder messageId={m.id} />
         </div>
       ))}
-      <ForkReplyButton entryId="e2" />
+      {conversation.messages
+        .filter((m) => m.role === 'assistant')
+        .map((m) => (
+          <div key={m.id} data-footer={m.id}>
+            <ForkReplyButton reply={m} />
+          </div>
+        ))}
       <button
         type="button"
         data-command=""
@@ -128,8 +147,8 @@ function Chat({
     </ForkContext.Provider>
   )
 }
-const button = () =>
-  container.querySelector<HTMLButtonElement>('[data-message-action="fork"]')
+const FORK = '[data-footer="e2:0"] [data-message-action="fork"]'
+const button = () => container.querySelector<HTMLButtonElement>(FORK)
 const row = (id: string) =>
   container.querySelector(`[data-row="${id}"]`)?.textContent
 async function click(selector: string) {
@@ -142,7 +161,7 @@ describe('the Fork button', () => {
   it('forks at its reply, opens the copy and sends nothing', async () => {
     call.mockResolvedValue({ session_id: 'copy' })
     await render(<Chat />)
-    await click('[data-message-action="fork"]')
+    await click(FORK)
     expect(call.mock.calls).toEqual([
       [
         'harness::fork',
@@ -151,6 +170,7 @@ describe('the Fork button', () => {
           entry_id: 'e2',
           idempotency_key: expect.any(String),
         },
+        { timeoutMs: 90_000 },
       ],
     ])
     expect(opened).toHaveBeenCalledWith('copy')
@@ -160,13 +180,41 @@ describe('the Fork button', () => {
     let answer = (_: unknown) => {}
     call.mockReturnValue(new Promise((resolve) => (answer = resolve)))
     await render(<Chat />)
-    await click('[data-message-action="fork"]')
+    await click(FORK)
     expect(button()?.disabled).toBe(true)
-    await click('[data-message-action="fork"]')
+    expect(row('e2:0')).toBe('Forking…')
+    await click(FORK)
     expect(call).toHaveBeenCalledTimes(1)
     await act(async () => answer({ session_id: 'copy' }))
     await settle()
     expect(button()?.disabled).toBe(false)
+    expect(row('e2:0')).toBe('')
+  })
+
+  // A phone's menu unmounts with the tap, and the next one is a new item.
+  it('is one fork for a reply, whoever asks for it', async () => {
+    let links: ForkLinks | null = null
+    const Peek = () => {
+      links = useContext(ForkContext)
+      return null
+    }
+    call.mockReturnValue(new Promise(() => {}))
+    await render(<Chat peek={<Peek />} />)
+    await act(async () => {
+      void links?.fork?.('e2')
+      void links?.fork?.('e2')
+      void links?.fork?.('e4')
+    })
+    expect(call).toHaveBeenCalledTimes(2)
+  })
+
+  it('waits for the running turn', async () => {
+    await render(<Chat working />)
+    // `e3` asked what `e4` answers; `e2` is from the turn before.
+    expect(button()).not.toBeNull()
+    expect(
+      container.querySelector('[data-footer="e4"] [data-message-action]'),
+    ).toBeNull()
   })
 
   it('asks again with the same key when the answer got lost', async () => {
@@ -174,7 +222,7 @@ describe('the Fork button', () => {
       .mockRejectedValueOnce(new Error('connection closed'))
       .mockResolvedValueOnce({ session_id: 'copy' })
     await render(<Chat />)
-    await click('[data-message-action="fork"]')
+    await click(FORK)
     expect(call).toHaveBeenCalledTimes(2)
     expect(call.mock.calls[1]).toEqual(call.mock.calls[0])
     expect(opened).toHaveBeenCalledWith('copy')
@@ -187,7 +235,7 @@ describe('the Fork button', () => {
       new Error(JSON.stringify({ code: 'unsupported_by_harness', message })),
     )
     await render(<Chat />)
-    await click('[data-message-action="fork"]')
+    await click(FORK)
     expect(call).toHaveBeenCalledTimes(1)
     expect(failed).toHaveBeenCalledWith(message)
     expect(opened).not.toHaveBeenCalled()
@@ -197,7 +245,7 @@ describe('the Fork button', () => {
     let answer = (_: unknown) => {}
     call.mockReturnValue(new Promise((resolve) => (answer = resolve)))
     await render(<Chat />)
-    await click('[data-message-action="fork"]')
+    await click(FORK)
     await render(<Chat conversation={chat({ id: 'other' })} />)
     await act(async () => answer({ session_id: 'copy' }))
     await settle()
@@ -250,6 +298,8 @@ describe('the links', () => {
     expect(row('e2:0')).toBe('4 forks from here')
     await click('[data-row="e2:0"] button')
     expect(row('e2:0')).toContain('Title of d')
+    await click('[data-row="e2:0"] button')
+    expect(row('e2:0')).toBe('4 forks from here')
   })
 
   it('says in the copy where it came from, under the last copied row', async () => {
@@ -264,29 +314,53 @@ describe('the links', () => {
       workingDir: '/w',
       forkPoint: { source_entry_id: 'e2', entry_id: 'c2' },
     }
-    await render(
-      <Chat conversation={own} known={[chat({ workingDir: '/w' })]} />,
-    )
+    // The original needn't be in the sidebar's list for any of it.
+    await render(<Chat conversation={own} />)
     expect(row('c2')).toBe(
       'Forked fromTitle of main· Both work in the same folder',
     )
-    await render(
-      <Chat conversation={{ ...own, forkedFrom: 'gone' }} known={[]} />,
-    )
+    // It opens at the reply that was forked.
+    await click('[data-row="c2"] button')
+    expect(opened).toHaveBeenCalledWith('main')
+    expect(getChatMessageFocus()).toMatchObject({
+      sessionId: 'main',
+      entryId: 'e2',
+    })
+    await render(<Chat conversation={{ ...own, workingDir: '/other' }} />)
+    expect(row('c2')).toBe('Forked fromTitle of main')
+    await render(<Chat conversation={{ ...own, forkedFrom: 'gone' }} />)
     expect(row('c2')).toBe('Forked from a deleted chat')
   })
 
-  it('finds the row by time where the entry has none or is unknown', () => {
+  // Prevents: "Open fork" under a reply nobody forked.
+  it('stands under the reply above a call, and nowhere while it is not loaded', () => {
+    const messages = [
+      said('e1', 'user', 1),
+      said('e2:0', 'assistant', 2),
+      {
+        ...said('e2:1', 'assistant', 2),
+        role: 'function-call',
+        resultEntryId: 'r2',
+      } as unknown as Message,
+      said('e3', 'user', 3),
+      said('e4', 'assistant', 4),
+    ]
+    const at = (entry: string) =>
+      copiesOf(chat({ messages }), [copy('a', 9, entry)])
+    expect(at('r2')).toEqual([['e2:0', ['a']]])
+    expect(at('e2')).toEqual([['e2:0', ['a']]])
+    expect(at('further-up')).toEqual([])
+  })
+
+  it('finds the row of an old copy, which names no entry, by its time', () => {
     const own = { ...copy('c', 3), messages: chat().messages }
-    expect(originalOf(own, [])).toEqual({
+    expect(originalOf(own)).toEqual({
       id: 'main',
       under: 'e2:0',
-      sameFolder: false,
+      folder: null,
     })
-    expect(copiesOf(chat(), [copy('a', 4, 'call-result')])).toEqual([
-      ['e3', ['a']],
-    ])
-    expect(originalOf({ ...own, messages: [] }, [])?.under).toBeNull()
-    expect(originalOf(chat(), [])).toBeNull()
+    expect(copiesOf(chat(), [copy('a', 4)])).toEqual([['e3', ['a']]])
+    expect(originalOf({ ...own, messages: [] })?.under).toBeNull()
+    expect(originalOf(chat())).toBeNull()
   })
 })
