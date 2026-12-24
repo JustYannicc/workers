@@ -42,7 +42,42 @@ function commandLine(input: Fields): string | undefined {
   const args = Array.isArray(input.args)
     ? input.args.filter((arg): arg is string => typeof arg === 'string')
     : null
-  return withoutSecrets(formatShellCommand({ command, args }))
+  return withoutSecrets(
+    formatShellCommand({
+      command: withoutSecrets(command),
+      args: args && argsWithoutSecrets(command, args),
+    }),
+  )
+}
+
+const SECRET = '(?:token|secret|password|passwd|api-?key)'
+const SECRET_FLAG = new RegExp(`^--?(?!-|no-)[\\w-]*${SECRET}$`, 'i')
+/** `--token=x`, `API_KEY=x` and `Authorization: x`, up to the value. */
+const NAMED_SECRET = new RegExp(
+  `^(?:--?(?!-|no-)[\\w-]*${SECRET}=|\\w*(?:token|secret|password|passwd|api_?key|secret_\\w*key|private_key)=|[\\w-]*(?:authorization|cookie|token|api-key|secret)\\s*:\\s*)`,
+  'i',
+)
+
+/** Before they are quoted: a quote inside an argument is written as `'\''`,
+    where the end of a secret can't be told. An argument knows its own end, and
+    the one before it says what it is. */
+function argsWithoutSecrets(command: string, args: string[]): string[] {
+  const isCurl = (word: string) => /(?:^|[\\/])curl(?:\.exe)?$/.test(word)
+  return args.map((arg, i) => {
+    const before = args[i - 1] ?? ''
+    if (SECRET_FLAG.test(before) && !arg.startsWith('-')) return '•••'
+    if ([command, ...args.slice(0, i)].some(isCurl)) {
+      const signIn = /^(?:-u|--user)$/.test(before)
+        ? /^([^:]*:).+$/s
+        : /^((?:-u|--user=)[^:]*:).+$/s
+      if (signIn.test(arg)) return arg.replace(signIn, '$1•••')
+    }
+    // What `sh -c` runs is a line of its own, not one value.
+    const named = /^-\w*c$/.test(before) ? null : NAMED_SECRET.exec(arg)
+    return named
+      ? `${named[0]}•••`
+      : withoutSecrets(arg.replace(/^([\w+.-]+:\/\/)[^/@]+@/, '$1•••@'))
+  })
 }
 
 /** A row is on screen without anyone opening it: the usual ways to hand a
@@ -72,7 +107,7 @@ export function withoutSecrets(command: string): string {
       )
       // --token x, API_KEY=x, AWS_SECRET_ACCESS_KEY=x
       .replace(
-        /((?:(?<![\w-])--?(?!-|no-)[\w-]*(?:token|secret|password|passwd|api-?key)(?:=|\s+(?!-))|\b\w*(?:token|secret|password|passwd|api_?key|secret_\w*key|private_key)=))("[^"]*"|'[^']*'|[^\s'"]+)/gi,
+        /((?:(?<![\w-])--?(?!-|no-)[\w-]*(?:token|secret|password|passwd|api-?key)(?:=|\s+(?!-))|\b\w*(?:token|secret|password|passwd|api_?key|secret_\w*key|private_key)=))("[^"]*(?:"|$)|'[^']*(?:'|$)|[^\s'"]+)/gi,
         '$1•••',
       )
   )
@@ -89,6 +124,32 @@ function commandFailure(output: Fields): string | undefined {
     .flatMap((stream) => text(stream)?.split('\n') ?? [])
     .find((line) => line.trim())
   return said ? `exit ${exit} · ${withoutSecrets(said.trim())}` : `exit ${exit}`
+}
+
+/** How a background job ended, when it did not do so well. */
+function jobEnd(
+  job: Fields,
+): Pick<FunctionCallRowSummary, 'subtitle' | 'failed'> | undefined {
+  const said = (text(job.stderr)?.split('\n') ?? []).filter((line) =>
+    line.trim(),
+  )
+  if (job.status === 'failed') {
+    // Without an exit code the worker writes there why it never got one.
+    const why =
+      typeof job.exit_code !== 'number' && said[0]
+        ? withoutSecrets(said[0].trim())
+        : (commandFailure(job) ?? 'no reason given')
+    return { subtitle: `It failed: ${why}`, failed: true }
+  }
+  if (job.status !== 'killed') return undefined
+  // Only the worker's own note tells a limit from somebody who ended it.
+  const note = said.at(-1)?.trim() ?? ''
+  if (/^engine error:.*(?:S200|timed? ?out)/i.test(note)) {
+    return { subtitle: 'It ran out of time', failed: true }
+  }
+  return /^background job (?:exceeded|was stopped)/.test(note)
+    ? { subtitle: note, failed: true }
+    : { subtitle: 'It was ended before it was done' }
 }
 
 /** A batch can fail inside a call that succeeded. */
@@ -183,13 +244,8 @@ function wordsFor(
         ['check', 'checking', 'checked'],
         'a background command',
       )
-      const job = fields(output.job)
-      return state === 'done' && job.status === 'failed'
-        ? {
-            ...words,
-            subtitle: `It failed: ${commandFailure(job) ?? 'no reason given'}`,
-            failed: true,
-          }
+      return state === 'done'
+        ? { ...words, ...jobEnd(fields(output.job)) }
         : words
     }
     case 'shell::kill':

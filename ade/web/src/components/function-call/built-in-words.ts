@@ -180,8 +180,9 @@ export function webRowSummary(message: FunctionCallMessage): Words {
     title: actionTitle(failed ? 'failed' : callState(message), forms, shown),
     ...(line ? { subtitle: line } : {}),
     ...(failed || refused ? { failed: true } : {}),
-    // A click fetches it as a page: only what was read that way.
-    ...(method === 'GET' && !message.running
+    // A click fetches it as a page, query and all: only what was read that
+    // way, never what a person refused or was not asked about yet.
+    ...(method === 'GET' && callState(message) === 'done'
       ? { link: { text: shown, to: { url } } }
       : {}),
   }
