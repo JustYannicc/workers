@@ -22,6 +22,17 @@ vi.mock('./thread-row/SidebarThreadRow', async (original) => {
   }
 })
 
+const badgesMade = vi.hoisted(() => vi.fn())
+vi.mock('./LinkedItemBadges', async (original) => {
+  const real = await original<typeof import('./LinkedItemBadges')>()
+  return {
+    linkedItemBadges: (...args: Parameters<typeof real.linkedItemBadges>) => {
+      badgesMade(args[0].map((item) => item.key).join())
+      return real.linkedItemBadges(...args)
+    },
+  }
+})
+
 import { ConversationSidebar } from './ConversationSidebar'
 import { conversationBadges } from './conversation-badges'
 
@@ -114,9 +125,15 @@ it('draws only the row of the chat whose links changed', () => {
   const badges = () =>
     [...host.querySelectorAll('[data-linked-badge]')].map((b) => b.textContent)
   expect(badges()).toEqual(['1', '2'])
+  expect(badgesMade.mock.calls).toEqual([['1'], ['2']])
+  // A reply streams into the first: it has the same links, read only once.
+  render([{ ...first, updatedAt: 2 }, second, ...chats])
+  expect(drawn).toEqual(['chat-a'])
+  expect(badgesMade).toHaveBeenCalledTimes(2)
   render([linked('chat-a', 1, 3), second, ...chats])
   expect(drawn).toEqual(['chat-a'])
   expect(badges()).toEqual(['+2', '2'])
+  expect(badgesMade.mock.calls.slice(2)).toEqual([['1,3']])
 })
 
 it('leaves the rows alone that wait on the reader or an observer', () => {

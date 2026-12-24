@@ -46,6 +46,10 @@ import {
 } from './workspaceFileDrop'
 import './thread-row.css'
 
+/* A clipped line keeps room past its right edge without moving its items: for
+   the focus ring of a badge that ends it, and for a finger. */
+const LINE_END_ROOM = '-mr-0.75 pr-0.75'
+
 export function SidebarThreadRow(props: SidebarThreadRowProps) {
   const {
     thread,
@@ -197,6 +201,7 @@ export function SidebarThreadRow(props: SidebarThreadRowProps) {
         className={cn(
           // A kept line holds its height with nothing on it.
           'mt-0.5 flex min-h-4 min-w-0 items-center gap-1.5 overflow-x-clip text-xs text-ink-faint',
+          LINE_END_ROOM,
           variant === 'card' &&
             titleLine === 'bottom' &&
             (titleWraps
@@ -313,7 +318,12 @@ export function SidebarThreadRow(props: SidebarThreadRowProps) {
               {props.caret}
               {/* Clipped, so a crowded line cannot push the status slot and its hover controls out of
  the card. */}
-              <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-clip">
+              <div
+                className={cn(
+                  'flex min-w-0 flex-1 items-center gap-1.5 overflow-x-clip',
+                  LINE_END_ROOM,
+                )}
+              >
                 {draftIndicator}
                 {items(topTokens.slice(0, leadingTopTokens))}
                 {/* Left of the status slot, the pin would slide when hover swaps the
@@ -329,6 +339,7 @@ export function SidebarThreadRow(props: SidebarThreadRowProps) {
                 data-row-line="middle"
                 className={cn(
                   'mt-1 flex min-w-0 gap-1.5 overflow-x-clip',
+                  LINE_END_ROOM,
                   titleWraps && titleLine === 'middle'
                     ? titleGrows
                       ? 'min-h-5 items-start'

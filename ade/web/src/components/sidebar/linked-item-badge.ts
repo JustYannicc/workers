@@ -19,6 +19,41 @@ export function stateLabel(item: LinkedItem): string | undefined {
   return item.state && (item.state.name ?? STATE_LABEL[item.state.category])
 }
 
+/**
+ * Where an item that says it is on GitHub leads, when that is not github.com:
+ * an Enterprise server, or a site that only claims to be it. Anybody can write
+ * a session's metadata.
+ */
+export function foreignHost({
+  provider,
+  url,
+}: Pick<LinkedItem, 'provider' | 'url'>): string | undefined {
+  if (provider !== 'github' || !url) return undefined
+  try {
+    const { host } = new URL(url)
+    return host === 'github.com' ? undefined : host
+  } catch {
+    // No browser opens it either.
+    return undefined
+  }
+}
+
+const TITLE_LIMIT = 200
+const characters = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+
+/** A title as far as anyone listens to it, cut between whole characters. */
+export function spokenTitle(title: string): string {
+  if (title.length <= TITLE_LIMIT) return title
+  let end = 0
+  // A little past the limit, so the character on it is seen whole.
+  const near = title.slice(0, TITLE_LIMIT + 50)
+  for (const { index, segment } of characters.segment(near)) {
+    if (index + segment.length > TITLE_LIMIT) break
+    end = index + segment.length
+  }
+  return `${title.slice(0, end).trimEnd()}…`
+}
+
 /** One pull request, or the linked ones of a stack, lowest first. */
 export interface PullRequestChain {
   key: string
@@ -60,9 +95,10 @@ export function pullRequestChains(
     return {
       ...chain,
       items,
-      stackSize: Math.max(
+      // Not spread into one call: a long enough list would overflow it.
+      stackSize: items.reduce(
+        (size, item) => Math.max(size, item.stack?.size ?? 0),
         items.length,
-        ...items.map((item) => item.stack?.size ?? 0),
       ),
     }
   })
@@ -135,11 +171,17 @@ export function pullRequestsWord(item: LinkedItem, count: number): string {
   return count === 1 ? word : `${word}s`
 }
 
+/** The item's label, and its host where that is a surprise. */
+function namedItem(item: LinkedItem): string {
+  const host = foreignHost(item)
+  return host ? `${item.label} on ${host}` : item.label
+}
+
 /** "PR #482, open: Fix the totals". */
 export function pullRequestLabel(item: LinkedItem): string {
   const state = stateLabel(item)?.toLowerCase() ?? 'state unknown'
-  const lead = `${isMergeRequest(item) ? 'MR' : 'PR'} ${item.label}, ${state}`
-  return item.title ? `${lead}: ${item.title}` : lead
+  const lead = `${isMergeRequest(item) ? 'MR' : 'PR'} ${namedItem(item)}, ${state}`
+  return item.title ? `${lead}: ${spokenTitle(item.title)}` : lead
 }
 
 export interface LinkBadge<State = LinkedItemCategory> {
@@ -208,11 +250,11 @@ export function issueBadge(
   if (!first) return null
   if (issues.length === 1) {
     const name = first.kind === 'issue' ? 'Issue ' : ''
-    const title = first.title ? `: ${first.title}` : ''
+    const title = first.title ? `: ${spokenTitle(first.title)}` : ''
     const state = stateLabel(first)
     return {
       text: first.label.replace(/^#/, ''),
-      label: `${name}${first.label}${title}${state ? `, ${state.toLowerCase()}` : ''}`,
+      label: `${name}${namedItem(first)}${title}${state ? `, ${state.toLowerCase()}` : ''}`,
       state: issueState(first),
       stack: false,
       item: first,
