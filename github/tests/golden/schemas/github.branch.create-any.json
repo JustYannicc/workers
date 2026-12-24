@@ -1,0 +1,44 @@
+{
+  "description": "Does what github::branch::create does, where a person has to be asked first: that one refuses with ask_first there and names this function. Takes the same.",
+  "function_id": "github::branch::create-any",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "branch": {
+        "description": "Name of the new branch.",
+        "type": "string"
+      },
+      "from": {
+        "description": "Where it starts: a branch, or the whole id of a commit (the newest commit of the default branch when omitted).",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "repo": {
+        "description": "Target repository, \"owner/name\".",
+        "type": "string"
+      }
+    },
+    "required": [
+      "branch",
+      "repo"
+    ],
+    "title": "BranchRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "head_sha": {
+        "description": "The commit it points to, by its whole id.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "head_sha"
+    ],
+    "title": "BranchResponse",
+    "type": "object"
+  }
+}

@@ -16,6 +16,7 @@ import json
 import os
 import re
 import sys
+import time
 
 UTC = dt.timezone.utc
 
@@ -501,7 +502,7 @@ class Graph:
         return {**LABELS, **self.s.get('labels', {})}
 
     def person(self, login):
-        return PEOPLE.get(login) or {'__typename': 'User', 'login': login, 'name': None}
+        return {'id': f'U_{login}', **(PEOPLE.get(login) or {'__typename': 'User', 'login': login, 'name': None})}
 
     def find(self, repo, number, kind=None):
         for i in self.s['items']:
@@ -599,9 +600,9 @@ class Graph:
         node.update(
             isDraft=i['draft'], additions=added + i['extra'][0], deletions=removed + i['extra'][1], changedFiles=len(i['files']) + i['extra'][2],
             mergeable='CONFLICTING' if i['conflicts'] else 'MERGEABLE' if i['state'] == 'OPEN' else 'UNKNOWN', mergeStateStatus=merge, reviewDecision=decision,
-            autoMergeRequest={'mergeMethod': i['auto']} if i['auto'] else None, reviewRequests=[{'requestedReviewer': self.person(w)} for w in waits],
+            autoMergeRequest={'mergeMethod': i['auto'], 'enabledAt': iso(self.now)} if i['auto'] else None, reviewRequests=[{'requestedReviewer': self.person(w)} for w in waits],
             latestOpinionatedReviews=opinions, reviewThreads=threads, closingIssuesReferences=lambda: [self.item(self.tie(r)) for r in i['closes']],
-            commits=self.commits(i, checks), headRefOid=oid, headRefName=i['head'], baseRefName=i.get('base', 'main'), isCrossRepository=False, isMergeQueueEnabled=False, isInMergeQueue=False,
+            commits=self.commits(i, checks), headRefOid=i.get('newest', oid), headRefName=i['head'], baseRefName=i.get('base', 'main'), baseRef=lambda: self.ref(repo, i.get('base', 'main')), isCrossRepository=False, isMergeQueueEnabled=False, isInMergeQueue=False,
             mergedAt=i['mergedAt'], mergedBy=self.person(i['mergedBy']) if i['mergedBy'] else None,
             mergeCommit={'abbreviatedOid': i.get('mergeSha')} if i.get('mergeSha') else None, viewerDidAuthor=mine, viewerCanEnableAutoMerge=merge == 'BLOCKED',
             viewerLatestReview=reviews[-1] if reviews else None, id=f'PR_{repo}_{number}',
@@ -613,7 +614,7 @@ class Graph:
         rollup = {'contexts': checks} if checks else None
         found = [{'commit': {**t['commit'], 'statusCheckRollup': None}} for t in i['talk'] if t['__typename'] == 'PullRequestCommit']
         found = found or [{'commit': {'oid': i['sha'], 'abbreviatedOid': i['sha'], 'messageHeadline': i['title']}}]
-        found[-1]['commit']['statusCheckRollup'] = rollup
+        found[-1]['commit'].update(self.at(oid(i['sha'])), statusCheckRollup=rollup)
         return found
 
     def repo(self, name):
@@ -621,7 +622,7 @@ class Graph:
         if r is None:
             return None
         return {
-            '__typename': 'Repository', 'id': f'R_{name}', 'owner': {'id': 'O_acme'}, 'nameWithOwner': f'acme/{name}', 'description': r['description'], 'url': f'https://github.com/acme/{name}',
+            '__typename': 'Repository', 'id': f'R_{name}', 'databaseId': self.number(name), 'isFork': r.get('fork', False), 'owner': {'id': self.owner()}, 'nameWithOwner': f'acme/{name}', 'description': r['description'], 'url': f'https://github.com/acme/{name}',
             'isPrivate': r['private'], 'isArchived': False, 'hasIssuesEnabled': True, 'viewerPermission': 'WRITE', 'pushedAt': r['pushed'],
             'squashMergeAllowed': True, 'mergeCommitAllowed': True, 'rebaseMergeAllowed': True, 'viewerDefaultMergeMethod': 'SQUASH', 'deleteBranchOnMerge': False,
             'pullRequests': lambda: [self.item(i) for i in self.s['items'] if i['repo'] == name and i['kind'] == 'pr'],
@@ -629,8 +630,48 @@ class Graph:
             'milestones': [self.milestone(name, m['title']) for m in r['milestones']],
             'labels': [{'name': n, 'color': c, 'description': d} for n, (c, d) in sorted(self.labels().items())],
             'assignableUsers': [PEOPLE[p] for p in ('ana', 'leo', 'mira')],
-            'defaultBranchRef': None if self.s.get('headless') else {'name': 'main'}, 'ref': lambda qualifiedName: self.ref(name, qualifiedName), 'object': lambda expression: self.ends(name, expression),
+            'defaultBranchRef': None if self.s.get('headless') else {'__call__': True, 'name': 'main', 'compare': lambda headRef: self.compare(name, headRef)},
+            'collaborators': [self.person(p) for p in self.s.get('access', ['ana', 'leo'])], 'ref': lambda qualifiedName: self.ref(name, qualifiedName), 'object': lambda expression: self.ends(name, expression),
         }
+
+    def owner(self):
+        """Who `acme` is: a company, unless the state says that it is a person's own account."""
+        return self.s.get('owner', 'O_acme')
+
+    def number(self, repo):
+        return 7000 + list(self.s['repos']).index(repo)
+
+    def upstream(self):
+        """Pull requests of the original, when acme's repositories are forks."""
+        return [{'__typename': 'PullRequest', 'state': 'OPEN', 'baseRefName': 'main', 'repository': {'id': 'R_upstream'}, 'autoMergeRequest': auto} for auto in self.s.get('upstream', [])]
+
+    def pulls(self, repo, wanted):
+        return [self.item(i) for i in self.s['items'] if i['repo'] == repo and i['kind'] == 'pr' and wanted(i)] + self.upstream()
+
+    def compare(self, repo, commit):
+        at = self.branches(repo)['main']
+        return {'status': 'IDENTICAL' if commit == at else 'BEHIND' if commit in self.s.get('history', []) else 'DIVERGED'}
+
+    def at(self, commit):
+        """What is asked of a commit about its workflows, and its message."""
+        def file(path):
+            tree = self.tree(path, commit)
+            # The same for the same files: `actions_at` has other ones of a commit.
+            files = self.s.get('workflows_at', {}).get(commit, self.s.get('workflows'))
+            return tree and {'__typename': 'TreeEntry', 'oid': json.dumps([files, self.s.get('actions_at', {}).get(commit)]), 'object': tree}
+        return {'__call__': True, 'message': self.s.get('messages', {}).get(commit, 'Work'), 'tree': lambda: self.tree('', commit), 'file': file}
+
+    def tree(self, path, commit):
+        """The folders that hold the workflows; `workflows` has their texts by name, and
+        `workflows_at` those of a commit that has others."""
+        files = self.s.get('workflows_at', {}).get(commit, self.s.get('workflows'))
+        found = {'': ['src'] + (['.github'] if files is not None else [])}
+        if files is not None:
+            found.update({'.github': ['workflows'], '.github/workflows': list(files)})
+        if path not in found:
+            return None
+        return {'__typename': 'Tree', 'entries': [
+            {'name': n, 'object': {'__typename': 'Blob', 'text': files[n], 'isTruncated': False} if path == '.github/workflows' else {'__typename': 'Tree'}} for n in found[path]]}
 
     def branches(self, repo):
         """By their names, the commit each ends at: main, and those of the open pull requests."""
@@ -641,12 +682,14 @@ class Graph:
 
     def ref(self, repo, name):
         at = self.branches(repo).get(name.removeprefix('refs/heads/'))
-        return at and {'__typename': 'Ref', 'id': f"REF_{repo}_{name.removeprefix('refs/heads/')}", 'target': {'oid': at}}
+        return at and {'__typename': 'Ref', 'id': f"REF_{repo}_{name.removeprefix('refs/heads/')}", 'target': lambda: self.ends(repo, at),
+                      'associatedPullRequests': lambda: self.pulls(repo, lambda i: i['head'] == name.removeprefix('refs/heads/'))}
 
     def ends(self, repo, expression):
         found = self.branches(repo)
-        at = expression if expression in found.values() else found.get('main' if expression == 'HEAD' else expression.removeprefix('refs/heads/'))
-        return at and {'__typename': 'Commit', 'oid': at}
+        known = ['1' * 40, *found.values(), *(oid(i['sha']) for i in self.s['items'] if i['repo'] == repo and i['kind'] == 'pr')]
+        at = expression if expression in known else found.get('main' if expression == 'HEAD' else expression.removeprefix('refs/heads/'))
+        return at and {**self.at(at), '__typename': 'Commit', 'oid': at, 'associatedPullRequests': lambda: self.pulls(repo, lambda i: oid(i['sha']) == at)}
 
     def create_ref(self, given):
         repo, name = given['repositoryId'].removeprefix('R_'), given['name'].removeprefix('refs/heads/')
@@ -796,6 +839,8 @@ def carry_out(graph, query, variables):
         states = args.get('states')
         if states:
             rows = [r for r in rows if r.get('state', 'OPEN') in (states if isinstance(states, list) else [states])]
+        if args.get('baseRefName'):
+            rows = [r for r in rows if r['baseRefName'] == args['baseRefName']]
         if 'itemTypes' in args:
             wanted = {''.join(p.capitalize() for p in t.split('_')) for t in args['itemTypes']}
             rows = [r for r in rows if r['__typename'] in wanted]
@@ -843,7 +888,9 @@ def carry_out(graph, query, variables):
                 raise Missing(f"no {name} on {obj.get('__typename', 'this')}")
             v = obj[name]
             args = {k: fill(x) for k, x in args.items()}
-            v = v(**args) if name in ('search', 'repository', 'repositoryOwner', 'issueOrPullRequest', 'pullRequest', 'ref', 'object') and callable(v) and obj.get('__call__') else v() if callable(v) else v
+            if name == 'file' and v(**args) is None:
+                errors.append({'type': 'NOT_FOUND', 'path': list(trail), 'message': f"Could not resolve file for path '{args['path']}'."})
+            v = v(**args) if name in ('search', 'repository', 'repositoryOwner', 'issueOrPullRequest', 'pullRequest', 'ref', 'object', 'compare', 'file') and callable(v) and obj.get('__call__') else v() if callable(v) else v
             if isinstance(v, list) and inside and CONNECTION & set(names(inside)):
                 v = connection(v, name, args)
             if inside is None:
@@ -856,7 +903,7 @@ def carry_out(graph, query, variables):
         return out
 
     def owner_of(login):
-        return {'id': 'O_acme', 'login': 'acme'} if login.lower() == 'acme' else None
+        return {'id': graph.owner(), 'login': 'acme'} if login.lower() == 'acme' else None
 
     def repository(owner, name):
         # Capitals change nothing, and a name from before a move is still answered.
@@ -868,7 +915,8 @@ def carry_out(graph, query, variables):
 
         def one(kind):
             def get(number):
-                i = graph.find(name, number, kind)
+                # One that was transferred is still answered where it was.
+                i = graph.find(graph.s.get('transferred', {}).get(str(number), name), number, kind)
                 if i is None:
                     errors.append({'type': 'NOT_FOUND', 'path': list(trail), 'message': f'Could not resolve to a PullRequest with the number of {number}.'})
                 return i and graph.item(i)
@@ -898,14 +946,18 @@ def carry_out(graph, query, variables):
         return {'data': {name: {'clientMutationId': None}}}
     reset = graph.now.replace(minute=0, second=0) + dt.timedelta(hours=1)
     top = {
-        '__call__': True, 'viewer': {**PEOPLE[graph.s['login']], 'url': f"https://github.com/{graph.s['login']}", 'repositoriesContributedTo': lambda: sorted((graph.repo(r) for r in graph.s['repos']), key=lambda r: r['pushedAt'], reverse=True)},
+        '__call__': True, 'viewer': {**graph.person(graph.s['login']), 'url': f"https://github.com/{graph.s['login']}", 'repositoriesContributedTo': lambda: sorted((graph.repo(r) for r in graph.s['repos']), key=lambda r: r['pushedAt'], reverse=True)},
         'rateLimit': {**graph.s['rate'], 'resetAt': iso(reset)}, 'repository': repository, 'repositoryOwner': owner_of, 'search': lambda query, type, first: graph.search(query),
     }
     data = select(top, root, {})
-    for field in graph.s.get('withheld_parts', []):
-        if field in data:
-            data[field] = None
-            errors.append({'type': graph.s.get('withheld_as', 'FORBIDDEN'), 'path': [field], 'message': 'Resource not accessible'})
+    for place in graph.s.get('withheld_parts', []):
+        *before, field = place.split('.')
+        inside = data
+        for step in before:
+            inside = (inside or {}).get(step)
+        if inside and field in inside:
+            inside[field] = None
+            errors.append({'type': graph.s.get('withheld_as', 'FORBIDDEN'), 'path': [*before, field], 'message': 'Resource not accessible'})
     return {'data': data, **({'errors': errors} if errors else {})}
 
 
@@ -1020,6 +1072,12 @@ def reviewed(state, item, kind, body, now, commit=None, comments=()):
     return comment(state, item, body, now, 'PullRequestReview', state=kind, submittedAt=iso(now), commit={'oid': commit or commits[0]})
 
 
+def joins(state):
+    """Who is invited says yes, after the first question about it."""
+    if state.pop('joins', None):
+        state.update(invited=[], access=[*state.get('access', []), 'leo'])
+
+
 def rest(state, graph, now, args, stdin):
     f, plain = flags(args, SINGLE)
     path, method = plain[0].split('?')[0], f.get('-X', ['GET'])[0]
@@ -1033,6 +1091,23 @@ def rest(state, graph, now, args, stdin):
             print(found[side][field])
         else:
             print(json.dumps(found))
+        return
+    m = re.fullmatch(r'repos/acme/([\w-]+)/actions/runs/(\d+)', path, re.I)
+    if m:
+        repo = state.get('moved', {}).get(m[1].lower(), m[1].lower())
+        ran = next((i for i in state['items'] if i['kind'] == 'pr' and i['repo'] == repo and any(c['run'] == int(m[2]) for c in i['checks'])), None)
+        if ran is None:
+            refuse(404, 'Not Found')
+        here = {'id': graph.number(repo)}
+        print(json.dumps({'id': int(m[2]), 'name': 'CI', 'path': '.github/workflows/ci.yml', 'event': 'pull_request', 'head_sha': oid(ran['sha']), 'repository': here, 'head_repository': here,
+                          'status': 'completed', 'conclusion': 'failure',
+                          'pull_requests': [{'number': ran['number'], 'base': {'repo': here}}], **state.get('run', {})}))
+        return
+    if re.fullmatch(r'repos/acme/[\w-]+/invitations', path, re.I):
+        if state.get('invited') == 'hidden':
+            refuse(403, 'Must have admin rights to Repository.')
+        print(json.dumps(state.get('invited', [])))
+        joins(state)
         return
     if path == 'user':
         print(state['login'])
@@ -1099,6 +1174,10 @@ def command(state, graph, now, argv, stdin):
         given = json.loads(stdin)
         answer = carry_out(graph, given['query'], given.get('variables', {}))
         print(json.dumps(answer))
+        # What happens between a look and the write that follows it.
+        for name, at in state.pop('after_look', {}).items():
+            graph.branches('shop')[name] = at
+        joins(state)
         if answer.get('errors'):
             fail('gh: ' + answer['errors'][0]['message'])
         return
@@ -1108,7 +1187,7 @@ def command(state, graph, now, argv, stdin):
     f, plain = flags(args, single)
     repo = f.get('-R', f.get('--repo', ['']))[0].split('/')[-1]
     number = int(plain[0]) if plain and plain[0].isdigit() else 0
-    if verb in ('run rerun', 'run view'):
+    if verb in ('run rerun', 'run view', 'run cancel'):
         found = [i for i in state['items'] if i['kind'] == 'pr' and any(c['run'] == number for c in i['checks'])]
         if not found:
             fail('failed to get run: HTTP 404: Not Found')
@@ -1116,6 +1195,8 @@ def command(state, graph, now, argv, stdin):
             if verb == 'run view' and c['conclusion'] == 'FAILURE':
                 for line in LOG.split('\n'):
                     print(f"{c['name']}\tRun the tests\t{c['startedAt'][:-1]}.1234567Z {line}")
+            elif verb == 'run cancel':
+                c.update(conclusion='CANCELLED')
             elif verb == 'run rerun' and (c['conclusion'] == 'FAILURE' or '--failed' not in f):
                 c.update(startedAt=iso(now), seconds=45, conclusion='SUCCESS')
         return
@@ -1194,6 +1275,10 @@ def command(state, graph, now, argv, stdin):
 
 def main():
     argv = sys.argv[1:]
+    slow = os.path.expanduser('~/slow')
+    if os.path.exists(slow):
+        with open(slow, encoding='utf-8') as file:
+            time.sleep(float(file.read()))
     path = os.environ.get('GH_TOKEN', '')
     active = os.path.expanduser('~/active-login')
     after = os.path.expanduser('~/switch-login')

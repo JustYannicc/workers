@@ -1,0 +1,24 @@
+query($owner: String!, $name: String!, $commit: String!) {
+  viewer { id }
+  r0: repository(owner: $owner, name: $name) {
+    id databaseId nameWithOwner isPrivate isFork owner { id }
+    head: object(expression: "HEAD") { ... on Commit {
+      oid message tree { entries { name } }
+      github: file(path: ".github") { oid object { ... on Tree { entries { name } } } }
+      workflows: file(path: ".github/workflows") {
+        object { ... on Tree { entries { name object { ... on Blob { text isTruncated } } } } }
+      }
+    } }
+    defaultBranchRef { name }
+    commit: object(expression: $commit) { ... on Commit {
+      oid message tree { entries { name } }
+      github: file(path: ".github") { oid object { ... on Tree { entries { name } } } }
+      workflows: file(path: ".github/workflows") {
+        object { ... on Tree { entries { name object { ... on Blob { text isTruncated } } } } }
+      }
+    } }
+    ran: object(expression: $commit) {
+      ... on Commit { associatedPullRequests(first: 100) { totalCount nodes { state baseRefName repository { id } autoMergeRequest(includeStack: true) { enabledAt } } } }
+    }
+  }
+}

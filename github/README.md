@@ -240,7 +240,7 @@ token: "${GH_TOKEN}"         # secret://NAME, env://NAME, ${VAR} or the token; e
 allowed_hosts: []            # other hosts a call may name; empty = "owner/name" only
 repository_rules:            # with --repository-rules only, see below
   ask: []                    # where a person is asked before a pull request is opened
-  refuse: []                 # where none is opened at all
+  refuse: []                 # where none is opened at all, and no issue
 default_timeout_ms: 30000    # per-call timeout when timeout_ms is omitted
 max_timeout_ms: 120000       # upper clamp for any per-call timeout_ms
 max_output_bytes: 1048576    # per-stream capture cap (flags *_truncated)
@@ -298,8 +298,9 @@ is asked:
 | The repository | `github::pr::create` | `github::pr::create-any` |
 |---|---|---|
 | on neither list | opens it | opens it |
-| on `ask`, or nobody can tell which one it is | refuses with `ask_first` and names the other | opens it |
+| on `ask`, or nobody can tell whether it is | refuses with `ask_first` and names the other | opens it |
 | on `refuse` | refuses with `takes_none` | refuses with `takes_none` |
+| GitHub does not say which one it is | refuses with `ask_first` | refuses with `github_error` |
 
 Let the first run and have a person asked about the second, by its exact name:
 its describer, `github::pr::create-any::describe`, has to stay open. A gate that
@@ -333,9 +334,157 @@ takes its old name, an entry means the new one. Enter the new name then.
 With the flag neither lets the project's maintainers push to your branch, which
 gh allows by default for a branch of a fork: that is a right of its own.
 
-It covers `github::pr::create` alone: every other write, `github::pr::revert`
-among them, is one function for all repositories. `github::info` answers
-`repository_rules: true` while the flag is on.
+`github::info` answers `repository_rules: true` while the flag is on.
+
+### The other writes, by whose repository it is
+
+With the same flag, each write that is harmless in the account's own
+repositories, and not elsewhere, is two functions too. The one that keeps its
+name looks first and refuses with `ask_first` before anything is written;
+`…-any` takes the same, does it anywhere, and is the one to ask a person about.
+
+| Function | Runs without a question |
+|---|---|
+| `github::branch::create` | in the account's own repositories. From a commit id only when that commit is in the history of the default branch: GitHub also finds those of a stranger's fork |
+| `github::commit::create` | in its own, but for any path under `.github/`. That a pull request elsewhere uses the branch changes nothing |
+| `github::pr::edit` | in its own, and on a pull request it opened elsewhere. Takes no labels |
+| `github::pr::label`, `github::issue::label` | in its own |
+| `github::pr::disable-auto-merge`, `github::run::cancel` | in its own |
+| `github::run::rerun` | in its own, for a run of the event `pull_request` with code of the same repository, while every pull request with that commit is open, in the same repository and into its default branch. When one was merged or closed, the run may have been a release |
+| `github::issue::create` | in its own private ones that are no fork. `refuse` holds for both functions (`takes_none`) |
+| `github::issue::edit`, `close`, `reopen`, `comment`, `github::pr::comment`, `reply`, `review` | in its own private ones that are no fork, that nobody else has access to and that nobody is invited to. `github::issue::edit` takes no labels |
+
+Whatever the repository, these ask too:
+
+- **What a workflow of the default branch listens to.** A comment, a review, an
+  issue, an edit of them, a label, a new branch, and a run that ended
+  (`workflow_run`) can each start one, mostly with the repository's secrets:
+  `/deploy production` in a comment is enough in some projects. For a label, and
+  for running again what one may have started, a workflow that looks at labels
+  counts too. So does a workflow that can't be read. GitHub takes some of them
+  from elsewhere, so the worker reads those too: at the commit that a push builds
+  on, at the newest commit of the pull request and at the branch it goes into,
+  and at the commit of the run.
+- **A new branch with another `.github`** than the default branch has, such as one
+  from an old commit: a pull request into it would start its workflows.
+- **A branch that publishes:** `gh-pages`, one that a filter of `push` or
+  `workflow_run` picks out, such as `release/**`. A filter that takes every
+  branch is ordinary CI and does not ask, and neither does `workflow_run` without
+  `branches` for a commit or a new branch.
+- **A workflow that may decide by the branch or the message** of a push: one that
+  names them anywhere, such as in an `environment`, a `matrix`, `runs-on`, the
+  default of an input, or `with` of a job. Names, `concurrency`, a link, and what
+  goes to a script or to an action decide nothing here. A value under `env` or
+  `outputs` counts where it is used. In an `if:` a few forms are known to say
+  nothing about this push, such as `github.ref == 'refs/heads/main'` for another
+  branch, `startsWith(github.ref, 'refs/tags/')`, or
+  `contains(github.event.head_commit.message, '[skip ci]')` for a message without
+  it; with letters outside of ASCII on either side they are not. A job that runs a
+  workflow of another repository asks too.
+- **Somebody who is told:** a call that assigns somebody or takes them off, and
+  any `@` in a title or a text, also written as `&commat;` or as a number
+  (`&#64;`). An e-mail address is one as well, but not in a commit's message: an
+  `@` right after a letter or a digit is an address there, such as in a
+  `Co-Authored-By` line.
+- **What an auto-merge may wait for,** while it is on or GitHub does not say:
+  running a workflow again, an approval, an edit or a label of the pull request,
+  and a commit to the branch it comes from or goes into.
+- Everything on a host of `allowed_hosts`.
+
+While the flag is on, both functions refuse an approval without `commit_sha`
+(`no_commit`): it would approve whatever is newest once a person said yes. A
+field that a function does not take is refused, and not left out in silence. So
+it is with `github::pr::create` and `github::pr::create-any`. The functions of
+`github::issue` refuse the number of a pull request (`is_a_pull_request`), which
+gh would take, but for `github::issue::edit`: it is the way to the people and the
+milestone of one.
+
+The two label functions exist only with the flag. The edits refuse labels then
+with `labels_apart` and name them.
+
+The worker asks GitHub right before the write and compares ids. Capitals, or a
+name from before a move, change nothing, and it writes under the name that
+GitHub gave. What GitHub leaves out of its answer counts as "not its own". When
+it does not answer at all, both functions fail and nothing is written. An issue
+that was transferred, and for `…-any` a repository with another name by now, is
+refused with `moved`, which says where it is. When GitHub does not say what the
+name or the number means, `…-any` is refused too, with `github_error`.
+
+Each `…-any` has its describer, `…-any::describe`, marked `read_only`. Its line
+says what is done, where, to which number and to whom it is assigned; what that
+can set off, in words that are always the same; whom it names, as many as fit
+and how many more; then the title and the texts as far as they fit. When the
+first two don't fit, the call is refused with `too_long`.
+
+The line also has the title of the pull request or the issue, the name of a run
+and what started it, and it leaves the warning out when no workflow listens. The
+worker remembers that from the function that refused a moment before, for two
+minutes at most, in memory, for the same account and the same call, and until it
+writes anything. It is for the line alone: every call looks at GitHub anew.
+Without that memory GitHub has 0.3 seconds, which is often too short. Then the
+line claims the worst, and that it couldn't look it up in time where that fits.
+Who can wait sends the describer
+`within_ms` (4000 at most) next to `arguments`, as the pages do. `may_start` in
+its answer says the same to a program.
+
+### The worker's own pages
+
+A person presses the button there, so with the flag the pages call `…-any`. For
+what reaches others or can't be taken back (a comment, an answer, a review, a new
+issue, closing one, assigning, running a workflow again, and whatever may start a
+workflow) they show that line first and take a second click. This guards against
+slips. It is no protection against an agent that uses the person's own browser:
+nothing tells its clicks from theirs, and no approval gate is in between.
+
+### Limits of the flag
+
+- One function each for all repositories, so a policy has to decide them as a
+  whole: `github::pr::merge`, `github::pr::revert`,
+  `github::pr::dismiss-review`, `github::pr::viewed`, `github::workflow::run`,
+  `github::release::create`, `github::api`, `github::exec`,
+  `github::pr::watch`, `github::pr::unwatch`, `github::pr::recover`,
+  `github::setup::*` and `github::webhooks::*`.
+- **A commit can change a script that a workflow runs,** and the worker does not
+  look for that. Only `.github/` asks.
+- A script or an action that a workflow calls can look at the branch, the message
+  or the labels too. What it writes to `GITHUB_ENV` or `GITHUB_OUTPUT` is not
+  seen, and neither are the outputs of another workflow file. An action that is
+  given the branch or the message can hand its decision back as an output of its
+  step.
+- `paths` filters are not looked at: without `branches` such a workflow counts as
+  ordinary CI.
+- The runs that every pull request gets, when it is opened, reopened or gets a new
+  commit, count as ordinary CI, also when a `pull_request` workflow has a
+  `branches` filter or looks at the name of the branch.
+- `github::pr::create` looks at no workflows: a pull request into, or from, an old
+  branch that is there already starts the ordinary pull request workflows of that
+  one.
+- A new branch from an old commit has the scripts of that commit, but for those
+  under `.github`.
+- When both sides of a pull request changed the same workflow file, GitHub runs
+  the merged one, and the worker reads the two.
+- When `from` of `github::branch::create-any` is a branch that moves after the
+  yes, the new one starts at its new end.
+- A workflow that somebody else pushes in the two minutes that the worker
+  remembers can be missing from the warning on the line, and never from the
+  decision.
+- A run that goes again is judged by the branch that its pull request goes into
+  now, not by the one it went into when it ran.
+- A run that a closed pull request started goes again without a question when an
+  open one has the same commit: GitHub does not list the closed one then.
+- Apps and webhooks that react to a comment, a label or a push are not seen, and
+  neither is a branch other than `gh-pages` that GitHub Pages publishes.
+- Cancelling a run can let another one go on that waited for it (`concurrency`),
+  a deployment for example.
+- GitHub ties no write to what was looked at, but for a commit
+  (`head_sha`). Something that changes in the moment between the two is not
+  seen.
+- A text that names something in another project, like `acme/engine#4`, can leave
+  a note there. No function asks for that: not in a private repository, not in
+  the message of a commit to a public one, and not in the edit of a pull request
+  elsewhere.
+- The line does not show the content of a commit's files, nor on which lines the
+  comments of a review are.
 
 ### The token
 

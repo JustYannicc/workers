@@ -4,7 +4,7 @@ import { iii, type JsonObject, type NodeRef } from '@iii-dev/native-ui'
 import type { Card, ChangedFile, Check, Item, Person, Problem, Ref, Remark } from './model/api'
 import { endsOf, failureText, nameOf } from './model/say'
 import { type Goal, quoted } from './model/text'
-import { askedAgain, changed, FN, failOf, forgetRerun, itemSlot, rerunTaken } from './store'
+import { askedAgain, askRules, changed, FN, failOf, forgetRerun, itemSlot, rerunTaken, rulesOn } from './store'
 
 export const toast = (text: string, kind: 'info' | 'success' | 'error' = 'info'): void => iii.ui.toast(text, kind)
 const at = (r: Ref): JsonObject => ({ repo: r.repo, number: r.number })
@@ -13,6 +13,63 @@ export const whole = (r: Ref): string => `${r.repo}#${r.number}`
 
 /** A write's answer: what the worker said, or how it failed. */
 type Answer = { said: JsonObject; failed?: undefined } | { said?: undefined; failed: Problem }
+
+/**
+ * Started with its repository rules, the worker makes two of each of these: the
+ * one of that name refuses where a person has to be asked, and this one is for
+ * after that. Here a person asked for it with their own hand.
+ */
+const ASKED: Record<string, string> = {
+  [FN.rerun]: 'github::run::rerun-any',
+  [FN.review]: 'github::pr::review-any',
+  [FN.stopAuto]: 'github::pr::disable-auto-merge-any',
+  [FN.reply]: 'github::pr::reply-any',
+  [FN.prComment]: 'github::pr::comment-any',
+  [FN.prLabel]: 'github::pr::label-any',
+  [FN.issueComment]: 'github::issue::comment-any',
+  [FN.issueEdit]: 'github::issue::edit-any',
+  [FN.issueLabel]: 'github::issue::label-any',
+  [FN.issueClose]: 'github::issue::close-any',
+  [FN.issueReopen]: 'github::issue::reopen-any',
+  [FN.issueCreate]: 'github::issue::create-any',
+}
+/** Without the rules labels have no function of their own. */
+const PLAIN: Record<string, string> = { [FN.prLabel]: FN.prEdit, [FN.issueLabel]: FN.issueEdit }
+
+/** Those that reach others or can't be taken back. The rest asks when a workflow may start with it. */
+const FINAL = [
+  FN.rerun,
+  FN.review,
+  FN.reply,
+  FN.prComment,
+  FN.issueComment,
+  FN.issueClose,
+  FN.issueReopen,
+  FN.issueCreate,
+] as string[]
+
+let asking: Promise<unknown> = Promise.resolve()
+/**
+ * The second click, over the line that a person reads who is asked about an
+ * agent's call: what exactly will happen, and what it may set off.
+ */
+async function sure(what: string, fn: string, payload: JsonObject): Promise<boolean> {
+  const line = await iii
+    .call<JsonObject>(`${ASKED[fn]}::describe`, { arguments: payload, within_ms: 3_000 }, { timeoutMs: 5_000 })
+    .catch(() => null)
+  const assigns = !!(payload.add_assignees || payload.remove_assignees)
+  if (!FINAL.includes(fn) && !assigns && line?.may_start === false) return true
+  const ask = () =>
+    iii.ui.confirm({
+      title: `${what[0].toUpperCase()}${what.slice(1)}?`,
+      message: String(line?.summary || 'What it may set off could not be read.'),
+      confirm: 'Do it',
+    })
+  // One question at a time: several checks can run again with one press.
+  const answer = asking.then(ask)
+  asking = answer.catch(() => false)
+  return answer
+}
 
 async function send(fn: string, payload: JsonObject, repo: string): Promise<Answer> {
   if (!iii.env.online) return { failed: { code: 'not_connected', message: 'The engine is not connected' } }
@@ -36,7 +93,18 @@ const whyNot = ({ code, message }: Problem): string => {
  * person's did not get there.
  */
 async function act(what: string, fn: string, payload: JsonObject, repo: string, lost = ''): Promise<JsonObject | null> {
-  const { said, failed } = await send(fn, payload, repo)
+  const on = !!ASKED[fn] && (await rulesOn())
+  if (on) {
+    try {
+      if (!(await sure(what, fn, payload))) return null
+    } catch (e) {
+      toast(`Couldn’t ${what}: ${whyNot(failOf(e))}`, 'error')
+      return null
+    }
+  }
+  const { said, failed } = await send(on ? ASKED[fn] : (PLAIN[fn] ?? fn), payload, repo)
+  // The worker started again since this page asked.
+  if (['ask_first', 'labels_apart', 'function_not_found'].includes(failed?.code ?? '')) void askRules()
   if (failed?.code === 'timeout')
     toast(`GitHub took too long to ${what}. See whether it is there before you do it again`)
   else if (failed) toast(`Couldn’t ${what}: ${whyNot(failed)}`, 'error')
@@ -87,6 +155,12 @@ export async function runAgain(r: Ref, run: number, name: string): Promise<boole
   return !!ok
 }
 
+/** Home draws no question: with the repository rules the page of its checks asks it. */
+export async function runAgainFromHome(r: Ref, run: number, name: string): Promise<void> {
+  if (await rulesOn()) void iii.nav.push('item', { repo: r.repo, number: r.number, tab: 'checks' })
+  else await runAgain(r, run, name)
+}
+
 // ── Reviews and answers ─────────────────────────────────────────────────────
 
 const sent = ({ path, line, side, body }: Remark): JsonObject => ({ path, line, side, body })
@@ -120,8 +194,9 @@ export const commentReview = (r: Ref, sha: string, body: string, comments: Remar
 
 /** The same, from a key: one letter is too little to say yes with. */
 export async function approveAsking(r: Ref, sha: string, body = '', comments: Remark[] = []): Promise<boolean> {
-  const sure = await iii.ui.confirm({ title: `Approve ${whole(r)}?`, confirm: 'Approve' })
-  return sure ? approve(r, sha, body, comments) : false
+  // With the repository rules every approval is asked about.
+  const yes = (await rulesOn()) || (await iii.ui.confirm({ title: `Approve ${whole(r)}?`, confirm: 'Approve' }))
+  return yes ? approve(r, sha, body, comments) : false
 }
 
 /** One comment on a line, there at once. */
@@ -283,14 +358,13 @@ function difference(
   return out
 }
 
-/** Labels and people of a pull request have a function of their own. */
-const editOf = (card: Card) => (card.kind === 'pr' ? FN.prEdit : FN.issueEdit)
+const labelOf = (card: Card) => (card.kind === 'pr' ? FN.prLabel : FN.issueLabel)
 
 export async function setLabels(card: Card, before: string[], after: string[]): Promise<void> {
   const change = (a: string[], b: string[]) => difference(a, b, 'add_labels', 'remove_labels')
   const [go, back] = [change(before, after), change(after, before)]
   if (!go || !back) return
-  const edit = (c: JsonObject) => act('change the labels', editOf(card), { ...at(card), ...c }, card.repo)
+  const edit = (c: JsonObject) => act('change the labels', labelOf(card), { ...at(card), ...c }, card.repo)
   await withUndo(
     `The labels of #${card.number} changed`,
     () => edit(go),

@@ -23,6 +23,9 @@ pub const CREATE_DESC: &str =
 pub const EDIT_ID: &str = "github::issue::edit";
 pub const EDIT_DESC: &str = "Edit an issue's title, body, labels, assignees, or milestone.";
 
+pub const LABEL_ID: &str = "github::issue::label";
+pub const LABEL_DESC: &str = "Add labels to an issue, or take them away.";
+
 pub const COMMENT_ID: &str = "github::issue::comment";
 pub const COMMENT_DESC: &str = "Comment on an issue. Returns the URL of the new comment.";
 
@@ -189,6 +192,27 @@ pub fn edit_args(r: &EditRequest) -> Vec<String> {
     push_each(&mut a, "--remove-assignee", &r.remove_assignees);
     push_opt(&mut a, "--milestone", r.milestone.as_deref());
     push_bool(&mut a, "--remove-milestone", r.remove_milestone);
+    a
+}
+
+/// The labels of [`EditRequest`], alone.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct LabelRequest {
+    /// Target repository, "owner/name".
+    pub repo: Repo,
+    /// Issue number.
+    pub number: u64,
+    /// Labels to add.
+    pub add_labels: Option<Vec<String>>,
+    /// Labels to remove.
+    pub remove_labels: Option<Vec<String>>,
+}
+
+pub fn label_args(r: &LabelRequest) -> Vec<String> {
+    let number = r.number.to_string();
+    let mut a = argv(["issue", "edit", number.as_str(), "-R", r.repo.as_str()]);
+    push_each(&mut a, "--add-label", &r.add_labels);
+    push_each(&mut a, "--remove-label", &r.remove_labels);
     a
 }
 

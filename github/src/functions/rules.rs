@@ -8,8 +8,9 @@
 //! | The repository | `github::pr::create` | `github::pr::create-any` |
 //! |---|---|---|
 //! | on no list | opens it | opens it |
-//! | on `ask`, or nobody can tell | refuses, `ask_first` | opens it |
+//! | on `ask`, or nobody can tell whether it is | refuses, `ask_first` | opens it |
 //! | on `refuse` | refuses, `takes_none` | refuses, `takes_none` |
+//! | GitHub does not say which one it is | refuses, `ask_first` | refuses, `github_error` |
 //!
 //! GitHub says which repository a name means, and its ids are compared:
 //! capitals and a name from before a move change nothing. A list that is
@@ -22,15 +23,14 @@
 //! Neither function lets the project's maintainers push to the head branch, as
 //! gh does by default: that is a right of its own, and nobody was asked.
 
-use std::collections::HashSet;
-
 use iii_sdk::IIIClient;
 use iii_sdk::errors::Error;
-use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
+use super::line::{Held, LINE, TEXTS, named, naming, quoted, whole};
 use super::pr::{CREATE_DESC, CreateRequest, create_args};
+use super::strict::Strict;
 use super::{OK, TextResponse, expect_ok};
 use crate::config::{Config, RepositoryRules};
 use crate::configuration::fetch_config;
@@ -203,6 +203,55 @@ async fn look(cfg: &Config, rules: &RepositoryRules, to: &repo::Repo) -> Result<
     )
 }
 
+/// The lists as they are now. `asked`: a person was.
+async fn lists(iii: &IIIClient, written: &str, asked: bool) -> Result<RepositoryRules, Error> {
+    match fetch_config(iii).await {
+        Ok(now) => Ok(now.repository_rules),
+        // The person who said yes was not told that nobody knows.
+        Err(error) if asked => {
+            tracing::warn!(%error, "repository_rules can't be read: nothing is opened");
+            Err(failure(
+                "rules_unreadable",
+                format!(
+                    "Nothing was opened. repository_rules can't be read, so nobody can tell whether {written} is on refuse. Try again later, or give the change to your person."
+                ),
+            ))
+        }
+        Err(error) => {
+            tracing::warn!(%error, "repository_rules can't be read: a person is asked");
+            Ok(RepositoryRules::default())
+        }
+    }
+}
+
+fn takes_none(full: &str) -> Error {
+    failure(
+        "takes_none",
+        format!(
+            "Nothing was opened. {full} is on the list of projects this worker opens nothing in, such as those that take no work by AI. Give the change to your person instead."
+        ),
+    )
+}
+
+/// `refuse` for what is no pull request: `ask` is about those alone. Answers
+/// why a person is asked, when nobody can tell whether it is on the list.
+pub(crate) async fn refuse(
+    iii: &IIIClient,
+    cfg: &Config,
+    to: &repo::Repo,
+    asked: bool,
+) -> Result<Option<String>, Error> {
+    let rules = RepositoryRules {
+        ask: Some(Vec::new()),
+        ..lists(iii, to.as_str(), asked).await?
+    };
+    match look(cfg, &rules, to).await? {
+        Place::Closed(full) => Err(takes_none(&full)),
+        Place::Ask(why, _) => Ok(Some(why)),
+        Place::Open(_) => Ok(None),
+    }
+}
+
 /// `asked`: a person was, since only `github::pr::create-any` gets here so.
 pub(crate) async fn create(
     iii: &IIIClient,
@@ -217,32 +266,9 @@ pub(crate) async fn create(
             format!("Nothing was opened. {TOO_LONG}"),
         ));
     }
-    let rules = match fetch_config(iii).await {
-        Ok(now) => now.repository_rules,
-        // The person who said yes was not told that nobody knows.
-        Err(error) if asked => {
-            tracing::warn!(%error, "repository_rules can't be read: nothing is opened");
-            return Err(failure(
-                "rules_unreadable",
-                format!(
-                    "Nothing was opened. repository_rules can't be read, so nobody can tell whether {written} is on refuse. Try again later, or give the change to your person."
-                ),
-            ));
-        }
-        Err(error) => {
-            tracing::warn!(%error, "repository_rules can't be read: a person is asked");
-            RepositoryRules::default()
-        }
-    };
+    let rules = lists(iii, &written, asked).await?;
     let name = match look(cfg, &rules, &r.repo).await? {
-        Place::Closed(full) => {
-            return Err(failure(
-                "takes_none",
-                format!(
-                    "Nothing was opened. {full} is on the list of projects this worker opens no pull request in, such as those that take no work by AI. Give the change to your person instead."
-                ),
-            ));
-        }
+        Place::Closed(full) => return Err(takes_none(&full)),
         Place::Ask(why, _) if !asked => {
             return Err(failure(
                 "ask_first",
@@ -251,27 +277,33 @@ pub(crate) async fn create(
                 ),
             ));
         }
-        Place::Ask(_, name) => name,
-        Place::Open(name) => Some(name),
-    };
-    if let Some(name) = name {
-        let (host, owner, repo) = r.repo.parts();
-        let is_same = name.eq_ignore_ascii_case(&format!("{owner}/{repo}"));
-        if asked && !is_same {
-            // The person read the other name.
-            let name = host.map_or(name.clone(), |host| format!("{host}/{name}"));
+        // The person read a name, and nobody knows what it means.
+        Place::Ask(why, None) => {
             return Err(failure(
-                "moved",
+                "github_error",
                 format!(
-                    "Nothing was opened. {written} is {name} now. Call {CREATE_ANY_ID} again with that name, so that the person reads which one it is."
+                    "Nothing was opened. {why}: {written}. Try again later, or give the change to your person."
                 ),
             ));
         }
-        if host.is_none() {
-            r.repo = name
-                .parse()
-                .map_err(|why: &str| failure("github_error", why))?;
-        }
+        Place::Ask(_, Some(name)) | Place::Open(name) => name,
+    };
+    let (host, owner, repo) = r.repo.parts();
+    let is_same = name.eq_ignore_ascii_case(&format!("{owner}/{repo}"));
+    if asked && !is_same {
+        // The person read the other name.
+        let name = host.map_or(name.clone(), |host| format!("{host}/{name}"));
+        return Err(failure(
+            "moved",
+            format!(
+                "Nothing was opened. {written} is {name} now. Call {CREATE_ANY_ID} again with that name, so that the person reads which one it is."
+            ),
+        ));
+    }
+    if host.is_none() {
+        r.repo = name
+            .parse()
+            .map_err(|why: &str| failure("github_error", why))?;
     }
     let id = if asked { CREATE_ANY_ID } else { CREATE_ID };
     let mut args = create_args(&r);
@@ -279,12 +311,6 @@ pub(crate) async fn create(
     let out = gh::run(cfg, &args, None, None).await.map_err(Error::from)?;
     crate::reads::forget();
     expect_ok(id, out, OK).map(|out| TextResponse::of(&out))
-}
-
-/// A held call, as an approval gate hands it over.
-#[derive(Debug, Deserialize, JsonSchema)]
-pub(crate) struct Held {
-    arguments: Value,
 }
 
 /// The arguments as the gate holds them.
@@ -295,34 +321,27 @@ fn call_of(r: &CreateRequest) -> Value {
     })
 }
 
-/// As much as `approval-gate` shows of a line.
-const LINE: usize = 256;
-/// What is left of it for the title and the text.
-const TEXTS: usize = 60;
 const TOO_LONG: &str = "The repository and the branches have to fit into the line a person reads, and here they don't.";
 
 /// The line a person reads before they allow a `github::pr::create-any`.
 pub(crate) fn describe(held: &Held) -> String {
-    line(&held.arguments).unwrap_or_else(|| {
-        format!("GitHub: open a pull request. {TOO_LONG} It is refused, whatever you answer.")
-    })
+    let why = match Strict::<CreateRequest>::deserialize(&held.arguments) {
+        Ok(_) => match line(&held.arguments) {
+            Some(line) => return line,
+            None => TOO_LONG,
+        },
+        Err(_) => "The call can't be read.",
+    };
+    format!("GitHub: open a pull request. {why} It is refused, whatever you answer.")
 }
 
 /// Where it goes, whole or not at all; whom it tells, as many as fit and how
-/// many more; then the title and the text as far as they fit. Nothing in it passes for something else: what
-/// a caller wrote is quoted, with everything that doesn't print spelled out.
+/// many more; then the title and the text as far as they fit. Nothing in it
+/// passes for something else: what a caller wrote is quoted, with everything
+/// that doesn't print spelled out.
 fn line(call: &Value) -> Option<String> {
     let given = |field: &str| call[field].as_str();
-    // A letter of another alphabet can look like one of ours.
-    let whole = |field: &str| {
-        let text = given(field).unwrap_or("?");
-        let plain = |c: char| match c {
-            '"' | '\\' => c.escape_default().to_string(),
-            c if c.is_ascii() && !c.is_ascii_control() => c.to_string(),
-            c => c.escape_unicode().to_string(),
-        };
-        format!("\"{}\"", text.chars().map(plain).collect::<String>())
-    };
+    let whole = |field: &str| whole(given(field).unwrap_or("?"));
     let into = match given("base") {
         Some(_) => whole("base"),
         None => "its default branch".into(),
@@ -346,120 +365,6 @@ fn line(call: &Value) -> Option<String> {
     let body = quoted(given("body").unwrap_or("?"), left);
     line.push_str(&format!("{title}, {body}"));
     Some(line)
-}
-
-/// Whom it tells, in at most so many characters: each name that still fits, and
-/// how many more there are. Where none fits their number stands, in the room
-/// that is kept for the texts: names alone refuse nothing.
-fn naming(names: &[String], most: usize) -> String {
-    let said = |shown: &[&str]| match (shown.len(), names.len() - shown.len()) {
-        (0, 0) => String::new(),
-        (0, more) => format!(", naming {more}"),
-        (_, 0) => format!(", naming {}", shown.join(", ")),
-        (_, more) => format!(", naming {} and {more} more", shown.join(", ")),
-    };
-    // All of them first: without the count of the rest they may just fit.
-    let all: Vec<&str> = names.iter().map(String::as_str).collect();
-    if said(&all).len() <= most {
-        return said(&all);
-    }
-    let mut shown: Vec<&str> = Vec::new();
-    for name in names.iter().filter(|name| name.len() < most) {
-        shown.push(name);
-        if said(&shown).len() > most {
-            shown.pop();
-        }
-    }
-    said(&shown)
-}
-
-/// In quotes, in at most so many characters: a longer one ends in `…`.
-fn quoted(text: &str, most: usize) -> String {
-    let mut out = String::from("\"");
-    let mut count = 1;
-    for c in text.chars() {
-        let shown = format!("{:?}", c.to_string());
-        let shown = &shown[1..shown.len() - 1];
-        count += shown.chars().count();
-        if count + 2 > most {
-            out.push_str("\"…");
-            return out;
-        }
-        out.push_str(shown);
-    }
-    out.push('"');
-    out
-}
-
-/// Everybody a text may tell: `@login` and `@org/team`, each once.
-fn named(texts: &[Option<&str>]) -> Vec<String> {
-    let is_name = |c: &char| c.is_ascii_alphanumeric() || "-_/".contains(*c);
-    let mut found: Vec<String> = Vec::new();
-    let mut known = HashSet::new();
-    for text in texts.iter().flatten() {
-        for (at, _) in text.match_indices(['@', '&']) {
-            // An address has a name before it.
-            if text[..at].ends_with(|c: char| c.is_ascii_alphanumeric()) {
-                continue;
-            }
-            let Some(('@', long)) = rendered(&text[at..]) else {
-                continue;
-            };
-            let mut rest = &text[at + long..];
-            let written: String = rest.chars().take_while(is_name).collect();
-            let mut read = String::new();
-            while let Some((c, long)) = rendered(rest).filter(|(c, _)| is_name(c)) {
-                read.push(c);
-                rest = &rest[long..];
-            }
-            // Where Markdown is not read, such as in HTML, the first one holds.
-            for name in [written, read] {
-                let name = format!("@{}", name.trim_end_matches('/'));
-                if name.len() > 1 && known.insert(name.to_ascii_lowercase()) {
-                    found.push(name);
-                }
-            }
-        }
-    }
-    found
-}
-
-/// The first letter a text shows once Markdown is rendered, and how much of
-/// the text it takes: `\/`, `&#64;`, `&#x40;` and `&commat;` are one letter.
-fn rendered(text: &str) -> Option<(char, usize)> {
-    let first = text.chars().next()?;
-    let rest = &text[first.len_utf8()..];
-    let other = match first {
-        '\\' => rest
-            .chars()
-            .next()
-            .filter(char::is_ascii_punctuation)
-            .map(|c| (c, 2)),
-        '&' => {
-            let is_in = |c: char| c.is_ascii_alphanumeric() || c == '#';
-            let name = &rest[..rest.find(|c: char| !is_in(c)).unwrap_or(rest.len())];
-            entity(name)
-                .filter(|_| rest[name.len()..].starts_with(';'))
-                .map(|c| (c, name.len() + 2))
-        }
-        _ => None,
-    };
-    Some(other.unwrap_or((first, first.len_utf8())))
-}
-
-/// Those a name can be written with: every number, and the signs in it.
-fn entity(name: &str) -> Option<char> {
-    let number = match name {
-        "commat" => return Some('@'),
-        "sol" => return Some('/'),
-        "lowbar" | "UnderBar" => return Some('_'),
-        _ => name.strip_prefix('#')?,
-    };
-    let number = match number.strip_prefix(['x', 'X']) {
-        Some(hex) => u32::from_str_radix(hex, 16),
-        None => number.parse(),
-    };
-    char::from_u32(number.ok()?)
 }
 
 /// What the worker offers beside [`super::catalog`] while the rules are on.
@@ -634,6 +539,7 @@ mod tests {
         let line = |arguments: &Value| {
             describe(&Held {
                 arguments: arguments.clone(),
+                within_ms: None,
             })
         };
         let call = json!({
@@ -683,7 +589,7 @@ mod tests {
             ("@&#109;ira", "@mira"),
             ("@mi&#x72;a", "@mi, @mira"),
             (r"@acme\/team", "@acme, @acme/team"),
-            ("@acme&sol;a&lowbar;b", "@acme, @acme/a_b"),
+            ("@acme&sol;a&lowbar;b", "@acme, @acme/a, @acme/a_b"),
             (r"a\@mira", "@mira"),
             (r"\&commat;mira", "@mira"),
             ("(@mira&amp;co)", "@mira"),
@@ -779,9 +685,20 @@ mod tests {
         }
         let said = describe(&Held {
             arguments: call("acme/shop", 250, "b"),
+            within_ms: None,
         });
         assert!(
             said.contains("refused") && said.chars().count() <= LINE,
+            "{said}"
+        );
+        let mut odd = call("acme/shop", 1, "b");
+        odd["reviewers"] = json!(["mira"]);
+        let said = describe(&Held {
+            arguments: odd,
+            within_ms: None,
+        });
+        assert!(
+            said.contains("can't be read") && said.contains("refused"),
             "{said}"
         );
     }

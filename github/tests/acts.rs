@@ -6,6 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
+use github::functions::own::{Lets, Row, TABLE};
 use serde_json::{Value, json};
 
 #[path = "support/loopback.rs"]
@@ -858,6 +859,7 @@ async fn a_pull_request_goes_where_the_repository_rules_let_it() {
         day.refused_as("takes_none", function, pull("Acme/mailer"))
             .await;
     }
+    day.refused_as("github_error", any, pull("acme/shop")).await;
     // Half an answer for a reason that is not about the part: none.
     day.change(|s| s["withheld_as"] = json!("RATE_LIMITED"));
     for function in [create, any] {
@@ -865,6 +867,16 @@ async fn a_pull_request_goes_where_the_repository_rules_let_it() {
             .await;
     }
     day.change(|s| s["withheld_parts"] = json!([]));
+    assert_eq!(opened(&read(&day.state())), 1);
+
+    day.refused_as("github_error", any, pull("acme/gone")).await;
+    // Not left out in silence.
+    for function in [create, any] {
+        let mut odd = pull("acme/shop");
+        odd["reviewers"] = json!(["mira"]);
+        let (_, words) = day.refused(function, odd).await;
+        assert!(words.contains("not taken"), "{words}");
+    }
     assert_eq!(opened(&read(&day.state())), 1);
 
     // Once a person said yes, and to the name they read.
@@ -986,6 +998,17 @@ async fn without_the_flag_nothing_changes() {
     let info = day.call("github::info", json!({})).await;
     assert_eq!(info["repository_rules"], false);
     assert!(!day.engine.has("github::pr::create-any"));
+    // The other writes: one function each, with its labels, and no look.
+    let label = json!({ "repo": "acme/shop", "number": 482, "add_labels": ["bug"] });
+    day.call("github::pr::edit", label).await;
+    let comment = json!({ "repo": "acme/shop", "number": 482, "body": "@mira, look" });
+    day.call("github::pr::comment", comment).await;
+    let runs = day.runs();
+    assert!(!runs.iter().any(|run| run[1] == "graphql"), "{runs:?}");
+    for row in &TABLE {
+        assert!(!day.engine.has(row.any), "{}", row.any);
+        assert_eq!(day.engine.has(row.id), !row.id.ends_with("::label"));
+    }
 }
 
 /// approval-gate takes a describer only when it is marked read_only.
@@ -1004,4 +1027,1261 @@ async fn the_function_to_ask_about_has_a_line_for_the_person() {
     assert_eq!(day.engine.metadata_of(describer)["read_only"], true);
     let open = day.engine.metadata_of("github::pr::create");
     assert_eq!(open["approval_describe"], Value::Null);
+}
+
+/// A call of each row that changes something in acme/shop.
+fn call_of(row: &Row, state: &mut Value) -> Value {
+    let thread = &the(state, 482)["threads"][0]["comments"][0]["fullDatabaseId"];
+    let comment: u64 = thread.as_str().unwrap().parse().unwrap();
+    let more = match row.id {
+        "github::branch::create" => json!({ "branch": "fix/new" }),
+        "github::commit::create" => {
+            json!({ "branch": "warehouse-backoff", "head_sha": HEAD, "message": "m", "delete": ["old.ts"] })
+        }
+        "github::pr::edit" => json!({ "number": 482, "title": "Other" }),
+        "github::pr::label" => json!({ "number": 482, "add_labels": ["bug"] }),
+        "github::issue::label" => json!({ "number": 478, "remove_labels": ["bug"] }),
+        "github::pr::disable-auto-merge" => json!({ "number": 482 }),
+        "github::run::cancel" | "github::run::rerun" => json!({ "run_id": 482001 }),
+        "github::issue::create" => json!({ "title": "New", "body": "It is." }),
+        "github::issue::edit" => json!({ "number": 478, "milestone": "January" }),
+        "github::issue::close" => json!({ "number": 478, "reason": "completed" }),
+        "github::issue::reopen" => json!({ "number": 473 }),
+        "github::issue::comment" => json!({ "number": 478, "body": "Mine" }),
+        "github::pr::comment" => json!({ "number": 482, "body": "Mine" }),
+        "github::pr::reply" => json!({ "number": 482, "comment_id": comment, "body": "Mine" }),
+        "github::pr::review" => json!({ "number": 482, "event": "comment", "body": "Mine" }),
+        other => panic!("{other} is new: how is it called?"),
+    };
+    on_shop(more, json!({}))
+}
+
+/// All that a write can change.
+fn kept(state: &Value) -> Value {
+    let branch = &state["branches"]["shop"]["fix/new"];
+    json!([state["items"], state["commits"], state["next"], branch])
+}
+
+/// acme is the account of the signed-in person, and nobody else is let in.
+fn is_mine(state: &mut Value) {
+    state["owner"] = json!("U_ana");
+    state["access"] = json!(["ana"]);
+}
+
+/// A day with the flag on, and the state that every try starts from.
+async fn a_day_of_rows() -> (Day, Value) {
+    let rules = json!({ "ask": ["acme/shop"], "refuse": ["acme/docs"] });
+    let config = json!({ "repository_rules": rules, "allowed_hosts": ["ghe.example.com"] });
+    let day = Day::with(config, &RULES).await;
+    day.item(482).await;
+    day.change(|s| {
+        s["moved"] = json!({ "old-shop": "shop" });
+        // With a workflow, but none that has to do with labels.
+        s["workflows"] = json!({ "ci.yml": "on: [push, pull_request]" });
+    });
+    let start = read(&day.state());
+    (day, start)
+}
+
+impl Day {
+    /// Calls it in a state of its own, and says how it ended and whether
+    /// something was written.
+    async fn tried(
+        &self,
+        start: &Value,
+        with: impl FnOnce(&mut Value),
+        function: &str,
+        call: &Value,
+    ) -> (Result<Value, String>, bool) {
+        self.change(|s| {
+            *s = start.clone();
+            with(s);
+        });
+        let before = kept(&read(&self.state()));
+        let ended = self.engine.ask(function, call.clone()).await;
+        let ended = ended.map_err(|e| format!("{}: {}", e["code"], e["message"]));
+        (ended, kept(&read(&self.state())) != before)
+    }
+
+    async fn runs_it(&self, start: &Value, with: impl FnOnce(&mut Value), id: &str, call: &Value) {
+        let (ended, wrote) = self.tried(start, with, id, call).await;
+        assert!(ended.is_ok() && wrote, "{id} {call}: {ended:?}, {wrote}");
+    }
+
+    async fn asks(&self, start: &Value, with: impl FnOnce(&mut Value), row: &Row, call: &Value) {
+        let (ended, wrote) = self.tried(start, with, row.id, call).await;
+        let said = ended.expect_err(row.id);
+        assert!(
+            said.contains("ask_first") && said.contains(row.any),
+            "{} {call}: {said}",
+            row.id
+        );
+        assert!(!wrote, "{} wrote: {said}", row.id);
+    }
+}
+
+fn also(call: &Value, more: Value) -> Value {
+    on_shop(call.clone(), more)
+}
+
+async fn row_by_row(part: usize) {
+    let (day, start) = a_day_of_rows().await;
+    for row in TABLE.iter().skip(part).step_by(4) {
+        let mut start = start.clone();
+        if row.id == "github::pr::disable-auto-merge" {
+            the(&mut start, 482)["auto"] = json!("SQUASH");
+        }
+        let call = call_of(row, &mut start.clone());
+        let old = also(&call, json!({ "repo": "ACME/old-shop" }));
+        // Where it may, by any name, and under the one it has now.
+        for call in [&call, &old] {
+            day.runs_it(&start, is_mine, row.id, call).await;
+        }
+        let ran = day.runs().pop().unwrap().to_string();
+        assert!(!ran.contains("old-shop"), "{ran}");
+        // Elsewhere, by any name too.
+        for call in [&call, &old] {
+            day.asks(&start, |_| {}, row, call).await;
+        }
+        // Somebody else is signed in now.
+        let other = |s: &mut Value| {
+            is_mine(s);
+            s["login"] = json!("leo");
+        };
+        day.asks(&start, other, row, &call).await;
+        let on_host = also(&call, json!({ "repo": "ghe.example.com/acme/shop" }));
+        day.asks(&start, is_mine, row, &on_host).await;
+
+        // A part of the answer is missing.
+        let mut parts = vec!["viewer", "r0", "r0.id", "r0.owner", "r0.nameWithOwner"];
+        if call["number"].is_u64() {
+            parts.extend(["r0.item", "r0.item.repository"]);
+        }
+        if row.lets == Lets::OwnPull {
+            parts.extend(["r0.item.author", "r0.item.autoMergeRequest"]);
+        }
+        if matches!(row.lets, Lets::OnlyMe | Lets::OwnPrivate) {
+            parts.extend(["r0.isPrivate", "r0.isFork"]);
+        }
+        if row.lets == Lets::OnlyMe {
+            parts.push("r0.collaborators");
+        }
+        parts.extend(["r0.head", "r0.head.tree", "r0.head.workflows"]);
+        let is_of_pull = row.id.starts_with("github::pr::") && row.id != "github::pr::comment";
+        if is_of_pull {
+            parts.extend(["r0.item.commits", "r0.item.headRefOid", "r0.item.baseRef"]);
+        }
+        match row.id {
+            "github::pr::label" => parts.push("r0.item.autoMergeRequest"),
+            "github::commit::create" => parts.extend(["r0.branch", "r0.into", "r0.pushed"]),
+            "github::run::cancel" => parts.push("r0.databaseId"),
+            "github::run::rerun" => parts.extend([
+                "r0.databaseId",
+                "r0.commit",
+                "r0.ran",
+                "r0.defaultBranchRef",
+            ]),
+            _ => {}
+        }
+        for part in parts {
+            let without = |s: &mut Value| {
+                is_mine(s);
+                s["withheld_parts"] = json!([part]);
+            };
+            day.asks(&start, without, row, &call).await;
+        }
+
+        // Its own, but not as the row wants it.
+        let public = |s: &mut Value| {
+            is_mine(s);
+            s["repos"]["shop"]["private"] = json!(false);
+        };
+        let shared = |s: &mut Value| {
+            is_mine(s);
+            s["access"] = json!(["ana", "leo"]);
+        };
+        let by_push = |s: &mut Value| {
+            is_mine(s);
+            s["run"] = json!({ "event": "push" });
+        };
+        match row.lets {
+            Lets::OwnPrivate | Lets::OnlyMe => day.asks(&start, public, row, &call).await,
+            _ => day.runs_it(&start, public, row.id, &call).await,
+        }
+        match row.lets {
+            Lets::OnlyMe => day.asks(&start, shared, row, &call).await,
+            _ => day.runs_it(&start, shared, row.id, &call).await,
+        }
+        for invited in [json!([{ "id": 1 }]), json!("hidden")] {
+            let invites = |s: &mut Value| {
+                is_mine(s);
+                s["invited"] = invited;
+            };
+            match row.lets {
+                Lets::OnlyMe => day.asks(&start, invites, row, &call).await,
+                _ => day.runs_it(&start, invites, row.id, &call).await,
+            }
+        }
+        match row.lets {
+            Lets::OwnPullRun => day.asks(&start, by_push, row, &call).await,
+            _ => day.runs_it(&start, by_push, row.id, &call).await,
+        }
+
+        // A field that is written wrong is not left out in silence.
+        for id in [row.id, row.any] {
+            let odd = also(&call, json!({ "lables": ["bug"] }));
+            let (ended, wrote) = day.tried(&start, is_mine, id, &odd).await;
+            let said = ended.expect_err(id);
+            assert!(said.contains("not taken") && !wrote, "{id}: {said}");
+        }
+
+        // Once a person said yes: anywhere, and to the name they read.
+        day.runs_it(&start, |_| {}, row.any, &call).await;
+        for (more, wants) in [
+            (json!({ "repo": "acme/old-shop" }), "moved"),
+            (
+                json!({ "repo": format!("acme/{}", "s".repeat(300)) }),
+                "too_long",
+            ),
+        ] {
+            let call = also(&call, more);
+            let (ended, wrote) = day.tried(&start, is_mine, row.any, &call).await;
+            let said = ended.expect_err(row.any);
+            assert!(said.contains(wants) && !wrote, "{}: {said}", row.any);
+        }
+        // Nobody knows what the name or the number means.
+        let mut parts = vec!["r0", "r0.id", "r0.nameWithOwner"];
+        if call["number"].is_u64() {
+            parts.extend(["r0.item", "r0.item.repository"]);
+        }
+        for part in parts {
+            let without = |s: &mut Value| s["withheld_parts"] = json!([part]);
+            let (ended, wrote) = day.tried(&start, without, row.any, &call).await;
+            let said = ended.expect_err(row.any);
+            let is_told = said.contains("github_error");
+            assert!(is_told && !wrote, "{} {part}: {said}", row.any);
+        }
+        // GitHub does not answer.
+        for id in [row.id, row.any] {
+            let down = |s: &mut Value| s["fails"] = json!("error connecting to api.github.com");
+            let (ended, wrote) = day.tried(&start, down, id, &call).await;
+            let said = ended.expect_err(id);
+            assert!(said.contains("offline") && !wrote, "{id}: {said}");
+        }
+
+        // What the person reads.
+        let describer = day.engine.metadata_of(row.any)["approval_describe"].clone();
+        let describer = describer.as_str().unwrap();
+        assert_eq!(day.engine.metadata_of(describer)["read_only"], true);
+        assert_eq!(
+            day.engine.metadata_of(row.id)["approval_describe"],
+            Value::Null
+        );
+        day.change(|s| *s = start.clone());
+        let held = json!({ "arguments": call });
+        let mut line = String::new();
+        // Without GitHub's title it is the number alone, and no title is claimed.
+        if let Some(number) = call["number"].as_u64() {
+            day.change(|s| s["fails"] = json!("error connecting to api.github.com"));
+            let said = day.call(describer, held.clone()).await;
+            let said = said["summary"].as_str().unwrap();
+            let bare = format!("#{number} in \"acme/shop\"");
+            assert!(said.contains(&bare), "{said}");
+            day.change(|s| *s = start.clone());
+        }
+        // It is there when it comes in time.
+        for _ in 0..20 {
+            let said = day.call(describer, held.clone()).await;
+            line = said["summary"].as_str().unwrap().to_string();
+            assert!(
+                line.starts_with("GitHub: ") && line.contains(r#""acme/shop""#),
+                "{line}"
+            );
+            let number = call["number"].as_u64();
+            let title = number.map(|n| the(&mut start.clone(), n)["title"].clone());
+            let Some(title) = title else { break };
+            let titled = format!("#{} {title}", number.unwrap());
+            if line.contains(&titled) {
+                break;
+            }
+            line.clear();
+        }
+        assert!(!line.is_empty(), "{}: no title in 20 tries", row.any);
+        assert_eq!(kept(&read(&day.state())), kept(&start), "{describer} wrote");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn each_write_runs_where_its_row_lets_it_1() {
+    row_by_row(0).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn each_write_runs_where_its_row_lets_it_2() {
+    row_by_row(1).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn each_write_runs_where_its_row_lets_it_3() {
+    row_by_row(2).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn each_write_runs_where_its_row_lets_it_4() {
+    row_by_row(3).await;
+}
+
+/// What a call says can ask too, also where only the account itself reads it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_a_call_says_can_make_it_ask() {
+    let (day, start) = a_day_of_rows().await;
+    let name = "Look, @mira";
+    for (id, more) in [
+        ("github::commit::create", json!({ "message": name })),
+        (
+            "github::commit::create",
+            json!({ "delete": [".github/workflows/ci.yml"] }),
+        ),
+        ("github::commit::create", json!({ "delete": [".GitHub"] })),
+        (
+            "github::commit::create",
+            json!({ "files": [{ "path": ".github/x", "content": "" }] }),
+        ),
+        ("github::pr::edit", json!({ "title": name })),
+        ("github::pr::edit", json!({ "body": name })),
+        ("github::issue::create", json!({ "title": name })),
+        ("github::issue::create", json!({ "body": "see &#64;mira" })),
+        ("github::issue::create", json!({ "assignees": ["@me"] })),
+        ("github::issue::edit", json!({ "title": name })),
+        ("github::issue::edit", json!({ "body": name })),
+        ("github::issue::edit", json!({ "add_assignees": ["mira"] })),
+        (
+            "github::issue::edit",
+            json!({ "remove_assignees": ["ana"] }),
+        ),
+        ("github::issue::close", json!({ "comment": name })),
+        ("github::issue::reopen", json!({ "comment": name })),
+        ("github::issue::comment", json!({ "body": name })),
+        ("github::pr::comment", json!({ "body": name })),
+        ("github::pr::reply", json!({ "body": name })),
+        ("github::pr::review", json!({ "body": name })),
+        (
+            "github::pr::review",
+            json!({ "comments": [{ "path": "inventory/src/sync.ts", "line": 40, "body": name }] }),
+        ),
+    ] {
+        let row = TABLE.iter().find(|row| row.id == id).unwrap();
+        let call = also(&call_of(row, &mut start.clone()), more);
+        day.asks(&start, is_mine, row, &call).await;
+    }
+    // The address of who wrote it with somebody is no name.
+    let row = TABLE
+        .iter()
+        .find(|row| row.id == "github::commit::create")
+        .unwrap();
+    let with = json!({ "message": "Fix it\n\nCo-Authored-By: Mira <mira@example.com>" });
+    let call = also(&call_of(row, &mut start.clone()), with);
+    day.runs_it(&start, is_mine, row.id, &call).await;
+    // A note in another repository is one of the limits.
+    let row = TABLE
+        .iter()
+        .find(|row| row.id == "github::issue::comment")
+        .unwrap();
+    let call = also(
+        &call_of(row, &mut start.clone()),
+        json!({ "body": "See acme/engine#4" }),
+    );
+    day.runs_it(&start, is_mine, row.id, &call).await;
+    // A file with an @ in its path names nobody.
+    let row = TABLE
+        .iter()
+        .find(|row| row.id == "github::commit::create")
+        .unwrap();
+    let call = call_of(row, &mut start.clone());
+    let file = also(
+        &call,
+        json!({ "delete": ["packages/@acme/x.ts", "docs/.github/x"] }),
+    );
+    day.runs_it(&start, is_mine, row.id, &file).await;
+}
+
+/// A label that starts something may publish, or run with the secrets.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_label_is_set_where_no_workflow_looks_at_it() {
+    let (day, start) = a_day_of_rows().await;
+    let labels = json!({ "title": "New", "body": "", "labels": ["bug"] });
+    for (id, call) in [
+        ("github::pr::label", None),
+        ("github::issue::label", None),
+        ("github::issue::create", Some(on_shop(labels, json!({})))),
+    ] {
+        let row = TABLE.iter().find(|row| row.id == id).unwrap();
+        let call = call.unwrap_or_else(|| call_of(row, &mut start.clone()));
+        let with = |workflows: Value| {
+            move |s: &mut Value| {
+                is_mine(s);
+                s["workflows"] = workflows;
+            }
+        };
+        day.runs_it(&start, is_mine, id, &call).await;
+        day.runs_it(&start, with(Value::Null), id, &call).await;
+        for workflow in [
+            "on: { pull_request: { types: [labeled] } }",
+            "on: issues",
+            "on: push\njobs: { a: { if: \"contains(github.event.pull_request.labels.*.name, 'x')\" } }",
+            "on: [push",
+        ] {
+            let workflows = json!({ "ci.yml": "on: push", "other.yaml": workflow });
+            day.asks(&start, with(workflows), row, &call).await;
+        }
+        let unread = json!({ "ci.yml": null });
+        day.asks(&start, with(unread), row, &call).await;
+        day.runs_it(
+            &start,
+            with(json!({ "ci.yml": "on: issues" })),
+            row.any,
+            &call,
+        )
+        .await;
+    }
+    // The edits take none, whoever was asked.
+    for (id, number, to) in [
+        ("github::pr::edit", 482, "github::pr::label"),
+        ("github::issue::edit", 478, "github::issue::label"),
+    ] {
+        for field in ["add_labels", "remove_labels"] {
+            let call = on_shop(
+                json!({ "number": number, "title": "T", field: ["bug"] }),
+                json!({}),
+            );
+            for id in [id.to_string(), format!("{id}-any")] {
+                let (ended, wrote) = day.tried(&start, is_mine, &id, &call).await;
+                let said = ended.expect_err(&id);
+                assert!(said.contains("labels_apart") && said.contains(to), "{said}");
+                assert!(!wrote, "{id}");
+            }
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_account_s_own_pull_request_can_be_edited_anywhere() {
+    let (day, start) = a_day_of_rows().await;
+    let edit = on_shop(
+        json!({ "number": 482, "title": "Other", "base": "mira/477" }),
+        json!({}),
+    );
+    let opened = |s: &mut Value| the(s, 482)["author"] = json!("ana");
+    day.runs_it(&start, opened, "github::pr::edit", &edit).await;
+    let row = TABLE
+        .iter()
+        .find(|row| row.id == "github::pr::edit")
+        .unwrap();
+    for part in ["r0.item.author", "viewer", "r0.owner"] {
+        let without = |s: &mut Value| {
+            opened(s);
+            s["withheld_parts"] = json!([part]);
+        };
+        day.asks(&start, without, row, &edit).await;
+    }
+    // Nothing else about it is the account's.
+    let row = TABLE
+        .iter()
+        .find(|row| row.id == "github::pr::comment")
+        .unwrap();
+    let comment = call_of(row, &mut start.clone());
+    day.asks(&start, opened, row, &comment).await;
+}
+
+/// A commit of a stranger's fork is found in the original too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_branch_starts_at_what_is_the_account_s_own() {
+    let (day, start) = a_day_of_rows().await;
+    let row = TABLE
+        .iter()
+        .find(|row| row.id == "github::branch::create")
+        .unwrap();
+    let from = |from: &str| on_shop(json!({ "branch": "fix/new", "from": from }), json!({}));
+    let known = |s: &mut Value| {
+        is_mine(s);
+        s["history"] = json!([HEAD]);
+    };
+    day.runs_it(&start, is_mine, row.id, &from("warehouse-backoff"))
+        .await;
+    day.runs_it(&start, is_mine, row.id, &from(&"1".repeat(40)))
+        .await;
+    day.runs_it(&start, known, row.id, &from(HEAD)).await;
+    day.asks(&start, is_mine, row, &from(HEAD)).await;
+    let without = |s: &mut Value| {
+        known(s);
+        s["withheld_parts"] = json!(["r0.defaultBranchRef"]);
+    };
+    day.asks(&start, without, row, &from(HEAD)).await;
+    day.runs_it(&start, |_| {}, row.any, &from(HEAD)).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_issue_that_moved_is_not_written_to_where_nobody_looked() {
+    let (day, start) = a_day_of_rows().await;
+    let moved = |s: &mut Value| {
+        is_mine(s);
+        s["transferred"] = json!({ "205": "billing" });
+    };
+    let comment = on_shop(json!({ "number": 205, "body": "Mine" }), json!({}));
+    for id in ["github::issue::comment", "github::issue::comment-any"] {
+        let (ended, wrote) = day.tried(&start, moved, id, &comment).await;
+        let said = ended.expect_err(id);
+        assert!(
+            said.contains("moved") && said.contains("acme/billing"),
+            "{said}"
+        );
+        assert!(!wrote, "{id}");
+    }
+}
+
+/// Projects that take no work by AI take no issue either.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_issue_goes_where_the_lists_let_it() {
+    let (day, start) = a_day_of_rows().await;
+    let row = TABLE
+        .iter()
+        .find(|row| row.id == "github::issue::create")
+        .unwrap();
+    let new = |repo: &str| json!({ "repo": repo, "title": "New", "body": "" });
+    let mine = |s: &mut Value| {
+        is_mine(s);
+        s["repos"]["docs"]["private"] = json!(true);
+    };
+    for id in [row.id, row.any] {
+        let (ended, wrote) = day.tried(&start, mine, id, &new("Acme/docs")).await;
+        let said = ended.expect_err(id);
+        assert!(said.contains("takes_none") && !wrote, "{said}");
+    }
+    // `ask` is about pull requests alone.
+    day.runs_it(&start, mine, row.id, &new("acme/shop")).await;
+    // Nobody can tell what is on the list.
+    *day.engine.configuration.lock().unwrap() = None;
+    day.asks(&start, mine, row, &new("acme/shop")).await;
+    let (ended, wrote) = day.tried(&start, mine, row.any, &new("acme/shop")).await;
+    assert!(ended.unwrap_err().contains("rules_unreadable") && !wrote);
+}
+
+/// What turns a check green, approves, or changes what it goes into can be the
+/// last thing that an auto-merge waits for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_may_set_off_an_auto_merge_asks() {
+    let (day, start) = a_day_of_rows().await;
+    let auto = |s: &mut Value| {
+        is_mine(s);
+        the(s, 482)["auto"] = json!("SQUASH");
+    };
+    for (id, more, does_ask) in [
+        ("github::run::rerun", json!({}), true),
+        (
+            "github::pr::review",
+            json!({ "event": "approve", "commit_sha": HEAD }),
+            true,
+        ),
+        ("github::pr::edit", json!({ "base": "mira/477" }), true),
+        ("github::issue::edit", json!({ "number": 482 }), true),
+        ("github::pr::label", json!({}), true),
+        ("github::commit::create", json!({}), true),
+        ("github::pr::review", json!({}), false),
+        ("github::pr::comment", json!({}), false),
+        ("github::run::cancel", json!({}), false),
+    ] {
+        let row = TABLE.iter().find(|row| row.id == id).unwrap();
+        let call = also(&call_of(row, &mut start.clone()), more);
+        day.runs_it(&start, is_mine, id, &call).await;
+        if does_ask {
+            day.asks(&start, auto, row, &call).await;
+            let describer = format!("{}::describe", row.any);
+            let said = day.call(&describer, json!({ "arguments": call })).await;
+            let line = said["summary"].as_str().unwrap();
+            assert!(line.contains("merge with auto-merge on"), "{line}");
+        } else {
+            day.runs_it(&start, auto, id, &call).await;
+        }
+    }
+}
+
+/// A fork shares its commits, and what runs on them, with the original.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_reaches_the_original_of_a_fork_asks() {
+    let (day, start) = a_day_of_rows().await;
+    let fork = |upstream: Value, run: Value| {
+        move |s: &mut Value| {
+            is_mine(s);
+            s["repos"]["shop"]["fork"] = json!(true);
+            s["upstream"] = upstream;
+            s["run"] = run;
+        }
+    };
+    let of = |id: &str| TABLE.iter().find(|row| row.id == id).unwrap();
+    let there = json!({ "pull_requests": [{ "base": { "repo": { "id": 1 } } }] });
+    // A commit to its own branch, also while the original looks at it.
+    let commit = of("github::commit::create");
+    let call = call_of(commit, &mut start.clone());
+    let open = json!([null]);
+    day.runs_it(&start, fork(open.clone(), json!({})), commit.id, &call)
+        .await;
+    let merging = json!([{ "enabledAt": "2026-12-18T17:00:00Z" }]);
+    day.asks(&start, fork(merging, json!({})), commit, &call)
+        .await;
+    let rerun = of("github::run::rerun");
+    let call = call_of(rerun, &mut start.clone());
+    day.runs_it(&start, fork(json!([]), json!({})), rerun.id, &call)
+        .await;
+    day.asks(&start, fork(open, json!({})), rerun, &call).await;
+    for run in [there, json!({ "repository": { "id": 1 } })] {
+        for row in [rerun, of("github::run::cancel")] {
+            day.asks(&start, fork(json!([]), run.clone()), row, &call)
+                .await;
+        }
+    }
+    // Who sees the original may see the fork.
+    for id in ["github::issue::create", "github::pr::comment"] {
+        let call = call_of(of(id), &mut start.clone());
+        day.asks(&start, fork(json!([]), json!({})), of(id), &call)
+            .await;
+    }
+}
+
+/// gh takes both numbers there, and the line would say that it is an issue.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_pull_request_is_no_issue() {
+    let (day, start) = a_day_of_rows().await;
+    for row in TABLE
+        .iter()
+        .filter(|row| row.id.starts_with("github::issue::"))
+    {
+        if row.id == "github::issue::edit" {
+            // The only way to the people and the milestone of one.
+            let call = also(&call_of(row, &mut start.clone()), json!({ "number": 482 }));
+            day.runs_it(&start, is_mine, row.id, &call).await;
+            continue;
+        }
+        let call = call_of(row, &mut start.clone());
+        if !call["number"].is_u64() {
+            continue;
+        }
+        let call = also(&call, json!({ "number": 482 }));
+        for id in [row.id, row.any] {
+            let (ended, wrote) = day.tried(&start, is_mine, id, &call).await;
+            let said = ended.expect_err(id);
+            assert!(said.contains("is_a_pull_request") && !wrote, "{id}: {said}");
+        }
+    }
+}
+
+fn the_row(id: &str) -> &'static Row {
+    TABLE.iter().find(|row| row.id == id).unwrap()
+}
+
+/// `/deploy production` in a comment starts a job where a workflow listens.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_a_workflow_listens_to_asks() {
+    let (day, start) = a_day_of_rows().await;
+    let remark = json!([{ "path": "inventory/src/sync.ts", "line": 40, "body": "Why?" }]);
+    let edited = "on: { pull_request: { types: [edited] } }";
+    let ended = "on: { workflow_run: { workflows: [CI] } }";
+    let stopped = "on: { pull_request: { types: [auto_merge_disabled] } }";
+    let edited_there = "on: { pull_request_target: { types: [edited] } }";
+    let assigned = "on: { pull_request: { types: [assigned] } }";
+    let unassigned = "on: { pull_request: { types: [unassigned] } }";
+    let milestoned = "on: { pull_request: { types: [milestoned] } }";
+    let demilestoned = "on: { pull_request: { types: [demilestoned] } }";
+    let labeled = "on: { pull_request: { types: [labeled] } }";
+    let release = "on: { push: { branches: ['release/**', 'warehouse-*'] } }";
+    for (id, more, workflow, does_ask) in [
+        ("issue::comment", json!({}), "on: issue_comment", true),
+        ("issue::comment", json!({}), "on: issues", false),
+        ("pr::comment", json!({}), "on: [issue_comment]", true),
+        (
+            "pr::reply",
+            json!({}),
+            "on: pull_request_review_comment",
+            true,
+        ),
+        ("pr::review", json!({}), "on: pull_request_review", true),
+        (
+            "pr::review",
+            json!({}),
+            "on: pull_request_review_comment",
+            false,
+        ),
+        (
+            "pr::review",
+            json!({ "comments": remark }),
+            "on: pull_request_review_comment",
+            true,
+        ),
+        ("issue::create", json!({}), "on: issues", true),
+        ("issue::edit", json!({}), "on: issues", true),
+        ("issue::edit", json!({}), edited, false),
+        ("issue::edit", json!({ "number": 482 }), edited, true),
+        ("issue::close", json!({}), "on: issues", true),
+        ("issue::close", json!({}), "on: issue_comment", false),
+        (
+            "issue::close",
+            json!({ "comment": "Done" }),
+            "on: issue_comment",
+            true,
+        ),
+        ("issue::reopen", json!({}), "on: issues", true),
+        ("pr::edit", json!({}), edited, true),
+        ("pr::edit", json!({}), "on: pull_request", false),
+        ("run::cancel", json!({}), ended, true),
+        ("run::cancel", json!({}), labeled, false),
+        ("run::rerun", json!({}), ended, true),
+        // It would run again what a label started.
+        ("run::rerun", json!({}), labeled, true),
+        (
+            "branch::create",
+            json!({ "branch": "release/1" }),
+            release,
+            true,
+        ),
+        ("branch::create", json!({}), release, false),
+        ("branch::create", json!({}), "on: create", true),
+        ("commit::create", json!({}), release, true),
+        ("commit::create", json!({}), "on: create", false),
+        ("pr::disable-auto-merge", json!({}), stopped, true),
+        ("pr::disable-auto-merge", json!({}), edited, false),
+        ("pr::edit", json!({}), edited_there, true),
+        ("issue::edit", json!({ "number": 482 }), edited_there, true),
+        ("issue::edit", json!({ "number": 482 }), assigned, true),
+        ("issue::edit", json!({ "number": 482 }), unassigned, true),
+        ("issue::edit", json!({ "number": 482 }), milestoned, true),
+        ("issue::edit", json!({ "number": 482 }), demilestoned, true),
+        ("pr::reply", json!({}), "on: pull_request_review", true),
+        (
+            "issue::reopen",
+            json!({ "comment": "Again" }),
+            "on: issue_comment",
+            true,
+        ),
+        ("issue::reopen", json!({}), "on: issue_comment", false),
+    ] {
+        let row = the_row(&format!("github::{id}"));
+        let call = also(&call_of(row, &mut start.clone()), more);
+        let with = |s: &mut Value| {
+            is_mine(s);
+            s["workflows"] = json!({ "ci.yml": "on: push", "other.yml": workflow });
+            if id == "pr::disable-auto-merge" {
+                the(s, 482)["auto"] = json!("SQUASH");
+            }
+        };
+        if does_ask {
+            day.asks(&start, with, row, &call).await;
+        } else {
+            let (ended, _) = day.tried(&start, with, row.id, &call).await;
+            assert!(ended.is_ok(), "{id} {workflow}: {ended:?}");
+        }
+    }
+    let pages = on_shop(json!({ "branch": "gh-pages" }), json!({}));
+    day.asks(&start, is_mine, the_row("github::branch::create"), &pages)
+        .await;
+    let row = the_row("github::commit::create");
+    let there = |s: &mut Value| {
+        is_mine(s);
+        the(s, 482)["head"] = json!("gh-pages");
+    };
+    let call = also(
+        &call_of(row, &mut start.clone()),
+        json!({ "branch": "gh-pages" }),
+    );
+    day.asks(&start, there, row, &call).await;
+}
+
+/// The line claims the worst until GitHub says that nothing listens.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_line_says_what_may_start_and_what_ran() {
+    let (day, start) = a_day_of_rows().await;
+    let of = |id: &str| json!({ "arguments": call_of(the_row(id), &mut start.clone()) });
+    let comment = "github::issue::comment-any::describe";
+    let starts = "which may start a workflow with the repository's secrets";
+    let mut said = json!({});
+    for _ in 0..20 {
+        said = day.call(comment, of("github::issue::comment")).await;
+        if said["may_start"] == false {
+            break;
+        }
+    }
+    let line = said["summary"].as_str().unwrap();
+    assert!(
+        said["may_start"] == false && !line.contains("may start"),
+        "{line}"
+    );
+    day.change(|s| s["workflows"] = json!({ "ci.yml": "on: issue_comment" }));
+    let said = day.call(comment, of("github::issue::comment")).await;
+    let line = said["summary"].as_str().unwrap();
+    assert!(said["may_start"] == true && line.contains(starts), "{line}");
+
+    let rerun = "github::run::rerun-any::describe";
+    let wants = "GitHub: rerun workflow run 482001 \"CI\" started by \"pull_request\" in \"acme/shop\", which may publish or deploy with the repository's secrets, or merge with auto-merge on";
+    let mut line = String::new();
+    for _ in 0..20 {
+        let said = day.call(rerun, of("github::run::rerun")).await;
+        line = said["summary"].as_str().unwrap().to_string();
+        if line.contains("CI") {
+            break;
+        }
+    }
+    assert_eq!(line, wants);
+
+    // GitHub takes its time: the gate waits half a second in all.
+    std::fs::write(day.folder.path().join("slow"), "4").unwrap();
+    for (describer, id, bare) in [
+        (comment, "github::issue::comment", "#478 in \"acme/shop\""),
+        (rerun, "github::run::rerun", "run 482001 in \"acme/shop\""),
+    ] {
+        let asked = std::time::Instant::now();
+        let said = day.call(describer, of(id)).await;
+        assert!(asked.elapsed().as_millis() < 2_000, "{:?}", asked.elapsed());
+        let line = said["summary"].as_str().unwrap();
+        assert!(
+            line.contains(bare) && line.contains(", which may "),
+            "{line}"
+        );
+        let is_unknown = line.contains("(couldn't look it up in time)");
+        assert_eq!(is_unknown, id == "github::issue::comment", "{line}");
+        assert_eq!(said["may_start"], true);
+    }
+    // Who can wait hears it, and nobody waits for ever.
+    std::fs::write(day.folder.path().join("slow"), "0.8").unwrap();
+    let mut patient = of("github::issue::comment");
+    patient["within_ms"] = json!(3_900);
+    day.change(|s| s["workflows"] = json!({ "ci.yml": "on: push" }));
+    let said = day.call(comment, patient.clone()).await;
+    let line = said["summary"].as_str().unwrap();
+    assert!(
+        said["may_start"] == false && line.contains("Checkout shows"),
+        "{line}"
+    );
+    std::fs::write(day.folder.path().join("slow"), "20").unwrap();
+    patient["within_ms"] = json!(60_000);
+    let asked = std::time::Instant::now();
+    assert_eq!(day.call(comment, patient).await["may_start"], true);
+    assert!(asked.elapsed().as_millis() < 8_000, "{:?}", asked.elapsed());
+}
+
+/// A release that a merged pull request started is not published again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_run_goes_again_only_for_an_open_pull_request() {
+    let (day, start) = a_day_of_rows().await;
+    let row = the_row("github::run::rerun");
+    let call = call_of(row, &mut start.clone());
+    day.runs_it(&start, is_mine, row.id, &call).await;
+    for state in ["MERGED", "CLOSED"] {
+        let ended = |s: &mut Value| {
+            is_mine(s);
+            the(s, 482)["state"] = json!(state);
+        };
+        day.asks(&start, ended, row, &call).await;
+    }
+    for run in [
+        json!({ "head_repository": { "id": 1 } }),
+        json!({ "head_repository": null }),
+        json!({ "conclusion": "action_required" }),
+        json!({ "status": null }),
+    ] {
+        let with = |s: &mut Value| {
+            is_mine(s);
+            s["run"] = run;
+        };
+        day.asks(&start, with, row, &call).await;
+    }
+}
+
+/// Without its commit it approves whatever is newest once a person said yes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_approval_names_its_commit() {
+    let (day, start) = a_day_of_rows().await;
+    let blind = on_shop(json!({ "number": 482, "event": "approve" }), json!({}));
+    for id in ["github::pr::review", "github::pr::review-any"] {
+        let (ended, wrote) = day.tried(&start, is_mine, id, &blind).await;
+        let said = ended.expect_err(id);
+        assert!(said.contains("no_commit") && !wrote, "{id}: {said}");
+        let named = also(&blind, json!({ "commit_sha": HEAD }));
+        day.runs_it(&start, is_mine, id, &named).await;
+    }
+}
+
+/// It may clear the conflict that the auto-merge of another one waits for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_commit_to_the_branch_that_one_goes_into_asks() {
+    let (day, start) = a_day_of_rows().await;
+    let row = the_row("github::commit::create");
+    let call = call_of(row, &mut start.clone());
+    let onto = |auto: Value| {
+        move |s: &mut Value| {
+            is_mine(s);
+            the(s, 477)["base"] = json!("warehouse-backoff");
+            the(s, 477)["auto"] = auto;
+        }
+    };
+    day.runs_it(&start, onto(Value::Null), row.id, &call).await;
+    day.asks(&start, onto(json!("SQUASH")), row, &call).await;
+}
+
+/// What was kept of an issue is read again, whichever of the two wrote.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn after_a_write_of_the_rules_the_next_read_is_a_new_one() {
+    let (day, _) = a_day_of_rows().await;
+    day.change(is_mine);
+    let comments = async || day.item(478).await["card"]["comments"].as_u64().unwrap();
+    let mut before = comments().await;
+    for id in ["github::issue::comment", "github::issue::comment-any"] {
+        let call = on_shop(json!({ "number": 478, "body": "Mine" }), json!({}));
+        day.call(id, call).await;
+        let after = comments().await;
+        assert_eq!(after, before + 1, "{id}");
+        before = after;
+    }
+}
+
+/// The open one looked a moment ago: the person reads what it saw, however slow
+/// GitHub is now.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_line_remembers_what_the_open_one_saw() {
+    let (day, start) = a_day_of_rows().await;
+    let comment =
+        |number: u64, repo: &str| json!({ "repo": repo, "number": number, "body": "Mine, @mira" });
+    let line = async |id: &str, call: &Value| {
+        let describer = format!("{id}-any::describe");
+        let said = day.call(&describer, json!({ "arguments": call })).await;
+        let line = said["summary"].as_str().unwrap().to_string();
+        assert_eq!(
+            line.contains(", which may "),
+            said["may_start"] == true,
+            "{line}"
+        );
+        line
+    };
+    let down = |s: &mut Value| s["fails"] = json!("error connecting to api.github.com");
+    let id = "github::issue::comment";
+    let row = the_row(id);
+    // As in somebody else's project: who has access is kept back there.
+    let elsewhere = |s: &mut Value| s["withheld_parts"] = json!(["r0.collaborators"]);
+    for (with, call) in [
+        (true, comment(478, "acme/shop")),
+        // Asked for what it says, where it may write.
+        (false, comment(478, "ACME/Shop")),
+    ] {
+        if with {
+            day.asks(&start, elsewhere, row, &call).await;
+        } else {
+            day.asks(&start, is_mine, row, &call).await;
+        }
+        day.change(down);
+        let seen = line(id, &comment(478, "acme/shop")).await;
+        let wants = "GitHub: comment on issue #478 \"Checkout shows an error page when the warehouse is slow\" in \"acme/shop\", naming @mira: \"Mine, @mira\"";
+        assert_eq!(seen, wants);
+    }
+    // Another number, and another function, were not looked at.
+    let other = line(id, &comment(476, "acme/shop")).await;
+    assert!(
+        other.contains("#476 in") && other.contains("(couldn't look it up in time)"),
+        "{other}"
+    );
+    let close = on_shop(json!({ "number": 478 }), json!({}));
+    let other = line("github::issue::close", &close).await;
+    assert!(
+        other.contains("#478 in") && other.contains("may start"),
+        "{other}"
+    );
+    // Where one listens it says so, and that it is sure.
+    let listens = |s: &mut Value| s["workflows"] = json!({ "ci.yml": "on: issue_comment" });
+    day.asks(&start, listens, row, &comment(478, "acme/shop"))
+        .await;
+    day.change(down);
+    let seen = line(id, &comment(478, "acme/shop")).await;
+    assert!(
+        seen.contains("may start") && !seen.contains("couldn't"),
+        "{seen}"
+    );
+    // A run by its name.
+    let rerun = the_row("github::run::rerun");
+    let call = call_of(rerun, &mut start.clone());
+    day.asks(&start, |_| {}, rerun, &call).await;
+    day.change(down);
+    let seen = line(rerun.id, &call).await;
+    assert!(
+        seen.contains("482001 \"CI\" started by \"pull_request\" in"),
+        "{seen}"
+    );
+
+    // It is only for the line: the call itself asks GitHub, and fails.
+    let (code, _) = day.refused(row.any, comment(478, "acme/shop")).await;
+    assert_eq!(code, "offline");
+    // A write, of whatever, makes it old.
+    day.asks(&start, |_| {}, row, &comment(478, "acme/shop"))
+        .await;
+    let written = on_shop(
+        json!({ "number": 482, "path": "inventory/src/sync.ts", "viewed": true }),
+        json!({}),
+    );
+    day.call("github::pr::viewed", written).await;
+    day.change(down);
+    let seen = line(id, &comment(478, "acme/shop")).await;
+    assert!(
+        seen.contains("#478 in") && seen.contains("couldn't"),
+        "{seen}"
+    );
+}
+
+/// `gh auth switch`: what one account saw is not shown to another.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_line_remembers_for_one_account_alone() {
+    let day = Day::with(json!({ "token": "" }), &RULES).await;
+    let active = day.folder.path().join("active-login");
+    let other = day.folder.path().join("leo.json");
+    std::fs::write(&active, day.state().to_str().unwrap()).unwrap();
+    let call = on_shop(json!({ "number": 478, "body": "Mine" }), json!({}));
+    day.item(478).await;
+    let mut leo = read(&day.state());
+    leo["login"] = json!("leo");
+    the(&mut leo, 478)["title"] = json!("As leo sees it");
+    std::fs::write(&other, leo.to_string()).unwrap();
+    day.refused_as("ask_first", "github::issue::comment", call.clone())
+        .await;
+    // It is what was seen, and not what is there now.
+    day.change(|s| the(s, 478)["title"] = json!("Changed since"));
+    let line = async || {
+        let held = json!({ "arguments": call });
+        let said = day.call("github::issue::comment-any::describe", held).await;
+        said["summary"].as_str().unwrap().to_string()
+    };
+    assert!(line().await.contains("Checkout shows"));
+    std::fs::write(&active, other.to_str().unwrap()).unwrap();
+    // The worker asks gh every three seconds who is signed in.
+    tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+    let mut seen = String::new();
+    for _ in 0..20 {
+        seen = line().await;
+        assert!(!seen.contains("Checkout shows"), "{seen}");
+        if seen.contains("As leo sees it") {
+            break;
+        }
+    }
+    assert!(seen.contains("As leo sees it"), "{seen}");
+}
+
+/// GitHub runs a push from the commit that is pushed, and a review from the one
+/// that is reviewed, whatever the default branch has.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_workflows_of_the_commit_itself_count() {
+    let (day, start) = a_day_of_rows().await;
+    let start_of = "1".repeat(40);
+    for (id, more, workflow) in [
+        (
+            "commit::create",
+            json!({}),
+            "on: { push: { branches: ['warehouse-*'] } }",
+        ),
+        (
+            "commit::create",
+            json!({ "message": "Deploy" }),
+            "on: push\njobs: { a: { if: \"contains(github.event.head_commit.message, 'deploy')\" } }",
+        ),
+        (
+            "pr::edit",
+            json!({}),
+            "on: { pull_request: { types: [edited] } }",
+        ),
+        (
+            "pr::label",
+            json!({}),
+            "on: { pull_request: { types: [labeled] } }",
+        ),
+        ("pr::review", json!({}), "on: pull_request_review"),
+        ("pr::reply", json!({}), "on: pull_request_review_comment"),
+        (
+            "issue::edit",
+            json!({ "number": 482 }),
+            "on: { pull_request: { types: [milestoned] } }",
+        ),
+        (
+            "run::rerun",
+            json!({}),
+            "on: { pull_request: { types: [labeled] } }",
+        ),
+    ] {
+        let row = the_row(&format!("github::{id}"));
+        let call = also(&call_of(row, &mut start.clone()), more);
+        let with = |text: Value| {
+            move |s: &mut Value| {
+                is_mine(s);
+                s["workflows_at"] = json!({ HEAD: { "ci.yml": text } });
+            }
+        };
+        day.runs_it(&start, with(json!("on: push")), row.id, &call)
+            .await;
+        day.asks(&start, with(json!(workflow)), row, &call).await;
+        // One that can't be read.
+        day.asks(&start, with(Value::Null), row, &call).await;
+    }
+    // What the branch means when it is made does not count, but what was seen.
+    let call = on_shop(
+        json!({ "branch": "fix/new", "from": "warehouse-backoff" }),
+        json!({}),
+    );
+    let moves = |s: &mut Value| {
+        is_mine(s);
+        s["after_look"] = json!({ "warehouse-backoff": "3".repeat(40) });
+    };
+    day.runs_it(&start, moves, "github::branch::create", &call)
+        .await;
+    let made = read(&day.state())["branches"]["shop"].clone();
+    assert_eq!(made["warehouse-backoff"], "3".repeat(40));
+    assert_eq!(made["fix/new"], HEAD);
+    let call = on_shop(json!({ "branch": "fix/new" }), json!({}));
+    let moves = |s: &mut Value| {
+        is_mine(s);
+        s["after_look"] = json!({ "main": "3".repeat(40) });
+    };
+    day.runs_it(&start, moves, "github::branch::create", &call)
+        .await;
+    assert_eq!(
+        read(&day.state())["branches"]["shop"]["fix/new"],
+        json!(start_of)
+    );
+}
+
+/// Between the two questions somebody says yes to an invitation.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn who_joins_during_the_look_is_seen() {
+    let (day, start) = a_day_of_rows().await;
+    let row = the_row("github::issue::comment");
+    let call = call_of(row, &mut start.clone());
+    let joins = |s: &mut Value| {
+        is_mine(s);
+        s["invited"] = json!([{ "id": 1 }]);
+        s["joins"] = json!(true);
+    };
+    day.asks(&start, joins, row, &call).await;
+}
+
+/// A commit is asked about by its id: a part of it, or a name, can mean another.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_commit_names_the_one_before_it_whole() {
+    let (day, start) = a_day_of_rows().await;
+    let row = the_row("github::commit::create");
+    for sha in ["9f2c1ab", "HEAD", "main"] {
+        let call = also(
+            &call_of(row, &mut start.clone()),
+            json!({ "head_sha": sha }),
+        );
+        for id in [row.id, row.any] {
+            let (ended, wrote) = day.tried(&start, is_mine, id, &call).await;
+            let said = ended.expect_err(id);
+            assert!(said.contains("invalid_commit") && !wrote, "{id}: {said}");
+        }
+    }
+}
+
+/// GitHub merges a pull request with the branch it goes into before it takes the
+/// workflows from it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_workflows_of_the_branch_it_goes_into_count() {
+    let (day, start) = a_day_of_rows().await;
+    let label = the_row("github::pr::label");
+    let edit = the_row("github::pr::edit");
+    let to_label = call_of(label, &mut start.clone());
+    let onto = also(
+        &call_of(edit, &mut start.clone()),
+        json!({ "base": "mira/477" }),
+    );
+    let has = |text: &'static str, base: &'static str| {
+        move |s: &mut Value| {
+            is_mine(s);
+            let sha = the(s, 477)["sha"].as_str().unwrap().to_string();
+            s["workflows_at"] = json!({ format!("{sha:0<40}"): { "ci.yml": text } });
+            the(s, 482)["base"] = json!(base);
+        }
+    };
+    let labeled = "on: { pull_request: { types: [labeled] } }";
+    let edited = "on: { pull_request: { types: [edited] } }";
+    day.runs_it(&start, has("on: push", "mira/477"), label.id, &to_label)
+        .await;
+    day.asks(&start, has(labeled, "mira/477"), label, &to_label)
+        .await;
+    // It was deleted.
+    day.asks(&start, has("on: push", "gone"), label, &to_label)
+        .await;
+    // Where it is to go from now on.
+    day.runs_it(&start, has("on: push", "main"), edit.id, &onto)
+        .await;
+    day.asks(&start, has(edited, "main"), edit, &onto).await;
+    let gone = also(&onto, json!({ "base": "gone" }));
+    day.asks(&start, is_mine, edit, &gone).await;
+    // Somebody pushes while GitHub answers.
+    let pushed = |s: &mut Value| {
+        is_mine(s);
+        the(s, 482)["newest"] = json!(BEFORE);
+    };
+    day.asks(&start, pushed, label, &to_label).await;
+}
+
+/// From an old commit it would have old workflows, and a pull request into it
+/// would start them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_new_branch_brings_no_other_workflows() {
+    let (day, start) = a_day_of_rows().await;
+    let row = the_row("github::branch::create");
+    for from in ["warehouse-backoff", HEAD] {
+        let call = on_shop(json!({ "branch": "fix/new", "from": from }), json!({}));
+        let with = |files: Value| {
+            move |s: &mut Value| {
+                is_mine(s);
+                s["history"] = json!([HEAD]);
+                s["workflows_at"] = json!({ HEAD: files });
+            }
+        };
+        let same = json!({ "ci.yml": "on: [push, pull_request]" });
+        day.runs_it(&start, with(same), row.id, &call).await;
+        for other in [
+            json!({ "ci.yml": "on: push" }),
+            json!({ "ci.yml": "on: [push, pull_request]", "old.yml": "on: push" }),
+            Value::Null,
+        ] {
+            day.asks(&start, with(other), row, &call).await;
+        }
+        // An action beside them, which they run.
+        let acts = |s: &mut Value| {
+            is_mine(s);
+            s["history"] = json!([HEAD]);
+            s["actions_at"] = json!({ HEAD: { "deploy": "old" } });
+        };
+        day.asks(&start, acts, row, &call).await;
+    }
+}
+
+/// An old run can be of a workflow that is no longer there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_run_of_a_workflow_that_nobody_read_asks() {
+    let (day, start) = a_day_of_rows().await;
+    let row = the_row("github::run::rerun");
+    let call = call_of(row, &mut start.clone());
+    for path in [json!(".github/workflows/old.yml"), Value::Null] {
+        let with = |s: &mut Value| {
+            is_mine(s);
+            s["run"] = json!({ "path": path });
+        };
+        day.asks(&start, with, row, &call).await;
+    }
+}
+
+/// Its run has the workflows of that branch too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_run_for_another_branch_than_the_default_one_asks() {
+    let (day, start) = a_day_of_rows().await;
+    let row = the_row("github::run::rerun");
+    let call = call_of(row, &mut start.clone());
+    let onto = |s: &mut Value| {
+        is_mine(s);
+        the(s, 482)["base"] = json!("mira/477");
+    };
+    day.asks(&start, onto, row, &call).await;
 }

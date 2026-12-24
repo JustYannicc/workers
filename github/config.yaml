@@ -62,7 +62,7 @@ token: "${GH_TOKEN}"
 allowed_hosts: []
 
 # Where github::pr::create leaves a pull request to a person (`ask`) or opens
-# none at all (`refuse`): "owner/name", or "owner/*" for all of an owner's. In
+# none at all, nor an issue (`refuse`): "owner/name", or "owner/*" for all of an owner's. In
 # force only when the worker is started with --repository-rules; while one of
 # the lists is missing then, a person is asked everywhere. So they are not set
 # here: a worker that lost its configuration falls back to this file.

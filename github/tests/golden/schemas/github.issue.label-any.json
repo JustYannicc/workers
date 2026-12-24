@@ -1,0 +1,73 @@
+{
+  "description": "Does what github::issue::label does, where a person has to be asked first: that one refuses with ask_first there and names this function. Takes the same.",
+  "function_id": "github::issue::label-any",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "The labels of [`EditRequest`], alone.",
+    "properties": {
+      "add_labels": {
+        "description": "Labels to add.",
+        "items": {
+          "type": "string"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
+      },
+      "number": {
+        "description": "Issue number.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "remove_labels": {
+        "description": "Labels to remove.",
+        "items": {
+          "type": "string"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
+      },
+      "repo": {
+        "description": "Target repository, \"owner/name\".",
+        "type": "string"
+      }
+    },
+    "required": [
+      "number",
+      "repo"
+    ],
+    "title": "LabelRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "Trimmed stdout of a mutating gh command (gh prints the created/updated URL or a confirmation line; some commands print nothing).",
+    "properties": {
+      "note": {
+        "description": "What gh warned about although it ended well, e.g. \"Pull request acme/shop#482 was already merged\".",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "output": {
+        "description": "gh's stdout, trimmed.",
+        "type": "string"
+      },
+      "unchanged": {
+        "description": "True when this call changed nothing, since it was so already: `note` says what. A comment sent with it is not on GitHub.",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "output",
+      "unchanged"
+    ],
+    "title": "TextResponse",
+    "type": "object"
+  }
+}

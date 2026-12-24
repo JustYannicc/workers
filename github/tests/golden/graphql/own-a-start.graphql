@@ -1,0 +1,17 @@
+query($owner: String!, $name: String!, $pushed: String!, $start: String!) {
+  viewer { id }
+  r0: repository(owner: $owner, name: $name) {
+    id databaseId nameWithOwner isPrivate isFork owner { id }
+    head: object(expression: "HEAD") { ... on Commit {
+      oid message tree { entries { name } }
+      github: file(path: ".github") { oid object { ... on Tree { entries { name } } } }
+      workflows: file(path: ".github/workflows") {
+        object { ... on Tree { entries { name object { ... on Blob { text isTruncated } } } } }
+      }
+    } }
+    pushed: object(expression: $pushed) { ... on Commit {
+      oid message github: file(path: ".github") { oid }
+    } }
+    defaultBranchRef { compare(headRef: $start) { status } }
+  }
+}

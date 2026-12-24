@@ -46,13 +46,33 @@ export const FN = {
   reply: 'github::pr::reply',
   prComment: 'github::pr::comment',
   prEdit: 'github::pr::edit',
+  prLabel: 'github::pr::label',
   issueComment: 'github::issue::comment',
   issueEdit: 'github::issue::edit',
+  issueLabel: 'github::issue::label',
   issueClose: 'github::issue::close',
   issueReopen: 'github::issue::reopen',
   issueCreate: 'github::issue::create',
+  info: 'github::info',
   onCalled: 'github::on-called',
 } as const
+
+// ── The worker's repository rules ───────────────────────────────────────────
+
+let rules: Promise<boolean> | null = null
+/**
+ * Whether the worker was started with them. Each page asks once, when it opens.
+ * No answer is no: then a write goes where it always went.
+ */
+export function askRules(): Promise<boolean> {
+  if (!iii.env.online) return Promise.resolve(false)
+  rules = iii.call<JsonObject>(FN.info, {}, { timeoutMs: 5_000 }).then(
+    (info) => info?.repository_rules === true,
+    () => false,
+  )
+  return rules
+}
+export const rulesOn = (): Promise<boolean> => rules ?? askRules()
 
 // ── Which view is on screen ─────────────────────────────────────────────────
 
@@ -67,6 +87,7 @@ const [pages, setPages] = createSignal<readonly symbol[]>([])
  */
 export function usePlace(first = false): Accessor<boolean> {
   const me = Symbol()
+  void askRules()
   setPages((all) => (first ? [me, ...all] : [...all, me]))
   onCleanup(() => setPages((all) => all.filter((page) => page !== me)))
   return () => pages()[pages().length - 1] === me

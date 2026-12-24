@@ -24,6 +24,9 @@ pub const CREATE_DESC: &str = "Open a pull request from a head branch. head is r
 pub const EDIT_ID: &str = "github::pr::edit";
 pub const EDIT_DESC: &str = "Edit a pull request's title, body, base branch, or labels.";
 
+pub const LABEL_ID: &str = "github::pr::label";
+pub const LABEL_DESC: &str = "Add labels to a pull request, or take them away.";
+
 pub const MERGE_ID: &str = "github::pr::merge";
 pub const MERGE_DESC: &str = "Merge a pull request with merge, squash, or rebase. auto enables auto-merge once requirements pass. head_sha is the commit that was read: with a newer one the call fails with head_moved, and with another branch than base with base_moved, and nothing is merged.";
 
@@ -222,6 +225,27 @@ pub fn edit_args(r: &EditRequest) -> Vec<String> {
     push_opt(&mut a, "--title", r.title.as_deref());
     push_opt(&mut a, "--body", r.body.as_deref());
     push_opt(&mut a, "--base", r.base.as_deref());
+    push_each(&mut a, "--add-label", &r.add_labels);
+    push_each(&mut a, "--remove-label", &r.remove_labels);
+    a
+}
+
+/// The labels of [`EditRequest`], alone.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct LabelRequest {
+    /// Target repository, "owner/name".
+    pub repo: Repo,
+    /// Pull request number.
+    pub number: u64,
+    /// Labels to add.
+    pub add_labels: Option<Vec<String>>,
+    /// Labels to remove.
+    pub remove_labels: Option<Vec<String>>,
+}
+
+pub fn label_args(r: &LabelRequest) -> Vec<String> {
+    let number = r.number.to_string();
+    let mut a = argv(["pr", "edit", number.as_str(), "-R", r.repo.as_str()]);
     push_each(&mut a, "--add-label", &r.add_labels);
     push_each(&mut a, "--remove-label", &r.remove_labels);
     a

@@ -168,7 +168,13 @@ mod tests {
         let allow = request["options"]["functions"]["allow"]
             .as_array()
             .expect("allow array");
-        assert_eq!(allow, &vec![json!("github::issue::create")]);
+        assert_eq!(
+            allow,
+            &vec![
+                json!("github::issue::create"),
+                json!("github::issue::create-any")
+            ]
+        );
         let deny = request["options"]["functions"]["deny"]
             .as_array()
             .expect("deny array");

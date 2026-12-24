@@ -125,6 +125,11 @@ pub(crate) fn read_answer(mut body: Value) -> Result<Answer, Error> {
             .as_str()
             .unwrap_or("GitHub refused the query");
         let kind = error["type"].as_str().unwrap_or("");
+        // `Commit.file` of a path that is not there: the null in its place says
+        // the same.
+        if kind == "NOT_FOUND" && message.starts_with("Could not resolve file for path") {
+            continue;
+        }
         let code = graphql_code(kind, message);
         let problem = || Problem {
             code: code.to_string(),
@@ -466,6 +471,20 @@ mod tests {
         assert_eq!(answer.data["viewer"]["login"], "ana");
         let codes: Vec<_> = answer.problems.iter().map(|p| p.code.as_str()).collect();
         assert_eq!(codes, ["missing_scope", "saml"]);
+    }
+
+    #[test]
+    fn a_file_that_is_not_there_is_no_error() {
+        let answer = read_answer(json!({
+            "data": { "r0": { "head": { "github": null } } },
+            "errors": [{
+                "type": "NOT_FOUND", "path": ["r0", "head", "github"],
+                "message": "Could not resolve file for path '.github'."
+            }]
+        }))
+        .unwrap();
+        assert!(answer.problems.is_empty() && answer.missing.is_empty());
+        assert_eq!(answer.data["r0"]["head"]["github"], Value::Null);
     }
 
     #[test]

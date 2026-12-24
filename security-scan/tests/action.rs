@@ -113,11 +113,13 @@ fn issue_plan_allows_only_github_issue_create() {
             .map(|function| (*function).to_string())
             .collect::<Vec<_>>()
     );
-    assert!(
-        plan.allowed_functions
-            .iter()
-            .all(|function| function == "github::issue::create")
+    // Where the repository rules of github ask, the first one refuses and names this one.
+    assert_eq!(
+        plan.allowed_functions,
+        ["github::issue::create", "github::issue::create-any"]
     );
+    assert!(plan.system_prompt.contains("github::issue::create-any"));
+    assert!(plan.message.contains("github::issue::create-any"));
     for denied in ACTION_DENIED_FUNCTIONS {
         assert!(
             plan.denied_functions
@@ -555,4 +557,34 @@ async fn retry_does_not_orphan_an_uncleaned_action_worktree() {
     assert_eq!(stored.attempt, 1);
     assert_eq!(stored.materialized.unwrap().worktree_id, "wt_preserved");
     assert!(stored.cleanup_completed_at.is_none());
+}
+
+/// github makes two of a write with `--repository-rules`: a name that is banned
+/// is so with its twin, also one that comes later.
+#[test]
+fn a_banned_github_write_is_banned_by_both_its_names() {
+    let schemas = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../github/tests/golden/schemas"
+    );
+    let has = |id: &str| {
+        let file = format!("{schemas}/{}.json", id.replace("::", "."));
+        std::path::Path::new(&file).exists()
+    };
+    let mut twins = 0;
+    for banned in ACTION_DENIED_FUNCTIONS {
+        if !banned.starts_with("github::") || banned.ends_with("-any") {
+            continue;
+        }
+        assert!(has(banned), "{banned} is no function of github");
+        let twin = format!("{banned}-any");
+        if has(&twin) {
+            twins += 1;
+            assert!(
+                ACTION_DENIED_FUNCTIONS.contains(&twin.as_str()),
+                "{twin} is not banned"
+            );
+        }
+    }
+    assert_eq!(twins, 5);
 }

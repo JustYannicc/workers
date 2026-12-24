@@ -105,10 +105,11 @@ fn catalog_lists_all_functions_in_registration_order() {
 
 /// What `--repository-rules` adds.
 #[test]
-fn the_function_of_the_repository_rules_matches_its_golden() {
-    for spec in github::functions::rules::catalog() {
+fn the_functions_of_the_repository_rules_match_their_goldens() {
+    let own = github::functions::own::catalog();
+    for spec in github::functions::rules::catalog().iter().chain(&own) {
         let rel = golden_file_name(spec.function_id);
-        support::check_golden(&rel, &spec_to_pretty_json(&spec)).unwrap();
+        support::check_golden(&rel, &spec_to_pretty_json(spec)).unwrap();
     }
 }
 

@@ -28,7 +28,9 @@ struct Cli {
 
     /// Let `github::pr::create` open a pull request only where nobody has to be
     /// asked, by the lists in `repository_rules` of the configuration, and
-    /// offer `github::pr::create-any` for the rest. For an approval policy,
+    /// offer `github::pr::create-any` for the rest. The other writes that are
+    /// harmless in the account's own repositories, and not elsewhere, become
+    /// two functions in the same way. For an approval policy,
     /// which sees the function called and not its repository. A flag and not
     /// a setting, so nothing that loses the configuration turns it off.
     #[arg(long, env = "GITHUB_REPOSITORY_RULES")]

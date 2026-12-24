@@ -57,7 +57,8 @@ pub struct RepositoryRules {
     /// Where a person is asked before a pull request is opened:
     /// `github::pr::create` refuses, `github::pr::create-any` opens it.
     pub ask: Option<Vec<String>>,
-    /// Where none is opened at all, such as projects that take no work by AI.
+    /// Where none is opened at all, and no issue either, such as projects that
+    /// take no work by AI.
     pub refuse: Option<Vec<String>>,
 }
 

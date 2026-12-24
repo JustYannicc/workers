@@ -1,0 +1,37 @@
+query($owner: String!, $name: String!, $number: Int!, $onto: String!) {
+  viewer { id }
+  r0: repository(owner: $owner, name: $name) {
+    id databaseId nameWithOwner isPrivate isFork owner { id }
+    item: issueOrPullRequest(number: $number) {
+      __typename
+      ... on Issue { title repository { id nameWithOwner } }
+      ... on PullRequest { title repository { id nameWithOwner } author { ... on User { id } ... on Bot { id } } autoMergeRequest(includeStack: true) { enabledAt } headRefOid commits(last: 1) { nodes { commit { ... on Commit {
+      oid message tree { entries { name } }
+      github: file(path: ".github") { oid object { ... on Tree { entries { name } } } }
+      workflows: file(path: ".github/workflows") {
+        object { ... on Tree { entries { name object { ... on Blob { text isTruncated } } } } }
+      }
+    } } } } baseRef { target { ... on Commit {
+      oid message tree { entries { name } }
+      github: file(path: ".github") { oid object { ... on Tree { entries { name } } } }
+      workflows: file(path: ".github/workflows") {
+        object { ... on Tree { entries { name object { ... on Blob { text isTruncated } } } } }
+      }
+    } } } }
+    }
+    head: object(expression: "HEAD") { ... on Commit {
+      oid message tree { entries { name } }
+      github: file(path: ".github") { oid object { ... on Tree { entries { name } } } }
+      workflows: file(path: ".github/workflows") {
+        object { ... on Tree { entries { name object { ... on Blob { text isTruncated } } } } }
+      }
+    } }
+    onto: ref(qualifiedName: $onto) { target { ... on Commit {
+      oid message tree { entries { name } }
+      github: file(path: ".github") { oid object { ... on Tree { entries { name } } } }
+      workflows: file(path: ".github/workflows") {
+        object { ... on Tree { entries { name object { ... on Blob { text isTruncated } } } } }
+      }
+    } } }
+  }
+}

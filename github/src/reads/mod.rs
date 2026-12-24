@@ -15,7 +15,7 @@ mod kept;
 pub mod media;
 pub mod overview;
 pub mod pending;
-mod who;
+pub(crate) mod who;
 
 use std::future::Future;
 use std::sync::Arc;
@@ -39,6 +39,7 @@ pub(crate) fn forget() {
     overview::CHOICES.forget();
     item::KEPT.forget();
     files::KEPT.forget();
+    crate::functions::own::forget();
 }
 
 fn register<Req, Resp, F, Fut>(
@@ -193,7 +194,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
 /// The GraphQL documents, for a test against GitHub's schema.
 #[doc(hidden)]
 pub fn documents() -> Vec<(&'static str, String)> {
-    vec![
+    let mut all = vec![
         ("pending", pending::about_query(2, false)),
         ("pending, nothing chosen", pending::about_query(0, true)),
         ("pending, a later page", pending::about_query(0, false)),
@@ -226,7 +227,9 @@ pub fn documents() -> Vec<(&'static str, String)> {
             "commit create",
             crate::functions::commits::COMMIT_MUTATION.into(),
         ),
-    ]
+    ];
+    all.extend(crate::functions::own::documents());
+    all
 }
 
 /// The reads and the writes against `tests/fixtures/demo-gh.py`, a gh that

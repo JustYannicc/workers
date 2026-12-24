@@ -7,12 +7,15 @@ pub mod attention;
 pub mod commits;
 pub mod info;
 pub mod issue;
+mod line;
+pub mod own;
 pub mod passthrough;
 pub mod pr;
 pub mod release;
 pub mod repo;
 pub mod rules;
 pub mod search;
+mod strict;
 pub mod writes;
 
 use std::future::Future;
@@ -344,6 +347,30 @@ fn register_merge(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter) {
     );
 }
 
+fn review_summary(req: &pr::ReviewRequest) -> String {
+    let mut summary = events::summarize_args(&pr::review_args(req));
+    let comments = req.comments.as_deref().unwrap_or_default().len();
+    if comments > 0 {
+        summary.push_str(&format!(" ({comments} on lines)"));
+    }
+    summary
+}
+
+async fn send_review(
+    id: &'static str,
+    cfg: &Config,
+    req: &pr::ReviewRequest,
+) -> Result<TextResponse, Error> {
+    let comments = req.comments.as_deref().unwrap_or_default();
+    if !comments.is_empty() || req.commit_sha.is_some() {
+        return writes::review(cfg, req).await.map(TextResponse::printed);
+    }
+    let out = gh::run(cfg, &pr::review_args(req), None, None)
+        .await
+        .map_err(Error::from)?;
+    expect_ok(id, out, OK).map(|out| TextResponse::of(&out))
+}
+
 /// `github::pr::review` is hand-registered: with a commit or comments on lines
 /// it is a REST call with a JSON body, without them `gh pr review` as before.
 fn register_review(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter) {
@@ -355,13 +382,8 @@ fn register_review(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter) 
             let cell = cell.clone();
             let emitter = emitter.clone();
             async move {
-                let comments = req.comments.as_deref().unwrap_or_default().len();
-                let args = pr::review_args(&req);
-                let mut args_summary = events::summarize_args(&args);
-                if comments > 0 {
-                    args_summary.push_str(&format!(" ({comments} on lines)"));
-                }
-                let repo = events::repo_from_args(&args);
+                let args_summary = review_summary(&req);
+                let repo = Some(req.repo.as_str().to_string());
                 events::run_and_emit(
                     &emitter,
                     pr::REVIEW_ID,
@@ -370,14 +392,7 @@ fn register_review(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter) 
                     true,
                     async move {
                         let cfg = cell.read().await.clone();
-                        let output = if comments == 0 && req.commit_sha.is_none() {
-                            let out = gh::run(&cfg, &args, None, None)
-                                .await
-                                .map_err(Error::from)?;
-                            expect_ok(pr::REVIEW_ID, out, OK).map(|out| TextResponse::of(&out))
-                        } else {
-                            writes::review(&cfg, &req).await.map(TextResponse::printed)
-                        };
+                        let output = send_review(pr::REVIEW_ID, &cfg, &req).await;
                         crate::reads::forget();
                         output
                     },
@@ -483,68 +498,39 @@ fn register_create(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter, 
     };
     iii.register_function(
         id,
-        RegisterFunction::new_async(move |req: pr::CreateRequest| {
-            let client = client.clone();
-            let cell = cell.clone();
-            let emitter = emitter.clone();
-            async move {
-                let args = pr::create_args(&req);
-                let args_summary = events::summarize_args(&args);
-                let repo = events::repo_from_args(&args);
-                events::run_and_emit(&emitter, id, args_summary, repo, true, async move {
-                    let cfg = cell.read().await.clone();
-                    rules::create(&client, &cfg, req, asked).await
-                })
-                .await
-            }
-        })
+        RegisterFunction::new_async(
+            move |strict::Strict(req): strict::Strict<pr::CreateRequest>| {
+                let client = client.clone();
+                let cell = cell.clone();
+                let emitter = emitter.clone();
+                async move {
+                    let args = pr::create_args(&req);
+                    let args_summary = events::summarize_args(&args);
+                    let repo = events::repo_from_args(&args);
+                    events::run_and_emit(&emitter, id, args_summary, repo, true, async move {
+                        let cfg = cell.read().await.clone();
+                        rules::create(&client, &cfg, req, asked).await
+                    })
+                    .await
+                }
+            },
+        )
         .description(desc)
         .metadata(metadata),
     );
 }
 
-/// Register every `github::*` function. Keep in lockstep with [`catalog`], and
-/// with [`rules::catalog`] for what `repository_rules` adds.
-/// `emitter` is threaded into each register helper so every call is followed
-/// by a `github::on-called` call without hand-editing the individual handlers.
-pub fn register_all(
-    iii: &IIIClient,
-    cell: &ConfigCell,
-    emitter: &CalledEmitter,
-    repository_rules: bool,
-) {
-    register_json(
+/// The writes that `--repository-rules` makes two of, as they are without it:
+/// one function for all repositories.
+fn register_whole(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter) {
+    register_text(
         iii,
         cell,
         emitter,
-        pr::LIST_ID,
-        pr::LIST_DESC,
-        OK,
-        pr::list_args,
+        pr::CREATE_ID,
+        pr::CREATE_DESC,
+        pr::create_args,
     );
-    register_json(
-        iii,
-        cell,
-        emitter,
-        pr::VIEW_ID,
-        pr::VIEW_DESC,
-        OK,
-        pr::view_args,
-    );
-    if repository_rules {
-        register_create(iii, cell, emitter, false);
-        register_create(iii, cell, emitter, true);
-        rules::register_describe(iii);
-    } else {
-        register_text(
-            iii,
-            cell,
-            emitter,
-            pr::CREATE_ID,
-            pr::CREATE_DESC,
-            pr::create_args,
-        );
-    }
     register_text(
         iii,
         cell,
@@ -553,7 +539,6 @@ pub fn register_all(
         pr::EDIT_DESC,
         pr::edit_args,
     );
-    register_merge(iii, cell, emitter);
     register_text(
         iii,
         cell,
@@ -563,17 +548,6 @@ pub fn register_all(
         pr::comment_args,
     );
     register_review(iii, cell, emitter);
-    register_diff(iii, cell, emitter);
-    register_json(
-        iii,
-        cell,
-        emitter,
-        pr::CHECKS_ID,
-        pr::CHECKS_DESC,
-        CHECKS_OK,
-        pr::checks_args,
-    );
-    register_attention(iii, cell, emitter);
     register_text(
         iii,
         cell,
@@ -581,25 +555,6 @@ pub fn register_all(
         attention::REPLY_ID,
         attention::REPLY_DESC,
         attention::reply_args,
-    );
-
-    register_json(
-        iii,
-        cell,
-        emitter,
-        issue::LIST_ID,
-        issue::LIST_DESC,
-        OK,
-        issue::list_args,
-    );
-    register_json(
-        iii,
-        cell,
-        emitter,
-        issue::VIEW_ID,
-        issue::VIEW_DESC,
-        OK,
-        issue::view_args,
     );
     register_text(
         iii,
@@ -632,6 +587,123 @@ pub fn register_all(
         issue::CLOSE_ID,
         issue::CLOSE_DESC,
         issue::close_args,
+    );
+    register_text(
+        iii,
+        cell,
+        emitter,
+        actions::RUN_RERUN_ID,
+        actions::RUN_RERUN_DESC,
+        actions::run_rerun_args,
+    );
+    register_text(
+        iii,
+        cell,
+        emitter,
+        actions::RUN_CANCEL_ID,
+        actions::RUN_CANCEL_DESC,
+        actions::run_cancel_args,
+    );
+    register_text(
+        iii,
+        cell,
+        emitter,
+        issue::REOPEN_ID,
+        issue::REOPEN_DESC,
+        issue::reopen_args,
+    );
+    register_text(
+        iii,
+        cell,
+        emitter,
+        writes::DISABLE_AUTO_ID,
+        writes::DISABLE_AUTO_DESC,
+        writes::disable_auto_args,
+    );
+    register_write(
+        iii,
+        cell,
+        emitter,
+        (commits::BRANCH_ID, commits::BRANCH_DESC),
+        |r: &commits::BranchRequest| (r.about(), r.repo.as_str().into()),
+        |cfg, r| async move { commits::branch(&cfg, &r).await },
+    );
+    register_write(
+        iii,
+        cell,
+        emitter,
+        (commits::COMMIT_ID, commits::COMMIT_DESC),
+        |r: &commits::CommitRequest| (r.about(), r.repo.as_str().into()),
+        |cfg, r| async move { commits::commit(&cfg, &r).await },
+    );
+}
+
+/// Register every `github::*` function. Keep in lockstep with [`catalog`], and
+/// with [`rules::catalog`] and [`own::catalog`] for what `repository_rules` adds.
+/// `emitter` is threaded into each register helper so every call is followed
+/// by a `github::on-called` call without hand-editing the individual handlers.
+pub fn register_all(
+    iii: &IIIClient,
+    cell: &ConfigCell,
+    emitter: &CalledEmitter,
+    repository_rules: bool,
+) {
+    register_json(
+        iii,
+        cell,
+        emitter,
+        pr::LIST_ID,
+        pr::LIST_DESC,
+        OK,
+        pr::list_args,
+    );
+    register_json(
+        iii,
+        cell,
+        emitter,
+        pr::VIEW_ID,
+        pr::VIEW_DESC,
+        OK,
+        pr::view_args,
+    );
+    if repository_rules {
+        register_create(iii, cell, emitter, false);
+        register_create(iii, cell, emitter, true);
+        rules::register_describe(iii);
+        own::register(iii, cell, emitter);
+    } else {
+        register_whole(iii, cell, emitter);
+    }
+    register_merge(iii, cell, emitter);
+    register_diff(iii, cell, emitter);
+    register_json(
+        iii,
+        cell,
+        emitter,
+        pr::CHECKS_ID,
+        pr::CHECKS_DESC,
+        CHECKS_OK,
+        pr::checks_args,
+    );
+    register_attention(iii, cell, emitter);
+
+    register_json(
+        iii,
+        cell,
+        emitter,
+        issue::LIST_ID,
+        issue::LIST_DESC,
+        OK,
+        issue::list_args,
+    );
+    register_json(
+        iii,
+        cell,
+        emitter,
+        issue::VIEW_ID,
+        issue::VIEW_DESC,
+        OK,
+        issue::view_args,
     );
 
     register_json(
@@ -670,22 +742,6 @@ pub fn register_all(
         actions::RUN_VIEW_DESC,
         OK,
         actions::run_view_args,
-    );
-    register_text(
-        iii,
-        cell,
-        emitter,
-        actions::RUN_RERUN_ID,
-        actions::RUN_RERUN_DESC,
-        actions::run_rerun_args,
-    );
-    register_text(
-        iii,
-        cell,
-        emitter,
-        actions::RUN_CANCEL_ID,
-        actions::RUN_CANCEL_DESC,
-        actions::run_cancel_args,
     );
     register_json(
         iii,
@@ -776,25 +832,9 @@ pub fn register_all(
         iii,
         cell,
         emitter,
-        issue::REOPEN_ID,
-        issue::REOPEN_DESC,
-        issue::reopen_args,
-    );
-    register_text(
-        iii,
-        cell,
-        emitter,
         writes::DISMISS_ID,
         writes::DISMISS_DESC,
         writes::dismiss_args,
-    );
-    register_text(
-        iii,
-        cell,
-        emitter,
-        writes::DISABLE_AUTO_ID,
-        writes::DISABLE_AUTO_DESC,
-        writes::disable_auto_args,
     );
     register_text(
         iii,
@@ -805,22 +845,6 @@ pub fn register_all(
         writes::revert_args,
     );
     register_viewed(iii, cell, emitter);
-    register_write(
-        iii,
-        cell,
-        emitter,
-        (commits::BRANCH_ID, commits::BRANCH_DESC),
-        |r: &commits::BranchRequest| (r.about(), r.repo.as_str().into()),
-        |cfg, r| async move { commits::branch(&cfg, &r).await },
-    );
-    register_write(
-        iii,
-        cell,
-        emitter,
-        (commits::COMMIT_ID, commits::COMMIT_DESC),
-        |r: &commits::CommitRequest| (r.about(), r.repo.as_str().into()),
-        |cfg, r| async move { commits::commit(&cfg, &r).await },
-    );
 }
 
 // ---- argv-building helpers (pure; shared by the group modules) ----

@@ -56,6 +56,11 @@ pub(crate) async fn account(cfg: &Config, host: Option<&str>) -> Result<Account,
     find(cfg, host, false).await
 }
 
+/// The same, asked anew: whether what was read meanwhile is still theirs.
+pub(crate) async fn account_now(cfg: &Config, host: Option<&str>) -> Result<Account, Error> {
+    find(cfg, host, true).await
+}
+
 async fn find(cfg: &Config, host: Option<&str>, now: bool) -> Result<Account, Error> {
     let configured = token::installed()
         .token(&cfg.token)

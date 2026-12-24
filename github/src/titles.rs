@@ -3,7 +3,7 @@
 
 use serde_json::{Value, json};
 
-const TITLES: [(&str, &str); 67] = [
+const TITLES: [(&str, &str); 85] = [
     ("github::pending", "See what waits for you"),
     ("github::item", "Read one pull request or issue"),
     ("github::info", "See which version runs here"),
@@ -101,6 +101,46 @@ const TITLES: [(&str, &str); 67] = [
     (
         "github::webhooks::maintain",
         "Clean up old watches and events",
+    ),
+    // Only with `--repository-rules`.
+    ("github::pr::label", "Label a pull request"),
+    ("github::issue::label", "Label an issue"),
+    ("github::branch::create-any", "Create a branch, asked first"),
+    (
+        "github::commit::create-any",
+        "Commit files to a branch, asked first",
+    ),
+    ("github::pr::edit-any", "Change a pull request, asked first"),
+    ("github::pr::label-any", "Label a pull request, asked first"),
+    ("github::issue::label-any", "Label an issue, asked first"),
+    (
+        "github::pr::disable-auto-merge-any",
+        "Stop an auto-merge, asked first",
+    ),
+    ("github::run::cancel-any", "Stop a run, asked first"),
+    (
+        "github::run::rerun-any",
+        "Run a workflow again, asked first",
+    ),
+    ("github::issue::create-any", "Create an issue, asked first"),
+    ("github::issue::edit-any", "Change an issue, asked first"),
+    ("github::issue::close-any", "Close an issue, asked first"),
+    (
+        "github::issue::reopen-any",
+        "Open an issue again, asked first",
+    ),
+    (
+        "github::issue::comment-any",
+        "Comment on an issue, asked first",
+    ),
+    (
+        "github::pr::comment-any",
+        "Comment on a pull request, asked first",
+    ),
+    ("github::pr::reply-any", "Answer on the code, asked first"),
+    (
+        "github::pr::review-any",
+        "Approve, or ask for changes, asked first",
     ),
     ("github::on-called", "A GitHub function ran"),
     (

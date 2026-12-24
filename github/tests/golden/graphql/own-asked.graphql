@@ -1,0 +1,11 @@
+query($owner: String!, $name: String!, $number: Int!) {
+  viewer { id }
+  r0: repository(owner: $owner, name: $name) {
+    id databaseId nameWithOwner isPrivate isFork owner { id }
+    item: issueOrPullRequest(number: $number) {
+      __typename
+      ... on Issue { title repository { id nameWithOwner } }
+      ... on PullRequest { title repository { id nameWithOwner } }
+    }
+  }
+}

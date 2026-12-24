@@ -30,7 +30,7 @@ import {
   useWidget,
   Widget,
 } from '@iii-dev/native-ui'
-import { open, runAgain, whole } from './actions'
+import { open, runAgainFromHome, whole } from './actions'
 import type {
   Artifact,
   ArtifactCard,
@@ -205,7 +205,7 @@ function StoppedView() {
                   visible={!!check()?.run}
                   onPress={() => {
                     const [c, b] = [broken(), check()]
-                    if (c && b?.run) void runAgain(c, b.run, b.name)
+                    if (c && b?.run) void runAgainFromHome(c, b.run, b.name)
                   }}
                 >
                   Run again

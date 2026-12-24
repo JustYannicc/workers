@@ -79,6 +79,8 @@ mod tests {
     fn the_screens_call_functions_this_worker_has() {
         let mut served: Vec<_> = crate::functions::catalog()
             .iter()
+            // Those of `--repository-rules`, which the pages ask github::info about.
+            .chain(&crate::functions::own::catalog())
             .map(|function| function.function_id)
             .collect();
         served.push(crate::events::ON_CALLED_FN);

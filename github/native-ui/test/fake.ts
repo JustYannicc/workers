@@ -21,6 +21,10 @@ export interface World {
   shapes: Record<string, { width: number; height: number }>
   /** The picture every address of an attachment has. */
   picture: Uint8Array
+  /** The worker was started with its repository rules. */
+  rules: boolean
+  /** A workflow listens to what is done. */
+  starts: boolean
 }
 /** The day as it was recorded, with the files of a pull request whose files nobody asked for then. */
 function recorded(): Json {
@@ -42,6 +46,8 @@ export const world = (more: Partial<World> = {}): World => ({
   output: {},
   shapes: {},
   picture: new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 0]),
+  rules: false,
+  starts: false,
   ...more,
 })
 
@@ -82,6 +88,8 @@ const WRITES = [
   'github::issue::reopen',
   'github::issue::create',
 ]
+/** Those that the repository rules leave as one function. */
+const WHOLE = ['github::pr::dismiss-review', 'github::pr::merge', 'github::pr::revert', 'github::pr::viewed']
 const SHOP = 'acme/shop'
 export const itemOf = (w: World, number: number, repo = SHOP): Json =>
   w.day[`github::item {"number":${number},"repo":"${repo}"}`]
@@ -262,10 +270,33 @@ export async function app(w: World = world(), options: Partial<TestHostOptions> 
       return JSON.parse(JSON.stringify(w.day[key]))
     }
   }
+  calls['github::info'] = () => {
+    fails('github::info')
+    return { version: '1.0.0', repo_boundary: true, repository_rules: w.rules }
+  }
   for (const fn of WRITES) {
+    const two = !WHOLE.includes(fn)
     calls[fn] = (p: Json) => {
       fails(fn)
+      if (two && w.rules) throw new HostError('ask_first', `${fn}-any takes the same and asks.`)
       return carryOut(w, fn, p)
+    }
+    if (!two) continue
+    calls[`${fn}-any::describe`] = ({ arguments: p }: Json) => {
+      fails(`${fn}-any::describe`)
+      return { summary: `GitHub: ${fn} on ${p.repo}#${p.number ?? p.run_id}`, may_start: w.starts }
+    }
+    calls[`${fn}-any`] = (p: Json) => {
+      if (!w.rules) throw new HostError('function_not_found', `${fn}-any`)
+      if (p.add_labels || p.remove_labels) throw new HostError('labels_apart', 'Labels have a function of their own')
+      return carryOut(w, fn, p)
+    }
+  }
+  for (const kind of ['pr', 'issue']) {
+    calls[`github::${kind}::label-any::describe`] = () => ({ summary: 'GitHub: labels', may_start: w.starts })
+    calls[`github::${kind}::label-any`] = (p: Json) => {
+      if (!w.rules) throw new HostError('function_not_found', `github::${kind}::label-any`)
+      return carryOut(w, `github::${kind}::edit`, p)
     }
   }
   return createTestHost({

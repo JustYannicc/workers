@@ -25,7 +25,8 @@ pub struct InfoResponse {
     pub repo_boundary: bool,
     /// True: the worker was started with `--repository-rules`, so
     /// `github::pr::create` refuses where a person has to be asked, and
-    /// `github::pr::create-any` is the one to ask about.
+    /// `github::pr::create-any` is the one to ask about. So it is with most
+    /// other writes, by whose repository it is: each `…-any` asks.
     pub repository_rules: bool,
 }
 
