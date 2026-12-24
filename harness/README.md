@@ -2668,6 +2668,32 @@ stays the one it started in. A spawn of this kind is refused,
   (a guest's code, a client) names `harness`; only an agent's turn vouches for
   the parent.
 
+
+### Forking a chat
+
+`harness::fork { session_id, entry_id?, title?, idempotency_key? }` (internal;
+agents are denied it) copies a chat up to a finished reply into a chat of its
+own and answers `{ session_id, meta }`. `entry_id` is the reply the copy ends
+with, by default the last finished one; the results of the calls it made come
+along. Nothing is sent, and the original stays as it is.
+
+The copy runs in the same harness, project and folder. In iii's own loop it goes
+on from the original's last turn: the same instructions, model, effort, skills
+and policy, so its first request reads the original's prompt cache. In another
+harness its worker gets it ready (`capabilities.fork`,
+`<namespace>::harness::fork`, see [Side chats](#side-chats)). It takes no parent,
+no side chat marks, no budget and no name along: its title is the original's with
+"(fork)" behind it. What a running turn wrote, the queue, the draft, open
+questions and approvals, "always" grants and observers stay with the original. A
+copy that could not be made ready is deleted. The same `idempotency_key` for the
+same chat answers the copy made the first time.
+
+Refusals: `nothing_to_fork` (no finished reply), `still_answering` (the reply
+belongs to the running turn), `cannot_fork` (a read-only transcript, or a side
+chat about one decision), `unsupported_by_harness`, `not_found`.
+`session::fork` alone copies the messages and all metadata, a sub-agent's link to
+its parent among it.
+
 ### Merging a fork back
 
 `harness::merge-fork { session_id }` (internal; agents are denied it) takes a

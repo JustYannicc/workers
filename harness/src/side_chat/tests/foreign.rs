@@ -10,7 +10,7 @@ const TURN: &str = "t_codex";
 impl Fake {
     /// The conversation, run by Codex: its last turn is Codex's, and iii's
     /// own loop has none.
-    async fn with_codex(status: TurnStatus) -> Self {
+    pub(super) async fn with_codex(status: TurnStatus) -> Self {
         let fake = Self::with_conversation().await;
         let last = json!({
             "session_id": MAIN, "turn_id": TURN, "harness": "acp-codex",

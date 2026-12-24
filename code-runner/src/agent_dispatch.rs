@@ -100,6 +100,8 @@ fn validate_function(function_id: &str) -> Result<(), String> {
         || function_id == "harness::switch"
         // Puts one chat's words into another chat's context.
         || function_id == "harness::merge-fork"
+        // Makes a chat of its own that goes on with the original's rights.
+        || function_id == "harness::fork"
         || function_id == "session::set-harness"
         || function_id == "kanban::question::answer"
         || [

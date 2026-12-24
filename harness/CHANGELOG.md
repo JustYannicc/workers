@@ -4,6 +4,11 @@
 
 ### Added
 
+- **A chat can be forked in every harness that can copy one.** `harness::fork`
+  copies a chat up to a finished reply into a chat of its own, which goes on
+  where the original was: the same instructions, model, effort, project and
+  folder. A copy of a sub-agent or a side chat is an ordinary chat. Nothing is
+  sent, and a copy that can't go on is deleted. Agents can't call it.
 - **A fork can be merged back into the chat it came from.** `harness::merge-fork
   { session_id }`, internal and denied to agents, appends what the fork added
   since it was forked, or since it was last merged, to the source as one
