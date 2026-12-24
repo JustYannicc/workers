@@ -21,9 +21,9 @@ import {
   worktreeScriptPlace,
 } from './project-scripts'
 
-const repo = (top: string, common: string) => {
+const repo = (top: string, common: string, prefix = '') => {
   git.exit_code = 0
-  git.stdout = `${top}\n${common}\n`
+  git.stdout = `${top}\n${common}\n${prefix}\n`
 }
 beforeEach(() => {
   calls.length = 0
@@ -80,8 +80,10 @@ it("finds a chat's project by its mark, else by its folder", () => {
 })
 
 it("runs in the worktree's copy of the project's folder", async () => {
-  const at = (dir: string, folders: string[]) =>
-    worktreeScriptPlace(dir, '/w/acme.chat-1', { folders })
+  const at = (dir: string, folders: string[]) => {
+    repo('/w/acme', '/w/acme/.git', dir === '/w/acme' ? '' : 'web/src/')
+    return worktreeScriptPlace(dir, '/w/acme.chat-1', { folders })
+  }
   // The chat may start further down than the project does.
   expect(await at('/w/acme/web/src', ['/w/acme'])).toEqual({
     cwd: '/w/acme.chat-1',
@@ -97,7 +99,7 @@ it("runs in the worktree's copy of the project's folder", async () => {
 })
 
 it('names the main checkout for a chat that is in a worktree already', async () => {
-  repo('/w/acme.chat-1', '/w/acme/.git')
+  repo('/w/acme.chat-1', '/w/acme/.git', 'web/')
   const project = { folders: ['/w/acme/web'] }
   expect(await chatScriptPlace('/w/acme.chat-1/web', project)).toEqual({
     cwd: '/w/acme.chat-1/web',
@@ -105,15 +107,31 @@ it('names the main checkout for a chat that is in a worktree already', async () 
   })
 })
 
-it('names no worktree in the main checkout, or outside git', async () => {
+it('names both folders in the main checkout, and outside git', async () => {
+  repo('/w/acme', '/w/acme/.git', 'web/')
   const project = { folders: ['/w/acme'] }
-  const env = { III_PROJECT_DIR: '/w/acme' }
-  expect((await chatScriptPlace('/w/acme/web', project)).env).toEqual(env)
+  expect((await chatScriptPlace('/w/acme/web', project)).env).toEqual({
+    III_PROJECT_DIR: '/w/acme',
+    III_WORKTREE_DIR: '/w/acme',
+  })
   git.exit_code = 128
   git.stdout = ''
-  expect((await chatScriptPlace('/w/acme/web', project)).env).toEqual(env)
+  expect((await chatScriptPlace('/w/acme/web', project)).env).toEqual({
+    III_PROJECT_DIR: '/w/acme',
+    III_WORKTREE_DIR: '/w/acme/web',
+  })
   expect(calls[0]).toEqual([
     'shell::exec',
     expect.objectContaining({ command: 'git', cwd: '/w/acme/web' }),
   ])
+})
+
+it('finds the project behind a linked folder', async () => {
+  repo('/private/w/acme', '/private/w/acme/.git', 'web/')
+  const project = { folders: ['/w/acme/web'] }
+  const place = await worktreeScriptPlace('/w/acme/web', '/wt', project)
+  expect(place).toEqual({
+    cwd: '/wt/web',
+    env: { III_PROJECT_DIR: '/w/acme/web', III_WORKTREE_DIR: '/wt' },
+  })
 })

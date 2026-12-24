@@ -25,7 +25,10 @@ export const SCRIPT_COMMAND_MAX = 4096
  * engine reads that one as its own project's folder and writes there.
  */
 export const PROJECT_DIR_ENV = 'III_PROJECT_DIR'
-/** The worktree's folder; unset outside a worktree. */
+/**
+ * The checkout the script runs in: the worktree, or the main one for a chat
+ * in no worktree. Always set, so that no path in a script starts at `/`.
+ */
 export const WORKTREE_DIR_ENV = 'III_WORKTREE_DIR'
 
 export interface ProjectScript {
@@ -125,29 +128,35 @@ interface Checkout {
   top: string
   /** The repository's main checkout. */
   main: string
+  /** The folder below `top`, with its slash; empty for `top` itself. */
+  sub: string
 }
 
-/** The checkouts around `dir`; null in no git repository. */
+/** The checkouts around `dir`; null in no git repository, or without git. */
 async function checkoutOf(dir: string): Promise<Checkout | null> {
   const client = await getIiiClient()
-  const read = await client.call<{ exit_code: number | null; stdout: string }>(
-    'shell::exec',
-    {
+  const read = await client
+    .call<{ exit_code: number | null; stdout: string }>('shell::exec', {
       command: 'git',
       args: [
         'rev-parse',
         '--path-format=absolute',
         '--show-toplevel',
         '--git-common-dir',
+        '--show-prefix',
       ],
       cwd: dir,
       timeout_ms: 15_000,
-    },
-  )
-  const [top, common] = read.stdout.split('\n')
-  if (read.exit_code !== 0 || !top || !common) return null
+    })
+    .catch(() => null)
+  const [top, common, prefix = ''] = read?.stdout.split('\n') ?? []
+  if (read?.exit_code !== 0 || !top || !common) return null
+  const sub = prefix && `/${prefix.replace(/\/$/, '')}`
+  // Git resolves links; the project's folders are as the person picked them.
+  const picked = dir.endsWith(sub) ? dir.slice(0, dir.length - sub.length) : top
   // A bare repository has no main checkout: the one here stands for it.
-  return { top, main: common.endsWith('/.git') ? common.slice(0, -5) : top }
+  const main = common.endsWith('/.git') ? common.slice(0, -5) : top
+  return { top: picked, main: main === top ? picked : main, sub }
 }
 
 /** `path` below `base`, with its slash; empty when it isn't below it. */
@@ -173,8 +182,8 @@ function projectDir(
       )?.folders[0] ?? '',
     )
   if (!checkout) return own(dir) || dir
-  const { top, main } = checkout
-  const folder = own(main + below(top, dir))
+  const { main, sub } = checkout
+  const folder = own(main + sub)
   return below(main, folder) ? folder : main
 }
 
@@ -205,9 +214,7 @@ export async function chatScriptPlace(
     cwd,
     env: {
       [PROJECT_DIR_ENV]: projectDir(cwd, checkout, project),
-      ...(checkout && checkout.top !== checkout.main
-        ? { [WORKTREE_DIR_ENV]: checkout.top }
-        : {}),
+      [WORKTREE_DIR_ENV]: checkout?.top ?? cwd,
     },
   }
 }
