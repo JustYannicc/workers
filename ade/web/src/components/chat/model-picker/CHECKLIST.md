@@ -6,13 +6,17 @@ the console with a test or a try written behind it. Everything in this folder ca
 in the first commit, so `git diff` against it shows every change made to it.
 
 ## State of the files
-Adapted, with T3 Code's own tests green: `lib/*` (options, traits, search, order, backends),
-`modelPickerKeys.ts`, `providerIconUtils.ts`, `ProviderModelPicker.logic.ts`, `EffortGlyph.tsx`,
-`ComposerControl.tsx`.
-Still unchanged and importing T3 Code's packages: `ProviderModelPicker.tsx`, `ModelPickerContent.tsx`,
-`ModelPickerSidebar.tsx`, `ModelListRow.tsx`, `ComposerModelEffort.tsx`, `TraitsPicker.tsx`,
-`TraitsSpeed.tsx`, `ProviderInstanceIcon.tsx`, `useComposerProviderModel.ts`, `ui/*`,
-`lib/providerInstances.ts`.
+Adapted, with tests green (46): `lib/*` (options, traits, search, order, backends, a harness as an
+instance), `modelPickerKeys.ts`, `providerIconUtils.ts`, `ProviderModelPicker.logic.ts`,
+`EffortGlyph.tsx`, `ComposerControl.tsx`, `ModelPickerSidebar.tsx`, `traits.ts` (was
+`TraitsPicker.tsx`), and `ComposerModelEffort.tsx` as `ComposerEffortColumn.tsx`,
+`ComposerPickerFooter.tsx`, `describeComposerEffort.tsx` and `effort-controls.ts`.
+Still unchanged and importing T3 Code's packages: `ProviderModelPicker.tsx`, `ModelPickerContent.tsx`
+(to be split), `ModelListRow.tsx`, `ProviderInstanceIcon.tsx` (becomes `HarnessMark`),
+`useComposerProviderModel.ts` (becomes iii's adapter), `ui/combobox.tsx`.
+Nothing is wired into the composer yet and nothing was looked at in a browser: the boxes below that
+are ticked have a test of the part alone. The colours and sizes are T3 Code's class names and have
+to be held against the console's design lint.
 
 ## Trigger (`ProviderModelPicker`)
 - [ ] One button: harness logo, model's short name, effort as word or bars, bolt for Fast, workflow icon for Ultracode, context window
@@ -33,8 +37,8 @@ Still unchanged and importing T3 Code's packages: `ProviderModelPicker.tsx`, `Mo
 ## Left rail (`ModelPickerSidebar`)
 - [ ] Favorites, then each harness; indicator slides to the chosen one; + for a provider pinned at the foot
 - [ ] Opens on the favorites when one can be picked, but on the chat's harness when it is locked, needs setup or its model is unavailable
-- [ ] A harness that is not ready says why in its tooltip (disabled, unavailable, limited, not ready, with the message)
-- [ ] One that can be set up stays reachable; one the chat cannot go to is last and says so
+- [x] A harness that is not ready says why in its tooltip (disabled, unavailable, limited, not ready, with the message)
+- [x] One that can be set up stays reachable; one the chat cannot go to is last and says so
 - [ ] Up and Down walk it, Right goes to the search; shortcuts for the previous and next harness, announced
 
 ## List (`ModelPickerContent`, `ModelListRow`)
@@ -50,21 +54,21 @@ Still unchanged and importing T3 Code's packages: `ProviderModelPicker.tsx`, `Mo
 - [ ] Shift-click or Shift+Enter picks several models (needs the start of several chats, later)
 
 ## Search and keys
-- [ ] Over all harnesses; name, short name, backend, harness and id; accents; letters left out; exact name first, newest first, favorites raised (`modelSearch.test.ts`)
+- [x] Over all harnesses; name, short name, backend, harness and id; accents; letters left out; exact name first, newest first, favorites raised (`modelSearch.test.ts`)
 - [ ] The popup keeps its height while searching; the rail hides
 - [ ] ⌘1 to ⌘9 over the rows that can be picked; not on key repeat, not while composing text, not under the command palette
 - [ ] Left in the empty search goes to the rail, Right at the end to the effort (picking the marked model first), Shift+Tab to the rail
 - [ ] Keys of an input method neither pick nor close
 
 ## Options (`ComposerModelEffort`, `TraitsPicker`, `lib/model`, `lib/modelTraits`)
-- [ ] Drawn from a list of choices and switches; the picker knows none of them by name except where they sit
-- [ ] Effort levels as rows, the default marked, description in a tooltip; a letter jumps to a level; Up and Down
+- [x] Drawn from a list of choices and switches; the picker knows none of them by name except where they sit
+- [x] Effort levels as rows, the default marked, description in a tooltip; a letter jumps to a level; Up and Down
 - [ ] Every other choice (agent's mode, context window) as one row with a menu beside it; switches in place
-- [ ] Footer: speed (Standard, Fast, Ultrafast) and Ultracode
-- [ ] Footer: permissions
+- [x] Footer: speed (Standard, Fast, Ultrafast) and Ultracode
+- Footer: permissions. Left out, iii has a permissions picker of its own beside the model
 - [ ] "Ultrathink" in the prompt shows as the level and locks the levels when it stands in the text
-- [ ] An unavailable model shows what was chosen, unchangeable
-- [ ] "No effort levels"
+- [x] An unavailable model shows what was chosen, unchangeable
+- [x] "No effort levels"
 - [ ] A value the agent reported is shown when nothing was chosen, and never sent
 - [ ] Only what was chosen is sent; an old Ultracode effort becomes Extra High with Ultracode
 - [ ] Shortcut steps through the levels without opening
