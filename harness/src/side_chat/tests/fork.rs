@@ -257,20 +257,29 @@ async fn the_copy_is_created_with_its_words() {
 
 // Prevents: a copy without the words that were meant for it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_older_store_gets_the_words_too_or_there_is_no_copy() {
+async fn a_store_that_takes_no_words_makes_no_copy_with_them() {
     let fake = Fake::with_conversation().await;
     fake.data.lock().unwrap().old_store = true;
-    let with = |draft: &str| json!({ "session_id": MAIN, "draft": draft });
-    let copy = fake.fork(with("With Postgres")).await.unwrap().session_id;
-    assert_eq!(
-        fake.calls_to("session::set-draft"),
-        [json!({ "session_id": copy, "draft": "With Postgres" })]
-    );
-    fake.fork(with(" ")).await.unwrap();
-    assert_eq!(fake.calls_to("session::set-draft").len(), 1);
-    assert_eq!(fake.sessions(), 3);
-    fake.fork(with("refused")).await.unwrap_err();
-    assert_eq!(fake.sessions(), 3, "the copy is gone again");
+    let request = json!({ "session_id": MAIN, "draft": "With Postgres" });
+    let error = fake.fork(request).await.unwrap_err();
+    assert_eq!(error.rejected_code().as_deref(), Some("cannot_fork"));
+    assert_eq!(fake.sessions(), 1, "the copy is gone again");
+    fake.fork(json!({ "session_id": MAIN })).await.unwrap();
+    assert_eq!(fake.sessions(), 2);
+}
+
+// Prevents: a message sent into the copy before it is ready, whose turn the
+// copied one would replace.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_send_into_the_copy_waits_until_it_is_ready() {
+    let fake = Fake::with_conversation().await;
+    let sending = fake.deps.locks.guard("s_fork1").await;
+    let fork = fake.fork(json!({ "session_id": MAIN }));
+    tokio::pin!(fork);
+    let early = tokio::time::timeout(std::time::Duration::from_millis(300), &mut fork).await;
+    assert!(early.is_err(), "it went on beside a send");
+    drop(sending);
+    assert_eq!(fork.await.unwrap().session_id, "s_fork1");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

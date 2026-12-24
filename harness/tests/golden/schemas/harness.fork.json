@@ -5,7 +5,7 @@
     "properties": {
       "draft": {
         "default": null,
-        "description": "Words that wait in the copy's composer, unsent: the copy is created with them.",
+        "description": "Words that wait in the copy's composer, unsent: the copy is created with them. A session-manager that can't do that is `cannot_fork`.",
         "type": [
           "string",
           "null"
