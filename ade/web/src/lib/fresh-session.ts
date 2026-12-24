@@ -110,10 +110,11 @@ export function settleFreshSessions(
 
 /** What the agent may know: the messages since the last fresh session. */
 export function sinceFresh(messages: readonly Message[]): Message[] {
-  const line = messages.findLastIndex(
-    (message) => message.role === 'system' && message.cleared,
-  )
-  return messages.slice(line + 1)
+  let from = 0
+  messages.forEach((message, at) => {
+    if (message.role === 'system' && message.cleared) from = at + 1
+  })
+  return messages.slice(from)
 }
 
 /** Whether anything was said since then, or ever. */

@@ -158,6 +158,8 @@ async function press(label: string) {
   )
   await settle()
 }
+const lastNotice = () =>
+  said.flatMap((m) => (m.role === 'system' ? [m.content] : [])).at(-1)
 const banner = () => host.querySelector('[data-fresh-session]')
 
 /** Types `text` and presses the button. */
@@ -229,7 +231,7 @@ it('a message that was refused starts it when it is sent again', async () => {
   await open({ queueMessage }, working)
   await say('/clear')
   await say('What now?')
-  expect(said.at(-1)?.content).toContain('This chat waits for your answer.')
+  expect(lastNotice()).toContain('This chat waits for your answer.')
   expect(banner()).not.toBeNull()
   await press('queue message')
   expect(flags(queueMessage)).toEqual([
@@ -290,7 +292,7 @@ it('gives the message back when the chat cannot start one any more', async () =>
   await say('What now?')
   expect(queueMessage).not.toHaveBeenCalled()
   expect(editor()).toContain('What now?')
-  expect(said.at(-1)?.content).toContain('Nothing was sent')
+  expect(lastNotice()).toContain('Nothing was sent')
   expect(banner()).toBeNull()
 })
 
@@ -300,6 +302,6 @@ it('is never passed on to a harness that cannot', async () => {
   await open({ queueMessage }, working)
   await say('/clear')
   expect(queueMessage).not.toHaveBeenCalled()
-  expect(said.at(-1)?.content).toBe('Needs a newer harness worker.')
+  expect(lastNotice()).toBe('Needs a newer harness worker.')
   expect(editor()).toContain('/clear')
 })
