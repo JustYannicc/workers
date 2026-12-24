@@ -9,6 +9,7 @@ import {
 import { uid } from '@/hooks/use-conversations'
 import {
   type DraftAttachmentChange,
+  type DraftPlaces,
   mergeSyncedAttachments,
 } from '@/lib/attachments/draft-attachments'
 import {
@@ -189,7 +190,7 @@ export function useDraftState(
 
   /** The person changed the draft in the editor. */
   const onEditorChange = useCallback(
-    (text: string, ids: string[]) => {
+    (text: string, ids: string[], places?: DraftPlaces) => {
       textRef.current = text
       setHasText(text.trim() !== '')
       if (waiting.current !== text) waiting.current = null
@@ -198,7 +199,7 @@ export function useDraftState(
         setNotice(null)
       }
       if (browsedRef.current === null) {
-        hostRef.current.draft.onTextChange(text)
+        hostRef.current.draft.onTextChange(text, places)
       }
       const present = new Set(ids)
       const kept = filesRef.current.filter((file) => present.has(file.id))
@@ -219,14 +220,6 @@ export function useDraftState(
   )
   // Files whose chip was deleted, for an undo to bring back with their bytes.
   const deleted = useRef(new Map<string, Attachment>())
-
-  // The places are used up; saved with the draft they would soon be wrong.
-  useEffect(() => {
-    const { initialAttachments, onAttachmentsChange } = hostRef.current.draft
-    if (initialAttachments?.some((file) => file.offset !== undefined)) {
-      onAttachmentsChange(filesRef.current, { reason: 'hydrate' })
-    }
-  }, [])
 
   // Ids, bytes and thumbnails the host learned since.
   const { syncedAttachments } = draft

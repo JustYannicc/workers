@@ -45,7 +45,9 @@ import { getChatProjectsState } from '@/hooks/use-chat-projects'
 import {
   createDraftAttachmentStore,
   type DraftAttachmentChange,
+  type DraftPlaces,
   draftAttachmentIds,
+  draftAttachmentOffsets,
   draftAttachmentsFromMeta,
   reconcileDraftAttachments,
   releaseRemovedDraftAttachments,
@@ -233,6 +235,8 @@ export interface PendingDraft {
   id: string
   text: string
   attachmentIds?: string[]
+  /** Where the stored chips stand in `text`, by server id. */
+  offsets?: Record<string, number>
 }
 
 /** What the last successful save for a session carried; `attachmentIds` is
@@ -240,6 +244,7 @@ export interface PendingDraft {
 export interface SavedDraft {
   text: string
   attachmentIds?: string[]
+  offsets?: Record<string, number>
 }
 
 /**
@@ -253,6 +258,12 @@ export function draftSaveIsRedundant(
   pending: PendingDraft,
 ): boolean {
   if (!saved || saved.text !== pending.text) return false
+  if (
+    JSON.stringify(saved.offsets ?? {}) !==
+    JSON.stringify(pending.offsets ?? {})
+  ) {
+    return false
+  }
   if (pending.attachmentIds === undefined) return true
   if (saved.attachmentIds === undefined) return false
   return (
@@ -1982,7 +1993,7 @@ export interface ConversationsApi {
    * the debounced event-silent `session::set-draft` so a page refresh
    * restores what the user was typing.
    */
-  setDraftText: (id: string, text: string) => void
+  setDraftText: (id: string, text: string, places?: DraftPlaces) => void
   /**
    * The composer text to seed when (re)opening a conversation: what this tab
    * last recorded via `setDraftText`, else the server-restored
@@ -4767,9 +4778,11 @@ export function useConversations(
           pending.id,
           pending.text || null,
           pending.attachmentIds,
+          pending.offsets,
         )
         lastSavedDraftRef.current.set(pending.id, {
           text: pending.text,
+          offsets: pending.offsets,
           // A text-only save leaves the server's list as it was.
           attachmentIds: pending.attachmentIds ?? saved?.attachmentIds,
         })
@@ -4806,6 +4819,10 @@ export function useConversations(
         id,
         text,
         ...(attachmentIds !== undefined ? { attachmentIds } : {}),
+        offsets: draftAttachmentOffsets(
+          draftAttachmentsRef.current.get(id) ??
+            conversationsRef.current.find((c) => c.id === id)?.draftAttachments,
+        ),
       }
       if (draftTimerRef.current) clearTimeout(draftTimerRef.current)
       draftTimerRef.current = setTimeout(flushDraft, DRAFT_SAVE_DEBOUNCE_MS)
@@ -4814,9 +4831,15 @@ export function useConversations(
   )
 
   const setDraftText = useCallback(
-    (id: string, text: string) => {
-      draftTextsRef.current.set(id, text)
+    (id: string, text: string, places?: DraftPlaces) => {
       const conv = conversationsRef.current.find((c) => c.id === id)
+      const before = draftTextsRef.current.get(id) ?? conv?.draftText ?? ''
+      draftTextsRef.current.set(id, text)
+      // A list only the server told of is not in the store yet.
+      if (!draftAttachmentsRef.current.get(id) && conv?.draftAttachments) {
+        draftAttachmentsRef.current.set(id, conv.draftAttachments)
+      }
+      draftAttachmentsRef.current.place(id, before, text, places)
       // Local drafts have no session yet; their text lives in the ref map so
       // in-tab switches keep it, and in localStorage to outlive the browser.
       if (conv?.draft) {

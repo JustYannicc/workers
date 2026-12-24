@@ -305,6 +305,34 @@ Feature: session attachments — keep the original files a message was sent with
     Then the response has no field "meta.draft"
     And the response has no field "meta.draft_attachments"
 
+  # Prevents: a restored draft whose files and quotes all stand before the
+  # words, or at places measured in an older text.
+  Scenario: a draft keeps where its attachments stand until the text changes without saying so
+    Given I call "session::put-attachment" with:
+      """
+      { "session_id": "s_001", "name": "mock.png", "mime": "image/png", "data": "aGVsbG8=" }
+      """
+    And I call "session::set-draft" with:
+      """
+      { "session_id": "s_001", "draft": "see it here", "attachment_ids": ["a_001"], "attachment_offsets": { "a_001": 4, "a_999": 1 } }
+      """
+    When I call "session::get" with:
+      """
+      { "session_id": "s_001" }
+      """
+    Then the response field "meta.draft_attachment_offsets.a_001" is 4
+    And the response has no field "meta.draft_attachment_offsets.a_999"
+    When I call "session::set-draft" with:
+      """
+      { "session_id": "s_001", "draft": "see it there" }
+      """
+    And I call "session::get" with:
+      """
+      { "session_id": "s_001" }
+      """
+    Then the response field "meta.draft_attachments" has length 1
+    And the response has no field "meta.draft_attachment_offsets"
+
   # Prevents: a draft pointing at bytes that were never stored (a chip that
   # can never be rebuilt).
   Scenario: parking an unknown attachment id is rejected

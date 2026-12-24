@@ -145,7 +145,7 @@ it('reports a chip that is deleted and one that comes back', async () => {
   const editor = handle.editor()!
   await act(async () => editor.commands.selectAll())
   await act(async () => editor.commands.deleteSelection())
-  expect(onChange.mock.lastCall).toEqual(['', []])
+  expect(onChange.mock.lastCall).toEqual(['', [], undefined])
   await act(async () => editor.commands.undo())
   expect(onChange.mock.lastCall?.[1]).toEqual(['a'])
 })
@@ -431,7 +431,11 @@ it('takes chips out whose files are gone', async () => {
     { ...file('b'), offset: 4 },
   ])
   await act(async () => handle.removeChips(new Set(['b'])))
-  expect(onChange.mock.lastCall).toEqual(['one two', ['a']])
+  expect(onChange.mock.lastCall).toEqual([
+    'one two',
+    ['a'],
+    new Map([['a', 0]]),
+  ])
 })
 
 const paste = (text: string) =>

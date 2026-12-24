@@ -6,6 +6,8 @@
 //! JSON shapes stored and emitted by this worker — serde renames keep
 //! the wire format byte-compatible with the TypeScript definitions.
 
+use std::collections::BTreeMap;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -814,6 +816,10 @@ pub struct SessionMeta {
     /// none are parked; never copied by `session::fork`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub draft_attachments: Option<Vec<AttachmentMeta>>,
+    /// Where each parked attachment stands in `draft`: a UTF-16 index, by
+    /// attachment id. Absent when no place is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft_attachment_offsets: Option<BTreeMap<String, u32>>,
     /// Milliseconds since epoch.
     pub created_at: i64,
     /// Milliseconds since epoch.
@@ -1127,6 +1133,7 @@ mod tests {
             forked_from: None,
             draft: None,
             draft_attachments: None,
+            draft_attachment_offsets: None,
             created_at: 1,
             updated_at: 1,
             message_count: 0,

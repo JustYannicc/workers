@@ -13,6 +13,7 @@ import {
   useRef,
   useState,
 } from 'react'
+import type { DraftPlaces } from '@/lib/attachments/draft-attachments'
 import { draftText, type OpenedDraft } from '@/lib/composer-editor/opened-draft'
 import { selectionAsDoc } from '@/lib/composer-editor/to-markdown'
 import { tokenReplacements } from '@/lib/composer-editor/token-replacements'
@@ -79,7 +80,7 @@ interface DraftEditorProps {
   chips: ComposerChips
   keys: ComposerKeyHandlers
   /** The person changed the draft: its text, and the chips now in it. */
-  onChange: (text: string, chips: string[]) => void
+  onChange: (text: string, chips: string[], places?: DraftPlaces) => void
   /** True = the paste was taken (files, a copied prompt). */
   onPaste: (event: ClipboardEvent) => boolean
   /** `chips`: the files in the copied part, placed in its text. */
@@ -153,7 +154,11 @@ export function DraftEditor(props: DraftEditorProps) {
     if (text === known.current.text && sameIds(ids, known.current.ids)) return
     known.current = { text, ids }
     setEmpty(text === '' && ids.length === 0)
-    latest.current.onChange(text, ids)
+    const places =
+      ids.length > 0
+        ? new Map(sentDraft(doc).chips.map(({ id, offset }) => [id, offset]))
+        : undefined
+    latest.current.onChange(text, ids, places)
   }
 
   const editor = useEditor(

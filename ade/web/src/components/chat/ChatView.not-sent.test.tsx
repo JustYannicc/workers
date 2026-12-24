@@ -276,8 +276,8 @@ it('a file goes back to its place in the sentence', async () => {
   expect(before).toMatch(/compare.*plan\.txt.*with the garden/)
   await send()
   expect(editor().textContent?.trim()).toBe(before?.trim())
-  // The place was for this once: the text can change from here on.
-  expect(draft.attachments?.[0]).not.toHaveProperty('offset')
+  // It is kept with the draft; each change of the text says it anew.
+  expect(draft.attachments?.[0]).toHaveProperty('offset', 'compare'.length)
 })
 
 it('a message the queue took although the call failed is not offered again', async () => {

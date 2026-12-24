@@ -37,6 +37,7 @@ import { uid } from '@/hooks/use-conversations'
 import { MOBILE_LAYOUT_QUERY, useMediaQuery } from '@/hooks/use-media-query'
 import {
   type DraftAttachmentChange,
+  type DraftPlaces,
   mergeSyncedAttachments,
 } from '@/lib/attachments/draft-attachments'
 import {
@@ -367,7 +368,7 @@ interface ComposerProps {
    * a queued message is being browsed/edited (that text is not the draft).
    * Powers the per-session draft persistence.
    */
-  onTextChange?: (text: string) => void
+  onTextChange?: (text: string, places?: DraftPlaces) => void
   /** Initial attachment chips (applied once on mount). */
   initialAttachments?: Attachment[]
   /**
@@ -523,6 +524,15 @@ function chipsPlacedIn(
   })
 }
 
+/** Where each chip of the live draft stands, in the text it reports. */
+function placesIn(editor: LexicalEditor | null): DraftPlaces | undefined {
+  return editor?.getEditorState().read(() => {
+    if ($attachmentIdsInDraft().size === 0) return undefined
+    const { chips } = $exportComposerMarkdownWithChips()
+    return new Map(chips.map(({ id, offset }) => [id, offset]))
+  })
+}
+
 export function Composer({
   model,
   modelOptions,
@@ -656,13 +666,6 @@ export function Composer({
     }
   }, [])
 
-  // The places were for this mount only: the text can change from here on.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: mount-only, like the initializer above.
-  useEffect(() => {
-    if (!initialAttachments?.some((a) => a.offset !== undefined)) return
-    onAttachmentsChange?.(attachmentsRef.current, { reason: 'hydrate' })
-  }, [])
-
   // ↑/↓ browse the queued messages for editing. `browseId` is the message the
   // editor currently holds (null = a live draft). Browsing into a message
   // reserves it with the host (it leaves the queue while it is edited);
@@ -736,12 +739,16 @@ export function Composer({
       textRef.current = next.text
       setHasText(next.text.trim().length > 0)
       // The shell loads the text when this returns; the chips go in after
-      // it, at the head of the loaded message.
+      // it, each at its place, or at the head of a message without places.
       const chips = next.attachments
       if (chips.length > 0) {
         queueMicrotask(() => {
           lexicalEditorRef.current?.update(() => {
-            $insertAttachmentNodes(chips, 'start')
+            if (next.text && chips.some((a) => a.offset !== undefined)) {
+              $fillPromptWithChips(next.text, chips)
+            } else {
+              $insertAttachmentNodes(chips, 'start')
+            }
           })
         })
       }
@@ -1360,7 +1367,9 @@ export function Composer({
         onChange={(text) => {
           textRef.current = text
           setHasText(text.trim().length > 0)
-          if (browseIdRef.current === null) onTextChange?.(text)
+          if (browseIdRef.current === null) {
+            onTextChange?.(text, placesIn(lexicalEditorRef.current))
+          }
           if (pendingSubmitRef.current !== text) pendingSubmitRef.current = null
         }}
         onSubmit={handleSubmit}

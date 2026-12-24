@@ -22,6 +22,7 @@
 import { deleteAttachment } from '@/lib/sessions/api'
 import type { SessionMeta } from '@/lib/sessions/types'
 import type { Attachment } from '@/types/chat'
+import { isOffset } from './placement'
 
 /**
  * Why the composer's chip list changed. Only a `remove` may release stored
@@ -34,6 +35,9 @@ export type DraftAttachmentChangeReason =
   | 'submit'
   | 'edit'
   | 'hydrate'
+
+/** Where each chip stands in the draft's text (UTF-16), by chip id. */
+export type DraftPlaces = ReadonlyMap<string, number>
 
 export interface DraftAttachmentChange {
   reason: DraftAttachmentChangeReason
@@ -56,6 +60,17 @@ export interface DraftAttachmentStore {
     chipId: string,
     patch: Partial<Pick<Attachment, 'attachmentId' | 'file' | 'dataUrl'>>,
   ): Attachment[] | undefined
+  /**
+   * The text changed, and with it where the chips stand. Without `places`
+   * (another surface wrote the draft) they are kept for text put after the
+   * old one, and dropped for any other. `undefined` when nothing moved.
+   */
+  place(
+    id: string,
+    before: string,
+    text: string,
+    places?: DraftPlaces,
+  ): Attachment[] | undefined
   delete(id: string): void
 }
 
@@ -64,7 +79,14 @@ export function createDraftAttachmentStore(): DraftAttachmentStore {
   return {
     get: (id) => lists.get(id),
     set: (id, attachments) => {
-      const merged = mergeSyncedAttachments(attachments, lists.get(id) ?? [])
+      const before = new Map(lists.get(id)?.map((a) => [a.id, a.offset]))
+      const merged = mergeSyncedAttachments(
+        attachments,
+        lists.get(id) ?? [],
+      ).map((a) => {
+        const offset = a.offset ?? before.get(a.id)
+        return offset === a.offset ? a : { ...a, offset }
+      })
       lists.set(id, merged)
       return merged
     },
@@ -74,6 +96,17 @@ export function createDraftAttachmentStore(): DraftAttachmentStore {
       const next = current.map((a) =>
         a.id === chipId ? { ...a, ...patch } : a,
       )
+      lists.set(id, next)
+      return next
+    },
+    place: (id, before, text, places) => {
+      const current = lists.get(id)
+      if (!current || (!places && text.startsWith(before))) return undefined
+      const next = current.map((a) => {
+        const offset = places?.get(a.id)
+        return offset === a.offset ? a : { ...a, offset }
+      })
+      if (next.every((a, i) => a === current[i])) return undefined
       lists.set(id, next)
       return next
     },
@@ -90,7 +123,7 @@ export function createDraftAttachmentStore(): DraftAttachmentStore {
  * expanded on send like a fresh pick.
  */
 export function draftAttachmentsFromMeta(
-  meta: Pick<SessionMeta, 'draft_attachments'>,
+  meta: Pick<SessionMeta, 'draft_attachments' | 'draft_attachment_offsets'>,
 ): Attachment[] | undefined {
   const parked = meta.draft_attachments
   if (!parked || parked.length === 0) return undefined
@@ -100,6 +133,9 @@ export function draftAttachmentsFromMeta(
     size: a.size,
     type: a.mime,
     attachmentId: a.attachment_id,
+    ...(isOffset(meta.draft_attachment_offsets?.[a.attachment_id])
+      ? { offset: meta.draft_attachment_offsets[a.attachment_id] }
+      : {}),
   }))
 }
 
@@ -120,6 +156,17 @@ export function reconcileDraftAttachments(
       .map((a) => [a.attachmentId as string, a]),
   )
   return fromMeta.map((a) => known.get(a.attachmentId as string) ?? a)
+}
+
+/** Where the stored chips stand, by server id: what a save carries. */
+export function draftAttachmentOffsets(
+  attachments: readonly Attachment[] | undefined,
+): Record<string, number> {
+  return Object.fromEntries(
+    (attachments ?? []).flatMap((a) =>
+      a.attachmentId && isOffset(a.offset) ? [[a.attachmentId, a.offset]] : [],
+    ),
+  )
 }
 
 /** Server ids of the chips already stored, in chip order. */

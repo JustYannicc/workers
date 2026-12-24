@@ -348,6 +348,13 @@ describe('draftSaveIsRedundant', () => {
         { id: 'c', text: 'a' },
       ),
     ).toBe(true)
+    // A chip moved within the same text.
+    expect(
+      draftSaveIsRedundant(
+        { text: 'a', attachmentIds: ['x'], offsets: { x: 0 } },
+        { id: 'c', text: 'a', offsets: { x: 1 } },
+      ),
+    ).toBe(false)
     // The list has never been sent: even an empty one must go (post-send
     // clear of a session whose chips were parked by another tab).
     expect(

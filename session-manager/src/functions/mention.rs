@@ -314,6 +314,7 @@ mod tests {
             forked_from: None,
             draft: None,
             draft_attachments: None,
+            draft_attachment_offsets: None,
             created_at: 0,
             updated_at,
             message_count: 0,

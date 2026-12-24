@@ -71,10 +71,25 @@ it('keeps the file when a page inserts text', async () => {
   expect(onSubmit).not.toHaveBeenCalled()
 })
 
+it('puts a saved file back in its place, and says where it stands now', async () => {
+  await render({
+    initialText: 'read this first',
+    initialAttachments: [{ ...plan, offset: 5 }],
+  })
+  expect(editor()).toMatch(/read.*plan\.txt.*this first/)
+  // jsdom can't measure the text the editor scrolls to.
+  Range.prototype.getBoundingClientRect ??= () => new DOMRect()
+  await insert('and that')
+  const [now, places] = onTextChange.mock.lastCall ?? []
+  expect(now).toContain('and that')
+  expect(now.slice(0, places.get('a1')).trim()).toBe('read')
+  expect(now.slice(places.get('a1')).trim()).toMatch(/^this first/)
+})
+
 it('knows of text inserted before anybody was in the editor', async () => {
   await render()
   await insert('look at this')
-  expect(onTextChange).toHaveBeenLastCalledWith('look at this')
+  expect(onTextChange).toHaveBeenLastCalledWith('look at this', undefined)
 })
 
 it('sends an answer once, on its own, and leaves the file in the draft', async () => {

@@ -77,7 +77,7 @@ describe('expandTextAttachments', () => {
     const long = `${'x'.repeat(MAX_TEXT_CHARS - 1)}🚀🚀`
     const stored = { ...file('big.log', long), attachmentId: 'a_1' }
     const { blocks } = await expandTextAttachments([stored])
-    expect(blocks[0].isWellFormed()).toBe(true)
+    expect(() => encodeURIComponent(blocks[0])).not.toThrow()
     expect(blocks[0]).toContain(`"offset":${MAX_TEXT_CHARS - 1}}`)
   })
 

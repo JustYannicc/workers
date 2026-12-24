@@ -86,6 +86,19 @@ describe('filesWithPulledBack', () => {
       ['d', 'typed'],
     ])
   })
+
+  it('keeps the places in what was being typed', () => {
+    const typed = ' compare with that '
+    const rows = [{ id: '1', text: 'one' }]
+    const [a, b] = filesWithPulledBack(
+      [file('a', 0), file('b', 9)],
+      rows,
+      typed,
+    )
+    const text = draftWithPulledBack(typed, rows)
+    expect(text.slice(a.offset)).toBe('compare with that')
+    expect(text.slice(b.offset)).toBe('with that')
+  })
 })
 
 describe('missingFromComposer', () => {

@@ -337,7 +337,7 @@ it('takes the place of a pasted file out when the file is gone', async () => {
     if (node.type.name === 'composer-attachment') chips += 1
   })
   expect(chips).toBe(0)
-  expect(onTextChange).toHaveBeenLastCalledWith('see it here')
+  expect(onTextChange).toHaveBeenLastCalledWith('see it here', undefined)
 })
 
 it('expands a skill whose list arrives after it was typed', async () => {
@@ -372,7 +372,10 @@ it('picks with the chord that sends while a menu is open', async () => {
   await type('use @engine')
   await press('Enter', { ctrlKey: true, metaKey: true })
   expect(onSubmit).not.toHaveBeenCalled()
-  expect(onTextChange).toHaveBeenLastCalledWith('use @fn(engine::echo) ')
+  expect(onTextChange).toHaveBeenLastCalledWith(
+    'use @fn(engine::echo) ',
+    undefined,
+  )
 })
 
 it('goes on at the first new row after "more"', async () => {
@@ -434,7 +437,10 @@ it('keeps a reply whole that a page hands over line by line', async () => {
   await act(async () => {
     for (const line of lines) insertIntoComposer(line, { focus: false })
   })
-  expect(onTextChange).toHaveBeenLastCalledWith(['mine', ...lines].join('\n'))
+  expect(onTextChange).toHaveBeenLastCalledWith(
+    ['mine', ...lines].join('\n'),
+    undefined,
+  )
 })
 
 it('sends an answer alone that comes right after text for the draft', async () => {
@@ -449,5 +455,5 @@ it('sends an answer alone that comes right after text for the draft', async () =
     text: 'the answer',
     attachments: [],
   })
-  expect(onTextChange).toHaveBeenLastCalledWith('a pick')
+  expect(onTextChange).toHaveBeenLastCalledWith('a pick', undefined)
 })
