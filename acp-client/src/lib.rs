@@ -22,6 +22,7 @@ pub mod preview;
 pub mod probe;
 pub mod process;
 pub mod reconcile;
+pub mod registry;
 pub mod report;
 pub mod rpc;
 pub mod runtime;
