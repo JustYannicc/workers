@@ -16,6 +16,9 @@ A ticked box has a test of the part, not yet a try in the console.
 Left out, and why: several windows (iii has none), ChatGPT's data sharing switch, "needs a newer
 version" notices (no harness reports one), translations, "Searching project models" (now "Loading
 models…"), default models of two agents that iii does not have.
+Different from T3 Code on purpose: empty favorites say "No favorites yet" while any harness has
+models, where T3 Code lists the harnesses to sign in to; the numbers are hidden under a finger; the
+chat's missing model is named instead of showing the first one; the popup is as wide as a phone.
 To decide when it is seen in the console: a star moves its row to the top at once, as in T3 Code,
 while #2640 keeps rows in place; favorites are listed by harness, not in an order of one's own.
 
@@ -28,11 +31,11 @@ while #2640 keeps rows in place; favorites are listed by harness, not in an orde
 - [ ] A shortcut aimed at the open picker moves inside it instead of closing it
 
 ## Popup
-- [ ] Opens above the composer and slides over it when there is little room; one fixed height with the effort docked
+- [x] Opens above the composer and slides over it when there is little room; one fixed height with the effort docked
 - [x] Stays open after a pick, focus goes to the model's level in use, else its first; closes on Escape or outside
 - [ ] The page behind does not scroll, in a pop-out window that window's page
 - [ ] Touch opens without the on-screen keyboard; tapping a tab does not raise it either
-- [ ] On a phone the effort is under the list, the height split between them
+- [x] On a phone the effort is under the list, the height split between them
 - [ ] Models are read again on every opening
 
 ## Left rail (`ModelPickerSidebar`)
