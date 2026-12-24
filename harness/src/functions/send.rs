@@ -1145,6 +1145,13 @@ async fn start_with_delivery_lock(
         )
     });
 
+    // Before anything of this send is stored.
+    let allowed = Box::pin(ask_model_switch(deps, prev.as_ref(), &options)).await?;
+    let model_switch = match req.session_id.as_deref() {
+        Some(id) => deps.hooks.switch_check(id, allowed.as_ref()),
+        None => Default::default(),
+    };
+
     // Resolve the session (ensure if id given, else create).
     let (title, metadata, kind) = req
         .session
@@ -1330,6 +1337,7 @@ async fn start_with_delivery_lock(
                 written_at,
                 keyed: req.idempotency_key.is_some(),
                 inherits_prompt,
+                model_switch,
                 budget_ledger: req
                     .options
                     .as_ref()
@@ -1453,6 +1461,7 @@ pub async fn inject(
             written_at: None,
             keyed: false,
             inherits_prompt: true,
+            model_switch: deps.hooks.switch_check(session_id, None),
             budget_ledger: None,
             voice: None,
         },
@@ -2047,6 +2056,9 @@ pub(crate) struct Delivery<'a> {
     /// The options carry the prior turn's prompt identity (the send named no
     /// prompt field): a seed re-takes it from the record it seeds over.
     pub inherits_prompt: bool,
+    /// The model switch the send's hook allowed: a seed that would make
+    /// another one keeps the model of the record it seeds over.
+    pub model_switch: crate::hooks::SwitchCheck<'a>,
     /// The run ledger id the send named (`options.budget_ledger`): checked
     /// against the session's turn before the message lands.
     pub budget_ledger: Option<&'a str>,
@@ -2235,6 +2247,30 @@ pub(crate) fn message_preview(message: &AgentMessage) -> Option<String> {
     let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let preview: String = collapsed.chars().take(PREVIEW_CHARS).collect();
     (!preview.is_empty()).then_some(preview)
+}
+
+/// Ask the `pre_model_switch` hook whether a conversation whose last turn is
+/// `prev` may take the model of `options`. Answers the switch it allowed, if
+/// there is one: a running turn keeps its model.
+pub(crate) async fn ask_model_switch(
+    deps: &Deps,
+    prev: Option<&TurnRecord>,
+    options: &TurnOptions,
+) -> Result<Option<crate::hooks::ModelSwitch>, HarnessError> {
+    let Some(prev) = prev.filter(|prev| prev.status.is_terminal()) else {
+        return Ok(None);
+    };
+    let Some(switch) = crate::hooks::ModelSwitch::between(&prev.options, options) else {
+        return Ok(None);
+    };
+    match deps.hooks.run_pre_model_switch(prev, &switch).await {
+        Ok(()) => Ok(Some(switch)),
+        Err(reason) => Err(HarnessError::rejected(
+            "model_switch_refused",
+            format!("A hook stopped the switch to {}: {reason}", switch.to.model),
+            json!({ "session_id": prev.session_id, "switch": switch }),
+        )),
+    }
 }
 
 /// The model and provider a send runs on. A profile's model is
@@ -3149,7 +3185,8 @@ async fn seed_or_merge(
 
 /// A seed takes what the record it seeds over holds now, not what the send
 /// read at its start: the skill state and, for a send that inherited it, the
-/// prompt identity, which that turn may have extended in between.
+/// prompt identity, which that turn may have extended in between. So does a
+/// model the `pre_model_switch` hook was not asked about.
 fn rebase_seed_options(
     options: &mut TurnOptions,
     previous: Option<&TurnRecord>,
@@ -3162,6 +3199,13 @@ fn rebase_seed_options(
         && previous.options.agent == options.agent
     {
         inherit_prior_identity(options, &previous.options);
+    }
+    if let Some(previous) = previous
+        && !d.model_switch.covers(&previous.options, options)
+    {
+        options.model = previous.options.model.clone();
+        options.provider = previous.options.provider.clone();
+        inherit_prior_reasoning(options, &previous.options);
     }
     if !d.skills_explicit {
         rebase_terminal_skill_options(options, previous, false)?;
@@ -3388,6 +3432,11 @@ pub(crate) async fn seed_new(
         Box::pin(crate::state::note_sends(&deps.iii, prior.taken(), timeout)).await;
     }
     crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
+    if let Some(switch) =
+        prior.and_then(|prior| crate::hooks::ModelSwitch::between(&prior.options, &record.options))
+    {
+        deps.hooks.tell_post_model_switch(&record, &switch);
+    }
     // One that comes just now reads the record after it noted itself, so it
     // finds this turn or is found here.
     if let Some(asked_at) = stopped_since() {

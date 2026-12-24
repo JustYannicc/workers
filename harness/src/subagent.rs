@@ -1070,6 +1070,17 @@ async fn seed_child(
     } else {
         None
     };
+    // It may run on another model than the child's last turn: its caller's,
+    // when the spawn names none.
+    let asked = send::ask_model_switch(deps, previous_child.as_ref(), &options);
+    let point = crate::hooks::HookPoint::PreModelSwitch;
+    let answer = if previous_child.is_some() && deps.iii.is_observed(point.function_id()) {
+        let parent_id = req.parent_session_id.as_deref();
+        Box::pin(unless_parent_stopped(deps, parent_record, parent_id, asked)).await?
+    } else {
+        asked.await
+    };
+    let allowed = answer?;
     // A re-tasked child keeps its own working directory (it may have moved
     // into a worktree it created): `send` inherits it from the child's turn.
     if keeps_own_root(explicit_root, previous_child.as_ref()) {
@@ -1197,6 +1208,7 @@ async fn seed_child(
             written_at: None,
             keyed: false,
             inherits_prompt: false,
+            model_switch: deps.hooks.switch_check(&child_session_id, allowed.as_ref()),
             budget_ledger: None,
             voice: None,
         },

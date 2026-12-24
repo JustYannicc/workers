@@ -11,11 +11,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{
-    PostCallBatchInput, PostCallInput, PostGenerateInput, PostSessionStartInput, PostTurnInput,
-    PreCallInput, PreCompactInput, PreGenerateInput, PreSubagentInput, PreTaskInput, PreTurnInput,
+    ModelSwitchInput, PostCallBatchInput, PostCallInput, PostGenerateInput, PostSessionStartInput,
+    PostTurnInput, PreCallInput, PreCompactInput, PreGenerateInput, PreSubagentInput, PreTaskInput,
+    PreTurnInput,
 };
 use crate::surface::schema_value;
 
+pub const ON_PRE_MODEL_SWITCH_FN: &str = "harness::hook::on-pre-model-switch";
+pub const ON_POST_MODEL_SWITCH_FN: &str = "harness::hook::on-post-model-switch";
 pub const ON_PRE_TURN_FN: &str = "harness::hook::on-pre-turn";
 pub const ON_POST_SESSION_START_FN: &str = "harness::hook::on-post-session-start";
 pub const ON_PRE_GENERATE_FN: &str = "harness::hook::on-pre-generate";
@@ -75,6 +78,22 @@ macro_rules! hook_points {
 }
 
 hook_points! {
+    PreModelSwitch => HookSpec {
+        function_id: ON_PRE_MODEL_SWITCH_FN,
+        name: "pre_model_switch",
+        answers: &[HookAnswer::Deny],
+        fail_closed: true,
+        description: "Synchronous hook: before a harness::send, or a harness::spawn that names an existing session, gives an iii conversation between turns another model than its last turn had. May deny, which refuses the call with model_switch_refused and starts nothing. A message that joins a running turn keeps that turn's model and does not ask; a copy of a conversation has no last turn to compare with, and a compaction names its own model, so a rule about models observes on-pre-compact (`compact.model`) too. Each matching observer's target is called with the hook input, the turn being the conversation's last one, plus `switch` { from, to }, each { model, provider? }; the harness gets back the merged outcome { decision, reason? }.",
+        input_format: schema_value::<ModelSwitchInput>,
+    },
+    PostModelSwitch => HookSpec {
+        function_id: ON_POST_MODEL_SWITCH_FN,
+        name: "post_model_switch",
+        answers: &[],
+        fail_closed: false,
+        description: "Hook: after an iii conversation's new turn took another model than its last one had, whatever started it. Observe only, and the turn does not wait for it. Each matching observer's target is called with the hook input of the new turn plus `switch` { from, to }, each { model, provider? }.",
+        input_format: schema_value::<ModelSwitchInput>,
+    },
     PreTurn => HookSpec {
         function_id: ON_PRE_TURN_FN,
         name: "pre_turn",

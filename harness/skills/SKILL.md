@@ -411,6 +411,7 @@ See `architecture/reactive-observers.md` for the full payload.
 
 The harness hosts synchronous, in-path hook functions (`harness::hooks::list` names each with what an
 observer may answer):
+`harness::hook::on-pre-model-switch`, `harness::hook::on-post-model-switch`,
 `harness::hook::on-pre-turn`, `harness::hook::on-post-session-start`,
 `harness::hook::on-pre-generate`,
 `harness::hook::on-post-generate`, `harness::hook::on-pre-call`,
@@ -421,7 +422,9 @@ observer may answer):
 observes one with args `{ functions?, sessions?, priority?, timeout_ms?,
 on_error?, inject_prompt?, ... }`; at each point the harness calls the function
 and its observers' targets run in `priority` order in the turn's critical path,
-where the harness acts on their answers (veto / hold / mutate).
+where the harness acts on their answers (veto / hold / mutate), except at
+`on-post-generate`, which only observes, and `on-post-model-switch`, which the
+harness tells without waiting.
 `on-pre-call` / `on-post-call` / `on-post-call-batch` observers take a `functions` glob list to scope
 which calls they gate. Each hook function's `request_format` and
 `response_format` (`engine::functions::info`) are the input its observers'

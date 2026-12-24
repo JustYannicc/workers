@@ -11,6 +11,10 @@
 
 ### Added
 
+- **Hooks before and after a model switch.** `harness::hook::on-pre-model-switch`
+  may refuse a send, or another task by `harness::spawn`, that would give an iii
+  conversation another model (`model_switch_refused`), and
+  `on-post-model-switch` hears of every new turn that took another one.
 - **A hook at a session's start.** `harness::hook::on-post-session-start` runs
   before the model is asked for the first time and may tell it something that
   stays in the conversation: the open tickets, the state of the build.

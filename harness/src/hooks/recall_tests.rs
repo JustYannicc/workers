@@ -1281,6 +1281,7 @@ async fn recall_delivery_child_lineage_stays_agent_and_legacy_has_no_authority()
             written_at: None,
             keyed: false,
             inherits_prompt: false,
+            model_switch: Default::default(),
             budget_ledger: None,
             voice: None,
         },

@@ -391,7 +391,10 @@ fn hook_inputs_validate_against_their_published_formats() {
     let call = json!({ "id": "c_1", "function_id": "shell::run", "namespace": "laptop",
         "implicit_namespace": "default", "arguments": { "cmd": "ls" } });
     let task = json!({ "label": "ship", "status": "completed" });
-    let cases: [(HookPoint, Value); 12] = [
+    let switch = json!({ "from": { "model": "a", "provider": "p" }, "to": { "model": "b" } });
+    let cases: [(HookPoint, Value); 14] = [
+        (HookPoint::PreModelSwitch, json!({ "switch": switch })),
+        (HookPoint::PostModelSwitch, json!({ "switch": switch })),
         (
             HookPoint::PreTurn,
             json!({ "prompt": [{ "entry_id": "e_1", "text": "hi", "origin": { "notification": true },

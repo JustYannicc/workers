@@ -164,6 +164,85 @@ pub(crate) fn opening_prompt(
     prompt
 }
 
+/// A model as a turn's options name it. Without a `provider` the router picks.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ModelRef {
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+}
+
+impl ModelRef {
+    fn of(options: &crate::types::turn::TurnOptions) -> Self {
+        // A caller may name both in the model (`provider::model`), with or
+        // without the provider beside it.
+        let (model, provider) = crate::agents::split_catalog_key(&options.model);
+        match &options.provider {
+            Some(named) if provider.as_ref() != Some(named) => Self {
+                model: options.model.clone(),
+                provider: Some(named.clone()),
+            },
+            _ => Self { model, provider },
+        }
+    }
+}
+
+/// The model a conversation leaves and the one it takes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ModelSwitch {
+    pub from: ModelRef,
+    pub to: ModelRef,
+}
+
+impl ModelSwitch {
+    /// The switch from one turn's options to the next one's, if there is one.
+    /// The same model with a provider named on one side only is one: the
+    /// router may have picked another provider.
+    pub(crate) fn between(
+        from: &crate::types::turn::TurnOptions,
+        to: &crate::types::turn::TurnOptions,
+    ) -> Option<Self> {
+        let (from, to) = (ModelRef::of(from), ModelRef::of(to));
+        (from != to).then_some(Self { from, to })
+    }
+}
+
+/// What a delivery's `pre_model_switch` hook looked at.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) enum SwitchCheck<'a> {
+    /// Any model goes: no observer judges this conversation, or it is new.
+    #[default]
+    Unwatched,
+    /// The one switch it allowed, `None` when the delivery made none.
+    Allowed(Option<&'a ModelSwitch>),
+}
+
+impl SwitchCheck<'_> {
+    /// Whether a seed over a turn with `from` may take the model of `to`. The
+    /// conversation can move on between the check and the seed.
+    pub(crate) fn covers(
+        &self,
+        from: &crate::types::turn::TurnOptions,
+        to: &crate::types::turn::TurnOptions,
+    ) -> bool {
+        match self {
+            Self::Unwatched => true,
+            Self::Allowed(allowed) => {
+                let switch = ModelSwitch::between(from, to);
+                switch.is_none() || switch.as_ref() == *allowed
+            }
+        }
+    }
+}
+
+/// `harness::hook::on-pre-model-switch` and `on-post-model-switch` input.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ModelSwitchInput {
+    #[serde(flatten)]
+    pub turn: HookTurn,
+    pub switch: ModelSwitch,
+}
+
 /// The session that starts.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct SessionInput {
@@ -722,6 +801,20 @@ impl HookRegistry {
             .any(|binding| binding.fail_closed && runner::sessions_match(binding, session_id))
     }
 
+    /// What a delivery to `session_id` may do to its model, after its
+    /// `pre_model_switch` hook allowed `allowed`.
+    pub(crate) fn switch_check<'a>(
+        &self,
+        session_id: &str,
+        allowed: Option<&'a ModelSwitch>,
+    ) -> SwitchCheck<'a> {
+        if self.judges(HookPoint::PreModelSwitch, session_id) {
+            SwitchCheck::Allowed(allowed)
+        } else {
+            SwitchCheck::Unwatched
+        }
+    }
+
     /// Whether approval-gate's [`APPROVAL_GATE_ID`] observes the pre-call
     /// hook now: the engine runs the approval gate. Read from the observers
     /// the engine last announced, with no round trip.
@@ -867,6 +960,34 @@ pub mod runner;
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_provider_named_in_the_model_or_beside_it_is_the_same_model() {
+        let options = |model: &str, provider: Option<&str>| {
+            let mut options = crate::types::turn::tests::record().options;
+            options.model = model.into();
+            options.provider = provider.map(str::to_string);
+            options
+        };
+        let forms = [
+            options("p::m", None),
+            options("p::m", Some("p")),
+            options("m", Some("p")),
+        ];
+        for from in &forms {
+            for to in &forms {
+                assert_eq!(ModelSwitch::between(from, to), None);
+            }
+            for other in [
+                options("m", None),
+                options("m", Some("q")),
+                options("n", Some("p")),
+                options("p::m", Some("q")),
+            ] {
+                assert!(ModelSwitch::between(from, &other).is_some(), "{other:?}");
+            }
+        }
+    }
 
     fn binding(point: HookPoint, id: &str, target: &str, args: Value) -> HookBinding {
         HookBinding::parse(point, id, target, &args).unwrap()

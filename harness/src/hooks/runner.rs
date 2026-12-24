@@ -320,6 +320,30 @@ impl HookRegistry {
         self.gate(HookPoint::PreTurn, input).await
     }
 
+    /// `pre_model_switch`: veto only. `prior`: the conversation's last turn.
+    pub(crate) async fn run_pre_model_switch(
+        &self,
+        prior: &TurnRecord,
+        switch: &super::ModelSwitch,
+    ) -> Result<(), String> {
+        let point = HookPoint::PreModelSwitch;
+        let mut input = self.envelope(point, prior, prior.step);
+        input["switch"] = json!(switch);
+        self.gate(point, input).await
+    }
+
+    /// `post_model_switch`, watched only: nothing waits for its observers.
+    pub(crate) fn tell_post_model_switch(&self, record: &TurnRecord, switch: &super::ModelSwitch) {
+        let point = HookPoint::PostModelSwitch;
+        if !self.judges(point, &record.session_id) {
+            return;
+        }
+        let mut input = self.envelope(point, record, record.step);
+        input["switch"] = json!(switch);
+        let hooks = self.clone();
+        tokio::spawn(async move { hooks.call_point(point, input).await });
+    }
+
     /// `post_session_start`: the messages for the model. It stops nothing.
     pub(crate) async fn run_post_session_start(
         &self,
@@ -1053,12 +1077,13 @@ pub(crate) async fn run_chain(
         .and_then(|map| map.remove(RESUME_AFTER))
         .and_then(|holder| holder.as_str().map(str::to_string));
     match point {
-        HookPoint::PreTurn | HookPoint::PreTaskCreate | HookPoint::PreTaskComplete => {
-            chain_gate(invoker, &bindings, input).await
-        }
+        HookPoint::PreModelSwitch
+        | HookPoint::PreTurn
+        | HookPoint::PreTaskCreate
+        | HookPoint::PreTaskComplete => chain_gate(invoker, &bindings, input).await,
         HookPoint::PostSessionStart => chain_post_session_start(invoker, &bindings, input).await,
         HookPoint::PreGenerate => chain_pre_generate(invoker, &bindings, input).await,
-        HookPoint::PostGenerate => {
+        HookPoint::PostModelSwitch | HookPoint::PostGenerate => {
             for binding in &bindings {
                 let _ = invoke(invoker, binding, input.clone()).await;
             }
