@@ -136,7 +136,7 @@ export function Lane(
       <span className="w-14 shrink-0 text-xs text-ink-faint">
         {props.label}
       </span>
-      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
         {nodes}
         {hidden && props.tokens.length === 0 && props.insertAt === null ? (
           <span className="text-xs text-ink-faint">

@@ -2,10 +2,10 @@
  * From T3 Code (apps/web/src/components/settings/SidebarRowLayoutRow.tsx at
  * 72387102edd). Copyright (c) 2026 T3 Tools Inc., MIT: see ade/NOTICE.
  *
- * Changed for iii: its own settings row, dialog and buttons, and the caller
- * draws the preview's rows.
+ * Changed for iii: its own settings row, dialog and buttons. The editor loads
+ * when the dialog opens: Settings comes with the console's first download.
  */
-import { useRef } from 'react'
+import { lazy, Suspense, useRef } from 'react'
 import { Button } from '@/components/shadcn/button'
 import {
   Dialog,
@@ -27,20 +27,21 @@ import {
   saveSidebarRowLayout,
   useSidebarRowLayout,
 } from '@/lib/sidebar-row-layout-store'
-import type { RenderRow } from './RowLayoutPreview'
-import { SidebarRowLayoutEditor } from './SidebarRowLayoutEditor'
+
+const SidebarRowLayoutEditor = lazy(() =>
+  import('./SidebarRowLayoutEditor').then((module) => ({
+    default: module.SidebarRowLayoutEditor,
+  })),
+)
 
 const reset = () => saveSidebarRowLayout(DEFAULT_SIDEBAR_ROW_LAYOUT)
 
 /** Settings › Appearance: what a chat's row in the sidebar shows, and where. */
 export function SidebarRowLayoutRow({
   id,
-  renderRow,
 }: {
   /** The row's anchor, for settings search. */
   id?: string
-  /** Draws a sample chat with the sidebar's own row. */
-  renderRow: RenderRow
 }) {
   const isDefault = isDefaultSidebarRowLayout(useSidebarRowLayout())
   const doneRef = useRef<HTMLButtonElement>(null)
@@ -60,17 +61,28 @@ export function SidebarRowLayoutRow({
           <DialogTrigger render={<Button variant="outline" size="sm" />}>
             Customize
           </DialogTrigger>
-          <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-3xl">
+          <DialogContent className="flex max-h-[calc(100dvh-2rem)] flex-col sm:max-w-3xl">
             <DialogHeader>
               <DialogTitle>Chat rows</DialogTitle>
               <DialogDescription>
                 Choose what each chat in the sidebar shows, and where.
               </DialogDescription>
             </DialogHeader>
-            <SidebarRowLayoutEditor
-              sensorRef={sensorRef}
-              renderRow={renderRow}
-            />
+            {/* Only the middle scrolls: Done and the close button stay. */}
+            <div
+              data-layout-scroll=""
+              className="-mx-4 min-h-0 overflow-y-auto px-4 py-1"
+            >
+              <Suspense
+                fallback={
+                  <p className="py-10 text-center text-xs text-ink-faint">
+                    Loading the editor…
+                  </p>
+                }
+              >
+                <SidebarRowLayoutEditor sensorRef={sensorRef} />
+              </Suspense>
+            </div>
             <DialogFooter>
               <Button
                 variant="ghost"

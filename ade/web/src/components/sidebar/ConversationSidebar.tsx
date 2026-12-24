@@ -75,10 +75,7 @@ import {
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
 import { requestPaletteOpen } from '@/lib/palette/open-request'
 import { usePinnedConversations } from '@/lib/pinned-conversations'
-import {
-  DEFAULT_SIDEBAR_ROW_LAYOUT,
-  type SidebarRowLayout,
-} from '@/lib/sidebar-row-layout'
+import { useSidebarRowLayout } from '@/lib/sidebar-row-layout-store'
 import { cn } from '@/lib/utils'
 import type { Conversation, ModelOption } from '@/types/chat'
 import { ArrangeMenuItems, GroupArrangeMenu } from './ArrangeMenu'
@@ -172,8 +169,6 @@ interface ConversationSidebarProps {
   badgesOf?: (conversation: Conversation) => ConversationBadges | undefined
   /** The model catalog, for the names of the chats' models. */
   modelOptions?: readonly ModelOption[]
-  /** What stands where on a detailed row. */
-  rowLayout?: SidebarRowLayout
   /** Files dropped on a chat's row. */
   onDropFiles?: (id: string, files: File[]) => void
 }
@@ -324,7 +319,6 @@ export function ConversationSidebar({
   seenFailures,
   badgesOf,
   modelOptions,
-  rowLayout = DEFAULT_SIDEBAR_ROW_LAYOUT,
   onDropFiles,
 }: ConversationSidebarProps) {
   /* Per-node tree collapse state, persisted so a folded sub-agent subtree
@@ -771,6 +765,7 @@ export function ConversationSidebar({
       ),
     [harnessesAvailable, harnessCatalog, usedHarnesses],
   )
+  const rowLayout = useSidebarRowLayout()
   const rowContext = useMemo<ConversationRowContext>(
     () => ({
       rows: view.rows,

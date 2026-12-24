@@ -268,12 +268,13 @@ export function SidebarThreadRow(props: SidebarThreadRowProps) {
           />
         }
         render={
-          // biome-ignore lint/a11y/useSemanticElements: the row holds buttons of its own; a real <button> would nest them.
+          // biome-ignore lint/a11y/noStaticElementInteractions: a button by its role, but for a sample; a real <button> would nest those the row holds.
           <div
             {...surfaceProps}
             ref={props.surfaceRef}
-            role="button"
-            tabIndex={0}
+            // A sample does nothing, so it is no button and no stop for Tab.
+            role={preview ? undefined : 'button'}
+            tabIndex={preview ? undefined : 0}
             data-row-variant={variant}
             aria-current={isActive ? 'page' : undefined}
             className={surfaceClassName}

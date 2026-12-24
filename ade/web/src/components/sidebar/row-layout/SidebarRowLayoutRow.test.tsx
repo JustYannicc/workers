@@ -4,7 +4,6 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   DEFAULT_SIDEBAR_ROW_LAYOUT,
-  type SidebarRowLayout,
   type SidebarRowLine,
 } from '@/lib/sidebar-row-layout'
 import {
@@ -12,17 +11,7 @@ import {
   SIDEBAR_ROW_LAYOUT_KEY,
   saveSidebarRowLayout,
 } from '@/lib/sidebar-row-layout-store'
-import type { Conversation } from '@/types/chat'
 import { SidebarRowLayoutRow } from './SidebarRowLayoutRow'
-
-const onSample = vi.fn()
-const renderRow = vi.fn(
-  (conversation: Conversation, layout: SidebarRowLayout) => (
-    <button type="button" data-sample="" onClick={onSample}>
-      {conversation.title} {layout.top.map((token) => token.id).join(' ')}
-    </button>
-  ),
-)
 
 let host: HTMLDivElement
 let root: Root
@@ -30,6 +19,9 @@ let root: Root
 /* Lanes 40px apart, their chips 100px wide side by side: jsdom lays nothing out. */
 const LANE = 40
 const CHIP = 100
+let scrolled = 0
+/* How far down the lanes are in sight. */
+let inSight = 1000
 function fakeRect(this: HTMLElement): DOMRect {
   const rect = (left: number, top: number, width: number, height: number) =>
     ({
@@ -43,26 +35,27 @@ function fakeRect(this: HTMLElement): DOMRect {
       bottom: top + height,
     }) as DOMRect
   const lane = this.closest<HTMLElement>('[data-layout-line]')
+  if (this.matches('[data-layout-scroll]')) return rect(0, 0, 1000, inSight)
   if (!lane) return rect(0, 0, 0, 0)
   const lanes = [...document.querySelectorAll('[data-layout-line]')]
-  const top = lanes.indexOf(lane) * (LANE + 10)
+  const top = lanes.indexOf(lane) * (LANE + 10) - scrolled
   if (this === lane) return rect(0, top, 1000, LANE)
   const chips = [...lane.querySelectorAll('[data-layout-key]')]
   return rect(chips.indexOf(this) * CHIP, top + 5, CHIP, 30)
 }
 
 beforeEach(() => {
+  scrolled = 0
+  inSight = 1000
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
     fakeRect,
   )
   act(() => saveSidebarRowLayout(DEFAULT_SIDEBAR_ROW_LAYOUT))
-  onSample.mockClear()
-  renderRow.mockClear()
   host = document.createElement('div')
   document.body.append(host)
   root = createRoot(host)
-  act(() => root.render(<SidebarRowLayoutRow renderRow={renderRow} />))
+  act(() => root.render(<SidebarRowLayoutRow />))
 })
 afterEach(() => {
   act(() => root.unmount())
@@ -78,6 +71,8 @@ const button = (name: string, within: ParentNode = document) =>
 
 async function openEditor() {
   await act(async () => button('Customize')?.click())
+  // The editor is a download of its own.
+  await act(async () => void (await import('./SidebarRowLayoutEditor')))
   const dialog = document.querySelector<HTMLElement>('[role="dialog"]')
   if (!dialog) throw new Error('the editor did not open')
   return dialog
@@ -173,14 +168,13 @@ describe('the editor', () => {
       'spacer-0',
       'time',
     ])
-    expect(shown('bottom')).toEqual([
-      'spacer-1',
-      'subagents',
-      'pullRequest',
-      'issues',
-      'agents',
-    ])
-    expect(shown('hidden')).toEqual(['branch'])
+    expect(shown('bottom')).toEqual(['spacer-1', 'subagents', 'agents'])
+    expect(shown('hidden')).toEqual([])
+    // The layout still names it, for when the list knows a chat's branch.
+    expect(saved('hidden')).toEqual(['branch'])
+    expect(saved('bottom')).toEqual(
+      expect.arrayContaining(['pullRequest', 'issues']),
+    )
   })
 
   it('moves an item with the arrow keys, says so and keeps the focus on it', async () => {
@@ -194,7 +188,7 @@ describe('the editor', () => {
     expect(document.activeElement).toBe(chip('time'))
     await press('ArrowLeft', chip('time'))
     expect(shown('middle')).toEqual(['time', 'title'])
-    // The two the editor does not show are still where they were.
+    // Those the editor does not show are still where they were.
     await press('ArrowDown', chip('time'))
     expect(shown('bottom')[0]).toBe('time')
     expect(saved('bottom')).toContain('environment')
@@ -212,34 +206,88 @@ describe('the editor', () => {
   it('adds a spacer, and removes one that is hidden', async () => {
     const dialog = await openEditor()
     act(() => button('Spacer', dialog)?.click())
-    expect(shown('bottom')).toHaveLength(6)
+    expect(shown('bottom')).toHaveLength(4)
     expect(shown('bottom').at(-1)).toBe('spacer-2')
+    expect(said()).toContain('Added Spacer to Bottom, position 4 of 4.')
     await press('ArrowDown', chip('spacer-2'))
     expect(said()).toContain('Removed Spacer.')
-    expect(shown('bottom')).toHaveLength(5)
+    expect(shown('bottom')).toHaveLength(3)
     expect(localStorage.getItem(SIDEBAR_ROW_LAYOUT_KEY)).toBeNull()
+  })
+
+  it('drops nothing into a lane the footer covers', async () => {
+    await openEditor()
+    const hidden = spot('hidden', 0)
+    inSight = hidden[1] - 5
+    await pickUp('time', hidden)
+    expect(document.querySelector('[data-insertion-mark]')).toBeNull()
+    await letGo(hidden)
+    expect(shown('hidden')).toEqual([])
+    inSight = 1000
+    await pickUp('time', hidden)
+    await letGo(hidden)
+    expect(shown('hidden')).toEqual(['time'])
+  })
+
+  it('announces every spacer that is removed, however it goes', async () => {
+    const dialog = await openEditor()
+    act(() => button('Spacer', dialog)?.click())
+    act(() => button('Spacer', dialog)?.click())
+    const live = dialog.querySelector('[aria-live]') as HTMLElement
+    await press('ArrowDown', chip('spacer-3'))
+    const first = live.firstElementChild
+    await press('ArrowDown', chip('spacer-2'))
+    // The same words again: a screen reader only reads what was added.
+    expect(live.textContent).toBe('Removed Spacer.')
+    expect(live.firstElementChild).not.toBe(first)
+    await pickUp('spacer-1', spot('hidden', 0))
+    await letGo(spot('hidden', 0))
+    expect(said()).toContain('Removed Spacer.')
+    expect(said()).not.toContain('Dropped Spacer.')
+  })
+
+  it('drops an item where the mark is after scrolling with it in hand', async () => {
+    await openEditor()
+    await pickUp('projectName', spot('middle', 1))
+    // The lanes go up by one: Bottom is where Middle was.
+    scrolled = LANE + 10
+    await letGo(spot('middle', 1))
+    expect(shown('bottom')).toEqual([
+      'spacer-1',
+      'projectName',
+      'subagents',
+      'agents',
+    ])
+  })
+
+  it('keeps Done and the close button out of what scrolls', async () => {
+    const dialog = await openEditor()
+    const middle = dialog.querySelector('[data-layout-scroll]') as HTMLElement
+    expect(middle.className).toContain('overflow-y-auto')
+    expect(dialog.className).not.toContain('overflow-y-auto')
+    expect(middle.querySelector('[data-layout-line]')).not.toBeNull()
+    for (const name of ['Done', 'Close'])
+      expect(middle.contains(button(name, dialog) ?? middle), name).toBe(false)
   })
 
   it('drops an item where the mark is', async () => {
     await openEditor()
-    await pickUp('branch', spot('bottom', 2))
+    await pickUp('projectName', spot('bottom', 2))
     const mark = document.querySelector('[data-insertion-mark]')
     expect(
       mark?.closest('[data-layout-line]')?.getAttribute('data-layout-line'),
     ).toBe('bottom')
     // Nothing moves before the release.
-    expect(shown('hidden')).toEqual(['branch'])
+    expect(shown('top')).toContain('projectName')
     await letGo(spot('bottom', 2))
     expect(shown('bottom')).toEqual([
       'spacer-1',
       'subagents',
-      'branch',
-      'pullRequest',
-      'issues',
+      'projectName',
       'agents',
     ])
     expect(document.querySelector('[data-insertion-mark]')).toBeNull()
-    expect(said()).toContain('Dropped Branch and worktree.')
+    expect(said()).toContain('Dropped Project name.')
     // The click that ends a drag is not one beside the dialog.
     expect(document.querySelector('[role="dialog"]')).not.toBeNull()
   })
@@ -269,19 +317,41 @@ describe('the editor', () => {
 })
 
 describe('the preview', () => {
-  it('draws samples with the caller’s row and the layout as it is stored', async () => {
+  const samples = (dialog: Element) => [
+    ...dialog.querySelectorAll<HTMLElement>(
+      '[data-row-preview] [data-row-variant]',
+    ),
+  ]
+
+  it('draws the sidebar’s own rows, laid out as the layout is stored', async () => {
     const dialog = await openEditor()
-    expect(dialog.querySelectorAll('[data-sample]')).toHaveLength(7)
-    expect(renderRow.mock.lastCall?.[1]).toBe(readSidebarRowLayout())
+    expect(samples(dialog)).toHaveLength(7)
+    expect(samples(dialog)[0].textContent).toMatch(/^acme-shopWorking/)
     await press('ArrowDown', chip('time'))
-    expect(renderRow.mock.lastCall?.[1]).toBe(readSidebarRowLayout())
+    expect(samples(dialog)[0].textContent).toMatch(/^acme-shopAdd dynamic/)
+  })
+
+  it('has a sample for a pin, an unread finish and sub-agents at work', async () => {
+    const dialog = await openEditor()
+    expect(
+      samples(dialog)[0].querySelector('[aria-label="Pinned"]'),
+    ).toBeTruthy()
+    expect(samples(dialog)[2].textContent).toContain('Done')
+    expect(
+      samples(dialog)[4].querySelector('[aria-label="2 sub-agents running"]'),
+    ).toBeTruthy()
   })
 
   it('lets nothing on a sample act', async () => {
     const dialog = await openEditor()
-    const sample = dialog.querySelector<HTMLElement>('[data-sample]')
-    act(() => sample?.click())
-    expect(onSample).not.toHaveBeenCalled()
+    const sample = samples(dialog)[0]
+    const click = new MouseEvent('click', { bubbles: true, cancelable: true })
+    act(() => void sample.dispatchEvent(click))
+    expect(click.defaultPrevented).toBe(true)
+    // Nor is it offered as something that would.
+    const list = dialog.querySelector('[data-row-preview]') as HTMLElement
+    expect(list.querySelectorAll('button, a, [role="button"]')).toHaveLength(0)
+    expect(list.querySelectorAll('[tabindex]')).toHaveLength(0)
   })
 
   it('draws another mix, and its width follows the keys and resets', async () => {
@@ -297,12 +367,15 @@ describe('the preview', () => {
     if (!handle || !box) throw new Error('no width handle')
     Object.defineProperty(box, 'clientWidth', { value: 270 })
     const width = () => handle.getAttribute('aria-valuenow')
+    const max = () => Number(handle.getAttribute('aria-valuemax'))
     expect(width()).toBe('220')
+    expect(max()).toBeGreaterThanOrEqual(220)
     await press('ArrowRight', handle)
     expect(width()).toBe('236')
     // No wider than the box around it.
     await press('ArrowRight', handle)
     expect(width()).toBe('238')
+    expect(max()).toBe(238)
     act(() => {
       handle.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
     })

@@ -11,7 +11,7 @@ let root: Root
 let host: HTMLElement
 const draw = (props: Partial<SidebarThreadRowProps> = {}) =>
   act(() => root.render(<SidebarThreadRow {...base} {...props} />))
-const row = () => host.querySelector('[role="button"]') as HTMLElement
+const row = () => host.querySelector('[data-row-variant]') as HTMLElement
 
 beforeEach(() => {
   vi.useFakeTimers({ now: NOW })

@@ -2,13 +2,14 @@
  * From T3 Code (packages/client-runtime/src/threadRowPreviewThreads.ts at
  * 72387102edd). Copyright (c) 2026 T3 Tools Inc., MIT: see ade/NOTICE.
  *
- * Changed for iii: the samples are conversations. They leave out what a
- * conversation does not say by itself: its sub-agents, a pin, an unread
- * finish, and which machine it runs on.
+ * Changed for iii: the samples are conversations, with what the list knows
+ * about one beside it: its pin, an unread finish and its sub-agents at work.
+ * There is one machine, no snooze and no branch.
  */
 import type { ChatProject } from '@/lib/backend/projects'
 import { AWAITING_ANSWER_REASON } from '@/lib/chat-activity'
 import type { Conversation } from '@/types/chat'
+import type { SidebarProviderEntry } from '../thread-row/SidebarProviderStack'
 
 /** The states a sample chat can be in; each maps to a status the row derives. */
 type PreviewStatus =
@@ -17,6 +18,7 @@ type PreviewStatus =
   | 'input'
   | 'approval'
   | 'failed'
+  | 'done'
   | 'idle'
 
 interface PreviewSpec {
@@ -30,6 +32,17 @@ interface PreviewSpec {
   } | null
   readonly issues: number
   readonly minutesAgo: number
+  /** Sub-agents at work; a chat that waits for them reads as Waiting. */
+  readonly subagents?: number
+  readonly pinned?: boolean
+}
+
+/** A sample chat, and what the list knows about it. */
+export interface PreviewChat {
+  readonly conversation: Conversation
+  readonly pinned: boolean
+  readonly finishedUnseen: boolean
+  readonly runningSubagentCount: number
 }
 
 const TITLES = [
@@ -43,7 +56,13 @@ const TITLES = [
   'Find out why the sidebar jumps when the window is resized in split view',
 ] as const
 
-const HARNESSES = ['iii', 'claude-code', 'acp-codex', 'acp-gemini'] as const
+/** The samples' harnesses, for a row that looks its logo up. */
+export const PREVIEW_HARNESSES: readonly SidebarProviderEntry[] = [
+  { id: 'iii', name: 'iii' },
+  { id: 'claude-code', name: 'Claude Code' },
+  { id: 'acp-codex', name: 'Codex' },
+  { id: 'acp-gemini', name: 'Gemini CLI' },
+]
 
 /** The samples' projects, for a row that looks its project up. */
 export const PREVIEW_PROJECTS: readonly [ChatProject, ChatProject] = [
@@ -75,6 +94,7 @@ const EXAMPLES: ReadonlyArray<PreviewSpec> = [
     pullRequest: { number: 18642, state: 'open' },
     issues: 2,
     minutesAgo: 4,
+    pinned: true,
   },
   {
     title: 3,
@@ -87,7 +107,7 @@ const EXAMPLES: ReadonlyArray<PreviewSpec> = [
   },
   {
     title: 2,
-    status: 'idle',
+    status: 'done',
     project: 0,
     harness: 'claude-code',
     pullRequest: { number: 18630, state: 'merged' },
@@ -111,6 +131,7 @@ const EXAMPLES: ReadonlyArray<PreviewSpec> = [
     pullRequest: null,
     issues: 3,
     minutesAgo: 9,
+    subagents: 2,
   },
   {
     title: 7,
@@ -138,6 +159,7 @@ const STATUSES: ReadonlyArray<PreviewStatus> = [
   'input',
   'approval',
   'failed',
+  'done',
   'idle',
   'idle',
 ]
@@ -167,12 +189,12 @@ function randomSpecs(random: () => number): ReadonlyArray<PreviewSpec> {
   }
   return titles.map((title) => {
     const status = pick(STATUSES)
-    const running = status !== 'idle' && status !== 'failed'
+    const running = !['idle', 'done', 'failed'].includes(status)
     return {
       title,
       status,
       project: random() < 0.6 ? 0 : 1,
-      harness: pick(HARNESSES),
+      harness: pick(PREVIEW_HARNESSES).id,
       pullRequest:
         random() < 0.5
           ? {
@@ -185,6 +207,8 @@ function randomSpecs(random: () => number): ReadonlyArray<PreviewSpec> {
       minutesAgo: running
         ? 1 + Math.floor(random() * 45)
         : Math.floor(2 + random() * 4000),
+      subagents: status === 'waiting' ? 1 + Math.floor(random() * 3) : 0,
+      pinned: random() < 0.15,
     }
   })
 }
@@ -219,6 +243,7 @@ function stateOf(status: PreviewStatus, since: number): Partial<Conversation> {
         status: 'error',
         statusReason: 'The build cache could not be restored.',
       }
+    case 'done':
     case 'idle':
       return { status: 'done' }
   }
@@ -281,7 +306,12 @@ function previewConversation(
 export function previewConversations(input: {
   readonly now: number
   readonly random: (() => number) | null
-}): Conversation[] {
+}): PreviewChat[] {
   const specs = input.random === null ? EXAMPLES : randomSpecs(input.random)
-  return specs.map((spec, index) => previewConversation(spec, index, input.now))
+  return specs.map((spec, index) => ({
+    conversation: previewConversation(spec, index, input.now),
+    pinned: spec.pinned === true,
+    finishedUnseen: spec.status === 'done',
+    runningSubagentCount: spec.subagents ?? 0,
+  }))
 }

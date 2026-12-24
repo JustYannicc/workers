@@ -16,6 +16,7 @@ import {
   settledSidebarRowLayout,
 } from './offered-items'
 import {
+  PREVIEW_HARNESSES,
   PREVIEW_PROJECTS,
   previewConversations,
   seededPreviewRandom,
@@ -27,17 +28,11 @@ const ids = (layout: SidebarRowLayout, line: SidebarRowLine) =>
 describe('items that are not offered', () => {
   it('are left out of what the editor shows', () => {
     const shown = offeredSidebarRowLayout(DEFAULT_SIDEBAR_ROW_LAYOUT)
-    expect(ids(shown, 'bottom')).toEqual([
-      'spacer',
-      'subagents',
-      'pullRequest',
-      'issues',
-      'agents',
-    ])
+    expect(ids(shown, 'bottom')).toEqual(['spacer', 'subagents', 'agents'])
   })
 
   it('stay in the layout, where they were, when something moves around them', () => {
-    // "Second on the bottom line" is counted without the two before it.
+    // "Second on the bottom line" is counted without the one before it.
     const moved = moveOfferedSidebarRowToken(
       DEFAULT_SIDEBAR_ROW_LAYOUT,
       'time',
@@ -55,6 +50,19 @@ describe('items that are not offered', () => {
       'agents',
     ])
     expect(ids(offeredSidebarRowLayout(moved), 'bottom')[1]).toBe('time')
+  })
+
+  it('keep a layout that names one, though the editor does not show it', () => {
+    const own = resolveSidebarRowLayout({
+      top: ['projectIcon', 'projectName', 'spacer', 'time'],
+      middle: ['title', 'branch:compact'],
+      bottom: ['spacer', 'agents'],
+      hidden: ['environment', 'terminals'],
+    })
+    expect(ids(offeredSidebarRowLayout(own), 'middle')).toEqual(['title'])
+    const moved = moveOfferedSidebarRowToken(own, 'time', 'bottom', 0)
+    expect(moved.middle).toEqual(own.middle)
+    expect(settledSidebarRowLayout(moved)).toBe(moved)
   })
 
   it('do not keep a layout that shows as the default from being it', () => {
@@ -133,12 +141,26 @@ describe('previewConversations', () => {
 
   it('shows every status the first time', () => {
     const chats = previewConversations({ now, random: null })
-    expect(new Set(chats.map((chat) => rowStatus(rowActivity(chat))))).toEqual(
-      new Set(['working', 'waiting', 'input', 'approval', 'failed', null]),
+    const statuses = chats.map(({ conversation, finishedUnseen }) =>
+      rowStatus(rowActivity(conversation, { finishedUnseen })),
     )
-    expect(new Set(chats.map((chat) => chat.id)).size).toBe(chats.length)
+    expect(new Set(statuses)).toEqual(
+      new Set([
+        'working',
+        'waiting',
+        'input',
+        'approval',
+        'failed',
+        'done',
+        null,
+      ]),
+    )
+    const all = chats.map((chat) => chat.conversation)
+    expect(new Set(all.map((chat) => chat.id)).size).toBe(chats.length)
     const projects = PREVIEW_PROJECTS.map((project) => project.id)
-    for (const chat of chats) expect(projects).toContain(chat.projectId)
+    for (const chat of all) expect(projects).toContain(chat.projectId)
+    const harnesses = PREVIEW_HARNESSES.map((harness) => harness.id)
+    for (const chat of all) expect(harnesses).toContain(chat.harness)
   })
 
   it('draws the same mix from the same seed, and another from another', () => {
@@ -146,6 +168,6 @@ describe('previewConversations', () => {
       previewConversations({ now, random: seededPreviewRandom(seed) })
     expect(mix(7)).toEqual(mix(7))
     expect(mix(7)).not.toEqual(mix(8))
-    expect(new Set(mix(7).map((chat) => chat.title)).size).toBe(8)
+    expect(new Set(mix(7).map((chat) => chat.conversation.title)).size).toBe(8)
   })
 })

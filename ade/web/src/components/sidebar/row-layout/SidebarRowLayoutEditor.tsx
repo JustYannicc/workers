@@ -3,11 +3,14 @@
  * 72387102edd). Copyright (c) 2026 T3 Tools Inc., MIT: see ade/NOTICE.
  *
  * Changed for iii: the layout comes from this browser's storage, positions
- * are counted without the items iii does not offer, a drop is announced as
- * one, and the parts are in files of their own.
+ * are counted without the items iii does not offer, and the parts are in files
+ * of their own. Two faults T3 Code has are mended: a drop after scrolling with
+ * the item in hand landed beside the mark, and a drop was announced as put
+ * back. Adding a spacer is announced too, and removing the second one.
  */
 import {
   DndContext,
+  type DragEndEvent,
   type DragMoveEvent,
   DragOverlay,
   type DragStartEvent,
@@ -53,7 +56,7 @@ import {
 } from './offered-items'
 import { RowHeightChoice } from './RowHeightChoice'
 import { ItemChip, itemLabel, Lane } from './RowLayoutLane'
-import { type RenderRow, RowLayoutPreview } from './RowLayoutPreview'
+import { RowLayoutPreview } from './RowLayoutPreview'
 
 const LINE_LABELS: Record<SidebarRowLine, string> = {
   top: 'Top',
@@ -91,11 +94,9 @@ function keyTarget(
 
 export function SidebarRowLayoutEditor({
   sensorRef,
-  renderRow,
 }: {
   /** The drag in progress, for the dialog to cancel when it closes. */
   sensorRef: RefObject<SidebarPointerSensor | null>
-  renderRow: RenderRow
 }) {
   const stored = useSidebarRowLayout()
   const layout = offeredSidebarRowLayout(stored)
@@ -106,10 +107,13 @@ export function SidebarRowLayoutEditor({
   const geometryRef = useRef<DragGeometry | null>(null)
   const releaseRef = useRef<{ x: number; y: number } | null>(null)
   // dnd-kit asks for the announcement after the drop is handled and `dragRef` is empty again.
-  const droppedRef = useRef(false)
+  const outcomeRef = useRef<'Dropped' | 'Removed' | null>(null)
   const rootRef = useRef<HTMLDivElement>(null)
   const focusKeyRef = useRef<string | null>(null)
-  const [announcement, setAnnouncement] = useState('')
+  // Counted, so that the same words twice are two announcements.
+  const [announcement, setAnnouncement] = useState({ text: '', count: 0 })
+  const announce = (text: string) =>
+    setAnnouncement(({ count }) => ({ text, count: count + 1 }))
   const nameOf = (key: string | number) =>
     itemLabel(findSidebarRowToken(layout, String(key))?.token.id ?? 'spacer')
   const targetAt = (key: string, point: { x: number; y: number }) => {
@@ -193,21 +197,28 @@ export function SidebarRowLayoutEditor({
     releaseRef.current = null
     updateDrag(null)
   }
-  const handleDragEnd = () => {
+  const handleDragEnd = ({ activatorEvent }: DragEndEvent) => {
     const current = dragRef.current
     const release = releaseRef.current
+    // The release point is one on screen, where the lanes may have been scrolled since.
+    if (rootRef.current)
+      geometryRef.current = measureGeometry(rootRef.current, activatorEvent)
     const target =
       current && release ? targetAt(current.key, release) : current?.target
-    droppedRef.current = Boolean(current && target)
-    if (current && target)
-      saveLayout(
-        moveOfferedSidebarRowToken(
-          stored,
-          current.key,
-          target.line,
-          target.index,
-        ),
+    outcomeRef.current = null
+    if (current && target) {
+      const next = moveOfferedSidebarRowToken(
+        stored,
+        current.key,
+        target.line,
+        target.index,
       )
+      // A spacer let go over Hidden is gone.
+      outcomeRef.current = findSidebarRowToken(next, current.key)
+        ? 'Dropped'
+        : 'Removed'
+      saveLayout(next)
+    }
     endDrag()
   }
   // A moved item remounts in its new line; its focus goes with it.
@@ -240,13 +251,21 @@ export function SidebarRowLayoutEditor({
       const line = saved[found.line]
       focusKeyRef.current =
         (line[found.index] ?? line[found.index - 1])?.key ?? null
-      setAnnouncement(`Removed ${item}.`)
+      announce(`Removed ${item}.`)
       return
     }
     // Saving renumbers spacers by position, so focus the token now at the moved one's place.
     focusKeyRef.current = saved[target.line][target.index]?.key ?? key
-    setAnnouncement(
+    announce(
       `${item} moved to ${LINE_LABELS[target.line]}, position ${target.index + 1} of ${saved[target.line].length}.`,
+    )
+  }
+  const addSpacer = () => {
+    const { bottom } = saveLayout(
+      insertSidebarRowSpacer(stored, 'bottom', Number.POSITIVE_INFINITY).layout,
+    )
+    announce(
+      `Added ${itemLabel('spacer')} to ${LINE_LABELS.bottom}, position ${bottom.length} of ${bottom.length}.`,
     )
   }
   const draggedToken = drag
@@ -268,8 +287,8 @@ export function SidebarRowLayoutEditor({
           onDragOver: () => undefined,
           onDragMove: () => undefined,
           onDragEnd: ({ active }) =>
-            droppedRef.current
-              ? `Dropped ${nameOf(active.id)}.`
+            outcomeRef.current
+              ? `${outcomeRef.current} ${nameOf(active.id)}.`
               : `Put ${nameOf(active.id)} back.`,
           onDragCancel: ({ active }) => `Put ${nameOf(active.id)} back.`,
         },
@@ -281,27 +300,15 @@ export function SidebarRowLayoutEditor({
     >
       <div ref={rootRef} className="flex min-w-0 flex-col gap-5">
         <div aria-live="polite" className="sr-only">
-          {announcement}
+          <span key={announcement.count}>{announcement.text}</span>
         </div>
-        <RowLayoutPreview layout={stored} renderRow={renderRow} />
+        <RowLayoutPreview layout={stored} />
         <section className="flex flex-col gap-2">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs text-ink-faint">
               Layout · drag items to move them
             </span>
-            <Button
-              size="xs"
-              variant="quiet"
-              onClick={() =>
-                saveLayout(
-                  insertSidebarRowSpacer(
-                    stored,
-                    'bottom',
-                    Number.POSITIVE_INFINITY,
-                  ).layout,
-                )
-              }
-            >
+            <Button size="xs" variant="quiet" onClick={addSpacer}>
               <Plus aria-hidden />
               Spacer
             </Button>
@@ -329,7 +336,8 @@ export function SidebarRowLayoutEditor({
         <p className="-mt-3 text-xs text-ink-faint">
           A chat's status, such as Working or Done, shows in place of its time.
           With the time hidden, the status stays at the end of the top line.
-          Compact rows stay on one line, whatever the layout.
+          Compact rows stay on one line, whatever the layout. Compact and
+          archived rows, and chats under a project, always show the time.
         </p>
         <RowHeightChoice
           same={layout.keepLines.length > 0}

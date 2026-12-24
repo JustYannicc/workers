@@ -2,33 +2,25 @@
  * From T3 Code (apps/web/src/components/settings/SidebarRowLayoutRow.tsx at
  * 72387102edd). Copyright (c) 2026 T3 Tools Inc., MIT: see ade/NOTICE.
  *
- * Changed for iii: the caller draws the row, there is one machine, and a sample cannot
- * be selected.
+ * Changed for iii: there is one machine, and a sample cannot be selected.
  */
 import { RefreshCw } from '@iii-workers/icons'
 import {
   type CSSProperties,
-  Fragment,
-  type ReactNode,
   type SyntheticEvent,
+  useLayoutEffect,
   useRef,
   useState,
 } from 'react'
 import { Button } from '@/components/shadcn/button'
 import { readPageSidebarWidth } from '@/components/ui/PageSidebar'
 import type { SidebarRowLayout } from '@/lib/sidebar-row-layout'
-import type { Conversation } from '@/types/chat'
+import { PreviewRow } from './PreviewRow'
 import {
   previewConversations,
   seededPreviewRandom,
 } from './preview-conversations'
 import '../conversation-tree.css'
-
-/** Draws a chat's row the way the sidebar does, laid out as `layout`. */
-export type RenderRow = (
-  conversation: Conversation,
-  layout: SidebarRowLayout,
-) => ReactNode
 
 const PREVIEW_MIN_WIDTH = 160
 /** The chat list's own, until someone drags its edge (`ChatPanel`). */
@@ -43,18 +35,12 @@ const swallow = (event: SyntheticEvent) => {
 }
 
 /** Sample chats drawn by the sidebar's own row, so the preview cannot drift from the sidebar. */
-export function RowLayoutPreview({
-  layout,
-  renderRow,
-}: {
-  layout: SidebarRowLayout
-  renderRow: RenderRow
-}) {
+export function RowLayoutPreview({ layout }: { layout: SidebarRowLayout }) {
   const [seed, setSeed] = useState<number | null>(null)
   // Starts at the sidebar's own width, so the preview wraps and truncates where the sidebar does.
   const [width, setWidth] = useState(readSidebarWidth)
   const [now] = useState(() => Date.now())
-  const conversations = previewConversations({
+  const chats = previewConversations({
     now,
     random: seed === null ? null : seededPreviewRandom(seed),
   })
@@ -91,10 +77,12 @@ export function RowLayoutPreview({
             onMouseDownCapture={swallow}
             onPointerDownCapture={(event) => event.stopPropagation()}
           >
-            {conversations.map((conversation) => (
-              <Fragment key={conversation.id}>
-                {renderRow(conversation, layout)}
-              </Fragment>
+            {chats.map((chat) => (
+              <PreviewRow
+                key={chat.conversation.id}
+                chat={chat}
+                layout={layout}
+              />
             ))}
           </div>
           <PreviewWidthHandle
@@ -110,6 +98,9 @@ export function RowLayoutPreview({
   )
 }
 
+/** The width a column in the box can have, inside its padding. */
+const roomIn = (box: HTMLElement) => box.clientWidth - 32
+
 /** Drags the preview's right edge like the sidebar's own resize handle; the column is centered,
  *  so it grows by twice the pointer's travel. Arrow keys step it, double-click resets it. */
 function PreviewWidthHandle(props: {
@@ -118,20 +109,35 @@ function PreviewWidthHandle(props: {
   onReset: () => void
 }) {
   const dragRef = useRef<{ x: number; width: number } | null>(null)
+  const handleRef = useRef<HTMLDivElement>(null)
   // The column cannot outgrow the preview box, so neither can the width it is given.
+  const [room, setRoom] = useState(0)
+  useLayoutEffect(() => {
+    const box = handleRef.current?.parentElement?.parentElement
+    if (!box) return
+    const measure = () => setRoom(roomIn(box))
+    measure()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(measure)
+    observer.observe(box)
+    return () => observer.disconnect()
+  }, [])
   const resize = (handle: HTMLElement, width: number) => {
     const box = handle.parentElement?.parentElement
-    const room = box ? box.clientWidth - 32 : Number.POSITIVE_INFINITY
-    props.onWidthChange(Math.min(width, room))
+    if (!box) return
+    setRoom(roomIn(box))
+    props.onWidthChange(Math.min(width, roomIn(box)))
   }
   return (
     // biome-ignore lint/a11y/useSemanticElements: a separator that can be dragged, which <hr> is not.
     <div
+      ref={handleRef}
       role="separator"
       aria-orientation="vertical"
       aria-label="Preview width"
       aria-valuenow={props.width}
       aria-valuemin={PREVIEW_MIN_WIDTH}
+      aria-valuemax={Math.max(room, props.width)}
       tabIndex={0}
       className="absolute inset-y-0 -right-2 w-3 cursor-col-resize touch-none rounded-sm outline-none after:absolute after:inset-y-2 after:left-1/2 after:w-0.5 after:-translate-x-1/2 after:rounded-full after:bg-border hover:after:bg-primary/60 focus-visible:after:bg-primary"
       onPointerDown={(event) => {
