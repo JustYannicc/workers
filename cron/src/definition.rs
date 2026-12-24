@@ -247,7 +247,7 @@ impl Definition {
         else {
             return refuse(
                 codes::INVALID_SCHEDULE,
-                "a schedule needs a name, an expression and a target",
+                "a schedule needs a name, an expression or at, and a target",
             );
         };
         let default_timeout = match target {

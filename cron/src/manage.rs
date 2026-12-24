@@ -18,6 +18,7 @@ use crate::keeper::{
     Ask, ChangeEvent, Keeper, Kept, ON_RUN_FN, ON_SCHEDULE_CHANGED_FN, RunEvent, Started, Written,
 };
 use crate::log::{Asker, Hour, Run, RunStatus, Totals};
+use crate::once::once;
 use crate::reader::{self, SESSION_STAMP};
 use crate::schedules::{self, Origin, Owner, ScheduleRow, Schedules, owner_of, refused};
 use crate::titles;
@@ -38,20 +39,23 @@ pub const GET_DESCRIPTION: &str = "One schedule, as cron::schedules::list has it
      (redacted: true).";
 
 pub const CREATE_DESCRIPTION: &str = "Save a schedule that calls a function, or starts an agent, at the times of a cron expression: \
-     { id?, name, expression, timezone?, target: { function_id, input? } | { agent: { prompt, \
+     { id?, name, expression | at, timezone?, target: { function_id, input? } | { agent: { prompt, \
      model?, profile?, session_id? } }, missed?: 'skip' | 'run_once', overlap?: 'skip' | 'queue', \
      timeout_ms?, max_fires?, expires_at? } -> { schedule, durable }. With id (32 hexadecimal \
      digits in lower case), asking again answers the schedule it made: safe after \
      OUTCOME_UNKNOWN. The expression has 6 fields \
      (sec min hour day month weekday; a 7th year field is accepted) and is read in timezone (an \
-     IANA name, default UTC). It is kept in the state worker and survives restarts; each \
+     IANA name, default UTC). For something that happens once give at instead, such as \
+     '2026-12-31T16:00' on the clock of timezone: it then runs late rather than never (missed \
+     'run_once'). It is kept in the state worker and survives restarts; each \
      scheduled time runs at most once, unless the clock is put back. durable is false when State keeps everything in memory. \
      Check the times first with cron::schedules::preview.";
 
 pub const UPDATE_DESCRIPTION: &str = "Change some fields of a saved schedule: { id, revision?, …the fields of \
      cron::schedules::create } -> { schedule, durable }. max_fires: null and expires_at: null take \
-     the limit away. With revision, it fails with REVISION_CONFLICT when the schedule changed \
-     since it was read.";
+     the limit away. at with an offset needs timezone, and missed stays as it is: send \
+     'run_once' with it for a time that must not be lost. With revision, it fails with \
+     REVISION_CONFLICT when the schedule changed since it was read.";
 
 pub const PAUSE_DESCRIPTION: &str =
     "Stop a saved schedule from firing, and keep it: { id } -> { schedule, durable }.";
@@ -153,17 +157,27 @@ impl<T: serde::de::DeserializeOwned> Sent<T> {
 pub fn create_request(sent: Value) -> Result<CreateRequest, Error> {
     let request: CreateRequest = Sent::<CreateRequest>(sent, std::marker::PhantomData).read()?;
     refuse_unknown(&request.unknown)?;
-    Ok(request)
+    request.timed()
 }
 
 /// An `update` request as the handler reads it.
 pub fn update_request(sent: Value) -> Result<UpdateRequest, Error> {
     let request: UpdateRequest = Sent::<UpdateRequest>(sent, std::marker::PhantomData).read()?;
     refuse_unknown(&request.unknown)?;
-    Ok(request)
+    request.timed()
 }
 
 impl CreateRequest {
+    /// With the expression of the one time it asks for with `at`.
+    fn timed(mut self) -> Result<Self, Error> {
+        if let Some(at) = self.at.take() {
+            set_once(&at, &mut self.expression, &mut self.timezone)?;
+            // Its one fire is all there is to miss.
+            self.missed = self.missed.or(Some(Missed::RunOnce));
+        }
+        Ok(self)
+    }
+
     /// What it asks the keeper for, and who makes it: `caller` names the
     /// calling worker when the request does not.
     pub fn wanted(
@@ -181,7 +195,7 @@ impl CreateRequest {
         };
         let wanted = Wanted {
             name: Some(self.name),
-            expression: Some(self.expression),
+            expression: self.expression,
             timezone: self.timezone,
             target: Some(self.target),
             enabled: self.enabled,
@@ -197,6 +211,25 @@ impl CreateRequest {
 }
 
 impl UpdateRequest {
+    /// As [`CreateRequest::timed`]. What it does about missed fires stays as
+    /// somebody chose it.
+    fn timed(mut self) -> Result<Self, Error> {
+        if let Some(at) = self.at.take() {
+            let named = self.timezone.is_some();
+            set_once(&at, &mut self.expression, &mut self.timezone)?;
+            // It would leave its own for UTC, and a time given later without
+            // an offset would be read on that clock.
+            if !named && self.timezone.is_some() {
+                return Err(refused(
+                    definition::codes::INVALID_SCHEDULE,
+                    "at: say the schedule's timezone too, or leave out the offset: the time is \
+                     then one on the clock of the timezone it has",
+                ));
+            }
+        }
+        Ok(self)
+    }
+
     /// Whether what the schedule calls after it has an authority of its own,
     /// or the one it had.
     fn answers(&self) -> bool {
@@ -226,6 +259,24 @@ impl UpdateRequest {
     }
 }
 
+/// Has a request ask for the one time `at`.
+fn set_once(
+    at: &str,
+    expression: &mut Option<String>,
+    timezone: &mut Option<String>,
+) -> Result<(), Error> {
+    if expression.is_some() {
+        return Err(refused(
+            definition::codes::INVALID_SCHEDULE,
+            "a schedule has an expression or at, not both",
+        ));
+    }
+    let time = once(at, timezone.take())?;
+    *expression = Some(time.expression);
+    *timezone = time.timezone;
+    Ok(())
+}
+
 fn refuse_unknown(unknown: &Unknown) -> Result<(), Error> {
     match unknown.keys().find(|name| !name.starts_with('_')) {
         None => Ok(()),
@@ -253,8 +304,15 @@ pub struct CreateRequest {
     /// What to call it, up to 120 characters.
     pub name: String,
     /// Cron expression (6 fields: sec min hour day month weekday; a 7th year
-    /// field is accepted).
-    pub expression: String,
+    /// field is accepted). Required without `at`.
+    #[serde(default)]
+    pub expression: Option<String>,
+    /// Instead of `expression`: the one time it runs, on the clock of
+    /// `timezone` (`2026-12-31T16:00`) or with its offset
+    /// (`2026-12-31T16:00:00-03:00`; in UTC without a `timezone`). `missed`
+    /// is `run_once` then, unless it is given.
+    #[serde(default)]
+    pub at: Option<String>,
     /// The IANA timezone the expression is read in. Default UTC.
     #[serde(default)]
     pub timezone: Option<String>,
@@ -305,6 +363,11 @@ pub struct UpdateRequest {
     pub name: Option<String>,
     #[serde(default)]
     pub expression: Option<String>,
+    /// Instead of `expression`: the one time it runs, as for `create`, on the
+    /// clock of the timezone it has or is given. One with an offset needs
+    /// `timezone`. `missed` stays as it is.
+    #[serde(default)]
+    pub at: Option<String>,
     #[serde(default)]
     pub timezone: Option<String>,
     #[serde(default)]
@@ -592,6 +655,7 @@ impl Manager {
         let session = calling_agent()?;
         refuse_unanswered(session.as_deref(), request.authority.is_some())?;
         refuse_unknown(&request.unknown)?;
+        let request = request.timed()?;
         let viewer = schedules::viewer(request.viewer_timezone.as_deref())?;
         let id = request.id.clone();
         let (wanted, created_by) = request.wanted(session, caller);
@@ -603,6 +667,7 @@ impl Manager {
         let session = calling_agent()?;
         refuse_unanswered(session.as_deref(), request.answers())?;
         refuse_unknown(&request.unknown)?;
+        let request = request.timed()?;
         let viewer = schedules::viewer(request.viewer_timezone.as_deref())?;
         let (id, revision) = (request.id.clone(), request.revision);
         let written = self
@@ -818,6 +883,63 @@ mod tests {
             session_id: None,
         };
         assert_eq!(given.authority, Some(Some(grant)));
+    }
+
+    #[test]
+    fn one_time_is_an_expression_that_is_not_missed() {
+        let create = |more: Value| {
+            let mut request = json!({ "name": "Call", "target": { "function_id": "acme::call" } });
+            let fields = request.as_object_mut().unwrap();
+            fields.extend(more.as_object().unwrap().clone());
+            create_request(request).map(|request| request.wanted(None, || None).0)
+        };
+        let at = "2026-12-31T16:00";
+        let once = create(json!({ "at": at, "timezone": "America/Sao_Paulo" })).unwrap();
+        assert_eq!(once.expression.as_deref(), Some("0 0 16 31 12 * 2026"));
+        assert_eq!(once.timezone.as_deref(), Some("America/Sao_Paulo"));
+        assert_eq!(once.missed, Some(Missed::RunOnce));
+        let skips = create(json!({ "at": at, "missed": "skip" })).unwrap();
+        assert_eq!(skips.missed, Some(Missed::Skip));
+        // One that repeats is as it was.
+        let daily = create(json!({ "expression": "0 0 9 * * *" })).unwrap();
+        assert_eq!((daily.missed, daily.timezone), (None, None));
+        let both = create(json!({ "at": at, "expression": "0 0 9 * * *" })).unwrap_err();
+        assert!(both.to_string().contains("not both"), "{both}");
+        // Neither, or a time that has passed, is refused with the schedule.
+        let now = chrono::Utc::now();
+        for (times, code) in [
+            (json!({}), "INVALID_SCHEDULE"),
+            (json!({ "at": "2020-12-31T16:00" }), "NO_FUTURE_FIRE"),
+            (json!({ "at": at, "timezone": "Mars" }), "INVALID_TIMEZONE"),
+        ] {
+            let wanted = create(times).unwrap();
+            let refused = definition::Definition::new("s1".into(), wanted, "Acme".into(), now);
+            assert_eq!(refused.unwrap_err().code, code);
+        }
+    }
+
+    #[test]
+    fn a_schedule_moved_to_one_time_keeps_its_timezone() {
+        let update = |more: Value| {
+            let mut request = json!({ "id": "s1" });
+            let fields = request.as_object_mut().unwrap();
+            fields.extend(more.as_object().unwrap().clone());
+            update_request(request).map(|request| request.wanted(None))
+        };
+        let moved = update(json!({ "at": "2026-12-31T16:00" })).unwrap();
+        assert_eq!(moved.expression.as_deref(), Some("0 0 16 31 12 * 2026"));
+        assert_eq!((moved.timezone, moved.missed), (None, None));
+        // One with an offset would move the schedule to UTC unasked.
+        let instant = "2026-12-31T16:00:00-03:00";
+        let unasked = update(json!({ "at": instant })).unwrap_err();
+        assert!(unasked.to_string().contains("timezone"), "{unasked}");
+        let named = update(json!({ "at": instant, "timezone": "Europe/Berlin" })).unwrap();
+        assert_eq!(named.expression.as_deref(), Some("0 0 20 31 12 * 2026"));
+        assert_eq!(named.timezone.as_deref(), Some("Europe/Berlin"));
+        assert!(update(json!({ "at": "soon", "expression": "0 0 9 * * *" })).is_err());
+        assert!(update(json!({ "at": "soon" })).is_err());
+        let renamed = update(json!({ "name": "Call" })).unwrap();
+        assert_eq!((renamed.expression, renamed.timezone), (None, None));
     }
 
     #[test]
