@@ -13,6 +13,16 @@ function render(source: string, language = '') {
 }
 
 describe('CodeBlock', () => {
+  it.each(['constructor', '__proto__', 'toString'])(
+    'draws a fence that calls its language %s',
+    (language) => {
+      const html = renderToStaticMarkup(
+        <CodeBlock code="const a = 1" language={language} />,
+      )
+      expect(html).toContain('const')
+    },
+  )
+
   it('names the language in the header and offers a copy', () => {
     const container = render('cd expense-tracker\nnpm run dev', 'bash')
     const card = container.querySelector('[data-code-block]')

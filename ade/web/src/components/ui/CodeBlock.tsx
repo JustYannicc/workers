@@ -67,9 +67,12 @@ interface CodeBlockProps {
  */
 export function CodeBlock({ code, language, className }: CodeBlockProps) {
   const shell = isShellLanguage(language)
-  const prismLanguage = language
-    ? (LANGUAGE_ALIASES[language] ?? language)
-    : 'text'
+  // The language is whatever the text calls it: `constructor` is a property
+  // of every object, and no name of a language.
+  const prismLanguage =
+    language && !(language in Object.prototype)
+      ? (LANGUAGE_ALIASES[language] ?? language)
+      : 'text'
   const prompts = shell ? shellPromptLines(code) : undefined
   return (
     <div
