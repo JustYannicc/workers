@@ -95,22 +95,19 @@ struct Plan {
     notices: Vec<String>,
 }
 
-/// The ids that decide what the agent asks, as far as anybody knows them.
-/// `modes` can name one of the agent's own: then its `mode` is something else.
+/// The ids that no message sets, as far as anybody knows them: they decide
+/// what the agent asks. `modes` can name one of the agent's own beside them.
 pub(crate) fn mode_ids(
     modes: &Modes,
     live: &AgentCache,
     shared: &AgentCache,
     record: &ChatRecord,
 ) -> BTreeSet<String> {
-    let mut ids: BTreeSet<String> = match modes.own_id() {
-        Some(id) => BTreeSet::from([id.to_string()]),
-        None => (live.known_modes().chain(shared.known_modes()))
-            .chain(PERMISSION_OPTIONS.map(str::to_string))
-            .collect(),
-    };
-    ids.extend(record.picks.iter().cloned());
-    ids
+    (live.known_modes().chain(shared.known_modes()))
+        .chain(record.picks.iter().cloned())
+        .chain(PERMISSION_OPTIONS.map(str::to_string))
+        .chain(modes.own_id().map(str::to_string))
+        .collect()
 }
 
 /// A person set or reset `id` after the turn began: newer than its list.

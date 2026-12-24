@@ -212,14 +212,14 @@ fn options_in(modes: &Modes, cache: Option<&AgentCache>, model: Option<&str>) ->
     let Some(model) = model else {
         return modes.told(cache.chat_options());
     };
-    let mut options = modes.told(cache.in_model(model).chat_options());
+    let mut options = cache.in_model(model).chat_options();
     for option in &mut options {
-        option.current = match option.permission {
+        option.current = match modes.only_in_chat(option) {
             true => cache.reset_value(model, &option.id, true),
             false => cache.default_of(model, &option.id),
         };
     }
-    options
+    modes.told(options)
 }
 
 /// What the options functions answer and `on-changed` carries: the

@@ -170,10 +170,17 @@ impl Modes {
         }
     }
 
-    /// The id of the option that alone says what the agent asks, for an agent
-    /// that keeps it in one of its own.
+    /// The id of the option that says what the agent asks, for an agent that
+    /// keeps it in one of its own.
     pub(crate) fn own_id(&self) -> Option<&'static str> {
         self.option
+    }
+
+    /// True when only the chat's options set `option`, never a message: what
+    /// the agent asks, and any mode. Kiro's `mode` says nothing about that by
+    /// itself, but it names an agent, which can bring tools that run unasked.
+    pub(crate) fn only_in_chat(&self, option: &AgentOption) -> bool {
+        option.permission || self.asks_by(option)
     }
 
     /// `options` with `permission` as it is for this agent.
@@ -185,7 +192,8 @@ impl Modes {
     }
 
     /// True when picking `option` in a chat is picking what the agent asks.
-    /// Where another option says that, the agent's `mode` doesn't.
+    /// Where another option says that, the agent's `mode` doesn't. Before
+    /// [`Modes::told`]: `permission` is as the agent's list has it.
     pub(crate) fn asks_by(&self, option: &AgentOption) -> bool {
         match self.option {
             Some(id) => option.id == id,

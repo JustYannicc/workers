@@ -25,7 +25,11 @@ pub(crate) fn descriptors(entry: &AgentEntry, cache: &AgentCache, model: &str) -
         out.extend(descriptor(&effort, EFFORT, Some("reasoning"), current));
     }
     let mode = cache.mode_id();
-    let mut options = Habits::of(entry).modes.told(own.chat_options());
+    let modes = &Habits::of(entry).modes;
+    let mut options = own.chat_options();
+    for option in &mut options {
+        option.permission = modes.only_in_chat(option);
+    }
     options.sort_by_key(|option| option.permission);
     for option in &options {
         // The agent's own `effort` that is no thought level has no id left.

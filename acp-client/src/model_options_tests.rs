@@ -340,21 +340,17 @@ fn modes(command: &str) -> &'static Modes {
     &Habits::of(&settings.agents["k"]).modes
 }
 
-// Prevents: a message switching on Kiro's Autopilot, which nobody picked in the
-// chat, or being refused one of Kiro's agents, which is no permission.
+// Prevents: a message switching on Kiro's Autopilot, or naming one of Kiro's
+// agents, which can bring tools that run unasked.
 #[test]
-fn an_agents_own_option_is_the_only_one_that_asks() {
+fn an_agents_own_option_is_kept_from_messages_beside_its_mode() {
     let none = AgentCache::new("fp");
-    let ids = |command, picks: &[&str]| {
-        let mut record = chat(None, list(&[]));
-        record.picks = picks.iter().map(|id| id.to_string()).collect();
-        mode_ids(modes(command), &none, &none, &record)
-    };
-    assert_eq!(ids("kiro-cli", &[]), BTreeSet::from(["autopilot".into()]));
-    // One picked in the chat stays one.
-    assert!(ids("kiro-cli", &["mode"]).contains("mode"));
-    let other = ids("other", &[]);
-    assert!(other.contains("mode") && !other.contains("autopilot"));
+    let ids = |command| mode_ids(modes(command), &none, &none, &chat(None, list(&[])));
+    let (kiro, other) = (ids("kiro-cli"), ids("other"));
+    assert!(kiro.contains("autopilot") && !other.contains("autopilot"));
+    for id in PERMISSION_OPTIONS {
+        assert!(kiro.contains(id) && other.contains(id), "{id}");
+    }
 }
 
 // Prevents: a mode by another id, on a model that has it with one value or not

@@ -429,29 +429,38 @@ async fn a_message_does_not_switch_kiros_autopilot_on() {
     }
 }
 
-/// One of Kiro's agents is no permission: a message can name it, and the chat
-/// doesn't ask more for it.
+/// One of Kiro's agents can bring tools that run unasked: only the chat's
+/// options name it. That is no pick of what Kiro asks, so the chat asks no more
+/// for it.
 #[cfg(unix)]
 #[tokio::test]
-async fn a_message_can_name_one_of_kiros_agents() {
+async fn a_message_does_not_name_one_of_kiros_agents() {
     for (form, _) in autopilot_forms() {
         let (_dir, entry) = as_program("kiro-cli");
         let s = boot(kiro(&form), entry, fast_run()).await;
         let list = picked(json!([{"id": "mode", "value": "planner"}]));
-        assert_eq!(run(&s, "t1", list).await["status"], "completed");
+        let failed = run(&s, "t1", list).await;
+        assert_eq!(failed["status"], "failed", "{failed}");
+        let reason = failed["reason"].as_str().unwrap();
+        let why = "Fake's mode is not set with a message:";
+        assert!(reason.starts_with(why), "{reason}");
+        assert!(sets(&s).is_empty());
+        assert!(!s.methods().contains(&"session/prompt".to_string()));
+
+        // The picker offers neither for a message.
+        let models = s.host.invoke(MODELS, json!({})).await.unwrap();
+        let rows = models["models"].as_array().unwrap();
+        let of = rows[0]["option_descriptors"].as_array().unwrap();
+        for id in ["autopilot", "mode"] {
+            let row = of.iter().find(|d| d["id"] == id).unwrap();
+            assert_eq!(row["role"], "mode", "{id}");
+        }
+
+        set(&s, "mode", json!("planner")).await;
+        assert_eq!(run(&s, "t2", json!({})).await["status"], "completed");
         assert_eq!(sets(&s), [(json!("mode"), json!("planner"))]);
         let view = s.host.invoke(GET, json!({"session_id": "s1"})).await;
         assert_eq!(view.unwrap()["asks"], false);
-
-        // The picker is told the same.
-        let models = s.host.invoke(MODELS, json!({})).await.unwrap();
-        let role = |id: &str| {
-            let rows = models["models"].as_array().unwrap();
-            let of = rows[0]["option_descriptors"].as_array().unwrap();
-            of.iter().find(|d| d["id"] == id).unwrap()["role"].clone()
-        };
-        assert_eq!(role("autopilot"), "mode");
-        assert_eq!(role("mode"), Value::Null);
     }
 }
 
