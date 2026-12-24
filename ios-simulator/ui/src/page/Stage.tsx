@@ -34,6 +34,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { type Device, isBooted, runtimeLabel, type SimApi } from '../lib/api'
 import { claimOnPage } from '../overlay/store'
+import { useAgentAtWork, useControl } from './control'
 import { createInputQueue, useLiveScreen } from './live'
 import { MediaPanel } from './Media'
 import { Phone } from './Phone'
@@ -74,6 +75,8 @@ export function Stage({
     () => (booted ? createInputQueue(api, device.udid, setProblem) : null),
     [api, device.udid, booted],
   )
+  const { state: control, kept, driven, take, giveBack } = useControl(api, device, input, setProblem)
+  const agentAtWork = useAgentAtWork(host, api.tenant, device.udid)
   const seq = useRef(0)
   const announce = (text: string, urgency: Announcement['urgency'] = 'polite') =>
     setAnnouncement({ seq: ++seq.current, text, urgency })
@@ -103,7 +106,18 @@ export function Stage({
     }
   }
 
-  const press = (button: string) => input?.run(() => api.button(device.udid, button))
+  const press = (button: string) => driven?.run(() => api.button(device.udid, button))
+  const takeControl = async () => {
+    if (control === 'theirs') {
+      const ok = await confirm({
+        title: 'Take control from somebody else?',
+        description: 'They may be in the middle of typing. Their next touch is refused.',
+        confirmLabel: 'Take over',
+      })
+      if (!ok) return
+    }
+    await act('Take control', take, 'You have control')
+  }
   const remove = async () => {
     const ok = await confirm({
       title: `Delete ${device.name}?`,
@@ -178,6 +192,9 @@ export function Stage({
                 </IconButton>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
+                {booted && control === 'free' ? (
+                  <DropdownMenuItem onSelect={() => void takeControl()}>Take control</DropdownMenuItem>
+                ) : null}
                 {booted ? (
                   <DropdownMenuItem
                     onSelect={() => void act('Shut down', () => api.shutdown(device.udid), `${device.name} shut down`)}
@@ -225,6 +242,37 @@ export function Stage({
         />
       ) : null}
 
+      {control !== 'free' || (booted && agentAtWork) ? (
+        <div className="ios-ui-control" data-state={control} role="status">
+          <span>
+            {control === 'theirs'
+              ? 'Somebody else has control. You can watch.'
+              : control === 'free'
+                ? 'An agent is working here.'
+                : kept
+                  ? 'You have control. Agents wait until you give it back.'
+                  : 'You have control until a minute after your last touch.'}
+          </span>
+          <span className="ios-ui-control-actions">
+            {control === 'mine' && kept ? null : (
+              <Button variant="secondary" size="sm" disabled={busy !== null} onClick={() => void takeControl()}>
+                {control === 'theirs' ? 'Take over' : control === 'mine' ? 'Keep control' : 'Take control'}
+              </Button>
+            )}
+            {control === 'mine' ? (
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={busy !== null}
+                onClick={() => void act('Give back control', giveBack, 'Control given back')}
+              >
+                Give it back
+              </Button>
+            ) : null}
+          </span>
+        </div>
+      ) : null}
+
       <Tabs value={tab} onValueChange={setTab} className="ios-ui-tabs">
         <TabsList variant="line" className="ios-ui-tablist">
           <TabsTrigger value="live" icon={<Smartphone size={16} aria-hidden />}>
@@ -239,10 +287,10 @@ export function Stage({
             <Phone
               screen={screen}
               placeholder={screenError ? `Live view unavailable: ${screenError}` : 'Connecting…'}
-              input={input}
-              onButton={(button, phase) => input?.run(() => api.button(device.udid, button, phase))}
-              onText={(text) => input?.run(() => api.type(device.udid, text))}
-              onKeys={(keys) => input?.run(() => api.key(device.udid, keys))}
+              input={driven}
+              onButton={(button, phase) => driven?.run(() => api.button(device.udid, button, phase))}
+              onText={(text) => driven?.run(() => api.type(device.udid, text))}
+              onKeys={(keys) => driven?.run(() => api.key(device.udid, keys))}
             />
           ) : (
             <EmptyState
