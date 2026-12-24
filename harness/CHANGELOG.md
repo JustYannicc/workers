@@ -17,6 +17,15 @@
   The card closes when its chat is stopped, archived or deleted, or after
   `timeout_min`. Needs a `secrets` worker with `secrets::once::*` and a
   `shell::exec` with `secret_env`.
+- **A private card for a secret.** The card of `harness::ask::secret` shows who
+  asks and in what words, the one command the value is for, its folder and the
+  variable each value goes into. The page gives what is typed straight to the
+  `secrets` worker and tells the harness only that it is saved. The value is for
+  one use, within an hour. The agent isn't shown it. But it can change what the
+  command runs, and the command, or another one the agent runs meanwhile, can
+  show it the value; the card says so. A key of several lines keeps its line
+  breaks, and a known kind of key pasted into the message while the card is open
+  goes into the card. The card is T3 Code's; its notice is in `NOTICE`.
 - **An answer can carry files.** A row of `harness::ask::answer`'s `answers`
   takes `attachments`, the `image` and `file` blocks of a user message; they
   arrive as blocks of the message the answer becomes. A harness worker says

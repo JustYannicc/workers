@@ -1,0 +1,557 @@
+/*! @license Copyright (c) 2026 T3 Tools Inc. MIT License, see harness/NOTICE. */
+
+import { Button, type Host } from '@iii-dev/console-ui'
+import { Check, Lock, Minus } from '@iii-workers/icons'
+import {
+  type FormEvent,
+  Fragment,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react'
+import { flushSync } from 'react-dom'
+import type { AskEntry } from '../../lib/ask'
+import {
+  answerSecretAsk,
+  askingHarness,
+  endsAt,
+  failureText,
+  MAX_VALUE_BYTES,
+  onceState,
+  type SecretAsk,
+  type SecretAskView,
+  type SecretCommand,
+  type SecretTarget,
+  secretOfEntry,
+  secretTarget,
+} from '../../lib/secret-ask'
+import { useAskWatch, useSettlement } from '../use-settlement'
+import { commandSize, commandWords, quoted, unusualWords } from './command-text'
+import {
+  chatOf,
+  SecretRequestAlert,
+  SecretRequestBody,
+  SecretRequestField,
+  SecretRequestFrame,
+  SecretRequestHeader,
+  SecretRequestReason,
+  useSecretRequestPasteTarget,
+} from './SecretRequestParts'
+import { NOT_SAVED, type OverState, saveForOnce } from './save'
+import {
+  type SecretRequestInput,
+  secretRequestAnswerInput,
+  secretRequestInputs,
+  secretRequestValue,
+} from './secretRequest'
+import { TimeLeft } from './TimeLeft'
+
+/** Why the card can't take a value now, or `null` when it can. */
+type Blocked = 'loading' | 'no-store' | 'no-answer' | 'no-reader' | null
+
+/** What a closed entry says, or `null` while it still takes an answer. */
+function closedLabel(entry: AskEntry | null): string | null {
+  switch (entry?.state) {
+    case undefined:
+      return 'closed'
+    case 'open':
+    case 'answering':
+      return null
+    case 'answered':
+      return 'saved for this command, once'
+    case 'dismissed':
+      return 'declined'
+    case 'expired':
+      return 'not answered in time'
+    case 'withdrawn':
+      return entry?.withdraw?.reason === 'expired' ? 'not answered in time' : 'closed'
+  }
+}
+
+function useConnected(host: Host): boolean {
+  const [connected, setConnected] = useState(true)
+  useEffect(() => host.iii.addConnectionStateListener((state) => setConnected(state === 'connected')), [host])
+  return connected
+}
+
+export function SecretRequestCard(props: { readonly host: Host; readonly view: SecretAskView }) {
+  const { host, view } = props
+  const { entry, readFailed, read, acceptEntry } = useSettlement(host, view.sessionId, view.questionId)
+  const item = secretOfEntry(entry)
+  const connected = useConnected(host)
+  const card = useRef<HTMLDivElement>(null)
+  /** The card stands in a copy of the chat that asked. */
+  const [inCopy, setInCopy] = useState(false)
+  const [saved, setSaved] = useState(false)
+  const [over, setOver] = useState<OverState | null>(null)
+  const [note, setNote] = useState('')
+  /** Whether the form holds text, never which. */
+  const [typed, setTyped] = useState(false)
+  const [blocked, setBlocked] = useState<Blocked>('loading')
+  /** What the harness answered for this card, and when its time is up here. */
+  const [target, setTarget] = useState<(SecretTarget & { until?: number }) | null>(null)
+  const [targetFailed, setTargetFailed] = useState(false)
+
+  useLayoutEffect(() => {
+    const chat = chatOf(card.current)?.getAttribute('data-chat-session-id')
+    setInCopy(chat != null && chat !== view.sessionId)
+  }, [view.sessionId])
+
+  const closed = entry === undefined ? null : closedLabel(entry)
+  const answering = entry?.state === 'answering'
+  useAskWatch(host, view, closed === null, read)
+
+  const requestId = target?.requestId
+  const noReader = target?.reader === null
+  const checks = useRef(0)
+  const check = useCallback(async () => {
+    if (requestId === undefined) return
+    const mine = ++checks.current
+    try {
+      const state = await onceState(host.iii, requestId)
+      if (mine !== checks.current) return
+      // Saved before a reload or in another window, and the harness not told.
+      if (state === 'saved' || state === 'used') setSaved(true)
+      else if (state === 'expired' || state === 'forgotten') setOver(state)
+      setBlocked(state === null ? 'no-store' : noReader ? 'no-reader' : null)
+    } catch {
+      if (mine === checks.current) setBlocked((current) => (current === null ? null : 'no-answer'))
+    }
+  }, [host, requestId, noReader])
+  const checking = connected && entry != null && closed === null && !answering && !inCopy && over === null && !saved
+  useEffect(() => {
+    if (!checking) return
+    void check()
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void check()
+    }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      checks.current += 1
+      document.removeEventListener('visibilitychange', onVisible)
+    }
+  }, [checking, check])
+
+  const { questionId, sessionId, turnId } = view
+  const askedAt = entry?.asked_at
+  const loading = checking && item !== null && target === null && !targetFailed
+  useEffect(() => {
+    if (!loading) return
+    let live = true
+    secretTarget(host.iii, { questionId, sessionId, turnId }).then(
+      (next) => {
+        if (live) setTarget({ ...next, until: endsAt(next.expiresAt, askedAt, Date.now()) })
+      },
+      () => {
+        if (!live) return
+        setTargetFailed(true)
+        void read()
+      },
+    )
+    return () => {
+      live = false
+    }
+  }, [loading, host, questionId, sessionId, turnId, askedAt, read])
+
+  // Saved: the harness hears it, again and again while the card is there.
+  const telling = saved && entry != null && closed === null && !answering && !inCopy
+  useEffect(() => {
+    if (!telling || !connected) return
+    let live = true
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let wait = 2000
+    const tell = async () => {
+      try {
+        const next = await answerSecretAsk(host.iii, { questionId, sessionId, turnId }, true)
+        if (live && isEntry(next)) return acceptEntry(next)
+      } catch {
+        // Refused or lost: the entry says which.
+      }
+      if (!live) return
+      await read()
+      if (!live) return
+      timer = setTimeout(() => void tell(), wait)
+      wait = Math.min(wait * 2, 15_000)
+    }
+    void tell()
+    return () => {
+      live = false
+      clearTimeout(timer)
+    }
+  }, [telling, connected, host, questionId, sessionId, turnId, acceptEntry, read])
+
+  const said = note || (typed ? NOT_SAVED : '')
+  let content: ReactNode
+  if (closed !== null) {
+    const answered = entry?.state === 'answered'
+    const first = answered && typed && !note ? `Already answered. ${NOT_SAVED}` : said
+    content = <Line icon={answered ? Check : Minus} label={item?.label} text={closed} note={first} />
+  } else if (inCopy) {
+    content = <Line icon={Lock} label={item?.label} text="answer it in the chat that asked" />
+  } else if (entry === undefined) {
+    content = (
+      <Line
+        icon={Lock}
+        label={item?.label}
+        text={readFailed ? 'could not be loaded' : 'loading…'}
+        action={readFailed ? { label: 'Try again', run: () => void read() } : undefined}
+      />
+    )
+  } else if (item === null) {
+    content = <Line icon={Lock} text="can't be shown here. Reload the page, or update the console." />
+  } else if (saved || answering) {
+    content = <Line icon={Check} label={item.label} text={`${saved ? 'saved, ' : ''}telling the agent…`} note={said} />
+  } else if (over !== null) {
+    const text = over === 'expired' ? 'not answered in time' : 'closed'
+    content = <Line icon={Minus} label={item.label} text={text} note={said} />
+  } else if (targetFailed) {
+    const action = { label: 'Try again', run: () => setTargetFailed(false) }
+    content = <Line icon={Lock} label={item.label} text="its command could not be loaded" action={action} />
+  } else {
+    content = (
+      <PendingSecretRequestForm
+        host={host}
+        view={view}
+        item={item}
+        target={target}
+        blocked={blocked}
+        connected={connected}
+        onRetry={() => {
+          if (!noReader) return void check()
+          // Which worker runs commands is the harness's to say, once more.
+          setBlocked('loading')
+          setTarget(null)
+        }}
+        onTyped={setTyped}
+        onSaved={(why) => {
+          setNote(why ?? '')
+          setTyped(false)
+          setSaved(true)
+        }}
+        onDeclined={(next) => {
+          setTyped(false)
+          if (isEntry(next)) acceptEntry(next)
+          else void read()
+        }}
+        onOver={(state) => {
+          setOver(state)
+          void read()
+        }}
+        onDoubt={() => void read()}
+      />
+    )
+  }
+  return <div ref={card}>{content}</div>
+}
+
+function isEntry(value: unknown): value is AskEntry {
+  return typeof value === 'object' && value !== null && typeof (value as { state?: unknown }).state === 'string'
+}
+
+function Line(props: {
+  readonly icon: typeof Check
+  readonly label?: string
+  readonly text: string
+  readonly note?: string
+  readonly action?: { label: string; run: () => void }
+}) {
+  const Icon = props.icon
+  return (
+    <div className="harness-ui-secret-line">
+      <Icon size={16} aria-hidden className="harness-ui-secret-line-icon" />
+      <p role="status">
+        {props.label ?? 'Secret'} · {props.text}
+        {props.note ? `${/[.…]$/.test(props.text) ? '' : '.'} ${props.note}` : ''}
+      </p>
+      {props.action ? (
+        <Button type="button" size="sm" variant="ghost" onClick={props.action.run}>
+          {props.action.label}
+        </Button>
+      ) : null}
+    </div>
+  )
+}
+
+const BLOCKED_TEXT = {
+  'no-store': failureText('function_not_found'),
+  'no-answer': 'No answer from the secrets worker.',
+  'no-reader': 'No worker here runs commands with a secret.',
+} as const
+
+function PendingSecretRequestForm(props: {
+  readonly host: Host
+  readonly view: SecretAskView
+  readonly item: SecretAsk
+  /** `null` while it is loading. */
+  readonly target: (SecretTarget & { until?: number }) | null
+  readonly blocked: Blocked
+  readonly connected: boolean
+  readonly onRetry: () => void
+  readonly onTyped: (typed: boolean) => void
+  readonly onSaved: (note?: string) => void
+  readonly onDeclined: (entry: unknown) => void
+  readonly onOver: (state: OverState) => void
+  /** Something was refused or lost: the entry may have moved on. */
+  readonly onDoubt: () => void
+}) {
+  const { item, target, blocked, connected } = props
+  const until = target?.until
+  const { iii } = props.host
+  const formId = useId()
+  const askerId = useId()
+  const reasonId = useId()
+  const commandId = useId()
+  const goesToId = useId()
+  const errorId = useId()
+  const inputs = secretRequestInputs(item)
+  // A lone field is labelled by what the card asks for, unless it has a label of its own.
+  const multiple = item.fields.length > 1 || item.fields[0].label !== item.label || item.fields[0].optional
+  const [values, setValues] = useState<Readonly<Record<string, string>>>({})
+  const [submitting, setSubmitting] = useState('')
+  const [error, setError] = useState<string | null>(null)
+  // New fields for each try: hidden again, and with nothing to undo.
+  const [round, setRound] = useState(0)
+  // Enter and click can both submit before a render.
+  const inFlight = useRef(false)
+  const triedBefore = useRef(false)
+  const alive = useRef(false)
+  useEffect(() => {
+    alive.current = true
+    return () => {
+      alive.current = false
+    }
+  }, [])
+
+  const { sessionId } = props.view
+  const [asker, setAsker] = useState('The agent')
+  useEffect(() => {
+    let live = true
+    void askingHarness(iii, sessionId).then((next) => {
+      if (live && next !== null) setAsker(next)
+    })
+    return () => {
+      live = false
+    }
+  }, [iii, sessionId])
+
+  const inputId = (index: number) => `${formId}-${index}`
+  const answer = secretRequestAnswerInput(item, values)
+  const tooLong = inputs.find(
+    (input) => new TextEncoder().encode(secretRequestValue(values, input.key)).length > MAX_VALUE_BYTES,
+  )
+  const alert =
+    blocked !== null && blocked !== 'loading'
+      ? BLOCKED_TEXT[blocked]
+      : tooLong
+        ? `${tooLong.label} is over 64 KB, so it can't be saved.`
+        : error
+  const describedBy = [askerId, reasonId, commandId, goesToId, ...(alert === null ? [] : [errorId])].join(' ')
+  const canSave = connected && blocked === null && answer !== null && !tooLong
+
+  const change = (next: Readonly<Record<string, string>>) => {
+    setError(null)
+    setValues(next)
+    props.onTyped(Object.values(next).some((value) => value !== ''))
+  }
+
+  const formRef = useRef<HTMLFormElement>(null)
+  const focusInput = (index: number) => formRef.current?.ownerDocument.getElementById(inputId(index))?.focus()
+  useSecretRequestPasteTarget(formRef, (value) => {
+    if (inFlight.current || blocked !== null) return false
+    const index = inputs.findIndex((input) => input.secret && !secretRequestValue(values, input.key).trim())
+    const input = inputs[index]
+    if (!input) return false
+    flushSync(() => change({ ...values, [input.key]: value }))
+    focusInput(index)
+    return true
+  })
+
+  /** Runs one try with the fields empty, and puts the text back unless it is `done`. */
+  const attempt = async (doing: string, run: () => Promise<{ done: true } | { done: false; text: string }>) => {
+    if (inFlight.current) return
+    if (until !== undefined && Date.now() >= until) return props.onOver('expired')
+    inFlight.current = true
+    // A password field that leaves the page with text in it can prompt to save a login,
+    // so the card is emptied before it closes; a failed answer puts the values back.
+    const typed = values
+    setSubmitting(doing)
+    setError(null)
+    setValues({})
+    setRound((current) => current + 1)
+    const result = await run()
+    inFlight.current = false
+    if (!alive.current) return
+    if (result.done) return setSubmitting('')
+    const active = formRef.current?.ownerDocument.activeElement
+    flushSync(() => {
+      setSubmitting('')
+      setValues(typed)
+      setError(result.text)
+    })
+    // The caret comes back too, unless the person went on elsewhere meanwhile.
+    if (active == null || active === active.ownerDocument.body || formRef.current?.contains(active)) focusInput(0)
+  }
+
+  const onSubmit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (!canSave || answer === null || target === null) return
+    void attempt('Saving…', async () => {
+      const result = await saveForOnce(iii, target, answer, {
+        open: () => alive.current,
+        unsure: () => setSubmitting('Not sure it arrived. Asking the secrets worker…'),
+        triedBefore: triedBefore.current,
+      })
+      switch (result.kind) {
+        case 'saved':
+          props.onSaved(result.note)
+          return { done: true }
+        case 'over':
+          props.onOver(result.state)
+          return { done: true }
+        case 'left':
+          return { done: true }
+        case 'failed':
+          if (result.unsure) triedBefore.current = true
+          props.onDoubt()
+          return { done: false, text: result.text }
+      }
+    })
+  }
+
+  const decline = () =>
+    void attempt('Telling the agent…', async () => {
+      try {
+        props.onDeclined(await answerSecretAsk(iii, props.view, false))
+        return { done: true }
+      } catch {
+        props.onDoubt()
+        return { done: false, text: "The agent couldn't be told. Try again." }
+      }
+    })
+
+  const busy = submitting !== ''
+  const field = (input: SecretRequestInput, index: number) => (
+    <SecretRequestField
+      key={`${round}:${input.key}`}
+      id={inputId(index)}
+      input={input}
+      label={multiple ? input.label : undefined}
+      value={secretRequestValue(values, input.key)}
+      disabled={busy}
+      invalid={error !== null}
+      describedBy={describedBy}
+      onChange={(value) => change({ ...values, [input.key]: value })}
+    />
+  )
+
+  return (
+    <SecretRequestFrame
+      ref={formRef}
+      aria-label={`${asker} asks for a secret`}
+      aria-busy={busy || undefined}
+      onSubmit={onSubmit}
+      // On click, not pointerdown: the mousedown that follows a pointerdown
+      // moves focus back off the input. A click that ends a text selection
+      // leaves it alone so the reason can still be copied.
+      onClick={(event) => {
+        if (!(event.target instanceof Element) || !event.currentTarget.contains(event.target)) return
+        if (event.target.closest('input, textarea, button, label, a, pre')) return
+        const ownerDocument = event.currentTarget.ownerDocument
+        if (ownerDocument.defaultView?.getSelection()?.isCollapsed === false) return
+        const empty = inputs.findIndex((input) => !secretRequestValue(values, input.key).trim())
+        focusInput(Math.max(empty, 0))
+      }}
+    >
+      <SecretRequestHeader id={askerId} asker={asker}>
+        {until === undefined ? null : <TimeLeft until={until} onOver={() => props.onOver('expired')} />}
+      </SecretRequestHeader>
+      <SecretRequestBody>
+        <SecretRequestReason
+          id={reasonId}
+          item={item}
+          labelFor={multiple || blocked !== null ? undefined : inputId(0)}
+        />
+        <CommandBlock id={commandId} command={target?.command} />
+        {/* The hour is `ONCE_SECONDS`. Both halves stand for every command: none is known to be safe. */}
+        <p id={goesToId} className="harness-ui-secret-terms">
+          Goes to this command, once, within the next hour. The agent isn't shown it. But it can change what this
+          command runs, and this command, or another one it runs meanwhile, can show it the value.
+        </p>
+        {blocked === null ? <div className="harness-ui-secret-inputs">{inputs.map(field)}</div> : null}
+        {alert === null ? null : <SecretRequestAlert id={errorId}>{alert}</SecretRequestAlert>}
+        <div className="harness-ui-secret-foot">
+          <p role="status" className="harness-ui-secret-note">
+            {submitting || (connected ? '' : 'Not connected. You can save once it is again.')}
+          </p>
+          {/* One group, so a narrow pane wraps the buttons together. */}
+          <div className="harness-ui-secret-buttons">
+            <Button type="button" size="sm" variant="ghost" disabled={busy || !connected} onClick={decline}>
+              Not now
+            </Button>
+            {blocked === 'loading' ? null : blocked !== null ? (
+              <Button type="button" size="sm" variant="secondary" disabled={!connected} onClick={props.onRetry}>
+                Try again
+              </Button>
+            ) : (
+              <Button type="submit" size="sm" variant="primary" disabled={busy || !canSave}>
+                Save
+              </Button>
+            )}
+          </div>
+        </div>
+      </SecretRequestBody>
+    </SecretRequestFrame>
+  )
+}
+
+/** What the person says yes to: all of it shows, whatever is in it. Each word
+ *  stands on its own, so that none turns the order of the others around. */
+function CommandBlock({ id, command }: { id: string; command: SecretCommand | undefined }) {
+  if (command === undefined) {
+    return (
+      <div id={id} className="harness-ui-secret-command">
+        <p role="status" className="harness-ui-secret-note">
+          Loading the command…
+        </p>
+      </div>
+    )
+  }
+  const size = commandSize(command)
+  const unusual = unusualWords(command)
+  return (
+    <div id={id} className="harness-ui-secret-command">
+      {size === null ? null : <p className="harness-ui-secret-note">{size}</p>}
+      <pre>
+        <code>
+          {commandWords(command).map((word, index) => (
+            <Fragment key={`${index}:${word}`}>
+              {index === 0 ? '' : ' '}
+              <bdi>{word}</bdi>
+            </Fragment>
+          ))}
+        </code>
+      </pre>
+      <p className="harness-ui-secret-note">
+        in{' '}
+        <code>
+          <bdi>{quoted(command.cwd)}</bdi>
+        </code>
+      </p>
+      {unusual.length === 0 ? null : (
+        <p className="harness-ui-secret-unusual">
+          Unusual characters in:{' '}
+          {unusual.map((word, index) => (
+            <Fragment key={word}>
+              {index === 0 ? '' : ', '}
+              <bdi>{word}</bdi>
+            </Fragment>
+          ))}
+        </p>
+      )}
+    </div>
+  )
+}

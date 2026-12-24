@@ -11,14 +11,13 @@ import {
 } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { Check } from '@iii-workers/icons'
-import { type FocusEvent, type FormEvent, Fragment, useCallback, useEffect, useId, useRef, useState } from 'react'
+import { type FocusEvent, type FormEvent, Fragment, useEffect, useId, useRef, useState } from 'react'
 import {
   askCardState,
   DETAIL_FOLD_CHARS,
   detailLines,
   type AskEntry,
   mayDismiss,
-  readAskEntry,
   recommendedSelection,
   structuredAnswers,
   type AskOutcome,
@@ -28,62 +27,15 @@ import {
   formatAnswer,
   parseAsk,
   type SendPhase,
-  settlementsOf,
   splitQuestion,
-  watchAskSession,
 } from '../lib/ask'
+import { parseSecretView, SECRET_ASK_ID } from '../lib/secret-ask'
+import { SecretRequestCard } from './secret/SecretRequestCard'
+import { useAskWatch, useSettlement } from './use-settlement'
 
 const ASK_ID = 'harness::ask'
-const SETTLEMENTS_ID = 'harness::ask::settlements'
-const CALL_TIMEOUT_MS = 5000
 /** A lost reply gives the card back after this; the harness knows if the answer counted. */
 const ANSWER_TIMEOUT_MS = 30_000
-
-function useSettlement(host: Host, sessionId: string, questionId: string) {
-  const [settlement, setSettlement] = useState<AskOutcome | undefined>(undefined)
-  const [entry, setEntry] = useState<AskEntry | null | undefined>(undefined)
-  const [readFailed, setReadFailed] = useState(false)
-  const latest = useRef(0)
-
-  const read = useCallback(async () => {
-    const request = ++latest.current
-    try {
-      const next = await readAskEntry(host.iii, sessionId, questionId)
-      const legacy =
-        next === null
-          ? settlementsOf(
-              await host.iii.call(SETTLEMENTS_ID, { session_id: sessionId }, { timeoutMs: CALL_TIMEOUT_MS }),
-            )
-          : undefined
-      if (request !== latest.current) return
-      setEntry((previous) => next ?? previous ?? null)
-      setReadFailed(false)
-      if (legacy?.has(questionId)) setSettlement(legacy.get(questionId))
-    } catch {
-      if (request === latest.current) setReadFailed(true)
-    }
-  }, [host, sessionId, questionId])
-
-  const acceptEntry = useCallback((next: AskEntry) => {
-    latest.current += 1
-    setEntry(next)
-    setReadFailed(false)
-  }, [])
-
-  useEffect(() => {
-    void read()
-    const onVisibility = () => {
-      if (document.visibilityState === 'visible') void read()
-    }
-    document.addEventListener('visibilitychange', onVisibility)
-    return () => {
-      latest.current += 1
-      document.removeEventListener('visibilitychange', onVisibility)
-    }
-  }, [read])
-
-  return { settlement, entry, readFailed, read, acceptEntry }
-}
 
 /**
  * Where a question starts: "Question 2 of 3 · Header · kind" over the
@@ -457,14 +409,7 @@ function AskCard({ host, view }: { host: Host; view: AskView }) {
       skipped: answer.skipped,
     }))
 
-  // While the card is open, every change to its session re-reads it: a
-  // settlement written anywhere (another tab answered) closes the card. One
-  // scope per mounted card, so the same card in two panes keeps two handlers.
-  const [watchScope] = useState(() => `${view.questionId}-${Math.random().toString(36).slice(2, 10)}`)
-  useEffect(() => {
-    if (settled) return
-    return watchAskSession(host.iii, view.sessionId, watchScope, () => void recheckSettlement())
-  }, [host, view.sessionId, watchScope, settled, recheckSettlement])
+  useAskWatch(host, view, !settled, recheckSettlement)
 
   const update = (index: number, next: AskSelection) =>
     setSelections((previous) => previous.map((entry, i) => (i === index ? next : entry)))
@@ -635,12 +580,14 @@ function answeredBy(by: { channel: string; user?: string }): string {
 
 export function createAskRenderer(host: Host): FunctionCallRenderer {
   const render = (message: FunctionCallMessage) => {
+    const secret = parseSecretView(message)
+    if (secret) return <SecretRequestCard key={`${secret.sessionId}/${secret.questionId}`} host={host} view={secret} />
     const view = parseAsk(message)
     return view ? <AskCard key={`${view.sessionId}/${view.questionId}`} host={host} view={view} /> : null
   }
   return {
     id: 'harness/page.js#ask',
-    isMatch: (functionId) => functionId === ASK_ID,
+    isMatch: (functionId) => functionId === ASK_ID || functionId === SECRET_ASK_ID,
     metadata: { display: true },
     tryRender: render,
     tryRenderDisplay: render,

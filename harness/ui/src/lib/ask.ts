@@ -287,6 +287,12 @@ export interface AskEntry {
   about?: AskView['about']
   by?: { channel: string; user?: string }
   outcome?: string
+  /** Epoch milliseconds, by the harness's clock. */
+  asked_at?: number
+  /** The card object of a private card (`secret-ask.ts`). */
+  secret?: unknown
+  /** Why a withdrawn card was withdrawn, when that is known. */
+  withdraw?: { reason?: string }
 }
 
 /** `null` only after a complete, successful list without the question. */
