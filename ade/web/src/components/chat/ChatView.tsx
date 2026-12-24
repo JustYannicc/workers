@@ -127,12 +127,7 @@ import {
 } from '@/lib/chat-aside'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
 import { handoffMessage, summarizeForHandoff } from '@/lib/chat-handoff'
-import {
-  type CreatedWorktree,
-  worktreeForNewChat,
-  worktreeNotice,
-  worktreeTaken,
-} from '@/lib/chat-worktree'
+import { type ChatStart, startNewChat } from '@/lib/chat-worktree'
 import { ACCOUNT_ROW_LABEL, globalRefusal } from '@/lib/claude-accounts-words'
 import { claimDraftSend, requestComposerFocus } from '@/lib/composer-insert'
 import {
@@ -188,7 +183,12 @@ import {
   parseCompactCommand,
   slashChip,
 } from '@/lib/slash-commands'
-import { loadLastModel, saveNewChatNoProject } from '@/lib/storage'
+import {
+  loadLastModel,
+  loadNewChatDraft,
+  saveNewChatDraft,
+  saveNewChatNoProject,
+} from '@/lib/storage'
 import { onThinkingLevelChangeRequest } from '@/lib/thinking-level-request'
 import {
   CHAT_FOCUS_DROP_GRACE_MS,
@@ -2743,11 +2743,11 @@ export function ChatView({
 
       // Before the session exists: a failure keeps the draft, and nothing
       // runs in the person's own checkout instead.
-      let worktree: CreatedWorktree | null = null
-      if (workingDirEnabled && conversation.draft) {
+      let start: ChatStart | null = null
+      if (!readOnly && backend.id === 'real' && conversation.draft) {
         setWorkingDirResolving(true)
         try {
-          worktree = await worktreeForNewChat({
+          const starting = startNewChat({
             id: conversationId,
             draft: conversation.draft,
             parentId: conversation.parentId,
@@ -2755,6 +2755,11 @@ export function ChatView({
             workingDir: conversation.workingDir,
             keepFolder: conversation.keepFolder,
           })
+          // The composer has let go of the text by the next tick, and a fetch
+          // can take a while: a reload in between finds it again.
+          await Promise.resolve()
+          saveNewChatDraft(payload.text)
+          start = await starting
         } catch (err) {
           restoreDraft(payload)
           onAppendMessage(
@@ -2768,14 +2773,20 @@ export function ChatView({
         } finally {
           setWorkingDirResolving(false)
         }
-        if (stopped()) return
       }
+      const worktree = start?.worktree
 
       // Materialise draft conversations in session-manager before the first
       // write (no-op for existing sessions and mock backends).
       if (backend.id === 'real' && ensureSession) {
         try {
-          await ensureSession(conversationId, payload.text)
+          await ensureSession(
+            conversationId,
+            payload.text,
+            worktree
+              ? { workingDir: worktree.folder, projectId: start?.projectId }
+              : undefined,
+          )
         } catch (err) {
           // Nothing was sent: the text goes back into the composer (and into
           // the new chat's saved draft) rather than being lost with the error.
@@ -2791,18 +2802,18 @@ export function ChatView({
         }
       }
 
-      if (worktree) {
-        worktreeTaken(conversationId)
-        workingDirRef.current = worktree.folder
-        onUpdateWorkingDir(conversationId, worktree.folder, { remember: false })
-        onAppendMessage(
-          conversationId,
-          makeSystemNotice(worktreeNotice(worktree)),
-        )
-      }
+      // Kept above for a reload only: the session has the message now.
+      if (start && loadNewChatDraft() === payload.text) saveNewChatDraft('')
+      if (worktree) workingDirRef.current = worktree.folder
+      if (start?.notice)
+        onAppendMessage(conversationId, makeSystemNotice(start.notice))
 
       let workingDirForSend = worktree?.folder ?? conversation.workingDir
-      if (workingDirEnabled && workingDirForSend) {
+      if (worktree) {
+        // Just made, so nothing to check; and the check answers with the
+        // folder of the last render, which is the person's own checkout.
+        void syncEditorWorkspace(worktree.folder)
+      } else if (workingDirEnabled && workingDirForSend) {
         const reconciled = await reconcileWorkingDir(workingDirForSend)
         if (reconciled === undefined) {
           // A sub-agent's folder is gone: nothing is sent, the text goes
@@ -3585,7 +3596,7 @@ export function ChatView({
       conversation.parentId,
       conversation.projectId,
       conversation.keepFolder,
-      onUpdateWorkingDir,
+      readOnly,
       effectiveModel,
       thinkingLevel,
       sendSpeed,

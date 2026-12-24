@@ -17,8 +17,11 @@ import {
   listProjects,
   projectOf,
 } from '@/lib/backend/projects'
-import { getChatCapabilities } from '@/lib/chat-capabilities'
-import { functionRegistered } from '@/lib/function-presence'
+import {
+  getChatCapabilities,
+  refreshChatCapabilities,
+} from '@/lib/chat-capabilities'
+import { errText } from '@/lib/errors'
 import { getIiiClient } from '@/lib/iii-client'
 import type { Conversation } from '@/types/chat'
 
@@ -27,8 +30,8 @@ export const WORKTREE_CREATE_FUNCTION_ID = 'shell::worktree::create'
 /** Outwaits the worker's own limits for a fetch and a checkout. */
 const CREATE_TIMEOUT_MS = 660_000
 
-/** The IDE worker's code for a folder in no git repository. */
-const NOT_A_REPOSITORY = 'S223'
+/** The IDE worker's code for a folder it can make no worktree of. */
+const NO_WORKTREE = 'S223'
 
 export interface GlobalWorktrees {
   newChats: boolean
@@ -121,76 +124,110 @@ export interface CreatedWorktree {
   note?: string
 }
 
-function codeOf(err: unknown): unknown {
-  return record(err)?.code
+/** Where a new chat starts working. */
+export interface ChatStart {
+  /** Its own worktree; null when it works in the folder it was given. */
+  worktree: CreatedWorktree | null
+  /** The project it belongs to: a worktree lies outside the project's folder. */
+  projectId?: string
+  /** What the person should read before the agent begins. */
+  notice?: string
 }
 
-/**
- * Make the worktree for a chat that starts in `dir`. Null when `dir` is in no
- * git repository, or the IDE worker is older than the function: such a chat
- * starts in the folder itself. Any other failure throws, because the person
- * expects their checkout to be left alone.
- */
-export async function createChatWorktree(
+/** Whether the IDE worker can make worktrees. The function is internal. */
+async function canMakeWorktrees(): Promise<boolean> {
+  const client = await getIiiClient()
+  const answer = await client.call<{ functions?: { function_id?: unknown }[] }>(
+    'engine::functions::list',
+    { prefix: WORKTREE_CREATE_FUNCTION_ID, include_internal: true },
+  )
+  return (answer?.functions ?? []).some(
+    (row) => row.function_id === WORKTREE_CREATE_FUNCTION_ID,
+  )
+}
+
+const inFolder = (why: string) =>
+  `this chat works in the folder itself, without a worktree: ${why}.`
+
+/** Make the worktree. Only "none can be made here" is an answer; any other
+    failure throws, so that nothing runs in the person's own checkout. */
+async function start(
   dir: string,
-  start: WorktreeStart,
-): Promise<CreatedWorktree | null> {
-  if (!(await functionRegistered(WORKTREE_CREATE_FUNCTION_ID))) return null
+  how: WorktreeStart,
+): Promise<Pick<ChatStart, 'worktree' | 'notice'>> {
+  if (!(await canMakeWorktrees())) {
+    return {
+      worktree: null,
+      notice: inFolder('the IDE worker is missing or too old to make one'),
+    }
+  }
   const client = await getIiiClient()
   try {
-    return await client.call<CreatedWorktree>(
+    const worktree = await client.call<CreatedWorktree>(
       WORKTREE_CREATE_FUNCTION_ID,
       {
         path: dir,
-        from_remote: start.fromRemote,
-        ...(start.base ? { base: start.base } : {}),
+        from_remote: how.fromRemote,
+        ...(how.base ? { base: how.base } : {}),
       },
       { timeoutMs: CREATE_TIMEOUT_MS },
     )
+    return { worktree, notice: worktreeNotice(worktree) }
   } catch (err) {
-    if (codeOf(err) === NOT_A_REPOSITORY) return null
-    throw err
+    if (record(err)?.code !== NO_WORKTREE) throw err
+    const why = errText(err)
+    // A plain folder never had a worktree to miss.
+    return why.includes('not in a git repository')
+      ? { worktree: null }
+      : { worktree: null, notice: inFolder(why) }
   }
 }
 
-/** Worktrees made for a chat whose first message then did not go out. */
-const unused = new Map<string, { dir: string; made: CreatedWorktree }>()
+/** One start per chat: a second send, or a retry, gets the same worktree. */
+const starts = new Map<string, { dir: string; start: Promise<ChatStart> }>()
 
 /**
- * The worktree a new chat starts in, made now; null when it starts in its
- * folder. Called before the chat's session exists, so that a failure leaves
- * an unsent draft and the retry gets a worktree too, the same one if it was
- * made already.
+ * Where a new chat works, with its worktree made now if it gets one; null
+ * for a chat that has started or keeps its folder. Called before the chat's
+ * session exists, so that a failure leaves an unsent draft and the next try
+ * makes a worktree again.
  */
-export async function worktreeForNewChat(
+export function startNewChat(
   chat: Pick<
     Conversation,
     'id' | 'draft' | 'parentId' | 'projectId' | 'workingDir' | 'keepFolder'
   >,
-): Promise<CreatedWorktree | null> {
+): Promise<ChatStart | null> {
   const dir = chat.workingDir
-  if (!chat.draft || chat.parentId || chat.keepFolder || !dir) return null
-  const made = unused.get(chat.id)
-  if (made?.dir === dir) return made.made
-  const caps = getChatCapabilities()
-  if (!caps.chatSettings) return null
+  if (!chat.draft || chat.parentId || chat.keepFolder || !dir)
+    return Promise.resolve(null)
+  const known = starts.get(chat.id)
+  if (known?.dir === dir) return known.start
+  const made = decide(dir, chat.projectId)
+  starts.set(chat.id, { dir, start: made })
+  made.catch(() => {
+    if (starts.get(chat.id)?.start === made) starts.delete(chat.id)
+  })
+  return made
+}
+
+async function decide(dir: string, chosen?: string): Promise<ChatStart> {
+  // A list read before the harness was up knows nothing of its settings.
+  let caps = getChatCapabilities()
+  if (!caps.chatSettings) caps = await refreshChatCapabilities()
+  if (!caps.loaded) throw new Error('the engine did not answer. Try again')
+  if (!caps.chatSettings) return { worktree: null }
   const [settings, list] = await Promise.all([
     getChatSettings(),
     caps.projects ? listProjects() : { projects: [] },
   ])
-  const project = chat.projectId
-    ? list.projects.find((p) => p.id === chat.projectId)
+  const project = chosen
+    ? list.projects.find((p) => p.id === chosen)
     : projectOf(dir, list.projects)
-  const start = worktreeStart(parseGlobalWorktrees(settings), project)
-  if (!start) return null
-  const worktree = await createChatWorktree(dir, start)
-  if (worktree) unused.set(chat.id, { dir, made: worktree })
-  return worktree
-}
-
-/** The chat's first message is on its way: the worktree is in use. */
-export function worktreeTaken(chatId: string): void {
-  unused.delete(chatId)
+  const how = worktreeStart(parseGlobalWorktrees(settings), project)
+  if (!how) return { worktree: null }
+  const projectId = chosen ?? project?.id
+  return { ...(await start(dir, how)), ...(projectId ? { projectId } : {}) }
 }
 
 /** The line in the chat that says where it works. */

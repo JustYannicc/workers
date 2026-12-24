@@ -2,22 +2,18 @@ import { beforeEach, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
   call: vi.fn<(id: string, payload: unknown) => Promise<unknown>>(),
-  registered: true,
+  functions: ['shell::worktree::create'],
 }))
 vi.mock('@/lib/iii-client', () => ({
   getIiiClient: async () => ({ call: mocks.call }),
-}))
-vi.mock('@/lib/function-presence', () => ({
-  functionRegistered: async () => mocks.registered,
 }))
 
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
 import {
   parseGlobalWorktrees,
-  worktreeForNewChat,
+  startNewChat,
   worktreeNotice,
   worktreeStart,
-  worktreeTaken,
 } from './chat-worktree'
 
 const made = {
@@ -40,12 +36,19 @@ const created = () =>
   mocks.call.mock.calls.filter(([id]) => id === 'shell::worktree::create')
 
 beforeEach(() => {
-  mocks.registered = true
+  mocks.functions = ['shell::worktree::create']
   settings = { worktrees: { new_chats: true, from_remote: true } }
   project = { id: 'prj_a', name: 'acme', folders: ['/w/acme'] }
   create = async () => made
   setChatCapabilitiesForTests({ chatSettings: true, projects: true })
-  mocks.call.mockReset().mockImplementation(async (id) => {
+  mocks.call.mockReset().mockImplementation(async (id, payload) => {
+    // The engine lists an internal function only to who asks for those.
+    if (id === 'engine::functions::list')
+      return {
+        functions: (payload as { include_internal?: boolean }).include_internal
+          ? mocks.functions.map((function_id) => ({ function_id }))
+          : [],
+      }
     if (id === 'harness::chat-settings::get') return settings
     if (id === 'harness::projects::list')
       return { version: 2, revision: 1, projects: [project] }
@@ -75,18 +78,17 @@ it('lets the project decide, and the global setting where it inherits', () => {
 it("makes one worktree for a new chat, from its folder and its project's base", async () => {
   project.worktree = { mode: 'inherit', base: 'dev' }
   const first = chat()
-  expect(await worktreeForNewChat(first)).toEqual(made)
+  // Two sends at once, and a retry later, work in the same one.
+  const [a, b] = await Promise.all([startNewChat(first), startNewChat(first)])
+  expect(a).toMatchObject({ worktree: made, projectId: 'prj_a' })
+  expect(b).toBe(a)
+  expect(await startNewChat(first)).toBe(a)
+  expect(created()).toHaveLength(1)
   expect(created()[0][1]).toEqual({
     path: '/w/acme/web',
     from_remote: true,
     base: 'dev',
   })
-  // The message did not go out: the retry works in the same one.
-  expect(await worktreeForNewChat(first)).toEqual(made)
-  expect(created()).toHaveLength(1)
-  worktreeTaken(first.id)
-  await worktreeForNewChat(first)
-  expect(created()).toHaveLength(2)
 })
 
 it('leaves every other chat in its folder', async () => {
@@ -96,22 +98,43 @@ it('leaves every other chat in its folder', async () => {
     chat({ workingDir: null }),
     chat({ keepFolder: true }),
   ]) {
-    expect(await worktreeForNewChat(other)).toBeNull()
+    expect(await startNewChat(other)).toBeNull()
   }
   project.worktree = { mode: 'off' }
-  expect(await worktreeForNewChat(chat())).toBeNull()
+  expect(await startNewChat(chat())).toEqual({ worktree: null })
   expect(created()).toHaveLength(0)
 })
 
-it('starts in the folder where no worktree can be made, and fails on anything else', async () => {
-  create = () => Promise.reject({ code: 'S223', message: 'no repository' })
-  expect(await worktreeForNewChat(chat())).toBeNull()
-  create = () => Promise.reject({ code: 'S213', message: 'already exists' })
-  await expect(worktreeForNewChat(chat())).rejects.toMatchObject({
-    code: 'S213',
-  })
-  mocks.registered = false
-  expect(await worktreeForNewChat(chat())).toBeNull()
+it('fails, and tries again, on anything but a folder that can have none', async () => {
+  create = () => Promise.reject({ code: 'S216', message: 'dubious ownership' })
+  const first = chat()
+  await expect(startNewChat(first)).rejects.toMatchObject({ code: 'S216' })
+  create = async () => made
+  expect(await startNewChat(first)).toMatchObject({ worktree: made })
+})
+
+it('says why a chat works in the folder itself, except for a plain folder', async () => {
+  create = () =>
+    Promise.reject({ code: 'S223', message: '/w is not in a git repository' })
+  expect((await startNewChat(chat()))?.notice).toBeUndefined()
+  create = () =>
+    Promise.reject({
+      code: 'S223',
+      message: 'the repository has no commit yet',
+    })
+  expect((await startNewChat(chat()))?.notice).toContain('no commit yet')
+  mocks.functions = []
+  const old = await startNewChat(chat())
+  expect(old?.worktree).toBeNull()
+  expect(old?.notice).toContain('too old')
+})
+
+it('sends nothing while it cannot tell what the settings are', async () => {
+  setChatCapabilitiesForTests({ loaded: false, chatSettings: false })
+  await expect(startNewChat(chat())).rejects.toThrow(/did not answer/)
+  // A harness without the setting: as before.
+  setChatCapabilitiesForTests({ chatSettings: false })
+  expect(await startNewChat(chat())).toEqual({ worktree: null })
 })
 
 it('says where the chat works, and what the worker had to say', () => {

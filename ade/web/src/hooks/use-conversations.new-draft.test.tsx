@@ -110,6 +110,49 @@ describe('the new chat across a browser restart', () => {
     expect(api.getDraftText(newChat().id)).toBe('same words')
   })
 
+  it('stores a chat that starts in a worktree there, in its own project', async () => {
+    await boot()
+    const { id } = newChat()
+    await act(async () => api.setWorkingDir(id, '/w/acme'))
+    // The engine keeps what the session is created with, as it is.
+    vi.mocked(ensureSession).mockImplementation(async (input) => {
+      const { session_id, title, metadata } = input as {
+        session_id: string
+        title: string
+        metadata: Record<string, unknown>
+      }
+      return {
+        meta: {
+          session_id,
+          title,
+          description: '',
+          status: 'idle',
+          metadata,
+          created_at: 1,
+          updated_at: 1,
+          message_count: 0,
+        },
+      } as never
+    })
+    setChatCapabilitiesForTests({ projects: true })
+    await act(async () =>
+      api.ensureSession(id, 'go', {
+        workingDir: '/w/acme.chat-1',
+        projectId: 'prj_a',
+      }),
+    )
+    setChatCapabilitiesForTests(null)
+    const stored = vi.mocked(ensureSession).mock.calls[0][0].metadata
+    expect(JSON.stringify(stored)).toContain('/w/acme.chat-1')
+    expect(JSON.stringify(stored)).not.toContain('"/w/acme"')
+    expect(stored).toMatchObject({ project_id: 'prj_a' })
+    const chat = api.conversations.find((c) => c.id === id)
+    expect(chat).toMatchObject({
+      workingDir: '/w/acme.chat-1',
+      projectId: 'prj_a',
+    })
+  })
+
   it('starts empty once what was typed was sent', async () => {
     await boot()
     const { id } = newChat()

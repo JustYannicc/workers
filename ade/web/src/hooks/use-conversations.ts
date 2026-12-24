@@ -1164,6 +1164,9 @@ export function consoleMetadataPatch(
   return { set, unset }
 }
 
+/** What a new session starts with instead of its draft's: a worktree. */
+export type SessionStart = Pick<Conversation, 'workingDir' | 'projectId'>
+
 /**
  * The `project_id` a new session is created with (chat-projects D8): the
  * one it was given (a project's "+"), else the project holding its folder.
@@ -1947,7 +1950,11 @@ export interface ConversationsApi {
    * Materialise a draft conversation in session-manager before the first
    * send (idempotent). `titleHint` seeds the session title from the prompt.
    */
-  ensureSession: (id: string, titleHint?: string) => Promise<void>
+  ensureSession: (
+    id: string,
+    titleHint?: string,
+    start?: SessionStart,
+  ) => Promise<void>
   /**
    * Record the composer's live text for a conversation. Kept in a ref (no
    * re-render per keystroke) and, for server-backed sessions, persisted via
@@ -4624,9 +4631,11 @@ export function useConversations(
   )
 
   const ensureSession = useCallback(
-    async (id: string, titleHint?: string) => {
-      const conv = conversations.find((c) => c.id === id)
-      if (!serverEnabled || !conv) return
+    async (id: string, titleHint?: string, start?: SessionStart) => {
+      const draft = conversations.find((c) => c.id === id)
+      if (!serverEnabled || !draft) return
+      // Stored with the session, so a reload finds the chat where it works.
+      const conv = draft.draft ? { ...draft, ...start } : draft
       const metaUpdate = preSendMetaUpdate(conv)
       if (metaUpdate) {
         const pendingEdits = conv.legacySkillMigration?.edits
@@ -4689,6 +4698,7 @@ export function useConversations(
             { ...c, draft: false, hydrated: false },
             resp.meta,
           ),
+          ...start,
           draft: false,
           // Leave the session un-hydrated: the transcript subscription only
           // mounts after this patch re-renders, so the first server events
