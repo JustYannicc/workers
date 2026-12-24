@@ -108,6 +108,7 @@ import type {
   ContextUsageReport,
   QueuedMessagePreview,
 } from '@/lib/backend/types'
+import { parseCatalogModelKey } from '@/lib/catalog-model-key'
 import { isWaitingOnAnswer, WAITING_ON_ANSWER_LABEL } from '@/lib/chat-activity'
 import {
   AskInSideChatContext,
@@ -1151,19 +1152,27 @@ export function ChatView({
   // `harnessUi` is never true in a side chat, which runs on its parent's.
   const agentKeepsOptions =
     realBackend && harnessUi && chatCaps.optionHarnesses.includes(harnessId)
+  const agentModel = effectiveModel
+    ? (parseCatalogModelKey(effectiveModel)?.id ?? effectiveModel)
+    : null
   const agentOptions = useAgentOptions({
     sessionId: conversation.id,
     harness: agentKeepsOptions ? harnessId : null,
+    model: agentModel,
     running: streamingIndicator,
     ready: harness.state === 'ready',
   })
 
+  // For the picker only when they are the picked model's. An older worker does
+  // not say whose they are: then all of them stay in the pill.
+  const pickerAgent =
+    agentModel && agentOptions?.view.model === agentModel ? agentOptions : null
   const pickerOptions = useMemo(
     () =>
       agentKeepsOptions
-        ? withAgentValues(modelOptions, effectiveModel, agentOptions)
+        ? withAgentValues(modelOptions, effectiveModel, pickerAgent)
         : modelOptions,
-    [agentKeepsOptions, modelOptions, effectiveModel, agentOptions],
+    [agentKeepsOptions, modelOptions, effectiveModel, pickerAgent],
   )
 
   // Stop requested but not yet finalized server-side. Disables the stop button
@@ -4777,8 +4786,8 @@ export function ChatView({
       onModelOptionsChange: side
         ? undefined
         : agentKeepsOptions
-          ? agentOptions
-            ? (picks) => pickForAgent(agentOptions, picks)
+          ? pickerAgent
+            ? (picks) => pickForAgent(pickerAgent, picks)
             : undefined
           : conversationsCtx
             ? (next) => conversationsCtx.setModelOptions(conversation.id, next)
@@ -4847,7 +4856,9 @@ export function ChatView({
       },
       agent: pillOptions(
         agentOptions,
-        modelOptions.find((option) => option.id === effectiveModel),
+        pickerAgent
+          ? modelOptions.find((option) => option.id === effectiveModel)
+          : undefined,
       ),
       agentPicker,
     },

@@ -28,6 +28,12 @@ export interface AgentOption {
 export interface AgentOptionsView {
   /** Grows with each write: a view with a lower one is older. */
   rev: number
+  /**
+   * The model these are the options of, when the worker was asked for one's. An
+   * older one leaves it out and answers with the last list it saw of the agent,
+   * which may be another chat's in another model.
+   */
+  model?: string
   options: AgentOption[]
   /** The chat has its own record; without it the values are the defaults. */
   chosen: boolean
@@ -99,8 +105,10 @@ function parseOption(raw: unknown): AgentOption[] {
 export function parseAgentOptions(raw: unknown): AgentOptionsView | null {
   const r = record(raw)
   if (typeof r.rev !== 'number' || !Number.isFinite(r.rev)) return null
+  const model = str(r.model)
   return {
     rev: r.rev,
+    ...(model ? { model } : {}),
     options: list(r.options).flatMap(parseOption),
     chosen: r.chosen === true,
     asks: r.asks === true,

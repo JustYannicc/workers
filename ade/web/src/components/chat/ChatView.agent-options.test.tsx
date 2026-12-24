@@ -20,6 +20,7 @@ const hook = vi.hoisted(() => ({
   args: [] as Array<{
     sessionId: string | null
     harness: string | null
+    model?: string | null
     running: boolean
   }>,
   handle: null as AgentOptionsHandle | null,
@@ -387,10 +388,19 @@ describe("a send and the agent's options", () => {
       value: true,
       values: [],
     })
-    const props = render(
-      { ...chat, modelOptions: [{ id: 'web', value: false }] },
-      { backendId: 'real' },
-    )
+    const show = () =>
+      render(
+        { ...chat, modelOptions: [{ id: 'web', value: false }] },
+        { backendId: 'real' },
+      )
+    // An older worker doesn't say whose options they are: they stay in the pill.
+    expect(show().modelOptions[0].optionDescriptors).toEqual([])
+    expect(show().onModelOptionsChange).toBeUndefined()
+    expect(show().agentOptions?.view.options).toHaveLength(1)
+    if (hook.handle) hook.handle.view.model = hook.args.at(-1)?.model ?? ''
+    expect(hook.args.at(-1)?.model).toBe('acp-codex/gpt')
+    const props = show()
+    expect(props.agentOptions?.view.options).toEqual([])
     expect(props.modelOptionChoices).toBeUndefined()
     expect(props.modelOptions[0].optionDescriptors?.[0].currentValue).toBe(true)
     props.onModelOptionsChange?.([{ id: 'web', value: false }])
@@ -449,6 +459,7 @@ describe("a send and the agent's options", () => {
     expect(harnessOf(chat)).toEqual({
       sessionId: 's_1',
       harness: 'acp-codex',
+      model: 'acp-codex/gpt',
       running: false,
       ready: true,
     })

@@ -116,6 +116,7 @@ async function mount(
   props: {
     sessionId?: string | null
     harness?: string | null
+    model?: string | null
     running?: boolean
     ready?: boolean
   } = {},
@@ -701,5 +702,56 @@ describe('useAgentOptions', () => {
     expect(handle).toBeNull()
     expect(fake.called(GET)).toHaveLength(1)
     expect(fake.observers).toEqual([])
+  })
+
+  it('asks for the picked model’s options, and shows no other one’s', async () => {
+    const answers = new Map<string, ReturnType<typeof deferred<unknown>>>()
+    const fake = fakeClient({
+      [GET]: (payload) => {
+        const { model } = payload as { model: string }
+        const answer = deferred<unknown>()
+        answers.set(model, answer)
+        return answer.promise
+      },
+      [SET]: (payload) => {
+        const { model, value } = payload as { model: string; value: string }
+        return wire(2, value, { model })
+      },
+    })
+    const render = await mount(fake.client, { model: 'sol' })
+    await act(async () =>
+      answers.get('sol')?.resolve(wire(1, 'plan', { model: 'sol' })),
+    )
+    expect(handle?.view.model).toBe('sol')
+    // Two picks in a row: the first one's answer comes last.
+    await render({ model: 'luna' })
+    const luna = answers.get('luna')
+    await render({ model: 'astra' })
+    await act(async () =>
+      answers.get('astra')?.resolve(wire(1, 'auto', { model: 'astra' })),
+    )
+    await act(async () => luna?.resolve(wire(1, 'plan', { model: 'luna' })))
+    expect(handle?.view.model).toBe('astra')
+    expect(modeOf()).toBe('auto')
+    await act(async () => handle?.pick('mode', 'plan'))
+    await settle()
+    expect(fake.called(SET)).toEqual([
+      { session_id: 's1', id: 'mode', value: 'plan', model: 'astra' },
+    ])
+    // The notice has the last list seen of the agent: only a sign to ask.
+    const asked = fake.called(GET).length
+    act(() => fake.notice({ session_id: 's1', ...wire(9, 'default') }))
+    expect(modeOf()).toBe('plan')
+    expect(fake.called(GET)).toHaveLength(asked + 1)
+  })
+
+  it('goes on as before with a worker that does not know of models', async () => {
+    const fake = fakeClient({ [GET]: () => wire(1, 'plan') })
+    const render = await mount(fake.client, { model: 'sol' })
+    expect(handle?.view).not.toHaveProperty('model')
+    await render({ model: 'luna' })
+    expect(fake.called(GET)).toHaveLength(1)
+    act(() => fake.notice({ session_id: 's1', ...wire(2, 'auto') }))
+    expect(modeOf()).toBe('auto')
   })
 })

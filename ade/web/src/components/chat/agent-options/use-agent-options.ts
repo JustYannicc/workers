@@ -65,6 +65,10 @@ interface Link {
   sessionId: string
   harness: string
   alive: boolean
+  /** The model picked in the composer, whose options are asked for. */
+  model: string | null
+  /** The worker answers for the model asked; else `on-changed` is all it has. */
+  answersForModel: boolean
   /** The rev of the last view taken; null takes any (just opened, or back from a drop). */
   floor: number | null
   /** The worker's last view, shown once no change is out. */
@@ -109,12 +113,15 @@ function withValue(
 export function useAgentOptions({
   sessionId,
   harness,
+  model = null,
   running,
   ready,
   client,
 }: {
   sessionId: string | null
   harness: string | null
+  /** The model picked in the composer, as a send names it. */
+  model?: string | null
   /** A turn of the chat runs. */
   running: boolean
   /** The agent can take a turn: it was probed, so its options are known. */
@@ -134,6 +141,11 @@ export function useAgentOptions({
   const take = useCallback((link: Link, raw: unknown) => {
     const next = parseAgentOptions(raw)
     if (!next || !link.alive) return
+    if (next.model !== undefined) {
+      link.answersForModel = true
+      // Of the model before: the one picked since is being asked for.
+      if (next.model !== link.model) return
+    }
     if (link.floor !== null && next.rev < link.floor) return
     link.floor = next.rev
     link.confirmed = next
@@ -146,6 +158,7 @@ export function useAgentOptions({
       link.client
         .call(`${link.harness}${AGENT_OPTIONS_SUFFIXES.get}`, {
           session_id: link.sessionId,
+          ...(link.model ? { model: link.model } : {}),
         })
         .then(
           (raw) => {
@@ -161,6 +174,17 @@ export function useAgentOptions({
     },
     [take],
   )
+
+  // Another model has other options; the same view goes on where the worker
+  // knows of none.
+  const picked = useRef(model)
+  useEffect(() => {
+    picked.current = model
+    const link = linkRef.current
+    if (!link || link.model === model) return
+    link.model = model
+    if (link.answersForModel) read(link)
+  }, [model, read])
 
   useEffect(() => {
     setView(null)
@@ -192,6 +216,8 @@ export function useAgentOptions({
         client: c,
         sessionId,
         harness,
+        model: picked.current,
+        answersForModel: false,
         alive: true,
         floor: null,
         confirmed: null,
@@ -207,7 +233,10 @@ export function useAgentOptions({
           const input = (payload as { input?: { session_id?: unknown } } | null)
             ?.input
           // The handler is shared by every chat this tab observes.
-          if (input?.session_id === sessionId) take(current, input)
+          if (input?.session_id !== sessionId) return
+          // It brings the last list seen of the agent, not this model's.
+          if (current.answersForModel) read(current)
+          else take(current, input)
         }),
       )
       const offObserver = c.observe(
@@ -252,6 +281,7 @@ export function useAgentOptions({
       const link = linkRef.current
       if (!link) return
       const { id } = payload
+      const { model } = link
       // A reset replaces what was said of every option.
       const others = (shown: typeof errors) =>
         id === undefined ? [] : shown.filter((e) => e.id !== id)
@@ -270,6 +300,7 @@ export function useAgentOptions({
             await link.client.call(`${link.harness}${functionSuffix}`, {
               session_id: link.sessionId,
               ...payload,
+              ...(model ? { model } : {}),
             }),
           )
           if (link.alive) setErrors(others)
