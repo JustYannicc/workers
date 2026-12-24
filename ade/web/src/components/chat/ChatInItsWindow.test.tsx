@@ -61,7 +61,9 @@ function chatWindows(own: string | null) {
 }
 const drafts = {
   openConversation: vi.fn(),
-  handOverDraft: vi.fn(async () => false),
+  settleDraft: vi.fn(async () => {}),
+  handOverDraft: vi.fn(async () => {}),
+  passOnDraft: vi.fn(async () => ({ changed: false })),
   takeBackDraft: vi.fn(async () => {}),
   unsavedDraft: () => null,
 }
@@ -130,8 +132,11 @@ describe('where a chat in its own window would be', () => {
     const asked = vi.fn()
     other.onmessage = ({ data }) => asked(data)
     await act(async () => button('Bring back here').click())
-    expect(asked).toHaveBeenCalledWith({ type: 'give-back', id: 's_1' })
+    expect(asked).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'give-back', id: 's_1' }),
+    )
     expect(button('Bring back here').disabled).toBe(true)
+    expect(host.textContent).toContain('This chat is on its way back')
     await act(async () =>
       other.postMessage({ type: 'gone', id: 's_1', from: 'w2' }),
     )
@@ -197,6 +202,21 @@ describe('the menu entry', () => {
     vi.stubGlobal('BroadcastChannel', undefined)
     await show(windows, <Entry conversation={chat()} />)
     expect(host.querySelector('output')?.textContent).toBe('none')
+  })
+
+  it('is the same one until something about it changes', async () => {
+    const seen: unknown[] = []
+    function Seen({ conversation }: { conversation: Conversation }) {
+      seen.push(useChatWindowEntry(conversation))
+      return null
+    }
+    const windows = chatWindows(null)
+    await show(windows, <Seen conversation={chat({ draft: true })} />)
+    await show(windows, <Seen conversation={chat({ draft: true })} />)
+    expect(seen.length).toBeGreaterThan(1)
+    expect(new Set(seen).size).toBe(1)
+    await show(windows, <Seen conversation={chat()} />)
+    expect(new Set(seen).size).toBe(2)
   })
 
   it('is in the menu of a chat row', async () => {

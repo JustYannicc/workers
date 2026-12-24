@@ -1,5 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { UnsavedDraft } from '@/hooks/lib/draft-handover'
+import { createDraftHandover, SEND_WAIT_MS } from '@/hooks/lib/draft-handover'
+import {
+  draftSaveIsRedundant,
+  type SavedDraft,
+} from '@/hooks/use-conversations'
+import { createDraftAttachmentStore } from '@/lib/attachments/draft-attachments'
+import type { Conversation } from '@/types/chat'
+import { beginChatSend } from './chat-sends'
 import type { ChatWindowTarget } from './chat-window-target'
 import { CHAT_WINDOW_BLOCKED, ChatWindows } from './chat-windows'
 
@@ -23,9 +30,27 @@ class FakeChannel {
   }
 }
 
-/** The session's draft on the server, and whether it takes a save. */
+/** The chat's session on the server: its draft, and whether it takes a save. */
 let server = ''
 let serverDown = false
+/** Set: a save waits until the test lets it through. */
+let heldSave: Promise<void> | null = null
+vi.mock('@/lib/sessions/api', () => ({
+  getSession: async () => ({ draft: server }),
+  setSessionDraft: async (_id: string, text: string | null) => {
+    await heldSave
+    if (serverDown) throw new Error('disk full')
+    server = text ?? ''
+  },
+}))
+
+/** The browser's localStorage, shared by its windows. */
+const storage = new Map<string, string>()
+const localStorage = {
+  getItem: (key: string) => storage.get(key) ?? null,
+  setItem: (key: string, value: string) => storage.set(key, value),
+  removeItem: (key: string) => storage.delete(key),
+}
 
 class FakeWindow extends EventTarget {
   closed = false
@@ -35,8 +60,9 @@ class FakeWindow extends EventTarget {
   reload = vi.fn()
   screen = { availWidth: 1440, availHeight: 900 }
   document = { hasFocus: () => false }
-  setTimeout = setTimeout
-  clearTimeout = clearTimeout
+  setTimeout = (run: () => void, ms: number) => setTimeout(run, ms)
+  clearTimeout = (timer: number) => clearTimeout(timer)
+  localStorage = localStorage
   location: Record<string, unknown>
   constructor(
     public name = '',
@@ -66,7 +92,7 @@ class FakeWindow extends EventTarget {
 
 const pages: (() => void)[] = []
 
-/** A page of the app: its windows, and a composer that holds a draft. */
+/** A page of the app: its windows, and the draft of the one chat there is. */
 function page(
   own: string | null,
   browserWindow = new FakeWindow('', 'http://ade.test/?x=1#/'),
@@ -74,8 +100,25 @@ function page(
 ) {
   const shown: ChatWindowTarget[] = []
   const became: [string, ChatWindowTarget | undefined][] = []
-  const draft = { text: '', saved: true }
   const beside = { unsaved: false }
+  let record = { id: ID, draftText: server } as Conversation
+  const texts = new Map<string, string>()
+  const lastSaved = new Map<string, SavedDraft>()
+  const drafts = createDraftHandover({
+    shared: true,
+    conversation: () => record,
+    patch: (_id, patch) => {
+      record = patch(record)
+    },
+    texts,
+    attachments: createDraftAttachmentStore(),
+    lastSaved,
+    uploads: new Map(),
+    saves: new Map(),
+    flush: () => {},
+    cancel: () => {},
+    isSaved: draftSaveIsRedundant,
+  })
   const windows = new ChatWindows({
     own,
     window: browserWindow as unknown as Window,
@@ -83,38 +126,30 @@ function page(
       channel ? (new FakeChannel() as unknown as BroadcastChannel) : null,
     become: (hash, next) => became.push([hash, next]),
   })
-  const save = () => {
-    if (serverDown) throw new Error('disk full')
-    server = draft.text
-    draft.saved = true
-  }
   const stop = windows.start({
+    ...drafts,
     show: (target) => shown.push(target),
-    handOverDraft: async () => {
-      const had = !draft.saved
-      if (had) save()
-      draft.text = ''
-      return had
-    },
-    takeBackDraft: async (_id, unsaved?: UnsavedDraft) => {
-      if (!draft.saved) return
-      if (unsaved) server = unsaved.text
-      draft.text = server
-    },
-    unsavedDraft: () => (draft.saved ? null : { text: draft.text }),
     hasUnsavedWork: () => beside.unsaved,
   })
   pages.push(stop)
-  const type = (text: string) => Object.assign(draft, { text, saved: false })
   return {
     windows,
     shown,
     became,
-    draft,
     beside,
-    type,
     stop,
     window: browserWindow,
+    draft: {
+      get text() {
+        return texts.get(ID) ?? record.draftText ?? ''
+      },
+    },
+    type: (text: string) => void texts.set(ID, text),
+    /** The save half a second after the last key. */
+    saved: () => {
+      server = texts.get(ID) ?? server
+      lastSaved.set(ID, { text: server })
+    },
   }
 }
 
@@ -126,14 +161,16 @@ function openedFrom(main: ReturnType<typeof page>) {
   main.windows.open(ID)
   return popup
 }
-const settle = (ms = 0) => vi.advanceTimersByTimeAsync(ms)
+const settle = (ms = 10) => vi.advanceTimersByTimeAsync(ms)
 
 beforeEach(() => {
   vi.useFakeTimers()
   channels.clear()
   server = ''
   serverDown = false
-  vi.stubGlobal('window', { localStorage: { getItem: () => null } })
+  heldSave = null
+  storage.clear()
+  vi.stubGlobal('window', { localStorage })
 })
 afterEach(() => {
   for (const stop of pages.splice(0)) stop()
@@ -148,8 +185,6 @@ async function pair(text = '') {
   const popup = openedFrom(main)
   await settle()
   const own = page(ID, popup)
-  await own.windows.subscribe(() => {})
-  own.draft.text = server
   await settle()
   return { main, own, popup }
 }
@@ -361,6 +396,339 @@ describe('a chat coming back', () => {
     const late = page(null)
     await settle()
     expect(late.windows.place(ID)).toBe('here')
+  })
+})
+
+describe('a message still on its way out', () => {
+  it('comes along when it fails, and the chat waits for it', async () => {
+    const { main, own, popup } = await pair()
+    // The composer is empty already; the words are only in the send.
+    own.type('')
+    own.saved()
+    const settled = beginChatSend(ID)
+    main.windows.bringBack(ID)
+    await settle(20_000)
+    expect(popup.closed).toBe(false)
+    expect(main.windows.place(ID)).toBe('asked')
+    own.type('not sent after all')
+    settled()
+    await settle()
+    expect(popup.closed).toBe(true)
+    expect(main.windows.place(ID)).toBe('here')
+    expect(main.draft.text).toBe('not sent after all')
+  })
+
+  it('goes along to the new window the same way', async () => {
+    const main = page(null)
+    const settled = beginChatSend(ID)
+    const popup = openedFrom(main)
+    await settle(1_000)
+    expect(main.windows.place(ID)).toBe('opening')
+    expect(popup.location.href).toBe('about:blank')
+    main.type('not sent after all')
+    settled()
+    await settle()
+    expect(popup.location.href).toBe(ADDRESS)
+    expect(server).toBe('not sent after all')
+  })
+
+  it('keeps the chat where it is when it hangs', async () => {
+    const { main, own, popup } = await pair()
+    const settled = beginChatSend(ID)
+    main.windows.bringBack(ID)
+    await settle(SEND_WAIT_MS + 10)
+    expect(popup.closed).toBe(false)
+    expect(own.windows.place(ID)).toBe('here')
+    expect(main.windows.place(ID)).toBe('away')
+    expect(main.windows.notice).toContain('still being sent')
+    settled()
+  })
+
+  it('reaches a window that already has the chat, however long it took', async () => {
+    const main = page(null)
+    const settled = beginChatSend(ID)
+    const own = page(ID, new FakeWindow('', ADDRESS))
+    own.type('typed meanwhile')
+    own.saved()
+    await settle(SEND_WAIT_MS + 5_000)
+    main.type('not sent after all')
+    settled()
+    await settle()
+    expect(own.draft.text).toBe('not sent after all\n\ntyped meanwhile')
+    expect(main.draft.text).toBe('')
+  })
+})
+
+describe('words nobody may lose', () => {
+  it('a window where nobody typed writes nothing', async () => {
+    server = 'hello'
+    const writer = page(null)
+    const reader = page(null)
+    writer.type('hello and more')
+    const own = page(ID, new FakeWindow('', ADDRESS))
+    await settle()
+    expect(reader.draft.text).toBe('')
+    expect(own.draft.text).toBe('hello and more')
+    expect(server).toBe('hello and more')
+  })
+
+  it('two windows that both had something are both kept', async () => {
+    const one = page(null)
+    const two = page(null)
+    one.type('from one')
+    two.type('from two')
+    const own = page(ID, new FakeWindow('', ADDRESS))
+    await settle()
+    expect(own.draft.text.split('\n\n').sort()).toEqual([
+      'from one',
+      'from two',
+    ])
+  })
+
+  it('a window that answers too late adds to what the main one wrote', async () => {
+    const { main, own, popup } = await pair()
+    own.type('from the stalled window')
+    // Its events wait, as in a window the browser has stopped.
+    const channel = [...channels].at(-1) as FakeChannel
+    const { onmessage } = channel
+    const waiting: { data: unknown }[] = []
+    channel.onmessage = (event) => waiting.push(event)
+    main.windows.bringBack(ID)
+    await settle(2_010)
+    expect(main.windows.place(ID)).toBe('here')
+    main.type('from the main one')
+    main.saved()
+    channel.onmessage = onmessage
+    for (const event of waiting) onmessage?.(event)
+    await settle(1_000)
+    expect(popup.closed).toBe(true)
+    expect(main.draft.text).toContain('from the stalled window')
+    expect(main.draft.text).toContain('from the main one')
+    expect(server).toBe(main.draft.text)
+  })
+
+  it('a window that hears so late, and finds nobody, stays', async () => {
+    const { main, own, popup } = await pair('mine')
+    main.windows.bringBack(ID)
+    main.stop()
+    own.type('mine and more')
+    const late = [...channels].at(-1)
+    late?.onmessage?.({ data: { type: 'taken', id: ID } })
+    await settle(2_000)
+    expect(popup.closed).toBe(false)
+    expect(own.windows.place(ID)).toBe('here')
+    expect(own.draft.text).toBe('mine and more')
+  })
+
+  it('a reload during a slow save still shows the last words', async () => {
+    const { main, own, popup } = await pair()
+    own.type('last words')
+    let release = () => {}
+    heldSave = new Promise((resolve) => {
+      release = resolve
+    })
+    popup.dispatchEvent(new Event('pagehide'))
+    own.stop()
+    await settle()
+    const reloaded = page(ID, new FakeWindow(popup.name, ADDRESS))
+    await settle()
+    expect(reloaded.draft.text).toBe('')
+    release()
+    await settle()
+    expect(reloaded.draft.text).toBe('last words')
+    expect(main.windows.place(ID)).toBe('away')
+  })
+})
+
+describe('when something goes wrong on the way back', () => {
+  it('a window that crashed while giving back is gone after a minute', async () => {
+    const { main, own } = await pair()
+    server = 'saved'
+    const settled = beginChatSend(ID)
+    main.windows.bringBack(ID)
+    await settle()
+    own.stop()
+    settled()
+    await settle(50_000)
+    expect(main.windows.place(ID)).toBe('asked')
+    await settle(10_100)
+    expect(main.windows.place(ID)).toBe('here')
+    expect(main.draft.text).toBe('saved')
+  })
+
+  it('a file changed during the save keeps the window, and its draft', async () => {
+    const { main, own, popup } = await pair()
+    own.type('mine')
+    let release = () => {}
+    heldSave = new Promise((resolve) => {
+      release = resolve
+    })
+    main.windows.bringBack(ID)
+    await settle()
+    own.beside.unsaved = true
+    release()
+    await settle()
+    expect(popup.closed).toBe(false)
+    expect(own.windows.place(ID)).toBe('here')
+    expect(own.draft.text).toBe('mine')
+    expect(main.windows.place(ID)).toBe('away')
+    expect(main.windows.notice).toContain('Save or discard')
+    // Not stuck: it goes once the file is saved.
+    own.beside.unsaved = false
+    void own.windows.returnToMain()
+    await settle(1_000)
+    expect(popup.closed).toBe(true)
+  })
+
+  it('a second window gives way to a first one that has to stay', async () => {
+    const { main, own, popup } = await pair()
+    own.beside.unsaved = true
+    const second = page(ID, new FakeWindow('', ADDRESS))
+    second.type('from the second')
+    await settle()
+    expect(popup.closed).toBe(false)
+    expect(second.window.closed).toBe(true)
+    expect(own.windows.place(ID)).toBe('here')
+    expect(own.draft.text).toBe('from the second')
+    expect(main.windows.place(ID)).toBe('away')
+    // The main window follows the one that is left.
+    own.beside.unsaved = false
+    popup.close()
+    await settle()
+    expect(main.windows.place(ID)).toBe('here')
+  })
+})
+
+describe('a main window that starts while the chat is in its own', () => {
+  it('never has the chat to itself, not even before anybody answers', async () => {
+    const { main } = await pair()
+    main.stop()
+    const late = page(null)
+    // Nothing awaited: this is what the page draws first.
+    expect(late.windows.place(ID)).toBe('moving')
+    expect(late.windows.place('another')).toBe('here')
+    await settle()
+    expect(late.windows.place(ID)).toBe('away')
+  })
+
+  it('has it after a second when that window crashed, and right away next time', async () => {
+    const { own } = await pair()
+    own.stop()
+    const late = page(null)
+    await settle(1_010)
+    expect(late.windows.place(ID)).toBe('here')
+    expect(page(null).windows.place(ID)).toBe('here')
+  })
+
+  it('has it right away once the window was closed', async () => {
+    const { popup } = await pair()
+    popup.close()
+    await settle()
+    expect(page(null).windows.place(ID)).toBe('here')
+  })
+})
+
+describe('smaller things', () => {
+  it('ignores a second click while the window is on its way', async () => {
+    const main = page(null)
+    openedFrom(main)
+    main.windows.open(ID)
+    await settle()
+    expect(main.window.open).toHaveBeenCalledOnce()
+  })
+
+  it('gives up a window that shows nothing for half a minute', async () => {
+    const main = page(null)
+    main.type('mine')
+    const popup = openedFrom(main)
+    await settle(29_000)
+    expect(main.windows.place(ID)).toBe('opening')
+    await settle(2_000)
+    expect(popup.closed).toBe(true)
+    expect(main.windows.place(ID)).toBe('here')
+    expect(main.draft.text).toBe('mine')
+    expect(main.windows.notice).toContain('did not open')
+  })
+
+  it('takes its name off a window that is done', async () => {
+    const { main, popup } = await pair()
+    popup.closable = false
+    main.windows.bringBack(ID)
+    await settle()
+    expect(popup.name).toBe('')
+  })
+
+  it('reloads when it comes back from the page cache', async () => {
+    const { popup } = await pair()
+    popup.dispatchEvent(
+      Object.assign(new Event('pageshow'), { persisted: false }),
+    )
+    expect(popup.reload).not.toHaveBeenCalled()
+    popup.dispatchEvent(
+      Object.assign(new Event('pageshow'), { persisted: true }),
+    )
+    expect(popup.reload).toHaveBeenCalledOnce()
+  })
+
+  it('brings a chat that has its own window to the front, for a link too', async () => {
+    const { popup } = await pair()
+    const other = page('b', new FakeWindow('', 'http://ade.test/#/chat/b'))
+    await settle()
+    other.window.open.mockReturnValue(popup)
+    void other.windows.goTo({ kind: 'chat', id: ID })
+    await settle(1_000)
+    expect(popup.focus).toHaveBeenCalledOnce()
+    expect(other.became).toEqual([])
+  })
+
+  it('leaves a chat to the window that took it again during take-back', async () => {
+    const { main, popup } = await pair()
+    let release = () => {}
+    heldSave = new Promise((resolve) => {
+      release = resolve
+    })
+    const own = [...pages].length
+    expect(own).toBeGreaterThan(0)
+    popup.close()
+    const again = page(ID, new FakeWindow('', ADDRESS))
+    release()
+    await settle()
+    expect(main.windows.place(ID)).toBe('away')
+    expect(again.windows.place(ID)).toBe('here')
+  })
+
+  it('shows only what makes sense', async () => {
+    const { main } = await pair()
+    const channel = [...channels][0] as FakeChannel
+    const sent: { type: string; from?: string }[] = []
+    const tap = new FakeChannel()
+    tap.onmessage = ({ data }) => sent.push(data as never)
+    tap.postMessage({ type: 'who-is-main', from: 'tap' })
+    await settle()
+    const to = sent.find((m) => m.type === 'main')?.from
+    for (const target of [null, 'x', { kind: 'screen', screen: 'nowhere' }])
+      channel.onmessage?.({ data: { type: 'show', to, target } })
+    expect(main.shown).toEqual([])
+    const target = { kind: 'screen', screen: 'workers', search: 'shell' }
+    channel.onmessage?.({ data: { type: 'show', to, target } })
+    expect(main.shown).toEqual([target])
+  })
+
+  it('brings only the chosen main window to the front', async () => {
+    const { main, own } = await pair()
+    const other = page(null)
+    await settle()
+    other.window.dispatchEvent(new Event('focus'))
+    void own.windows.goTo({ kind: 'chat', id: 'x' })
+    await settle(1_000)
+    expect(other.shown).toEqual([{ kind: 'chat', id: 'x' }])
+    expect(main.window.focus).not.toHaveBeenCalled()
+    await settle(10)
+    main.window.dispatchEvent(new Event('focus'))
+    void own.windows.goTo({ kind: 'chat', id: 'y' })
+    await settle(1_000)
+    // Itself, and the window it opened.
+    expect(main.window.focus).toHaveBeenCalledTimes(2)
   })
 })
 

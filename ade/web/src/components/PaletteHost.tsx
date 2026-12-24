@@ -194,6 +194,7 @@ export function PaletteHost({
   // The one window this palette is in, when it is a chat's own.
   const chatWindow = windows?.own ? windows : null
   const windowEntry = useChatWindowEntry(active)
+  const activeTitle = active?.title
   const pageCommands = usePageCommands()
   const extPages = useExtPages()
   const sources = usePaletteSources()
@@ -462,7 +463,7 @@ export function PaletteHost({
               id: 'action:chat-window',
               kind: 'action',
               title: windowEntry.label,
-              detail: active?.title,
+              detail: activeTitle,
               keywords: ['pop out', 'detach', 'new window', 'main window'],
               icon: AppWindow,
               run: windowEntry.run,
@@ -573,7 +574,7 @@ export function PaletteHost({
     createNew,
     chatWindow,
     windowEntry,
-    active,
+    activeTitle,
     openScreen,
     onOpenSettings,
     onOpenShortcuts,

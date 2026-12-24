@@ -15,6 +15,12 @@ import { ConversationSkeleton } from './ConversationSkeleton'
 /** How long a notice about a window stays up. */
 export const CHAT_WINDOW_NOTICE_MS = 10_000
 
+const WHERE = {
+  opening: 'This chat is on its way to its own window',
+  away: 'This chat is in its own window',
+  asked: 'This chat is on its way back',
+}
+
 /**
  * A chat, unless it is in a window of its own: then this place says so, with
  * the two ways to it. The chat itself is not mounted meanwhile, so nobody
@@ -38,7 +44,6 @@ export function ChatUnlessInItsWindow({
   const windows = useChatWindows()
   const place = useChatPlace(conversation.id)
   if (!windows || place === 'here') return children
-  const moving = place === 'moving'
   return (
     <section
       className="flex min-h-0 min-w-0 flex-1 flex-col"
@@ -61,14 +66,16 @@ export function ChatUnlessInItsWindow({
           ) : null}
         </PageHeader>
       ) : null}
-      {moving ? (
+      {place === 'moving' ? (
         <div className="min-h-0 flex-1 overflow-hidden">
           <ConversationSkeleton />
         </div>
       ) : (
         <div className="flex flex-1 flex-col items-center justify-center gap-4 px-4 text-center font-sans">
           <AppWindow aria-hidden className="size-6 text-ink-faint" />
-          <p className="text-base text-ink">This chat is in its own window</p>
+          <p role="status" className="text-base text-ink">
+            {WHERE[place]}
+          </p>
           <div className="flex flex-wrap justify-center gap-2">
             <Button
               variant="secondary"

@@ -222,11 +222,16 @@ export async function setSessionDraft(
   attachmentIds?: string[],
 ): Promise<SetDraftResponse> {
   const client = await getIiiClient()
-  return client.call<SetDraftResponse>('session::set-draft', {
-    session_id: sessionId,
-    ...(draft ? { draft } : {}),
-    ...(attachmentIds !== undefined ? { attachment_ids: attachmentIds } : {}),
-  })
+  return client.call<SetDraftResponse>(
+    'session::set-draft',
+    {
+      session_id: sessionId,
+      ...(draft ? { draft } : {}),
+      ...(attachmentIds !== undefined ? { attachment_ids: attachmentIds } : {}),
+    },
+    // A chat that moves to another window waits for this one.
+    { timeoutMs: 10_000 },
+  )
 }
 
 export async function deleteSession(

@@ -3,19 +3,21 @@ import {
   type ReactNode,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useSyncExternalStore,
 } from 'react'
 import type { DraftHandover } from '@/hooks/lib/draft-handover'
 import { replaceHash } from '@/hooks/use-hash-route'
 import { MOBILE_LAYOUT_QUERY, useMediaQuery } from '@/hooks/use-media-query'
+import type { ChatPlace } from '@/lib/chat-places'
 import { chatWindowSession } from '@/lib/chat-window-identity'
 import {
   type ChatWindowTarget,
   keepTargetForReload,
   takeTargetAfterReload,
 } from '@/lib/chat-window-target'
-import { type ChatPlace, ChatWindows } from '@/lib/chat-windows'
+import { ChatWindows } from '@/lib/chat-windows'
 import { bootEngineId } from '@/lib/engine-storage'
 import { anyDirty } from '@/lib/workspace-guards'
 import type { Conversation } from '@/types/chat'
@@ -71,7 +73,9 @@ export function ChatWindowsProvider({
         : latest.current.onShow?.(target)
     const stop = windows.start({
       show,
+      settleDraft: (id) => latest.current.store.settleDraft(id),
       handOverDraft: (id) => latest.current.store.handOverDraft(id),
+      passOnDraft: (id) => latest.current.store.passOnDraft(id),
       takeBackDraft: (id, unsaved) =>
         latest.current.store.takeBackDraft(id, unsaved),
       unsavedDraft: (id) => latest.current.store.unsavedDraft(id),
@@ -134,20 +138,24 @@ export function useChatWindowEntry(
   const windows = useChatWindows()
   const phone = useMediaQuery(MOBILE_LAYOUT_QUERY)
   const touchNarrow = useMediaQuery(TOUCH_NARROW_QUERY)
-  if (!windows || !conversation) return null
-  // Also on a phone: it is the way out of an address opened there.
-  if (conversation.id === windows.own)
+  const small = phone || touchNarrow
+  const id = conversation?.id
+  const unsent = conversation?.draft === true
+  // The same entry until something about it changes: menus and the palette
+  // build their rows from it.
+  return useMemo(() => {
+    if (!windows || id === undefined) return null
+    // Also on a phone: it is the way out of an address opened there.
+    if (id === windows.own)
+      return {
+        label: 'Return to main window',
+        run: () => void windows.returnToMain(),
+      }
+    if (small || typeof BroadcastChannel === 'undefined') return null
     return {
-      label: 'Return to main window',
-      run: () => void windows.returnToMain(),
+      label: 'Open in its own window',
+      ...(unsent ? { disabled: true, hint: 'Send a message first' } : {}),
+      run: () => windows.open(id),
     }
-  if (phone || touchNarrow || typeof BroadcastChannel === 'undefined')
-    return null
-  return {
-    label: 'Open in its own window',
-    ...(conversation.draft
-      ? { disabled: true, hint: 'Send a message first' }
-      : {}),
-    run: () => windows.open(conversation.id),
-  }
+  }, [windows, id, unsent, small])
 }

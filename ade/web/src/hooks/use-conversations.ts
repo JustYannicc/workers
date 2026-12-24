@@ -4940,8 +4940,17 @@ export function useConversations(
       // Local drafts have no session to store into; their chips wait in the
       // ref map and are uploaded by the first send, as before.
       if (!conv || conv.draft) return
-      // Hydration only put bytes behind chips the server already lists.
-      if (change.reason === 'hydrate') return
+      // Hydration only put bytes behind chips the server already lists: the
+      // draft is as saved as it was when the page read it.
+      if (change.reason === 'hydrate') {
+        if (!lastSavedDraftRef.current.has(id)) {
+          lastSavedDraftRef.current.set(id, {
+            text: conv.draftText ?? '',
+            attachmentIds: draftAttachmentIds(conv.draftAttachments ?? []),
+          })
+        }
+        return
+      }
       void releaseRemovedDraftAttachments(id, previous, next, change.reason)
       if (next.some((a) => a.file && !a.attachmentId)) {
         storeDraftAttachments(id)
@@ -4975,6 +4984,9 @@ export function useConversations(
         uploads: draftUploadChainRef.current,
         saves: draftSaveChainRef.current,
         flush: flushDraft,
+        cancel: (id) => {
+          if (pendingDraftRef.current?.id === id) pendingDraftRef.current = null
+        },
         isSaved: draftSaveIsRedundant,
       }),
     [serverEnabled, patchConversation, flushDraft],

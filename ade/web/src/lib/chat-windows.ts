@@ -13,41 +13,27 @@
  * `ChatWindowsProvider`; the constructor takes what a test needs to fake.
  */
 
-import type { DraftHandover, UnsavedDraft } from '@/hooks/lib/draft-handover'
-import { chatWindowFromHash, hashForChatWindow } from '@/hooks/use-hash-route'
+import type {
+  DraftHandover,
+  PassedOn,
+  UnsavedDraft,
+} from '@/hooks/lib/draft-handover'
+import { hashForChatWindow } from '@/hooks/use-hash-route'
+import { MainWindows, newWindowId } from '@/lib/chat-main-windows'
+import { ChatPlaces, type Held } from '@/lib/chat-places'
 import {
   chatWindowAddress,
   openNamedWindow,
   showsChat,
 } from '@/lib/chat-window-browser'
+import { hintChatWindow, hintedChatWindows } from '@/lib/chat-window-hint'
 import { chatWindowName } from '@/lib/chat-window-identity'
-import type { ChatWindowTarget } from '@/lib/chat-window-target'
+import type { ChatWindowMessage } from '@/lib/chat-window-messages'
+import { type ChatWindowTarget, parseTarget } from '@/lib/chat-window-target'
 import { errText } from '@/lib/errors'
 
 export const CHAT_WINDOW_BLOCKED =
   'Your browser blocked the window. Allow pop-ups for this page and try again.'
-
-/**
- * Where a chat is, seen from this window:
- * - `here`: nowhere else, so this window may show it
- * - `opening`: its window is on the way
- * - `away`: in its own window
- * - `asked`: in its own window, which was asked to give it back
- * - `moving`: its draft is on the way here
- */
-export type ChatPlace = 'here' | 'opening' | 'away' | 'asked' | 'moving'
-
-type ChatWindowMessage =
-  | { type: 'who' }
-  | { type: 'start' | 'here'; id: string; from: string }
-  | { type: 'gone'; id: string; from: string; unsaved?: UnsavedDraft }
-  | { type: 'handed-over'; id: string; from: string }
-  | { type: 'give-back'; id: string }
-  | { type: 'giving-back'; id: string }
-  | { type: 'kept'; id: string; reason: string }
-  | { type: 'who-is-main'; from: string }
-  | { type: 'main'; to: string; from: string; focusedAt: number }
-  | { type: 'show'; to: string; target: ChatWindowTarget }
 
 /** What the page around it does for it, bound once the stores are up. */
 export interface ChatWindowsHost extends DraftHandover {
@@ -70,66 +56,42 @@ export interface ChatWindowsEnv {
 const UNSAVED_WORK = 'Save or discard the changes beside it first.'
 
 const ANSWER_MS = 2_000
-/** How long the main windows have to say so, and the rest after the first. */
-const MAIN_ANSWER_MS = 600
-const MAIN_CHOICE_MS = 120
+/** One that answered may still send a message and save its draft. */
+const GIVING_BACK_MS = 60_000
+/** A window hinted at that says nothing for so long is not there. */
+const HINT_MS = 1_000
 /** A window that has not shown its chat by then is given up. */
 const OPENING_MS = 30_000
 const OPENING_CHECK_MS = 500
 
-interface Held {
-  place: Exclude<ChatPlace, 'here'>
-  /** The window that has it; none while it is only on the way. */
-  holder?: string
-}
-
-function newWindowId(): string {
-  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
-}
-
-export class ChatWindows {
+export class ChatWindows extends ChatPlaces {
   readonly own: string | null
   private readonly id = newWindowId()
   private readonly env: ChatWindowsEnv
+  private readonly mains: MainWindows
   private channel: BroadcastChannel | null = null
   private host: ChatWindowsHost | null = null
-  private readonly held = new Map<string, Held>()
-  private readonly listeners = new Set<() => void>()
-  private readonly timers = new Map<string, number>()
-  private mains: { from: string; focusedAt: number }[] = []
-  private onMain: (() => void) | null = null
-  private focusedAt = 0
-  private noticeText: string | null = null
   private hasLeft = false
   private leaving = false
+  /** Another window stopped waiting for this one and shows the chat. */
+  private taken = false
 
   constructor(env: ChatWindowsEnv) {
+    super(env.window)
     this.env = env
     this.own = env.own
+    this.mains = new MainWindows(this.id, env.window, (m) => this.send(m))
+    // Before the first drawing: no composer for a chat that is elsewhere.
+    for (const id of hintedChatWindows(env.window))
+      if (id !== env.own) this.held.set(id, { place: 'moving' })
   }
 
   // ── What the page reads ──
-
-  readonly subscribe = (listener: () => void): (() => void) => {
-    this.listeners.add(listener)
-    return () => this.listeners.delete(listener)
-  }
-
-  place(id: string): ChatPlace {
-    return this.held.get(id)?.place ?? 'here'
-  }
-
-  /** The last thing that went wrong, for the person. */
-  get notice(): string | null {
-    return this.noticeText
-  }
 
   /** This chat's window has let its chat go and only waits to be closed. */
   get left(): boolean {
     return this.hasLeft
   }
-
-  readonly clearNotice = (): void => this.say(null)
 
   // ── Coming and going ──
 
@@ -142,27 +104,30 @@ export class ChatWindows {
     if (channel)
       channel.onmessage = (event: MessageEvent<ChatWindowMessage>) =>
         this.receive(event.data)
-    const onFocus = () => {
-      this.focusedAt = Date.now()
-    }
+    const stopMains = this.mains.start()
     const onHide = () => this.sayGone()
     // Back from the browser's page cache: what it holds may be out of date.
     const onShow = (event: PageTransitionEvent) => {
       if (event.persisted) window.location.reload()
     }
-    window.addEventListener('focus', onFocus)
-    if (window.document.hasFocus()) onFocus()
     if (this.own !== null) {
       window.addEventListener('pagehide', onHide)
       window.addEventListener('pageshow', onShow)
-      this.send({ type: 'start', id: this.own, from: this.id })
+      this.sayStart(this.own)
+    }
+    for (const [id, { place, holder }] of this.held) {
+      if (place !== 'moving' || holder) continue
+      this.startTimer(id, channel ? HINT_MS : 0, () => {
+        hintChatWindow(window, id, false)
+        this.release(id)
+      })
     }
     this.send({ type: 'who' })
     return () => {
-      window.removeEventListener('focus', onFocus)
+      stopMains()
       window.removeEventListener('pagehide', onHide)
       window.removeEventListener('pageshow', onShow)
-      for (const id of [...this.timers.keys()]) this.stopTimer(id)
+      this.stopTimers()
       channel?.close()
       this.channel = null
       this.host = null
@@ -206,8 +171,8 @@ export class ChatWindows {
     const held = this.held.get(id)
     if (held?.place !== 'away') return
     this.hold(id, { ...held, place: 'asked' })
-    this.send({ type: 'give-back', id })
-    this.startTimer(id, ANSWER_MS, () => this.takeBack(id))
+    this.send({ type: 'give-back', id, at: Date.now() })
+    this.startTimer(id, ANSWER_MS, () => this.takeWithoutAnswer(id))
   }
 
   /** In a chat's window: back to the main window, with this chat in front. */
@@ -215,14 +180,11 @@ export class ChatWindows {
     const { own } = this
     if (own === null) return
     const target: ChatWindowTarget = { kind: 'chat', id: own }
-    const main = await this.findMain()
-    if (!(await this.letGo())) return
-    if (main === null) {
-      this.env.become('#/', target)
-      return
-    }
-    this.showIn(main, target)
-    this.closeWindow()
+    const main = await this.mains.find()
+    const passed = await this.letGo()
+    if (!passed) return
+    if (main === null) this.env.become('#/', target)
+    else this.leave(passed, () => this.mains.show(main, target))
   }
 
   /**
@@ -234,9 +196,9 @@ export class ChatWindows {
       this.open(target.id)
       return
     }
-    const main = await this.findMain()
+    const main = await this.mains.find()
     if (main !== null) {
-      this.showIn(main, target)
+      this.mains.show(main, target)
       return
     }
     // A page fits beside the chat; a chat takes the whole window.
@@ -270,8 +232,10 @@ export class ChatWindows {
     const { own } = this
     switch (message.type) {
       case 'who':
-        if (own !== null && !this.hasLeft)
+        if (own !== null && !this.hasLeft) {
+          hintChatWindow(this.env.window, own, true)
           this.send({ type: 'here', id: own, from: this.id })
+        }
         return
       case 'start':
       case 'here':
@@ -282,92 +246,196 @@ export class ChatWindows {
             this.sawWindow(message.id, message.from)
         }
         // The same chat in a newer window: that one keeps it.
-        else if (message.type === 'start') void this.giveBack()
+        else if (message.type === 'start') void this.giveWay()
         return
       case 'gone':
-        if (this.held.get(message.id)?.holder === message.from)
+        // The other one of two, and this one stays.
+        if (message.id === own) {
+          if (!this.hasLeft) hintChatWindow(this.env.window, own, true)
+        } else if (this.held.get(message.id)?.holder === message.from)
           this.takeBack(message.id, message.unsaved)
         return
       case 'handed-over':
-        if (message.id === own && !this.hasLeft) this.takeBack(message.id)
+        if (message.id !== own) return
+        // On its way out it can only save them for whoever is next.
+        if (this.hasLeft || this.leaving)
+          void this.host?.takeBackDraft(own, message.unsaved).catch(() => {})
+        else this.takeBack(own, message.unsaved)
         return
       case 'give-back':
-        if (message.id === own && !this.hasLeft) {
-          this.send({ type: 'giving-back', id: own })
-          void this.giveBack()
-        }
+        if (message.id === own && !this.hasLeft) void this.giveBack(message.at)
         return
       case 'giving-back':
-        this.stopTimer(message.id)
+        if (this.place(message.id) === 'asked')
+          this.startTimer(message.id, GIVING_BACK_MS, () =>
+            this.takeWithoutAnswer(message.id),
+          )
         return
-      case 'kept': {
-        const held = this.held.get(message.id)
-        if (held?.place !== 'asked') return
-        this.stopTimer(message.id)
-        this.hold(message.id, { ...held, place: 'away' })
-        this.say(`The chat stays in its window: ${message.reason}`)
+      case 'taken':
+        if (message.id !== own) {
+          if (this.held.has(message.id)) this.takeBack(message.id)
+        } else if (!this.hasLeft) {
+          this.taken = true
+          void this.giveBack(0)
+        }
         return
-      }
+      case 'late':
+        if (message.to !== this.id) return
+        // Somebody may have opened it again since: then they are theirs.
+        if (this.held.get(message.id)?.holder)
+          this.send({ ...message, type: 'handed-over' })
+        else this.takeBack(message.id, message.unsaved)
+        return
+      case 'kept':
+        if (message.id === own) void this.yieldTo(message.reason)
+        else {
+          if (this.place(message.id) === 'asked')
+            this.say(`The chat stays in its window: ${message.reason}`)
+          this.sawWindow(message.id, message.from)
+        }
+        return
       case 'who-is-main':
-        if (own === null)
-          this.send({
-            type: 'main',
-            to: message.from,
-            from: this.id,
-            focusedAt: this.focusedAt,
-          })
+        if (own === null) this.mains.answer(message.from)
         return
       case 'main':
-        if (message.to !== this.id) return
-        this.mains.push(message)
-        this.onMain?.()
+        if (message.to === this.id) this.mains.heard(message)
         return
-      case 'show':
-        if (message.to !== this.id) return
-        this.host?.show(message.target)
+      case 'show': {
+        const target = message.to === this.id && parseTarget(message.target)
+        if (!target) return
+        this.host?.show(target)
         this.env.window.focus()
+      }
     }
   }
 
-  /** `id` is in the window `holder`: whatever is unsent here goes there. */
+  /** `id` is in the window `holder`: what is unsent here goes there, unsaved. */
   private sawWindow(id: string, holder: string): void {
     this.stopTimer(id)
     this.hold(id, { place: 'away', holder })
+    this.passOn(id, holder)
+  }
+
+  private passOn(id: string, holder: string): void {
+    const stillThere = () => this.held.get(id)?.holder === holder
     void this.host
-      ?.handOverDraft(id)
-      .then((had) => {
-        if (had) this.send({ type: 'handed-over', id, from: this.id })
+      ?.passOnDraft(id)
+      .then(({ changed, unsaved }) => {
+        if (stillThere()) {
+          if (changed) this.send({ type: 'handed-over', id, unsaved })
+        } else if (unsaved) this.takeBack(id, unsaved)
       })
-      // Not saved: the copy stays here and shows again with the chat.
-      .catch(() => {})
+      // A message still hangs: if it fails after all, its words go there too.
+      .catch(() => {
+        if (stillThere()) this.passOn(id, holder)
+      })
   }
 
-  /** Let the draft go and close; the chat's next place is not this window. */
-  private async giveBack(): Promise<void> {
+  /** Give the chat to the main window that asked `at` that time. */
+  private async giveBack(at: number): Promise<void> {
     const { own } = this
-    if (own === null || !(await this.letGo())) return
-    this.send({ type: 'handed-over', id: own, from: this.id })
-    this.closeWindow()
+    if (own === null || this.leaving) return
+    // One the browser had stopped: nobody waits for its answer any more.
+    if (Date.now() - at >= ANSWER_MS) this.taken = true
+    else this.send({ type: 'giving-back', id: own })
+    const passed = await this.letGo(() => this.taken)
+    if (!passed) return
+    if (!passed.along) {
+      this.leave(passed)
+      return
+    }
+    // The main window has gone on without: it writes the draft now.
+    const main = await this.mains.find()
+    if (main === null) this.stay(null, passed)
+    else
+      this.leave(passed, () =>
+        this.send({ type: 'late', to: main, id: own, unsaved: passed.unsaved }),
+      )
   }
 
-  /** Save and forget this window's own draft; `false` (and why) if it can't. */
-  private async letGo(): Promise<boolean> {
+  /** Leave the chat to a newer window, with the words that are not saved. */
+  private async giveWay(): Promise<void> {
+    const { own } = this
+    const passed = await this.letGo(() => true)
+    if (own !== null && passed)
+      this.leave(passed, () => {
+        const { changed, unsaved } = passed
+        if (changed) this.send({ type: 'handed-over', id: own, unsaved })
+      })
+  }
+
+  /** The older window can't go, so this newer one does. */
+  private async yieldTo(reason: string): Promise<void> {
     const { own, host } = this
-    if (own === null || !host || this.leaving) return false
+    if (own === null || !host || this.leaving || this.hasLeft) return
+    this.say(`The chat stays in its other window: ${reason}`)
+    if (host.hasUnsavedWork()) return
+    this.leaving = true
+    this.hold(own, { place: 'moving' })
+    try {
+      const passed = await host.passOnDraft(own)
+      this.leave(passed, () => {
+        const { changed, unsaved } = passed
+        if (changed) this.send({ type: 'handed-over', id: own, unsaved })
+      })
+    } catch {
+      this.leaving = false
+      this.release(own)
+    }
+  }
+
+  /**
+   * Let this window's own draft go: saved, or `along` for a window that has
+   * the chat already. `null` (and why) if it can't.
+   */
+  private async letGo(
+    along: () => boolean = () => false,
+  ): Promise<(PassedOn & { along: boolean }) | null> {
+    const { own, host } = this
+    if (own === null || !host || this.leaving) return null
     this.leaving = true
     this.hold(own, { place: 'moving' })
     try {
       if (host.hasUnsavedWork()) throw new Error(UNSAVED_WORK)
+      await host.settleDraft(own)
+      if (along()) return { ...(await host.passOnDraft(own)), along: true }
       await host.handOverDraft(own)
-      return true
+      return { changed: true, along: false }
     } catch (error) {
-      const reason = errText(error)
-      this.leaving = false
-      this.release(own)
-      this.say(`The chat stays here: ${reason}`)
-      this.send({ type: 'kept', id: own, reason })
-      return false
+      this.stay(errText(error))
+      return null
     }
+  }
+
+  /** The last step, unless something beside the chat was changed meanwhile. */
+  private leave(passed: PassedOn, tell?: () => void): void {
+    if (this.host?.hasUnsavedWork()) {
+      this.stay(UNSAVED_WORK, passed)
+      return
+    }
+    tell?.()
+    this.closeWindow()
+  }
+
+  /** Not leaving after all: `passed` has what was let go already. */
+  private stay(reason: string | null, passed?: PassedOn): void {
+    const { own } = this
+    if (own === null) return
+    this.leaving = false
+    this.taken = false
+    if (passed) this.takeBack(own, passed.unsaved)
+    else this.release(own)
+    if (reason === null) {
+      this.sayStart(own)
+      return
+    }
+    this.say(`The chat stays here: ${reason}`)
+    this.send({ type: 'kept', id: own, from: this.id, reason })
+  }
+
+  private takeWithoutAnswer(id: string): void {
+    this.send({ type: 'taken', id })
+    this.takeBack(id)
   }
 
   private takeBack(id: string, unsaved?: UnsavedDraft): void {
@@ -405,90 +473,27 @@ export class ChatWindows {
     this.startTimer(id, OPENING_CHECK_MS, check)
   }
 
-  // ── The main window ──
-
-  /** The main window used last, or `null` when none answers. */
-  private findMain(): Promise<string | null> {
-    if (!this.channel) return Promise.resolve(null)
-    this.mains = []
-    return new Promise((resolve) => {
-      const { window } = this.env
-      const settle = () => {
-        window.clearTimeout(timer)
-        this.onMain = null
-        const [last] = this.mains.sort((a, b) => b.focusedAt - a.focusedAt)
-        resolve(last?.from ?? null)
-      }
-      let timer = window.setTimeout(settle, MAIN_ANSWER_MS)
-      this.onMain = () => {
-        if (this.mains.length > 1) return
-        window.clearTimeout(timer)
-        timer = window.setTimeout(settle, MAIN_CHOICE_MS)
-      }
-      this.send({ type: 'who-is-main', from: this.id })
-    })
-  }
-
-  private showIn(main: string, target: ChatWindowTarget): void {
-    this.send({ type: 'show', to: main, target })
-    // A page may bring the window that opened it to the front; one that was
-    // merely told to can only ask (`focus` above), and may be refused.
-    try {
-      const opener = this.env.window.opener as Window | null
-      if (opener && chatWindowFromHash(opener.location.hash) === null)
-        opener.focus()
-    } catch {
-      // Somewhere else by now.
-    }
-  }
-
   // ── Small things ──
 
   private send(message: ChatWindowMessage): void {
     this.channel?.postMessage(message)
   }
 
+  private sayStart(own: string): void {
+    hintChatWindow(this.env.window, own, true)
+    this.send({ type: 'start', id: own, from: this.id })
+  }
+
   /** Once: the window is going, and this is all it may not have saved. */
   private sayGone(): void {
     if (this.own === null || this.hasLeft) return
     const unsaved = this.host?.unsavedDraft(this.own)
+    hintChatWindow(this.env.window, this.own, false)
     this.send({
       type: 'gone',
       id: this.own,
       from: this.id,
       ...(unsaved ? { unsaved } : {}),
     })
-  }
-
-  private say(text: string | null): void {
-    if (this.noticeText === text) return
-    this.noticeText = text
-    this.emit()
-  }
-
-  private hold(id: string, held: Held): void {
-    this.held.set(id, held)
-    this.emit()
-  }
-
-  private release(id: string): void {
-    this.stopTimer(id)
-    this.held.delete(id)
-    this.emit()
-  }
-
-  private startTimer(id: string, ms: number, run: () => void): void {
-    this.stopTimer(id)
-    this.timers.set(id, this.env.window.setTimeout(run, ms))
-  }
-
-  private stopTimer(id: string): void {
-    const timer = this.timers.get(id)
-    if (timer !== undefined) this.env.window.clearTimeout(timer)
-    this.timers.delete(id)
-  }
-
-  private emit(): void {
-    for (const listener of this.listeners) listener()
   }
 }

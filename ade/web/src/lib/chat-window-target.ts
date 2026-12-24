@@ -24,7 +24,8 @@ export function keepTargetForReload(target: ChatWindowTarget): void {
   }
 }
 
-function parseTarget(value: unknown): ChatWindowTarget | null {
+/** A target another window or an earlier page left, or `null` if it is none. */
+export function parseTarget(value: unknown): ChatWindowTarget | null {
   if (!value || typeof value !== 'object') return null
   const raw = value as Record<string, unknown>
   if (raw.kind === 'chat' && typeof raw.id === 'string' && raw.id)
@@ -35,7 +36,11 @@ function parseTarget(value: unknown): ChatWindowTarget | null {
   )
     return { kind: 'dialog', dialog: raw.dialog }
   if (raw.kind === 'screen' && isValidScreen(raw.screen))
-    return { kind: 'screen', screen: raw.screen }
+    return {
+      kind: 'screen',
+      screen: raw.screen,
+      ...(typeof raw.search === 'string' ? { search: raw.search } : {}),
+    }
   return null
 }
 
