@@ -53,6 +53,7 @@ describe('chat capabilities (spec §0.2)', () => {
     expect(caps).toEqual({
       loaded: true,
       patchMeta: true,
+      archive: false,
       folders: true,
       projects: true,
       setDescription: true,
@@ -89,6 +90,7 @@ describe('chat capabilities (spec §0.2)', () => {
     expect(caps).toEqual({
       loaded: true,
       patchMeta: true,
+      archive: false,
       folders: false,
       projects: true,
       setDescription: false,
@@ -243,6 +245,7 @@ describe('chat capabilities (spec §0.2)', () => {
       harnessRetry: true,
       tmuxCredential: true,
       patchMeta: true,
+      archive: false,
     })
     expect(getChatCapabilities().claudeAccounts).toBe(true)
   })
@@ -296,6 +299,7 @@ describe('chat capabilities (spec §0.2)', () => {
       loaded: true,
       projects: true,
       patchMeta: false,
+      archive: false,
     })
   })
 })

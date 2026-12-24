@@ -1,0 +1,62 @@
+/** What a chat is on the server after the last call, and why that isn't what was asked. */
+export interface ArchiveResult {
+  archived: boolean
+  error?: unknown
+}
+
+/**
+ * Archives and unarchives chats, one call after the other for each: an undo
+ * never overtakes the archive it takes back. Only the last wish counts, so
+ * whoever asked before it gets the same answer. A call that failed may have
+ * gone through all the same, so the session is read before it is reported.
+ */
+export function createArchiveCalls(io: {
+  write: (id: string, archived: boolean) => Promise<void>
+  read: (id: string) => Promise<boolean>
+}) {
+  const running = new Map<
+    string,
+    { wanted: boolean; result: Promise<ArchiveResult> }
+  >()
+
+  const run = async (id: string): Promise<ArchiveResult> => {
+    for (;;) {
+      const asked = running.get(id)?.wanted ?? false
+      let archived = asked
+      let error: unknown
+      try {
+        await io.write(id, asked)
+      } catch (err) {
+        archived = await io.read(id).catch(() => !asked)
+        if (archived !== asked) error = err
+      }
+      const wanted = running.get(id)?.wanted ?? asked
+      // Nobody has changed their mind, or it is what they want by now.
+      if (wanted === asked || wanted === archived) {
+        running.delete(id)
+        return error !== undefined && wanted === asked
+          ? { archived, error }
+          : { archived }
+      }
+    }
+  }
+
+  return {
+    set(id: string, archived: boolean): Promise<ArchiveResult> {
+      const current = running.get(id)
+      if (current) {
+        current.wanted = archived
+        return current.result
+      }
+      const entry = { wanted: archived } as {
+        wanted: boolean
+        result: Promise<ArchiveResult>
+      }
+      running.set(id, entry)
+      entry.result = run(id)
+      return entry.result
+    },
+    /** What was asked for a chat whose calls are still on their way. */
+    wanted: (id: string): boolean | undefined => running.get(id)?.wanted,
+  }
+}
