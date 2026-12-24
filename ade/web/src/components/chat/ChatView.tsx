@@ -129,6 +129,7 @@ import {
 } from '@/lib/chat-aside'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
 import { handoffMessage, summarizeForHandoff } from '@/lib/chat-handoff'
+import { beginChatSend } from '@/lib/chat-sends'
 import { useChatWindowEntry } from '@/lib/chat-windows-context'
 import { ACCOUNT_ROW_LABEL, globalRefusal } from '@/lib/claude-accounts-words'
 import { claimDraftSend, requestComposerFocus } from '@/lib/composer-insert'
@@ -2684,8 +2685,12 @@ export function ChatView({
   // its lock (chat-projects §2.2), and refuses a different value.
   const sideLocked = Boolean(side?.locked)
   const sideLockedModel = side?.locked?.model ?? null
-  const submit = useCallback(
-    async (payload: ComposerSubmitPayload) => {
+  /** `sent`: the message is with the harness, or back in the draft. */
+  const submitUnderWay = useCallback(
+    async (
+      payload: ComposerSubmitPayload,
+      sent: { settled: () => void; later: boolean },
+    ) => {
       if (submitBlockedRef.current) {
         await composerCleared()
         restoreDraft(payload)
@@ -3282,6 +3287,7 @@ export function ChatView({
       let assistantId: string | null = null
       let assistantBuffer = ''
       let streamEndedNormally = false
+      let streamFailed = false
 
       try {
         for await (const event of backend.stream(
@@ -3304,8 +3310,11 @@ export function ChatView({
             ...(sideLocked ? { sideChatLocked: true } : {}),
             approvalSessionMatcher,
             approvalEventsExternallyManaged: true,
+            onSendAccepted: sent.settled,
             onSendFailed: (error) =>
-              void notSent(`could not send the message — ${error.message}`),
+              void notSent(
+                `could not send the message — ${error.message}`,
+              ).finally(sent.settled),
             ...(attachedBlocks && attachedBlocks.length > 0
               ? { attachedBlocks }
               : {}),
@@ -3589,6 +3598,7 @@ export function ChatView({
         // strip emptying when the session leaves `working`.
         streamEndedNormally = true
       } catch (err) {
+        streamFailed = true
         if (!isAbortError(err)) {
           console.warn('[chat] stream errored', err)
           // A dead send must never be silent: without this notice the user
@@ -3636,6 +3646,8 @@ export function ChatView({
           setDrainingQueue(true)
         }
         abortRef.current = null
+        // A Stop ends the stream, not the send: the backend says how it went.
+        sent.later = controller.signal.aborted && !streamFailed
       }
     },
     [
@@ -3671,6 +3683,17 @@ export function ChatView({
       sideLockedModel,
       harnessSwitch.followMove,
     ],
+  )
+  const submit = useCallback(
+    async (payload: ComposerSubmitPayload) => {
+      const sent = { settled: beginChatSend(conversation.id), later: false }
+      try {
+        await submitUnderWay(payload, sent)
+      } finally {
+        if (!sent.later) sent.settled()
+      }
+    },
+    [submitUnderWay, conversation.id],
   )
 
   // Includes session creation, attachment preparation/uploads, queue sends
@@ -3769,6 +3792,8 @@ export function ChatView({
     // flush would show them in the chat as sent.
     const pulling = new Set(queued.map((row) => row.id))
     setQueuedDrafts((drafts) => drafts.filter((d) => !pulling.has(d.id)))
+    // Out of the queue and not in the draft yet: nowhere else, meanwhile.
+    const settled = beginChatSend(conversationId)
     void pullBackQueued(queued, (id) => removeQueued(conversationId, id))
       .then((outcome) => {
         const isBack = (row: QueuedRow) => backInComposer.has(row.id)
@@ -3812,6 +3837,7 @@ export function ChatView({
           makeSystemNotice(pulledBackNotice(back.length)),
         )
       })
+      .finally(settled)
       .finally(stopServer)
   }, [
     backend,

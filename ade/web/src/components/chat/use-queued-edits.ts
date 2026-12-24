@@ -5,6 +5,7 @@ import {
   useRef,
   useState,
 } from 'react'
+import { beginChatSend } from '@/lib/chat-sends'
 import type { Attachment, UserMessage } from '@/types/chat'
 
 export type QueuedEditPayload = { text: string; attachments: Attachment[] }
@@ -64,6 +65,8 @@ type Outcome = 'removed' | 'queued' | 'unknown'
 /** One browse's claim on a message: only the newest may let go of it. */
 interface Hold {
   token: number
+  /** The composer has the only copy: a chat that moves waits for it. */
+  settled: () => void
   /** The Stop count when the hold began; a Stop since means no auto-send. */
   stops: number
 }
@@ -114,21 +117,30 @@ export function useQueuedEdits({
     new Map<string, { reservation: Promise<Outcome> }>(),
   )
 
-  const hold = useCallback((id: string): Hold => {
-    const claim = { token: ++nextTokenRef.current, stops: stopsRef.current }
-    holdsRef.current.set(id, claim)
-    setHeld((current) => {
-      if (current.has(id)) return current
-      const next = new Set(current)
-      next.add(id)
-      return next
-    })
-    return claim
-  }, [])
+  const hold = useCallback(
+    (id: string): Hold => {
+      const claim = {
+        token: ++nextTokenRef.current,
+        stops: stopsRef.current,
+        settled: beginChatSend(conversationId),
+      }
+      holdsRef.current.get(id)?.settled()
+      holdsRef.current.set(id, claim)
+      setHeld((current) => {
+        if (current.has(id)) return current
+        const next = new Set(current)
+        next.add(id)
+        return next
+      })
+      return claim
+    },
+    [conversationId],
+  )
   // Only the hold's owner lets go; a stale attempt is a no-op.
   const unhold = useCallback((id: string, claim: Hold | undefined) => {
     if (!claim || holdsRef.current.get(id) !== claim) return
     holdsRef.current.delete(id)
+    claim.settled()
     originalsRef.current.delete(id)
     setHeld((current) => {
       if (!current.has(id)) return current
