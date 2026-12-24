@@ -1,7 +1,7 @@
 import type { ChecklistState } from '@/components/chat/checklist/checklist'
 import type { PlacedFileBlock } from '@/lib/attachments/placement'
 import type { SnapshotAutocompact } from '@/lib/autocompact'
-import type { ModelId, ObserverWaiting } from '@/types/chat'
+import type { Attachment, ModelId, ObserverWaiting } from '@/types/chat'
 import type { HarnessImageBlock } from './harness-send'
 import type { SessionObserverInfo } from './observers'
 
@@ -300,6 +300,8 @@ export type HarnessSwitchResult =
 export interface QueuedMessagePreview {
   id: string
   text: string
+  /** The message's quotes, each at its place in `text`. */
+  attachments?: Attachment[]
   queuedAt: number
   /**
    * Who parked the row: `direct` is a person's message (this tab or another);

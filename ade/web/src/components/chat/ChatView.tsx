@@ -63,6 +63,7 @@ import type { DraftAttachmentChange } from '@/lib/attachments/draft-attachments'
 import {
   hydrateDraftAttachments,
   needsHydration,
+  withCiteRecords,
 } from '@/lib/attachments/draft-hydrate'
 import { shiftOffsets } from '@/lib/attachments/placement'
 import {
@@ -129,6 +130,7 @@ import {
 } from '@/lib/chat-aside'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
 import { handoffMessage, summarizeForHandoff } from '@/lib/chat-handoff'
+import { writeCites } from '@/lib/cites/message'
 import { ACCOUNT_ROW_LABEL, globalRefusal } from '@/lib/claude-accounts-words'
 import { useComposerChoice } from '@/lib/composer-choice'
 import { claimDraftSend, requestComposerFocus } from '@/lib/composer-insert'
@@ -1735,7 +1737,7 @@ export function ChatView({
         })),
       ...serverQueued
         .filter((row) => isPersonQueuedRow(row) && !seen.has(row.id))
-        .map((row) => ({ id: row.id, text: row.text })),
+        .map(({ id, text, attachments }) => ({ id, text, attachments })),
     ]
   }, [queuedDrafts, heldQueued, serverQueued, conversation.messages])
 
@@ -3116,9 +3118,20 @@ export function ChatView({
       // was handed something that could not be read.
       let attachedImages: HarnessImageBlock[] | undefined
       let attachedFiles: FileBlock[] | undefined
+      // A quote is no file: a marker in the words and a block of its own.
+      const outgoing =
+        backend.id === 'real'
+          ? writeCites(
+              payload.text,
+              await withCiteRecords(sessionId, payload.attachments),
+            )
+          : { ...payload, blocks: [] }
+      if (outgoing.blocks.length > 0) {
+        attachedBlocks = [...(attachedBlocks ?? []), ...outgoing.blocks]
+      }
       if (
         backend.id === 'real' &&
-        hasStorableAttachments(payload.attachments)
+        hasStorableAttachments(outgoing.attachments)
       ) {
         // The originals are stored before anything is derived from them.
         // Every kind goes — the expansion below keeps only what a model can
@@ -3130,7 +3143,7 @@ export function ChatView({
         // says what the send is doing — storing each file, then reading them
         // for the model — so a slow upload never reads as a dropped message.
         // A queued send has no bubble yet (its draft chip stands in).
-        const newIds = payload.attachments
+        const newIds = outgoing.attachments
           .filter((a) => a.file && !a.attachmentId)
           .map((a) => a.id)
         const showUpload = (upload: MessagePatch['upload']) => {
@@ -3140,7 +3153,7 @@ export function ChatView({
         try {
           const stored = await uploadAttachments(
             sessionId,
-            payload.attachments,
+            outgoing.attachments,
             undefined,
             ({ done, total }) =>
               showUpload({
@@ -3171,7 +3184,7 @@ export function ChatView({
           // chip scrolls into view, instead of pulling every past screenshot
           // on open.
           const expanded = await expandAttachments(
-            linkStoredAttachments(payload.attachments, stored.uploaded),
+            linkStoredAttachments(outgoing.attachments, stored.uploaded),
             {
               vision: visionRef.current.supports,
               model: visionRef.current.model,
@@ -3275,7 +3288,7 @@ export function ChatView({
         setPendingQueueIds((ids) => new Set(ids).add(userMsg.id))
         try {
           await backend.queueMessage(
-            payload.text || '(attachments only)',
+            outgoing.text || '(attachments only)',
             model,
             {
               sessionId,
@@ -3346,7 +3359,7 @@ export function ChatView({
 
       try {
         for await (const event of backend.stream(
-          payload.text || '(attachments only)',
+          outgoing.text || '(attachments only)',
           model,
           {
             signal: controller.signal,

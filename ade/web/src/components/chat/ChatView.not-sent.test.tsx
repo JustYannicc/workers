@@ -5,6 +5,8 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { ChatBackend, ChatStreamOptions } from '@/lib/backend'
+import { type Cite, citeAttachment, citeOf } from '@/lib/cites/cite'
+import { parseCiteBlock } from '@/lib/cites/message'
 import { attachToComposer, insertIntoComposer } from '@/lib/composer-insert'
 import type { Attachment, Conversation, Message } from '@/types/chat'
 
@@ -184,6 +186,32 @@ it('without a model, the message is still in the composer', async () => {
 })
 
 const working = { ...chat, status: 'working' as const }
+
+it('a quote goes out in the words and a block, and comes back if refused', async () => {
+  const cite: Cite = {
+    version: 1,
+    text: 'pears',
+    comment: 'why?',
+    source: { kind: 'terminal', name: 'dev', from_line: 1, to_line: 1 },
+  }
+  draft = { text: 'Look at', attachments: [citeAttachment(cite, 'c1')] }
+  const queueMessage = vi.fn().mockRejectedValue(new Error('no'))
+  await open(working, {
+    id: 'real',
+    queueMessage,
+    hasMessage: async () => false,
+  })
+  await send()
+  expect(queueMessage).toHaveBeenCalledOnce()
+  const [text, , options] = queueMessage.mock.calls[0]
+  expect(text).toContain('Look at')
+  expect(text).toContain('[quote 1]')
+  expect(options.attachedBlocks.map(parseCiteBlock)).toEqual([{ id: 1, cite }])
+  expect(options).not.toHaveProperty('attachedFiles')
+  expect(editor().textContent).toContain('Look at')
+  expect(editor().textContent).not.toContain('[quote 1]')
+  expect(draft.attachments?.map(citeOf)).toEqual([cite])
+})
 
 it('a message the queue refuses is back in the composer, and says why', async () => {
   // The browser SDK rejects with the wire error, not an Error.

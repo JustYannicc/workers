@@ -159,6 +159,45 @@ const paste = (words: string, offset?: number) =>
     field().dispatchEvent(event)
   })
 
+it('attaches a long pasted text, and keeps it with Shift', async () => {
+  const long = 'word '.repeat(7_000)
+  const pasteText = (text: string) =>
+    act(async () => {
+      const event = Object.assign(
+        new Event('paste', { bubbles: true, cancelable: true }),
+        {
+          clipboardData: {
+            files: [],
+            getData: (kind: string) => (kind === 'text/plain' ? text : ''),
+          },
+        },
+      )
+      field().dispatchEvent(event)
+    })
+  await render()
+  await pasteText(long)
+  await pasteText(long)
+  expect(field().textContent).not.toContain('word word')
+  expect(document.body.textContent).toContain('attached as a file')
+  await click('send message')
+  const sent = onSubmit.mock.calls[0][0] as { attachments: Attachment[] }
+  expect(sent.attachments.map((file) => file.name)).toEqual([
+    'pasted-text.txt',
+    'pasted-text-2.txt',
+  ])
+  field().dispatchEvent(
+    new KeyboardEvent('keydown', {
+      key: 'v',
+      code: 'KeyV',
+      metaKey: true,
+      shiftKey: true,
+      bubbles: true,
+    }),
+  )
+  await pasteText(long)
+  expect(field().textContent).toContain('word word')
+})
+
 it('leaves a press to the pickers, and to a phone its caret', async () => {
   const press = (target: Element) => {
     const event = new Event('pointerdown', { bubbles: true, cancelable: true })

@@ -145,11 +145,17 @@ fn prose(text: &str) -> String {
             fence = Some(open);
             continue;
         }
-        // A skill body the client attached is not the user's prose: skip it
-        // like a fence that closes on `</skill>`.
-        // shortcut: only the `<skill id="…">` envelope; add `<attached-file …>` here if an attachment ever pins the wrong language.
+        // A skill body, a file or a quote the client attached is not the
+        // user's prose: skip it like a fence that closes on its end tag.
         if trimmed.starts_with("<skill id=\"") {
             fence = Some("</skill>");
+            continue;
+        }
+        if trimmed.starts_with("<attached-file ") {
+            // A file that could not be read is one line without an end tag.
+            if !trimmed.ends_with("/>") {
+                fence = Some("</attached-file>");
+            }
             continue;
         }
         if !trimmed.starts_with('>') {
@@ -359,6 +365,26 @@ mod tests {
             metadata.insert(METADATA_KEY.into(), bad.clone());
             assert_eq!(from_metadata(&metadata), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn an_attached_file_or_quote_says_nothing_about_the_language() {
+        let german = "Bitte erkläre mir, warum dieser Test seit gestern nicht mehr funktioniert.";
+        let quote = "<attached-file path=\"Quote from a reply\" context=\"reply\" id=\"1\">\n\
+            The person selected this text from an earlier reply and wrote no comment about it.\n\
+            {\"text\":\"The cache is cleared before every run, so the first request is slow.\"}\n\
+            </attached-file>";
+        assert_eq!(
+            name(&format!("{german}\n{quote}")).as_deref(),
+            Some("German")
+        );
+        assert_eq!(name(&format!("[quote 1]\n{quote}")), None);
+        // One line without an end tag: the words after it still count.
+        let failed = "<attached-file path=\"a.bin\" error=\"binary file\" />";
+        assert_eq!(
+            name(&format!("{failed}\n{german}")).as_deref(),
+            Some("German")
+        );
     }
 
     #[test]

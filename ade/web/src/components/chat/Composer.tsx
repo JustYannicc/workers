@@ -1,7 +1,9 @@
 import { Loader2, Plus, Square, TriangleAlert, X } from '@iii-workers/icons'
+import { $isCodeNode } from '@lexical/code-core'
 import {
   $createParagraphNode,
   $createTextNode,
+  $findMatchingParent,
   $getNodeByKey,
   $getRoot,
   $getSelection,
@@ -43,6 +45,7 @@ import {
   MAX_ATTACHMENT_BYTES,
   splitOversized,
 } from '@/lib/attachments/from-files'
+import { LONG_PASTE_NOTICE, longPaste } from '@/lib/attachments/long-paste'
 import { promptPieces } from '@/lib/attachments/placement'
 import {
   attachmentsFromPromptClipboard,
@@ -89,6 +92,7 @@ import { SendGlyph } from './ChatGlyphs'
 import { ChatSettingsSheet } from './ChatSettingsSheet'
 import { ComposerModelPicker } from './ComposerModelPicker'
 import type { ComposerSubmitPayload } from './composer/host'
+import { usePasteAsText } from './composer/use-paste-as-text'
 import { StarterPrompts } from './StarterPrompts'
 import './conversation-design.css'
 import {
@@ -1014,6 +1018,7 @@ export function Composer({
   attachmentSessionIdRef.current = attachmentSessionId
   const inputDisabledRef = useRef(inputDisabled)
   inputDisabledRef.current = inputDisabled
+  const pasteAsText = usePasteAsText()
   const handleAttachRef = useRef(handleAttach)
   handleAttachRef.current = handleAttach
   useEffect(() => {
@@ -1051,8 +1056,23 @@ export function Composer({
     }
     const onPaste = (event: ClipboardEvent | InputEvent | KeyboardEvent) => {
       if (!(event instanceof ClipboardEvent)) return false
+      const asText = pasteAsText()
       const payload = readPromptClipboard(event.clipboardData)
-      if (!payload || inputDisabledRef.current) return false
+      if (inputDisabledRef.current) return false
+      if (!payload) {
+        const text = event.clipboardData?.getData('text/plain') ?? ''
+        const selection = $getSelection()
+        const inCode =
+          $isRangeSelection(selection) &&
+          $findMatchingParent(selection.anchor.getNode(), $isCodeNode) !== null
+        const file =
+          asText || inCode ? null : longPaste(text, attachmentsRef.current)
+        if (!file) return false
+        event.preventDefault()
+        handleAttachRef.current([file])
+        setAttachNotice(LONG_PASTE_NOTICE)
+        return true
+      }
       const words = event.clipboardData?.getData('text/plain') ?? ''
       if (words && hasPromptOffsets(payload) && pastePlaced(payload, words)) {
         event.preventDefault()
@@ -1136,7 +1156,7 @@ export function Composer({
       editor.registerCommand(CUT_COMMAND, onCopy, COMMAND_PRIORITY_CRITICAL),
       editor.registerCommand(PASTE_COMMAND, onPaste, COMMAND_PRIORITY_CRITICAL),
     )
-  }, [])
+  }, [pasteAsText])
 
   const attachFiles = useCallback(
     async (files: File[]) => {

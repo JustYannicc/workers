@@ -128,3 +128,44 @@ it('a waiting answer goes out as it was given', async () => {
   await render()
   expect(onSubmit).toHaveBeenCalledExactlyOnceWith(answer('* a\n1. b\n1. c'))
 })
+
+it('attaches a long pasted text, and keeps it with Shift', async () => {
+  // jsdom has no clipboard events.
+  vi.stubGlobal('ClipboardEvent', class extends Event {})
+  const long = 'word '.repeat(7_000)
+  const paste = () =>
+    act(async () => {
+      const field = document.querySelector('[contenteditable="true"]')
+      const event = new ClipboardEvent('paste', {
+        bubbles: true,
+        cancelable: true,
+      })
+      const getData = (kind: string) => (kind === 'text/plain' ? long : '')
+      Object.assign(event, {
+        clipboardData: { files: [], items: [], types: ['text/plain'], getData },
+      })
+      field?.dispatchEvent(event)
+      await later()
+    })
+  await render()
+  await insert('look at')
+  await paste()
+  await paste()
+  expect(editor()).toContain('pasted-text.txt')
+  expect(editor()).not.toContain('word word')
+  expect(document.body.textContent).toContain('attached as a file')
+  expect(onAttachmentsChange.mock.lastCall?.[0]).toMatchObject([
+    { name: 'pasted-text.txt' },
+    { name: 'pasted-text-2.txt' },
+  ])
+  window.dispatchEvent(
+    new KeyboardEvent('keydown', {
+      key: 'v',
+      code: 'KeyV',
+      ctrlKey: true,
+      shiftKey: true,
+    }),
+  )
+  await paste()
+  expect(editor()).toContain('word word')
+})

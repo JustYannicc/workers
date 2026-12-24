@@ -21,6 +21,7 @@ import {
   extensionOf,
   failureBlock,
   formatBytes,
+  READ_ATTACHMENT_FUNCTION_ID,
   reportDropped,
 } from './shared'
 
@@ -147,9 +148,15 @@ export async function expandTextAttachments(
         attrs.push('truncated="true"')
         attrs.push(`total-chars="${full.length}"`)
       }
-      const preamble = truncated
-        ? `This is the first ${MAX_TEXT_CHARS} of ${full.length} characters.\n\n`
-        : ''
+      let preamble = ''
+      if (truncated) {
+        // The worker counts whole characters, this slice UTF-16 units.
+        const offset = Array.from(text).length
+        const rest = attachment.attachmentId
+          ? ` Read the rest with ${READ_ATTACHMENT_FUNCTION_ID} ${JSON.stringify({ attachment_id: attachment.attachmentId, offset })}.`
+          : ''
+        preamble = `This is the first ${MAX_TEXT_CHARS} of ${full.length} characters.${rest}\n\n`
+      }
       blocks.push(
         `${ATTACHED_FILE_PREFIX}${attrs.join(' ')}>\n${preamble}${text}\n</attached-file>`,
       )

@@ -15,6 +15,7 @@ import {
   attachmentsFromFiles,
   splitOversized,
 } from '@/lib/attachments/from-files'
+import { LONG_PASTE_NOTICE, longPaste } from '@/lib/attachments/long-paste'
 import {
   hasPromptOffsets,
   promptClipboardEntries,
@@ -35,9 +36,11 @@ import {
   queuedTargetFor,
 } from '../../queue-history'
 import type { ComposerHost, ComposerSubmitPayload } from '../host'
+import { usePasteAsText } from '../use-paste-as-text'
 import { isInCodeBlock } from './code-position'
 import type { DraftEditorHandle } from './DraftEditor'
 import type { ChipPlacement, SentDraft } from './draft'
+import { pastedText } from './paste'
 
 function withoutOffset({ offset, ...attachment }: Attachment): Attachment {
   void offset
@@ -305,14 +308,26 @@ export function useDraftState(
     },
     [],
   )
+  const pasteAsText = usePasteAsText()
   const onPaste = useCallback(
     (event: ClipboardEvent): boolean => {
+      const asText = pasteAsText()
       const payload = readPromptClipboard(event.clipboardData)
       const editor = editorRef.current
-      if (!payload || !editor) return false
-      const words = event.clipboardData?.getData('text/plain') ?? ''
+      if (!editor) return false
       const state = editor.editor()?.state
       const inCode = state !== undefined && isInCodeBlock(state)
+      if (!payload) {
+        if (asText || inCode || !event.clipboardData) return false
+        const file = longPaste(
+          pastedText(event.clipboardData),
+          filesRef.current,
+        )
+        if (!file) return false
+        if (attach([file])) setNotice(LONG_PASTE_NOTICE)
+        return true
+      }
+      const words = event.clipboardData?.getData('text/plain') ?? ''
       if (!words || inCode || !hasPromptOffsets(payload)) {
         // Into an empty draft the chips lead, as above the message they are from.
         const blank =
@@ -351,7 +366,7 @@ export function useDraftState(
       })
       return true
     },
-    [attach, editorRef, receive, reportFiles],
+    [attach, editorRef, pasteAsText, receive, reportFiles],
   )
 
   /** Back to an empty draft of the person's own. */
