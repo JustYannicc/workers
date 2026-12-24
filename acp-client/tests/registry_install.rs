@@ -1,0 +1,665 @@
+#![cfg(all(feature = "test-fixtures", unix))]
+//! Installing an agent of the public list, with a made-up registry, a
+//! made-up publisher and the fake agent as its program. No network.
+
+mod support;
+
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use acp_client::config::RawConfig;
+use acp_client::manager::{Manager, ManagerOptions};
+use acp_client::registry::fetch::{Fetch, Seen};
+use acp_client::registry::install::{Progress, Step};
+use acp_client::registry::shelf::{Place, ShowRequest, Signer};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use support::fake_agent::Scripted;
+use support::{FakeHost, eventually, fast_run, options};
+use tokio::sync::mpsc;
+
+const HARNESS: &str = "acp-reg-made-up::harness::describe";
+const PLATFORMS: [&str; 6] = [
+    "darwin-aarch64",
+    "darwin-x86_64",
+    "linux-aarch64",
+    "linux-aarch64-musl",
+    "linux-x86_64",
+    "linux-x86_64-musl",
+];
+
+/// A publisher that has one version of one agent, a program with no archive.
+struct Publisher {
+    now: Mutex<(String, Vec<u8>)>,
+    /// What it sends instead of what the list says.
+    sends: Mutex<Option<Vec<u8>>>,
+}
+
+#[async_trait::async_trait]
+impl Fetch for Publisher {
+    async fn get(&self, _: &str, _: usize) -> Result<Vec<u8>, String> {
+        let (version, body) = self.now.lock().unwrap().clone();
+        let file = json!({"archive": "https://example.com/made-up", "cmd": "./made-up",
+            "sha256": format!("{:x}", Sha256::digest(body))});
+        let files = PLATFORMS.map(|platform| (platform.to_string(), file.clone()));
+        let files: serde_json::Map<String, Value> = files.into_iter().collect();
+        let agent = json!({"id": "made-up", "name": "Made Up", "version": version,
+            "distribution": {"binary": files}});
+        Ok(json!({"agents": [agent]}).to_string().into_bytes())
+    }
+
+    async fn look(&self, address: &str) -> Result<Seen, String> {
+        Ok(Seen {
+            address: address.into(),
+            size: Some(self.now.lock().unwrap().1.len() as u64),
+        })
+    }
+
+    async fn save(
+        &self,
+        address: &str,
+        _: u64,
+        to: mpsc::Sender<Vec<u8>>,
+        progress: &(dyn Fn(u64) + Send + Sync),
+    ) -> Result<Seen, String> {
+        let sends = self.sends.lock().unwrap().clone();
+        let body = sends.unwrap_or_else(|| self.now.lock().unwrap().1.clone());
+        progress(body.len() as u64);
+        to.send(body).await.map_err(|e| e.to_string())?;
+        Ok(Seen {
+            address: address.into(),
+            size: None,
+        })
+    }
+}
+
+struct Desk {
+    host: Arc<FakeHost>,
+    publisher: Arc<Publisher>,
+    agent: Scripted,
+    /// The project's data, `acp-agents` of it.
+    data: tempfile::TempDir,
+    signer: Option<Signer>,
+}
+
+impl Desk {
+    fn new() -> Self {
+        let agent = Scripted::new(json!({}));
+        let desk = Self {
+            host: FakeHost::new(),
+            publisher: Arc::new(Publisher {
+                now: Mutex::new((String::new(), Vec::new())),
+                sends: Mutex::default(),
+            }),
+            agent,
+            data: tempfile::tempdir().unwrap(),
+            signer: None,
+        };
+        desk.releases("1.0.0");
+        desk
+    }
+
+    /// The publisher's new version: the fake agent, with the version in it.
+    fn releases(&self, version: &str) {
+        let dir = tempfile::tempdir().unwrap();
+        let program = self.agent.wrapper(dir.path(), "made-up");
+        let mut body = std::fs::read(program).unwrap();
+        body.extend(format!("# {version}\n").into_bytes());
+        *self.publisher.now.lock().unwrap() = (version.into(), body);
+    }
+
+    /// A worker just started on this project.
+    async fn worker(&self) -> Arc<Manager> {
+        let registry = Place {
+            fetch: Some(self.publisher.clone()),
+            folder: Some(self.data.path().to_path_buf()),
+            signer: self.signer.clone(),
+            // A new version shows at once.
+            fresh: Some(Duration::ZERO),
+            retry: Some(Duration::from_millis(50)),
+        };
+        let options = ManagerOptions {
+            registry,
+            ..options(fast_run(), None)
+        };
+        let worker = Manager::new(self.host.clone(), options);
+        worker.apply_config(RawConfig::from_value(&json!({}))).await;
+        worker
+    }
+
+    /// The old worker stops, and a new one starts.
+    async fn restart(&self, old: Arc<Manager>) -> Arc<Manager> {
+        old.shutdown().await;
+        self.worker().await
+    }
+
+    fn offered(&self) -> bool {
+        self.host.registered_ids().contains(&HARNESS.to_string())
+    }
+
+    /// The folders of the agent's versions.
+    fn folders(&self) -> Vec<PathBuf> {
+        let own = std::fs::read_dir(self.data.path().join("made-up"));
+        let mut found: Vec<PathBuf> = own
+            .into_iter()
+            .flatten()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        found.sort();
+        found
+    }
+}
+
+impl Drop for Desk {
+    /// Read-only folders would stay behind.
+    fn drop(&mut self) {
+        for folder in self.folders() {
+            let open = std::fs::Permissions::from_mode(0o700);
+            let _ = std::fs::set_permissions(folder, open);
+        }
+    }
+}
+
+fn request<T: serde::de::DeserializeOwned>(value: Value) -> T {
+    serde_json::from_value(value).unwrap()
+}
+
+async fn fingerprint(worker: &Manager) -> String {
+    let page = worker.registry_show(request::<ShowRequest>(json!({"id": "made-up"})));
+    page.await.unwrap().fingerprint
+}
+
+/// Says yes to the page as it is now.
+async fn install(worker: &Arc<Manager>) {
+    let fingerprint = fingerprint(worker).await;
+    let yes = request(json!({"id": "made-up", "fingerprint": fingerprint}));
+    worker.registry_install(yes).await.unwrap();
+}
+
+async fn at(worker: &Manager, step: Step) -> Progress {
+    eventually(&format!("the install is at {step:?}"), || async {
+        worker.registry_status("made-up").unwrap().step == step
+    })
+    .await;
+    worker.registry_status("made-up").unwrap()
+}
+
+/// The person looks at the version installed last.
+async fn see(worker: &Arc<Manager>) {
+    let agents = worker.registry_installed().await.unwrap().agents;
+    let new = agents[0].new.as_ref().expect("one waits to be seen");
+    let seen = json!({"id": "made-up", "fingerprint": new.fingerprint});
+    worker.registry_seen(request(seen)).await.unwrap();
+}
+
+/// Asks the version before by its own fingerprint.
+async fn go_back(worker: &Arc<Manager>) {
+    let agents = worker.registry_installed().await.unwrap().agents;
+    let before = agents[0].before.as_ref().expect("one came before");
+    let back = json!({"id": "made-up", "fingerprint": before.fingerprint});
+    worker.registry_back(request(back)).await.unwrap();
+}
+
+async fn remove(worker: &Arc<Manager>) -> Result<(), String> {
+    let agent = request(json!({"id": "made-up"}));
+    worker.registry_remove(agent).await
+}
+
+/// Publishes `version`, and installs it. Nobody has seen it yet.
+async fn update(desk: &Desk, worker: &Arc<Manager>, version: &str) {
+    desk.releases(version);
+    install(worker).await;
+    at(worker, Step::Done).await;
+}
+
+/// The versions that start, came before and wait to be seen.
+async fn versions(worker: &Manager) -> [Option<String>; 3] {
+    let agents = worker.registry_installed().await.unwrap().agents;
+    let Some(agent) = agents.into_iter().next() else {
+        return [None, None, None];
+    };
+    [agent.now, agent.before, agent.new].map(|v| v.map(|v| v.version))
+}
+
+fn some(version: &str) -> Option<String> {
+    Some(version.into())
+}
+
+#[tokio::test]
+async fn an_agent_is_offered_once_the_person_has_seen_it() {
+    let desk = Desk::new();
+    let worker = desk.worker().await;
+    install(&worker).await;
+    let done = at(&worker, Step::Done).await;
+    assert_eq!(Some(done.bytes), done.size);
+    assert_eq!(versions(&worker).await, [None, None, some("1.0.0")]);
+    assert!(!desk.offered());
+
+    see(&worker).await;
+    assert_eq!(versions(&worker).await, [some("1.0.0"), None, None]);
+    assert!(desk.offered());
+    let program = desk.folders()[0].join("made-up");
+    let mode = program.metadata().unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o500);
+
+    // A restart has it from the record.
+    let again = desk.restart(worker).await;
+    assert!(again.entry("reg-made-up").await.is_some());
+}
+
+#[tokio::test]
+async fn an_update_takes_over_when_seen_goes_back_and_is_removed() {
+    let desk = Desk::new();
+    let worker = desk.worker().await;
+    install(&worker).await;
+    at(&worker, Step::Done).await;
+    see(&worker).await;
+    let first = worker.entry("reg-made-up").await.unwrap();
+
+    update(&desk, &worker, "2.0.0").await;
+    // Chats keep the old one until the person looks.
+    assert_eq!(
+        versions(&worker).await,
+        [some("1.0.0"), None, some("2.0.0")]
+    );
+    assert_eq!(worker.entry("reg-made-up").await.unwrap(), first);
+    see(&worker).await;
+    assert_eq!(
+        versions(&worker).await,
+        [some("2.0.0"), some("1.0.0"), None]
+    );
+    let second = worker.entry("reg-made-up").await.unwrap();
+    assert_ne!(second.command, first.command);
+    // So a conversation goes on in its agent session.
+    assert_eq!(second.fingerprint(), first.fingerprint());
+
+    go_back(&worker).await;
+    assert_eq!(
+        versions(&worker).await,
+        [some("1.0.0"), some("2.0.0"), None]
+    );
+    assert_eq!(desk.folders().len(), 2);
+
+    remove(&worker).await.unwrap();
+    assert_eq!(versions(&worker).await, [None, None, None]);
+    assert!(!desk.offered());
+    eventually("its files are gone", || async { desk.folders().is_empty() }).await;
+    remove(&worker).await.unwrap_err();
+}
+
+#[tokio::test]
+async fn only_the_page_a_person_said_yes_to_is_installed() {
+    let desk = Desk::new();
+    let worker = desk.worker().await;
+    let yes = fingerprint(&worker).await;
+    let wrong = request(json!({"id": "made-up", "fingerprint": "another"}));
+    let refused = worker.registry_install(wrong).await.unwrap_err();
+    assert!(refused.contains("changed since you looked"), "{refused}");
+    let chat = json!({"id": "made-up", "fingerprint": yes, "session_id": "s1"});
+    let refused = worker.registry_install(request(chat)).await.unwrap_err();
+    assert!(refused.contains("Only a person"), "{refused}");
+    let chat = json!({"id": "made-up", "session_id": "s1"});
+    worker.registry_remove(request(chat)).await.unwrap_err();
+    worker.registry_status("made-up").unwrap_err();
+
+    // The publisher sends something else than the list says.
+    let mut other = desk.publisher.now.lock().unwrap().1.clone();
+    *other.last_mut().unwrap() = b' ';
+    *desk.publisher.sends.lock().unwrap() = Some(other);
+    install(&worker).await;
+    let failed = at(&worker, Step::Failed).await;
+    assert!(failed.problem.unwrap().contains("checksum"));
+    assert_eq!(versions(&worker).await, [None, None, None]);
+    eventually("nothing is left of it", || async {
+        desk.folders().is_empty()
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_program_nobody_signed_waits_for_a_second_yes() {
+    let mut desk = Desk::new();
+    desk.signer = Some(Arc::new(|_| Box::pin(async { Ok(None) })));
+    let worker = desk.worker().await;
+    let answer = |of: &str, start: bool| {
+        request(json!({"id": "made-up", "fingerprint": of, "start": start}))
+    };
+    let mut fingerprint = String::new();
+    for (start, step) in [(false, Step::Failed), (true, Step::Done)] {
+        install(&worker).await;
+        fingerprint = at(&worker, Step::Unsigned).await.fingerprint;
+        // A click on the page of another version.
+        worker.registry_answer(answer("another", true)).unwrap_err();
+        // It has not run.
+        assert_eq!(desk.agent.log().len(), 0);
+        worker.registry_answer(answer(&fingerprint, start)).unwrap();
+        at(&worker, step).await;
+    }
+    let late = answer(&fingerprint, true);
+    worker.registry_answer(late).unwrap_err();
+
+    // One somebody signed needs none, and says who.
+    let mut desk = Desk::new();
+    desk.signer = Some(Arc::new(|_| {
+        Box::pin(async { Ok(Some("Example Inc.".to_string())) })
+    }));
+    let worker = desk.worker().await;
+    install(&worker).await;
+    at(&worker, Step::Done).await;
+    let agents = worker.registry_installed().await.unwrap().agents;
+    let signed = agents[0].new.as_ref().unwrap().signed.as_deref();
+    assert_eq!(signed, Some("Example Inc."));
+}
+
+#[tokio::test]
+async fn a_version_that_does_not_start_leaves_the_old_one() {
+    let desk = Desk::new();
+    let worker = desk.worker().await;
+    install(&worker).await;
+    at(&worker, Step::Done).await;
+    see(&worker).await;
+
+    let broken = b"#!/bin/sh\nexit 3\n".to_vec();
+    *desk.publisher.now.lock().unwrap() = ("2.0.0".into(), broken);
+    install(&worker).await;
+    let failed = at(&worker, Step::Failed).await.problem.unwrap();
+    assert!(failed.contains("didn't start"), "{failed}");
+    assert_eq!(versions(&worker).await, [some("1.0.0"), None, None]);
+    eventually("only the old one is left", || async {
+        desk.folders().len() == 1
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_changed_program_does_not_start() {
+    let desk = Desk::new();
+    let worker = desk.worker().await;
+    install(&worker).await;
+    at(&worker, Step::Done).await;
+    see(&worker).await;
+    worker.probe("reg-made-up").await.unwrap();
+
+    let program = desk.folders()[0].join("made-up");
+    let open = std::fs::Permissions::from_mode(0o700);
+    std::fs::set_permissions(&program, open).unwrap();
+    let started = desk.agent.log().len();
+    std::fs::write(&program, "#!/bin/sh\necho made up\n").unwrap();
+    let row = worker.probe("reg-made-up").await.unwrap();
+    assert!(row.detail.unwrap().contains("Install it again"));
+    assert_eq!(desk.agent.log().len(), started);
+}
+
+#[tokio::test]
+async fn a_click_on_another_version_changes_nothing() {
+    let desk = Desk::new();
+    let worker = desk.worker().await;
+    install(&worker).await;
+    at(&worker, Step::Done).await;
+    let another = || request(json!({"id": "made-up", "fingerprint": "another"}));
+    let refused = worker.registry_seen(another()).await.unwrap_err();
+    assert!(refused.contains("Another version"), "{refused}");
+    assert_eq!(versions(&worker).await, [None, None, some("1.0.0")]);
+    see(&worker).await;
+    update(&desk, &worker, "2.0.0").await;
+    see(&worker).await;
+    worker.registry_back(another()).await.unwrap_err();
+    assert_eq!(
+        versions(&worker).await,
+        [some("2.0.0"), some("1.0.0"), None]
+    );
+}
+
+/// The same version once more mends a damaged one: the version before stays
+/// the one to go back to.
+#[tokio::test]
+async fn a_repair_keeps_the_version_before() {
+    let desk = Desk::new();
+    let worker = desk.worker().await;
+    install(&worker).await;
+    at(&worker, Step::Done).await;
+    see(&worker).await;
+    update(&desk, &worker, "2.0.0").await;
+    see(&worker).await;
+    let damaged = worker.entry("reg-made-up").await.unwrap().command;
+    install(&worker).await;
+    at(&worker, Step::Done).await;
+    see(&worker).await;
+    assert_eq!(
+        versions(&worker).await,
+        [some("2.0.0"), some("1.0.0"), None]
+    );
+    assert_ne!(worker.entry("reg-made-up").await.unwrap().command, damaged);
+}
+
+/// A write the state worker took and then could not keep.
+#[tokio::test]
+async fn a_record_that_cannot_be_stored_is_what_it_was_after_a_restart() {
+    let desk = Desk::new();
+    let worker = desk.worker().await;
+    install(&worker).await;
+    at(&worker, Step::Done).await;
+    see(&worker).await;
+
+    // The first write names no value it expects, and changes nothing.
+    desk.host.fail_flush_after(1);
+    remove(&worker).await.unwrap_err();
+    assert!(desk.offered());
+    let worker = desk.restart(worker).await;
+    assert_eq!(versions(&worker).await, [some("1.0.0"), None, None]);
+    assert_eq!(desk.folders().len(), 1);
+
+    desk.releases("2.0.0");
+    // The first write names no value it expects, and changes nothing.
+    desk.host.fail_flush_after(1);
+    install(&worker).await;
+    at(&worker, Step::Failed).await;
+    let worker = desk.restart(worker).await;
+    assert_eq!(versions(&worker).await, [some("1.0.0"), None, None]);
+    assert!(worker.entry("reg-made-up").await.is_some());
+}
+
+/// Finder leaves a file in a folder somebody opened.
+#[tokio::test]
+async fn a_file_beside_the_versions_does_not_keep_them() {
+    let desk = Desk::new();
+    let worker = desk.worker().await;
+    install(&worker).await;
+    at(&worker, Step::Done).await;
+    std::fs::write(desk.data.path().join("made-up/.DS_Store"), "x").unwrap();
+    remove(&worker).await.unwrap();
+    assert!(!desk.data.path().join("made-up").exists());
+}
+
+/// Sends "hi" in chat `s1`, and waits for the end of the turn.
+async fn turn(desk: &Desk, turn: &str) {
+    let folder = desk.data.path().display().to_string();
+    let payload = json!({
+        "session_id": "s1", "turn_id": turn, "harness": "acp-reg-made-up", "cwd": folder,
+        "message": {"role": "user", "content": [{"type": "text", "text": "hi"}], "timestamp": 0},
+        "user_entry_id": format!("e_{turn}_user"),
+    });
+    let id = "acp-reg-made-up::harness::turn";
+    desk.host.invoke(id, payload).await.unwrap();
+    eventually(&format!("turn {turn} ended"), || async {
+        let reports = desk.host.reports("s1");
+        let ended = |r: &Value| r["turn_id"] == turn && r["kind"] == "completed";
+        reports.iter().any(ended)
+    })
+    .await;
+}
+
+/// An open chat takes the new version, or the one gone back to, with its next
+/// message, and goes on in its agent session.
+#[tokio::test]
+async fn an_open_chat_changes_the_version_and_keeps_its_session() {
+    let desk = Desk::new();
+    let loads = json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true}});
+    desk.agent
+        .rewrite(json!({"answers": {"initialize": {"result": loads}}}));
+    let worker = desk.worker().await;
+    install(&worker).await;
+    at(&worker, Step::Done).await;
+    see(&worker).await;
+    turn(&desk, "t1").await;
+    turn(&desk, "t2").await;
+    let asked = |method: &str| {
+        let log = desk.agent.log().into_iter();
+        log.filter(|f| f["method"] == method).count()
+    };
+    assert_eq!(asked("session/load"), 0);
+
+    // Installed and not seen: the chat stays on the old one.
+    update(&desk, &worker, "2.0.0").await;
+    turn(&desk, "t3").await;
+    assert_eq!(asked("session/load"), 0);
+    see(&worker).await;
+    turn(&desk, "t4").await;
+    assert_eq!(asked("session/load"), 1);
+    go_back(&worker).await;
+    turn(&desk, "t5").await;
+    assert_eq!(asked("session/load"), 2);
+    assert_eq!(asked("session/prompt"), 5);
+}
+
+const STORE: &str = "acp-client::state::compare-and-set";
+const RECORD: &str = "acp_client_installed";
+
+/// An id is somebody's word: it never leads out of the agents' folder, nor to
+/// all of them.
+#[tokio::test]
+async fn removing_what_is_no_agent_removes_nothing() {
+    let desk = Desk::new();
+    let worker = desk.worker().await;
+    install(&worker).await;
+    at(&worker, Step::Done).await;
+    see(&worker).await;
+    let theirs = tempfile::tempdir().unwrap();
+    std::fs::write(theirs.path().join("letter"), "x").unwrap();
+    std::os::unix::fs::symlink(theirs.path(), desk.data.path().join("linked")).unwrap();
+    let version = desk.folders()[0].clone();
+    let version = version.file_name().unwrap().to_str().unwrap();
+    let ids = [
+        theirs.path().display().to_string(),
+        String::new(),
+        ".".into(),
+        "..".into(),
+        "Made-Up".into(),
+        format!("made-up/{version}"),
+        "../made-up".into(),
+        "linked".into(),
+    ];
+    for id in ids {
+        let agent = request(json!({"id": id}));
+        worker.registry_remove(agent).await.unwrap_err();
+        assert!(theirs.path().join("letter").exists(), "{id}");
+        assert!(desk.folders()[0].join("made-up").exists(), "{id}");
+    }
+    assert!(desk.offered());
+}
+
+/// What an install left that the worker did not live to end.
+#[tokio::test]
+async fn removing_an_agent_takes_what_a_crash_left() {
+    let desk = Desk::new();
+    let worker = desk.worker().await;
+    let left = desk.data.path().join("made-up/.new-0/files");
+    std::fs::create_dir_all(&left).unwrap();
+    std::fs::write(left.join("made-up"), "x").unwrap();
+    remove(&worker).await.unwrap_err();
+    assert!(!desk.data.path().join("made-up").exists());
+}
+
+/// The state took a version, and neither said so nor gave it back. Whatever
+/// fails after that, its files stay.
+#[tokio::test]
+async fn the_files_of_a_version_the_state_may_name_stay() {
+    let desk = Desk::new();
+    let worker = desk.worker().await;
+    install(&worker).await;
+    at(&worker, Step::Done).await;
+    see(&worker).await;
+    desk.releases("2.0.0");
+    desk.host.fail_flush_after(1);
+    desk.host.fail_state_after(STORE, RECORD, 2, 3);
+    install(&worker).await;
+    at(&worker, Step::Failed).await;
+    assert_eq!(desk.folders().len(), 2);
+    desk.host.fail_state(STORE, RECORD, None, 1);
+    remove(&worker).await.unwrap_err();
+    assert_eq!(desk.folders().len(), 2);
+    // The next write that succeeds settles it.
+    remove(&worker).await.unwrap();
+    assert!(desk.folders().is_empty());
+}
+
+#[tokio::test]
+async fn a_record_that_cannot_be_read_is_tried_again() {
+    let desk = Desk::new();
+    let worker = desk.worker().await;
+    install(&worker).await;
+    at(&worker, Step::Done).await;
+    see(&worker).await;
+    worker.shutdown().await;
+    desk.host
+        .fail_state("acp-client::state::get", RECORD, None, 2);
+    let _worker = desk.worker().await;
+    assert!(!desk.offered());
+    eventually("it is offered", || async { desk.offered() }).await;
+}
+
+/// Between the look at who signed it and its first start.
+#[tokio::test]
+async fn a_program_changed_before_it_is_put_in_place_is_refused() {
+    let mut desk = Desk::new();
+    desk.signer = Some(Arc::new(|program: PathBuf| {
+        Box::pin(async move {
+            let open = std::fs::Permissions::from_mode(0o700);
+            std::fs::set_permissions(&program, open).unwrap();
+            std::fs::write(&program, "#!/bin/sh\necho made up\n").unwrap();
+            Ok(Some("Example Inc.".to_string()))
+        })
+    }));
+    let worker = desk.worker().await;
+    install(&worker).await;
+    let failed = at(&worker, Step::Failed).await.problem.unwrap();
+    assert!(
+        failed.contains("changed after it was downloaded"),
+        "{failed}"
+    );
+    assert!(desk.folders().is_empty());
+}
+
+#[tokio::test]
+async fn a_program_that_changes_its_own_files_is_not_installed() {
+    let desk = Desk::new();
+    {
+        let mut now = desk.publisher.now.lock().unwrap();
+        let body = String::from_utf8(now.1.clone()).unwrap();
+        let more = "#!/bin/sh\nchmod u+w \"$0\"; echo '# more' >> \"$0\"\n";
+        now.1 = body.replacen("#!/bin/sh\n", more, 1).into_bytes();
+    }
+    let worker = desk.worker().await;
+    install(&worker).await;
+    let failed = at(&worker, Step::Failed).await.problem.unwrap();
+    assert!(failed.contains("changed its own files"), "{failed}");
+    assert_eq!(versions(&worker).await, [None, None, None]);
+}
+
+/// A yes that comes while the worker stops starts nothing.
+#[tokio::test]
+async fn nothing_starts_once_the_worker_stops() {
+    let mut desk = Desk::new();
+    desk.signer = Some(Arc::new(|_| Box::pin(async { Ok(None) })));
+    let worker = desk.worker().await;
+    install(&worker).await;
+    let fingerprint = at(&worker, Step::Unsigned).await.fingerprint;
+    worker.shutdown().await;
+    let yes = json!({"id": "made-up", "fingerprint": fingerprint, "start": true});
+    worker.registry_answer(request(yes)).unwrap();
+    at(&worker, Step::Failed).await;
+    assert_eq!(desk.agent.log().len(), 0);
+    assert!(desk.folders().is_empty());
+}

@@ -443,6 +443,7 @@ pub fn merge(
                 cwd: None,
                 disabled: false,
                 builtin: true,
+                installed: None,
                 protocol: row.protocol,
             },
         );
@@ -920,6 +921,7 @@ mod tests {
                 cwd: None,
                 disabled: false,
                 builtin: true,
+                installed: None,
                 protocol: 1,
             }
         );
@@ -1155,6 +1157,7 @@ mod tests {
                 cwd: None,
                 disabled: false,
                 builtin: true,
+                installed: None,
                 protocol: 2,
             }
         );

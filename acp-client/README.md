@@ -107,13 +107,27 @@ Changing `command`, `args` or `env` starts the agent again to learn what it offe
 
 ## The public list of agents
 
-`acp-client::registry::list {search?, limit?}` looks through the [ACP registry](https://agentclientprotocol.com), the public list of agents that speak ACP, and `acp-client::registry::show {id}` tells what installing one of them would bring onto this computer. Both are for the person's app, and neither installs anything.
+`acp-client::registry::list {search?, limit?}` looks through the [ACP registry](https://agentclientprotocol.com), the public list of agents that speak ACP, and `acp-client::registry::show {id}` tells what installing one of them would bring onto this computer. These functions are for the person's app; see [Installing one](#installing-one) for the rest.
 
 - **When the worker asks.** The list is fetched when somebody looks, at most once an hour, never at the start and never in the background. The last one is kept in `data/acp-agents` of the project folder; without a connection it is answered with a `problem` that says why it is an old one. The words of a search stay in the worker. The publisher's server is asked for a download's size only by `show`.
 - **What is left out.** An entry whose address, command, arguments or variables could be something else than they read as: an address that is not plain `https` to a name, a command outside its download, characters that can't be seen, or a variable that decides which program runs (`PATH`, `NODE_OPTIONS`, `LD_PRELOAD` and the like). `left_out` counts them. Codex's adapter is not offered: the worker runs the version it was tested with.
 - **What has a `refusal`.** An agent iii has a harness of its own for, one with no version for this computer, one whose publisher names no checksum, and one that comes from npm or Python's package index.
 - **The page** `show` answers has the exact address and the one its redirects end at, the size, the checksum, the folder, the command, the variables, and a `fingerprint` of all of it. When anything changes, so does the fingerprint.
 - **The connection** goes only to addresses on the public internet, checked on the address it really connects to and again at each redirect, and through no proxy.
+
+### Installing one
+
+`acp-client::registry::install {id, fingerprint}` installs the agent as its page showed it, and answers at once; `acp-client::registry::status {id}` follows it. When the page would be another one by now, nothing is installed.
+
+1. **Download.** The program comes into a folder of its own, `data/acp-agents/<id>/<version>-<checksum>`. Another checksum, size or last address than the page showed ends the install, and nothing is left. An archive may hold only files, folders and links that stay inside that folder.
+2. **Who signed it,** on a Mac only. A program that was changed after it was signed is refused. For one nobody signed, the install waits up to 15 minutes at `unsigned` until the person says with `acp-client::registry::answer {id, fingerprint, start}` whether to start it. What is asked about is the program file; other files of an archive are not looked at.
+3. **First start.** It is probed like every agent. One that doesn't start is removed, and an earlier version stays. While a chat runs with the agent its files stay until the agent is changed or removed the next time.
+4. **Seen.** The app calls `acp-client::registry::seen {id, fingerprint}` when the person looked at the entry of that version. When another one was installed meanwhile, nothing changes. Only then chats can use the agent, as `acp-reg-<id>`; until then an update leaves the version before in place.
+
+- **Updates never come by themselves.** `acp-client::registry::installed` names another version the list has, and installing it goes through the same page. An open conversation takes the new version with its next message, and goes on in its agent session where the agent can open it again. `acp-client::registry::back {id, fingerprint}` returns to the version before in the same way.
+- **Before each start** the files are compared with what was installed. An agent whose files are damaged or changed doesn't start and says so. That includes one that updated itself: install it again.
+- **`acp-client::registry::remove {id}`** stops the agent and removes its files. Its own settings and its sign-in stay, and so do its conversations.
+- An entry of your own under the key `reg-<id>` wins over the installed agent.
 
 ## Built-in agents
 

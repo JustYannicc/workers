@@ -16,6 +16,7 @@ use tokio::time::{Instant, sleep, sleep_until, timeout};
 use crate::allow::{self, ChatFolder, Named};
 use crate::between::{self, Between, Parked};
 use crate::cache::{AgentCache, OptionKind, ProbeStatus, SelectOption};
+use crate::checked::Checked;
 use crate::config::{AgentEntry, AutoAllow};
 use crate::elicitation::{self, Form, MAX_NOTICE_MESSAGE_CHARS};
 use crate::handoff::{self, Handoff, Omitted, Rendered, range_hint};
@@ -505,6 +506,8 @@ impl Turn {
             left.key == self.entry.key
                 && left.fingerprint == self.entry.fingerprint()
                 && left.builtin == self.entry.builtin
+                // An update, or a step back, starts with the next message.
+                && left.installed == self.entry.installed
                 && left.cwd == cwd
                 // Another account is another agent process (harness-hub
                 // W8, D466); how the account was chosen changes nothing.
@@ -556,6 +559,8 @@ impl Turn {
         if let Some((variable, folder)) = &self.placed.home {
             env.insert(variable.to_string(), folder.clone());
         }
+        // Once: a second try with another version starts the same files.
+        let checked = Checked::of(&self.entry).await.map_err(Failure::Other)?;
         let (process, inbound, opened, folder) = loop {
             let entry = &self.entry;
             // Before the process starts: `cwd` can lead elsewhere later. The
@@ -578,6 +583,7 @@ impl Turn {
                 path: agent_path.as_deref(),
                 cwd: start,
                 also: &[],
+                checked: &checked,
             };
             let (process, mut inbound) = process::spawn(&spec).map_err(|error| match error {
                 SpawnError::NotFound(_) => Failure::Other(format!(
@@ -642,6 +648,7 @@ impl Turn {
                     key: self.entry.key.clone(),
                     fingerprint: self.entry.fingerprint(),
                     builtin: self.entry.builtin,
+                    installed: self.entry.installed.clone(),
                     sign_ins: self.sign_ins,
                     cwd: cwd.to_string(),
                     placed: self.placed.clone(),

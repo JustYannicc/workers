@@ -36,6 +36,10 @@ base64 = "0.22"
 # Installed agents go under the project folder.
 iii-worker-paths = { path = "../crates/worker-paths" }
 # The public list of agents, and what a person installs from it.
+flate2 = "1"
+bzip2 = "0.6"
+tar = { version = "0.4", default-features = false }
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 process-wrap = { version = "10", features = ["tokio1"] }
 async-trait = "0.1"

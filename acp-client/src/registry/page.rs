@@ -5,14 +5,16 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use schemars::JsonSchema;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::fetch::Seen;
+use super::record::{can_be_key, free_folder};
+use super::unpack::Form;
 use super::{Agent, Download, Platform};
 
 const FIRST_START: &str = "iii starts it once afterwards, to learn its models. From then on it can do on this computer whatever you can, whatever folder it is in.";
-const SIGNATURE: &str = "Whether it is signed shows after the download.";
+const SIGNATURE: &str = "Who signed its program file, if anybody did, shows after the download.";
 
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 pub struct Page {
@@ -38,7 +40,7 @@ pub struct Page {
     pub fingerprint: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Program {
     pub address: String,
     /// Where its redirects end, without the query, which can carry a
@@ -106,7 +108,9 @@ fn program(agent: &Agent, download: &Download, seen: Option<&Seen>, folder: &Pat
         ends_at: seen.map(|seen| without_query(&seen.address)),
         size: seen.and_then(|seen| seen.size),
         sha256: download.sha256.clone(),
-        folder: folder.join(&agent.id).join(version).display().to_string(),
+        folder: free_folder(folder, &agent.id, &version)
+            .display()
+            .to_string(),
         command,
         env: download.launch.env.clone(),
     }
@@ -133,10 +137,16 @@ impl Agent {
         if self.harness.is_some() {
             return Some("iii runs this agent in a harness of its own. Use that one.".into());
         }
+        if !can_be_key(&self.id) {
+            return Some("Its id is too long, or has characters iii can't use in a name.".into());
+        }
         match self.download_here(here) {
             Some(download) if download.sha256.is_none() => Some(
                 "Its publisher names no checksum, so nobody can check whether the file arrives as published.".into(),
             ),
+            Some(download) if Form::of(&download.address).is_none() => {
+                Some("It is packed in a way iii can't unpack.".into())
+            }
             Some(_) => None,
             None if self.npm.is_some() => {
                 Some("It comes from npm, which iii can't install from yet.".into())

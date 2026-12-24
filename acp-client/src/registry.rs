@@ -15,12 +15,18 @@ use serde_json::Value;
 use crate::builtin::names_package;
 use crate::config::{CLAUDE_CODE_ADAPTER, CLAUDE_CODE_ADAPTER_ENV};
 
+mod bring;
 mod check;
 pub mod fetch;
+pub mod install;
 pub mod page;
 mod platform;
+pub(crate) mod record;
+pub(crate) mod seal;
 mod search;
 pub mod shelf;
+pub mod signature;
+mod unpack;
 
 pub use platform::Platform;
 pub use search::Found;

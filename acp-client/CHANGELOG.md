@@ -12,6 +12,12 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   `acp-client::registry::show` tells what installing one agent would bring
   onto this computer: address, size, checksum, folder, command and variables,
   with a fingerprint of all of it. Neither installs anything.
+- **An agent of the registry can be installed, updated, taken back and
+  removed.** `acp-client::registry::install` brings exactly what the person
+  said yes to: another checksum or address ends it. It is started once, on a
+  Mac only after a second yes when nobody signed it, and chats can use it
+  once the person has seen it. No update comes by itself. Before each start
+  its files are compared with what was installed.
 - **Files in a reply open on a click.** The note on iii asks for each file a
   reply names as a link to its absolute path, with the line, as
   `[retry.ts:47](/abs/path/retry.ts:47)`. The console opens that without

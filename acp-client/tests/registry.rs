@@ -45,6 +45,16 @@ impl Fetch for Fake {
         self.looks.lock().unwrap().push(address.to_string());
         self.seen.lock().unwrap().clone()
     }
+
+    async fn save(
+        &self,
+        _: &str,
+        _: u64,
+        _: tokio::sync::mpsc::Sender<Vec<u8>>,
+        _: &(dyn Fn(u64) + Send + Sync),
+    ) -> Result<Seen, String> {
+        unreachable!("looking downloads nothing")
+    }
 }
 
 fn agent(id: &str, sum: Option<&str>) -> Value {
@@ -89,6 +99,9 @@ impl Desk {
         let registry = Place {
             fetch: Some(self.fake.clone()),
             folder: Some(self.folder.path().to_path_buf()),
+            signer: None,
+            fresh: None,
+            retry: None,
         };
         let options = ManagerOptions {
             registry,

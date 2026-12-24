@@ -2,6 +2,7 @@
 //! disk for when there is no network, and never fetched on its own.
 
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -27,7 +28,21 @@ const MAX_ROWS: usize = 200;
 pub struct Place {
     pub fetch: Option<Arc<dyn Fetch>>,
     pub folder: Option<PathBuf>,
+    /// Tells who signed a program, where the computer's system knows that.
+    pub signer: Option<Signer>,
+    /// How long a list counts as fresh; `None` is an hour.
+    pub fresh: Option<Duration>,
+    /// How long after the first failure to read the record of installed
+    /// agents it is tried again; `None` is 5 s.
+    pub retry: Option<Duration>,
 }
+
+/// Who signed the program at a path. None: nobody.
+pub type Signer = Arc<
+    dyn Fn(PathBuf) -> Pin<Box<dyn Future<Output = Result<Option<String>, String>> + Send>>
+        + Send
+        + Sync,
+>;
 
 #[derive(Default)]
 pub(crate) struct Shelf {
@@ -150,11 +165,11 @@ impl Shelf {
     /// The list, and why it is an older one than asked for. An error only
     /// when there is none at all.
     async fn list(&self, place: &Place) -> Result<(Held, Option<String>), String> {
-        if let Some(held) = self.held().filter(Held::is_fresh) {
+        if let Some(held) = self.held().filter(|held| held.is_fresh(place)) {
             return Ok((held, None));
         }
         let mut failed = self.fetching.lock().await;
-        if let Some(held) = self.held().filter(Held::is_fresh) {
+        if let Some(held) = self.held().filter(|held| held.is_fresh(place)) {
             return Ok((held, None));
         }
         let soon = |failed: &&Failed| recent(failed.at_ms, RETRY);
@@ -188,7 +203,7 @@ impl Shelf {
     async fn fetch(&self, place: &Place) -> Result<Held, String> {
         // One kept by the worker before a restart may still be fresh.
         if self.held().is_none()
-            && let Some(kept) = read(place).await.filter(Held::is_fresh)
+            && let Some(kept) = read(place).await.filter(|held| held.is_fresh(place))
         {
             self.hold(kept.clone());
             return Ok(kept);
@@ -212,6 +227,12 @@ impl Shelf {
         Ok(held)
     }
 
+    /// The version of an agent in the list, when that was read before.
+    pub(super) fn version(&self, id: &str) -> Option<String> {
+        let held = self.held()?;
+        Some(held.registry.agent(id)?.version.clone())
+    }
+
     fn held(&self) -> Option<Held> {
         let held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
         held.clone()
@@ -223,8 +244,8 @@ impl Shelf {
 }
 
 impl Held {
-    fn is_fresh(&self) -> bool {
-        recent(self.read_at_ms, FRESH)
+    fn is_fresh(&self, place: &Place) -> bool {
+        recent(self.read_at_ms, place.fresh.unwrap_or(FRESH))
     }
 }
 

@@ -96,6 +96,9 @@ fn registry_place() -> Place {
     Place {
         fetch,
         folder: Some(folder),
+        signer: acp_client::registry::signature::signer(),
+        fresh: None,
+        retry: None,
     }
 }
 

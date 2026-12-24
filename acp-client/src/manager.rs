@@ -24,6 +24,8 @@ use crate::host::{Host, state_get, state_set};
 use crate::options::Records;
 use crate::probe::{ProbeTimings, probe};
 use crate::reconcile::Registry;
+use crate::registry::install::Installs;
+use crate::registry::record::Record;
 use crate::registry::shelf::{Place, Shelf};
 use crate::runtime::{RunTimings, Runs};
 use crate::sign_in::{SignInTimings, SignIns};
@@ -172,6 +174,9 @@ pub struct Manager {
     pub(crate) sign_ins: SignIns,
     /// The public list of ACP agents.
     pub(crate) shelf: Shelf,
+    /// The agents of it a person installed.
+    pub(crate) installed: Record,
+    pub(crate) installs: Installs,
     /// The options each chat picked.
     pub(crate) records: Records,
     /// The order of each conversation's `account_in_use` writes.
@@ -203,6 +208,8 @@ impl Manager {
             closing: AtomicBool::new(false),
             sign_ins: SignIns::default(),
             shelf: Shelf::default(),
+            installed: Record::default(),
+            installs: Installs::default(),
             records: Records::default(),
             in_use: crate::account::InUseOrders::default(),
             names: crate::names::Names::default(),
@@ -280,6 +287,10 @@ impl Manager {
             &old,
             &keep,
         );
+        self.clone().add_installed(&mut new, &raw).await;
+        if self.is_closing() {
+            return vec![];
+        }
         if !new.protocol_v2 {
             new.agents.values_mut().for_each(|e| e.protocol = 1);
         }
@@ -314,7 +325,9 @@ impl Manager {
                 // launch (the bare `codex-acp`): neither keeps the other's state.
                 .filter(|e| {
                     enabled(old, &e.key).is_none_or(|o| {
-                        o.fingerprint() != e.fingerprint() || o.builtin != e.builtin
+                        o.fingerprint() != e.fingerprint()
+                            || o.builtin != e.builtin
+                            || o.installed != e.installed
                     })
                 })
                 .cloned()
@@ -610,6 +623,43 @@ impl Manager {
         }
         self.persist(key, &cache).await;
         ready
+    }
+
+    /// Adds the agents the person installed from the public list. An entry of
+    /// their own under the same key wins, also one that fails a check.
+    async fn add_installed(self: Arc<Self>, settings: &mut Settings, raw: &RawConfig) {
+        let Some(agents) = &self.options.registry.folder else {
+            return;
+        };
+        let read = self.installed.entries(self.host.as_ref(), agents);
+        // The person's own agents don't wait for a state worker that is away.
+        let read = tokio::time::timeout(Duration::from_secs(5), read).await;
+        let entries = match read.unwrap_or_else(|_| Err("no answer in time".into())) {
+            Ok(entries) => entries,
+            Err(error) => {
+                tracing::warn!(%error, "could not read which agents are installed; trying again");
+                let first = self.options.registry.retry;
+                let first = first.unwrap_or(Duration::from_secs(5));
+                let Some(wait) = self.installed.try_again(first) else {
+                    return;
+                };
+                let manager = self.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(wait).await;
+                    manager.installed.tries_now();
+                    if !manager.installed.is_read() && !manager.is_closing() {
+                        manager.reapply().await;
+                    }
+                });
+                return;
+            }
+        };
+        let own = raw.0.get("agents").and_then(Value::as_object);
+        for entry in entries {
+            if !own.is_some_and(|own| own.contains_key(&entry.key)) {
+                settings.agents.insert(entry.key.clone(), entry);
+            }
+        }
     }
 
     /// The timed pass: the built-ins follow the agent PATH (the stored entry
@@ -1007,7 +1057,10 @@ fn gone_reason(gone: &AgentEntry, new: &Settings) -> String {
             "{name} was removed: the acp-client settings run its command under another agent id, or it is no longer installed."
         )
     } else {
-        format!("{name} was removed from the acp-client settings.")
+        match gone.installed {
+            Some(_) => format!("{name} was removed."),
+            None => format!("{name} was removed from the acp-client settings."),
+        }
     }
 }
 

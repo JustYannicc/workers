@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::{Client, Method, Response, redirect};
+use tokio::sync::mpsc;
 
 use super::check;
 
@@ -28,6 +29,15 @@ pub trait Fetch: Send + Sync {
     async fn get(&self, address: &str, max: usize) -> Result<Vec<u8>, String>;
     /// Asks the server about the file at `address`, without the file.
     async fn look(&self, address: &str) -> Result<Seen, String>;
+    /// Sends the file at `address`, of at most `max` bytes, to `to`, and
+    /// tells `progress` how many bytes came with each part.
+    async fn save(
+        &self,
+        address: &str,
+        max: u64,
+        to: mpsc::Sender<Vec<u8>>,
+        progress: &(dyn Fn(u64) + Send + Sync),
+    ) -> Result<Seen, String>;
 }
 
 /// Only `https`, only names, and only to addresses anybody on the internet
@@ -100,6 +110,33 @@ impl Fetch for Public {
         Ok(Seen {
             address: answer.url().to_string(),
             size: size.filter(|size| *size > 0),
+        })
+    }
+
+    async fn save(
+        &self,
+        address: &str,
+        max: u64,
+        to: mpsc::Sender<Vec<u8>>,
+        progress: &(dyn Fn(u64) + Send + Sync),
+    ) -> Result<Seen, String> {
+        let mut answer = self.ask(Method::GET, address).await?;
+        let mut size = 0;
+        while let Some(chunk) = answer.chunk().await.map_err(|e| told(&e))? {
+            let part = chunk.len() as u64;
+            size += part;
+            if size > max {
+                return Err("The download is larger than it said.".into());
+            }
+            // Closed when the file could not be written, which says why.
+            if to.send(chunk.to_vec()).await.is_err() {
+                break;
+            }
+            progress(part);
+        }
+        Ok(Seen {
+            address: answer.url().to_string(),
+            size: Some(size),
         })
     }
 }

@@ -18,6 +18,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
+use crate::checked::Checked;
 use crate::rpc::{Inbound, MAX_FRAME_BYTES, RpcClient};
 
 /// The only names an agent inherits from the worker's environment. Agent
@@ -293,6 +294,8 @@ pub struct SpawnSpec<'a> {
     pub cwd: &'a Path,
     /// More names the process inherits from the worker's environment, under the entry's own `env`.
     pub also: &'a [&'a str],
+    /// Its files were looked at.
+    pub checked: &'a Checked,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -733,6 +736,7 @@ mod tests {
                 path: path.as_deref(),
                 cwd: &cwd,
                 also,
+                checked: &Checked::unlooked(),
             };
             let (mut process, _inbound) = spawn(&spec).unwrap();
             timeout(Duration::from_secs(5), process.wait())
@@ -765,6 +769,7 @@ mod tests {
             path: path.as_deref(),
             cwd: &cwd,
             also: &[],
+            checked: &Checked::unlooked(),
         };
         let (process, _inbound) = spawn(&spec).unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(5);

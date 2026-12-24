@@ -1,0 +1,533 @@
+//! What a person does with the agents of the list: installs one, looks at
+//! it, goes back to the version before, removes it.
+
+use std::collections::HashMap;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use tokio::sync::oneshot;
+use tokio::time::timeout;
+
+use super::bring::{Arrived, Unfinished, bring};
+use super::page::{Page, Program};
+use super::record::{Version, Versions, folder_of, key};
+use super::seal::Seal;
+use super::shelf::ShowRequest;
+use super::unpack;
+use crate::builtin::iii_cli_env;
+use crate::cache::ProbeStatus;
+use crate::manager::Manager;
+use crate::probe::probe;
+use crate::writer::now_ms;
+
+/// The second yes is waited for this long; then the download goes.
+const SECOND_YES: Duration = Duration::from_secs(15 * 60);
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct InstallRequest {
+    /// The agent's id in the list.
+    pub id: String,
+    /// The fingerprint of the page the person said yes to.
+    pub fingerprint: String,
+    /// Only a person installs: a call from a conversation is refused.
+    #[serde(default)]
+    pub session_id: Option<Value>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct AnswerRequest {
+    /// The agent's id in the list.
+    pub id: String,
+    /// The fingerprint the install has, which says what is meant.
+    pub fingerprint: String,
+    /// Whether to start the program although nobody signed it.
+    pub start: bool,
+    /// Only a person answers: a call from a conversation is refused.
+    #[serde(default)]
+    pub session_id: Option<Value>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct VersionRequest {
+    /// The agent's id in the list.
+    pub id: String,
+    /// The fingerprint of the version that is meant, as `installed` lists it.
+    pub fingerprint: String,
+    /// Only a person does this: a call from a conversation is refused.
+    #[serde(default)]
+    pub session_id: Option<Value>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct AgentRequest {
+    /// The agent's id in the list.
+    pub id: String,
+    /// Only a person does this: a call from a conversation is refused.
+    #[serde(default)]
+    pub session_id: Option<Value>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Step {
+    Downloading,
+    Checking,
+    /// Nobody signed it: it waits for a second yes.
+    Unsigned,
+    Starting,
+    Done,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct Progress {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    /// Of the page that was said yes to.
+    pub fingerprint: String,
+    pub step: Step,
+    /// How much of the download is here.
+    pub bytes: u64,
+    pub size: Option<u64>,
+    /// Why it failed, for the person.
+    pub problem: Option<String>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct InstalledAgents {
+    pub agents: Vec<InstalledAgent>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct InstalledAgent {
+    pub id: String,
+    /// The key of its entry; its harness is `acp-<agent>`.
+    pub agent: String,
+    /// The version that starts. None while nobody has seen the first one.
+    pub now: Option<InstalledVersion>,
+    /// The version to go back to.
+    pub before: Option<InstalledVersion>,
+    /// Installed and not seen yet: `seen` lets it take over.
+    pub new: Option<InstalledVersion>,
+    /// Another version the list has, when the list was read before.
+    pub listed: Option<String>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct InstalledVersion {
+    pub name: String,
+    pub version: String,
+    /// Which version is meant in `seen` and `back`.
+    pub fingerprint: String,
+    pub address: String,
+    /// Who signed it, on a Mac.
+    pub signed: Option<String>,
+    pub installed_at_ms: i64,
+}
+
+impl InstalledVersion {
+    fn of(version: &Version) -> Self {
+        Self {
+            name: version.name.clone(),
+            version: version.version.clone(),
+            fingerprint: version.fingerprint.clone(),
+            address: version.program.address.clone(),
+            signed: version.signed.clone(),
+            installed_at_ms: version.installed_at_ms,
+        }
+    }
+}
+
+/// The installs since the worker started, by the agent's id.
+#[derive(Default)]
+pub(crate) struct Installs {
+    runs: Mutex<HashMap<String, Arc<Run>>>,
+    /// Held while old folders go, and while an install begins: none loses its
+    /// folder to the other.
+    folders: tokio::sync::Mutex<()>,
+}
+
+struct Run {
+    progress: Mutex<Progress>,
+    /// Set while it waits for the second yes.
+    answer: Mutex<Option<oneshot::Sender<bool>>>,
+}
+
+impl Run {
+    fn change(&self, change: impl FnOnce(&mut Progress)) {
+        change(&mut lock(&self.progress));
+    }
+
+    fn now(&self) -> Progress {
+        lock(&self.progress).clone()
+    }
+
+    fn ended(&self) -> bool {
+        matches!(self.now().step, Step::Done | Step::Failed)
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Refuses a call that says it comes from a conversation.
+fn persons(session_id: &Option<Value>) -> Result<(), String> {
+    match session_id {
+        None | Some(Value::Null) => Ok(()),
+        Some(_) => Err("Only a person installs, changes or removes agents: ask them to.".into()),
+    }
+}
+
+const UNKNOWN: &str = "No such agent is installed.";
+const ANOTHER: &str = "Another version came meanwhile. Look at it first.";
+
+impl Manager {
+    /// Starts to install the agent as its page showed it, and answers at
+    /// once. One that runs for the agent already is answered instead.
+    pub async fn registry_install(
+        self: &Arc<Self>,
+        req: InstallRequest,
+    ) -> Result<Progress, String> {
+        persons(&req.session_id)?;
+        let page = self.registry_show(ShowRequest { id: req.id }).await?;
+        if let Some(refusal) = &page.refusal {
+            return Err(refusal.clone());
+        }
+        if page.fingerprint != req.fingerprint {
+            return Err("Something about this agent changed since you looked at it. Look at it again before you install it.".into());
+        }
+        let program = page.program.clone().ok_or("There is nothing to install.")?;
+        let run = Arc::new(Run {
+            progress: Mutex::new(Progress {
+                id: page.id.clone(),
+                name: page.name.clone(),
+                version: page.version.clone(),
+                fingerprint: page.fingerprint.clone(),
+                step: Step::Downloading,
+                bytes: 0,
+                size: program.size,
+                problem: None,
+            }),
+            answer: Mutex::default(),
+        });
+        {
+            let _none_goes = self.installs.folders.lock().await;
+            let mut runs = lock(&self.installs.runs);
+            if let Some(other) = runs.get(&page.id).filter(|run| !run.ended()) {
+                return Ok(other.now());
+            }
+            runs.insert(page.id.clone(), run.clone());
+        }
+        let (manager, started) = (self.clone(), run.now());
+        tokio::spawn(async move {
+            let ended = manager.install(&run, &page, program).await;
+            if let Err(why) = &ended {
+                tracing::warn!(agent = %page.id, %why, "an agent was not installed");
+            }
+            // Before it counts as ended: the next one can begin right after.
+            manager.sweep(&page.id, true).await;
+            run.change(|p| {
+                p.step = if ended.is_ok() {
+                    Step::Done
+                } else {
+                    Step::Failed
+                };
+                p.problem = ended.err();
+            });
+        });
+        Ok(started)
+    }
+
+    /// How the latest install of the agent stands.
+    pub fn registry_status(&self, id: &str) -> Result<Progress, String> {
+        let runs = lock(&self.installs.runs);
+        let run = runs.get(id).ok_or("Nothing was installed lately.")?;
+        Ok(run.now())
+    }
+
+    /// The person's answer for a program nobody signed.
+    pub fn registry_answer(&self, req: AnswerRequest) -> Result<Progress, String> {
+        persons(&req.session_id)?;
+        let run = lock(&self.installs.runs).get(&req.id).cloned();
+        let run = run.ok_or("Nothing was installed lately.")?;
+        if run.now().fingerprint != req.fingerprint {
+            return Err(ANOTHER.into());
+        }
+        let waits = lock(&run.answer).take();
+        let waits = waits.ok_or("This install doesn't wait for an answer.")?;
+        let _ = waits.send(req.start);
+        Ok(run.now())
+    }
+
+    async fn install(
+        self: &Arc<Self>,
+        run: &Run,
+        page: &Page,
+        program: Program,
+    ) -> Result<(), String> {
+        let place = &self.options.registry;
+        let fetch = place.fetch.as_ref().ok_or("There is no way to it.")?;
+        let arrived = |bytes: u64| run.change(|p| p.bytes += bytes);
+        let Arrived { new, seal } = bring(fetch.as_ref(), &program, &arrived).await?;
+
+        run.change(|p| p.step = Step::Checking);
+        let command = program.command.first().ok_or("It names no program.")?;
+        let signed = match &place.signer {
+            Some(signer) => match signer(new.files().join(command)).await? {
+                Some(name) => Some(name),
+                None => self.second_yes(run).await.map(|()| None)?,
+            },
+            None => None,
+        };
+
+        self.goes_on()?;
+        run.change(|p| p.step = Step::Starting);
+        let folder = PathBuf::from(&program.folder);
+        let name = folder.file_name().and_then(|name| name.to_str());
+        let name = name.ok_or("It has no folder to go to.")?.to_string();
+        let put = tokio::task::spawn_blocking(move || put(&new, &folder, seal)).await;
+        let version = Version {
+            name: page.name.clone(),
+            version: page.version.clone(),
+            program,
+            fingerprint: page.fingerprint.clone(),
+            folder: name,
+            seal: put.map_err(|e| e.to_string())??,
+            signed,
+            installed_at_ms: now_ms(),
+        };
+        self.goes_on()?;
+        self.starts(&page.id, &version).await?;
+        // Else it would be installed, and refused at every start after this.
+        let (seal, at) = (version.seal.clone(), self.agents().join(&page.id));
+        let at = at.join(&version.folder);
+        let held = tokio::task::spawn_blocking(move || seal.holds(&at)).await;
+        if !held.map_err(io::Error::other).flatten().unwrap_or(false) {
+            return Err(format!(
+                "{} changed its own files when it started, so iii can't keep it as it was installed.",
+                version.name
+            ));
+        }
+        self.goes_on()?;
+        let host = self.host().as_ref();
+        self.installed
+            .change(host, |all| {
+                all.entry(page.id.clone()).or_default().new = Some(version);
+                Ok(())
+            })
+            .await
+    }
+
+    /// Nothing starts, and nothing is recorded, once the worker stops.
+    fn goes_on(&self) -> Result<(), String> {
+        match self.is_closing() {
+            true => Err("The acp-client worker is shutting down.".into()),
+            false => Ok(()),
+        }
+    }
+
+    /// The folder of all installed agents.
+    fn agents(&self) -> PathBuf {
+        self.options.registry.folder.clone().unwrap_or_default()
+    }
+
+    /// Waits until the person says yes to a program nobody signed.
+    async fn second_yes(&self, run: &Run) -> Result<(), String> {
+        let (answer, waits) = oneshot::channel();
+        *lock(&run.answer) = Some(answer);
+        run.change(|p| p.step = Step::Unsigned);
+        let answered = timeout(SECOND_YES, waits).await;
+        lock(&run.answer).take();
+        match answered {
+            Ok(Ok(true)) => Ok(()),
+            Ok(_) => Err("Nobody signed it, and you chose not to start it.".into()),
+            Err(_) => Err("Nobody signed it, and nobody said whether to start it.".into()),
+        }
+    }
+
+    /// Starts the program once, as every agent is probed. One that has to be
+    /// signed in to first did start.
+    async fn starts(&self, id: &str, version: &Version) -> Result<(), String> {
+        let entry = version.entry(id, &self.agents());
+        let (engine_url, path) = (self.iii_url(), self.agent_path_for(&entry));
+        let tried = probe(
+            &entry,
+            engine_url.as_deref(),
+            iii_cli_env(self.options.builtins, &entry),
+            path.as_deref(),
+            &self.options.probe,
+        )
+        .await;
+        match tried.status {
+            ProbeStatus::Ready | ProbeStatus::SignIn => Ok(()),
+            _ => {
+                let why = tried.detail.unwrap_or_default();
+                Err(format!(
+                    "{} was downloaded, but didn't start: {why}",
+                    version.name
+                ))
+            }
+        }
+    }
+
+    pub async fn registry_installed(&self) -> Result<InstalledAgents, String> {
+        let all = self.installed.all(self.host().as_ref()).await?;
+        let agents = all.into_iter().map(|(id, versions)| {
+            let of = |version: &Option<Version>| version.as_ref().map(InstalledVersion::of);
+            let newest = versions.new.as_ref().or(versions.now.as_ref());
+            let listed = self.shelf.version(&id);
+            InstalledAgent {
+                agent: key(&id),
+                now: of(&versions.now),
+                before: of(&versions.before),
+                new: of(&versions.new),
+                listed: listed.filter(|v| newest.is_none_or(|newest| newest.version != *v)),
+                id,
+            }
+        });
+        Ok(InstalledAgents {
+            agents: agents.collect(),
+        })
+    }
+
+    /// The person saw the entry of this version: it takes over.
+    pub async fn registry_seen(self: &Arc<Self>, req: VersionRequest) -> Result<(), String> {
+        persons(&req.session_id)?;
+        let meant =
+            |v: &Option<Version>| v.as_ref().is_some_and(|v| v.fingerprint == req.fingerprint);
+        self.change_installed(&req.id, |versions| {
+            if meant(&versions.new) {
+                versions.take_over();
+                return Ok(());
+            }
+            // Said twice.
+            meant(&versions.now).then_some(()).ok_or(ANOTHER.into())
+        })
+        .await
+    }
+
+    /// Back to this version, the one before, which was started once already.
+    pub async fn registry_back(self: &Arc<Self>, req: VersionRequest) -> Result<(), String> {
+        persons(&req.session_id)?;
+        self.change_installed(&req.id, |versions| {
+            let before = versions
+                .before
+                .take()
+                .ok_or("There is no version before.")?;
+            if before.fingerprint != req.fingerprint {
+                return Err(ANOTHER.into());
+            }
+            versions.before = versions.now.replace(before);
+            Ok(())
+        })
+        .await
+    }
+
+    /// Takes away iii's copy, and stops it. What the agent keeps itself, its
+    /// settings and its sign-in, stays.
+    pub async fn registry_remove(self: &Arc<Self>, req: AgentRequest) -> Result<(), String> {
+        persons(&req.session_id)?;
+        let removed = self.change_installed(&req.id, |versions| {
+            *versions = Default::default();
+            Ok(())
+        });
+        let removed = removed.await;
+        if removed.is_err() {
+            // What an install left that the worker didn't live to end.
+            self.sweep(&req.id, false).await;
+        }
+        removed
+    }
+
+    async fn change_installed(
+        self: &Arc<Self>,
+        id: &str,
+        change: impl FnOnce(&mut Versions) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let host = self.host().as_ref();
+        self.installed
+            .change(host, |all| change(all.get_mut(id).ok_or(UNKNOWN)?))
+            .await?;
+        // Ends what ran and is no more, and offers what is new.
+        self.reapply().await;
+        self.sweep(id, false).await;
+        Ok(())
+    }
+
+    /// Removes the agent's folders no record names, unless it runs: the next
+    /// change of it does then. `own`: for the install that is about to end.
+    async fn sweep(&self, id: &str, own: bool) {
+        let agents = self.options.registry.folder.as_deref();
+        let Some(agent) = agents.and_then(|agents| folder_of(agents, id)) else {
+            return;
+        };
+        let _none_begins = self.installs.folders.lock().await;
+        let installing = lock(&self.installs.runs)
+            .get(id)
+            .is_some_and(|run| !run.ended());
+        if (installing && !own) || self.runs.live_sessions(&key(id)) > 0 {
+            return;
+        }
+        // Unread, or not surely what the state has, it may name them all.
+        let Ok(all) = self.installed.all(self.host().as_ref()).await else {
+            return;
+        };
+        if !self.installed.is_sure() {
+            return;
+        }
+        let named: Vec<String> = match all.get(id) {
+            Some(versions) => versions.all().map(|v| v.folder.clone()).collect(),
+            None => Vec::new(),
+        };
+        let swept = tokio::task::spawn_blocking(move || sweep(&agent, &named)).await;
+        if let Ok(Err(error)) = swept {
+            tracing::warn!(agent = %id, %error, "could not remove all old files of an agent");
+        }
+    }
+}
+
+/// Removes everything in `agent` but the folders `named`, and `agent` itself
+/// when none is. Goes on after an error, and gives the last one. A link in its
+/// place is somebody else's: what it leads to stays.
+fn sweep(agent: &Path, named: &[String]) -> io::Result<()> {
+    let about = match agent.symlink_metadata() {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        about => about?,
+    };
+    if !about.is_dir() {
+        return Ok(());
+    }
+    let entries = fs::read_dir(agent)?;
+    let mut done = Ok(());
+    for entry in entries {
+        let entry = entry?;
+        let kept = named.iter().any(|name| entry.file_name() == name.as_str());
+        if !kept && let Err(error) = unpack::remove(&entry.path()) {
+            done = Err(error);
+        }
+    }
+    if named.is_empty() && done.is_ok() {
+        fs::remove_dir(agent)?;
+    }
+    done
+}
+
+/// Moves the unpacked program to its own folder. It has to be what it was
+/// right after it was unpacked: who signed it was asked since then, and a
+/// person may have thought about it for a while.
+fn put(new: &Unfinished, folder: &Path, seal: Seal) -> Result<Seal, String> {
+    let failed = |e: io::Error| format!("Could not put the program in its folder: {e}.");
+    unpack::rename(&new.files(), folder).map_err(failed)?;
+    match seal.holds(folder).map_err(failed)? {
+        true => Ok(seal),
+        false => Err("The program was changed after it was downloaded.".into()),
+    }
+}

@@ -18,6 +18,9 @@ use crate::options::{OptionsGet, OptionsReset, OptionsSet};
 use crate::permission::AnswerRequest;
 use crate::preview::{PreviewRequest, PreviewResponse};
 use crate::reconcile::{Wanted, WantedSet};
+use crate::registry::install::{
+    AgentRequest, AnswerRequest as StartAnswer, InstallRequest, VersionRequest,
+};
 use crate::registry::shelf::{ListRequest, ShowRequest};
 use crate::runtime::{AdoptRequest, CancelRequest, ReleaseRequest, SteerRequest, TurnRequest};
 use crate::sessions::SessionsRequest;
@@ -28,6 +31,13 @@ pub const AGENTS_PROBE: &str = "acp-client::agents::probe";
 pub const SESSIONS_PREVIEW: &str = "acp-client::sessions::preview";
 pub const REGISTRY_LIST: &str = "acp-client::registry::list";
 pub const REGISTRY_SHOW: &str = "acp-client::registry::show";
+pub const REGISTRY_INSTALL: &str = "acp-client::registry::install";
+pub const REGISTRY_STATUS: &str = "acp-client::registry::status";
+pub const REGISTRY_ANSWER: &str = "acp-client::registry::answer";
+pub const REGISTRY_INSTALLED: &str = "acp-client::registry::installed";
+pub const REGISTRY_SEEN: &str = "acp-client::registry::seen";
+pub const REGISTRY_BACK: &str = "acp-client::registry::back";
+pub const REGISTRY_REMOVE: &str = "acp-client::registry::remove";
 pub const SIGN_IN_START: &str = "acp-client::sign_in::start";
 pub const SIGN_IN_CHOOSE: &str = "acp-client::sign_in::choose";
 pub const SIGN_IN_STATUS: &str = "acp-client::sign_in::status";
@@ -376,6 +386,7 @@ pub fn register_static(iii: &IIIClient, manager: &Arc<Manager>) {
         .metadata(internal()),
     );
     register_registry(iii, manager);
+    register_installs(iii, manager);
     register_sign_in(iii, manager);
 }
 
@@ -405,6 +416,96 @@ fn register_registry(iii: &IIIClient, manager: &Arc<Manager>) {
         )
         .metadata(internal()),
     );
+}
+
+/// For the person's app: what they do with the agents of the list.
+fn register_installs(iii: &IIIClient, manager: &Arc<Manager>) {
+    let m = manager.clone();
+    iii.register_function(
+        REGISTRY_INSTALL,
+        RegisterFunction::new_async(move |request: InstallRequest| {
+            let m = m.clone();
+            async move { m.registry_install(request).await.map_err(Error::Handler) }
+        })
+        .description(
+            "Install an agent of the public ACP registry for the person who said yes to its page: only what acp-client::registry::show showed with this fingerprint. Answers at once how it stands; acp-client::registry::status follows it. It is offered in no chat before acp-client::registry::seen.",
+        )
+        .metadata(internal()),
+    );
+    let m = manager.clone();
+    iii.register_function(
+        REGISTRY_STATUS,
+        RegisterFunction::new_async(move |request: ShowRequest| {
+            let m = m.clone();
+            async move { m.registry_status(&request.id).map_err(Error::Handler) }
+        })
+        .description(
+            "How the latest install of an agent stands: downloading, checking, unsigned (nobody signed the program: it waits up to 15 minutes for acp-client::registry::answer), starting, done or failed with its problem.",
+        )
+        .metadata(internal()),
+    );
+    let m = manager.clone();
+    iii.register_function(
+        REGISTRY_ANSWER,
+        RegisterFunction::new_async(move |request: StartAnswer| {
+            let m = m.clone();
+            async move { m.registry_answer(request).map_err(Error::Handler) }
+        })
+        .description("The person's answer whether to start a program nobody signed.")
+        .metadata(internal()),
+    );
+    let m = manager.clone();
+    iii.register_function(
+        REGISTRY_INSTALLED,
+        RegisterFunction::new_async(move |_: EmptyRequest| {
+            let m = m.clone();
+            async move { m.registry_installed().await.map_err(Error::Handler) }
+        })
+        .description(
+            "The agents installed from the public ACP registry: the version that starts, the one before it, one installed that nobody has seen yet, and another version the list has.",
+        )
+        .metadata(internal()),
+    );
+    let m = manager.clone();
+    iii.register_function(
+        REGISTRY_SEEN,
+        RegisterFunction::new_async(move |request: VersionRequest| {
+            let m = m.clone();
+            async move { done(m.registry_seen(request).await) }
+        })
+        .description(
+            "The person saw the entry of this version of an installed agent: it takes over, and chats can use it. Refused when another one was installed meanwhile.",
+        )
+        .metadata(internal()),
+    );
+    let m = manager.clone();
+    iii.register_function(
+        REGISTRY_BACK,
+        RegisterFunction::new_async(move |request: VersionRequest| {
+            let m = m.clone();
+            async move { done(m.registry_back(request).await) }
+        })
+        .description(
+            "Back to this version of an installed agent, the one before. The one it replaces is then the one before.",
+        )
+        .metadata(internal()),
+    );
+    let m = manager.clone();
+    iii.register_function(
+        REGISTRY_REMOVE,
+        RegisterFunction::new_async(move |request: AgentRequest| {
+            let m = m.clone();
+            async move { done(m.registry_remove(request).await) }
+        })
+        .description(
+            "Stop an installed agent and remove its files. Its own settings and sign-in stay, and so do its chats.",
+        )
+        .metadata(internal()),
+    );
+}
+
+fn done(changed: Result<(), String>) -> Result<Value, Error> {
+    changed.map(|()| json!({})).map_err(Error::Handler)
 }
 
 /// For the person's app: what the agent writes travels under `secret`,
