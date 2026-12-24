@@ -1284,7 +1284,7 @@ pub(crate) async fn note_sends(iii: &IIIClient, sends: &[IdemRecord], timeout_ms
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -1925,8 +1925,8 @@ mod tests {
         assert!(!is_binding_scope(QUEUE_SCOPE));
     }
 
-    type Store = std::sync::Arc<std::sync::Mutex<BTreeMap<(String, String), Value>>>;
-    type Calls = std::sync::Arc<std::sync::Mutex<Vec<String>>>;
+    pub(crate) type Store = std::sync::Arc<std::sync::Mutex<BTreeMap<(String, String), Value>>>;
+    pub(crate) type Calls = std::sync::Arc<std::sync::Mutex<Vec<String>>>;
 
     /// A prompt body the fake engine refuses to store.
     const REJECTED_BODY: &str = "fake_state rejects this body";
@@ -1934,7 +1934,7 @@ mod tests {
     /// A store-backed fake engine serving `state::{get,set,delete,list_keys}`
     /// over every scope. Logs each call as `"<function> <scope>/<key>"`. A
     /// `state::set` of [`REJECTED_BODY`] fails.
-    async fn fake_state() -> (IIIClient, Store, Calls, tokio::task::JoinHandle<()>) {
+    pub(crate) async fn fake_state() -> (IIIClient, Store, Calls, tokio::task::JoinHandle<()>) {
         use futures_util::{SinkExt, StreamExt};
         use tokio_tungstenite::tungstenite::Message;
 

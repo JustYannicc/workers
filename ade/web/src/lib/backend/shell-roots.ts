@@ -1,7 +1,7 @@
 /**
- * Read-only peek at shell's permanent allowed folders
+ * Read-only peek at the folders the IDE is limited to
  * (`ide::configuration-id` → `configuration::get` → `value.fs.host_roots`), for the
- * filesystem-access management dialog's "always allowed (all sessions)" group.
+ * filesystem-access management dialog's "folders the IDE opens" group.
  * Editing happens on the existing configuration editor
  * for the resolved entry — this is read-only here on purpose.
  */

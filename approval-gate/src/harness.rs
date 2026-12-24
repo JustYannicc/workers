@@ -1,8 +1,9 @@
 //! Thin wrappers around the harness's `harness::function::resolve` and
 //! `harness::filesystem::*` control-plane functions (contracts.md §
 //! Filesystem grant control-plane functions). All three filesystem RPCs
-//! respond `{session_id, roots: string[]}` — plain strings, no
-//! timestamps/attribution.
+//! respond `{session_id, roots: string[], every_session: string[]}` — plain
+//! strings, no timestamps/attribution. An older harness sends no
+//! `every_session`.
 
 use iii_sdk::errors::Error;
 use iii_sdk::{CallRequest, IIIClient};
@@ -18,9 +19,9 @@ pub async fn function_resolve(iii: &IIIClient, payload: Value) -> Result<Value, 
     .await
 }
 
-fn parse_roots(reply: &Value) -> Vec<String> {
+fn parse_roots(reply: &Value, field: &str) -> Vec<String> {
     reply
-        .get("roots")
+        .get(field)
         .and_then(Value::as_array)
         .map(|items| {
             items
@@ -43,24 +44,32 @@ pub async fn filesystem_grants(iii: &IIIClient, session_id: &str) -> Result<Vec<
             timeout_ms: None,
         })
         .await?;
-    Ok(parse_roots(&reply))
+    Ok(parse_roots(&reply, "roots"))
 }
 
-/// Add a durable filesystem grant for the session. Returns the updated root
-/// list (unused by callers today, but kept for parity with the wire
-/// contract and future use).
+/// Add a durable filesystem grant, for the session or for every one. Returns
+/// whether it holds as long as asked: a harness that knows no `every_session`
+/// keeps it for this session only.
 pub async fn filesystem_grant(
     iii: &IIIClient,
     session_id: &str,
     root: &str,
-) -> Result<Vec<String>, Error> {
+    every_session: bool,
+) -> Result<bool, Error> {
+    let mut payload = json!({ "session_id": session_id, "root": root });
+    if every_session {
+        payload["every_session"] = json!(true);
+    }
     let reply = iii
         .call(CallRequest {
             function_id: "harness::filesystem::grant".into(),
-            payload: json!({ "session_id": session_id, "root": root }),
+            payload,
             action: None,
             timeout_ms: None,
         })
         .await?;
-    Ok(parse_roots(&reply))
+    Ok(!every_session
+        || parse_roots(&reply, "every_session")
+            .iter()
+            .any(|r| r == root))
 }

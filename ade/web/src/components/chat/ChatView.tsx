@@ -2540,7 +2540,10 @@ export function ChatView({
         namespace,
       })
       if (requestedRoot && (action === 'session' || action === 'always')) {
-        filesystemGrants.addOptimistic(requestedRoot)
+        filesystemGrants.addOptimistic(
+          requestedRoot,
+          action === 'always' ? 'everySession' : 'session',
+        )
       }
       if (requestedRoot) {
         announcer.announce(

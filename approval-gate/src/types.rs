@@ -400,8 +400,8 @@ pub enum AccessDuration {
     Once,
     /// Durable for the rest of the session (`harness::filesystem::grant`).
     Session,
-    /// Durable for the session AND persisted to the `shell` deployment
-    /// configuration (`fs.host_roots`), best-effort.
+    /// Durable in every session, until the person takes it back
+    /// (`harness::filesystem::grant` with `every_session`).
     Always,
 }
 

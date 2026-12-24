@@ -405,9 +405,18 @@ Resolving a `filesystem_access` record's `allow` decision takes an additional
 |---|---|
 | `once` | The release carries `extra_roots: [dir]` — trusted for just this one call. |
 | `session` | `harness::filesystem::grant` first (durable for the rest of the session), THEN release with no `extra_roots` — the harness stamps the grant on every subsequent call itself. Falls back to `once`-style `extra_roots` if the grant call fails, so the user's click still works. |
-| `always` | Same as `session`, PLUS a best-effort append of `dir` to the `shell` deployment configuration's `fs.host_roots` (`configuration::get`/`configuration::set {id: "shell"}`). A persist failure is logged and never blocks the release. |
+| `always` | Same as `session`, but for every session: `harness::filesystem::grant` with `every_session: true`. The harness keeps the folder until the person takes it back in the chat's folder access dialog. A harness that does not know `every_session` keeps it for this session only, with a warning in the log. |
 
 For a call held in another namespace, session and always last one call: the folder grant never reaches this namespace's shell or session roots.
+
+**Earlier versions (up to 1.2.6) wrote the folder into `ide`'s own list**
+(`fs.host_roots`). `ide` takes a list that is not empty as all it may open, so
+the console's file pages lost every other folder. The gate does not write that
+list any more, and does not clean it up either: it cannot tell its own entries
+from an operator's. To open every folder again, take the entries out in the
+Console (Configuration, IDE, Allowed roots). An empty list means every folder,
+as long as `fs.allow_unjailed` is on, which is what `ide` ships with. Folders
+that agents should keep using have to be allowed once more.
 
 `deny` records the dir in `approval_filesystem_access_denied/<session_id>` (so the same
 session won't be re-asked about it again) before delivering a denial whose

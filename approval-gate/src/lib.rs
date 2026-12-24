@@ -38,7 +38,6 @@ pub mod policy;
 pub mod redact;
 pub mod session;
 pub mod settings;
-pub mod shell_config;
 pub mod state;
 #[cfg(any(test, feature = "testkit"))]
 pub mod testkit;

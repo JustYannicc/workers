@@ -10,6 +10,7 @@ import {
 } from '@/components/ui/Dialog'
 import { IconButton } from '@/components/ui/IconButton'
 import { hashForWorkersConfiguration } from '@/hooks/use-hash-route'
+import type { GrantedDirs } from '@/lib/backend/filesystem-grants'
 import { getShellHostRoots } from '@/lib/backend/shell-roots'
 
 const SHELL_HOST_ROOTS_HASH = hashForWorkersConfiguration('ide', [
@@ -22,11 +23,11 @@ interface FilesystemAccessDialogProps {
   onOpenChange: (open: boolean) => void
   /** The conversation's session workspace — always allowed, no revoke. */
   workingDir?: string | null
-  /** Session-scoped granted dirs (plain path strings). */
-  grants: string[]
+  /** Granted dirs (plain path strings), for this session and for all. */
+  grants: GrantedDirs
   /** False when the harness's filesystem-grants functions aren't registered. */
   grantsSupported: boolean
-  onRevoke: (root: string) => void | Promise<void>
+  onRevoke: (root: string, from: keyof GrantedDirs) => void | Promise<void>
   /** Called on open so the grants list is fresh. */
   onRefreshGrants: () => void | Promise<void>
   /** Shows a hint that revoking mid-turn may make the agent ask again. */
@@ -36,11 +37,12 @@ interface FilesystemAccessDialogProps {
 }
 
 /**
- * Folder-access management surface (§5): three stacked groups — the
- * session's workspace (always allowed, no revoke), this session's one-shot
- * grants (revocable), and shell's permanent `fs.host_roots` (read-only,
- * deep-links to the existing editor). Opened from the prompt-card footer
- * link and the ChatView working-dir footer row.
+ * Folder-access management surface (§5): the session's workspace (always
+ * allowed, no revoke), this session's grants and those of every session (both
+ * revocable), and the folders the IDE is limited to (`fs.host_roots`,
+ * read-only, deep-links to the existing editor), which are not the agents'
+ * but the file pages'. Opened from the prompt-card footer link and the
+ * ChatView working-dir footer row.
  */
 export function FilesystemAccessDialog({
   open,
@@ -113,50 +115,41 @@ export function FilesystemAccessDialog({
                   it ask again.
                 </p>
               ) : null}
-              {grants.length === 0 ? (
-                <div className="px-2 py-1.5 font-mono text-meta text-ink-ghost">
-                  Nothing granted beyond the workspace.
-                </div>
-              ) : (
-                <div className="flex flex-col">
-                  {grants.map((dir) => (
-                    <div
-                      key={dir}
-                      className="group flex items-center gap-2 px-2 py-1.5 hover:bg-surface-hover"
-                    >
-                      <FolderGlyph />
-                      <span
-                        dir="rtl"
-                        className="min-w-0 flex-1 truncate text-left font-mono text-xs text-ink"
-                        title={dir}
-                      >
-                        {dir}
-                      </span>
-                      <span className="flex shrink-0 opacity-0 transition-opacity group-hover:opacity-100 has-focus-visible:opacity-100">
-                        <IconButton
-                          label={`revoke access to ${dir}`}
-                          tooltip="Revoke this session's access"
-                          size="xs"
-                          onClick={() => void onRevoke(dir)}
-                        >
-                          <X className="size-4" aria-hidden />
-                        </IconButton>
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              )}
+              <GrantedFolders
+                dirs={grants.session}
+                empty="Nothing granted beyond the workspace."
+                tooltip="Revoke this session's access"
+                onRevoke={(dir) => void onRevoke(dir, 'session')}
+              />
             </FolderGroup>
           ) : null}
 
-          <FolderGroup title="always allowed (all sessions)">
+          {workspaceScoped && grantsSupported ? (
+            <FolderGroup title="always allowed (all sessions)">
+              <GrantedFolders
+                dirs={grants.everySession}
+                empty="No folder is always allowed."
+                tooltip="Revoke it for every session"
+                onRevoke={(dir) => void onRevoke(dir, 'everySession')}
+              />
+            </FolderGroup>
+          ) : null}
+
+          <FolderGroup title="folders the IDE opens">
+            {shellRoots?.length ? (
+              <p className="px-2 pt-1.5 font-mono text-meta text-ink-faint">
+                the file pages open only these. An earlier “always allow” may
+                have put a folder here; with an empty list they open every
+                folder.
+              </p>
+            ) : null}
             {shellRoots === null ? (
               <div className="px-2 py-1.5 font-mono text-meta text-ink-ghost">
                 Loading…
               </div>
             ) : shellRoots.length === 0 ? (
               <div className="px-2 py-1.5 font-mono text-meta text-ink-ghost">
-                No permanent roots configured.
+                No limit set.
               </div>
             ) : (
               <div className="flex flex-col">
@@ -188,6 +181,55 @@ export function FilesystemAccessDialog({
         </div>
       </DialogContent>
     </Dialog>
+  )
+}
+
+function GrantedFolders({
+  dirs,
+  empty,
+  tooltip,
+  onRevoke,
+}: {
+  dirs: string[]
+  empty: string
+  tooltip: string
+  onRevoke: (dir: string) => void
+}) {
+  if (dirs.length === 0) {
+    return (
+      <div className="px-2 py-1.5 font-mono text-meta text-ink-ghost">
+        {empty}
+      </div>
+    )
+  }
+  return (
+    <div className="flex flex-col">
+      {dirs.map((dir) => (
+        <div
+          key={dir}
+          className="group flex items-center gap-2 px-2 py-1.5 hover:bg-surface-hover"
+        >
+          <FolderGlyph />
+          <span
+            dir="rtl"
+            className="min-w-0 flex-1 truncate text-left font-mono text-xs text-ink"
+            title={dir}
+          >
+            {dir}
+          </span>
+          <span className="flex shrink-0 opacity-0 transition-opacity group-hover:opacity-100 has-focus-visible:opacity-100">
+            <IconButton
+              label={`revoke access to ${dir}`}
+              tooltip={tooltip}
+              size="xs"
+              onClick={() => onRevoke(dir)}
+            >
+              <X className="size-4" aria-hidden />
+            </IconButton>
+          </span>
+        </div>
+      ))}
+    </div>
   )
 }
 

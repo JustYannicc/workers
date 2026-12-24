@@ -30,8 +30,7 @@
 //! orchestration): `once` rides the release as a one-shot `fs_scope.grants`,
 //! `session`/`always` install a durable `harness::filesystem::grant` first
 //! (falling back to once-style `fs_scope.grants` on failure so the user's click
-//! still works), and `always` additionally best-effort persists the root into
-//! the `shell` deployment configuration. For a call held in another namespace,
+//! still works), `always` for every session. For a call held in another namespace,
 //! `session`/`always` act as `once`. `access_duration` on a plain `function`
 //! record — or on a `deny` decision — is ignored (logged).
 
@@ -47,7 +46,6 @@ use crate::filesystem_access_state;
 use crate::harness;
 use crate::ladder::{self, CallView, Denial};
 use crate::pending;
-use crate::shell_config;
 use crate::types::{
     AccessDuration, AccessRequest, DenialEnvelope, PendingApprovalRecord, PendingKind,
     PendingResolvedEvent, ResolveDecision, ResolveRequest, ResolveResponse, ResolvedOutcome,
@@ -514,17 +512,10 @@ async fn build_grant_allow_payload(
     let iii = deps.iii.as_ref();
     match duration {
         AccessDuration::Once => once_payload(req, &record.turn_id, grant),
-        AccessDuration::Session => {
-            match apply_filesystem_grant(iii, &req.session_id, &grant.requested_root).await {
-                Ok(()) => execute_payload(req, &record.turn_id, None),
-                Err(()) => once_payload(req, &record.turn_id, grant),
-            }
-        }
-        AccessDuration::Always => {
-            let grant_applied =
-                apply_filesystem_grant(iii, &req.session_id, &grant.requested_root).await;
-            persist_host_root_best_effort(iii, &grant.requested_root).await;
-            match grant_applied {
+        AccessDuration::Session | AccessDuration::Always => {
+            let every_session = duration == AccessDuration::Always;
+            let root = &grant.requested_root;
+            match apply_filesystem_grant(iii, &req.session_id, root, every_session).await {
                 Ok(()) => execute_payload(req, &record.turn_id, None),
                 Err(()) => once_payload(req, &record.turn_id, grant),
             }
@@ -539,8 +530,8 @@ fn allow_lacks_namespace_echo(record: &PendingApprovalRecord, echoed: Option<&st
         && echoed != record.namespace.as_deref()
 }
 
-/// A folder grant is not per namespace: session/always would widen this
-/// namespace's session and shell roots for another namespace's call.
+/// A folder grant is not per namespace: session/always would widen what this
+/// namespace's sessions may use for another namespace's call.
 fn folder_grant_duration(
     record: &PendingApprovalRecord,
     requested: Option<AccessDuration>,
@@ -567,9 +558,18 @@ async fn apply_filesystem_grant(
     iii: &iii_sdk::IIIClient,
     session_id: &str,
     requested_root: &str,
+    every_session: bool,
 ) -> Result<(), ()> {
-    match harness::filesystem_grant(iii, session_id, requested_root).await {
-        Ok(_) => Ok(()),
+    match harness::filesystem_grant(iii, session_id, requested_root, every_session).await {
+        Ok(true) => Ok(()),
+        Ok(false) => {
+            tracing::warn!(
+                session_id,
+                requested_root,
+                "this harness cannot allow a folder in every session; it is allowed in this one"
+            );
+            Ok(())
+        }
         Err(e) => {
             tracing::warn!(
                 session_id,
@@ -579,16 +579,6 @@ async fn apply_filesystem_grant(
             );
             Err(())
         }
-    }
-}
-
-async fn persist_host_root_best_effort(iii: &iii_sdk::IIIClient, requested_root: &str) {
-    if let Err(e) = shell_config::add_host_root(iii, requested_root).await {
-        tracing::warn!(
-            requested_root,
-            error = %e,
-            "best-effort shell fs.host_roots persist failed; the session-scoped grant (if any) still applies"
-        );
     }
 }
 
@@ -1387,8 +1377,10 @@ mod tests {
                     tagged["__fn"] = json!("harness::filesystem::grant");
                     log_push(&log, tagged);
                     let root = req.get("root").cloned().unwrap_or(Value::Null);
+                    let every = req["every_session"] == json!(true);
                     Ok::<_, iii_sdk::errors::Error>(json!({
                         "session_id": req.get("session_id"),
+                        "every_session": if every { vec![root.clone()] } else { vec![] },
                         "roots": [root],
                     }))
                 }
@@ -1500,7 +1492,7 @@ mod tests {
         .await;
     }
 
-    /// An IDE whose shell configuration an `always` grant writes `fs.host_roots` into.
+    /// An IDE whose settings an `always` grant must leave alone.
     async fn register_shell_configuration(stack: &TestStack) {
         #[derive(serde::Deserialize, schemars::JsonSchema)]
         struct IdentityRequest {}
@@ -1532,9 +1524,11 @@ mod tests {
         .expect("register IDE configuration");
     }
 
-    /// Persistent approvals update the addressed IDE entry while preserving sibling settings.
+    // Prevents: "always allow" writing the folder into `fs.host_roots`. `ide`
+    // takes a list that is not empty as all it may open, so one more allowed
+    // folder would close every other one to the console's file pages.
     #[tokio::test(flavor = "multi_thread")]
-    async fn always_scope_grants_and_persists_configuration_best_effort() {
+    async fn always_grants_every_session_and_leaves_the_ide_settings_alone() {
         with_stack(BootOpts::needs_approval(), |stack| async move {
             register_shell_configuration(&stack).await;
             seed_filesystem_access_record(&stack.iii, "/a/b").await;
@@ -1545,11 +1539,12 @@ mod tests {
                 .unwrap();
 
             let calls = log_snapshot(&stack.harness_calls);
-            assert!(
-                calls
-                    .iter()
-                    .any(|c| c["__fn"] == json!("harness::filesystem::grant"))
-            );
+            let grant = calls
+                .iter()
+                .find(|c| c["__fn"] == json!("harness::filesystem::grant"))
+                .expect("a grant");
+            assert_eq!(grant["root"], json!("/a/b"));
+            assert_eq!(grant["every_session"], json!(true));
             let execute_call = calls
                 .iter()
                 .find(|c| c["action"] == json!("execute"))
@@ -1564,38 +1559,9 @@ mod tests {
             .await
             .unwrap();
             assert_eq!(
-                shell_cfg["value"]["fs"]["host_roots"],
-                json!(["/a/b"]),
-                "always scope persists the root into the addressed IDE's fs.host_roots"
+                shell_cfg["value"],
+                json!({ "untouched": "${PRESERVED_TEMPLATE}" })
             );
-            assert_eq!(
-                shell_cfg["value"]["untouched"],
-                json!("${PRESERVED_TEMPLATE}")
-            );
-        })
-        .await;
-    }
-
-    /// Failed persistence does not revoke the approval already granted to this call.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn always_scope_still_executes_when_configuration_persist_is_unavailable() {
-        with_stack(BootOpts::needs_approval(), |stack| async move {
-            seed_filesystem_access_record(&stack.iii, "/a/b").await;
-            register_filesystem_grant_fake(&stack, false);
-            // No IDE identity function registered -> discovery fails ->
-            // add_host_root fails -> logged, never blocks execute.
-
-            let res = handle(&stack.deps, grant_req(Some(AccessDuration::Always)))
-                .await
-                .unwrap();
-            assert!(res.resolved);
-
-            let calls = log_snapshot(&stack.harness_calls);
-            let execute_call = calls
-                .iter()
-                .find(|c| c["action"] == json!("execute"))
-                .expect("execute call");
-            assert!(execute_call.get("fs_scope").is_none());
         })
         .await;
     }
@@ -1691,7 +1657,13 @@ mod tests {
                 .iter()
                 .filter(|c| c["__fn"] == json!("harness::filesystem::grant"))
                 .count();
-            assert_eq!(grants, 2, "session and always both grant for the session");
+            assert_eq!(grants, 2);
+            let every: Vec<bool> = calls
+                .iter()
+                .filter(|c| c["__fn"] == json!("harness::filesystem::grant"))
+                .map(|c| c["every_session"] == json!(true))
+                .collect();
+            assert_eq!(every, [false, true], "session, then always");
             assert!(
                 calls
                     .iter()

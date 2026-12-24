@@ -12,19 +12,37 @@ import { getIiiClient } from '@/lib/iii-client'
 interface FilesystemGrantsResponse {
   session_id: string
   roots: string[]
+  /** Those of `roots` that hold in every session. Absent from an older harness. */
+  every_session?: string[]
+}
+
+export interface GrantedDirs {
+  /** Granted to this session alone. */
+  session: string[]
+  /** Granted to every session: the person's "always allow". */
+  everySession: string[]
 }
 
 export interface ListGrantedDirsResult {
-  dirs: string[]
+  dirs: GrantedDirs
   /** False when `harness::filesystem::grants` isn't registered. */
   supported: boolean
 }
 
-function coerceRoots(raw: unknown): string[] {
-  const roots = (raw as Partial<FilesystemGrantsResponse> | null)?.roots
-  return Array.isArray(roots)
-    ? roots.filter((r): r is string => typeof r === 'string')
+export const NO_GRANTS: GrantedDirs = { session: [], everySession: [] }
+
+const strings = (raw: unknown): string[] =>
+  Array.isArray(raw)
+    ? raw.filter((r): r is string => typeof r === 'string')
     : []
+
+function coerceGrants(raw: unknown): GrantedDirs {
+  const reply = raw as Partial<FilesystemGrantsResponse> | null
+  const everySession = strings(reply?.every_session)
+  return {
+    session: strings(reply?.roots).filter((r) => !everySession.includes(r)),
+    everySession,
+  }
 }
 
 export async function listGrantedDirs(
@@ -36,20 +54,25 @@ export async function listGrantedDirs(
       'harness::filesystem::grants',
       { session_id: sessionId },
     )
-    return { dirs: coerceRoots(raw), supported: true }
+    return { dirs: coerceGrants(raw), supported: true }
   } catch {
-    return { dirs: [], supported: false }
+    return { dirs: NO_GRANTS, supported: false }
   }
 }
 
 export async function revokeDir(
   sessionId: string,
   root: string,
-): Promise<string[]> {
+  everySession: boolean,
+): Promise<GrantedDirs> {
   const client = await getIiiClient()
   const raw = await client.call<FilesystemGrantsResponse>(
     'harness::filesystem::revoke',
-    { session_id: sessionId, root },
+    {
+      session_id: sessionId,
+      root,
+      ...(everySession ? { every_session: true } : {}),
+    },
   )
-  return coerceRoots(raw)
+  return coerceGrants(raw)
 }

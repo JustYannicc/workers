@@ -1482,6 +1482,41 @@ sandbox:
         );
     }
 
+    /// One allowed root closes every other folder to a call that belongs to no
+    /// session (the console's file pages), and opens none to a session's call:
+    /// that one goes by its own folder and grants. So a folder allowed for
+    /// agents does not belong in this list.
+    #[test]
+    fn one_allowed_root_closes_the_rest_and_opens_nothing_to_a_session() {
+        let dirs: Vec<_> = (0..3).map(|_| tempfile::tempdir().unwrap()).collect();
+        let path = |n: usize| dirs[n].path().to_str().unwrap().to_owned();
+        let scope: crate::fs::FsScope = serde_json::from_value(serde_json::json!({
+            "root": path(2), "boundary": "workspace"
+        }))
+        .unwrap();
+        let resolver = |c: &ShellConfig| {
+            std::sync::Arc::new(
+                crate::code::path::PathResolver::new(&c.code_resolver_config()).unwrap(),
+            )
+            .session_scoped(Some(&path(2)), None)
+        };
+
+        let open = ShellConfig::seed_default();
+        assert!(resolver(&open).resolve_scope(None, &path(1)).is_ok());
+
+        let mut one = ShellConfig::seed_default();
+        one.fs.host_roots = vec![path(0).into()];
+        assert!(resolver(&one).resolve_scope(None, &path(0)).is_ok());
+        let refused = resolver(&one).resolve_scope(None, &path(1)).unwrap_err();
+        assert!(refused.to_string().contains("outside every allowed root"));
+        assert!(resolver(&one).resolve_scope(Some(&scope), &path(2)).is_ok());
+        assert!(
+            resolver(&one)
+                .resolve_scope(Some(&scope), &path(0))
+                .is_err()
+        );
+    }
+
     /// The unjailed opt-in and `fs.denylist_paths` ride the same wiring hop
     /// as the roots: unjailed only when `allow_unjailed` AND empty
     /// `host_roots`; the denylist is copied verbatim in every mode.

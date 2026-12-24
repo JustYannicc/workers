@@ -26,8 +26,8 @@ interface FilesystemAccessPromptProps {
  * agent tried to touch a path outside the session's allowed folders and the
  * gate parked the call for a human. Offers once / session / always / deny
  * instead of the standard approve/deny/always row. "always allow" gates on
- * a destructive-style confirmation (it edits shell's permanent
- * `fs.host_roots` for every conversation), mirroring `AlwaysAllowButton`.
+ * a destructive-style confirmation (it holds in every conversation),
+ * mirroring `AlwaysAllowButton`.
  */
 export function FilesystemAccessPrompt({
   requestedRoot,

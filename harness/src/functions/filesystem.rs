@@ -6,11 +6,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::deps::Deps;
 use crate::error::HarnessError;
+use crate::filesystem_grants::{self, Grantee};
 
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
 pub struct FilesystemGrantRequest {
     pub session_id: String,
     pub root: String,
+    /// For every session, not only this one: the person's "always allow".
+    #[serde(default)]
+    pub every_session: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
@@ -22,12 +26,19 @@ pub struct FilesystemGrantsRequest {
 pub struct FilesystemRevokeRequest {
     pub session_id: String,
     pub root: String,
+    /// Take back what every session was granted, not this one's own grant.
+    #[serde(default)]
+    pub every_session: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct FilesystemGrantsResponse {
     pub session_id: String,
+    /// Every folder the session may use beside its own.
     pub roots: Vec<String>,
+    /// Those of `roots` that every session may use.
+    #[serde(default)]
+    pub every_session: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
@@ -66,46 +77,46 @@ pub async fn info(
     })
 }
 
+fn grantee(session_id: &str, every_session: bool) -> Grantee<'_> {
+    if every_session {
+        Grantee::EverySession
+    } else {
+        Grantee::Session(session_id)
+    }
+}
+
 pub async fn grant(
     deps: &Deps,
     req: FilesystemGrantRequest,
 ) -> Result<FilesystemGrantsResponse, HarnessError> {
-    let cfg = deps.cfg().await;
-    let roots = crate::filesystem_grants::grant(
-        &deps.iii,
-        &req.session_id,
-        req.root,
-        cfg.session_timeout_ms,
-    )
-    .await?;
-    Ok(response(req.session_id, roots))
+    let timeout_ms = deps.cfg().await.session_timeout_ms;
+    let to = grantee(&req.session_id, req.every_session);
+    filesystem_grants::grant(&deps.iii, to, req.root, timeout_ms).await?;
+    listed(deps, req.session_id).await
 }
 
 pub async fn grants(
     deps: &Deps,
     req: FilesystemGrantsRequest,
 ) -> Result<FilesystemGrantsResponse, HarnessError> {
-    let cfg = deps.cfg().await;
-    let roots =
-        crate::filesystem_grants::roots(&deps.iii, &req.session_id, cfg.session_timeout_ms).await?;
-    Ok(response(req.session_id, roots))
+    listed(deps, req.session_id).await
 }
 
 pub async fn revoke(
     deps: &Deps,
     req: FilesystemRevokeRequest,
 ) -> Result<FilesystemGrantsResponse, HarnessError> {
-    let cfg = deps.cfg().await;
-    let roots = crate::filesystem_grants::revoke(
-        &deps.iii,
-        &req.session_id,
-        &req.root,
-        cfg.session_timeout_ms,
-    )
-    .await?;
-    Ok(response(req.session_id, roots))
+    let timeout_ms = deps.cfg().await.session_timeout_ms;
+    let from = grantee(&req.session_id, req.every_session);
+    filesystem_grants::revoke(&deps.iii, from, &req.root, timeout_ms).await?;
+    listed(deps, req.session_id).await
 }
 
-fn response(session_id: String, roots: Vec<String>) -> FilesystemGrantsResponse {
-    FilesystemGrantsResponse { session_id, roots }
+async fn listed(deps: &Deps, session_id: String) -> Result<FilesystemGrantsResponse, HarnessError> {
+    let timeout_ms = deps.cfg().await.session_timeout_ms;
+    Ok(FilesystemGrantsResponse {
+        roots: filesystem_grants::roots(&deps.iii, &session_id, timeout_ms).await?,
+        every_session: filesystem_grants::every_session(&deps.iii, timeout_ms).await?,
+        session_id,
+    })
 }

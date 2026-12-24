@@ -27,36 +27,70 @@ impl GrantSet {
     }
 }
 
+/// The record of the folders every session may use. Not a session's id: the
+/// approval gate refuses a `/` in one.
+const EVERY_SESSION: &str = "/every-session";
+
+/// The folders `session_id` may use beside its own: those granted to it and
+/// those granted to every session.
 pub async fn roots(
     iii: &IIIClient,
     session_id: &str,
     timeout_ms: u64,
 ) -> Result<Vec<String>, HarnessError> {
-    Ok(read(iii, session_id, timeout_ms).await?.roots())
+    let (every, own) = tokio::try_join!(
+        read(iii, EVERY_SESSION, timeout_ms),
+        read(iii, session_id, timeout_ms)
+    )?;
+    Ok(merged(&every, own).roots())
+}
+
+pub async fn every_session(iii: &IIIClient, timeout_ms: u64) -> Result<Vec<String>, HarnessError> {
+    Ok(read(iii, EVERY_SESSION, timeout_ms).await?.roots())
+}
+
+/// Whom a grant is for.
+#[derive(Debug, Clone, Copy)]
+pub enum Grantee<'a> {
+    Session(&'a str),
+    EverySession,
 }
 
 pub async fn grant(
     iii: &IIIClient,
-    session_id: &str,
+    to: Grantee<'_>,
     root: String,
     timeout_ms: u64,
-) -> Result<Vec<String>, HarnessError> {
-    let mut grants = read(iii, session_id, timeout_ms).await?;
-    grants.grant(root);
-    write(iii, session_id, &grants, timeout_ms).await?;
-    Ok(grants.roots())
+) -> Result<(), HarnessError> {
+    change(iii, to, timeout_ms, |grants| grants.grant(root)).await
 }
 
 pub async fn revoke(
     iii: &IIIClient,
-    session_id: &str,
+    from: Grantee<'_>,
     root: &str,
     timeout_ms: u64,
-) -> Result<Vec<String>, HarnessError> {
-    let mut grants = read(iii, session_id, timeout_ms).await?;
-    grants.revoke(root);
-    write(iii, session_id, &grants, timeout_ms).await?;
-    Ok(grants.roots())
+) -> Result<(), HarnessError> {
+    change(iii, from, timeout_ms, |grants| grants.revoke(root)).await
+}
+
+async fn change(
+    iii: &IIIClient,
+    whose: Grantee<'_>,
+    timeout_ms: u64,
+    edit: impl FnOnce(&mut GrantSet) -> bool,
+) -> Result<(), HarnessError> {
+    // One record for all sessions: two of them must not write over each other.
+    static SHARED: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let (key, _shared) = match whose {
+        Grantee::Session(id) => (id, None),
+        Grantee::EverySession => (EVERY_SESSION, Some(SHARED.lock().await)),
+    };
+    let mut grants = read(iii, key, timeout_ms).await?;
+    if edit(&mut grants) {
+        write(iii, key, &grants, timeout_ms).await?;
+    }
+    Ok(())
 }
 
 /// A spawned child starts with its parent's grants. A snapshot: later grants
@@ -112,6 +146,32 @@ async fn write(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Prevents: a folder the person always allows being asked about again in
+    // the next chat, or a grant for one chat reaching another.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_folder_granted_to_every_session_holds_in_the_next_one() {
+        let (iii, _store, _calls, server) = crate::state::tests::fake_state().await;
+        let t = 2_000;
+        grant(&iii, Grantee::Session("s_1"), "/one".into(), t)
+            .await
+            .unwrap();
+        grant(&iii, Grantee::EverySession, "/all".into(), t)
+            .await
+            .unwrap();
+        assert_eq!(roots(&iii, "s_1", t).await.unwrap(), ["/all", "/one"]);
+        assert_eq!(roots(&iii, "s_2", t).await.unwrap(), ["/all"]);
+        assert_eq!(every_session(&iii, t).await.unwrap(), ["/all"]);
+
+        // A chat that is deleted takes only its own along.
+        purge(&iii, "s_1", t).await.unwrap();
+        assert_eq!(roots(&iii, "s_1", t).await.unwrap(), ["/all"]);
+        revoke(&iii, Grantee::EverySession, "/all", t)
+            .await
+            .unwrap();
+        assert!(roots(&iii, "s_2", t).await.unwrap().is_empty());
+        server.abort();
+    }
 
     #[test]
     fn grant_set_dedupes_lists_and_revokes_session_roots() {
