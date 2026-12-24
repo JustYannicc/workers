@@ -66,9 +66,19 @@ allowed_hosts: []
 # force only when the worker is started with --repository-rules; while one of
 # the lists is missing then, a person is asked everywhere. So they are not set
 # here: a worker that lost its configuration falls back to this file.
+# github::pr::merge merges without a question only in what `merge` lists, by
+# "owner/name" alone: somebody looked at each, and a merge into its default
+# branch publishes nothing and deploys nothing. `queue` is for repositories where
+# a bot lands: it gets the comment, with the commit's id for {head}, and then
+# the label. See the README before you list one.
 # repository_rules:
 #   ask: []
 #   refuse: []
+#   merge: ["acme/shop"]
+#   queue:
+#     - repository: acme/engine
+#       label: land
+#       comment: "Queued to land at {head}."
 
 # Timeout for a gh invocation when the caller omits timeout_ms, in ms.
 default_timeout_ms: 30000

@@ -95,7 +95,10 @@ an address: another host is refused unless a person listed it in
   `github::pr::artifact`.
 - Change a few files without a checkout: `github::branch::create`, then
   `github::commit::create`, then `github::pr::create`.
-- Open or shepherd a PR: `github::pr::create` / `review` / `merge`. In
+- Open or shepherd a PR: `github::pr::create` / `review` / `merge`. When `merge`
+  refuses with `ask_first`, it says what is missing: finish that first, and call
+  the function it names only for what is left to a person. `queued: true` means
+  that a bot lands it: it is not merged yet. In
   somebody else's project read its `CONTRIBUTING.md`, its template and any
   policy on AI first. Where work by AI is forbidden, open nothing and give the
   change to your person.

@@ -1,0 +1,105 @@
+{
+  "description": "Merge a pull request where a person has to be asked first: github::pr::merge refuses with ask_first there and names this function. Takes the same, and needs head_sha and base: the commit and the branch that the person reads. Never gets past a protection of the branch.",
+  "function_id": "github::pr::merge-any",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "MergeMethod": {
+        "description": "Merge method.",
+        "enum": [
+          "merge",
+          "squash",
+          "rebase"
+        ],
+        "type": "string"
+      }
+    },
+    "properties": {
+      "auto": {
+        "description": "Enable auto-merge: merge automatically once requirements pass.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "base": {
+        "description": "The branch the caller saw it go into: when it goes into another one by now, the call fails with the code `base_moved` and nothing is merged.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "delete_branch": {
+        "description": "Delete the head branch after merging. Not for a branch with a merge queue, where gh refuses it, and nothing with `auto`.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "head_sha": {
+        "description": "The newest commit the caller saw, by its whole id: with a newer one the call fails with the code `head_moved` and nothing is merged.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "method": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/MergeMethod"
+          }
+        ],
+        "description": "Merge method."
+      },
+      "number": {
+        "description": "Pull request number.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "repo": {
+        "description": "Target repository, \"owner/name\".",
+        "type": "string"
+      }
+    },
+    "required": [
+      "method",
+      "number",
+      "repo"
+    ],
+    "title": "MergeRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "What came of a merge.",
+    "properties": {
+      "note": {
+        "description": "What gh warned about although it ended well, e.g. \"Pull request acme/shop#482 was already merged\".",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "output": {
+        "description": "gh's stdout, trimmed: mostly nothing. With `queued` the address of the comment that the bot goes by.",
+        "type": "string"
+      },
+      "queued": {
+        "description": "True: it is not merged yet. The bot that lands what is merged there was told, and does it or says why not.",
+        "type": "boolean"
+      },
+      "unchanged": {
+        "description": "True when this call changed nothing, since it was so already.",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "output",
+      "queued",
+      "unchanged"
+    ],
+    "title": "MergeResponse",
+    "type": "object"
+  }
+}

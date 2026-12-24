@@ -520,8 +520,27 @@ class Graph:
                         'status': 'COMPLETED' if done else 'IN_PROGRESS', 'conclusion': c['conclusion'] if done else None,
                         'startedAt': c['startedAt'], 'completedAt': iso(end) if done else None,
                         'detailsUrl': f"https://github.com/acme/{i['repo']}/actions/runs/{c['run']}/job/{c['run'] * 10 + n}",
-                        'checkSuite': {'workflowRun': {'databaseId': c['run'], 'event': 'pull_request', 'workflow': {'name': 'CI'}}}})
+                        'isRequired': False, 'checkSuite': {'id': f"CS_{c['run']}", 'app': {'databaseId': 15368}, 'branch': {'name': c.get('branch', i['head'])}, 'workflowRun': {
+                            'databaseId': c['run'], 'runNumber': c['run'], 'event': 'pull_request', 'file': {'path': '.github/workflows/ci.yml'}, 'workflow': {'name': 'CI', 'databaseId': 1}}}})
         return out
+
+    def suites(self, i, checks):
+        """One for each run, and that of an app which never says anything."""
+        out = [{'id': 'CS_other', 'status': 'QUEUED', 'conclusion': None, 'app': {'databaseId': 7}, 'checkRuns': []}]
+        for ran in sorted({c['checkSuite']['id'] for c in checks}):
+            its = [c for c in checks if c['checkSuite']['id'] == ran]
+            done = all(c['status'] == 'COMPLETED' for c in its)
+            failed = [c['conclusion'] for c in its if c['conclusion'] != 'SUCCESS']
+            out.append({'id': ran, 'status': 'COMPLETED' if done else 'IN_PROGRESS', 'conclusion': (failed or ['SUCCESS'])[0] if done else None, 'app': {'databaseId': 15368}, 'checkRuns': its})
+        return out
+
+    def test_merge(self, i):
+        """GitHub's own try, with a base from a while ago: `roots` has its tree as `tried`, when that is another one than
+        that of the base, which is `tried on`."""
+        head = oid(i['sha'])
+        roots = self.s.get('roots', {})
+        return {'tree': self.tree('', 'tried' if 'tried' in roots else 'tried on'), 'parents': [
+            {'oid': '4' * 40, 'tree': self.tree('', 'tried on')}, {'oid': i.get('tried', head), 'tree': self.tree('', head)}]}
 
     def tie(self, ref):
         repo, number = ref.split('#')
@@ -583,9 +602,9 @@ class Graph:
             return node
         checks, opinions = self.checks(i), self.opinions(i)
         states = {o['state'] for o in opinions}
-        decision = 'CHANGES_REQUESTED' if 'CHANGES_REQUESTED' in states else 'APPROVED' if 'APPROVED' in states else 'REVIEW_REQUIRED'
+        decision = i['decision'] if 'decision' in i else 'CHANGES_REQUESTED' if 'CHANGES_REQUESTED' in states else 'APPROVED' if 'APPROVED' in states else 'REVIEW_REQUIRED'
         passed = all(c['conclusion'] == 'SUCCESS' for c in checks)
-        merge = 'DIRTY' if i['conflicts'] else 'DRAFT' if i['draft'] else 'CLEAN' if passed and decision == 'APPROVED' else 'BLOCKED'
+        merge = 'UNKNOWN' if i.get('unknown_for') else i['merge_state'] if 'merge_state' in i else 'DIRTY' if i['conflicts'] else 'DRAFT' if i['draft'] else 'CLEAN' if passed and decision == 'APPROVED' else 'BLOCKED'
         added = sum(1 for _, _, p in i['files'] for x in p.split('\n') if x.startswith('+'))
         removed = sum(1 for _, _, p in i['files'] for x in p.split('\n') if x.startswith('-'))
         reviews = [o for o in opinions if o['author']['login'] == self.s['login']]
@@ -602,7 +621,9 @@ class Graph:
             mergeable='CONFLICTING' if i['conflicts'] else 'MERGEABLE' if i['state'] == 'OPEN' else 'UNKNOWN', mergeStateStatus=merge, reviewDecision=decision,
             autoMergeRequest={'mergeMethod': i['auto'], 'enabledAt': iso(self.now)} if i['auto'] else None, reviewRequests=[{'requestedReviewer': self.person(w)} for w in waits],
             latestOpinionatedReviews=opinions, reviewThreads=threads, closingIssuesReferences=lambda: [self.item(self.tie(r)) for r in i['closes']],
-            commits=self.commits(i, checks), headRefOid=i.get('newest', oid), headRefName=i['head'], baseRefName=i.get('base', 'main'), baseRef=lambda: self.ref(repo, i.get('base', 'main')), isCrossRepository=False, isMergeQueueEnabled=False, isInMergeQueue=False,
+            commits=self.commits(i, checks), headRefOid=i.get('newest', oid), headRefName=i['head'], baseRefName=i.get('base', 'main'), baseRef=lambda: self.ref(repo, i.get('base', 'main')), isCrossRepository=False, isMergeQueueEnabled=i.get('merge_queue', False), isInMergeQueue=False,
+            stack={'id': 'S_1'} if i.get('stacked') else None, headRepository={'id': f'R_{repo}'}, headRef=lambda: self.ref(repo, i['head']),
+            potentialMergeCommit=None if i['conflicts'] else lambda: self.test_merge(i),
             mergedAt=i['mergedAt'], mergedBy=self.person(i['mergedBy']) if i['mergedBy'] else None,
             mergeCommit={'abbreviatedOid': i.get('mergeSha')} if i.get('mergeSha') else None, viewerDidAuthor=mine, viewerCanEnableAutoMerge=merge == 'BLOCKED',
             viewerLatestReview=reviews[-1] if reviews else None, id=f'PR_{repo}_{number}',
@@ -614,7 +635,7 @@ class Graph:
         rollup = {'contexts': checks} if checks else None
         found = [{'commit': {**t['commit'], 'statusCheckRollup': None}} for t in i['talk'] if t['__typename'] == 'PullRequestCommit']
         found = found or [{'commit': {'oid': i['sha'], 'abbreviatedOid': i['sha'], 'messageHeadline': i['title']}}]
-        found[-1]['commit'].update(self.at(oid(i['sha'])), statusCheckRollup=rollup)
+        found[-1]['commit'].update(self.at(oid(i['sha'])), statusCheckRollup=rollup, checkSuites=self.suites(i, checks))
         return found
 
     def repo(self, name):
@@ -627,11 +648,12 @@ class Graph:
             'squashMergeAllowed': True, 'mergeCommitAllowed': True, 'rebaseMergeAllowed': True, 'viewerDefaultMergeMethod': 'SQUASH', 'deleteBranchOnMerge': False,
             'pullRequests': lambda: [self.item(i) for i in self.s['items'] if i['repo'] == name and i['kind'] == 'pr'],
             'issues': lambda: [self.item(i) for i in self.s['items'] if i['repo'] == name and i['kind'] == 'issue'],
+            'label': lambda name: next(({'name': n} for n in self.labels() if n.lower() == name.lower()), None),
             'milestones': [self.milestone(name, m['title']) for m in r['milestones']],
             'labels': [{'name': n, 'color': c, 'description': d} for n, (c, d) in sorted(self.labels().items())],
             'assignableUsers': [PEOPLE[p] for p in ('ana', 'leo', 'mira')],
             'defaultBranchRef': None if self.s.get('headless') else {'__call__': True, 'name': 'main', 'compare': lambda headRef: self.compare(name, headRef)},
-            'collaborators': [self.person(p) for p in self.s.get('access', ['ana', 'leo'])], 'ref': lambda qualifiedName: self.ref(name, qualifiedName), 'object': lambda expression: self.ends(name, expression),
+            'collaborators': [self.person(p) for p in self.s.get('access', ['ana', 'leo'])], 'ref': lambda qualifiedName: self.ref(name, qualifiedName), 'object': lambda expression=None, oid=None: self.ends(name, oid or expression),
         }
 
     def owner(self):
@@ -663,15 +685,18 @@ class Graph:
 
     def tree(self, path, commit):
         """The folders that hold the workflows; `workflows` has their texts by name, and
-        `workflows_at` those of a commit that has others."""
+        `workflows_at` those of a commit that has others. `roots` has what else a commit
+        has in its root, by name: an id, or null."""
         files = self.s.get('workflows_at', {}).get(commit, self.s.get('workflows'))
         found = {'': ['src'] + (['.github'] if files is not None else [])}
         if files is not None:
             found.update({'.github': ['workflows'], '.github/workflows': list(files)})
         if path not in found:
             return None
+        others = {n: at for n, at in self.s.get('roots', {}).get(commit, {}).items() if path == ''}
+        found[path] = [n for n in found[path] if n not in others] + [n for n, at in others.items() if at]
         return {'__typename': 'Tree', 'entries': [
-            {'name': n, 'object': {'__typename': 'Blob', 'text': files[n], 'isTruncated': False} if path == '.github/workflows' else {'__typename': 'Tree'}} for n in found[path]]}
+            {'name': n, 'type': 'tree', 'mode': 16384, 'oid': others.get(n) or json.dumps([n, files]), 'object': {'__typename': 'Blob', 'text': files[n], 'isTruncated': False} if path == '.github/workflows' else {'__typename': 'Tree'}} for n in found[path]]}
 
     def branches(self, repo):
         """By their names, the commit each ends at: main, and those of the open pull requests."""
@@ -687,7 +712,9 @@ class Graph:
 
     def ends(self, repo, expression):
         found = self.branches(repo)
-        known = ['1' * 40, *found.values(), *(oid(i['sha']) for i in self.s['items'] if i['repo'] == repo and i['kind'] == 'pr')]
+        if expression is None:
+            return None
+        known = ['1' * 40, '5' * 40, *found.values(), *(oid(i['sha']) for i in self.s['items'] if i['repo'] == repo and i['kind'] == 'pr')]
         at = expression if expression in known else found.get('main' if expression == 'HEAD' else expression.removeprefix('refs/heads/'))
         return at and {**self.at(at), '__typename': 'Commit', 'oid': at, 'associatedPullRequests': lambda: self.pulls(repo, lambda i: oid(i['sha']) == at)}
 
@@ -818,7 +845,7 @@ def parse(text):
     return operation, fragments
 
 
-CONNECTION = {'nodes', 'edges', 'totalCount', 'pageInfo', 'issueCount', 'checkRunCountsByState', 'statusContextCountsByState'}
+CONNECTION = {'nodes', 'edges', 'totalCount', 'filteredCount', 'pageInfo', 'issueCount', 'checkRunCountsByState', 'statusContextCountsByState'}
 KINDS = {'Actor': {'User', 'Bot'}}
 
 
@@ -859,7 +886,7 @@ def carry_out(graph, query, variables):
             rows = rows[before:end]
         elif 'first' in args:
             rows = rows[:args['first']]
-        return {'nodes': rows, 'edges': [{'cursor': str(before + n), 'node': r} for n, r in enumerate(rows)], 'totalCount': total, 'issueCount': total,
+        return {'nodes': rows, 'edges': [{'cursor': str(before + n), 'node': r} for n, r in enumerate(rows)], 'totalCount': total, 'filteredCount': total, 'issueCount': total,
                 'pageInfo': {'hasPreviousPage': before > 0, 'startCursor': str(before), 'hasNextPage': 'first' in args and total > args['first'], 'endCursor': str(len(rows))},
                 'checkRunCountsByState': [{'state': k, 'count': v} for k, v in runs.items()], 'statusContextCountsByState': []}
 
@@ -888,9 +915,9 @@ def carry_out(graph, query, variables):
                 raise Missing(f"no {name} on {obj.get('__typename', 'this')}")
             v = obj[name]
             args = {k: fill(x) for k, x in args.items()}
-            if name == 'file' and v(**args) is None:
+            if name == 'file' and callable(v) and v(**args) is None:
                 errors.append({'type': 'NOT_FOUND', 'path': list(trail), 'message': f"Could not resolve file for path '{args['path']}'."})
-            v = v(**args) if name in ('search', 'repository', 'repositoryOwner', 'issueOrPullRequest', 'pullRequest', 'ref', 'object', 'compare', 'file') and callable(v) and obj.get('__call__') else v() if callable(v) else v
+            v = v(**args) if name in ('search', 'repository', 'repositoryOwner', 'issueOrPullRequest', 'pullRequest', 'ref', 'object', 'compare', 'file', 'label') and callable(v) and obj.get('__call__') else v() if callable(v) else v
             if isinstance(v, list) and inside and CONNECTION & set(names(inside)):
                 v = connection(v, name, args)
             if inside is None:
@@ -1037,6 +1064,10 @@ def merge_in(state, graph, item, now):
 
 
 def edit(graph, item, f, me):
+    if graph.s.get('refuses_labels') and '--add-label' in f:
+        fail('GraphQL: You can not label that (addLabelsToLabelable)')
+    if graph.s.get('loses') == 'label':
+        return
     given = {flag: [x.replace('@me', me) if 'assignee' in flag else x for x in rows(f.get(flag, []))] for flag in ('--add-label', '--remove-label', '--add-assignee', '--remove-assignee')}
     known = {'label': graph.labels(), 'assignee': PEOPLE}
     for flag, names in given.items():
@@ -1081,6 +1112,16 @@ def joins(state):
 def rest(state, graph, now, args, stdin):
     f, plain = flags(args, SINGLE)
     path, method = plain[0].split('?')[0], f.get('-X', ['GET'])[0]
+    m = re.fullmatch(r'repos/acme/[\w-]+/compare/([0-9a-f]{40})\.\.\.([0-9a-f]{40})', path, re.I)
+    if m:
+        # Where they split off, and how many parents each commit since has.
+        if state.get('uncompared'):
+            refuse(404, 'Not Found')
+        print(json.dumps({'since': '5' * 40, 'total': 3, 'parents': [1, 1, 1], **state.get('compared', {})}))
+        state.update(state.pop('after_compare', {}))
+        for i in state['items']:
+            i.update(i.pop('after_compare', {}))
+        return
     m = re.fullmatch(r'repos/acme/([\w-]+)/pulls/(\d+)', path)
     if m and method == 'GET' and graph.find(m[1], int(m[2]), 'pr'):
         item = graph.find(m[1], int(m[2]), 'pr')
@@ -1173,10 +1214,20 @@ def command(state, graph, now, argv, stdin):
     if verb == 'api graphql':
         given = json.loads(stdin)
         answer = carry_out(graph, given['query'], given.get('variables', {}))
+        if '--include' in args:
+            print('HTTP/2.0 200 OK\r')
+            if not state.get('clockless'):
+                print(f"Date: {now.strftime('%a, %d %b %Y %H:%M:%S GMT')}\r")
+            print('X-Other: 1\r\n\r')
         print(json.dumps(answer))
         # What happens between a look and the write that follows it.
         for name, at in state.pop('after_look', {}).items():
             graph.branches('shop')[name] = at
+        if 'mergeStateStatus' in given['query']:
+            for i in state['items']:
+                i.update(i.pop('after_look', {}))
+                if i.get('unknown_for'):
+                    i['unknown_for'] -= 1
         joins(state)
         if answer.get('errors'):
             fail('gh: ' + answer['errors'][0]['message'])
@@ -1223,7 +1274,7 @@ def command(state, graph, now, argv, stdin):
         fail(f'GraphQL: Could not resolve to an issue or pull request with the number of {number}. (repository.issue)')
     url = f"https://github.com/acme/{repo}/{'pull' if item['kind'] == 'pr' else 'issues'}/{number}"
     if verb in ('issue comment', 'pr comment'):
-        print(comment(state, item, f['--body'][0], now))
+        print(comment(state, item, 'Hidden' if state.get('loses') == 'comment' else f['--body'][0], now))
     elif verb in ('issue edit', 'pr edit'):
         edit(graph, item, f, state['login'])
         print(url)
@@ -1255,7 +1306,11 @@ def command(state, graph, now, argv, stdin):
             if not item['auto']:
                 fail("GraphQL: Can't disable auto-merge for this pull request. (disablePullRequestAutoMerge)")
             item['auto'] = None
-        elif node['mergeStateStatus'] == 'CLEAN':
+        elif item.get('merge_queue'):
+            # By itself, whatever is pushed until then.
+            item['auto'] = 'SQUASH'
+        elif node['mergeStateStatus'] in ('CLEAN', 'UNSTABLE', 'HAS_HOOKS') or node['mergeStateStatus'] == 'UNKNOWN' and '--auto' not in f:
+            # Also what GitHub has not worked out yet: whoever may go past a protection gets past it so.
             merge_in(state, graph, item, now)
         elif '--auto' in f:
             item['auto'] = 'MERGE' if '--merge' in f else 'REBASE' if '--rebase' in f else 'SQUASH'
@@ -1292,9 +1347,11 @@ def main():
     if not path.startswith('/'):
         fail('To get started with GitHub CLI, please run:  gh auth login', 4)
     stdin = sys.stdin.read() if '--input' in argv else ''
-    with open(path, 'r+', encoding='utf-8') as file:
-        fcntl.flock(file, fcntl.LOCK_EX)
-        text = file.read().strip()
+    # One at a time, and the file is always whole: a gh can be stopped at any moment.
+    with open(f'{path}.lock', 'w', encoding='utf-8') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        with open(path, encoding='utf-8') as file:
+            text = file.read().strip()
         state = json.loads(text) if text else {}
         now = when(state['now']) if 'now' in state else dt.datetime.now(UTC).replace(microsecond=0)
         if 'items' not in state:
@@ -1319,9 +1376,9 @@ def main():
         except Missing as e:
             fail(f'demo-gh: {e}')
         finally:
-            file.seek(0)
-            file.truncate()
-            json.dump(state, file, ensure_ascii=False)
+            with open(f'{path}.new', 'w', encoding='utf-8') as file:
+                json.dump(state, file, ensure_ascii=False)
+            os.replace(f'{path}.new', path)
 
 
 if __name__ == '__main__':

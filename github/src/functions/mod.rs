@@ -673,8 +673,8 @@ pub fn register_all(
         own::register(iii, cell, emitter);
     } else {
         register_whole(iii, cell, emitter);
+        register_merge(iii, cell, emitter);
     }
-    register_merge(iii, cell, emitter);
     register_diff(iii, cell, emitter);
     register_json(
         iii,

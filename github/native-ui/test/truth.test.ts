@@ -85,6 +85,8 @@ describe('a yes to a pull request', () => {
     expect(shown(host, 'drop-branch')).toBe(false)
     await press('merge-go')
     expect(called(host, 'github::pr::merge')[0]).not.toHaveProperty('delete_branch')
+    // What is pushed until then goes in too, and the worker wants that said.
+    expect(called(host, 'github::pr::merge')[0]).toMatchObject({ auto: true })
     expect(said()).toEqual(['#477 is in the queue of main'])
     expect(read(host, 'standing')[0]).toContain('It waits its turn in the queue of main.')
     expect(shown(host, 'merge')).toBe(false)

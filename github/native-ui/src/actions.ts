@@ -22,6 +22,7 @@ type Answer = { said: JsonObject; failed?: undefined } | { said?: undefined; fai
 const ASKED: Record<string, string> = {
   [FN.rerun]: 'github::run::rerun-any',
   [FN.review]: 'github::pr::review-any',
+  [FN.merge]: 'github::pr::merge-any',
   [FN.stopAuto]: 'github::pr::disable-auto-merge-any',
   [FN.reply]: 'github::pr::reply-any',
   [FN.prComment]: 'github::pr::comment-any',
@@ -256,16 +257,34 @@ export interface Way {
   auto: boolean
 }
 
+/** Whether a person wants what a bot would land there to go in past it. Asked also when nobody can tell. */
+async function past(r: Ref, payload: JsonObject): Promise<boolean> {
+  const line = await iii
+    .call<JsonObject>(`${ASKED[FN.merge]}::describe`, { arguments: payload, within_ms: 3_000 }, { timeoutMs: 5_000 })
+    .catch(() => null)
+  if (line?.past_bot === false) return true
+  return iii.ui.confirm({
+    title: `Merge ${whole(r)} yourself?`,
+    message: String(line?.summary || 'Whether a bot lands there could not be read.'),
+    confirm: 'Merge',
+  })
+}
+
 /**
  * The person already chose in a sheet that names the repository and the
  * number. What became of it is read from GitHub: gh also ends well when it
- * merged at once what was to wait, put it in a queue, or did nothing.
+ * merged at once what was to wait, put it in a queue, or did nothing. With the
+ * repository rules it goes past a bot that lands there: that takes a second
+ * click, since the sheet does not say so.
  */
 export async function merge(r: Ref, way: Way): Promise<Went | null> {
   const payload: JsonObject = { ...at(r), method: way.method, head_sha: way.sha, base: way.base }
   if (way.auto) payload.auto = true
   if (way.deleteBranch) payload.delete_branch = true
-  const { said, failed } = await send(FN.merge, payload, r.repo)
+  const on = await rulesOn()
+  if (on && !(await past(r, payload))) return null
+  const { said, failed } = await send(on ? ASKED[FN.merge] : FN.merge, payload, r.repo)
+  if (['no_commit', 'no_base', 'ask_first', 'function_not_found'].includes(failed?.code ?? '')) void askRules()
   const slot = itemSlot(r)
   await slot.load(true)
   const item = slot.error() || slot.value()?.late ? null : slot.value()

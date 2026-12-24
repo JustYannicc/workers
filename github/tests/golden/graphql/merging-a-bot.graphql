@@ -1,0 +1,41 @@
+query($owner: String!, $name: String!, $number: Int!, $label: String!, $since: GitObjectID!) {
+  viewer { id }
+  r0: repository(owner: $owner, name: $name) {
+    id nameWithOwner owner { id } defaultBranchRef { name } label(name: $label) { name }
+    since: object(oid: $since) { oid ... on Commit { tree { entries { name type mode oid } } } }
+    item: issueOrPullRequest(number: $number) {
+      __typename
+      ... on Issue { title repository { id nameWithOwner } }
+      ... on PullRequest {
+        title repository { id nameWithOwner } state isDraft headRefOid baseRefName mergeStateStatus isMergeQueueEnabled stack { id }
+        author { ... on User { id } ... on Bot { id } } isCrossRepository headRepository { id } headRefName createdAt
+        baseRef { target { oid ... on Commit { tree { entries { name type mode oid } } } } } mergeable reviewDecision isInMergeQueue
+        autoMergeRequest(includeStack: true) { enabledAt }
+        headRef {
+          ever: associatedPullRequests { totalCount }
+          open: associatedPullRequests(states: OPEN) { totalCount }
+        }
+        timelineItems(itemTypes: [BASE_REF_CHANGED_EVENT, AUTOMATIC_BASE_CHANGE_SUCCEEDED_EVENT]) { filteredCount }
+        again: timelineItems(last: 1, itemTypes: [REOPENED_EVENT, READY_FOR_REVIEW_EVENT]) { nodes {
+          ... on ReopenedEvent { createdAt }
+          ... on ReadyForReviewEvent { createdAt }
+        } }
+        potentialMergeCommit { tree { entries { name type mode oid } } parents(first: 3) { nodes { oid tree { entries { name type mode oid } } } } }
+        commits(last: 1) { nodes { commit { tree { entries { name type mode oid } } 
+          oid
+          statusCheckRollup { contexts(first: 100) { totalCount nodes {
+            __typename
+            ... on CheckRun {
+              name status conclusion startedAt isRequired(pullRequestNumber: $number)
+              checkSuite { id app { databaseId } branch { name } workflowRun { runNumber event file { path } workflow { databaseId } } }
+            }
+            ... on StatusContext { context state }
+          } } }
+          checkSuites(first: 100) { totalCount nodes { id status conclusion app { databaseId } checkRuns { totalCount } } }
+        } } }
+        labels(first: 100) { nodes { name } }
+        comments(last: 20) { nodes { url body author { ... on User { id } ... on Bot { id } } } }
+      }
+    }
+  }
+}

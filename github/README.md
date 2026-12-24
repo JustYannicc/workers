@@ -336,6 +336,101 @@ gh allows by default for a branch of a fork: that is a right of its own.
 
 `github::info` answers `repository_rules: true` while the flag is on.
 
+### Merging
+
+With the same flag `github::pr::merge` merges without a question only where a
+person said that it may, and only what has nothing left open. Everything else it
+refuses, says what is missing (what is open on the pull request first, then the
+place), and names `github::pr::merge-any`, the one to ask about. Two more lists of
+`repository_rules` say where:
+
+```yaml
+repository_rules:
+  ask: []
+  refuse: []
+  merge: ["acme/shop"]
+  queue:
+    - repository: acme/engine
+      label: land
+      comment: "Queued to land at {head}."
+```
+
+**`merge`** has repositories as `owner/name`, one by one. Put one on it when you
+looked, and a merge into its default branch publishes nothing and deploys
+nothing. Nobody looks again: when you add a workflow that deploys, or a service
+that fetches the repository by itself, take it off. No list, an entry that GitHub
+knows by another name or not at all, and `owner/*` mean that a person is asked
+everywhere. So does a missing `ask`, and where a repository is on `ask`, that
+counts.
+
+All of this has to hold, looked at right before the merge. What GitHub does not
+say counts as missing:
+
+- The repository is the signed-in account's own. So is the pull request, from a
+  branch of the same repository and into the default branch. It is no draft.
+- GitHub calls it `MERGEABLE` and `CLEAN`, with no changes asked for. The branch
+  has no merge queue, and `auto` is not set: that merges later, with whatever is
+  pushed until then.
+- Every check of its newest commit is finished and green, and one of them passed
+  in GitHub Actions, in a run for its own branch: a green status of a bot is not
+  enough. A check that was skipped or is neutral counts as green while the branch
+  does not require it. A cancelled one counts as open, unless the same check of
+  the same workflow file, by the same event, passed on that commit in a later run.
+  A workflow that has not begun yet, or can't be read, has no checks to show and
+  counts too.
+- Those checks are its own: the branch never had another pull request, this one
+  was never sent to another branch, and it was opened, opened again or made ready
+  for review more than a minute ago.
+- Nothing named `.github` in the root changes, in whatever capitals. It is the
+  same at the newest commit as in the branch it goes into, or as where the two
+  split off. The second only counts when the pull request took no other branch in
+  and has 250 commits at most. The merge that GitHub makes to try it has to leave
+  it alone too. With `method: merge` a single commit may change it and a later one
+  take that back: GitHub runs the workflows of the newest one.
+- `method` is `squash` or `merge`. A `rebase` asks: it brings in each commit by
+  itself, and one that changes `.github` as the branch did meanwhile, with a later
+  one that takes it back, takes back what the branch has.
+- With `delete_branch`, no other open pull request comes from that branch or goes
+  into it.
+
+It merges exactly the commit it looked at (`--match-head-commit`), whether the
+call named it or not.
+
+**`queue`** is for a repository where a bot lands. There `github::pr::merge`
+writes `comment`, with the whole id of the commit for `{head}`, puts `label` on,
+looks whether both are there, and answers `queued: true` with the address of the
+comment. The same has to hold, but the pull request may be behind its base, and
+its checks may be for another one. The bot has to look at that itself, on what it
+lands: at the checks, at `.github` and at the branch it goes into. It lands later,
+and maybe by a rebase.
+`delete_branch` and `auto` are refused (`bot_decides`), and `method` is not used.
+When only the comment got there, the error is `half_queued` and has its address.
+The comment is one line and names nobody. No workflow is looked for that listens
+to these two: here that is the point. A repository on both lists counts as one of
+these.
+
+No comment, no label and no other base tells the bot something by the way there.
+`github::pr::label` asks when it puts that label on or takes it off,
+`github::pr::edit` when it sends the pull request into another branch, and
+`github::pr::comment`, `reply` and `review` always: the label may still be on from
+before. While the lists can't be read, or `ask` is missing, nobody can tell where a
+bot lands, and these ask everywhere.
+
+**`github::pr::merge-any`** needs `head_sha` and `base`, and merges that commit
+into that branch or nothing. The refusal of the other one has both. Its line says
+them whole, how it is merged, whether the branch is deleted, whether it goes past
+a bot, also when nobody can tell, and why it asks. `refuse` holds for it too. Where
+the branch has a merge queue it needs `auto: true` (`merge_queue`): gh leaves it to
+the queue then, which merges later, with whatever is pushed until then.
+
+A yes changes nothing about these, so nobody is asked for one: `not_mergeable`
+(closed, a draft, a conflict, or something that a protection asks for),
+`stacked` (one of GitHub's stacks, which can't be merged this way) and
+`not_ready` (GitHub still works it out: the worker waits two seconds and looks
+once more). Neither function ever goes past a protection. gh alone would, for an
+account that may: it sends a merge while GitHub has not worked out yet whether
+something holds it back.
+
 ### The other writes, by whose repository it is
 
 With the same flag, each write that is harmless in the account's own
@@ -432,20 +527,46 @@ its answer says the same to a program.
 A person presses the button there, so with the flag the pages call `…-any`. For
 what reaches others or can't be taken back (a comment, an answer, a review, a new
 issue, closing one, assigning, running a workflow again, and whatever may start a
-workflow) they show that line first and take a second click. This guards against
+workflow) they show that line first and take a second click. A merge has its own
+sheet, and takes a second click only where a bot lands. This guards against
 slips. It is no protection against an agent that uses the person's own browser:
 nothing tells its clicks from theirs, and no approval gate is in between.
 
 ### Limits of the flag
 
 - One function each for all repositories, so a policy has to decide them as a
-  whole: `github::pr::merge`, `github::pr::revert`,
-  `github::pr::dismiss-review`, `github::pr::viewed`, `github::workflow::run`,
-  `github::release::create`, `github::api`, `github::exec`,
+  whole: `github::pr::revert`, `github::pr::dismiss-review`,
+  `github::pr::viewed`, `github::workflow::run`, `github::release::create`,
+  `github::api`, `github::exec`,
   `github::pr::watch`, `github::pr::unwatch`, `github::pr::recover`,
   `github::setup::*` and `github::webhooks::*`.
 - **A commit can change a script that a workflow runs,** and the worker does not
-  look for that. Only `.github/` asks.
+  look for that. Only `.github/` asks. So it is with a merge: what it brings runs
+  in later workflows.
+- A check can only show what it tests, and with the base it had then. A workflow
+  that tests nothing is green too, and one with `checks: write` can put a green
+  check of GitHub Actions on a commit itself.
+- An open suite of another app that shows no check yet is not counted: many apps
+  open one for each commit and never say anything.
+- When the branch moves a file into `.github` after GitHub last tried the merge, an
+  edit of that file under its old name is not seen.
+- `queue` needs the name that a repository has now. With an old one every merge
+  asks, but the line for the person can't say that a bot lands there.
+- A bot has to compare the commit in its comment with the newest one: after
+  `half_queued` the label can be on while the comment names an old one. When the
+  label was on already, GitHub tells nobody that it is put on.
+- `github::pr::edit` and `github::issue::edit` can change the title and the text of
+  a pull request there without a question, so a bot must not go by them.
+- `github::pr::merge-any` with `delete_branch` does not say whether other pull
+  requests need the branch.
+- Between the last look and the merge there is a moment. GitHub refuses another
+  commit then. A check that turns red stops the merge only when the branch
+  requires it, and an account that may go past a protection still can when the
+  base moves in that moment. When the branch takes back a change of `.github` just
+  then, the merge can bring it in again. Right after a push GitHub may not have the workflows
+  yet that are about to start.
+- When the repository deletes branches by itself after a merge, GitHub sends the
+  pull requests that go into such a branch to another one.
 - A script or an action that a workflow calls can look at the branch, the message
   or the labels too. What it writes to `GITHUB_ENV` or `GITHUB_OUTPUT` is not
   seen, and neither are the outputs of another workflow file. An action that is

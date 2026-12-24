@@ -97,6 +97,38 @@ it('a run goes again', async () => {
   expect(wrote()).toEqual(['github::run::rerun-any'])
 })
 
+it('the sheet of a merge is question enough, but not past a bot that lands there', async () => {
+  const merge = async (more: Partial<World>, yes = true) => {
+    const w = world({ rules: true, ...more })
+    itemOf(w, 477).pull.merge_state = 'CLEAN'
+    await item(477, w, answers(yes))
+    await press('merge')
+    await press('merge-go')
+    return w
+  }
+  const w = await merge({})
+  expect(asked).toEqual([])
+  expect(called(host, 'github::pr::merge-any')).toMatchObject([
+    { repo: 'acme/shop', number: 477, head_sha: itemOf(w, 477).card.pr.head_sha, base: 'main' },
+  ])
+  expect(wrote()).toEqual(['github::pr::merge-any'])
+  host.dispose()
+  await merge({ bot: true })
+  expect(asked).toEqual([
+    { title: 'Merge acme/shop#477 yourself?', message: 'GitHub: github::pr::merge on acme/shop#477', confirm: 'Merge' },
+  ])
+  expect(wrote()).toEqual(['github::pr::merge-any'])
+  host.dispose()
+  await merge({ bot: true }, false)
+  expect(asked).toHaveLength(1)
+  expect(wrote()).toEqual([])
+  host.dispose()
+  // Nobody can tell whether one does.
+  await merge({ broken: { 'github::pr::merge-any::describe': new HostError('timeout', 'no') } }, false)
+  expect(asked.map((q) => q.message)).toEqual(['Whether a bot lands there could not be read.'])
+  expect(wrote()).toEqual([])
+})
+
 it('Home draws no question: it opens the page that asks', async () => {
   host = await app(world({ rules: true }), answers(true))
   await host.mountWidget('stopped', { size: 'S' })

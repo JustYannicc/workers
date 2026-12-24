@@ -35,8 +35,9 @@ pub struct Config {
     /// `GH_HOST` of the worker's environment). gh sends its enterprise token
     /// (`GH_ENTERPRISE_TOKEN`) to every host listed here.
     pub allowed_hosts: Vec<String>,
-    /// Where `github::pr::create` leaves the decision to a person. Only in
-    /// force when the worker was started with `--repository-rules`.
+    /// Where `github::pr::create` and `github::pr::merge` leave the decision to a
+    /// person. Only in force when the worker was started with
+    /// `--repository-rules`.
     pub repository_rules: RepositoryRules,
     /// Timeout applied when a call does not pass `timeout_ms`, in ms.
     pub default_timeout_ms: u64,
@@ -58,8 +59,27 @@ pub struct RepositoryRules {
     /// `github::pr::create` refuses, `github::pr::create-any` opens it.
     pub ask: Option<Vec<String>>,
     /// Where none is opened at all, and no issue either, such as projects that
-    /// take no work by AI.
+    /// take no work by AI. Nothing is merged there either.
     pub refuse: Option<Vec<String>>,
+    /// Where `github::pr::merge` merges without a question, once nothing is left
+    /// open: `owner/name` only. Somebody looked at each of them: a merge into the
+    /// default branch there publishes nothing and deploys nothing.
+    pub merge: Option<Vec<String>>,
+    /// Where a bot lands what is merged: `github::pr::merge` puts it into the
+    /// bot's queue there. One that is on `merge` too counts as one of these.
+    pub queue: Option<Vec<Landing>>,
+}
+
+/// How a landing bot is told.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Landing {
+    /// `owner/name`.
+    pub repository: String,
+    /// The label that the bot waits for.
+    pub label: String,
+    /// What is commented first, in one line and with nobody's name: `{head}` in
+    /// it becomes the whole id of the commit.
+    pub comment: String,
 }
 
 /// The disk cache of `github::pr::artifact-media`.

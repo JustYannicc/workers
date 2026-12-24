@@ -875,7 +875,8 @@ export function MergeIt(props: { item: Item; seen: Seen; onDone: () => void; onS
       sha: props.seen.sha(),
       base: props.seen.base(),
       deleteBranch: step === 'merge' && own() && drop(),
-      auto: step === 'auto' || step === 'rerun',
+      // Into the queue of the branch it goes later, whatever is pushed until then.
+      auto: step !== 'merge',
     })
     if (went === 'later' && step === 'rerun')
       await Promise.all(broken.map(({ run, name }) => runAgain(card(), run, name)))

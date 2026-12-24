@@ -14,7 +14,7 @@ use super::super::line::{Said, may_name, may_name_in_commit, whole};
 use super::super::writes::{DISABLE_AUTO_ID, DisableAutoRequest, disable_auto_args, whole_commit};
 use super::super::{OK, TextResponse, actions, expect_ok, issue, pr, send_review};
 use super::workflows::{Acts, Also, Event};
-use crate::config::Config;
+use crate::config::{Config, Landing};
 use crate::events::summarize_args;
 use crate::gh;
 use crate::repo::{Branch, Repo};
@@ -35,10 +35,36 @@ pub(super) struct Needs<'a> {
     pub branch: Option<&'a str>,
     /// It can be the last thing the pull request's auto-merge waits for.
     pub merges: bool,
+    /// What a bot that lands pull requests could take for its sign.
+    pub bot: Option<ForBot<'a>>,
     /// Why a person is asked, wherever it is.
     pub asks: Option<&'static str>,
     /// Why neither of the two takes it: the code, and the words.
     pub refused: Option<(&'static str, &'static str)>,
+}
+
+/// The labels in one list of a call.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Names<'a>(&'a Option<Vec<String>>);
+
+impl Names<'_> {
+    /// gh reads each text as a row of a table: `bug,land` is two labels. To it
+    /// letters are the same when any of their forms are, as `ſ` and `s`.
+    pub(super) fn has(&self, bot: &Landing) -> bool {
+        let fold = |name: &str| name.trim().to_uppercase().to_lowercase();
+        let label = fold(&bot.label);
+        let texts = self.0.iter().flatten();
+        let mut names = texts.flat_map(|text| text.split([',', '"', '\n', '\r']));
+        names.any(|name| fold(name) == label)
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) enum ForBot<'a> {
+    /// A text on the pull request, or where it goes.
+    Text,
+    /// Labels that are put on, and those that are taken off.
+    Labels([Names<'a>; 2]),
 }
 
 pub(super) trait Write: DeserializeOwned + JsonSchema + Send + Sync + 'static {
@@ -232,6 +258,8 @@ by_gh! {
     |r| Needs {
         refused: (some(&r.add_labels) || some(&r.remove_labels)).then_some(PR_LABELS),
         merges: true,
+        // One that waits for the bot would be landed there, with the same commit.
+        bot: r.base.is_some().then_some(ForBot::Text),
         ..about_pull(r.number, EDIT, r.base.as_deref())
     };
 
@@ -240,6 +268,7 @@ by_gh! {
     |r| Needs {
         acts: Acts { labels: true, also: Some(Also::Pull(None)), ..Acts::default() },
         merges: true,
+        bot: Some(ForBot::Labels([Names(&r.add_labels), Names(&r.remove_labels)])),
         ..about(r.number, &[])
     };
 
@@ -250,7 +279,7 @@ by_gh! {
         texts: text(&r.body),
         ..Said::default()
     },
-    |r| about(r.number, COMMENT);
+    |r| Needs { bot: Some(ForBot::Text), ..about(r.number, COMMENT) };
 
     ReplyRequest, REPLY_ID, reply_args,
     |r| Said {
@@ -259,7 +288,7 @@ by_gh! {
         texts: text(&r.body),
         ..Said::default()
     },
-    |r| about_pull(r.number, REVIEW_AND_REMARKS, None);
+    |r| Needs { bot: Some(ForBot::Text), ..about_pull(r.number, REVIEW_AND_REMARKS, None) };
 
     DisableAutoRequest, DISABLE_AUTO_ID, disable_auto_args,
     |r| Said {
@@ -408,6 +437,7 @@ impl Write for pr::ReviewRequest {
             merges: is_yes,
             // Or it approves whatever is newest once a person said yes.
             refused: (is_yes && self.commit_sha.is_none()).then_some(NO_COMMIT),
+            bot: Some(ForBot::Text),
             ..about_pull(self.number, events, None)
         }
     }
@@ -537,5 +567,37 @@ impl Write for CommitRequest {
     }
     async fn carry_out(&self, _: &'static str, cfg: &Config) -> Result<CommitResponse, Error> {
         commits::commit(cfg, self).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// As gh compares them, which takes its label for any of these.
+    #[test]
+    fn a_label_is_the_same_in_other_letters() {
+        let has = |label: &str, given: &str| {
+            let bot = Landing {
+                repository: "acme/shop".into(),
+                label: label.into(),
+                comment: "{head}".into(),
+            };
+            Names(&Some(vec![given.into()])).has(&bot)
+        };
+        for (label, given) in [
+            ("ship", "ship"),
+            ("ship", "SHIP"),
+            ("ship", "\u{17f}hip"),
+            ("\u{17f}hip", "ship"),
+            ("ok", "o\u{212a}"),
+            ("ship", "bug, ship"),
+            ("ship", "\"ship\""),
+        ] {
+            assert!(has(label, given), "{label} {given}");
+        }
+        for (label, given) in [("ship", "shipped"), ("ship", "relationship"), ("ship", "")] {
+            assert!(!has(label, given), "{label} {given}");
+        }
     }
 }

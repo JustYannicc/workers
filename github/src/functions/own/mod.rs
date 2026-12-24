@@ -14,6 +14,7 @@ mod branches;
 mod calls;
 mod conditions;
 mod memory;
+mod merging;
 mod workflows;
 
 use std::time::{Duration, Instant};
@@ -22,7 +23,7 @@ use iii_sdk::errors::Error;
 use iii_sdk::{IIIClient, RegisterFunction};
 use serde_json::{Map, Value, json};
 
-use self::calls::{Needs, Write};
+use self::calls::{ForBot, Needs, Write};
 use self::memory::Key;
 use self::workflows::{Acts, Also, OF_COMMIT, OF_START};
 use super::line::{Heard, Held, Said};
@@ -275,7 +276,8 @@ pub(crate) fn documents() -> Vec<(&'static str, String)> {
         ..needs(Some(Also::Run))
     };
     let own = |lets, needs: &Needs| question(Some(lets), true, needs);
-    vec![
+    let mut all = merging::documents();
+    all.extend([
         ("own", own(Lets::Own, &needs(None))),
         ("own, a start", own(Lets::Own, &start)),
         ("own, a branch", own(Lets::Own, &branch)),
@@ -287,7 +289,8 @@ pub(crate) fn documents() -> Vec<(&'static str, String)> {
             "own, described",
             question(None, true, &item(Some(Also::Pull(None)))),
         ),
-    ]
+    ]);
+    all
 }
 
 /// What GitHub said, and whether that is all that was asked.
@@ -520,6 +523,91 @@ fn tells<W: Write>(call: &W) -> Option<&'static str> {
     call.needs().asks
 }
 
+/// Why a person is asked in a repository where a bot lands: `github::pr::merge`
+/// tells it, once nothing is left open, and nobody else does so by the way. The
+/// label may still be on from before, so any text could.
+async fn tells_a_bot(
+    iii: &IIIClient,
+    cfg: &Config,
+    to: &Repo,
+    told: ForBot<'_>,
+) -> Result<Option<String>, Error> {
+    let bots = match rules::bots(iii, cfg, to).await? {
+        Ok(bots) => bots,
+        Err(why) => return Ok(Some(format!("a bot may land there: {why}"))),
+    };
+    let is_one = match told {
+        ForBot::Text => !bots.is_empty(),
+        ForBot::Labels(names) => bots
+            .iter()
+            .any(|bot| names.iter().any(|name| name.has(bot))),
+    };
+    Ok(is_one.then(|| {
+        "a bot lands there, and this may tell it something: only github::pr::merge does".into()
+    }))
+}
+
+/// The repository under the name GitHub has for it now, when `there` is what was
+/// asked for. An error when the call means something else than what was read.
+/// `any`: the function a person was asked about, when one was.
+fn place(
+    there: &Value,
+    written: &Repo,
+    number: Option<u64>,
+    any: Option<&str>,
+    nothing: &str,
+) -> Result<Option<Repo>, Error> {
+    let name = there["nameWithOwner"].as_str();
+    let (host, owner, repo) = written.parts();
+    let on_host = |name: &str| host.map_or(name.into(), |host| format!("{host}/{name}"));
+    let item = &there["item"]["repository"];
+    let is_known = there["id"].is_string() && name.is_some();
+    if any.is_some() && !(is_known && (number.is_none() || item["id"].is_string())) {
+        // The person read a name, and nobody knows what it means.
+        return Err(failure(
+            "github_error",
+            format!(
+                "{nothing} GitHub does not say which repository {} is, or where the number leads. Try again later.",
+                written.as_str()
+            ),
+        ));
+    }
+    // An issue that was transferred is still found where it was.
+    if let (Some(number), Some(to)) = (number, item["nameWithOwner"].as_str())
+        && is_known
+        && item["id"] != there["id"]
+    {
+        return Err(failure(
+            "moved",
+            format!(
+                "{nothing} {}#{number} is in {} now. Call it again with that repository, and the number it has there.",
+                written.as_str(),
+                on_host(to)
+            ),
+        ));
+    }
+    let Some(name) = name else { return Ok(None) };
+    if let Some(any) = any
+        && !name.eq_ignore_ascii_case(&format!("{owner}/{repo}"))
+    {
+        // The person read the other name.
+        return Err(failure(
+            "moved",
+            format!(
+                "{nothing} {} is {} now. Call {any} again with that name, so that the person reads which one it is.",
+                written.as_str(),
+                on_host(name),
+            ),
+        ));
+    }
+    if host.is_some() {
+        return Ok(None);
+    }
+    let now = name.parse();
+    now.map(Some)
+        .map_err(|why: &str| failure("github_error", why))
+}
+
 /// `asked`: a person was, since only the `-any` one gets here so.
 async fn write<W: Write>(
     iii: &IIIClient,
@@ -564,37 +652,8 @@ async fn write<W: Write>(
     let lets = (!asked).then_some(row.lets);
     let seen = look(cfg, &written, lets, !asked, &call.needs()).await?;
     let there = &seen.data["r0"];
-    let name = there["nameWithOwner"].as_str();
-    let (host, owner, repo) = written.parts();
-    let on_host = |name: &str| host.map_or(name.into(), |host| format!("{host}/{name}"));
-    let moved = |what: String, name: &str| {
-        let name = on_host(name);
-        failure(
-            "moved",
-            format!(
-                "{NOTHING} {what} is in {name} now. Call it again with that repository, and the number it has there."
-            ),
-        )
-    };
-    let item = &there["item"]["repository"];
-    let is_known = there["id"].is_string() && name.is_some();
-    if asked && !(is_known && (call.needs().number.is_none() || item["id"].is_string())) {
-        // The person read a name, and nobody knows what it means.
-        return Err(failure(
-            "github_error",
-            format!(
-                "{NOTHING} GitHub does not say which repository {} is, or where the number leads. Try again later.",
-                written.as_str()
-            ),
-        ));
-    }
-    // An issue that was transferred is still found where it was.
-    if let (Some(number), Some(to)) = (call.needs().number, item["nameWithOwner"].as_str())
-        && is_known
-        && item["id"] != there["id"]
-    {
-        return Err(moved(format!("{}#{number}", written.as_str()), to));
-    }
+    let any = asked.then_some(row.any);
+    let now = place(there, &written, call.needs().number, any, NOTHING)?;
     // gh takes the number of a pull request there too, and nobody would hear
     // that it is one. The line of the edit says that it may be.
     let is_of_issues = row.id.starts_with("github::issue::") && row.id != issue::EDIT_ID;
@@ -604,39 +663,25 @@ async fn write<W: Write>(
             format!("{NOTHING} That number is a pull request: use the functions of github::pr."),
         ));
     }
-    if let Some(name) = name {
-        if asked && !name.eq_ignore_ascii_case(&format!("{owner}/{repo}")) {
-            // The person read the other name.
-            return Err(failure(
-                "moved",
-                format!(
-                    "{NOTHING} {} is {} now. Call {} again with that name, so that the person reads which one it is.",
-                    written.as_str(),
-                    on_host(name),
-                    row.any
-                ),
-            ));
-        }
-        if host.is_none() {
-            // What was looked at is what is written to.
-            *call.repo() = name
-                .parse()
-                .map_err(|why: &str| failure("github_error", why))?;
-        }
+    if let Some(now) = &now {
+        // What was looked at is what is written to.
+        *call.repo() = now.clone();
     }
     if let Some(lets) = lets {
         let needs = call.needs();
         let why = tells(&call).map(str::to_string);
-        if let Some(why) = why.or_else(|| judge(lets, &needs, &seen)) {
+        let mut why = why.or_else(|| judge(lets, &needs, &seen));
+        if let (None, Some(told)) = (&why, needs.bot) {
+            let to = now.as_ref().unwrap_or(&written);
+            why = tells_a_bot(iii, cfg, to, told).await?;
+        }
+        if let Some(why) = why {
             // The person is asked next, and reads what was seen here.
             if let Some(before) = account
                 && who::account_now(cfg, None).await.ok().as_ref() == Some(&before)
             {
-                let mut to = written.clone();
-                if let Some(name) = name.and_then(|name| name.parse().ok()) {
-                    to = name;
-                }
-                let key = Key::of(&before.key, &to, row.id, &needs);
+                let to = now.as_ref().unwrap_or(&written);
+                let key = Key::of(&before.key, to, row.id, &needs);
                 memory::remember(key, heard(&seen, &needs), began);
             }
             return Err(ask_first(&why));
@@ -673,6 +718,7 @@ fn heard(seen: &Seen, needs: &Needs) -> Heard {
             .acts
             .any()
             .then(|| workflows::start(there, &needs.acts).is_some()),
+        ..Heard::default()
     }
 }
 
@@ -823,6 +869,7 @@ fn register_both<W: Write>(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledE
 /// Both of each write, in place of the one there is without the flag.
 pub(crate) fn register(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter) {
     each_write!(register_both(iii, cell, emitter));
+    merging::register(iii, cell, emitter);
 }
 
 fn add_specs<W: Write>(all: &mut Vec<FunctionSpec>) {
@@ -837,6 +884,7 @@ fn add_specs<W: Write>(all: &mut Vec<FunctionSpec>) {
 pub fn catalog() -> Vec<FunctionSpec> {
     let mut all = Vec::new();
     each_write!(add_specs(&mut all));
+    all.extend(merging::catalog());
     all
 }
 

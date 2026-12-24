@@ -67,8 +67,7 @@ const READS: [&str; 34] = [
 ];
 
 /// One function for all repositories, on purpose: the README's limits name them.
-const WHOLE: [&str; 16] = [
-    "github::pr::merge",
+const WHOLE: [&str; 15] = [
     "github::pr::revert",
     "github::pr::dismiss-review",
     "github::pr::viewed",
@@ -106,6 +105,9 @@ async fn every_write_has_a_row_or_none_on_purpose() {
         "github::pr::create-any::describe",
         "github::pr::create",
         "github::pr::create-any",
+        "github::pr::merge",
+        "github::pr::merge-any",
+        "github::pr::merge-any::describe",
         "github::pr::on-event",
     ];
     known.extend(READS);

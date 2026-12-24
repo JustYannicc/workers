@@ -5,6 +5,7 @@
 
 use std::time::Duration;
 
+use chrono::{DateTime, Utc};
 use iii_sdk::errors::Error;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -86,7 +87,36 @@ pub(crate) async fn graphql(
     query: &str,
     variables: Value,
 ) -> Result<Answer, Error> {
-    let mut args = args(["api", "graphql", "--input", "-"]);
+    let args = args(["api", "graphql", "--input", "-"]);
+    answer(cfg, host, query, variables, args).await.map(|a| a.0)
+}
+
+/// The same, and when that was by GitHub's own clock, if it said so.
+pub(crate) async fn graphql_at(
+    cfg: &Config,
+    host: Option<&str>,
+    query: &str,
+    variables: Value,
+) -> Result<(Answer, Option<DateTime<Utc>>), Error> {
+    let args = args(["api", "graphql", "--include", "--input", "-"]);
+    answer(cfg, host, query, variables, args).await
+}
+
+/// `Date` of the headers that gh prints before the body.
+fn date_in(headers: &str) -> Option<DateTime<Utc>> {
+    let mut headers = headers.lines().filter_map(|line| line.split_once(':'));
+    let (_, date) = headers.find(|(name, _)| name.eq_ignore_ascii_case("date"))?;
+    let date = DateTime::parse_from_rfc2822(date.trim()).ok()?;
+    Some(date.with_timezone(&Utc))
+}
+
+async fn answer(
+    cfg: &Config,
+    host: Option<&str>,
+    query: &str,
+    variables: Value,
+    mut args: Vec<String>,
+) -> Result<(Answer, Option<DateTime<Utc>>), Error> {
     push_host(&mut args, host);
     let body = json!({ "query": query, "variables": variables }).to_string();
     let mut out = run(cfg, &args, Some(body.clone())).await?;
@@ -96,9 +126,17 @@ pub(crate) async fn graphql(
         out = run(cfg, &args, Some(body)).await?;
     }
     // gh exits 1 when the answer carries `errors`; the body is on stdout.
-    let body: Option<Value> = serde_json::from_str(out.stdout.trim()).ok();
+    let (headers, body) = match out.stdout.starts_with("HTTP/") {
+        true => {
+            let blank = ["\r\n\r\n", "\n\n"].iter();
+            let mut parts = blank.filter_map(|blank| out.stdout.split_once(blank));
+            parts.next().unwrap_or_default()
+        }
+        false => ("", out.stdout.as_str()),
+    };
+    let body: Option<Value> = serde_json::from_str(body.trim()).ok();
     match body {
-        Some(body) => read_answer(body),
+        Some(body) => Ok((read_answer(body)?, date_in(headers))),
         None => Err(classify(&out)),
     }
 }

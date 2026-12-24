@@ -586,5 +586,5 @@ fn a_banned_github_write_is_banned_by_both_its_names() {
             );
         }
     }
-    assert_eq!(twins, 5);
+    assert_eq!(twins, 6);
 }

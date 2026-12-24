@@ -1,0 +1,7 @@
+query($owner: String!, $name: String!, $number: Int!) {
+  r0: repository(owner: $owner, name: $name) {
+    item: issueOrPullRequest(number: $number) {
+      ... on PullRequest { headRefName headRefOid baseRef { target { oid } } }
+    }
+  }
+}

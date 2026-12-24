@@ -30,7 +30,7 @@ pub const FIX_ACTION_FUNCTIONS: [&str; 12] = [
     "github::pr::create-any",
 ];
 
-pub const ACTION_DENIED_FUNCTIONS: [&str; 20] = [
+pub const ACTION_DENIED_FUNCTIONS: [&str; 21] = [
     "state::*",
     "queue::*",
     "worktree::*",
@@ -41,6 +41,7 @@ pub const ACTION_DENIED_FUNCTIONS: [&str; 20] = [
     "database::*",
     // Both names of each, where `--repository-rules` of github makes two.
     "github::pr::merge",
+    "github::pr::merge-any",
     "github::pr::review",
     "github::pr::review-any",
     "github::pr::edit",

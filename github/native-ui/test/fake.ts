@@ -25,6 +25,8 @@ export interface World {
   rules: boolean
   /** A workflow listens to what is done. */
   starts: boolean
+  /** A bot lands what is merged there. */
+  bot: boolean
 }
 /** The day as it was recorded, with the files of a pull request whose files nobody asked for then. */
 function recorded(): Json {
@@ -48,6 +50,7 @@ export const world = (more: Partial<World> = {}): World => ({
   picture: new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 0]),
   rules: false,
   starts: false,
+  bot: false,
   ...more,
 })
 
@@ -89,7 +92,7 @@ const WRITES = [
   'github::issue::create',
 ]
 /** Those that the repository rules leave as one function. */
-const WHOLE = ['github::pr::dismiss-review', 'github::pr::merge', 'github::pr::revert', 'github::pr::viewed']
+const WHOLE = ['github::pr::dismiss-review', 'github::pr::revert', 'github::pr::viewed']
 const SHOP = 'acme/shop'
 export const itemOf = (w: World, number: number, repo = SHOP): Json =>
   w.day[`github::item {"number":${number},"repo":"${repo}"}`]
@@ -284,11 +287,16 @@ export async function app(w: World = world(), options: Partial<TestHostOptions> 
     if (!two) continue
     calls[`${fn}-any::describe`] = ({ arguments: p }: Json) => {
       fails(`${fn}-any::describe`)
-      return { summary: `GitHub: ${fn} on ${p.repo}#${p.number ?? p.run_id}`, may_start: w.starts }
+      const summary = `GitHub: ${fn} on ${p.repo}#${p.number ?? p.run_id}`
+      if (fn === 'github::pr::merge') return { summary, may_start: true, past_bot: w.bot }
+      return { summary, may_start: w.starts }
     }
     calls[`${fn}-any`] = (p: Json) => {
       if (!w.rules) throw new HostError('function_not_found', `${fn}-any`)
       if (p.add_labels || p.remove_labels) throw new HostError('labels_apart', 'Labels have a function of their own')
+      if (fn === 'github::pr::merge' && !(p.head_sha && p.base)) throw new HostError('no_commit', 'It needs head_sha')
+      if (fn === 'github::pr::merge' && itemOf(w, p.number, p.repo)?.pull.queue && !p.auto)
+        throw new HostError('merge_queue', 'Send `auto: true`')
       return carryOut(w, fn, p)
     }
   }

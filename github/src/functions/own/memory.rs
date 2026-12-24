@@ -40,6 +40,15 @@ impl Key {
             acts: Sha256::digest(format!("{:?}", needs.acts)).into(),
         }
     }
+
+    /// The same with what else the call says.
+    pub(super) fn and(mut self, more: &str) -> Self {
+        self.acts = Sha256::new_with_prefix(self.acts)
+            .chain_update(more)
+            .finalize()
+            .into();
+        self
+    }
 }
 
 struct Memory {

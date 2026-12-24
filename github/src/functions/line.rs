@@ -58,6 +58,10 @@ pub(crate) struct Heard {
     pub event: Option<String>,
     /// Whether a workflow listens to it.
     pub listens: Option<bool>,
+    /// Why the open one of the two left it to a person: for a merge alone.
+    pub why: Option<String>,
+    /// Whether the branch has a merge queue: for a merge alone too.
+    pub queue: Option<bool>,
 }
 
 impl Said {

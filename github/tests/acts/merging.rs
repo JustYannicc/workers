@@ -1,0 +1,789 @@
+//! `github::pr::merge` with `--repository-rules`, over the real binary.
+
+use super::*;
+
+const OPEN: &str = "github::pr::merge";
+const ANY: &str = "github::pr::merge-any";
+const NEXT: &str = "eeeeeee000000000000000000000000000000000";
+/// The branch it goes into, now, and where the two split off.
+const TIP: &str = "1111111111111111111111111111111111111111";
+const SINCE: &str = "5555555555555555555555555555555555555555";
+
+fn call(more: Value) -> Value {
+    on_shop(json!({ "number": 482, "method": "squash" }), more)
+}
+
+/// As a person read it.
+fn read_as(more: Value) -> Value {
+    also(&call(json!({ "head_sha": HEAD, "base": "main" })), more)
+}
+
+/// A day with these lists, and nothing left open on #482, which is ana's.
+async fn a_day(rules: Value) -> (Day, Value) {
+    let config = json!({ "repository_rules": rules, "allowed_hosts": ["ghe.example.com"] });
+    let day = Day::with(config, &RULES).await;
+    day.item(482).await;
+    day.change(|s| {
+        is_mine(s);
+        s["moved"] = json!({ "old-shop": "shop" });
+        let item = the(s, 482);
+        item["author"] = json!("ana");
+        for check in item["checks"].as_array_mut().unwrap() {
+            check["conclusion"] = json!("SUCCESS");
+        }
+    });
+    let start = read(&day.state());
+    (day, start)
+}
+
+fn listed() -> Value {
+    json!({ "ask": [], "refuse": ["acme/docs"], "merge": ["acme/shop"] })
+}
+
+fn with_a_bot() -> Value {
+    json!({ "ask": [], "refuse": ["acme/docs"], "merge": ["acme/shop"], "queue": [
+        { "repository": "Acme/Shop", "label": "inventory-land", "comment": "Queued to land at {head}." }
+    ] })
+}
+
+/// One thing of #482 is another.
+fn but(field: &str, value: Value) -> impl FnOnce(&mut Value) {
+    let field = field.to_string();
+    move |s| the(s, 482)[field] = value
+}
+
+impl Day {
+    /// The last merge that gh was asked for.
+    fn merged_with(&self) -> Vec<String> {
+        let runs = self.runs();
+        let last = runs.iter().rfind(|run| run[0] == "pr" && run[1] == "merge");
+        serde_json::from_value(last.expect("a merge").clone()).unwrap()
+    }
+
+    async fn stays_open(
+        &self,
+        start: &Value,
+        with: impl FnOnce(&mut Value),
+        id: &str,
+        call: &Value,
+    ) -> String {
+        let (ended, _) = self.tried(start, with, id, call).await;
+        let state = the(&mut read(&self.state()), 482)["state"].clone();
+        assert_eq!(state, "OPEN", "{id} {call} merged it: {ended:?}");
+        ended.expect_err(id)
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn it_merges_what_it_looked_at_where_the_list_lets_it() {
+    let (day, start) = a_day(listed()).await;
+    for call in [
+        call(json!({})),
+        read_as(json!({})),
+        call(json!({ "repo": "ACME/old-shop", "auto": false })),
+        call(json!({ "delete_branch": true })),
+    ] {
+        day.runs_it(&start, |_| {}, OPEN, &call).await;
+        let ran = day.merged_with();
+        // Exactly that commit, whether the call named one or not.
+        let at = ran.iter().position(|flag| flag == "--match-head-commit");
+        assert_eq!(ran[at.expect("a commit") + 1], HEAD, "{ran:?}");
+        assert!(ran.contains(&"acme/shop".to_string()), "{ran:?}");
+        assert!(!ran.iter().any(|flag| flag.contains("admin")), "{ran:?}");
+        assert_eq!(the(&mut read(&day.state()), 482)["state"], "MERGED");
+    }
+    // It is in already: gh says so, as it did without the rules.
+    let again = day.call(OPEN, call(json!({}))).await;
+    assert_eq!(again["unchanged"], true, "{again}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn whatever_is_open_is_left_to_a_person() {
+    let (day, start) = a_day(listed()).await;
+    let asks = async |with: &dyn Fn(&mut Value), more: Value, word: &str| {
+        let said = day.stays_open(&start, |s| with(s), OPEN, &call(more)).await;
+        assert!(said.contains("ask_first") && said.contains(ANY), "{said}");
+        assert!(said.contains(word), "{word}: {said}");
+        // Both values that the other one needs.
+        assert!(
+            said.contains("base \\\"main\\\"") || said.contains("base \"main\""),
+            "{said}"
+        );
+        assert!(said.contains(HEAD), "{said}");
+    };
+    let set =
+        |field: &'static str, value: Value| move |s: &mut Value| the(s, 482)[field] = value.clone();
+    asks(&|s| s["owner"] = json!("O_acme"), json!({}), "own").await;
+    asks(&set("author", json!("leo")), json!({}), "did not open it").await;
+    // Where nobody has to review, it holds nothing back at GitHub.
+    let changes = |s: &mut Value| {
+        the(s, 482)["decision"] = json!("CHANGES_REQUESTED");
+        the(s, 482)["merge_state"] = json!("CLEAN");
+    };
+    asks(&changes, json!({}), "review").await;
+    let roots = |roots: Value| move |s: &mut Value| s["roots"] = roots.clone();
+    let word = "it changes .github";
+    asks(
+        &roots(json!({ HEAD: { ".github": "changed" } })),
+        json!({}),
+        word,
+    )
+    .await;
+    asks(
+        &roots(json!({ HEAD: { ".GitHub": "new" } })),
+        json!({}),
+        word,
+    )
+    .await;
+    // The checks are of a run for another branch, or may be of another base.
+    let theirs = |s: &mut Value| {
+        for check in the(s, 482)["checks"].as_array_mut().unwrap() {
+            check["branch"] = json!("other");
+        }
+    };
+    asks(&theirs, json!({}), "for its branch").await;
+    let sent = |s: &mut Value| {
+        let talk = the(s, 482)["talk"].as_array_mut().unwrap();
+        talk.push(
+            json!({ "__typename": "BaseRefChangedEvent", "createdAt": "2026-12-18T14:00:00Z" }),
+        );
+    };
+    asks(&sent, json!({}), "another branch").await;
+    let earlier = |s: &mut Value| {
+        the(s, 481)["head"] = json!("warehouse-backoff");
+        the(s, 481)["state"] = json!("CLOSED");
+    };
+    asks(&earlier, json!({}), "another pull request").await;
+    // Opened just now, by GitHub's clock.
+    for opened in ["2026-12-18T17:25:30Z", "2026-12-18T18:00:00Z"] {
+        let new = set("createdAt", json!(opened));
+        asks(&new, json!({}), "less than a minute").await;
+    }
+    asks(
+        &|s| s["clockless"] = json!(true),
+        json!({}),
+        "less than a minute",
+    )
+    .await;
+    asks(&set("merge_queue", json!(true)), json!({}), "queue").await;
+    asks(&set("checks", json!([])), json!({}), "no check ran").await;
+    asks(&|_| {}, json!({ "auto": true }), "later").await;
+    let failed = |s: &mut Value| {
+        the(s, 482)["checks"][4]["conclusion"] = json!("FAILURE");
+        the(s, 482)["merge_state"] = json!("UNSTABLE");
+    };
+    asks(&failed, json!({}), "e2e phone").await;
+    let going = |s: &mut Value| {
+        the(s, 482)["checks"][4]["seconds"] = json!(400_000_000);
+        the(s, 482)["merge_state"] = json!("UNSTABLE");
+    };
+    asks(&going, json!({}), "try again later").await;
+    for again in ["ReopenedEvent", "ReadyForReviewEvent"] {
+        let now = |s: &mut Value| {
+            let talk = the(s, 482)["talk"].as_array_mut().unwrap();
+            talk.push(json!({ "__typename": again, "createdAt": "2026-12-18T17:25:30Z" }));
+        };
+        asks(&now, json!({}), "less than a minute").await;
+    }
+    // Which of the ways may run is said, so that it can be chosen.
+    let rebase = json!({ "method": "rebase" });
+    let word = "`squash` or `merge` may run without a question";
+    asks(&|_| {}, rebase, word).await;
+    // Another one goes into its branch.
+    let into = |s: &mut Value| the(s, 481)["base"] = json!("warehouse-backoff");
+    let delete = json!({ "delete_branch": true });
+    asks(&into, delete, "needs the branch").await;
+    // On another branch both values are other ones.
+    let elsewhere = |s: &mut Value| {
+        the(s, 482)["base"] = json!("production");
+        s["branches"] = json!({ "shop": { "main": "1".repeat(40), "production": "2".repeat(40), "warehouse-backoff": HEAD } });
+    };
+    let said = day
+        .stays_open(&start, elsewhere, OPEN, &call(json!({})))
+        .await;
+    assert!(
+        said.contains("default branch") && said.contains("production"),
+        "{said}"
+    );
+
+    let host = call(json!({ "repo": "ghe.example.com/acme/shop" }));
+    let said = day.stays_open(&start, |_| {}, OPEN, &host).await;
+    assert!(said.contains("ask_first"), "{said}");
+    // What GitHub leaves out.
+    for part in [
+        "viewer",
+        "r0",
+        "r0.owner",
+        "r0.defaultBranchRef",
+        "r0.item",
+        "r0.item.author",
+        "r0.item.commits",
+        "r0.item.headRefOid",
+        "r0.item.baseRefName",
+        "r0.item.mergeStateStatus",
+        "r0.item.mergeable",
+        "r0.item.reviewDecision",
+        "r0.item.potentialMergeCommit",
+        "r0.item.isMergeQueueEnabled",
+        "r0.item.headRepository",
+    ] {
+        let without = |s: &mut Value| s["withheld_parts"] = json!([part]);
+        day.stays_open(&start, without, OPEN, &call(json!({})))
+            .await;
+    }
+    for id in [OPEN, ANY] {
+        let down = |s: &mut Value| s["fails"] = json!("error connecting to api.github.com");
+        let said = day.stays_open(&start, down, id, &read_as(json!({}))).await;
+        assert!(said.contains("offline"), "{said}");
+    }
+}
+
+/// What git does with `.github`, by what GitHub says of the commits.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn github_has_to_stay_as_the_branch_has_it() {
+    let (day, start) = a_day(listed()).await;
+    let old = json!({ ".github": "old" });
+    let new = json!({ ".github": "new" });
+    // The branch changed it since, and the pull request did not.
+    let moved_on = json!({ HEAD: old, SINCE: old, TIP: new });
+    let with = |roots: Value, compared: Value| {
+        move |s: &mut Value| {
+            s["roots"] = roots;
+            s["compared"] = compared;
+        }
+    };
+    let quiet = [
+        with(moved_on.clone(), json!({})),
+        // It took the branch in, and has what that has now.
+        with(
+            json!({ HEAD: new, SINCE: old, TIP: new }),
+            json!({ "parents": [1, 2, 1] }),
+        ),
+    ];
+    for one in quiet {
+        day.runs_it(&start, one, OPEN, &call(json!({}))).await;
+    }
+    let mut edited = moved_on.clone();
+    edited["tried on"] = new.clone();
+    edited["tried"] = json!({ ".github": "edited" });
+    let changes = "it changes .github";
+    for (one, word) in [
+        // There may be another commit where they split off.
+        (
+            with(moved_on.clone(), json!({ "parents": [1, 2, 1] })),
+            "took other branches in",
+        ),
+        (with(moved_on.clone(), json!({ "total": 300 })), "too long"),
+        // It carries a change that the branch took back.
+        (
+            with(json!({ HEAD: new, SINCE: old, TIP: old }), json!({})),
+            changes,
+        ),
+        // git carries an edit into a file that the branch moved there.
+        (with(edited, json!({})), changes),
+    ] {
+        let said = day.stays_open(&start, one, OPEN, &call(json!({}))).await;
+        assert!(
+            said.contains("ask_first") && said.contains(word),
+            "{word}: {said}"
+        );
+    }
+    let silent = |s: &mut Value| {
+        s["roots"] = moved_on.clone();
+        s["uncompared"] = json!(true);
+    };
+    let said = day.stays_open(&start, silent, OPEN, &call(json!({}))).await;
+    assert!(said.contains("does not say whether it changes"), "{said}");
+    // The branch moves while the two are compared: once more, and then it holds.
+    let moves = |s: &mut Value| {
+        let at = |main: &str| json!({ "shop": { "main": main, "warehouse-backoff": HEAD } });
+        s["branches"] = at(TIP);
+        s["after_compare"] = json!({ "branches": at(&"2".repeat(40)) });
+    };
+    day.runs_it(&start, moves, OPEN, &call(json!({}))).await;
+    let is_one = |run: &&Value| {
+        run[1]
+            .as_str()
+            .is_some_and(|path| path.contains("/compare/"))
+    };
+    assert_eq!(day.runs().iter().filter(is_one).count(), 2);
+}
+
+/// A list that is missing, or that has a mistake anywhere, lets nothing in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn without_whole_lists_every_merge_asks() {
+    for rules in [
+        json!({ "ask": [], "refuse": [] }),
+        json!({ "ask": [], "refuse": [], "merge": [] }),
+        json!({ "ask": [], "refuse": [], "merge": ["acme/billing"] }),
+        json!({ "ask": [], "refuse": [], "merge": ["acme/*"] }),
+        json!({ "ask": [], "refuse": [], "merge": ["acme/shop", "acme/gone"] }),
+        json!({ "ask": [], "refuse": [], "merge": ["acme/shop", "acme/old-shop"] }),
+        json!({ "ask": [], "merge": ["acme/shop"] }),
+        json!({ "refuse": [], "merge": ["acme/shop"] }),
+        json!({ "ask": ["acme/shop"], "refuse": [], "merge": ["acme/shop"] }),
+        json!({ "ask": [], "refuse": [], "merge": ["acme/shop"], "queue": [
+            { "repository": "acme/shop", "label": "bug", "comment": "Queued." }
+        ] }),
+    ] {
+        let (day, start) = a_day(rules.clone()).await;
+        let said = day.stays_open(&start, |_| {}, OPEN, &call(json!({}))).await;
+        assert!(said.contains("ask_first"), "{rules}: {said}");
+        day.runs_it(&start, |_| {}, ANY, &read_as(json!({}))).await;
+    }
+    // Read anew for each call.
+    let (day, start) = a_day(listed()).await;
+    day.runs_it(&start, |_| {}, OPEN, &call(json!({}))).await;
+    *day.engine.configuration.lock().unwrap() = None;
+    let said = day.stays_open(&start, |_| {}, OPEN, &call(json!({}))).await;
+    assert!(said.contains("ask_first"), "{said}");
+    let said = day
+        .stays_open(&start, |_| {}, ANY, &read_as(json!({})))
+        .await;
+    assert!(said.contains("rules_unreadable"), "{said}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_person_merges_what_they_read() {
+    let (day, start) = a_day(json!({ "ask": [], "refuse": ["acme/billing"] })).await;
+    // Whatever it was that left it to them.
+    let odd = |s: &mut Value| {
+        let item = the(s, 482);
+        item["author"] = json!("leo");
+        item["merge_state"] = json!("UNSTABLE");
+        s["owner"] = json!("O_acme");
+        s["roots"] = json!({ HEAD: { ".github": "changed" } });
+    };
+    day.runs_it(&start, odd, ANY, &read_as(json!({}))).await;
+    let ran = day.merged_with();
+    assert!(ran.contains(&"--match-head-commit".to_string()) && ran.contains(&HEAD.to_string()));
+
+    let upper = HEAD.to_uppercase();
+    day.runs_it(&start, |_| {}, ANY, &read_as(json!({ "head_sha": upper })))
+        .await;
+    for (call, code) in [
+        (call(json!({ "base": "main" })), "no_commit"),
+        (call(json!({ "head_sha": HEAD })), "no_base"),
+        (read_as(json!({ "head_sha": "9f2c1ab" })), "invalid_commit"),
+        (read_as(json!({ "head_sha": BEFORE })), "head_moved"),
+        (read_as(json!({ "base": "production" })), "base_moved"),
+        (read_as(json!({ "base": "b".repeat(250) })), "too_long"),
+        (read_as(json!({ "repo": "acme/old-shop" })), "moved"),
+        (
+            read_as(json!({ "repo": "acme/billing", "number": 212 })),
+            "takes_none",
+        ),
+        (read_as(json!({ "number": 478 })), "is_an_issue"),
+        (read_as(json!({ "admin": true })), "not taken"),
+    ] {
+        let said = day.stays_open(&start, |_| {}, ANY, &call).await;
+        assert!(said.contains(code), "{code}: {said}");
+    }
+    // Nobody is asked for a yes that changes nothing.
+    for id in [OPEN, ANY] {
+        for (field, value, code) in [
+            ("merge_state", json!("BLOCKED"), "not_mergeable"),
+            ("merge_state", json!("BEHIND"), "not_mergeable"),
+            ("merge_state", json!("DIRTY"), "not_mergeable"),
+            ("stacked", json!(true), "stacked"),
+        ] {
+            let said = day
+                .stays_open(&start, but(field, value), id, &read_as(json!({})))
+                .await;
+            assert!(said.contains(code), "{id}: {said}");
+            let ran = day.runs();
+            assert!(
+                !ran.iter().any(|run| run[0] == "pr" && run[1] == "merge"),
+                "{ran:?}"
+            );
+        }
+    }
+    // A merge queue goes on by itself, and later: that is what the person reads.
+    let queue = || but("merge_queue", json!(true));
+    let said = day
+        .stays_open(&start, queue(), ANY, &read_as(json!({})))
+        .await;
+    assert!(
+        said.contains("merge_queue") && said.contains("auto: true"),
+        "{said}"
+    );
+    assert_eq!(the(&mut read(&day.state()), 482)["auto"], Value::Null);
+    day.runs_it(&start, queue(), ANY, &read_as(json!({ "auto": true })))
+        .await;
+    // It waits for what is missing.
+    let call = read_as(json!({ "auto": true }));
+    day.runs_it(&start, but("merge_state", json!("BLOCKED")), ANY, &call)
+        .await;
+    let item = the(&mut read(&day.state()), 482).clone();
+    assert_eq!(
+        (&item["state"], &item["auto"]),
+        (&json!("OPEN"), &json!("SQUASH"))
+    );
+}
+
+/// GitHub lets an account past a protection that it has not looked at yet, and
+/// gh does not ask twice.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn nothing_merges_while_github_works_it_out() {
+    let (day, start) = a_day(listed()).await;
+    for id in [OPEN, ANY] {
+        // Once more after a moment, and then it is there.
+        day.runs_it(
+            &start,
+            but("unknown_for", json!(1)),
+            id,
+            &read_as(json!({})),
+        )
+        .await;
+        let said = day
+            .stays_open(
+                &start,
+                but("unknown_for", json!(9)),
+                id,
+                &read_as(json!({})),
+            )
+            .await;
+        assert!(said.contains("not_ready"), "{said}");
+        let left = the(&mut read(&day.state()), 482)["unknown_for"].clone();
+        assert_eq!(left, 7, "one wait, and no more");
+    }
+}
+
+/// Between the look and the merge.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_changes_in_between_is_not_merged() {
+    let (day, start) = a_day(listed()).await;
+    for id in [OPEN, ANY] {
+        let pushed = but("after_look", json!({ "sha": "eeeeeee" }));
+        let said = day
+            .stays_open(&start, pushed, id, &read_as(json!({})))
+            .await;
+        assert!(said.contains("head_moved"), "{said}");
+        // GitHub's own word for what a protection holds back by then.
+        let red = but("after_look", json!({ "merge_state": "BLOCKED" }));
+        let said = day.stays_open(&start, red, id, &read_as(json!({}))).await;
+        assert!(said.contains("not mergeable"), "{said}");
+    }
+}
+
+/// How often somebody wrote the text for the bot under #482.
+fn told(state: &mut Value) -> usize {
+    let text = format!("Queued to land at {HEAD}.");
+    let talk = the(state, 482)["talk"].as_array().unwrap();
+    talk.iter().filter(|one| one["body"] == text).count()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn where_a_bot_lands_it_is_told() {
+    let (day, mut start) = a_day(with_a_bot()).await;
+    start["labels"] = json!({ "inventory-land": ["000000", "Lands"] });
+    for ready in ["CLEAN", "BEHIND"] {
+        let (ended, wrote) = day
+            .tried(
+                &start,
+                but("merge_state", json!(ready)),
+                OPEN,
+                &call(json!({})),
+            )
+            .await;
+        let said = ended.unwrap();
+        assert!(wrote);
+        assert_eq!(said["queued"], true, "{said}");
+        assert_eq!(said["unchanged"], Value::Null, "{said}");
+        let address = said["output"].as_str().unwrap();
+        assert!(address.contains("/pull/482#issuecomment-"), "{said}");
+        assert!(
+            said["note"].as_str().unwrap().contains("`method`"),
+            "{said}"
+        );
+        let mut state = read(&day.state());
+        assert_eq!(told(&mut state), 1);
+        let item = the(&mut state, 482);
+        assert_eq!(item["state"], "OPEN");
+        assert!(
+            item["labels"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("inventory-land"))
+        );
+        // Said once: nothing followed it.
+        let again = day.call(OPEN, call(json!({}))).await;
+        assert_eq!(
+            (&again["queued"], &again["unchanged"]),
+            (&json!(true), &json!(true))
+        );
+        assert_eq!(again["output"], said["output"]);
+        assert_eq!(told(&mut read(&day.state())), 1);
+    }
+    // Something followed it: it is said anew.
+    day.call(
+        "github::pr::comment-any",
+        json!({ "repo": "acme/shop", "number": 482, "body": "Not yet" }),
+    )
+    .await;
+    day.call(OPEN, call(json!({}))).await;
+    assert_eq!(told(&mut read(&day.state())), 2);
+
+    // The bot decides these.
+    for more in [json!({ "delete_branch": true }), json!({ "auto": false })] {
+        let (ended, wrote) = day.tried(&start, |_| {}, OPEN, &call(more)).await;
+        assert!(ended.unwrap_err().contains("bot_decides") && !wrote);
+    }
+    // What asks elsewhere asks here, and nothing is written.
+    for (field, value) in [("author", json!("leo")), ("merge_state", json!("UNSTABLE"))] {
+        let (ended, wrote) = day
+            .tried(&start, but(field, value), OPEN, &call(json!({})))
+            .await;
+        assert!(
+            ended.unwrap_err().contains("ask_first") && !wrote,
+            "{field}"
+        );
+    }
+    let waits = |s: &mut Value| {
+        the(s, 482)["auto"] = json!("SQUASH");
+        the(s, 482)["merge_state"] = json!("BEHIND");
+    };
+    let (ended, wrote) = day.tried(&start, waits, OPEN, &call(json!({}))).await;
+    assert!(ended.unwrap_err().contains("auto-merge is on") && !wrote);
+    let no_label = |s: &mut Value| s["labels"] = json!({});
+    let (ended, wrote) = day.tried(&start, no_label, OPEN, &call(json!({}))).await;
+    assert!(ended.unwrap_err().contains("label") && !wrote);
+
+    let changes = |s: &mut Value| s["roots"] = json!({ HEAD: { ".github": "changed" } });
+    let (ended, wrote) = day.tried(&start, changes, OPEN, &call(json!({}))).await;
+    assert!(ended.unwrap_err().contains("it changes .github") && !wrote);
+
+    // Half of it: said, with the comment that is there.
+    let closed = |s: &mut Value| s["refuses_labels"] = json!(true);
+    let (ended, _) = day.tried(&start, closed, OPEN, &call(json!({}))).await;
+    let said = ended.unwrap_err();
+    assert!(
+        said.contains("half_queued") && said.contains("#issuecomment-"),
+        "{said}"
+    );
+    assert!(said.contains("can not label"), "{said}");
+    let pushed = but("after_look", json!({ "sha": "eeeeeee" }));
+    let (ended, _) = day.tried(&start, pushed, OPEN, &call(json!({}))).await;
+    let said = ended.unwrap_err();
+    assert!(
+        said.contains("half_queued") && said.contains(NEXT),
+        "{said}"
+    );
+
+    // gh ended well, and GitHub shows something else.
+    for (lost, word) in [("label", "is not on"), ("comment", "as it was written")] {
+        let loses = |s: &mut Value| s["loses"] = json!(lost);
+        let (ended, _) = day.tried(&start, loses, OPEN, &call(json!({}))).await;
+        let said = ended.unwrap_err();
+        assert!(
+            said.contains("half_queued") && said.contains(word),
+            "{said}"
+        );
+    }
+
+    // A person merges past it.
+    day.runs_it(&start, |_| {}, ANY, &read_as(json!({}))).await;
+    assert_eq!(the(&mut read(&day.state()), 482)["state"], "MERGED");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_person_reads_what_is_merged_and_why_they_are_asked() {
+    let (day, start) = a_day(listed()).await;
+    let describer = "github::pr::merge-any::describe";
+    let asks = day.engine.metadata_of(ANY);
+    assert_eq!(asks["approval_describe"], describer);
+    assert_eq!(day.engine.metadata_of(describer)["read_only"], true);
+    assert_eq!(
+        day.engine.metadata_of(OPEN)["approval_describe"],
+        Value::Null
+    );
+    let title = the(&mut start.clone(), 482)["title"].clone();
+    let line = |bot: &str| {
+        format!(
+            r#"GitHub: merge pull request #482 {title} in "acme/shop", commit "9f2c1ab", into "main", squashed into one commit{bot}"#
+        )
+    };
+    // The refusal a moment ago says why, also when GitHub is silent by now.
+    let failed = |s: &mut Value| {
+        the(s, 482)["checks"][4]["conclusion"] = json!("FAILURE");
+        the(s, 482)["merge_state"] = json!("UNSTABLE");
+    };
+    day.stays_open(&start, failed, OPEN, &read_as(json!({})))
+        .await;
+    day.change(|s| s["fails"] = json!("error connecting to api.github.com"));
+    let held = json!({ "arguments": read_as(json!({})) });
+    let said = day.call(describer, held.clone()).await;
+    assert_eq!(
+        said["summary"],
+        line("") + ". It asks since the check \"e2e phone\" ended as \"FAILURE\""
+    );
+    assert_eq!(
+        (&said["may_start"], &said["past_bot"]),
+        (&json!(true), &json!(false))
+    );
+    // That was about another way to merge it, or another commit or branch.
+    for more in [json!({ "head_sha": NEXT }), json!({ "base": "production" })] {
+        let other = json!({ "arguments": read_as(more) });
+        let said = day.call(describer, other).await;
+        let said = said["summary"].as_str().unwrap();
+        assert!(!said.contains("It asks since"), "{said}");
+    }
+    let delete = json!({ "arguments": read_as(json!({ "delete_branch": true })) });
+    let said = day.call(describer, delete).await;
+    let said = said["summary"].as_str().unwrap();
+    assert!(said.contains("then delete its branch"), "{said}");
+    assert!(!said.contains("It asks since"), "{said}");
+    let auto = json!({ "arguments": read_as(json!({ "auto": true })) });
+    let said = day.call(describer, auto).await;
+    let said = said["summary"].as_str().unwrap();
+    assert!(
+        !said.contains("e2e") && said.contains("later by itself"),
+        "{said}"
+    );
+    // Without a commit it is refused, whatever the person answers.
+    let bare = json!({ "arguments": call(json!({})) });
+    let said = day.call(describer, bare).await;
+    let said = said["summary"].as_str().unwrap();
+    assert!(
+        said.contains("It is refused, whatever you answer."),
+        "{said}"
+    );
+
+    let (day, _) = a_day(with_a_bot()).await;
+    let mut slow = held.clone();
+    slow["within_ms"] = json!(4_000);
+    let said = day.call(describer, slow).await;
+    assert_eq!(said["summary"], line(", past the bot that lands there"));
+    assert_eq!(said["past_bot"], true);
+    // The branch has a queue: without `auto` it is refused after any answer.
+    day.change(|s| the(s, 482)["merge_queue"] = json!(true));
+    let mut slow = held.clone();
+    slow["within_ms"] = json!(4_000);
+    let said = day.call(describer, slow.clone()).await;
+    let said = said["summary"].as_str().unwrap();
+    assert!(said.contains("needs `auto: true`"), "{said}");
+    slow["arguments"]["auto"] = json!(true);
+    let said = day.call(describer, slow).await;
+    let said = said["summary"].as_str().unwrap();
+    assert!(
+        said.contains(", as its merge queue does it, now, or later by itself"),
+        "{said}"
+    );
+    // Nobody can tell.
+    day.change(|s| the(s, 482)["merge_queue"] = json!(false));
+    *day.engine.configuration.lock().unwrap() = None;
+    let said = day.call(describer, held).await;
+    assert_eq!(said["past_bot"], true);
+    let said = said["summary"].as_str().unwrap();
+    assert!(
+        said.contains(", maybe past a bot that lands there"),
+        "{said}"
+    );
+}
+
+/// Only `github::pr::merge` tells the bot, once nothing is left open.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn nothing_else_tells_the_bot_by_the_way() {
+    let (day, mut start) = a_day(with_a_bot()).await;
+    start["labels"] = json!({ "inventory-land": ["000000", "Lands"] });
+    // The label is on from before: a text alone would queue it again.
+    the(&mut start, 482)["labels"] = json!(["inventory", "inventory-land"]);
+    let thread = &the(&mut start, 482)["threads"][0]["comments"][0]["fullDatabaseId"];
+    let thread: u64 = thread.as_str().unwrap().parse().unwrap();
+    let texts = [
+        ("github::pr::comment", json!({ "body": "Mine" })),
+        (
+            "github::pr::reply",
+            json!({ "body": "Mine", "comment_id": thread }),
+        ),
+        (
+            "github::pr::review",
+            json!({ "body": "Mine", "event": "comment" }),
+        ),
+    ];
+    let label = "github::pr::label";
+    let on = |more: Value| also(&on_shop(json!({ "number": 482 }), json!({})), more);
+    let asks = async |id: &str, more: Value| {
+        let (ended, wrote) = day.tried(&start, |_| {}, id, &on(more.clone())).await;
+        let said = ended.expect_err(id);
+        let any = format!("{id}-any");
+        assert!(said.contains("ask_first") && said.contains(&any), "{said}");
+        assert!(
+            said.contains("bot") && !wrote,
+            "{id} {more}: {said}, {wrote}"
+        );
+    };
+    for (id, more) in &texts {
+        asks(id, more.clone()).await;
+        let any = format!("{id}-any");
+        day.runs_it(&start, |_| {}, &any, &on(more.clone())).await;
+    }
+    for more in [
+        json!({ "add_labels": ["inventory-land"] }),
+        json!({ "add_labels": ["Inventory-LAND"] }),
+        json!({ "add_labels": ["bug,inventory-land"] }),
+        json!({ "add_labels": ["bug", "\"inventory-land\""] }),
+        json!({ "remove_labels": ["inventory-land"] }),
+        json!({ "add_labels": ["bug"], "remove_labels": ["INVENTORY-land"] }),
+    ] {
+        asks(label, more).await;
+    }
+    // The bot would land it there, with the same commit.
+    let edit = "github::pr::edit";
+    asks(edit, json!({ "base": "mira/477" })).await;
+    let titled = on(json!({ "title": "Other" }));
+    day.runs_it(&start, |_| {}, edit, &titled).await;
+    let bug = on(json!({ "add_labels": ["bug"], "remove_labels": ["inventory"] }));
+    day.runs_it(&start, |_| {}, label, &bug).await;
+    // These take no pull request, so they can't tell it anything.
+    for (id, more) in [
+        (
+            "github::issue::label",
+            json!({ "add_labels": ["inventory-land"] }),
+        ),
+        ("github::issue::comment", json!({ "body": "Mine" })),
+        ("github::issue::close", json!({ "comment": "Mine" })),
+        ("github::issue::reopen", json!({ "comment": "Mine" })),
+    ] {
+        for id in [id.to_string(), format!("{id}-any")] {
+            let (ended, wrote) = day.tried(&start, |_| {}, &id, &on(more.clone())).await;
+            let said = ended.expect_err(&id);
+            assert!(said.contains("is_a_pull_request") && !wrote, "{id}: {said}");
+        }
+    }
+    let issue = on_shop(json!({ "number": 478, "body": "Mine" }), json!({}));
+    day.runs_it(&start, |_| {}, "github::issue::comment", &issue)
+        .await;
+    // In another repository none lands, and without the lists nobody can tell.
+    let there = json!({ "repo": "acme/billing", "number": 212, "body": "Mine" });
+    day.runs_it(&start, |_| {}, "github::pr::comment", &there)
+        .await;
+    // No entry at all is one without `ask`.
+    let mut no_ask = read(&day.folder.path().join("config.yaml"));
+    let rules = no_ask["repository_rules"].as_object_mut().unwrap();
+    rules.remove("ask");
+    rules.remove("queue");
+    for config in [Some(no_ask), Some(Value::Null), None] {
+        *day.engine.configuration.lock().unwrap() = config;
+        for (id, more) in &texts {
+            asks(id, more.clone()).await;
+        }
+        asks(label, json!({ "add_labels": ["bug"] })).await;
+        asks(edit, json!({ "base": "mira/477" })).await;
+    }
+}
+
+/// There is one function, which merges the newest commit there is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn without_the_flag_a_merge_is_what_it_was() {
+    let day = Day::new(json!({ "repository_rules": with_a_bot() })).await;
+    assert!(!day.engine.has(ANY));
+    day.item(482).await;
+    day.change(|s| the(s, 482)["merge_state"] = json!("CLEAN"));
+    let before = day.runs().len();
+    let done = day.call(OPEN, call(json!({}))).await;
+    assert_eq!(done, json!({ "output": "" }));
+    let ran = &day.runs()[before..];
+    let wants = json!([["pr", "merge", "482", "-R", "acme/shop", "--squash"]]);
+    assert_eq!(json!(ran), wants);
+}

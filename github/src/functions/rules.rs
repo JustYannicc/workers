@@ -32,7 +32,7 @@ use super::line::{Held, LINE, TEXTS, named, naming, quoted, whole};
 use super::pr::{CREATE_DESC, CreateRequest, create_args};
 use super::strict::Strict;
 use super::{OK, TextResponse, expect_ok};
-use crate::config::{Config, RepositoryRules};
+use crate::config::{Config, Landing, RepositoryRules};
 use crate::configuration::fetch_config;
 use crate::gh;
 use crate::reads::gh::{failure, graphql};
@@ -69,6 +69,19 @@ impl From<&String> for Entry {
             _ => Self::Unknown,
         }
     }
+}
+
+/// Whether GitHub knows `entry`, the `n`th that was asked about, by the name it
+/// is written with. One that was renamed leaves its name to the next one that
+/// takes it.
+fn is_known(data: &Value, n: usize, entry: &Entry) -> bool {
+    let now = &data[format!("r{n}")];
+    let (is, then) = match entry {
+        Entry::Repo(owner, name) => (&now["nameWithOwner"], format!("{owner}/{name}")),
+        Entry::Owner(owner) => (&now["login"], owner.clone()),
+        Entry::Unknown => return false,
+    };
+    now["id"].is_string() && is.as_str().is_some_and(|is| is.eq_ignore_ascii_case(&then))
 }
 
 /// What the lists say of one repository.
@@ -116,6 +129,8 @@ fn question(owner: &str, name: &str, entries: &[Entry]) -> (String, Value) {
     (query, Value::Object(vars))
 }
 
+const NOT_KNOWN: &str = "GitHub knows an entry of repository_rules by no such name";
+
 /// `refuse` first, then whatever can't be told, then `ask`. `written` is the
 /// name in the call.
 fn judge(data: &Value, written: &str, refuse: &[Entry], ask: &[Entry], complete: bool) -> Place {
@@ -146,19 +161,6 @@ fn judge(data: &Value, written: &str, refuse: &[Entry], ask: &[Entry], complete:
         Entry::Owner(_) => id_of(n) == Some(owner),
         Entry::Unknown => false,
     };
-    // One that was renamed leaves its name to the next one that takes it.
-    let is_known = |n: usize, entry: &Entry| {
-        let now = &data[format!("r{n}")];
-        let (now, then) = match entry {
-            Entry::Repo(owner, name) => (&now["nameWithOwner"], format!("{owner}/{name}")),
-            Entry::Owner(owner) => (&now["login"], owner.clone()),
-            Entry::Unknown => return false,
-        };
-        id_of(n).is_some()
-            && now
-                .as_str()
-                .is_some_and(|now| now.eq_ignore_ascii_case(&then))
-    };
     let ask_for = |why: &str| Place::Ask(why.into(), Some(full.into()));
     let mut refused = (1..).zip(refuse);
     let mut asked = (1 + refuse.len()..).zip(ask);
@@ -170,22 +172,23 @@ fn judge(data: &Value, written: &str, refuse: &[Entry], ask: &[Entry], complete:
     }
     if !(1..)
         .zip(refuse.iter().chain(ask))
-        .all(|(n, entry)| is_known(n, entry))
+        .all(|(n, entry)| is_known(data, n, entry))
     {
-        return ask_for("GitHub knows an entry of repository_rules by no such name");
+        return ask_for(NOT_KNOWN);
     }
     if asked.any(|(n, entry)| is_it(n, entry)) {
-        return ask_for("it is on the list");
+        return ask_for("it is on repository_rules.ask");
     }
     Place::Open(full.into())
 }
 
+fn entries(list: &Option<Vec<String>>) -> Vec<Entry> {
+    list.iter().flatten().map(Entry::from).collect()
+}
+
 async fn look(cfg: &Config, rules: &RepositoryRules, to: &repo::Repo) -> Result<Place, Error> {
-    let RepositoryRules { ask, refuse } = rules;
+    let RepositoryRules { ask, refuse, .. } = rules;
     let complete = ask.is_some() && refuse.is_some();
-    let entries = |list: &Option<Vec<String>>| -> Vec<Entry> {
-        list.iter().flatten().map(Entry::from).collect()
-    };
     let (refuse, ask) = (entries(refuse), entries(ask));
     let (host, owner, name) = to.parts();
     let all: Vec<Entry> = refuse.iter().chain(&ask).cloned().collect();
@@ -203,17 +206,25 @@ async fn look(cfg: &Config, rules: &RepositoryRules, to: &repo::Repo) -> Result<
     )
 }
 
-/// The lists as they are now. `asked`: a person was.
-async fn lists(iii: &IIIClient, written: &str, asked: bool) -> Result<RepositoryRules, Error> {
+const NOTHING: &str = "Nothing was opened.";
+
+/// The lists as they are now. `asked`: a person was. `nothing`: what did not
+/// happen when they can't be read then.
+async fn lists(
+    iii: &IIIClient,
+    written: &str,
+    asked: bool,
+    nothing: &str,
+) -> Result<RepositoryRules, Error> {
     match fetch_config(iii).await {
         Ok(now) => Ok(now.repository_rules),
         // The person who said yes was not told that nobody knows.
         Err(error) if asked => {
-            tracing::warn!(%error, "repository_rules can't be read: nothing is opened");
+            tracing::warn!(%error, "repository_rules can't be read: nothing is done");
             Err(failure(
                 "rules_unreadable",
                 format!(
-                    "Nothing was opened. repository_rules can't be read, so nobody can tell whether {written} is on refuse. Try again later, or give the change to your person."
+                    "{nothing} repository_rules can't be read, so nobody can tell whether {written} is on refuse. Try again later, or give the change to your person."
                 ),
             ))
         }
@@ -224,11 +235,11 @@ async fn lists(iii: &IIIClient, written: &str, asked: bool) -> Result<Repository
     }
 }
 
-fn takes_none(full: &str) -> Error {
+fn takes_none(full: &str, nothing: &str) -> Error {
     failure(
         "takes_none",
         format!(
-            "Nothing was opened. {full} is on the list of projects this worker opens nothing in, such as those that take no work by AI. Give the change to your person instead."
+            "{nothing} {full} is on the list of projects this worker opens nothing in, such as those that take no work by AI. Give the change to your person instead."
         ),
     )
 }
@@ -243,13 +254,139 @@ pub(crate) async fn refuse(
 ) -> Result<Option<String>, Error> {
     let rules = RepositoryRules {
         ask: Some(Vec::new()),
-        ..lists(iii, to.as_str(), asked).await?
+        ..lists(iii, to.as_str(), asked, NOTHING).await?
     };
     match look(cfg, &rules, to).await? {
-        Place::Closed(full) => Err(takes_none(&full)),
+        Place::Closed(full) => Err(takes_none(&full, NOTHING)),
         Place::Ask(why, _) => Ok(Some(why)),
         Place::Open(_) => Ok(None),
     }
+}
+
+/// What a merge may do in a repository.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Standing {
+    /// It is on `merge`: its id.
+    Merges(String),
+    /// It is on `queue`: its id, and how its bot is told.
+    Queues(String, Landing),
+    /// A person is asked: why.
+    Asks(String),
+}
+
+/// The entries of the lists that a merge goes by, in the order they are asked.
+fn of_merging(rules: &RepositoryRules) -> [Vec<Entry>; 4] {
+    let bots = rules.queue.iter().flatten();
+    [
+        entries(&rules.refuse),
+        entries(&rules.ask),
+        entries(&rules.merge),
+        bots.map(|bot| Entry::from(&bot.repository)).collect(),
+    ]
+}
+
+/// None: nothing is merged there at all.
+fn stand(data: &Value, written: &str, rules: &RepositoryRules) -> Option<Standing> {
+    let [refuse, ask, merge, queue] = of_merging(rules);
+    let complete = rules.refuse.is_some() && rules.ask.is_some();
+    let asks = |why: &str| Some(Standing::Asks(why.into()));
+    match judge(data, written, &refuse, &ask, complete) {
+        Place::Closed(_) => return None,
+        Place::Ask(why, _) => return Some(Standing::Asks(why)),
+        Place::Open(_) => {}
+    }
+    let id = |n: usize| data[format!("r{n}")]["id"].as_str();
+    let first = 1 + refuse.len() + ask.len();
+    let merges = (first..).zip(&merge);
+    let bots = (first + merge.len()..).zip(&queue);
+    // An owner's whole is nobody's look at each of them.
+    let is_one =
+        |(n, entry): (usize, &Entry)| matches!(entry, Entry::Repo(..)) && is_known(data, n, entry);
+    if !merges.clone().chain(bots.clone()).all(is_one) {
+        return asks(NOT_KNOWN);
+    }
+    let is_it = |n: usize| id(n).is_some() && id(n) == id(0);
+    let told = bots.map(|(n, _)| n).zip(rules.queue.iter().flatten());
+    let told: Vec<&Landing> = told
+        .filter(|(n, _)| is_it(*n))
+        .map(|(_, bot)| bot)
+        .collect();
+    let is_listed = merges.map(|(n, _)| n).any(is_it);
+    let here = id(0).unwrap_or_default().to_string();
+    match told[..] {
+        [bot] => Some(Standing::Queues(here, bot.clone())),
+        [] if is_listed => Some(Standing::Merges(here)),
+        [] if rules.merge.is_none() => asks("repository_rules.merge is missing or can't be read"),
+        [] => asks("it is not on repository_rules.merge"),
+        _ => asks("it is on repository_rules.queue more than once"),
+    }
+}
+
+/// What the lists say of a merge there. `asked`: a person was.
+pub(crate) async fn standing(
+    iii: &IIIClient,
+    cfg: &Config,
+    to: &repo::Repo,
+    asked: bool,
+    nothing: &str,
+) -> Result<Standing, Error> {
+    let rules = lists(iii, to.as_str(), asked, nothing).await?;
+    let (host, owner, name) = to.parts();
+    let (query, vars) = question(owner, name, &of_merging(&rules).concat());
+    let found = graphql(cfg, host, &query, vars).await?;
+    let written = format!("{owner}/{name}");
+    stand(&found.data, &written, &rules).ok_or_else(|| takes_none(&written, nothing))
+}
+
+/// The bots that land there, or why nobody can tell. Without a list of them none
+/// does, and GitHub is not asked.
+pub(crate) async fn bots(
+    iii: &IIIClient,
+    cfg: &Config,
+    to: &repo::Repo,
+) -> Result<Result<Vec<Landing>, &'static str>, Error> {
+    let Ok(now) = fetch_config(iii).await else {
+        return Ok(Err("repository_rules can't be read"));
+    };
+    // As without the whole entry: then nobody knows what was in it.
+    if now.repository_rules.ask.is_none() {
+        return Ok(Err("repository_rules.ask is missing"));
+    }
+    let told = now.repository_rules.queue.unwrap_or_default();
+    if told.is_empty() {
+        return Ok(Ok(told));
+    }
+    let entries: Vec<Entry> = told
+        .iter()
+        .map(|bot| Entry::from(&bot.repository))
+        .collect();
+    let (host, owner, name) = to.parts();
+    let (query, vars) = question(owner, name, &entries);
+    let data = graphql(cfg, host, &query, vars).await?.data;
+    Ok(which(&data, &entries, told))
+}
+
+fn which(
+    data: &Value,
+    entries: &[Entry],
+    told: Vec<Landing>,
+) -> Result<Vec<Landing>, &'static str> {
+    let id = |n: usize| data[format!("r{n}")]["id"].as_str();
+    let is_one =
+        |(n, entry): (usize, &Entry)| matches!(entry, Entry::Repo(..)) && is_known(data, n, entry);
+    if id(0).is_none() || !(1..).zip(entries).all(is_one) {
+        return Err(NOT_KNOWN);
+    }
+    let here = (1..).zip(told).filter(|(n, _)| id(*n) == id(0));
+    Ok(here.map(|(_, bot)| bot).collect())
+}
+
+/// Whether a bot lands there, by the name alone: for the line, which has no time
+/// to ask GitHub. None when the lists can't be read.
+pub(crate) async fn has_a_bot(iii: &IIIClient, to: &repo::Repo) -> Option<bool> {
+    let rules = fetch_config(iii).await.ok()?.repository_rules;
+    let mut bots = rules.queue.iter().flatten();
+    Some(bots.any(|bot| bot.repository.trim().eq_ignore_ascii_case(to.as_str())))
 }
 
 /// `asked`: a person was, since only `github::pr::create-any` gets here so.
@@ -266,9 +403,9 @@ pub(crate) async fn create(
             format!("Nothing was opened. {TOO_LONG}"),
         ));
     }
-    let rules = lists(iii, &written, asked).await?;
+    let rules = lists(iii, &written, asked, NOTHING).await?;
     let name = match look(cfg, &rules, &r.repo).await? {
-        Place::Closed(full) => return Err(takes_none(&full)),
+        Place::Closed(full) => return Err(takes_none(&full, NOTHING)),
         Place::Ask(why, _) if !asked => {
             return Err(failure(
                 "ask_first",
@@ -532,6 +669,158 @@ mod tests {
         let data = json!({ "r0": { "id": "R", "nameWithOwner": "a/b", "owner": { "id": "O" } } });
         let got = judge(&data, "a/b", &[], &entries(&["nonsense"]), true);
         assert!(matches!(got, Place::Ask(..)), "{got:?}");
+    }
+
+    /// `r1` is refused, `r2` is on `merge`, `r3` and `r4` have a bot.
+    fn stood(change: impl FnOnce(&mut Value, &mut RepositoryRules)) -> Option<Standing> {
+        let named = |id: &str, name: &str| json!({ "id": id, "nameWithOwner": name });
+        let mut data = json!({
+            "r0": { "id": "R", "nameWithOwner": "acme/shop", "owner": { "id": "O" } },
+            "r1": named("R1", "a/a"), "r2": named("R2", "b/b"), "r3": named("R3", "c/c"),
+            "r4": named("R4", "d/d")
+        });
+        let bot = |repository: &str| Landing {
+            repository: repository.into(),
+            label: format!("land {repository}"),
+            comment: "{head}".into(),
+        };
+        let mut rules = RepositoryRules {
+            ask: Some(Vec::new()),
+            refuse: Some(vec!["a/a".into()]),
+            merge: Some(vec!["b/b".into()]),
+            queue: Some(vec![bot("c/c"), bot("d/d")]),
+        };
+        change(&mut data, &mut rules);
+        stand(&data, "acme/shop", &rules)
+    }
+
+    #[test]
+    fn a_merge_goes_by_its_own_lists() {
+        let asks = |got: Option<Standing>| matches!(got, Some(Standing::Asks(_)));
+        let is =
+            |n: &'static str| move |d: &mut Value, _: &mut RepositoryRules| d[n]["id"] = json!("R");
+        assert!(asks(stood(|_, _| {})), "it is on no list");
+        assert_eq!(stood(is("r1")), None);
+        assert_eq!(stood(is("r2")), Some(Standing::Merges("R".into())));
+        for (n, label) in [("r3", "land c/c"), ("r4", "land d/d")] {
+            let Some(Standing::Queues(id, bot)) = stood(is(n)) else {
+                panic!("{n}")
+            };
+            assert_eq!((id.as_str(), bot.label.as_str()), ("R", label));
+        }
+        // On both: the bot. Told by two of them: nobody knows which.
+        let both = stood(|d, _| {
+            d["r2"]["id"] = json!("R");
+            d["r3"]["id"] = json!("R");
+        });
+        assert!(matches!(both, Some(Standing::Queues(..))));
+        let twice = stood(|d, _| {
+            d["r3"]["id"] = json!("R");
+            d["r4"]["id"] = json!("R");
+        });
+        assert!(asks(twice));
+        // Refused wins.
+        let refused = stood(|d, _| {
+            d["r1"]["id"] = json!("R");
+            d["r2"]["id"] = json!("R");
+        });
+        assert_eq!(refused, None);
+        // A mistake anywhere, and it asks also where it was on a list.
+        for (gone, field) in [
+            ("r0", "id"),
+            ("r1", "id"),
+            ("r2", "nameWithOwner"),
+            ("r3", "id"),
+            ("r4", "id"),
+        ] {
+            let got = stood(|d, _| {
+                d["r2"]["id"] = json!("R");
+                d[gone][field] = Value::Null;
+            });
+            assert!(asks(got), "{gone}");
+        }
+        let renamed = stood(|d, _| {
+            d["r2"] = json!({ "id": "R", "nameWithOwner": "acme/shop" });
+        });
+        assert!(asks(renamed));
+        let without = |change: fn(&mut RepositoryRules)| {
+            stood(|d, rules| {
+                d["r2"]["id"] = json!("R");
+                change(rules);
+            })
+        };
+        // The others are asked for in its place then.
+        let missing = stood(|d, rules| {
+            rules.refuse = None;
+            d["r1"] = json!({ "id": "R", "nameWithOwner": "b/b" });
+            d["r2"] = json!({ "id": "R3", "nameWithOwner": "c/c" });
+            d["r3"] = json!({ "id": "R4", "nameWithOwner": "d/d" });
+        });
+        assert!(asks(missing));
+        assert!(asks(without(|rules| rules.ask = None)));
+        // A person is asked there, whatever else it is on.
+        for n in ["r2", "r3"] {
+            let both = stood(|d, rules| {
+                rules.ask = Some(vec!["e/e".into()]);
+                d["r5"] = d["r4"].take();
+                d["r4"] = d["r3"].take();
+                d["r3"] = d["r2"].take();
+                d["r2"] = json!({ "id": "R", "nameWithOwner": "e/e" });
+                let at = if n == "r2" { "r3" } else { "r4" };
+                d[at]["id"] = json!("R");
+            });
+            let Some(Standing::Asks(why)) = both else {
+                panic!("{n}")
+            };
+            assert!(why.contains("repository_rules.ask"), "{why}");
+        }
+        assert!(asks(without(|rules| rules.merge = None)));
+        for entry in ["b/*", "b", "", "https://github.com/b/b"] {
+            let got = stood(|d, rules| {
+                d["r2"] = json!({ "id": "R", "nameWithOwner": "b/b", "login": "b" });
+                rules.merge = Some(vec![entry.into()]);
+            });
+            assert!(asks(got), "{entry}");
+        }
+        // Without a bot, or with a bot alone.
+        assert!(matches!(
+            without(|rules| rules.queue = None),
+            Some(Standing::Merges(_))
+        ));
+        let bots = stood(|d, rules| {
+            d["r2"] = json!({ "id": "R", "nameWithOwner": "c/c" });
+            d["r3"] = json!({ "id": "R4", "nameWithOwner": "d/d" });
+            rules.merge = None;
+        });
+        assert!(matches!(bots, Some(Standing::Queues(..))));
+    }
+
+    #[test]
+    fn the_bots_of_a_repository_are_found_by_id() {
+        let bot = |repository: &str| Landing {
+            repository: repository.into(),
+            label: "land".into(),
+            comment: "{head}".into(),
+        };
+        let found = |names: &[&str], change: fn(&mut Value)| {
+            let told: Vec<Landing> = names.iter().map(|name| bot(name)).collect();
+            let entries: Vec<Entry> = names.iter().map(|n| Entry::from(&n.to_string())).collect();
+            let mut data = json!({
+                "r0": { "id": "R" }, "r1": { "id": "R1", "nameWithOwner": "a/a", "login": "a" },
+                "r2": { "id": "R2", "nameWithOwner": "b/b" }
+            });
+            change(&mut data);
+            which(&data, &entries, told).map(|all| all.len())
+        };
+        let both = ["a/a", "B/b"];
+        assert_eq!(found(&both, |_| {}), Ok(0));
+        assert_eq!(found(&both, |d| d["r2"]["id"] = json!("R")), Ok(1));
+        // Nobody can tell: it may be the one.
+        assert!(found(&both, |d| d["r0"] = Value::Null).is_err());
+        assert!(found(&both, |d| d["r1"] = Value::Null).is_err());
+        assert!(found(&both, |d| d["r1"]["nameWithOwner"] = json!("a/now")).is_err());
+        assert!(found(&["a/*"], |_| {}).is_err());
+        assert!(found(&["a"], |_| {}).is_err());
     }
 
     #[test]

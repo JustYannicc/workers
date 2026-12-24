@@ -1,0 +1,976 @@
+use super::github::{Github, of_github};
+use super::look::Ends;
+use super::*;
+use crate::config::Landing;
+
+const HEAD: &str = "9f2c1ab000000000000000000000000000000000";
+const BASE: &str = "1111111111111111111111111111111111111111";
+/// Where the branch split off, and what GitHub's own try was made with.
+const SINCE: &str = "5555555555555555555555555555555555555555";
+const TRIED: &str = "4444444444444444444444444444444444444444";
+/// What comes before every field of the pull request, and of its newest commit.
+const ITEM: &str = "/r0/item";
+const COMMIT: &str = "/r0/item/commits/nodes/0/commit";
+
+fn root(github: &str) -> Value {
+    json!({ "entries": [
+        { "name": ".github", "type": "tree", "mode": 0o040000, "oid": github },
+        { "name": "src", "type": "tree", "mode": 0o040000, "oid": "s" },
+    ] })
+}
+
+/// A check of a run of `ci.yml`.
+fn check(name: &str, conclusion: &str, run: u64) -> Value {
+    json!({
+        "__typename": "CheckRun", "name": name, "status": "COMPLETED", "conclusion": conclusion,
+        "startedAt": "2026-12-18T14:00:00Z", "isRequired": false,
+        "checkSuite": { "id": format!("CS_{run}"), "app": { "databaseId": 15368 }, "branch": { "name": "backoff" }, "workflowRun": {
+            "runNumber": run, "event": "pull_request", "file": { "path": ".github/workflows/ci.yml" },
+            "workflow": { "databaseId": 1 }
+        } }
+    })
+}
+
+fn suite(run: u64, status: &str, conclusion: Value, checks: usize) -> Value {
+    json!({ "id": format!("CS_{run}"), "status": status, "conclusion": conclusion, "app": { "databaseId": 15368 }, "checkRuns": { "totalCount": checks } })
+}
+
+fn list(nodes: Vec<Value>) -> Value {
+    json!({ "totalCount": nodes.len(), "nodes": nodes })
+}
+
+/// Nothing is left open on it.
+fn good() -> Value {
+    let commit = json!({
+        "oid": HEAD, "tree": root("g"),
+        "statusCheckRollup": { "contexts": list(vec![check("Unit", "SUCCESS", 5)]) },
+        "checkSuites": list(vec![suite(5, "COMPLETED", json!("SUCCESS"), 1)])
+    });
+    let tried = json!({ "tree": root("older"), "parents": { "nodes": [
+        { "oid": TRIED, "tree": root("older") }, { "oid": HEAD }
+    ] } });
+    let mut item = json!({
+        "__typename": "PullRequest", "title": "Retry", "state": "OPEN", "isDraft": false,
+        "repository": { "id": "R", "nameWithOwner": "acme/shop" }, "author": { "id": "U_ana" },
+        "headRefOid": HEAD, "headRefName": "backoff", "baseRefName": "main",
+        "isCrossRepository": false, "headRepository": { "id": "R" }, "reviewDecision": null
+    });
+    let more = json!({
+        "createdAt": "2026-12-18T12:00:00Z", "timelineItems": { "filteredCount": 0 },
+        "again": { "nodes": [] },
+        "baseRef": { "target": { "oid": BASE, "tree": root("g") } },
+        "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "stack": null,
+        "isMergeQueueEnabled": false, "isInMergeQueue": false, "autoMergeRequest": null,
+        "headRef": { "ever": { "totalCount": 1 }, "open": { "totalCount": 1 } },
+        "potentialMergeCommit": tried, "commits": { "nodes": [{ "commit": commit }] }
+    });
+    let fields = more.as_object().unwrap().clone();
+    item.as_object_mut().unwrap().extend(fields);
+    json!({
+        "viewer": { "id": "U_ana" },
+        "r0": {
+            "id": "R", "nameWithOwner": "acme/shop", "owner": { "id": "U_ana" },
+            "defaultBranchRef": { "name": "main" }, "into": { "totalCount": 0 },
+            "label": { "name": "land" }, "since": { "oid": SINCE, "tree": root("g") },
+            "item": item
+        }
+    })
+}
+
+fn call(more: Value) -> MergeRequest {
+    let mut call = json!({ "repo": "acme/shop", "number": 482, "method": "squash" });
+    let fields = more.as_object().unwrap().clone();
+    call.as_object_mut().unwrap().extend(fields);
+    serde_json::from_value(call).unwrap()
+}
+
+fn bot() -> Landing {
+    Landing {
+        repository: "acme/shop".into(),
+        label: "land".into(),
+        comment: "Queued to land at {head}.".into(),
+    }
+}
+
+/// What a look gives: about these two commits, hours after it was opened.
+fn seen(data: Value) -> Seen {
+    Seen {
+        data,
+        whole: true,
+        ends: Some(Ends {
+            name: "backoff".into(),
+            head: HEAD.into(),
+            tip: BASE.into(),
+            since: Some(SINCE.into()),
+            is_line: true,
+        }),
+        at: Some("2026-12-18T17:26:00Z".parse().unwrap()),
+    }
+}
+
+fn judged(seen: &Seen, more: Value, about: About) -> Result<(), Stop> {
+    let standing = match about {
+        About::Queue => Standing::Queues("R".into(), bot()),
+        _ => Standing::Merges("R".into()),
+    };
+    judge(&call(more), seen, &standing, about)
+}
+
+fn decided(data: Value, more: Value, about: About) -> Result<(), Stop> {
+    judged(&seen(data), more, about)
+}
+
+fn merges(data: Value) -> Result<(), Stop> {
+    decided(data, json!({}), About::Merge)
+}
+
+fn set(data: &mut Value, at: &str, value: Value) {
+    *data.pointer_mut(at).unwrap_or_else(|| panic!("no {at}")) = value;
+}
+
+/// `good` with one thing changed.
+fn with(at: &str, value: Value) -> Value {
+    let mut data = good();
+    set(&mut data, at, value);
+    data
+}
+
+/// Every condition once broken, once `null` and once left out.
+#[test]
+fn everything_has_to_hold_and_be_told() {
+    assert_eq!(merges(good()), Ok(()));
+    let item = |field: &str| format!("{ITEM}/{field}");
+    for (at, broken) in [
+        ("/viewer/id".into(), json!("U_leo")),
+        ("/r0/id".into(), json!("R2")),
+        ("/r0/owner/id".into(), json!("O_acme")),
+        ("/r0/defaultBranchRef/name".into(), json!("next")),
+        (item("__typename"), json!("Issue")),
+        (item("author/id"), json!("U_leo")),
+        (item("isCrossRepository"), json!(true)),
+        (item("headRepository/id"), json!("R2")),
+        (item("baseRefName"), json!("release")),
+        (item("isMergeQueueEnabled"), json!(true)),
+        (item("isInMergeQueue"), json!(true)),
+        (item("isDraft"), json!(true)),
+        (item("headRefOid"), json!(BASE)),
+        (item("mergeStateStatus"), json!("UNSTABLE")),
+        (item("mergeable"), json!("CONFLICTING")),
+        (item("potentialMergeCommit"), json!({})),
+        (item("createdAt"), json!("a moment ago")),
+        (item("again"), json!({ "nodes": [{}] })),
+        // The checks may be of another one.
+        (item("headRef/ever/totalCount"), json!(2)),
+        (item("timelineItems/filteredCount"), json!(1)),
+        (format!("{COMMIT}/oid"), json!(BASE)),
+        (format!("{COMMIT}/statusCheckRollup"), json!({})),
+        (format!("{COMMIT}/checkSuites"), json!({})),
+    ] {
+        for value in [broken, Value::Null] {
+            let got = merges(with(&at, value.clone()));
+            assert!(matches!(got, Err(Stop::Asks(_))), "{at} {value}: {got:?}");
+        }
+        let (parent, field) = at.rsplit_once('/').unwrap();
+        let mut left_out = good();
+        let parent = left_out.pointer_mut(parent).unwrap();
+        parent.as_object_mut().unwrap().remove(field);
+        let got = merges(left_out);
+        assert!(matches!(got, Err(Stop::Asks(_))), "no {at}: {got:?}");
+    }
+    for state in [
+        "BLOCKED",
+        "BEHIND",
+        "DIRTY",
+        "HAS_HOOKS",
+        "UNKNOWN",
+        "DRAFT",
+        "NEW",
+    ] {
+        let got = merges(with(&item("mergeStateStatus"), json!(state)));
+        assert!(got.is_err(), "{state}");
+    }
+    // Nobody has to review, or somebody said yes.
+    for (decision, may) in [
+        (json!("APPROVED"), true),
+        (json!("CHANGES_REQUESTED"), false),
+        (json!("REVIEW_REQUIRED"), false),
+    ] {
+        let got = merges(with(&item("reviewDecision"), decision.clone()));
+        assert_eq!(got.is_ok(), may, "{decision}");
+    }
+    let mut unsaid = good();
+    let fields = unsaid.pointer_mut(ITEM).unwrap().as_object_mut().unwrap();
+    fields.remove("reviewDecision");
+    assert!(merges(unsaid).is_err());
+    // GitHub kept something back, whatever that was.
+    let part = Seen {
+        whole: false,
+        ..seen(good())
+    };
+    assert!(judged(&part, json!({}), About::Merge).is_err());
+    // The name leads to another repository than the one on the list.
+    let mut other = with("/r0/id", json!("R2"));
+    set(&mut other, &item("headRepository/id"), json!("R2"));
+    let got = merges(other);
+    assert!(
+        matches!(&got, Err(Stop::Asks(why)) if why.contains("another repository")),
+        "{got:?}"
+    );
+}
+
+/// What is open on it, then the place: only the first may pass by itself.
+#[test]
+fn the_reason_begins_with_the_pull_request() {
+    let place = Standing::Asks("the repository is not listed".into());
+    let why = |data: Value| judge(&call(json!({})), &seen(data), &place, About::Merge);
+    assert_eq!(
+        why(good()),
+        Err(Stop::Asks("the repository is not listed".into()))
+    );
+    let status = format!("{COMMIT}/statusCheckRollup/contexts/nodes/0/status");
+    let going = with(&status, json!("QUEUED"));
+    assert!(matches!(merges(going.clone()), Err(Stop::Later(_))));
+    let said = "the check \"Unit\" has not finished, and the repository is not listed";
+    assert_eq!(why(going), Err(Stop::Asks(said.into())));
+    // Of several, what says most.
+    let mut all = with(&format!("{ITEM}/author/id"), json!("U_leo"));
+    let mut first = |at: &str, value: Value, word: &str| {
+        set(&mut all, at, value);
+        let got = why(all.clone()).unwrap_err();
+        assert!(got.why().starts_with(word), "{word}: {got:?}");
+        assert!(got.why().ends_with(", and the repository is not listed"));
+    };
+    first(
+        &format!("{ITEM}/isDraft"),
+        json!(true),
+        "the signed-in account did not open it",
+    );
+    first(
+        &format!("{ITEM}/reviewDecision"),
+        json!("CHANGES_REQUESTED"),
+        "a review asks",
+    );
+    let ended = format!("{COMMIT}/statusCheckRollup/contexts/nodes/0/conclusion");
+    first(&ended, json!("FAILURE"), "the check \"Unit\" ended");
+    first(&format!("{COMMIT}/tree"), root("new"), "it changes .github");
+}
+
+/// By GitHub's clock: its own checks may not be there yet.
+#[test]
+fn one_that_was_just_opened_waits() {
+    let at = |now: Option<&str>| {
+        let seen = Seen {
+            at: now.map(|now| now.parse().unwrap()),
+            ..seen(good())
+        };
+        judged(&seen, json!({}), About::Merge)
+    };
+    assert_eq!(at(Some("2026-12-18T12:01:00Z")), Ok(()));
+    // The last is from a clock that is wrong, and so is none at all.
+    for now in [
+        Some("2026-12-18T12:00:59Z"),
+        Some("2026-12-18T11:00:00Z"),
+        None,
+    ] {
+        let got = at(now);
+        assert!(
+            matches!(&got, Err(Stop::Later(why)) if why.contains("a minute")),
+            "{now:?}: {got:?}"
+        );
+    }
+    // Opened again, or made ready for review: the latest of them counts.
+    for (again, may) in [
+        ("2026-12-18T17:25:01Z", false),
+        ("2026-12-18T17:25:00Z", true),
+    ] {
+        let nodes = json!([{ "createdAt": again }]);
+        let got = merges(with(&format!("{ITEM}/again/nodes"), nodes));
+        assert_eq!(got.is_ok(), may, "{again}: {got:?}");
+    }
+}
+
+#[test]
+fn what_the_call_asks_for_counts_too() {
+    // A rebase brings in each commit by itself, and a bot lands as it likes.
+    for (method, about, may) in [
+        ("rebase", About::Merge, false),
+        ("rebase", About::Queue, true),
+        ("squash", About::Merge, true),
+        ("merge", About::Merge, true),
+    ] {
+        let got = decided(good(), json!({ "method": method }), about);
+        assert_eq!(got.is_ok(), may, "{method}: {got:?}");
+        if let Err(stop) = got {
+            assert!(stop.why().contains("`squash` or `merge` may"), "{stop:?}");
+        }
+    }
+    let later = decided(good(), json!({ "auto": true }), About::Merge);
+    assert!(later.unwrap_err().why().contains("later"));
+    let delete = json!({ "delete_branch": true });
+    assert_eq!(decided(good(), delete.clone(), About::Merge), Ok(()));
+    for (at, value) in [
+        ("/r0/into/totalCount".to_string(), json!(1)),
+        ("/r0/into".to_string(), Value::Null),
+        (format!("{ITEM}/headRef/open/totalCount"), json!(2)),
+        (format!("{ITEM}/headRef/open"), Value::Null),
+    ] {
+        let data = with(&at, value);
+        assert_eq!(merges(data.clone()), Ok(()), "{at}");
+        let got = decided(data, delete.clone(), About::Merge);
+        assert!(got.is_err(), "{at}");
+    }
+    // Others were looked for of another branch.
+    let mut other = seen(good());
+    other.ends.as_mut().unwrap().name = "other".into();
+    assert_eq!(judged(&other, json!({}), About::Merge), Ok(()));
+    assert!(judged(&other, delete, About::Merge).is_err());
+}
+
+#[test]
+fn a_bot_may_get_one_that_is_behind() {
+    let queued = |data| decided(data, json!({}), About::Queue);
+    assert_eq!(queued(good()), Ok(()));
+    let state = format!("{ITEM}/mergeStateStatus");
+    assert_eq!(queued(with(&state, json!("BEHIND"))), Ok(()));
+    // The bot runs the checks itself.
+    let ever = format!("{ITEM}/headRef/ever/totalCount");
+    assert_eq!(queued(with(&ever, json!(2))), Ok(()));
+    let sent = format!("{ITEM}/timelineItems/filteredCount");
+    assert_eq!(queued(with(&sent, json!(1))), Ok(()));
+    for (at, value) in [
+        (state, json!("BLOCKED")),
+        ("/r0/label".to_string(), Value::Null),
+        (
+            format!("{ITEM}/autoMergeRequest"),
+            json!({ "enabledAt": "now" }),
+        ),
+        (format!("{ITEM}/author/id"), json!("U_leo")),
+    ] {
+        assert!(queued(with(&at, value)).is_err(), "{at}");
+    }
+    let mut unsaid = good();
+    let fields = unsaid.pointer_mut(ITEM).unwrap().as_object_mut().unwrap();
+    fields.remove("autoMergeRequest");
+    assert!(queued(unsaid).is_err());
+}
+
+/// The root of the head, of the tip, of where they split off, and of GitHub's try
+/// before and after it.
+fn rooted(head: Value, tip: Value, since: Value, tried: [Value; 2]) -> Seen {
+    let mut data = good();
+    let merge = format!("{ITEM}/potentialMergeCommit");
+    let [before, after] = tried;
+    for (at, tree) in [
+        (format!("{COMMIT}/tree"), head),
+        (format!("{ITEM}/baseRef/target/tree"), tip),
+        ("/r0/since/tree".to_string(), since),
+        (format!("{merge}/parents/nodes/0/tree"), before),
+        (format!("{merge}/tree"), after),
+    ] {
+        set(&mut data, &at, tree);
+    }
+    seen(data)
+}
+
+#[test]
+fn github_stays_as_the_branch_has_it() {
+    let same = || [root("t"), root("t")];
+    let of =
+        |head: &str, tip: &str, since: &str| rooted(root(head), root(tip), root(since), same());
+    let tangled = |mut seen: Seen| {
+        seen.ends.as_mut().unwrap().is_line = false;
+        of_github(&seen)
+    };
+    // As it is now, or as it was when they split off.
+    assert_eq!(of_github(&of("a", "a", "a")), Ok(()));
+    assert_eq!(of_github(&of("a", "b", "a")), Ok(()));
+    assert_eq!(of_github(&of("b", "b", "a")), Ok(()));
+    assert_eq!(of_github(&of("c", "b", "a")), Err(Github::Changes));
+    // It carries a change that the branch took back.
+    assert_eq!(of_github(&of("b", "a", "a")), Err(Github::Changes));
+    // There may be another commit where they split off, with another `.github`.
+    assert_eq!(tangled(of("a", "b", "a")), Err(Github::Tangled));
+    // It took the branch in, and has what that has.
+    assert_eq!(tangled(of("b", "b", "a")), Ok(()));
+    // The branch moved a file into it that the pull request edits: git carries
+    // the edit along, and only the merge itself shows that.
+    let moved = rooted(root("a"), root("b"), root("a"), [root("b"), root("edited")]);
+    assert_eq!(of_github(&moved), Err(Github::Changes));
+}
+
+#[test]
+fn what_is_in_github_counts_whole() {
+    let entry = |name: &str, kind: &str, mode: u64, oid: &str| json!({ "name": name, "type": kind, "mode": mode, "oid": oid });
+    let folder = |name: &str, oid: &str| entry(name, "tree", 0o040000, oid);
+    let with_head = |entries: Vec<Value>| {
+        let head = json!({ "entries": entries });
+        of_github(&rooted(head, root("g"), root("g"), [root("t"), root("t")]))
+    };
+    // Another folder of that name, deeper, is the business of `x`.
+    let others = with_head(vec![
+        folder(".github", "g"),
+        folder("x", "new"),
+        folder("github", "n"),
+    ]);
+    assert_eq!(others, Ok(()));
+    for entries in [
+        vec![folder(".github", "changed")],
+        vec![],
+        vec![folder(".GitHub", "g")],
+        vec![folder(".github", "g"), folder(".GITHUB", "n")],
+        vec![entry(".github", "blob", 0o100644, "g")],
+        vec![entry(".github", "tree", 0o120000, "g")],
+        vec![entry(".github", "commit", 0o160000, "g")],
+        vec![entry(".github", "commit", 0o040000, "g")],
+    ] {
+        assert_eq!(
+            with_head(entries.clone()),
+            Err(Github::Changes),
+            "{entries:?}"
+        );
+    }
+    for part in ["name", "type", "mode", "oid"] {
+        let mut told = folder(".github", "g");
+        told[part] = Value::Null;
+        assert_eq!(with_head(vec![told]), Err(Github::NotTold), "{part}");
+    }
+    // There was none before either.
+    let none = || json!({ "entries": [] });
+    let none = rooted(none(), none(), none(), [none(), none()]);
+    assert_eq!(of_github(&none), Ok(()));
+}
+
+/// It is about these two commits, or says nothing.
+#[test]
+fn a_look_counts_for_the_two_that_were_compared() {
+    // The branch has another one now, so that where they split off matters.
+    let start = || rooted(root("a"), root("b"), root("a"), [root("t"), root("t")]);
+    let asks = |seen: &Seen, what: &str| {
+        assert_eq!(of_github(seen), Err(Github::NotTold), "{what}");
+        // It is asked for once more, when something rests on it.
+        assert!(is_working(seen, true) && !is_working(seen, false), "{what}");
+    };
+    let good = start();
+    assert_eq!(of_github(&good), Ok(()));
+    assert!(!is_working(&good, true));
+    let merge = format!("{ITEM}/potentialMergeCommit");
+    for (at, value) in [
+        (format!("{ITEM}/headRefOid"), json!(BASE)),
+        (format!("{COMMIT}/oid"), json!(BASE)),
+        (format!("{ITEM}/baseRef/target/oid"), json!(HEAD)),
+        ("/r0/since/oid".to_string(), json!(BASE)),
+        (format!("{merge}/parents/nodes/1/oid"), json!(BASE)),
+        (format!("{merge}/parents/nodes"), json!([{ "oid": BASE }])),
+        (format!("{COMMIT}/tree"), json!({})),
+        (format!("{ITEM}/baseRef/target/tree"), json!({})),
+        ("/r0/since/tree".to_string(), json!({})),
+        (format!("{merge}/tree"), json!({})),
+        (format!("{merge}/parents/nodes/0/tree"), json!({})),
+        (merge.clone(), json!({})),
+    ] {
+        for value in [value, Value::Null] {
+            let mut seen = start();
+            set(&mut seen.data, &at, value.clone());
+            asks(&seen, &format!("{at} {value}"));
+        }
+    }
+    let mut seen = start();
+    seen.ends.as_mut().unwrap().since = None;
+    asks(&seen, "since");
+    seen.ends = None;
+    asks(&seen, "ends");
+    // While GitHub works it out, for both functions.
+    let mut unknown = start();
+    set(
+        &mut unknown.data,
+        &format!("{ITEM}/mergeStateStatus"),
+        json!("UNKNOWN"),
+    );
+    assert!(is_working(&unknown, true) && is_working(&unknown, false));
+}
+
+/// As REST gives it: one page has 250 commits at most.
+#[test]
+fn one_line_of_commits_is_told_whole() {
+    let of = |more: Value| {
+        let mut found = json!({ "since": SINCE, "total": 2, "parents": [1, 1] });
+        found
+            .as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        super::look::compared(&found)
+    };
+    let since = SINCE.to_string();
+    assert_eq!(of(json!({})), Some((since.clone(), true)));
+    assert_eq!(
+        of(json!({ "total": 0, "parents": [] })),
+        Some((since.clone(), true))
+    );
+    for odd in [
+        json!({ "total": 3 }),
+        json!({ "total": null }),
+        json!({ "parents": [1, 2] }),
+        json!({ "parents": [1, 0] }),
+        json!({ "parents": [1, null] }),
+    ] {
+        assert_eq!(of(odd.clone()), Some((since.clone(), false)), "{odd}");
+    }
+    assert_eq!(of(json!({ "since": null })), None);
+    assert_eq!(of(json!({ "parents": null })), None);
+}
+
+/// What the checks say, for these and one more that passed.
+fn checked(more: Vec<Value>, suites: Vec<Value>) -> Result<(), Stop> {
+    let mut data = good();
+    let mut all = vec![check("Unit", "SUCCESS", 5)];
+    all.extend(more);
+    let contexts = json!({ "contexts": list(all) });
+    set(&mut data, &format!("{COMMIT}/statusCheckRollup"), contexts);
+    set(&mut data, &format!("{COMMIT}/checkSuites"), list(suites));
+    merges(data)
+}
+
+fn asked_about(got: Result<(), Stop>, name: &str) {
+    match got {
+        Err(Stop::Asks(why)) => assert!(why.contains(name), "{name}: {why}"),
+        got => panic!("{name}: {got:?}"),
+    }
+}
+
+#[test]
+fn every_check_is_finished_and_green() {
+    let one = |over: Value| {
+        let mut one = check("e2e", "SUCCESS", 6);
+        one.as_object_mut()
+            .unwrap()
+            .extend(over.as_object().unwrap().clone());
+        checked(vec![one], vec![])
+    };
+    assert_eq!(one(json!({})), Ok(()));
+    for state in ["SKIPPED", "NEUTRAL"] {
+        assert_eq!(one(json!({ "conclusion": state })), Ok(()));
+        for required in [json!(true), Value::Null] {
+            let got = one(json!({ "conclusion": state, "isRequired": required }));
+            asked_about(got, "\"e2e\"");
+        }
+    }
+    for state in [
+        "FAILURE",
+        "CANCELLED",
+        "TIMED_OUT",
+        "ACTION_REQUIRED",
+        "STALE",
+        "STARTUP_FAILURE",
+        "NEW",
+    ] {
+        asked_about(one(json!({ "conclusion": state })), "\"e2e\"");
+    }
+    asked_about(one(json!({ "conclusion": null })), "\"e2e\"");
+    asked_about(one(json!({ "status": null })), "\"e2e\"");
+    asked_about(
+        one(json!({ "__typename": null })),
+        "what one of its checks is",
+    );
+    for status in ["QUEUED", "IN_PROGRESS", "PENDING", "REQUESTED", "WAITING"] {
+        let got = one(json!({ "status": status, "conclusion": null }));
+        let Err(Stop::Later(why)) = got else {
+            panic!("{status}: {got:?}")
+        };
+        assert!(why.contains("\"e2e\""), "{why}");
+    }
+    // What failed is said, also while another one is still going.
+    let mut going = check("slow", "SUCCESS", 7);
+    going["status"] = json!("QUEUED");
+    asked_about(
+        checked(vec![going, check("e2e", "FAILURE", 6)], vec![]),
+        "\"e2e\"",
+    );
+    // The older kind.
+    let status = |state: &str| {
+        checked(
+            vec![json!({ "__typename": "StatusContext", "context": "deploy", "state": state })],
+            vec![],
+        )
+    };
+    assert_eq!(status("SUCCESS"), Ok(()));
+    for state in ["PENDING", "EXPECTED"] {
+        assert!(matches!(status(state), Err(Stop::Later(_))), "{state}");
+    }
+    for state in ["FAILURE", "ERROR", "NEW"] {
+        asked_about(status(state), "\"deploy\"");
+    }
+}
+
+/// Of GitHub Actions, by the number of its app.
+#[test]
+fn one_check_of_actions_has_to_pass() {
+    let only = |checks: Vec<Value>| {
+        let at = format!("{COMMIT}/statusCheckRollup");
+        merges(with(&at, json!({ "contexts": list(checks) })))
+    };
+    let mut other = check("Unit", "SUCCESS", 5);
+    other["checkSuite"]["app"] = json!({ "databaseId": 7, "slug": "github-actions" });
+    let status = json!({ "__typename": "StatusContext", "context": "deploy", "state": "SUCCESS" });
+    for checks in [
+        vec![],
+        vec![status],
+        vec![other.clone()],
+        vec![check("Unit", "SKIPPED", 5)],
+        vec![check("Unit", "NEUTRAL", 5), other],
+    ] {
+        asked_about(only(checks), "GitHub Actions");
+    }
+    assert_eq!(only(vec![check("Unit", "SUCCESS", 5)]), Ok(()));
+    // Of a run for another branch with the same commit.
+    for branch in [json!({ "name": "other" }), json!({}), Value::Null] {
+        let mut green = check("Unit", "SUCCESS", 5);
+        green["checkSuite"]["branch"] = branch;
+        asked_about(only(vec![green]), "for its branch");
+    }
+    // What failed there counts all the same.
+    let mut red = check("e2e", "FAILURE", 6);
+    red["checkSuite"]["branch"]["name"] = json!("other");
+    asked_about(only(vec![check("Unit", "SUCCESS", 5), red]), "\"e2e\"");
+    let none = merges(with(&format!("{COMMIT}/statusCheckRollup"), Value::Null));
+    asked_about(none, "no check ran");
+    // More than one answer has.
+    for at in ["statusCheckRollup/contexts", "checkSuites"] {
+        let got = merges(with(&format!("{COMMIT}/{at}/totalCount"), json!(101)));
+        asked_about(got, "more checks");
+    }
+}
+
+/// Two events of the same second start two runs, and the older one is
+/// cancelled.
+#[test]
+fn a_cancelled_check_counts_until_a_later_run_passed_it() {
+    let replaced = |change: &dyn Fn(&mut Value, &mut Value)| {
+        let mut old = check("text", "CANCELLED", 6);
+        let mut new = check("text", "SUCCESS", 7);
+        change(&mut old, &mut new);
+        checked(vec![new, old], vec![])
+    };
+    assert_eq!(replaced(&|_, _| {}), Ok(()));
+    let later = json!("2026-12-18T14:00:01Z");
+    assert_eq!(replaced(&|_, new| new["startedAt"] = later.clone()), Ok(()));
+    let ran = "/checkSuite/workflowRun";
+    // Another name, app, event or file, and a green one from before it.
+    for (at, value) in [
+        ("/name".to_string(), json!("words")),
+        ("/checkSuite/app/databaseId".to_string(), json!(7)),
+        ("/checkSuite/branch/name".to_string(), json!("other")),
+        (format!("{ran}/event"), json!("push")),
+        (
+            format!("{ran}/file/path"),
+            json!(".github/workflows/other.yml"),
+        ),
+        (format!("{ran}/workflow/databaseId"), json!(2)),
+        (format!("{ran}/runNumber"), json!(5)),
+        (format!("{ran}/runNumber"), json!(6)),
+        ("/conclusion".to_string(), json!("SKIPPED")),
+        ("/startedAt".to_string(), json!("2026-12-18T13:59:59Z")),
+        ("/startedAt".to_string(), json!("a moment ago")),
+    ] {
+        let got = replaced(&|_, new| set(new, &at, value.clone()));
+        asked_about(got, "\"text\"");
+    }
+    // Both of another branch, or of one that more went through: also for a bot.
+    let other = replaced(&|old, new| {
+        old["checkSuite"]["branch"]["name"] = json!("other");
+        new["checkSuite"]["branch"]["name"] = json!("other");
+    });
+    asked_about(other, "\"text\"");
+    let theirs = replaced(&|old, _| old["checkSuite"]["branch"]["name"] = json!("other"));
+    asked_about(theirs, "\"text\"");
+    for at in ["headRef/ever/totalCount", "timelineItems/filteredCount"] {
+        let mut data = good();
+        let all = vec![check("text", "CANCELLED", 6), check("text", "SUCCESS", 7)];
+        let contexts = json!({ "contexts": list(all) });
+        set(&mut data, &format!("{COMMIT}/statusCheckRollup"), contexts);
+        assert_eq!(decided(data.clone(), json!({}), About::Queue), Ok(()));
+        set(&mut data, &format!("{ITEM}/{at}"), json!(2));
+        asked_about(decided(data, json!({}), About::Queue), "\"text\"");
+    }
+    // Still going: it may pass, but it did not.
+    let going = replaced(&|_, new| {
+        new["status"] = json!("QUEUED");
+        new["conclusion"] = Value::Null;
+    });
+    asked_about(going, "\"text\"");
+    // Not told, of either or of both.
+    for at in [
+        "/checkSuite/app/databaseId".to_string(),
+        "/checkSuite/branch".to_string(),
+        format!("{ran}/event"),
+        format!("{ran}/file/path"),
+        format!("{ran}/file"),
+        format!("{ran}/workflow/databaseId"),
+        format!("{ran}/runNumber"),
+        ran.to_string(),
+        "/startedAt".to_string(),
+    ] {
+        for (old, new) in [(true, false), (false, true), (true, true)] {
+            let got = replaced(&|a, b| {
+                if old {
+                    set(a, &at, Value::Null);
+                }
+                if new {
+                    set(b, &at, Value::Null);
+                }
+            });
+            assert!(matches!(got, Err(Stop::Asks(_))), "{at}: {got:?}");
+        }
+    }
+    // The older run was started again later, and cancelled once more.
+    let again = replaced(&|old, _| old["startedAt"] = later.clone());
+    asked_about(again, "\"text\"");
+    // Only for a cancelled one.
+    for ended in ["FAILURE", "TIMED_OUT", "ACTION_REQUIRED", "STALE"] {
+        asked_about(
+            replaced(&|old, _| old["conclusion"] = json!(ended)),
+            "\"text\"",
+        );
+    }
+}
+
+/// A run that shows no check yet, or never will.
+#[test]
+fn a_run_without_checks_counts_too() {
+    let with = |suite: Value| checked(vec![], vec![suite]);
+    assert_eq!(with(suite(6, "COMPLETED", json!("SKIPPED"), 0)), Ok(()));
+    for status in ["QUEUED", "IN_PROGRESS", "WAITING"] {
+        let got = with(suite(6, status, Value::Null, 0));
+        assert!(matches!(got, Err(Stop::Later(_))), "{status}: {got:?}");
+    }
+    for ended in ["FAILURE", "STARTUP_FAILURE", "CANCELLED", "ACTION_REQUIRED"] {
+        asked_about(with(suite(6, "COMPLETED", json!(ended), 0)), ended);
+    }
+    assert!(with(suite(6, "COMPLETED", Value::Null, 0)).is_err());
+    // An app that opens one for each commit and never says anything.
+    let mut other = suite(6, "QUEUED", Value::Null, 0);
+    other["app"]["databaseId"] = json!(7);
+    assert_eq!(with(other.clone()), Ok(()));
+    other["app"] = Value::Null;
+    assert!(with(other).is_err());
+    // The run of a cancelled check goes with it, and no other one does.
+    let of = |run: u64, ended: &str| {
+        let checks = vec![check("text", "CANCELLED", 6), check("text", "SUCCESS", 7)];
+        checked(checks, vec![suite(run, "COMPLETED", json!(ended), 1)])
+    };
+    assert_eq!(of(6, "CANCELLED"), Ok(()));
+    asked_about(of(8, "CANCELLED"), "CANCELLED");
+    asked_about(of(6, "FAILURE"), "FAILURE");
+}
+
+/// A yes changes nothing about these, so nobody is asked for one.
+#[test]
+fn what_nobody_can_merge_is_said() {
+    let stopped = |data: &Value, more: Value, about: About| {
+        cannot(&call(more), &data["r0"]["item"], about).map(|(code, why)| format!("{code}: {why}"))
+    };
+    let state = format!("{ITEM}/mergeStateStatus");
+    let both = [About::Asked, About::Merge];
+    for about in both {
+        for go in ["CLEAN", "UNSTABLE", "HAS_HOOKS"] {
+            assert_eq!(stopped(&with(&state, json!(go)), json!({}), about), None);
+        }
+        for (stops, code) in [
+            (json!("BLOCKED"), "not_mergeable"),
+            (json!("BEHIND"), "not_mergeable"),
+            (json!("DIRTY"), "not_mergeable"),
+            (json!("DRAFT"), "not_mergeable"),
+            (json!("UNKNOWN"), "not_ready"),
+            (json!("NEW"), "not_ready"),
+            (Value::Null, "not_ready"),
+        ] {
+            let data = with(&state, stops.clone());
+            let said = stopped(&data, json!({}), about).unwrap();
+            assert!(said.starts_with(code), "{stops}: {said}");
+            // It waits for that.
+            assert_eq!(stopped(&data, json!({ "auto": true }), about), None);
+            // The queue of the branch does so by itself, and later: the person has
+            // to read that.
+            for value in [json!(true), Value::Null] {
+                let mut queue = data.clone();
+                set(&mut queue, &format!("{ITEM}/isMergeQueueEnabled"), value);
+                let auto = json!({ "auto": true });
+                assert_eq!(stopped(&queue, auto, about), None);
+                let said = stopped(&queue, json!({}), about);
+                match about {
+                    About::Asked => assert!(said.unwrap().starts_with("merge_queue: ")),
+                    _ => assert_eq!(said, None),
+                }
+            }
+        }
+        for (field, value, code) in [
+            ("state", json!("CLOSED"), "not_mergeable"),
+            ("state", Value::Null, "not_mergeable"),
+            ("isDraft", json!(true), "not_mergeable"),
+            ("stack", json!({ "id": "S" }), "stacked"),
+            ("headRefOid", Value::Null, "github_error"),
+            ("baseRefName", Value::Null, "github_error"),
+            ("headRefOid", json!(BASE), "head_moved"),
+            ("baseRefName", json!("next"), "base_moved"),
+        ] {
+            let data = with(&format!("{ITEM}/{field}"), value);
+            let read = json!({ "head_sha": HEAD, "base": "main" });
+            let said = stopped(&data, read, about).unwrap();
+            assert!(said.starts_with(code), "{field}: {said}");
+        }
+    }
+    assert_eq!(
+        stopped(&with(&state, json!("BEHIND")), json!({}), About::Queue),
+        None
+    );
+    // Which check it is, or the review, when the branch asks for one.
+    let mut data = with(&state, json!("BLOCKED"));
+    for (decision, says) in [
+        (json!("CHANGES_REQUESTED"), "a review asks for changes"),
+        (json!("REVIEW_REQUIRED"), "a review is missing"),
+        (Value::Null, "something that asks for is missing"),
+    ] {
+        set(&mut data, &format!("{ITEM}/reviewDecision"), decision);
+        let said = stopped(&data, json!({}), About::Merge).unwrap();
+        assert!(said.contains(says), "{said}");
+    }
+    let at = format!("{COMMIT}/statusCheckRollup/contexts/nodes/0/conclusion");
+    set(&mut data, &at, json!("FAILURE"));
+    let said = stopped(&data, json!({}), About::Merge).unwrap();
+    assert!(said.contains("the check \"Unit\" ended as"), "{said}");
+    set(
+        &mut data,
+        &at.replace("conclusion", "status"),
+        json!("IN_PROGRESS"),
+    );
+    let said = stopped(&data, json!({}), About::Merge).unwrap();
+    assert!(said.contains("has not finished: try again later"), "{said}");
+}
+
+#[test]
+fn the_line_has_the_commit_and_the_branch_whole() {
+    let read = |more: Value| {
+        let mut all = json!({ "head_sha": HEAD, "base": "main" });
+        all.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        call(all)
+    };
+    let none = Heard::default();
+    let plain = r#"GitHub: merge pull request #482 in "acme/shop", commit "9f2c1ab", into "main", squashed into one commit"#;
+    assert_eq!(line(&read(json!({})), &none, Some(false)).unwrap(), plain);
+    let heard = Heard {
+        title: Some("Retry".into()),
+        why: Some("the check \"e2e\" ended as \"FAILURE\"".into()),
+        ..Heard::default()
+    };
+    let all = json!({ "method": "rebase", "delete_branch": true, "auto": true });
+    assert_eq!(
+        line(&read(json!({})), &heard, Some(true)).unwrap(),
+        r#"GitHub: merge pull request #482 "Retry" in "acme/shop", commit "9f2c1ab", into "main", squashed into one commit, past the bot that lands there. It asks since the check "e2e" ended as "FAILURE""#
+    );
+    let said = line(&read(all), &none, Some(false)).unwrap();
+    assert!(
+        said.ends_with(", rebased or as a merge queue does it, then delete its branch, now, or later by itself, with whatever is pushed until then"),
+        "{said}"
+    );
+    // Every field changes it.
+    for more in [
+        json!({ "repo": "acme/docs" }),
+        json!({ "number": 7 }),
+        json!({ "method": "merge" }),
+        json!({ "head_sha": BASE }),
+        json!({ "base": "next" }),
+        json!({ "delete_branch": true }),
+        json!({ "auto": true }),
+    ] {
+        assert_ne!(
+            line(&read(more.clone()), &none, Some(false)).unwrap(),
+            plain,
+            "{more}"
+        );
+    }
+    let known = schemars::schema_for!(MergeRequest).schema.object.unwrap();
+    assert_eq!(known.properties.len(), 7, "a field is new");
+    // A letter of another alphabet is no letter of ours.
+    let said = line(&read(json!({ "base": "m\u{430}in" })), &none, Some(false)).unwrap();
+    assert!(said.contains(r#"into "m\u{430}in""#), "{said}");
+    // The rest gives way, and what does not fit whole is refused: also when only
+    // the words about the bot would not fit.
+    let long = Heard {
+        title: Some("T".repeat(300)),
+        why: Some("w".repeat(300)),
+        ..Heard::default()
+    };
+    let queued = Heard {
+        queue: Some(true),
+        ..long.clone()
+    };
+    let mut refused = 0;
+    for auto in [false, true] {
+        for length in 1..=250 {
+            let call = read(json!({ "base": "b".repeat(length), "auto": auto }));
+            let all = [&none, &long, &queued].into_iter();
+            let all = all.flat_map(|heard| [Some(false), Some(true), None].map(|bot| (heard, bot)));
+            let fits = line(&call, &none, Some(false)).is_some();
+            refused += usize::from(!fits && !auto);
+            for (heard, bot) in all {
+                let said = line(&call, heard, bot);
+                assert_eq!(said.is_some(), fits, "{length}");
+                let Some(said) = said else { continue };
+                assert!(
+                    said.chars().count() <= super::super::super::line::LINE,
+                    "{said}"
+                );
+                assert!(said.contains(&format!("into \"{}\", ", "b".repeat(length))));
+                assert_eq!(said.contains(", past the bot"), bot == Some(true), "{said}");
+                assert_eq!(said.contains(", maybe past a bot"), bot.is_none(), "{said}");
+                assert_eq!(
+                    said.contains("later by itself, with whatever"),
+                    auto,
+                    "{said}"
+                );
+                // How it is merged there is not up to the call.
+                let is_queue = heard.queue == Some(true);
+                assert_eq!(
+                    said.contains(", as its merge queue does it"),
+                    is_queue,
+                    "{said}"
+                );
+                assert_eq!(said.contains("squashed"), !is_queue, "{said}");
+                assert_eq!(
+                    said.contains(" or as a merge queue"),
+                    auto && !is_queue,
+                    "{said}"
+                );
+            }
+        }
+    }
+    assert!((100..200).contains(&refused), "{refused}");
+}
+
+#[test]
+fn a_text_for_the_bot_has_the_commit_and_names_nobody() {
+    assert_eq!(landing::mistake(&bot()), None);
+    for comment in [
+        "Queued to land.",
+        "",
+        "Queued at {head}.\nNow",
+        " {head}",
+        "@mira {head}",
+        "&commat;mira {head}",
+        "&#64;mira {head}",
+    ] {
+        let bot = Landing {
+            comment: comment.into(),
+            ..bot()
+        };
+        assert!(landing::mistake(&bot).is_some(), "{comment}");
+    }
+    for label in ["", " land", "land,bug", "\"land\"", "la\nnd"] {
+        let bot = Landing {
+            label: label.into(),
+            ..bot()
+        };
+        assert!(landing::mistake(&bot).is_some(), "{label}");
+    }
+}

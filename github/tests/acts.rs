@@ -13,6 +13,9 @@ use serde_json::{Value, json};
 mod loopback;
 use loopback::{Engine, Worker, worker};
 
+#[path = "acts/merging.rs"]
+mod merging;
+
 const HEAD: &str = "9f2c1ab000000000000000000000000000000000";
 /// The one before it, still in the pull request.
 const BEFORE: &str = "a7733e1000000000000000000000000000000000";
@@ -68,9 +71,14 @@ impl Day {
 
     /// The state changes by itself, as when somebody pushes.
     fn change(&self, with: impl FnOnce(&mut Value)) {
+        // As the fake gh does it: one that nobody waits for may still run.
+        let beside = |name: &str| self.folder.path().join(name);
+        let lock = std::fs::File::create(beside("day.json.lock")).unwrap();
+        lock.lock().unwrap();
         let mut state = read(&self.state());
         with(&mut state);
-        std::fs::write(self.state(), state.to_string()).unwrap();
+        std::fs::write(beside("day.json.new"), state.to_string()).unwrap();
+        std::fs::rename(beside("day.json.new"), self.state()).unwrap();
     }
 
     /// The gh runs so far.
