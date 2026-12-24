@@ -725,17 +725,36 @@ fn clear_command(message: &MessageInput) -> Option<bool> {
     crate::fresh::is_command(&message_text(message)).then_some(bare)
 }
 
-/// The `/goal` command a message is. With a file it is a message.
-fn goal_command(message: &MessageInput) -> Option<crate::goal::Command> {
+/// The `/goal` command a message is, in its first text: what a client added
+/// behind it (lines out of a file, a skill) goes to the agent and is no part
+/// of the goal. With a file it is a message.
+pub(crate) fn goal_command(message: &MessageInput) -> Option<crate::goal::Command> {
     let is_text = |block: &ContentBlock| matches!(block, ContentBlock::Text { .. });
-    let bare = match message {
-        MessageInput::Text(_) => true,
+    let words = match message {
+        MessageInput::Text(text) => text,
         MessageInput::Message(message) => match message.as_ref() {
-            AgentMessage::User(user) => user.content.iter().all(is_text),
-            _ => false,
+            AgentMessage::User(user) if user.content.iter().all(is_text) => {
+                match user.content.first()? {
+                    ContentBlock::Text { text } => text,
+                    _ => return None,
+                }
+            }
+            _ => return None,
         },
     };
-    crate::goal::parse(&message_text(message)).filter(|_| bare)
+    crate::goal::parse(words)
+}
+
+/// Put `words` in the place of the message's first text.
+pub(crate) fn put_words(message: &mut MessageInput, words: String) {
+    if let MessageInput::Message(whole) = message
+        && let AgentMessage::User(user) = whole.as_mut()
+        && let Some(first) = user.content.first_mut()
+    {
+        *first = ContentBlock::text(words);
+        return;
+    }
+    *message = MessageInput::Text(words);
 }
 
 /// The `/goal` command a send is. Words said aloud are none.

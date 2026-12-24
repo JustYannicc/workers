@@ -2688,8 +2688,10 @@ A message that starts with `/goal`, in any case, is a command:
 | `/goal resume` | Goes on. After its last turn it gets 25 more. |
 | `/goal clear` | Ends it. |
 
-With a file attached it is an ordinary message, and so is `/goals` or a `/goal`
-behind other words. `harness::send` answers with `goal`, the goal as it stands.
+The command is read from the message's first text; further texts, such as lines
+out of a file, go to the agent and are no part of the goal. With a file attached
+it is an ordinary message, and so is `/goals` or a `/goal` behind other words.
+`harness::send` answers with `goal`, the goal as it stands.
 
 After a turn that completed, and that no waiting message and no observer
 continues, `writing::check` (the `writing` worker) reads the end of the agent's

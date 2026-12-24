@@ -11,7 +11,7 @@ use super::{Command, refused};
 use crate::clients::session::StoredSession;
 use crate::deps::Deps;
 use crate::error::HarnessError;
-use crate::functions::send::{self, DeliveryChannel, MessageInput, SendRequest, SendResponse};
+use crate::functions::send::{self, DeliveryChannel, SendRequest, SendResponse};
 use crate::types::message::AgentMessage;
 
 /// Carry out a `/goal` in a chat of iii's own loop. `stored`: the chat, none
@@ -204,7 +204,7 @@ async fn set(
         _ => Step::put(goal.clone()),
     })
     .await?;
-    req.message = MessageInput::Text(objective);
+    send::put_words(&mut req.message, objective);
     let channel = DeliveryChannel::Direct;
     let sent = send::start_with_delivery_lock(deps, req, idle.is_some(), channel, Some(asked_at));
     let started = match Box::pin(sent).await {

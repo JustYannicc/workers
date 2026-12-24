@@ -306,6 +306,30 @@ async fn a_goal_starts_with_the_persons_words() {
     assert_eq!(said(&stack).len(), 1);
 }
 
+/// A client puts lines out of a file behind the words, as a text of their own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_comes_with_the_words_is_no_part_of_the_goal() {
+    let stack = chat().await;
+    let lines = "<attached-file path=\"a.rs\">fn main() {}</attached-file>";
+    let content = json!([{ "type": "text", "text": "/goal Fix a.rs" },
+        { "type": "text", "text": lines }]);
+    let req = request(json!({ "session_id": "s1", "idempotency_key": "k",
+        "message": { "role": "user", "content": content, "timestamp": 1 } }));
+    let command = send::goal_command(&req.message).unwrap();
+    let chat = stack.deps.session().await.stored("s1").await.unwrap();
+    let asked_at = Some(stack.deps.cancels.tick(None));
+    let answer = handle(&stack.deps, req, command, chat, asked_at).await;
+    assert_eq!(answer.unwrap().goal.unwrap().objective, "Fix a.rs");
+
+    let entries = stack.appended("s1");
+    let message = entries.iter().find(|e| e["message"]["role"] == "user");
+    let content = &message.unwrap()["message"]["content"];
+    assert_eq!(
+        (&content[0]["text"], &content[1]["text"]),
+        (&json!("Fix a.rs"), &json!(lines))
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_repeated_send_sets_the_goal_once() {
     let stack = chat().await;
