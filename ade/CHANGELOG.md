@@ -20,6 +20,12 @@
 
 ### Added
 
+- **A star on every model.** A click on it adds the model to the favorites or takes it out, in the
+  model menu, its search, the phone's list and Manage models. There is no limit of five any more, and
+  the phone's list shows the favorites first. No row moves while you star: the favorites are up to
+  date the next time the picker opens. A favorite belongs to the harness it was starred in; the ones
+  you already have stay, and are shared by every harness that offers the model. Until you star
+  something the menu opens on all models instead of five it picked itself.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
@@ -70,6 +76,11 @@
 
 ### Fixed
 
+- **The model picker keeps its size.** Opening "All models", "Add provider" or a provider's settings
+  made the box taller and moved its top edge, a model without effort levels opened a shorter one, and
+  in a new chat's dialog the box slid sideways with each effort. It now has one height on every page,
+  the lists scroll inside it, and it stays where it opened. So does the model page of the phone's chat
+  settings.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out

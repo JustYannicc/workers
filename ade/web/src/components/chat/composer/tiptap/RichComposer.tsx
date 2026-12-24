@@ -172,6 +172,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
   const modelPicker = (
     <ComposerModelPicker
       {...models}
+      harness={chat.harness}
       capabilities={capabilities}
       disabled={locked}
       layout={phone ? 'narrow' : 'wide'}
@@ -356,6 +357,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
         <ChatSettingsSheet
           open={settingsOpen}
           onOpenChange={setSettingsOpen}
+          harness={chat.harness}
           model={models.selected}
           modelOptions={models.options}
           catalogLoading={models.loading}
