@@ -406,7 +406,7 @@ async fn edit(stack: &Stack, text: &str) {
 async fn a_repeat_of_what_waits_changes_nothing() {
     for is_noted in [true, false] {
         let stack = waiting().await;
-        crate::held_queue::hold_session(&stack.deps, "s")
+        crate::held_queue::hold_session(&stack.deps, "s", stack.deps.cancels.tick(None))
             .await
             .unwrap();
         edit(&stack, "the pears").await;
@@ -526,7 +526,7 @@ async fn it_tells_the_place_of_each_in_the_order_asked() {
         of(states(&stack, &ids).await),
         expected(["never_seen", "queued", "withdrawn", "in_chat"])
     );
-    crate::held_queue::hold_session(&stack.deps, "s")
+    crate::held_queue::hold_session(&stack.deps, "s", stack.deps.cancels.tick(None))
         .await
         .unwrap();
     assert_eq!(

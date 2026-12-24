@@ -153,7 +153,7 @@ async fn a_repeat_of_what_waits_changes_nothing() {
         let stack = running().await;
         write(&stack, "k1").await.unwrap();
         write(&stack, "k2").await.unwrap();
-        crate::held_queue::hold_session(&stack.deps, "s1")
+        crate::held_queue::hold_session(&stack.deps, "s1", stack.deps.cancels.tick(None))
             .await
             .unwrap();
         let edit = json!({ "session_id": "s1", "entry_id": ID, "message": "the pears" });
