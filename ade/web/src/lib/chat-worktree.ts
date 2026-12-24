@@ -165,11 +165,11 @@ const unused = new Map<string, { dir: string; made: CreatedWorktree }>()
 export async function worktreeForNewChat(
   chat: Pick<
     Conversation,
-    'id' | 'draft' | 'parentId' | 'projectId' | 'workingDir'
+    'id' | 'draft' | 'parentId' | 'projectId' | 'workingDir' | 'keepFolder'
   >,
 ): Promise<CreatedWorktree | null> {
   const dir = chat.workingDir
-  if (!chat.draft || chat.parentId || !dir) return null
+  if (!chat.draft || chat.parentId || chat.keepFolder || !dir) return null
   const made = unused.get(chat.id)
   if (made?.dir === dir) return made.made
   const caps = getChatCapabilities()

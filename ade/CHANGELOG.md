@@ -22,6 +22,9 @@
   folder in no git repository is used as it is. The worktree does not become the next chat's
   folder, and the chat stays in its project. Needs an IDE worker with `shell::worktree::create` and
   a harness whose chat settings have `worktrees`.
+- **New chat in this folder.** The menu of the folder row in a chat's side panel opens a new, unsent
+  chat that works in the same folder, also when that is a worktree. It gets no worktree of its own,
+  and neither does the chat that carries on after another agent profile is picked.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it

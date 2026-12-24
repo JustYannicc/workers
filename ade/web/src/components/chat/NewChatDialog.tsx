@@ -44,6 +44,8 @@ export interface NewChatDraft {
   /** "No project" was picked: the chat starts without a folder, and the
       last-used one is not filled in behind it. */
   noProject?: boolean
+  /** It goes on in `workingDir` as it is, and gets no worktree of its own. */
+  keepFolder?: boolean
   /** The Directory agent profile to freeze onto the chat, if one is chosen. */
   agentProfile?: AgentProfileSnapshot
   systemPrompt: SystemPromptState
