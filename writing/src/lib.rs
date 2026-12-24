@@ -1,5 +1,7 @@
 //! Short texts, written by one small model, for every worker.
 pub mod ask;
+pub mod check;
+pub mod check_prompt;
 pub mod config;
 pub mod configuration;
 pub mod draft;

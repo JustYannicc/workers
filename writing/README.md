@@ -1,6 +1,6 @@
 # writing
 
-One small model writes the short texts of a whole iii project: a title for any text, and drafts such as a commit message or an email, in your style. Any worker can ask for one, without a conversation and without choosing a model, and can add kinds of text of its own. A draft is only returned; sending it stays your decision.
+One small model writes the short texts of a whole iii project: a title for any text, and drafts such as a commit message or an email, in your style. It also checks whether an agent has reached a goal. Any worker can ask for one, without a conversation and without choosing a model, and can add kinds of text of its own. A draft is only returned; sending it stays your decision.
 
 ## Install
 
@@ -34,6 +34,7 @@ iii call writing::draft kind=greeting instructions="Two warm sentences to a new 
 |---|---|---|
 | `writing::title` | `{ kind, text, scope?, previous_title? }` | Writes a title: one line of at most 60 characters, never empty. Returns `{ title, model, usage? }` |
 | `writing::draft` | `{ kind, text, scope?, instructions?, previous?, change? }` | Writes a draft of a text of this kind. Returns `{ text, model, usage? }` |
+| `writing::check` | `{ goal, text, scope? }` | Checks whether the end of an agent's turn shows that a goal is met. Returns `{ met, reason, model, usage? }` |
 | `writing::kinds` | `{}` | Lists the kinds of text: `{ kinds: [{ id, label, worker, running, settings }], complete }` |
 | `writing::on-config-change` | the `configuration::on-updated` event | Internal: reads the settings again |
 
@@ -54,6 +55,30 @@ With `previous_title`, the title a conversation has now, `text` is that conversa
 `kind` says what to write, as the id of a kind. A kind that no running worker brings is refused with `writing/unknown_kind`, unless the call has `instructions` that say what to write. `text` is the material, such as a diff, notes or a conversation; over the limit of the kind, 60,000 characters when it names none, it keeps its start and its end. `instructions` are extra rules for this one call.
 
 `previous` is a draft to change. `change` says how: `shorter`, or `again` for another version. Without `change`, the draft is changed to follow `instructions`.
+
+### Checks
+
+`goal` is what a person wants to reach, in their own words, and `text` the end of what an agent wrote in its last turn. The answer says whether that text shows the goal is met:
+
+```bash
+iii call writing::check goal="All tests of the parser pass" text="I fixed the two broken cases. cargo test: 41 passed, 1 failed (empty_input)"
+```
+
+```json
+{ "met": false, "reason": "The test empty_input still fails.", "model": "openai-codex::codex/gpt-6-luna" }
+```
+
+| `met` | Meaning | `reason` |
+|---|---|---|
+| `true` | The text shows that every part of the goal is reached | What shows it |
+| `false` | Something is still missing | What is missing, so that the agent can go on with it |
+| `null` | The model can't tell from the text, for example because the agent only claims to be done | What the text would have to show |
+
+`reason` is one line of at most 200 characters, never empty. Of a text over 8,000 characters only the end is read; a goal over 8,000 characters keeps its start and its end.
+
+The model judges the text alone. It runs nothing and opens no file, so an agent that makes up an output can still pass. Only `met: true` means met: an error or `null` never does. An answer with anything around the verdict is not read, but asked for again.
+
+Your style, instructions, templates and the settings of kinds don't apply to a check. `model`, `thinking` and `fallback_models` do, and the `model` and `thinking` of a scope. Unlike in the other functions, a field that doesn't exist is refused.
 
 ### Add a kind of text
 
@@ -83,8 +108,8 @@ The error's `code` says what to do:
 | Code | Meaning | What to do |
 |---|---|---|
 | `writing/no_model` | Nothing could write now: no model is set up, a provider is down, a limit is used up, it took too long, every model ran out of output tokens, or the engine didn't list the kinds | Try again later, a limited number of times |
-| `writing/bad_answer` | A model answered twice, without a usable text | Keep your own title, or let the person write |
-| `writing/invalid_request` | `text` is empty, `kind` is malformed, or `change` comes without `previous` | Fix the call |
+| `writing/bad_answer` | A model answered twice, without a usable text or verdict | Keep your own title, let the person write, or take the goal as not checked |
+| `writing/invalid_request` | `text` or `goal` is empty, `kind` is malformed, `change` comes without `previous`, or `writing::check` got a field it doesn't know | Fix the call |
 | `writing/unknown_kind` | `writing::draft` only: no running worker brings this kind, and the call has no `instructions` | Start the worker that brings it, or send `instructions` |
 
 While the worker is stopped, the engine answers `function_not_found`. Treat it like `writing/no_model`.
@@ -134,7 +159,7 @@ scopes:
 
 ## Privacy
 
-The text goes to the provider of each model that is asked, through `llm-router`, and to no provider outside `model` and `fallback_models`. This worker keeps it out of its own logs, errors and traces. It can't do that for the others: the worker that calls it, `llm-router` and the provider's worker record their calls in traces with the text, unless they run with `III_DISABLE_TRACE_PAYLOADS=1`.
+The text, and the goal of a check, go to the provider of each model that is asked, through `llm-router`, and to no provider outside `model` and `fallback_models`. This worker keeps them out of its own logs, errors and traces. It can't do that for the others: the worker that calls it, `llm-router` and the provider's worker record their calls in traces with the text, unless they run with `III_DISABLE_TRACE_PAYLOADS=1`.
 
 ## Tests
 

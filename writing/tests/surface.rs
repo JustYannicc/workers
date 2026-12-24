@@ -1,5 +1,6 @@
 //! What other workers see of this one.
 use serde_json::json;
+use writing::check::{CheckRequest, CheckResponse};
 use writing::draft::{DraftRequest, DraftResponse};
 use writing::title::{TitleRequest, TitleResponse};
 use writing::{WritingConfig, configuration};
@@ -10,7 +11,12 @@ async fn every_public_function_has_a_title() {
         writing::register(&iii, configuration::new_cell(WritingConfig::default()));
     })
     .await;
-    for id in ["writing::title", "writing::draft", "writing::kinds"] {
+    for id in [
+        "writing::title",
+        "writing::draft",
+        "writing::check",
+        "writing::kinds",
+    ] {
         assert!(functions.contains_key(id), "{functions:?}");
     }
     assert_eq!(iii_function_titles::problems(&functions), [""; 0]);
@@ -27,4 +33,17 @@ fn the_contract_other_workers_build_against() {
     assert_eq!(request["required"], json!(["kind", "text"]));
     let response = serde_json::to_value(schemars::schema_for!(DraftResponse)).unwrap();
     assert_eq!(response["required"], json!(["model", "text"]));
+
+    let request = serde_json::to_value(schemars::schema_for!(CheckRequest)).unwrap();
+    assert_eq!(request["required"], json!(["goal", "text"]));
+    assert_eq!(request["additionalProperties"], json!(false));
+    // The engine's own field is accepted, but no caller should send it.
+    assert!(request["properties"].get("_caller_worker_id").is_none());
+    let response = serde_json::to_value(schemars::schema_for!(CheckResponse)).unwrap();
+    assert_eq!(response["required"], json!(["model", "reason"]));
+    // Prevents a caller that takes "can't tell" for a broken answer.
+    assert_eq!(
+        response["properties"]["met"]["type"],
+        json!(["boolean", "null"])
+    );
 }

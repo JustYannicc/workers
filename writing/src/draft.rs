@@ -141,7 +141,7 @@ pub async fn write(
     let read = |answer: &str| read_draft(answer, rules.max_chars);
     let written = ask::write(router, &rules, &config.fallback_models, &ask, read, now_ms).await?;
     Ok(DraftResponse {
-        text: written.text,
+        text: written.answer,
         model: written.model,
         usage: written.usage,
     })
