@@ -21,6 +21,10 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   way and fails the turn: `options::set` alone sets it. An older client's exact
   effort comes as `reasoning_effort`; other turns without `model_options` run as
   before.
+- **Models an agent gets later show without a chat.** Who reads the models of a
+  ready agent whose lists are older than ten minutes gets the known ones at
+  once, and the agent is asked again behind it. Only an agent that can delete
+  the session such a look opens; the others tell theirs with the next chat.
 - **Every effort level an agent lists.** `reasoning_efforts` and the default
   level of `acp-<agent>::harness::models` have each level with the agent's own
   words and in its order, such as Codex's `max`, `ultra` and `persistent`; only
