@@ -66,6 +66,12 @@ describe('searchSlash', () => {
     ]
     expect(found('c', entries)).toEqual(['/compact', '/clear'])
     expect(found('', entries)).toEqual(['/compact', '/clear'])
+    // Typed in full, no other row gets its Enter.
+    const other = list(['/skill:docs', 'Write clear docs'])
+    expect(found('clear', [...other, ...entries])).toEqual([
+      '/clear',
+      '/skill:docs',
+    ])
   })
 
   it('keeps the order of the list for no word', () => {

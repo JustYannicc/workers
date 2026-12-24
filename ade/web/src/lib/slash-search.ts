@@ -15,6 +15,8 @@ import type { SlashCommand } from '@/lib/slash-commands'
 /** What a skill's entry starts with. */
 export const SKILL_PREFIX = '/skill:'
 
+/** The whole name, or that without its accents. */
+const EXACT = 1
 /** Scores from here on are not of the name; every spelling of one is below. */
 const IN_DESCRIPTION = 100_000
 
@@ -71,18 +73,23 @@ export function searchSlash(
   entries: readonly SlashCommand[],
 ): SlashCommand[] {
   const typed = query.trim().normalize('NFC').toLowerCase()
-  const found = typed ? ranked(typed, entries) : entries
-  // One that can't run now never takes the Enter of one that can.
-  return [
-    ...found.filter((entry) => !entry.disabled),
-    ...found.filter((entry) => entry.disabled),
-  ]
+  const hits = typed
+    ? ranked(typed, entries)
+    : entries.map((entry) => ({ entry, found: IN_DESCRIPTION }))
+  // One that can't run now never takes the Enter of one that can, unless it
+  // is the one typed in full: then nothing else may take it.
+  const last = ({ entry, found }: Hit) => entry.disabled && found > EXACT
+  return [...hits.filter((hit) => !last(hit)), ...hits.filter(last)].map(
+    ({ entry }) => entry,
+  )
 }
 
-function ranked(
-  typed: string,
-  entries: readonly SlashCommand[],
-): SlashCommand[] {
+interface Hit {
+  entry: SlashCommand
+  found: number
+}
+
+function ranked(typed: string, entries: readonly SlashCommand[]): Hit[] {
   return entries
     .flatMap((entry) => {
       const found = score(entry, typed)
@@ -96,5 +103,4 @@ function ranked(
           ? a.entry.command.length - b.entry.command.length
           : 0),
     )
-    .map(({ entry }) => entry)
 }

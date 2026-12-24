@@ -45,40 +45,64 @@ export function armFreshSession(conversationId: string): void {
   put(conversationId, { ...of(conversationId), armed: true, unsure: undefined })
 }
 
-/** Uses it up, or takes it back. True when the chat was waiting for one. */
-export function takeFreshSession(conversationId: string): boolean {
-  const { armed, unsure, sent } = of(conversationId)
-  if (armed) {
-    put(conversationId, { armed: false, sent: without(sent, unsure) })
-  }
-  return armed
+/** One that was taken, to give back when nothing went out. */
+export interface TakenFreshSession {
+  unsure?: string
 }
 
-/** The message `messageId` goes out and starts one. */
+/** Uses it up, or takes it back. Null when the chat was not waiting for one. */
+export function takeFreshSession(
+  conversationId: string,
+): TakenFreshSession | null {
+  const { armed, unsure, sent } = of(conversationId)
+  if (!armed) return null
+  put(conversationId, { armed: false, sent })
+  return { unsure }
+}
+
+/** Nothing went out with `taken`: the chat waits for the next message again. */
+export function returnFreshSession(
+  conversationId: string,
+  taken: TakenFreshSession,
+): void {
+  const { armed, unsure, sent } = of(conversationId)
+  // The message it was armed again for has arrived meanwhile.
+  if (taken.unsure && !sent.has(taken.unsure)) return
+  put(conversationId, {
+    armed: true,
+    unsure: armed ? unsure : taken.unsure,
+    sent,
+  })
+}
+
+/** The message `messageId` goes out and starts the one that was `taken`. */
 export function freshSessionSent(
   conversationId: string,
   messageId: string,
+  taken: TakenFreshSession = {},
 ): void {
   const fresh = of(conversationId)
-  put(conversationId, { ...fresh, sent: new Set([...fresh.sent, messageId]) })
+  const sent = without(fresh.sent, taken.unsure)
+  put(conversationId, { ...fresh, sent: sent.add(messageId) })
 }
 
 /**
  * The message `messageId` came back: if it was to start one, the next message
- * does. `unsure`: it may have arrived all the same.
+ * does, and the answer is true. `unsure`: it may have arrived all the same.
  */
 export function freshSessionBack(
   conversationId: string,
   messageId: string,
   unsure = false,
-): void {
+): boolean {
   const { sent } = of(conversationId)
-  if (!sent.has(messageId)) return
+  if (!sent.has(messageId)) return false
   put(conversationId, {
     armed: true,
     unsure: unsure ? messageId : undefined,
     sent: unsure ? sent : without(sent, messageId),
   })
+  return true
 }
 
 /** Whether a fresh session is on its way whose line the chat doesn't show. */
@@ -106,6 +130,10 @@ export function settleFreshSessions(
       sent: without(sent, id),
     })
   }
+}
+
+export function resetFreshSessionsForTests(): void {
+  chats.clear()
 }
 
 /** What the agent may know: the messages since the last fresh session. */

@@ -5,6 +5,8 @@ import {
   freshSessionBack,
   freshSessionOnItsWay,
   freshSessionSent,
+  resetFreshSessionsForTests,
+  returnFreshSession,
   settleFreshSessions,
   takeFreshSession,
 } from './fresh-session'
@@ -12,10 +14,7 @@ import {
 const row = (id: string, role: 'user' | 'assistant' | 'system'): Message =>
   ({ id, role, content: '', createdAt: 0 }) as Message
 
-afterEach(() => {
-  takeFreshSession('c')
-  settleFreshSessions('c', [row('m_fresh', 'system')])
-})
+afterEach(resetFreshSessionsForTests)
 
 it('is on its way until the chat shows the line, or an answer', () => {
   for (const shown of [
@@ -33,10 +32,10 @@ it('is on its way until the chat shows the line, or an answer', () => {
 it('comes back with its own message only', () => {
   freshSessionSent('c', 'm')
   freshSessionBack('c', 'other')
-  expect(takeFreshSession('c')).toBe(false)
+  expect(takeFreshSession('c')).toBeNull()
   freshSessionBack('c', 'm')
   expect(freshSessionOnItsWay('c')).toBe(false)
-  expect(takeFreshSession('c')).toBe(true)
+  expect(takeFreshSession('c')).not.toBeNull()
 })
 
 // Prevents: a second fresh session after a lost answer, which ends the one
@@ -45,7 +44,7 @@ it('is let go of when a message that seemed lost shows up', () => {
   freshSessionSent('c', 'm')
   freshSessionBack('c', 'm', true)
   settleFreshSessions('c', [row('m_fresh', 'system'), row('m', 'user')])
-  expect(takeFreshSession('c')).toBe(false)
+  expect(takeFreshSession('c')).toBeNull()
 })
 
 it('stays when the person asked for another one meanwhile', () => {
@@ -53,5 +52,25 @@ it('stays when the person asked for another one meanwhile', () => {
   freshSessionBack('c', 'm', true)
   armFreshSession('c')
   settleFreshSessions('c', [row('m_fresh', 'system')])
-  expect(takeFreshSession('c')).toBe(true)
+  expect(takeFreshSession('c')).not.toBeNull()
+})
+
+// Prevents: a second fresh session, because the send in between was turned away
+// and the chat forgot which message it was waiting for.
+it('is not given back for a message that has arrived meanwhile', () => {
+  freshSessionSent('c', 'm')
+  freshSessionBack('c', 'm', true)
+  const taken = takeFreshSession('c')
+  if (!taken) throw new Error('not armed')
+  returnFreshSession('c', taken)
+  settleFreshSessions('c', [row('m_fresh', 'system')])
+  expect(takeFreshSession('c')).toBeNull()
+
+  freshSessionSent('c', 'm')
+  freshSessionBack('c', 'm', true)
+  const again = takeFreshSession('c')
+  if (!again) throw new Error('not armed')
+  settleFreshSessions('c', [row('m_fresh', 'system')])
+  returnFreshSession('c', again)
+  expect(takeFreshSession('c')).toBeNull()
 })

@@ -152,8 +152,10 @@ import {
   freshSessionBack,
   freshSessionOnItsWay,
   freshSessionSent,
+  returnFreshSession,
   saidSinceFresh,
   settleFreshSessions,
+  type TakenFreshSession,
   takeFreshSession,
   useFreshSessionArmed,
 } from '@/lib/fresh-session'
@@ -1296,7 +1298,7 @@ export function ChatView({
   // The send path is defined further down (it needs the turn machinery);
   // queued edits reach it through this ref.
   const sendQueuedEditRef = useRef<
-    (payload: QueuedEditPayload, reason: KeptReason) => void
+    (payload: QueuedEditPayload, reason: KeptReason, id: string) => void
   >(() => {})
   const conversationIdRef = useRef(conversation.id)
   conversationIdRef.current = conversation.id
@@ -1348,12 +1350,16 @@ export function ChatView({
   // Every way out of the queue goes through here: a message that was to
   // start a fresh session leaves that to the next one.
   const unqueue = backend.removeQueued
+  // Those that were to start one, until they are sent again.
+  const startedFreshRef = useRef(new Set<string>())
   const removeQueued = useMemo(
     () =>
       unqueue &&
       (async (conversationId: string, id: string) => {
         const removed = await unqueue(conversationId, id)
-        if (removed) freshSessionBack(conversationId, id)
+        if (removed && freshSessionBack(conversationId, id)) {
+          startedFreshRef.current.add(id)
+        }
         return removed
       }),
     [unqueue],
@@ -1365,9 +1371,13 @@ export function ChatView({
     queuedDraftsRef,
     setQueuedDrafts,
     send: useCallback(
-      (payload: QueuedEditPayload, reason: KeptReason) =>
-        sendQueuedEditRef.current(payload, reason),
+      (payload: QueuedEditPayload, reason: KeptReason, id: string) =>
+        sendQueuedEditRef.current(payload, reason, id),
       [],
+    ),
+    onUnsure: useCallback(
+      (id: string) => void freshSessionBack(conversation.id, id, true),
+      [conversation.id],
     ),
     canSend: useCallback(() => !submitBlockedRef.current, []),
     keepAsDraft: keepQueuedAsDraft,
@@ -2784,8 +2794,8 @@ export function ChatView({
   const sendMessage = useCallback(
     async (
       payload: ComposerSubmitPayload,
-      /** Whether it starts a fresh session, and whether it went out. */
-      fresh: { starts: boolean; sent: boolean },
+      /** The fresh session it starts, and whether it went out. */
+      fresh: { taken: TakenFreshSession | null; sent: boolean },
     ) => {
       if (submitBlockedRef.current) {
         await composerCleared()
@@ -2989,7 +2999,9 @@ export function ChatView({
       // there already.
       const goesOut = () => {
         fresh.sent = true
-        if (fresh.starts) freshSessionSent(conversationId, userMsg.id)
+        if (fresh.taken) {
+          freshSessionSent(conversationId, userMsg.id, fresh.taken)
+        }
       }
       const notSent = async (notice: string) => {
         const arrived = await backend.hasMessage?.(sessionId, userMsg.id)
@@ -3296,7 +3308,7 @@ export function ChatView({
           ? await expandSlashInvocations(
               trimmed,
               // A fresh session has not read any yet.
-              fresh.starts || freshSessionOnItsWay(conversationId)
+              fresh.taken || freshSessionOnItsWay(conversationId)
                 ? undefined
                 : loadedSkillIds(messagesRef.current),
             )
@@ -3353,7 +3365,7 @@ export function ChatView({
               workingDir: workingDirForSend,
               approvalGateAvailable: approvalEnabled,
               ...(sideLocked ? { sideChatLocked: true } : {}),
-              ...(fresh.starts ? { freshSession: true } : {}),
+              ...(fresh.taken ? { freshSession: true } : {}),
               ...(attachedBlocks && attachedBlocks.length > 0
                 ? { attachedBlocks }
                 : {}),
@@ -3427,7 +3439,7 @@ export function ChatView({
             workingDir: workingDirForSend,
             approvalGateAvailable: approvalEnabled,
             ...(sideLocked ? { sideChatLocked: true } : {}),
-            ...(fresh.starts ? { freshSession: true } : {}),
+            ...(fresh.taken ? { freshSession: true } : {}),
             approvalSessionMatcher,
             approvalEventsExternallyManaged: true,
             onSendFailed: (error) =>
@@ -3802,12 +3814,19 @@ export function ChatView({
 
   // The fresh session is taken as the message is sent, not once its files are
   // up: `/clear` typed meanwhile is for the next one. A message turned away
-  // on its way leaves it to the next.
+  // on its way leaves it to the next. `mayStart` is false for one that
+  // waited in the queue before `/clear`, and only goes back there.
   const submit = useCallback(
-    async (payload: ComposerSubmitPayload) => {
+    async (payload: ComposerSubmitPayload, mayStart = true) => {
       const conversationId = conversation.id
-      const fresh = { starts: takeFreshSession(conversationId), sent: false }
-      if (fresh.starts && cannotClearRef.current) {
+      const compacts =
+        harnessSendRef.current.compact &&
+        parseCompactCommand(payload.text) !== null
+      const fresh = {
+        taken: mayStart && !compacts ? takeFreshSession(conversationId) : null,
+        sent: false,
+      }
+      if (fresh.taken && cannotClearRef.current) {
         // The chat moved to a harness that can't since.
         await composerCleared()
         restoreDraft(payload)
@@ -3823,7 +3842,9 @@ export function ChatView({
       try {
         await sendMessage(payload, fresh)
       } finally {
-        if (fresh.starts && !fresh.sent) armFreshSession(conversationId)
+        if (fresh.taken && !fresh.sent) {
+          returnFreshSession(conversationId, fresh.taken)
+        }
       }
     },
     [sendMessage, conversation.id, restoreDraft, onAppendMessage],
@@ -3836,10 +3857,10 @@ export function ChatView({
   const sideQuote = side?.quote ?? null
   const onQuoteSent = side?.onQuoteSent
   const submitWithQuote = useCallback(
-    async (payload: ComposerSubmitPayload) => {
+    async (payload: ComposerSubmitPayload, mayStart = true) => {
       const command = runChatCommandRef.current(payload)
       if (command) return command
-      if (!sideQuote) return submit(payload)
+      if (!sideQuote) return submit(payload, mayStart)
       const prefix = sideChatQuote(sideQuote.text, sideQuote.full)
       sendingQuoteRef.current = {
         prefix,
@@ -3847,11 +3868,14 @@ export function ChatView({
       }
       try {
         // The chips' places were measured in the question alone.
-        await submit({
-          ...payload,
-          text: prefix + payload.text,
-          attachments: shiftOffsets(payload.attachments, prefix.length),
-        })
+        await submit(
+          {
+            ...payload,
+            text: prefix + payload.text,
+            attachments: shiftOffsets(payload.attachments, prefix.length),
+          },
+          mayStart,
+        )
       } finally {
         // Blocked, turned away or failed before it went out: the quote stays.
         sendingQuoteRef.current = null
@@ -3868,8 +3892,11 @@ export function ChatView({
   // chat's pending quote stays for the next deliberate send.
   const resendOriginal = useMemo(() => withScreenWakeLock(submit), [submit])
   // Editing a queued message (`useQueuedEdits`) sends through here.
-  sendQueuedEditRef.current = (payload, reason) =>
-    void (reason === 'original' ? resendOriginal : handleSubmit)(payload)
+  sendQueuedEditRef.current = (payload, reason, id) =>
+    void (reason === 'original' ? resendOriginal : handleSubmit)(
+      payload,
+      startedFreshRef.current.delete(id),
+    )
   // How the side panel hands this chat's agent an instruction: sent now, or
   // put in this chat's draft (the composer remounts to pick it up). The
   // composer buses are global, so neither goes through them.
@@ -5596,16 +5623,21 @@ export function ChatView({
                 sessionId={conversation.id}
                 compact={side?.compact}
                 header={
-                  side?.quote ? (
-                    <QuoteChip
-                      quote={side.quote}
-                      onRemove={side.onRemoveQuote}
-                      compact={side.compact}
-                    />
-                  ) : startsFreshNext ? (
-                    <FreshSessionBanner
-                      onUndo={() => void takeFreshSession(conversation.id)}
-                    />
+                  startsFreshNext || side?.quote ? (
+                    <>
+                      {startsFreshNext ? (
+                        <FreshSessionBanner
+                          onUndo={() => void takeFreshSession(conversation.id)}
+                        />
+                      ) : null}
+                      {side?.quote ? (
+                        <QuoteChip
+                          quote={side.quote}
+                          onRemove={side.onRemoveQuote}
+                          compact={side.compact}
+                        />
+                      ) : null}
+                    </>
                   ) : undefined
                 }
                 inputLabel={side?.placeholder}

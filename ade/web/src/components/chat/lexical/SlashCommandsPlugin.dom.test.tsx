@@ -324,3 +324,26 @@ it('names the highlighted row to a screen reader', async () => {
   const active = editable?.getAttribute('aria-activedescendant')
   expect(document.getElementById(active ?? '')?.textContent).toContain('review')
 })
+
+// Prevents: a menu that waits for the commands of the harness the chat has left.
+it("reads the new harness's commands when it changes under the open menu", async () => {
+  answers = {
+    [SKILLS]: () => skills('review'),
+    [COMMANDS]: () => commands('init'),
+  }
+  await open('/', 'acp-before')
+  answers[COMMANDS] = () => commands('login')
+  await act(async () =>
+    root.render(
+      <LexicalShell
+        clearToken={0}
+        onChange={() => {}}
+        onSubmit={() => {}}
+        slashCompact={false}
+        slashHarness="acp-after"
+      />,
+    ),
+  )
+  await settle()
+  expect(rows()).toEqual(['login', 'review'])
+})
