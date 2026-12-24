@@ -509,7 +509,8 @@ async fn build_grant_allow_payload(
             namespace = ?record.namespace,
             implicit_namespace = ?record.implicit_namespace,
             requested = ?req.access_duration,
-            "filesystem grant for a call held in another namespace lasts one call"
+            granted = ?duration,
+            "filesystem access is granted for less than asked"
         );
     }
 
@@ -541,9 +542,12 @@ fn folder_grant_duration(
     requested: Option<AccessDuration>,
 ) -> AccessDuration {
     if record.namespace.is_some() && record.namespace != record.implicit_namespace {
-        AccessDuration::Once
-    } else {
-        requested.unwrap_or(AccessDuration::Once)
+        return AccessDuration::Once;
+    }
+    let too_wide = record.access_request.as_ref().is_some_and(|r| r.too_wide);
+    match requested.unwrap_or(AccessDuration::Once) {
+        AccessDuration::Always if too_wide => AccessDuration::Session,
+        duration => duration,
     }
 }
 
@@ -680,6 +684,7 @@ mod tests {
                 requested_root: "/private/tmp".into(),
                 attempted_path: "/private/tmp".into(),
                 error_code: "S215".into(),
+                too_wide: false,
             }),
             approved: false,
         }
@@ -720,6 +725,17 @@ mod tests {
             assert!(!allow_lacks_namespace_echo(&own, Some("laptop")));
             assert!(!allow_lacks_namespace_echo(&own, Some("default")));
         }
+    }
+
+    #[test]
+    fn a_folder_that_is_too_wide_is_never_always_allowed() {
+        use AccessDuration::{Always, Once, Session};
+        let mut record = filesystem_replacement();
+        assert_eq!(folder_grant_duration(&record, Some(Always)), Always);
+        record.access_request.as_mut().unwrap().too_wide = true;
+        assert_eq!(folder_grant_duration(&record, Some(Always)), Session);
+        assert_eq!(folder_grant_duration(&record, Some(Session)), Session);
+        assert_eq!(folder_grant_duration(&record, None), Once);
     }
 
     #[test]
@@ -1342,6 +1358,7 @@ mod tests {
                 requested_root: requested_root.to_string(),
                 attempted_path: format!("{requested_root}/x"),
                 error_code: "S215".to_string(),
+                too_wide: false,
             }),
             approved: false,
         };

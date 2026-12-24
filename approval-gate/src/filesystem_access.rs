@@ -7,6 +7,9 @@
 //! guard); steps 5-8 need state + harness RPCs and live in
 //! `functions/filesystem_access_watch.rs`.
 
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
 use crate::types::{AccessRequest, HookInput, HookResult};
 
 /// The jail-scope rejection codes a `filesystem_access_request` can ride on.
@@ -25,6 +28,36 @@ struct RawFilesystemAccessRequest {
     attempted_path: String,
     #[serde(default)]
     error_code: Option<String>,
+}
+
+/// Where a system puts its disks, and how far below their roots lie.
+const DISKS: [(&str, usize); 4] = [
+    ("/Volumes", 1),
+    ("/mnt", 1),
+    ("/media", 2),
+    ("/run/media", 2),
+];
+
+/// Whether `folder` holds nearly everything: a disk's root, `home` or a folder
+/// above it.
+fn too_wide(folder: &Path, home: Option<&Path>) -> bool {
+    folder.parent().is_none()
+        || home.is_some_and(|home| home.starts_with(folder))
+        || DISKS.iter().any(|(disks, depth)| {
+            folder
+                .strip_prefix(disks)
+                .is_ok_and(|below| below.components().count() <= *depth)
+        })
+}
+
+/// This user's home folder, resolved as `ide` resolves the folder it names.
+fn home() -> Option<&'static Path> {
+    static HOME: OnceLock<Option<PathBuf>> = OnceLock::new();
+    HOME.get_or_init(|| {
+        let home = PathBuf::from(std::env::var_os("HOME").filter(|home| !home.is_empty())?);
+        Some(std::fs::canonicalize(&home).unwrap_or(home))
+    })
+    .as_deref()
 }
 
 /// `rfind("filesystem_access_request=")` then JSON-parse from just after `=` to
@@ -47,6 +80,8 @@ fn parse_tail(message: &str, error_code: Option<&str>) -> Option<AccessRequest> 
         return None;
     }
     Some(AccessRequest {
+        // Before the folder moves into the record.
+        too_wide: too_wide(Path::new(&raw.requested_root), home()),
         requested_root: raw.requested_root,
         attempted_path: raw.attempted_path,
         error_code: error_code.to_string(),
@@ -133,6 +168,36 @@ pub fn extract_hint(input: &HookInput) -> HintOutcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Prevents: "always" being offered for a folder that holds nearly all a
+    // person has, or withheld for an ordinary project folder.
+    #[test]
+    fn a_disk_the_home_folder_and_what_is_above_it_are_too_wide() {
+        let home = Some(Path::new("/Users/ada"));
+        for wide in [
+            "/",
+            "/Users",
+            "/Users/ada",
+            "/Volumes",
+            "/Volumes/Backup",
+            "/mnt/data",
+            "/media/ada/stick",
+            "/run/media/ada/stick",
+        ] {
+            assert!(too_wide(Path::new(wide), home), "{wide}");
+        }
+        for fine in [
+            "/Users/ada/code",
+            "/Users/ada/code/app",
+            "/Volumes/Backup/code",
+            "/mnt/data/code",
+            "/media/ada/stick/code",
+            "/srv/app",
+        ] {
+            assert!(!too_wide(Path::new(fine), home), "{fine}");
+        }
+        assert!(!too_wide(Path::new("/Users/ada"), None));
+    }
     use crate::types::HookCall;
     use serde_json::{Value, json};
 

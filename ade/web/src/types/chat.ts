@@ -304,6 +304,7 @@ export interface FunctionCallMessage extends BaseMessage {
     attemptedPath?: string
     errorCode?: string
     onceOnly?: boolean
+    tooWide?: boolean
   }
   /**
    * A placeholder from a paged transcript read: the call's arguments and
@@ -574,6 +575,7 @@ export interface MessagePatch {
     attemptedPath?: string
     errorCode?: string
     onceOnly?: boolean
+    tooWide?: boolean
   }
   /** SystemMessage variant. */
   tone?: 'info' | 'warn' | 'error'

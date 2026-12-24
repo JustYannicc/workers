@@ -162,6 +162,10 @@ pub struct AccessRequest {
     /// The jail-scope rejection code that produced this hint (`S215`,
     /// `S220`, `C215`, `C220`).
     pub error_code: String,
+    /// The folder is a disk's root, the home folder or one above it: too much
+    /// to allow in every session, so `always` holds for this session only.
+    #[serde(default)]
+    pub too_wide: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -744,6 +748,7 @@ mod tests {
                 requested_root: "/a/b".into(),
                 attempted_path: "/a/b/x".into(),
                 error_code: "S215".into(),
+                too_wide: false,
             }),
             approved: false,
         };

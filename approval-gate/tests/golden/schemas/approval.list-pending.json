@@ -59,6 +59,11 @@
           "requested_root": {
             "description": "Canonical root a grant should target (existing directory, or nearest existing ancestor directory of the offending path).",
             "type": "string"
+          },
+          "too_wide": {
+            "default": false,
+            "description": "The folder is a disk's root, the home folder or one above it: too much to allow in every session, so `always` holds for this session only.",
+            "type": "boolean"
           }
         },
         "required": [

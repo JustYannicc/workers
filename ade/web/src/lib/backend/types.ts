@@ -44,6 +44,7 @@ export type StreamEvent =
         attemptedPath?: string
         errorCode?: string
         onceOnly?: boolean
+        tooWide?: boolean
       }
     }
   | {

@@ -1070,6 +1070,7 @@ export function FunctionCallCard({
           workingDir={workingDir}
           namespace={message.namespace}
           onceOnly={filesystemAccess.onceOnly}
+          tooWide={filesystemAccess.tooWide}
           onResolve={(action) => onResolveFilesystemAccess?.(action)}
           onManage={onManageFilesystemAccess}
           disabled={!onResolveFilesystemAccess}

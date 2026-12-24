@@ -116,6 +116,8 @@ export interface PendingApprovalRecord {
     requested_root: string
     attempted_path: string
     error_code: string
+    /** Too much to allow in every session: a disk, the home folder or above. */
+    too_wide?: boolean
   }
 }
 

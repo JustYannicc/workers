@@ -68,6 +68,7 @@ export function translateTurnSource(event: TurnSourceEvent): StreamEvent[] {
                   requestedRoot: accessRequest.requested_root,
                   attemptedPath: accessRequest.attempted_path,
                   errorCode: accessRequest.error_code,
+                  ...(accessRequest.too_wide ? { tooWide: true } : {}),
                   // The gate gives a call in another namespace one call only.
                   ...(record.namespace &&
                   record.namespace !== record.implicit_namespace

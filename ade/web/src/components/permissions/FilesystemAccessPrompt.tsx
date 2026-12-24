@@ -14,6 +14,8 @@ interface FilesystemAccessPromptProps {
   namespace?: string
   /** The gate gives this call one call whatever is chosen: no session/always. */
   onceOnly?: boolean
+  /** A disk, the home folder or one above it: never for every session. */
+  tooWide?: boolean
   onResolve: (action: FilesystemAccessAction) => void | Promise<void>
   /** Footer link to the grants management dialog (§5). */
   onManage?: () => void
@@ -34,6 +36,7 @@ export function FilesystemAccessPrompt({
   workingDir,
   namespace,
   onceOnly,
+  tooWide,
   onResolve,
   onManage,
   disabled,
@@ -83,7 +86,9 @@ export function FilesystemAccessPrompt({
         <p className="font-mono text-meta text-ink-ghost">
           {onceOnly
             ? 'folder access for a call in another namespace lasts one call; the function resumes automatically.'
-            : 'choose how long to allow access; the function resumes automatically.'}
+            : tooWide
+              ? 'this folder holds too much to allow it in every chat. choose how long to allow access; the function resumes automatically.'
+              : 'choose how long to allow access; the function resumes automatically.'}
         </p>
         {workingDir ? (
           <p className="font-mono text-meta text-ink-ghost">
@@ -111,13 +116,15 @@ export function FilesystemAccessPrompt({
             >
               {submitting === 'session' ? 'allowing…' : 'allow this session'}
             </Button>
-            <Button
-              variant="secondary"
-              onClick={() => setConfirmOpen(true)}
-              disabled={disabled || !!submitting}
-            >
-              {submitting === 'always' ? 'allowing…' : 'always allow…'}
-            </Button>
+            {tooWide ? null : (
+              <Button
+                variant="secondary"
+                onClick={() => setConfirmOpen(true)}
+                disabled={disabled || !!submitting}
+              >
+                {submitting === 'always' ? 'allowing…' : 'always allow…'}
+              </Button>
+            )}
           </>
         )}
         <Button
@@ -151,7 +158,7 @@ export function FilesystemAccessPrompt({
         open={confirmOpen}
         onOpenChange={setConfirmOpen}
         title="Always allow this folder?"
-        description={`${requestedRoot} joins the folders every conversation can use. Allow it for this session instead if you only need it for this task.`}
+        description={`Every chat may use ${requestedRoot}, sub-agents included, until you take it back under “manage filesystem access”. Allow it for this session instead if you only need it for this task.`}
         confirmLabel="Always allow"
         tone="danger"
         onConfirm={() => {
