@@ -2679,7 +2679,9 @@ Under the lock, `switch_refused { reason, session_id, from, to }`:
   function, or a child report) can still fire; the first three are named.
   Harness versions before the rename sent `armed_wake`; consumers accept both.
 - `subagent_working`: a sub-agent of the chat is still working.
-- `agent_busy`: the old agent's worker answered busy.
+- `agent_busy`: the old agent's worker answered busy: its `reason` is `turn`,
+  `subagent`, `background`, `card` or `message`, and anything else reads as
+  `turn`.
 - `release_failed`: the release call failed or timed out. The old agent
   may already have ended its agent session for the chat; the chat is still
   in the old harness, and the switch can be tried again.

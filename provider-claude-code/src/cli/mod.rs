@@ -36,6 +36,7 @@ pub mod peer;
 pub mod permission;
 pub mod permit;
 pub mod proxy;
+pub mod release;
 pub mod rules;
 pub mod sess;
 pub mod settings;

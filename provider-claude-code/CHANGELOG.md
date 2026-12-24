@@ -4,6 +4,10 @@
 
 ### Added
 
+- **Claude Code can let go of a conversation**, so that its next turn starts a
+  new session: `claude-code::harness::release`, internal, for the harness. It
+  answers busy while a turn, a sub-agent, a background command, a card or a
+  waiting message still needs the session, and deletes nothing on disk.
 - **Files in a reply open on a click.** The note sessions get about iii asks
   for each file a reply names as a link to its absolute path, with the line,
   as `[retry.ts:47](/abs/path/retry.ts:47)`. The console opens that without

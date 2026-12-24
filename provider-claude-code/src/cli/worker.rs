@@ -899,6 +899,31 @@ fn register(worker: &Arc<Worker>) {
 
     let w = worker.clone();
     iii.register_function(
+        surface::RELEASE_ID,
+        typed(
+            RegisterFunction::new_async(move |payload: Value| {
+                let w = w.clone();
+                async move {
+                    let request: surface::ReleaseRequest = serde_json::from_value(payload)
+                        .map_err(|e| Error::Handler(format!("Not a release request: {e}")))?;
+                    // Never waits for the start's pick-up: the harness holds
+                    // the conversation's lock meanwhile.
+                    if !w.is_resumed() {
+                        let reason = surface::BusyReason::Turn;
+                        return Ok(surface::ReleaseResponse::Busy { reason });
+                    }
+                    w.on_release(&request.session_id)
+                        .await
+                        .map_err(Error::Handler)
+                }
+            }),
+            surface::RELEASE_ID,
+        )
+        .metadata(internal()),
+    );
+
+    let w = worker.clone();
+    iii.register_function(
         surface::ANSWER_ID,
         typed(
             RegisterFunction::new_async(move |payload: Value| {

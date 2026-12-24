@@ -545,6 +545,18 @@ async fn a_busy_agent_refuses_and_nothing_changes() {
             "subagent",
             "Fake still has a sub-agent working in the background. Wait for it to finish or stop it, then switch.",
         ),
+        (
+            "background",
+            "Fake still runs a command in the background. Wait for it to finish or stop it, then switch.",
+        ),
+        (
+            "card",
+            "Fake waits for your answer. Answer or dismiss it, then switch.",
+        ),
+        (
+            "message",
+            "A message for Fake still waits in this chat. Let it through or remove it, then switch.",
+        ),
     ] {
         stack.data.lock().unwrap().release = json!({"status":"busy","reason":reason});
         assert_eq!(

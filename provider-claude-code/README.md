@@ -288,6 +288,15 @@ What the Chat gets:
   their way are saved with the conversation, so a restart of the worker does
   not show them twice; one that cannot reach Claude Code any more (it started
   again, the worker stopped before typing it) is said in the Chat.
+- **Letting go.** `claude-code::harness::release { session_id }`, for the
+  harness, ends the conversation's background session between turns and forgets
+  which one it was: the next turn starts a new one, with none of what was said.
+  It answers `busy` with a `reason` (`turn`, `subagent`, `background`, `card`,
+  `message`) and changes nothing while something still needs the session, or
+  when Claude Code's daemon can't say. Nothing is deleted: the transcript stays,
+  and so does a session with a worktree of its own, in the daemon's list. The
+  folder, the account, the options and the sub-agents' conversations stay with
+  the conversation.
 - **Stop** presses Escape. Slash commands Claude Code runs from a prompt work
   from the Chat; a command that only opens a screen (such as `/status`) comes
   back as that screen's text.

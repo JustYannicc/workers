@@ -702,6 +702,41 @@ impl Sess {
         }
     }
 
+    /// The conversation goes on without its Claude Code session: the next
+    /// turn starts a new one. What is the conversation's own stays: its
+    /// folder and account, how it was launched (a turn that names no option
+    /// keeps it), what the harness still has to take, and the locks and queues
+    /// others may hold. Its sub-agents are over with the session: their
+    /// conversations stay in the Chat, and a restart no longer follows them.
+    pub fn start_over(&mut self) {
+        let mut next = Self::new(&self.session_id, &self.cwd);
+        next.account = self.account.take();
+        next.config_dir = self.config_dir.take();
+        next.launch = self.launch.take();
+        if let Some(launch) = next.launch.as_mut() {
+            launch.forget();
+        }
+        next.in_use = std::mem::take(&mut self.in_use);
+        next.children = std::mem::take(&mut self.children);
+        next.deleted_children = std::mem::take(&mut self.deleted_children);
+        next.left = std::mem::take(&mut self.left);
+        next.delegated = self.delegated;
+        next.named = std::mem::take(&mut self.named);
+        next.background = std::mem::take(&mut self.background);
+        next.due = std::mem::take(&mut self.due);
+        next.failed_relays = std::mem::take(&mut self.failed_relays);
+        next.launching = self.launching.clone();
+        next.retrying = self.retrying.clone();
+        next.switch = self.switch.clone();
+        next.last_switch = self.last_switch.take();
+        std::mem::swap(&mut next.typing, &mut self.typing);
+        std::mem::swap(&mut next.naming, &mut self.naming);
+        std::mem::swap(&mut next.chain, &mut self.chain);
+        next.last_activity = self.last_activity;
+        next.stopped_ms = self.stopped_ms;
+        *self = next;
+    }
+
     /// The name used in logs.
     pub fn label(&self) -> String {
         match (&self.parent, &self.agent_id, &self.bg) {

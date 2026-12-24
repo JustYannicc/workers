@@ -106,6 +106,24 @@ async fn call_release(
     }
 }
 
+/// Why an agent's worker keeps a chat, and what the person can do before they
+/// `then` do what they wanted.
+pub(crate) fn busy_words(agent: &str, reason: &str, then: &str) -> String {
+    match reason {
+        "subagent" => format!(
+            "{agent} still has a sub-agent working in the background. Wait for it to finish or stop it, then {then}."
+        ),
+        "background" => format!(
+            "{agent} still runs a command in the background. Wait for it to finish or stop it, then {then}."
+        ),
+        "card" => format!("{agent} waits for your answer. Answer or dismiss it, then {then}."),
+        "message" => format!(
+            "A message for {agent} still waits in this chat. Let it through or remove it, then {then}."
+        ),
+        _ => format!("{agent} is still finishing its last turn. Try again in a moment."),
+    }
+}
+
 /// Whether any sub-agent below `session_id`, at any depth, is working. A
 /// read-only child is its agent's own and does not count, but its children
 /// are still walked.
@@ -334,18 +352,10 @@ pub async fn handle(deps: &Deps, req: SwitchRequest) -> Result<SwitchResponse, H
     if releases {
         match call_release(deps, &release, id).await {
             Ok(Released::Released) => {}
-            Ok(Released::Busy(reason)) if reason == "subagent" => {
+            Ok(Released::Busy(reason)) => {
                 return Err(refuse(
                     "agent_busy",
-                    format!(
-                        "{from_name} still has a sub-agent working in the background. Wait for it to finish or stop it, then switch."
-                    ),
-                ));
-            }
-            Ok(Released::Busy(_)) => {
-                return Err(refuse(
-                    "agent_busy",
-                    format!("{from_name} is still finishing its last turn. Try again in a moment."),
+                    busy_words(from_name, &reason, "switch"),
                 ));
             }
             Err(detail) => {
