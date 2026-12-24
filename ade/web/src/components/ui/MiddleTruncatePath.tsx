@@ -36,6 +36,7 @@ export function MiddleTruncatePath({
   variant = 'inherit',
   title = path,
   keepMono = false,
+  cut = middleTruncatePath,
 }: {
   path: string
   className?: string
@@ -44,6 +45,8 @@ export function MiddleTruncatePath({
   title?: string
   /** Keep the monospace face where a surface sets prose in its UI face. */
   keepMono?: boolean
+  /** How it is shortened; `middleTruncateName` for a name that is no path. */
+  cut?: typeof middleTruncatePath
 }) {
   const ref = useRef<HTMLSpanElement>(null)
   const [shown, setShown] = useState(path)
@@ -60,14 +63,14 @@ export function MiddleTruncatePath({
       }
       const measure = measurer(el)
       // Half a pixel of slack: canvas and layout round differently.
-      setShown(middleTruncatePath(path, (text) => measure(text) <= width + 0.5))
+      setShown(cut(path, (text) => measure(text) <= width + 0.5))
     }
     fit()
     if (typeof ResizeObserver === 'undefined') return
     const observer = new ResizeObserver(fit)
     observer.observe(el)
     return () => observer.disconnect()
-  }, [path])
+  }, [path, cut])
 
   return (
     <span

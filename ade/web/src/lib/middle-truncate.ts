@@ -50,3 +50,61 @@ export function middleTruncatePath(
   }
   return squeeze(head, lo) + tail
 }
+
+/*
+ * How long a name's end is comes from T3 Code (splitForMiddleTruncate in
+ * apps/web/src/components/ui/middle-truncate.tsx at 72387102edd). Copyright (c)
+ * 2026 T3 Tools Inc., MIT: see ade/NOTICE.
+ */
+const NAME_TAIL = 10
+const MAX_SEGMENT_TAIL = 16
+const MIN_WORD_TAIL = 4
+const WORD_BREAK = /[-_./]/
+
+/** A name as its characters, and where its end begins; `null` for a short one. */
+function nameTail(name: string): { chars: string[]; cut: number } | null {
+  const chars = Array.from(name)
+  const segment = chars.length - chars.lastIndexOf('/') - 1
+  const keep =
+    segment > 0 && segment < chars.length && segment <= MAX_SEGMENT_TAIL
+      ? segment
+      : NAME_TAIL
+  if (chars.length <= keep + 4) return null
+  const cut = chars.length - keep
+  const startsWord = (index: number) => WORD_BREAK.test(chars[index - 1])
+  if (startsWord(cut)) return { chars, cut }
+  // On a word ("machine", not "er-machine"): a shorter end first, so that the
+  // start stays readable, then a longer one.
+  for (let at = cut + 1; at <= chars.length - MIN_WORD_TAIL; at++)
+    if (startsWord(at)) return { chars, cut: at }
+  for (let at = cut - 1; at >= chars.length - MAX_SEGMENT_TAIL && at > 4; at--)
+    if (startsWord(at)) return { chars, cut: at }
+  return { chars, cut }
+}
+
+/**
+ * The longest form of a name that `fits`, such as a branch's: its start says
+ * what it is and its end tells it from its neighbours, so
+ * `fix/sidebar-jum…split-view`. Unlike a path's last folder, a long last part
+ * is cut too.
+ */
+export function middleTruncateName(
+  name: string,
+  fits: (text: string) => boolean,
+): string {
+  if (fits(name)) return name
+  const split = nameTail(name)
+  if (!split) return name
+  const { chars, cut } = split
+  const tail = chars.slice(cut).join('')
+  const shown = (keep: number) =>
+    `${chars.slice(0, keep).join('')}${ELLIPSIS}${tail}`
+  let lo = 0
+  let hi = cut - 1
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2)
+    if (fits(shown(mid))) lo = mid
+    else hi = mid - 1
+  }
+  return shown(lo)
+}

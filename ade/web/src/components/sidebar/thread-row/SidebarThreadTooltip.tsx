@@ -22,6 +22,7 @@ import { MiddleTruncatePath } from '@/components/ui/MiddleTruncatePath'
 import { useClockValue } from '@/hooks/use-clock-value'
 import { tildePath } from '@/lib/backend/projects'
 import { LIMIT_HAS_RESET, limitResetLine } from '@/lib/claude-accounts-words'
+import { middleTruncateName } from '@/lib/middle-truncate'
 import { textDirection } from '@/lib/text-direction'
 import { cn } from '@/lib/utils'
 import {
@@ -125,7 +126,7 @@ export function SidebarThreadTooltip({
       {thread.branch ? (
         <Line icon={GitBranch}>
           <span className="flex min-w-0" dir="ltr">
-            <MiddleTruncatePath path={thread.branch} />
+            <MiddleTruncatePath path={thread.branch} cut={middleTruncateName} />
           </span>
         </Line>
       ) : null}
