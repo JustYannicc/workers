@@ -46,6 +46,10 @@
 - **A mentioned chat shows its title as it is now.** Rename a chat and every `@session` pill and
   its preview card say the new name at once, in every open tab; delete it and the pill stops being
   a link. Before, a pill kept the title it had read until it was drawn again.
+- **Chats have no description any more.** Conversation details no longer edits one, its recent ones
+  or "Let the agent keep it up to date"; "Session descriptions" is gone from Settings; and the
+  command palette shows and searches a chat's name only. Names work as before, and a chat that
+  has a description keeps it in the store, unread.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
 
