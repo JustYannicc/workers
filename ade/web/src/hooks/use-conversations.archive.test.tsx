@@ -149,6 +149,71 @@ describe('archiving a chat', () => {
     expect(api.active?.id).not.toBe('a')
   })
 
+  it('keeps a sub-agent open with its chat, and lets go once both are back', async () => {
+    const sub = {
+      ...session('sub'),
+      metadata: { parent_session_id: 'b', spawned_by: 'x' },
+    }
+    vi.mocked(listSessions).mockResolvedValue([session('a'), session('b'), sub])
+    await boot()
+    await act(async () => api.select('sub'))
+    await act(async () => void (await set('b', true)))
+    expect([listed(), archived()]).toEqual([['a'], ['b']])
+    expect(api.archivedConversations.below.map((c) => c.id)).toEqual(['sub'])
+    expect(api.active?.id).toBe('sub')
+    await act(async () => void (await set('b', false)))
+    expect(api.archivedConversations.below).toEqual([])
+    // Archived elsewhere now: another chat takes over.
+    await heard('b', 100, 100)
+    expect(api.active?.id).not.toBe('sub')
+  })
+
+  it('follows another device that brings it back while the call is on its way', async () => {
+    await boot()
+    let answer = () => {}
+    vi.mocked(setSessionArchived).mockReturnValue(
+      new Promise((resolve) => {
+        answer = resolve
+      }),
+    )
+    await act(async () => void set('b', true))
+    await heard('b', 100, 100)
+    await heard('b', undefined, 101)
+    expect(archived()).toEqual(['b'])
+    await act(async () => answer())
+    await act(async () => {})
+    expect([listed().sort(), archived()]).toEqual([['a', 'b'], []])
+  })
+
+  it('reads the list again when a chat comes back, once for many', async () => {
+    const many = ['m1', 'm2', 'm3', 'm4']
+    vi.mocked(listSessions).mockResolvedValue(many.map((id) => session(id)))
+    await boot()
+    for (const id of many) await act(async () => void (await set(id, true)))
+    vi.mocked(listSessions).mockClear()
+    await act(async () => void (await set('m1', false)))
+    expect(listSessions).toHaveBeenCalledOnce()
+
+    vi.mocked(setSessionArchived).mockClear()
+    vi.mocked(setSessionArchived).mockImplementation(async (id) => {
+      if (id === 'm3') throw new Error('refused')
+    })
+    vi.mocked(getSession).mockImplementation(async (id) => session(id, 5))
+    vi.mocked(listSessions).mockResolvedValue([session('m1')])
+    let still: string[] = []
+    await act(async () => {
+      still = await api.archivedConversations.bringBack(['m2', 'm3', 'm4'])
+    })
+    expect(still).toEqual(['m3'])
+    expect(vi.mocked(setSessionArchived).mock.calls).toEqual([
+      ['m2', false],
+      ['m3', false],
+      ['m4', false],
+    ])
+    expect(listSessions).toHaveBeenCalledTimes(2)
+    expect(archived()).toEqual(['m3'])
+  })
+
   it('does not jump when the archive is heard of after it was undone', async () => {
     await boot()
     const answers: (() => void)[] = []
@@ -219,6 +284,77 @@ describe('the archive', () => {
     await act(async () => api.archivedConversations.load())
     expect(api.archivedConversations.failed).toBe(false)
     expect(archived()).toEqual(['old'])
+  })
+
+  describe('after the connection came back', () => {
+    let connect: (state: string) => void
+    beforeEach(() => {
+      vi.mocked(getIiiClient).mockResolvedValue({
+        addConnectionStateListener: (listener: typeof connect) => {
+          connect = listener
+          listener('connected')
+          return () => {}
+        },
+      } as never)
+    })
+    const reconnect = async () => {
+      vi.mocked(getSession).mockClear()
+      await act(async () => connect('reconnecting'))
+      await act(async () => connect('connected'))
+      await act(async () => {})
+    }
+    const page = (...sessions: SessionMeta[]) => ({ sessions, end: null })
+    const readAlone = () => vi.mocked(getSession).mock.calls.map(([id]) => id)
+
+    it('asks by itself only about the chat the page no longer has', async () => {
+      const [x, y, z] = [session('x', 3), session('y', 2), session('z', 1)]
+      vi.mocked(listArchivedSessions).mockResolvedValue(page(x, y, z))
+      await boot()
+      await reconnect()
+      expect(readAlone()).toEqual([])
+      vi.mocked(listArchivedSessions).mockResolvedValue(page(x, z))
+      await reconnect()
+      expect(readAlone()).toEqual(['y'])
+      expect([archived(), listed()]).toEqual([
+        ['x', 'z'],
+        expect.arrayContaining(['y']),
+      ])
+    })
+
+    it('starts from the top again when that could not be read', async () => {
+      vi.mocked(listArchivedSessions).mockResolvedValue({
+        sessions: [session('old', 10)],
+        end: 'next',
+      })
+      await boot()
+      vi.mocked(listArchivedSessions).mockRejectedValueOnce(new Error('off'))
+      await reconnect()
+      expect(api.archivedConversations.failed).toBe(true)
+      await act(async () => api.archivedConversations.load())
+      expect(listArchivedSessions).toHaveBeenLastCalledWith(undefined)
+    })
+
+    it('takes the newer of two reads', async () => {
+      const answers: ((read: ReturnType<typeof page>) => void)[] = []
+      vi.mocked(listArchivedSessions).mockImplementation(
+        () => new Promise((resolve) => answers.push(resolve)),
+      )
+      await boot()
+      await reconnect()
+      expect(answers).toHaveLength(2)
+      await act(async () => answers[1](page(session('new', 2))))
+      await act(async () => answers[0](page(session('stale', 1))))
+      expect(archived()).toEqual(['new'])
+    })
+  })
+
+  it('takes nothing from an engine that answers with every chat', async () => {
+    vi.mocked(listArchivedSessions).mockResolvedValue({
+      sessions: [session('a'), session('b')],
+      end: null,
+    })
+    await boot()
+    expect([listed(), archived()]).toEqual([['a', 'b'], []])
   })
 
   it('asks an engine without one for nothing', async () => {

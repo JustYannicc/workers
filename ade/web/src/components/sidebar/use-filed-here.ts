@@ -85,17 +85,14 @@ export function useFiledHere({
       undo: () => {
         // Filed here first, or they would show in the list in between.
         for (const id of [...done].reverse()) file(id, true)
-        void Promise.all(done.map((id) => engine.set(id, false))).then(
-          (results) => {
-            const still = done.filter((_id, at) => results[at]?.archived)
-            for (const id of still) file(id, false)
-            const left = still.length
-            if (left > 0)
-              tellListFailure(
-                `${chats(left)} could not be brought back, and ${left === 1 ? 'is' : 'are'} still archived everywhere.`,
-              )
-          },
-        )
+        void engine.bringBack(done).then((still) => {
+          for (const id of still) file(id, false)
+          const left = still.length
+          if (left > 0)
+            tellListFailure(
+              `${chats(left)} could not be brought back, and ${left === 1 ? 'is' : 'are'} still archived everywhere.`,
+            )
+        })
       },
     })
   }, [engine, movable, file])
@@ -117,15 +114,24 @@ export function useFiledHere({
   }
 }
 
-/** What the engine says is archived needs no entry in this browser any more. */
+/**
+ * What the engine says is archived needs no entry in this browser any more.
+ * Only when it is new there: an undo, in another tab too, files a chat here
+ * before the engine has let go of it.
+ */
 export function useForgetArchivedElsewhere(
   engine: Pick<ArchivedConversations, 'chats'> | undefined,
   filedHere: ReadonlySet<string>,
   file: (id: string, archived: boolean) => void,
 ): void {
+  const seen = useRef<ReadonlySet<string>>(new Set())
   useEffect(() => {
-    for (const { id, sessionMetadata } of engine?.chats ?? [])
-      if (filedHere.has(id) && typeof sessionMetadata?.archived_at === 'number')
-        file(id, false)
+    const there = new Set<string>()
+    for (const { id, sessionMetadata } of engine?.chats ?? []) {
+      if (typeof sessionMetadata?.archived_at !== 'number') continue
+      there.add(id)
+      if (filedHere.has(id) && !seen.current.has(id)) file(id, false)
+    }
+    seen.current = there
   }, [engine?.chats, filedHere, file])
 }

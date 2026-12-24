@@ -66,6 +66,8 @@ function conversation(id: string): Conversation {
 
 const conversations = ['chat-a', 'chat-b', 'chat-c'].map(conversation)
 let globalActive: string | null = null
+/** An archived chat, and one of its sub-agents. */
+let filed: string[] = []
 
 /**
  * The store's one active chat, live: `select` moves it and every pane
@@ -85,7 +87,11 @@ function Store({
   const [activeId, setActiveId] = useState<string | null>(initial)
   globalActive = activeId
   mocks.useConversationsCtx.mockImplementation(() => ({
-    conversations,
+    conversations: conversations.filter((c) => !filed.includes(c.id)),
+    archivedConversations: {
+      chats: conversations.filter((c) => c.id === filed[0]),
+      below: conversations.filter((c) => c.id === filed[1]),
+    },
     activeId,
     active: conversations.find((c) => c.id === activeId) ?? null,
     watchConversation: vi.fn(() => vi.fn()),
@@ -140,6 +146,7 @@ beforeEach(() => {
   localStorage.clear()
   sessionStorage.clear()
   resetChatPanesForTest()
+  filed = []
   host = document.body.appendChild(document.createElement('div'))
   root = createRoot(host)
 })
@@ -197,6 +204,18 @@ describe('ChatPanel in workspace panes', () => {
     await pick('tab-a:pane-1', 'chat-c')
     expect(shownIn('tab-a:pane-1')).toBe('chat-c')
     expect(shownIn('tab-a:pane-2')).toBe('chat-b')
+  })
+
+  it('keeps a chat in its pane when it is archived, a sub-agent too', async () => {
+    const tab = () => <Workspace tab="tab-a" panes={['pane-1', 'pane-2']} />
+    await render(tab())
+    await pick('tab-a:pane-2', 'chat-b')
+    for (const archived of [['chat-a'], ['chat-c', 'chat-a']]) {
+      filed = archived
+      await render(tab())
+      expect(shownIn('tab-a:pane-1')).toBe('chat-a')
+      expect(shownIn('tab-a:pane-2')).toBe('chat-b')
+    }
   })
 
   it('remembers a pane’s chat across a reload', async () => {

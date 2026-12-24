@@ -70,11 +70,13 @@ beforeEach(() => {
   archive = {
     available: true,
     chats: [],
+    below: [],
     hasMore: false,
     loading: false,
     failed: false,
     load: vi.fn(),
     set: vi.fn(async (_id: string, archived: boolean) => ({ archived })),
+    bringBack: vi.fn(async () => []),
   }
   host = document.body.appendChild(document.createElement('div'))
   root = createRoot(host)
@@ -132,6 +134,29 @@ describe('the Archived section', () => {
     expect(row('open')).not.toBeNull()
   })
 
+  it('keeps the keyboard at its end once the last page is in', async () => {
+    const open = [chat('open')]
+    render(open, { ...archive, chats: [chat('a')], hasMore: true })
+    await click(header())
+    button('Show more archived chats')?.focus()
+    await click(button('Show more archived chats'))
+    render(open, { ...archive, chats: [chat('a'), chat('b')], hasMore: false })
+    expect(document.activeElement?.textContent).toBe('No more archived chats')
+  })
+
+  it('shows a sub-agent under its chat, and says folded that it asks', async () => {
+    render([chat('open')], {
+      ...archive,
+      chats: [chat('a')],
+      below: [chat('helper', { parentId: 'a', needsYou: 'question' })],
+    })
+    expect(header()?.textContent).toContain('1 waits for you')
+    expect(row('helper')).toBeNull()
+    await click(header())
+    expect(row('a')).not.toBeNull()
+    expect(row('helper')).not.toBeNull()
+  })
+
   it('says folded that a chat in it waits for the person', () => {
     render([chat('open')], {
       ...archive,
@@ -151,6 +176,25 @@ describe('archiving from the list', () => {
     const entry = await menuEntry('main')
     expect(entry?.textContent).toBe('ArchiveStill working')
     expect(entry?.getAttribute('aria-disabled')).toBe('true')
+  })
+
+  it('counts work in its side chat, which has no row of its own', () => {
+    const sessionMetadata = { side_chat_of: 'main' }
+    render([chat('main'), chat('side', { status: 'working', sessionMetadata })])
+    expect(row('side')).toBeNull()
+    expect(button('archive main')).toBeUndefined()
+  })
+
+  it('does not guess before the engine has said what it can do', async () => {
+    const asks = chat('asks', { status: 'working', needsYou: 'approval' })
+    render([chat('works', { status: 'working' }), asks], {
+      ...archive,
+      available: undefined,
+    })
+    expect(button('archive works')).toBeUndefined()
+    await click(button('archive asks'))
+    expect(archive.set).not.toHaveBeenCalled()
+    expect(document.querySelector('[role="alertdialog"]')).not.toBeNull()
   })
 
   it('asks first when the chat waits for the person', async () => {
@@ -198,6 +242,7 @@ describe('chats archived only in this browser', () => {
             .filter((c) => there.has(c.id))
             .map((c) => ({ ...c, sessionMetadata: { archived_at: 1 } })),
           set,
+          bringBack,
         },
       )
     const set = async (id: string, archived: boolean) => {
@@ -208,6 +253,11 @@ describe('chats archived only in this browser', () => {
       else there.delete(id)
       show()
       return { archived }
+    }
+    const bringBack = async (ids: readonly string[]) => {
+      const still: string[] = []
+      for (const id of ids) if ((await set(id, false)).archived) still.push(id)
+      return still
     }
     return { calls, refuses, show, there }
   }
@@ -282,6 +332,34 @@ describe('chats archived only in this browser', () => {
     expect(line()).toBe('3 chats are archived only in this browser.')
   })
 
+  it('leaves one here that began to work while the others went', async () => {
+    file('a', 'b')
+    const b = chat('b')
+    const { calls, show } = engine([chat('open'), chat('a'), b])
+    show()
+    await click(header())
+    const dialog = await everywhere()
+    // Seen with the redraw that follows the first one's call.
+    b.status = 'working'
+    await click(button('Archive 2 chats', dialog))
+    await settle()
+    expect(calls).toEqual(['archive a'])
+    expect(filed()).toEqual(['b'])
+  })
+
+  it('leaves an entry that an undo in another tab files again', async () => {
+    const { show } = engine([chat('open'), chat('a')], ['a'])
+    show()
+    // The engine has not let go of it yet.
+    await act(async () => {
+      file('a')
+      const newValue = localStorage.getItem(CHAT_LIST_ARRANGEMENT_KEY)
+      const key = CHAT_LIST_ARRANGEMENT_KEY
+      window.dispatchEvent(new StorageEvent('storage', { key, newValue }))
+    })
+    expect(filed()).toEqual(['a'])
+  })
+
   it('leaves here what the engine refuses, and says how many', async () => {
     file('a', 'b')
     const { refuses, show } = engine([chat('open'), chat('a'), chat('b')])
@@ -322,8 +400,10 @@ describe('chats archived only in this browser', () => {
     const { calls, show } = engine([chat('open'), chat('a')])
     show()
     await click(header())
+    button('Not now')?.focus()
     await click(button('Not now'))
     expect(line()).toBeUndefined()
+    expect(document.activeElement).toBe(header())
     act(() => root.unmount())
     root = createRoot(host)
     show()

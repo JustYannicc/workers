@@ -2813,16 +2813,16 @@ export function ChatView({
         workingDirForSend = reconciled
       }
 
-      // Writing in an archived chat takes it out of the archive, before the
-      // message: from then on it is a chat like any other. It goes out all the
-      // same when that fails, and the list says where the chat still is.
-      if (archive?.chats.some((chat) => chat.id === conversationId)) {
-        const { error } = (await archive.set(conversationId, false)) ?? {}
-        if (error !== undefined)
-          tellListFailure(
-            `Your message was sent, but the chat is still archived: ${errText(error)}`,
-          )
-      }
+      // Writing in an archived chat takes it out of the archive: from then on
+      // it is a chat like any other. The message waits for nothing, and when
+      // that fails the list says where the chat still is.
+      if (archive?.chats.some((chat) => chat.id === conversationId))
+        void archive.set(conversationId, false).then((result) => {
+          if (result?.error !== undefined)
+            tellListFailure(
+              `The chat you wrote in is still archived: ${errText(result.error)}`,
+            )
+        })
 
       // `harness::send` carries `idempotency_key: messageId`, so the harness
       // appends the user message with the deterministic entry id

@@ -2581,11 +2581,11 @@ export function useConversations(
   const [archiveVersion, setArchiveVersion] = useState(0)
   const [listReads, setListReads] = useState(0)
   /** Set by `useArchivedConversations` below, for the effects above it. */
-  const archiveWantedRef = useRef(
-    (_id: string): boolean | undefined => undefined,
-  )
-  /** An archived chat that stays open: archived here while it was, or opened
-   * from the archive. One archived elsewhere hands over to another chat. */
+  const archiveOutweighsRef = useRef((_id: string, _heard: boolean) => false)
+  const archiveReadFromTopRef = useRef((): ReadonlySet<string> => new Set())
+  /** An archived chat, or one below it, that stays open: archived here while
+   * it was, or opened from the archive. One archived elsewhere hands over to
+   * another chat. */
   const [openArchivedId, setOpenArchivedId] = useState<string | null>(null)
   /** The last id the reconnect pass read (`nextRevalidationBatch`). */
   const revalidatedAfterRef = useRef<string | null>(null)
@@ -3154,7 +3154,7 @@ export function useConversations(
                 conversationsRef.current,
                 archiveRef.current,
                 new Set(metas.map((meta) => meta.session_id)),
-                new Set(exactIds),
+                new Set([...exactIds, ...archiveReadFromTopRef.current()]),
               ),
               revalidatedAfterRef.current,
             )
@@ -3396,12 +3396,11 @@ export function useConversations(
             }
             archiveChanged = outcome === 'changed'
             // An answer to an earlier click, while a later one is on its way.
-            const wanted = archiveWantedRef.current(event.session_id)
-            if (wanted !== undefined && wanted !== archived) {
+            if (archiveOutweighsRef.current(event.session_id, archived)) {
               applyArchiveRead(
                 archive,
                 event.session_id,
-                wanted,
+                !archived,
                 archiveReadBegins(archive),
               )
               archiveChanged = false
@@ -4026,35 +4025,64 @@ export function useConversations(
   }, [])
   const activeIdRef = useRef(activeId)
   activeIdRef.current = activeId
-  const { archived: archivedConversations, wanted: archiveWanted } =
-    useArchivedConversations({
-      enabled: serverEnabled === true,
-      conversations,
-      listReads,
-      version: archiveVersion,
-      isArchived: useCallback(
-        (id: string) => archiveRef.current.roots.has(id),
-        [],
-      ),
-      note: useCallback((id: string, archived: boolean) => {
+  /** Keep a chat open that is in the archive, or below a chat in it. */
+  const keepArchivedOpen = useCallback((id: string) => {
+    if (
+      heldSessionInArchivedTree(
+        archiveRef.current,
+        conversationsRef.current,
+        id,
+      )
+    )
+      setOpenArchivedId(id)
+  }, [])
+  const {
+    archived: archivedConversations,
+    outweighs: archiveOutweighs,
+    readFromTop: archiveReadFromTop,
+  } = useArchivedConversations({
+    enabled: serverEnabled === true,
+    conversations,
+    listed: listedConversations,
+    listReads,
+    isArchived: useCallback(
+      (id: string) => archiveRef.current.roots.has(id),
+      [],
+    ),
+    note: useCallback(
+      (id: string, archived: boolean) => {
         const archive = archiveRef.current
-        applyArchiveRead(archive, id, archived, archiveReadBegins(archive))
+        const flipped = applyArchiveRead(
+          archive,
+          id,
+          archived,
+          archiveReadBegins(archive),
+        )
         setArchiveVersion(archive.version)
-        if (archived && activeIdRef.current === id) setOpenArchivedId(id)
-      }, []),
-      beginRead: beginArchivedRead,
-      onUnarchived: restoreArchivedTree,
-      readAgain: lookupSessionMeta,
-    })
-  archiveWantedRef.current = archiveWanted
+        if (flipped && archived && activeIdRef.current)
+          keepArchivedOpen(activeIdRef.current)
+      },
+      [keepArchivedOpen],
+    ),
+    beginRead: beginArchivedRead,
+    onUnarchived: restoreArchivedTree,
+    readAgain: lookupSessionMeta,
+  })
+  archiveOutweighsRef.current = archiveOutweighs
+  archiveReadFromTopRef.current = archiveReadFromTop
 
   /** What the active pointer can stand on. */
   const openable = useMemo(() => {
-    const kept = archivedConversations.chats.find(
-      (c) => c.id === openArchivedId,
-    )
+    const { chats, below } = archivedConversations
+    const kept = [...chats, ...below].find((c) => c.id === openArchivedId)
     return kept ? [...listedConversations, kept] : listedConversations
-  }, [listedConversations, archivedConversations.chats, openArchivedId])
+  }, [listedConversations, archivedConversations, openArchivedId])
+  // Back in the list it is a chat like any other, also when it is archived
+  // again somewhere else.
+  useEffect(() => {
+    if (listedConversations.some((c) => c.id === openArchivedId))
+      setOpenArchivedId(null)
+  }, [listedConversations, openArchivedId])
 
   /* Ensure there's always a sensible "active" pointer at the start: a chat
      archived elsewhere hands the active pointer to another one. */
@@ -4226,11 +4254,14 @@ export function useConversations(
     [preferredModel, catalogSig, firstCatalogKey, clearConversationMissing],
   )
 
-  const select = useCallback((id: string) => {
-    if (archiveRef.current.roots.has(id)) setOpenArchivedId(id)
-    pendingSelectIdRef.current = id
-    setActiveId(id)
-  }, [])
+  const select = useCallback(
+    (id: string) => {
+      keepArchivedOpen(id)
+      pendingSelectIdRef.current = id
+      setActiveId(id)
+    },
+    [keepArchivedOpen],
+  )
 
   const bumpWatchLifecycle = useCallback((id: string) => {
     bumpSessionWatchEpoch(watchLifecycleEpochsRef.current, id)

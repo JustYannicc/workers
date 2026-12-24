@@ -91,6 +91,17 @@ describe('archive calls', () => {
     expect(await done).toEqual({ archived: true, error: offline })
   })
 
+  it('sends the undo when nobody knows whether the archive went through', async () => {
+    const { calls, answer, state } = engine()
+    calls.set('a', true)
+    const undone = calls.set('a', false)
+    state.readable = false
+    await answer(new Error('connection lost'))
+    await answer()
+    expect(await undone).toEqual({ archived: false })
+    expect(state.calls).toEqual([true, false])
+  })
+
   it('has nothing to report when the undo came before the failure', async () => {
     const { calls, answer, state } = engine()
     calls.set('a', true)

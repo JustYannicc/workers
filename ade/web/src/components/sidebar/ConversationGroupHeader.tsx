@@ -26,8 +26,10 @@ interface ConversationGroupHeaderProps {
   label: string
   /** Full project path behind a shortened label. */
   title?: string
-  /** Sessions in the section, sub-agents included; "50+" where there are more. */
-  count: number | string
+  /** Sessions in the section, sub-agents included. */
+  count: number
+  /** What a section says instead of the count: "50+" where there are more. */
+  countText?: string
   collapsed: boolean
   onToggle: () => void
   /** Touch-sized header when the list is the whole narrow page. */
@@ -69,6 +71,7 @@ export function ConversationGroupHeader({
   label,
   title,
   count,
+  countText = String(count),
   collapsed,
   onToggle,
   narrow = false,
@@ -148,6 +151,7 @@ export function ConversationGroupHeader({
       aria-expanded={!collapsed}
       title={title}
       onClick={onToggle}
+      data-archived={archived || undefined}
       className={cn(
         'conversation-group-header iii-ui-motion-control mt-1.5 flex w-full min-w-0 items-center rounded-sm border-0 bg-transparent pr-3 pl-2.5 text-left font-inter font-medium text-ink-ghost transition-colors hover:bg-surface-hover hover:text-ink-faint',
         narrow ? 'min-h-11 text-sm' : 'min-h-7 text-sm',
@@ -171,7 +175,7 @@ export function ConversationGroupHeader({
         aria-hidden
         className="ml-auto pl-2 font-normal text-xs text-ink-ghost tabular-nums"
       >
-        {count}
+        {countText}
       </span>
     </Pressable>
   )
@@ -198,7 +202,7 @@ function ChatProjectHeader({
   reorder?: ReorderHandlers
   archived?: boolean
   project: ChatProject
-  count: number | string
+  count: number
   collapsed: boolean
   onToggle: () => void
   narrow: boolean

@@ -47,7 +47,10 @@ let root: Root
 let host: HTMLDivElement
 let order: string[]
 
-async function writeIn(archived: boolean, result: object | null) {
+async function writeIn(
+  archived: boolean,
+  result: object | null | Promise<object>,
+) {
   mocks.ctx = {
     conversations: [],
     connectionState: 'connected',
@@ -63,6 +66,7 @@ async function writeIn(archived: boolean, result: object | null) {
     setDraftAttachments: () => {},
     archivedConversations: {
       chats: archived ? [chat] : [],
+      below: [],
       set: async (id: string, to: boolean) => {
         order.push(`${to ? 'archive' : 'unarchive'} ${id}`)
         return result
@@ -116,8 +120,9 @@ afterEach(async () => {
   vi.unstubAllGlobals()
 })
 
-it('takes a chat out of the archive before a message goes into it', async () => {
-  await writeIn(true, { archived: false })
+it('takes a chat out of the archive when a message goes into it', async () => {
+  // The message doesn't wait for the answer.
+  await writeIn(true, new Promise<object>(() => {}))
   expect(order).toEqual(['unarchive s-1', 'send'])
   expect(tellListFailure).not.toHaveBeenCalled()
 })

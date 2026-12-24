@@ -39,16 +39,19 @@ export function createArchiveCalls(io: {
     for (;;) {
       const asked = running.get(id)?.wanted ?? false
       let archived = asked
+      let known = true
       let error: unknown
       try {
         await io.write(id, asked)
       } catch (err) {
-        archived = await io.read(id).catch(() => !asked)
+        const found = await io.read(id).catch(() => undefined)
+        known = found !== undefined
+        archived = found ?? !asked
         if (archived !== asked) error = err
       }
       const wanted = running.get(id)?.wanted ?? asked
-      // Nobody has changed their mind, or it is what they want by now.
-      if (wanted === asked || wanted === archived) {
+      // Nobody has changed their mind, or it is known to be what they want.
+      if (wanted === asked || (known && wanted === archived)) {
         running.delete(id)
         return error !== undefined && wanted === asked
           ? { archived, error }

@@ -1,45 +1,57 @@
 import { expect, it } from 'vitest'
-import { archiveHold } from '@/lib/archive-hold'
+import { archiveHolds } from '@/lib/archive-hold'
 import { AWAITING_ANSWER_REASON } from '@/lib/chat-activity'
-import type { ConvNode } from '@/lib/conversation-tree'
 import type { Conversation } from '@/types/chat'
 
-const node = (
-  extra: Partial<Conversation>,
-  ...children: ConvNode[]
-): ConvNode => ({
-  conversation: {
-    id: 'c',
-    title: 'c',
-    model: null,
-    messages: [],
-    createdAt: 1,
-    updatedAt: 1,
-    ...extra,
-  },
-  children,
-  depth: 0,
+const chat = (id: string, extra: Partial<Conversation> = {}): Conversation => ({
+  id,
+  title: id,
+  model: null,
+  messages: [],
+  createdAt: 1,
+  updatedAt: 1,
+  ...extra,
 })
+const under = (parentId: string, extra: Partial<Conversation> = {}) =>
+  chat(`under ${parentId}`, { parentId, ...extra })
+/** What holds the chat called `main`. */
+const hold = (...conversations: Conversation[]) =>
+  archiveHolds(conversations).get('main')
 
-it('is held by work, its own or a sub-agent’s', () => {
-  expect(archiveHold(node({ status: 'working' }))).toBe('work')
-  const done = node({ status: 'done' }, node({ status: 'done' }))
-  expect(archiveHold(done)).toBeUndefined()
-  const below = node({}, node({}, node({ status: 'working' })))
-  expect(archiveHold(below)).toBe('work')
+it('is held by work, its own or that of anything below it', () => {
+  expect(hold(chat('main', { status: 'working' }))).toBe('work')
+  expect(hold(chat('main'), under('main', { status: 'done' }))).toBeUndefined()
+  expect(
+    hold(
+      under('under main', { status: 'working' }),
+      under('main'),
+      chat('main'),
+    ),
+  ).toBe('work')
+  const side = { sessionMetadata: { side_chat_of: 'main' } }
+  expect(hold(chat('main'), chat('side', { ...side, status: 'working' }))).toBe(
+    'work',
+  )
 })
 
 it('asks when it waits for the person, unless something still works', () => {
-  const held = node({ status: 'working', needsYou: 'approval' })
-  expect(archiveHold(held)).toBe('asks')
+  const asking = { status: 'working', needsYou: 'approval' } as const
+  expect(hold(chat('main', asking))).toBe('asks')
   const question = { status: 'done', statusReason: AWAITING_ANSWER_REASON }
-  expect(archiveHold(node(question as Partial<Conversation>))).toBe('asks')
-  expect(archiveHold(node({}, held))).toBe('asks')
-  expect(archiveHold(node({}, held, node({ status: 'working' })))).toBe('work')
+  expect(hold(chat('main', question as Partial<Conversation>))).toBe('asks')
+  expect(hold(chat('main'), under('main', asking))).toBe('asks')
+  const working = chat('other', { parentId: 'main', status: 'working' })
+  expect(hold(chat('main'), under('main', asking), working)).toBe('work')
+  expect(hold(chat('main'), working, under('main', asking))).toBe('work')
 })
 
 it('does not wait for an observer, or for a failure', () => {
   const waitingOn = { observers: 1, labels: [] }
-  expect(archiveHold(node({ status: 'done', waitingOn }))).toBeUndefined()
-  expect(archiveHold(node({ status: 'error' }))).toBeUndefined()
+  expect(hold(chat('main', { status: 'done', waitingOn }))).toBeUndefined()
+  expect(hold(chat('main', { status: 'error' }))).toBeUndefined()
+})
+
+it('ends where two chats name each other', () => {
+  const a = chat('main', { parentId: 'b', status: 'working' })
+  expect(hold(a, chat('b', { parentId: 'main' }))).toBe('work')
 })
