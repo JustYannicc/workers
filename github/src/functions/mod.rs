@@ -959,6 +959,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         ),
     ];
     all.extend(crate::reads::catalog());
+    all.extend(crate::items::catalog());
     all
 }
 

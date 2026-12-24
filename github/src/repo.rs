@@ -177,7 +177,7 @@ fn is_repo(text: &str, hosts: &[String]) -> bool {
 }
 
 /// A host as gh takes it: a name with its dots, and maybe a port.
-fn is_host(text: &str) -> bool {
+pub(crate) fn is_host(text: &str) -> bool {
     let (name, port) = text.split_once(':').unwrap_or((text, "443"));
     name.starts_with(|c: char| c.is_ascii_alphanumeric())
         && name

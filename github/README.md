@@ -759,6 +759,54 @@ warnings as `note`, and `unchanged: true` when that is all that happened.
 `github::item` says what came of a merge: its `state`, `pull.in_queue`,
 `pull.auto_method`.
 
+## Lists for a page
+
+`github::items::*` give a page its pull requests and issues in the shape that
+every worker with such items answers, so the page needs to know none of them:
+[the format](../docs/sops/items-for-pages.md). Read-only and allowed by
+`iii-permissions.yaml`.
+
+| Function | Asks | Answers |
+|---|---|---|
+| `github::items::sources` | `{}` | The accounts, one for each host: gh's own, and those in `allowed_hosts`. One that is not signed in is there with its `problem` |
+| `github::items::list` | `{ kind, places?, mine?, state?, filters?, search?, sort?, cursor?, limit? }` | Pull requests or issues over any repositories, a page at a time, with what could not be read in `problems` |
+
+```typescript
+const list = await iii.call('github::items::list', {
+  kind: 'pull_request',
+  places: ['acme/shop', 'acme/mailer'],
+  filters: { labels: ['bug'] },
+})
+```
+
+- Without `places` and `mine` a list is what concerns the signed-in account:
+  written by it, assigned to it, or waiting for its review.
+- `closed` and `merged` are two states.
+- A filter that GitHub does not have for what was asked is named in
+  `unsupported`, and then there are no items.
+- Up to 100 repositories are one request. One that was renamed has its rows
+  under the old name too.
+- GitHub's search gives the first 1,000 of what it finds. A list that ends there
+  says so in `problems`.
+
+**What it costs.** GitHub counts [what a query
+asks](https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api),
+5,000 points an hour for one login. A first page of 50 takes 5 points. Asked
+again it takes 1, and 1 or 2 more for each 25 pull requests that changed or
+whose checks run: up to 8 for a page of 100. Those with a failed check are read
+again every ten minutes. `refresh_after_ms` says when asking makes sense: every
+two minutes, longer as the points go. All windows that ask for the same list
+share one answer, also while checks run.
+
+**At the limit.** The last tenth of the points is left to what a person does. A
+list then answers what it last knew, with `late` saying since when and, in
+`problem.retry_at`, until when. A list that was never read fails with
+`rate_limited`. It is never an empty one. GitHub's secondary limit, for too much
+at once, brings a pause of a minute and is named as what it is.
+
+**When a host is silent.** No list waits for a server that it is not over. One
+over several hosts answers when the slowest has, or has failed.
+
 ## Native UI
 
 The worker publishes a native UI for the iii app, `github::native-ui`: a

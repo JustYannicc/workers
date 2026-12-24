@@ -61,6 +61,11 @@ const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
 const CLOSED: u64 = 2;
 const MERGED: u64 = 3;
 
+/// Of a list of items: nothing but what the worker itself has given out is
+/// taken here, and anything else stops before gh. `src/items/search.rs` has the
+/// tests.
+const CHOSEN: [&str; 4] = ["sources", "cursor", "view", "filters"];
+
 /// What agents may call without asking a person.
 const ALLOWED: &str = include_str!("../iii-permissions.yaml");
 
@@ -69,17 +74,16 @@ struct Takes {
     id: String,
     /// The least it accepts.
     least: Map<String, Value>,
-    list: bool,
+    /// The field for it: `repo`, or a list, `repos` or `places`.
+    field: String,
 }
 
 impl Takes {
     fn with(&self, repo: &str) -> Value {
         let mut payload = self.least.clone();
-        if self.list {
-            payload.insert("repos".into(), json!([repo]));
-        } else {
-            payload.insert("repo".into(), json!(repo));
-        }
+        let one = self.field == "repo";
+        let value = if one { json!(repo) } else { json!([repo]) };
+        payload.insert(self.field.clone(), value);
         Value::Object(payload)
     }
 }
@@ -217,6 +221,7 @@ impl Worker {
         let called = github::events::register_on_called(&iii);
         github::functions::register_all(&iii, &cell, &called);
         github::reads::register_all(&iii, &cell);
+        github::items::register_all(&iii, &cell);
         github::webhooks::register(&iii, &cell).await;
         for spec in github::functions::catalog() {
             engine.function("github", spec.function_id).await;
@@ -276,13 +281,12 @@ impl Worker {
         for (id, schema) in &self.of_all() {
             let mut names = Vec::new();
             properties(schema, &mut names);
-            names.retain(|name| name.contains("repo"));
+            names.retain(|name| name.contains("repo") || name == "places");
             if names.is_empty() {
                 continue;
             }
-            let list = names == ["repos"];
             assert!(
-                list || names == ["repo"],
+                names == ["repo"] || names == ["repos"] || names == ["places"],
                 "{id}: say here how it names a repository, not {names:?}"
             );
             assert!(schema["properties"][&names[0]].is_object(), "{id}");
@@ -300,7 +304,7 @@ impl Worker {
             found.push(Takes {
                 id: id.clone(),
                 least,
-                list,
+                field: names.remove(0),
             });
         }
         found
@@ -577,6 +581,12 @@ async fn no_text_of_a_call_sends_the_real_gh_to_another_host() {
         if own.contains_key("repos") {
             own.insert("repos".into(), json!(["acme/shop"]));
         }
+        if id.starts_with("github::items::") {
+            own.retain(|name, _| !CHOSEN.contains(&name.as_str()));
+            if own.contains_key("places") {
+                own.insert("places".into(), json!(["acme/shop"]));
+            }
+        }
         // Each of these takes one thing or the other.
         own.remove("remove_milestone");
         if id == "github::pr::artifact-media" {
@@ -612,7 +622,9 @@ async fn no_text_of_a_call_sends_the_real_gh_to_another_host() {
         // One that takes nothing has no text to fill.
         for (name, of) in schema["properties"].as_object().into_iter().flatten() {
             for text in addresses(host) {
+                let chosen = CHOSEN.contains(&name.as_str()) || name == "places";
                 if !name.starts_with("repo")
+                    && !(id.starts_with("github::items::") && chosen)
                     && let Some(value) = filled(of, &schema, &text)
                 {
                     let mut both = vec![full.clone(), bare.clone()];

@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 use tokio::time::Instant;
 
 use super::gh::{args, classify, failure, push_host, run};
-use super::kept::{Got, Kept};
+use super::kept::{FRESH_EVERY, Got, Kept};
 use crate::config::Config;
 use crate::token::{self, Token};
 
@@ -42,7 +42,7 @@ fn remember<T>(known: &mut HashMap<String, (T, Instant)>, key: String, value: T)
     known.insert(key, (value, Instant::now()));
 }
 
-fn digest(parts: &[&str]) -> String {
+pub(crate) fn digest(parts: &[&str]) -> String {
     let mut hash = Sha256::new();
     for part in parts {
         hash.update((part.len() as u64).to_le_bytes());
@@ -120,7 +120,7 @@ pub(crate) async fn login(cfg: &Config, account: &Account) -> Result<String, Err
 }
 
 const CHANGED: &str = "account_changed";
-fn changed() -> Error {
+pub(crate) fn changed() -> Error {
     failure(
         CHANGED,
         "gh signed in as somebody else meanwhile; ask again",
@@ -141,12 +141,29 @@ where
     F: Fn() -> Fut,
     Fut: Future<Output = Result<(T, Duration), Error>>,
 {
+    let within = fresh.then_some(FRESH_EVERY);
+    answered_within(kept, cfg, host, of, within, read).await
+}
+
+/// [`answered`] for a caller who says how old a kept answer may be.
+pub(crate) async fn answered_within<T, F, Fut>(
+    kept: &Kept<T>,
+    cfg: &Config,
+    host: Option<&str>,
+    of: &Value,
+    within: Option<Duration>,
+    read: F,
+) -> Result<Got<T>, Error>
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = Result<(T, Duration), Error>>,
+{
     let mut account = account(cfg, host).await?;
     let mut tries = 0;
     loop {
         let question = format!("{}\n{of}", account.key);
         let got = kept
-            .get(&question, fresh, || async {
+            .get_within(&question, within, || async {
                 let answer = read().await;
                 if find(cfg, host, true).await?.key == account.key {
                     answer

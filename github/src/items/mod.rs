@@ -1,0 +1,83 @@
+//! `github::items::*`: what a page for pull requests and one for issues shows,
+//! in the shape every worker with such items answers
+//! (docs/sops/items-for-pages.md), so that a page needs to know none of them.
+//!
+//! They share one reader: however many windows ask for the same list, GitHub
+//! is asked once. What only keeps a page up to date stops at the last tenth of
+//! the login's hourly points and gives its last answer ([`crate::reads::limit`]).
+
+#[cfg(all(test, unix))]
+mod again_tests;
+mod ask;
+pub mod format;
+pub mod list;
+mod me;
+mod merge;
+mod names;
+mod parts;
+mod problems;
+mod rows;
+pub mod search;
+pub mod sources;
+#[cfg(all(test, unix))]
+mod tests;
+
+use iii_sdk::IIIClient;
+
+use crate::configuration::ConfigCell;
+use crate::functions::{FunctionSpec, spec};
+use crate::reads::kept::Order;
+use crate::reads::register;
+use format::Kind;
+
+/// Something was written to GitHub: every list is read again, with the checks
+/// that can have moved.
+pub(crate) fn forget() {
+    ask::forget();
+    parts::forget(Order::next());
+}
+
+/// Register the functions. Keep in lockstep with [`catalog`].
+pub fn register_all(iii: &IIIClient, cell: &ConfigCell) {
+    register(
+        iii,
+        cell,
+        sources::SOURCES_ID,
+        sources::SOURCES_DESC,
+        |c, _: sources::SourcesRequest| async move { sources::sources(&c).await },
+    );
+    register(
+        iii,
+        cell,
+        list::LIST_ID,
+        list::LIST_DESC,
+        |c, r| async move { list::list(&c, &r).await },
+    );
+}
+
+/// The wire surface, in registration order.
+pub fn catalog() -> Vec<FunctionSpec> {
+    vec![
+        spec::<sources::SourcesRequest, sources::SourcesResponse>(
+            sources::SOURCES_ID,
+            sources::SOURCES_DESC,
+        ),
+        spec::<search::ListRequest, list::ListResponse>(list::LIST_ID, list::LIST_DESC),
+    ]
+}
+
+/// The GraphQL documents, for a test against GitHub's schema.
+pub(crate) fn documents() -> Vec<(&'static str, String)> {
+    let host = "github.com";
+    vec![
+        ("items me", me::ME_QUERY.into()),
+        ("items list", ask::query(Kind::PullRequest, 3, 0, host)),
+        (
+            "items list, elsewhere",
+            ask::query(Kind::PullRequest, 1, 2, "ghe.example.com"),
+        ),
+        ("items list, issues", ask::query(Kind::Issue, 2, 1, host)),
+        ("items parts", parts::query(Kind::PullRequest)),
+        ("items parts, issues", parts::query(Kind::Issue)),
+    ]
+}

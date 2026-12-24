@@ -47,6 +47,15 @@ impl Repo {
         }
     }
 
+    /// It in lower case, to compare: GitHub takes a name in any.
+    pub fn lower(&self) -> Self {
+        Self {
+            host: self.host.as_deref().map(str::to_ascii_lowercase),
+            owner: self.owner.to_ascii_lowercase(),
+            name: self.name.to_ascii_lowercase(),
+        }
+    }
+
     /// The REST path of something in it.
     pub fn path(&self, rest: &str) -> String {
         format!("repos/{}/{}/{rest}", self.owner, self.name)
@@ -101,10 +110,13 @@ pub(crate) async fn graphql(
     }
     // gh exits 1 when the answer carries `errors`; the body is on stdout.
     let body: Option<Value> = serde_json::from_str(out.stdout.trim()).ok();
-    match body {
-        Some(body) => read_answer(body),
-        None => Err(classify(&out)),
-    }
+    let answer = match body {
+        Some(body) => read_answer(body)?,
+        None => return Err(classify(&out)),
+    };
+    // Whoever asked, a screen, a page or a watch: all of them share the hour.
+    super::limit::saw(cfg, host, &answer.data);
+    Ok(answer)
 }
 
 /// Before a read that GitHub gave up on is asked again.
