@@ -115,6 +115,7 @@ import {
   belongsToEntry,
   clearTransientFlags,
   entryIdOfMessage,
+  foldCallRow,
   inChainOrder,
   prependTranscript,
   timeThought,
@@ -1793,11 +1794,37 @@ function hasNoAsk(c: Conversation): boolean {
   )
 }
 
+/**
+ * The chat with an approval's state on the row it already has for that call;
+ * null when there is no such row. Decided on the chat as it is in this update:
+ * a view knows only the rows of its last render, and the call's own entry can
+ * arrive in the same moment.
+ */
+function foldCall(c: Conversation, message: Message, now: number) {
+  if (message.role !== 'function-call') return null
+  const messages = foldCallRow(c.messages, message, c.id)
+  if (messages === c.messages) return c
+  return messages && { ...c, messages, updatedAt: now }
+}
+
+/**
+ * What a view of the chat appends. A chat that only reads takes no new row,
+ * but its own calls can wait for approval too.
+ */
+export function appendFromView(c: Conversation, message: Message) {
+  return c.sessionMetadata?.read_only === true
+    ? (foldCall(c, message, Date.now()) ?? c)
+    : appendMessageToConversation(c, message)
+}
+
+/** Append a message, or fold it into the row the chat has for the same call. */
 export function appendMessageToConversation(
   c: Conversation,
   message: Message,
   now = Date.now(),
 ): Conversation {
+  const folded = foldCall(c, message, now)
+  if (folded) return folded
   const existingIndex = c.messages.findIndex((item) => item.id === message.id)
   const existing = existingIndex === -1 ? undefined : c.messages[existingIndex]
   const preservesDurableNotice =
@@ -2069,6 +2096,18 @@ export function mergeHydratedTranscript(
     if (rows) rows.push(m)
     else liveByEntry.set(entryId, [m])
   }
+  // The page does not know that a call waits for approval. A row made from the
+  // approval is done once the page has the call's own.
+  const folded = new Set<string>()
+  for (const m of live) {
+    if (m.role !== 'function-call' || !m.pendingApproval) continue
+    const local = !m.id.startsWith('e_')
+    if (!local && !messages.some((row) => row.id === m.id)) continue
+    const next = foldCallRow(messages, m, opts.sessionId)
+    if (!next) continue
+    messages = next
+    if (local) folded.add(m.id)
+  }
   const isPlaceholder = (m: Message) =>
     m.role === 'function-call' && m.unloaded === true
   // Window order of entries, for anchoring rows the page does not hold.
@@ -2080,6 +2119,7 @@ export function mergeHydratedTranscript(
     }
   }
   for (const [entryId, rows] of liveByEntry) {
+    if (folded.has(entryId)) continue
     const first = messages.findIndex((m) => belongsToEntry(m.id, entryId))
     if (first === -1) {
       messages = insertAtWindowPosition(messages, rows, entryId, windowEntries)
@@ -4439,11 +4479,7 @@ export function useConversations(
   const appendMessage = useCallback(
     (id: string, message: Message) => {
       const before = conversationsRef.current.find((c) => c.id === id)
-      patchConversation(id, (c) =>
-        c.sessionMetadata?.read_only === true
-          ? c
-          : appendMessageToConversation(c, message),
-      )
+      patchConversation(id, (c) => appendFromView(c, message))
       if (
         serverEnabled &&
         before &&
