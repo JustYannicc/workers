@@ -1,0 +1,138 @@
+//! The effort a request asks for, held against what the model's row lists. A
+//! level the row has is sent in its own word, so one that is new at the
+//! provider needs nothing here.
+use serde_json::Value;
+
+use crate::catalog::model_manifest::EFFORT_ORDER;
+use crate::types::model::{Model, ThinkingLevel};
+
+/// The levels of `row`, without a vendor's word for off; `None` when it does
+/// not list any.
+fn listed(row: Option<&Model>) -> Option<Vec<&str>> {
+    let efforts = row?.reasoning_efforts.as_ref()?;
+    let levels = efforts.iter().map(|level| level.effort.as_str());
+    let levels: Vec<&str> = levels.filter(|level| *level != "none").collect();
+    (!levels.is_empty()).then_some(levels)
+}
+
+/// The exact level of `provider_options.<provider>.reasoning_effort`. `None`
+/// leaves it to `level`, the shared word: none was named, it is off, or the
+/// model lacks it and the shared word says how near to come. `Err` for one the
+/// model lacks with nothing else to go by: it must not run, and bill, at
+/// another level.
+pub fn exact(
+    level: Option<ThinkingLevel>,
+    options: Option<&Value>,
+    row: Option<&Model>,
+) -> Result<Option<String>, String> {
+    let named = match options.and_then(|options| options.get("reasoning_effort")) {
+        None | Some(Value::Null) => return Ok(None),
+        Some(Value::String(named)) => named.trim().to_ascii_lowercase(),
+        Some(other) => {
+            return Err(format!(
+                "reasoning_effort must be the name of a level, not {other}"
+            ));
+        }
+    };
+    if ["", "default", "off", "none"].contains(&named.as_str()) {
+        return Ok(None);
+    }
+    let Some(listed) = listed(row) else {
+        // Nobody says which ones there are: as asked, unless a shared word
+        // leaves it to what the worker knows.
+        return Ok(level.is_none().then_some(named));
+    };
+    if listed.contains(&named.as_str()) {
+        return Ok(Some(named));
+    }
+    if level.is_some() {
+        return Ok(None);
+    }
+    Err(format!(
+        "reasoning effort {named:?} is not supported by this model; choose one of: {}",
+        listed.join(", ")
+    ))
+}
+
+/// The level of `row` nearest to the shared word `level`: that one, else the
+/// next lower, else the lowest. `None` when the row lists none or `level` is off.
+pub fn nearest(level: ThinkingLevel, row: Option<&Model>) -> Option<String> {
+    let word = match level {
+        ThinkingLevel::Off => return None,
+        ThinkingLevel::Minimal => "minimal",
+        ThinkingLevel::Low => "low",
+        ThinkingLevel::Medium => "medium",
+        ThinkingLevel::High => "high",
+        ThinkingLevel::Xhigh => "xhigh",
+    };
+    let listed = listed(row)?;
+    let rank = |level: &str| EFFORT_ORDER.iter().position(|known| *known == level);
+    let asked = rank(word)?;
+    let known = || {
+        let levels = listed.iter().copied();
+        levels.filter_map(|level| Some((rank(level)?, level)))
+    };
+    let below = known().filter(|(at, _)| *at <= asked).max();
+    let near = below.or_else(|| known().min());
+    near.map(|(_, level)| level.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn row(efforts: &[&str]) -> Model {
+        let efforts: Vec<Value> = efforts.iter().map(|e| json!({ "effort": e })).collect();
+        serde_json::from_value(json!({
+            "id": "m", "provider": "p", "context_window": 1, "max_output_tokens": 1,
+            "reasoning_efforts": efforts,
+        }))
+        .unwrap()
+    }
+
+    // `warp` is a level nobody knows. Prevents: a level the picker shows and
+    // the request leaves out.
+    #[test]
+    fn a_listed_level_is_sent_in_its_own_word() {
+        let row = row(&["none", "low", "warp", "max"]);
+        let ask = |level, word: &str| {
+            exact(
+                level,
+                Some(&json!({ "reasoning_effort": word })),
+                Some(&row),
+            )
+        };
+        assert_eq!(ask(None, "warp"), Ok(Some("warp".to_string())));
+        assert_eq!(ask(None, " Max "), Ok(Some("max".to_string())));
+        for off in ["", "default", "off", "none"] {
+            assert_eq!(ask(None, off), Ok(None), "{off}");
+        }
+        // A shared word beside it says how near to come; alone it is a typo.
+        assert_eq!(ask(Some(ThinkingLevel::High), "high"), Ok(None));
+        let refused = ask(None, "wrap").unwrap_err();
+        assert!(
+            refused.ends_with("choose one of: low, warp, max"),
+            "{refused}"
+        );
+        assert_eq!(exact(None, None, Some(&row)), Ok(None));
+        assert!(exact(None, Some(&json!({ "reasoning_effort": 3 })), None).is_err());
+        let warp = json!({ "reasoning_effort": "warp" });
+        let sent = exact(None, Some(&warp), None);
+        assert_eq!(sent, Ok(Some("warp".to_string())));
+    }
+
+    #[test]
+    fn a_shared_word_goes_to_the_nearest_listed_level() {
+        let row = row(&["none", "low", "warp", "high", "max"]);
+        for (level, want) in [
+            (ThinkingLevel::Off, None),
+            (ThinkingLevel::Minimal, Some("low")),
+            (ThinkingLevel::Medium, Some("low")),
+            (ThinkingLevel::Xhigh, Some("high")),
+        ] {
+            assert_eq!(nearest(level, Some(&row)).as_deref(), want, "{level:?}");
+        }
+        assert_eq!(nearest(ThinkingLevel::High, None), None);
+    }
+}
