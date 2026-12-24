@@ -766,6 +766,12 @@ impl SessionClient {
         self.call("session::set-status", payload).await.map(|_| ())
     }
 
+    /// End a snooze that began at or before `since` (epoch ms).
+    pub(crate) async fn unsnooze(&self, session_id: &str, since: i64) -> Result<(), HarnessError> {
+        let payload = json!({ "session_id": session_id, "since": since });
+        self.call("session::unsnooze", payload).await.map(|_| ())
+    }
+
     /// Store the harness a session runs in, dropping the `unset` metadata keys.
     pub async fn set_harness(
         &self,

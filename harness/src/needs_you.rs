@@ -706,6 +706,11 @@ impl NeedsYou {
         self.index().reserved
     }
 
+    /// Since when item `id` waits, while it does.
+    fn waits_since(&self, id: &str) -> Option<i64> {
+        self.index().items.get(id).map(|item| item.since_ms)
+    }
+
     /// The tree a lookup that answered gave for item `id`.
     fn known_tree(&self, id: &str) -> Option<Tree> {
         self.index().trees.get(id).cloned()
@@ -948,6 +953,11 @@ async fn announce(deps: &Deps, events: Vec<NeedsYouEvent>) {
     }
     let mut looked = std::collections::BTreeSet::new();
     for event in &events {
+        if event.op == NeedsYouOp::Set
+            && let Some(since) = deps.needs_you.waits_since(&event.item_id)
+        {
+            crate::snooze::wake(deps, &event.root_session_id, since);
+        }
         // Before anybody can answer it, and once for the whole conversation.
         if event.op == NeedsYouOp::Set && looked.insert(&event.root_session_id) {
             crate::side_chat::voice::give_back(deps, &event.root_session_id).await;

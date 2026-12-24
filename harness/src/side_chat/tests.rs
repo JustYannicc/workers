@@ -2193,3 +2193,71 @@ async fn context_items_reads_the_turn_log_and_ledger_once_while_nothing_changes(
         "working: read once, then served for a moment"
     );
 }
+
+const WAKE: &str = "session::unsnooze";
+
+/// A snoozed conversation (`crate::snooze`): an approval in its side chat
+/// wakes the main one, and says since when it waits, so that a snooze which
+/// began later stays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_waits_on_the_person_wakes_the_main_conversation() {
+    let fake = Fake::with_conversation().await;
+    let sid = fake.open().await.session_id;
+    gate(&fake, crate::needs_you::approvals::CREATED_FN, &sid).await;
+    let woken = fake.told(WAKE).await;
+    let item = fake
+        .deps
+        .needs_you
+        .list(&Default::default())
+        .items
+        .remove(0);
+    assert_eq!(item.session_id, sid);
+    assert_eq!(woken, json!({ "session_id": MAIN, "since": item.since_ms }));
+}
+
+/// The person writing in it wakes it, and nobody else does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_persons_message_wakes_a_snoozed_conversation() {
+    let fake = Fake::with_conversation().await;
+    let say = |key: Option<&str>| {
+        let mut req = json!({ "session_id": MAIN, "message": "One more thing." });
+        if let Some(key) = key {
+            req["idempotency_key"] = json!(key);
+        }
+        send::handle_call(&fake.deps, serde_json::from_value(req).unwrap())
+    };
+    // Awake: nothing to end, and nothing asked.
+    say(Some("app-1")).await.unwrap();
+    fake.data.lock().unwrap().sessions.get_mut(MAIN).unwrap()["metadata"]["snoozed"] =
+        json!({ "at": 1 });
+    // No key, so no person's client.
+    say(None).await.unwrap();
+    assert_eq!(fake.calls_to(WAKE), Vec::<Value>::new());
+    say(Some("app-2")).await.unwrap();
+    let woken = fake.told(WAKE).await;
+    assert_eq!(woken["session_id"], MAIN);
+    assert_eq!(fake.calls_to(WAKE).len(), 1);
+}
+
+/// A turn that failed with nothing after it wakes it; asking for the status,
+/// which writes the old failure again, does not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_turn_wakes_the_conversation_once() {
+    let fake = Fake::with_conversation().await;
+    fake.send(MAIN, json!({ "message": "Refund it." }))
+        .await
+        .unwrap();
+    let turn = fake.turn(MAIN).await.unwrap().turn_id;
+    crate::turn_loop::fail_turn(&fake.deps, MAIN, &turn, "boom")
+        .await
+        .unwrap();
+    let woken = fake.told(WAKE).await;
+    assert_eq!(woken["session_id"], MAIN);
+    let record = fake.turn(MAIN).await.unwrap();
+    crate::session_status::project(&fake.deps.session().await, &record).await;
+    crate::session_status::repair(&fake.deps, MAIN)
+        .await
+        .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert_eq!(fake.calls_to(WAKE).len(), 1);
+}

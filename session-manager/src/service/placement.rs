@@ -13,7 +13,7 @@ use crate::functions::groups_assign::{AssignRequest, AssignResponse};
 use crate::functions::groups_delete::{DeleteGroupRequest, DeleteGroupResponse};
 use crate::functions::groups_save::{SaveGroupRequest, SaveGroupResponse};
 use crate::groups::{self, ChatGroup, GROUP_KEY, GroupMembers};
-use crate::snooze::{SNOOZED_KEY, Snooze, snooze_in};
+use crate::snooze::{SNOOZED_KEY, Snooze, snooze_of};
 use crate::types::{JsonMap, SessionMeta};
 
 /// The most sessions one call moves.
@@ -56,13 +56,13 @@ impl SessionService {
         let _guard = self.lock_session(session_id).await;
         let mut meta = self.meta_or_not_found(session_id).await?;
         refuse_child(&meta, "woken")?;
-        let changed = meta.metadata.as_mut().is_some_and(|metadata| {
-            let later = |at: i64| since.is_some_and(|since| at > since);
-            if snooze_in(metadata).is_some_and(|snooze| later(snooze.at)) {
-                return false;
-            }
-            metadata.remove(SNOOZED_KEY).is_some()
-        });
+        let began_later =
+            since.is_some_and(|since| snooze_of(&meta).is_some_and(|snooze| snooze.at > since));
+        let changed = !began_later
+            && meta
+                .metadata
+                .as_mut()
+                .is_some_and(|metadata| metadata.remove(SNOOZED_KEY).is_some());
         if !changed {
             return Ok(((meta, false), vec![]));
         }

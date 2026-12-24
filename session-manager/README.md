@@ -158,7 +158,8 @@ can be archived and sleeps on when it comes back. Nothing fires when the time
 comes: `session::list` compares it with now, so a restart misses nothing, and
 a client sets its own timer. `since` (epoch ms) is for a caller that wakes a
 conversation because of something that happened: a snooze that began later
-stays. Sub-agents and side chats sleep with their root, and
+stays. No status ends a snooze by itself; the harness wakes a conversation that
+needs the person. Sub-agents and side chats sleep with their root, and
 `session::fork` drops the key.
 
 A chat group is a label the person puts on root conversations, whatever their
