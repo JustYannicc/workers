@@ -438,7 +438,8 @@ pub struct WorkerConfig {
     /// address rules. Applies when the browser next launches.
     pub blocked_hosts: Vec<String>,
     /// Hosts that stay reachable although `blocked_hosts` covers them, as
-    /// `host` or `host:port`, without wildcards.
+    /// `host` or `host:port`, without wildcards. A tab cannot have a proxy
+    /// beside them.
     pub allowed_hosts: Vec<String>,
     /// The worker that knows the person's website logins (a password
     /// manager's), such as `onepassword`. When a sign-in field of a tab has

@@ -1226,17 +1226,29 @@ first policy later applies the navigation gate to new sessions.
 
 `blocked_hosts` keeps every tab away from addresses, whoever drives it: a
 person, an agent or a page's own script, frame or socket. Use it on a machine
-whose own services must not be opened from a tab. Patterns are Chromium's
-(`*` and `?`), matched against the host as the page asks for it, or against
-`host:port`; `allowed_hosts` names exact exceptions. A name covers its form
-with a dot at the end; IPv6 is written without brackets, and `127.*` does not
-cover `[::ffff:127.0.0.1]`, which needs `::ffff:*`. A tab opened with a proxy
-follows the same list, and a bare IP address never goes through its proxy.
-What it does not see is where a name leads: a name you did not list that
-points at a private address gets through, so list the ports of your own
-services too (`*:3113` blocks a port under every name). WebRTC's UDP is not
-covered, nor are the scraping functions, which have address rules of their
-own. A change applies when the browser next launches.
+whose own services must not be opened from a tab.
+Patterns are Chromium's (`*` and `?`), matched against the host as a URL has it,
+or against `host:port`; `allowed_hosts` names exact exceptions. A name covers
+its form with a dot at the end. IPv6 is written without brackets, and with them
+only in an exception that has a port (`[::1]:443`). An address without wildcards
+may be written in any way (`127.1` is `127.0.0.1`); a range has to look as in a
+URL, and `127.*` does not cover `[::ffff:127.0.0.1]`, which needs `::ffff:*`.
+
+What a tab does not see is where a name leads: a name you did not list that
+points at a listed address gets through, so list the ports of your own services
+too (`*:3113` blocks a port under every name). WebRTC's UDP is not covered, nor
+are the scraping functions, which have address rules of their own. A
+change applies when the browser next launches; until then a running one keeps
+the list it was started with, for tabs with a proxy too.
+
+With a list the browser takes no proxy from the environment (`http_proxy`) or
+the system, since that would be handed the blocked names: its tabs go out
+directly. A proxy that a managed Chromium policy sets cannot be turned off this
+way. A tab opened with a proxy of its own follows the same list, and everything
+else goes through that proxy as without one. Beside `allowed_hosts` such a
+tab is refused: an exception would go past the proxy and show this machine's own
+address. The address of each of the `allowed_proxies` stays reachable from every
+tab.
 
 The compatibility fields are part of the stable configuration surface.
 Non-Tier-1 or artifact-free builds retain safe mode and reject compat

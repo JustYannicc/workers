@@ -818,6 +818,9 @@ pub struct SharedBrowser {
     renders: Mutex<RenderActivity>,
     browser: tokio::sync::Mutex<Browser>,
     pub engine: BrowserEngine,
+    /// The settings this process was launched with. Its resolver rules stay
+    /// as they are until it ends, whatever `blocked_hosts` says by then.
+    launched: Arc<WorkerConfig>,
     pub headless: bool,
     /// The `frame_density` this process was launched with
     /// (`--force-device-scale-factor`): the most device pixels per CSS
@@ -856,7 +859,7 @@ const STOP_BROWSER_GRACE: std::time::Duration = std::time::Duration::from_secs(6
 impl SharedBrowser {
     fn new(
         browser: Browser,
-        engine: BrowserEngine,
+        launched: Arc<WorkerConfig>,
         headless: bool,
         frame_density: f64,
         child: Option<tokio::process::Child>,
@@ -864,7 +867,8 @@ impl SharedBrowser {
         Arc::new(Self {
             renders: Mutex::new(RenderActivity::default()),
             browser: tokio::sync::Mutex::new(browser),
-            engine,
+            engine: launched.engine,
+            launched,
             headless,
             frame_density,
             user_agent: Mutex::new(String::new()),
@@ -2085,6 +2089,12 @@ pub fn proxy_engine_check(engine: BrowserEngine) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether a browser launched with these settings can give a tab a proxy.
+fn check_tab_proxy(launched: &WorkerConfig) -> Result<(), String> {
+    proxy_engine_check(launched.engine)?;
+    crate::blocked_hosts::check_tab_proxy(launched)
+}
+
 /// What `Sessions::open` takes to make a tab.
 #[derive(Debug, Default, Clone)]
 pub struct OpenRequest {
@@ -2567,18 +2577,23 @@ impl Sessions {
             return Ok(session);
         }
         // Refuse a proxy the engine cannot honour before making room puts
-        // another tab to sleep (or closes an idle incognito one): the engine
+        // another tab to sleep (or closes an idle incognito one): the browser
         // that runs, or the configured one that would launch.
         if tab.proxy.is_some() {
-            let running = self.browser.lock().await.as_ref().map(|b| b.engine);
-            proxy_engine_check(running.unwrap_or(self.config.load().engine))?;
+            let running = self
+                .browser
+                .lock()
+                .await
+                .as_ref()
+                .map(|browser| browser.launched.clone());
+            check_tab_proxy(&running.unwrap_or_else(|| self.config.load_full()))?;
         }
         self.make_room(&tab.id).await?;
         let shared = self.ensure_browser(headful).await?;
         // Again for the browser that actually launched (the config may have
         // changed in between).
         if tab.proxy.is_some() {
-            proxy_engine_check(shared.engine)?;
+            check_tab_proxy(&shared.launched)?;
         }
         let cfg = self.config.load_full();
         let origin_gate_enabled = origin_gate_configured(&cfg);
@@ -2592,7 +2607,7 @@ impl Sessions {
             if let Some(proxy) = &tab.proxy {
                 params.proxy_server = Some(proxy.server.clone());
                 params.proxy_bypass_list =
-                    crate::blocked_hosts::proxy_bypass(&cfg, proxy.bypass.as_deref());
+                    crate::blocked_hosts::proxy_bypass(&shared.launched, proxy.bypass.as_deref());
             }
             Some(
                 shared
@@ -2862,7 +2877,7 @@ impl Sessions {
                 (browser, handler, Some(child), true, None)
             }
         };
-        let shared = SharedBrowser::new(browser, cfg.engine, headless, frame_density, child);
+        let shared = SharedBrowser::new(browser, cfg.clone(), headless, frame_density, child);
         // The handler pump ends when the CDP connection drops: a clean
         // close (the slot was already emptied) or Chromium dying underneath
         // us, in which case every live tab goes to sleep so the next call
@@ -5002,7 +5017,11 @@ fn build_browser_config(
         .respect_https_errors()
         .user_data_dir(profile_dir);
     if let Some(rules) = crate::blocked_hosts::resolver_rules(cfg) {
-        builder = builder.arg(("host-resolver-rules", rules.as_str()));
+        // A proxy from the environment or the system would be handed blocked
+        // names, which the rules then never see. A tab's own proxy stays.
+        builder = builder
+            .arg(("host-resolver-rules", rules.as_str()))
+            .arg("no-proxy-server");
     }
     let frame_density = cfg.frame_density();
     if frame_density > 1.0 {
@@ -6437,7 +6456,7 @@ mod tests {
             let (browser, mut handler) = launch_chromium(&cfg, true, &profile, None, None)
                 .await
                 .unwrap();
-            let shared = SharedBrowser::new(browser, BrowserEngine::Chromium, true, 1.0, None);
+            let shared = SharedBrowser::new(browser, Arc::new(cfg.clone()), true, 1.0, None);
             let stale = shared.clone();
             let pump = tokio::spawn(async move { while let Some(Ok(_)) = handler.next().await {} });
             let slots = RenderSlots::new(1);
