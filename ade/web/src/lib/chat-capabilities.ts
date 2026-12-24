@@ -26,6 +26,7 @@
  * | `optionHarnesses` | `<harness>::harness::options::get` (and `set`, `reset`, `on-changed`) | no mode or option control in that ACP agent's chats |
  * | `sessionPreview` | `acp-client::sessions::preview` | a listed agent's session shows "No preview" |
  * | `servers`        | `shell::servers::list`      | no Servers in the chat's side panel          |
+ * | `accountUsage`   | `harness::accounts::usage::read` | no Limits in the chat's side panel      |
  * | `browser`        | `browser::sessions::start`  | a server opens in the person's own browser   |
  * | `agentSignIn`    | `acp-client::sign_in::start` | no Sign in or Sign out on an ACP agent's row in Settings |
  *
@@ -86,6 +87,8 @@ export interface ChatCapabilities {
   agentSignIn: boolean
   /** `shell::servers::list`: an ide worker that lists running servers. */
   servers: boolean
+  /** `harness::accounts::usage::read`: every harness's limits in one shape. */
+  accountUsage: boolean
   /** `browser::sessions::start`: iii's own browser, which runs beside the engine. */
   browser: boolean
   /** `<harness>::harness::adopt`: the harnesses that can continue a session started outside iii. */
@@ -138,6 +141,7 @@ export const CAPABILITY_FUNCTIONS = {
   sessionPreview: 'acp-client::sessions::preview',
   agentSignIn: 'acp-client::sign_in::start',
   servers: 'shell::servers::list',
+  accountUsage: 'harness::accounts::usage::read',
   browser: 'browser::sessions::start',
 } as const satisfies Record<FunctionCapability, string>
 
@@ -161,6 +165,7 @@ export const NO_CHAT_CAPABILITIES: ChatCapabilities = {
   sessionPreview: false,
   agentSignIn: false,
   servers: false,
+  accountUsage: false,
   browser: false,
   adoptHarnesses: [],
   sessionHarnesses: [],
@@ -257,6 +262,7 @@ export function capabilitiesFromCatalog(response: unknown): ChatCapabilities {
     sessionPreview: ids.has(CAPABILITY_FUNCTIONS.sessionPreview),
     agentSignIn: ids.has(CAPABILITY_FUNCTIONS.agentSignIn),
     servers: ids.has(CAPABILITY_FUNCTIONS.servers),
+    accountUsage: ids.has(CAPABILITY_FUNCTIONS.accountUsage),
     browser: ids.has(CAPABILITY_FUNCTIONS.browser),
     adoptHarnesses: harnessesWith(ids, ADOPT_SUFFIX),
     sessionHarnesses: harnessesWith(ids, SESSIONS_SUFFIX),

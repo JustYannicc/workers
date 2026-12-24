@@ -219,6 +219,8 @@ interface ChatAsideProps {
   onJumpToMessage: (messageId: string) => void
   /** Hand the main chat's agent an instruction (see ChatContextPanel). */
   onAskAgent?: (text: string, send: boolean) => void
+  /** The Claude Code account the chat runs on (see ChatContextPanel). */
+  claudeAccount?: string
   /** Open a new chat in this chat's folder (see ChatContextPanel). */
   onNewChatHere?: () => void
   /** The engine's context items (`harness::context-items`), when it has them. */
@@ -268,6 +270,7 @@ export function ChatAside({
   onJumpToMessage,
   onAskAgent,
   onNewChatHere,
+  claudeAccount,
   contextItems = null,
   finishedChecklists,
   itemCount = 0,
@@ -1011,6 +1014,7 @@ export function ChatAside({
       kanbanAvailable={ctx.kanbanAvailable}
       onAskAgent={onAskAgent}
       onNewChatHere={onNewChatHere}
+      claudeAccount={claudeAccount}
       onAutoFixChange={(key, seen) => {
         const { [key]: _old, ...rest } = autoFixState(conversation)
         ctx.setSessionMetadata(conversation.id, {
