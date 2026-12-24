@@ -1,0 +1,118 @@
+/**
+ * The cases are from T3 Code (packages/client-runtime/src/state/
+ * threadSnoozed.test.ts at 72387102edd), adapted.
+ * Copyright (c) 2026 T3 Tools Inc., MIT: see ade/NOTICE.
+ */
+import { describe, expect, it } from 'vitest'
+import type { Conversation } from '@/types/chat'
+import {
+  approvalHolds,
+  asleepChats,
+  snoozeBefore,
+  snoozeIn,
+  wokeAt,
+} from './chat-snooze'
+
+const AT = 100
+const NOW = 200
+const LATER = 300
+const chat = (id: string, extra: Partial<Conversation> = {}): Conversation => ({
+  id,
+  title: id,
+  model: null,
+  messages: [],
+  createdAt: 1,
+  updatedAt: 1,
+  ...extra,
+})
+const snoozed = { at: AT, until: LATER }
+const asleep = (...chats: Conversation[]) => [...asleepChats(chats, NOW).keys()]
+
+describe('reading a snooze', () => {
+  it('takes one with a time and one without, and nothing else', () => {
+    expect(snoozeIn({ snoozed: { at: 1, until: 2 } })).toEqual({
+      at: 1,
+      until: 2,
+    })
+    expect(snoozeIn({ snoozed: { at: 1 } })).toEqual({ at: 1 })
+    for (const value of [null, true, 5, { until: 2 }, { at: 1, until: 'x' }])
+      expect(snoozeIn({ snoozed: value })).toBeUndefined()
+    expect(snoozeIn(undefined)).toBeUndefined()
+  })
+})
+
+describe('who is asleep', () => {
+  it('is a chat until its time, and one without a time for good', () => {
+    const chats = [
+      chat('timed', { snoozed }),
+      chat('for good', { snoozed: { at: AT } }),
+      chat('due', { snoozed: { at: AT, until: NOW } }),
+      chat('plain'),
+    ]
+    expect(asleep(...chats)).toEqual(['timed', 'for good'])
+  })
+
+  it('is not one that waits for an approval', () => {
+    expect(asleep(chat('a', { snoozed, needsYou: 'approval' }))).toEqual([])
+  })
+
+  it('is one whose question was open before, not one that asks since', () => {
+    const asks = (needsYouSince?: number) =>
+      asleep(chat('a', { snoozed, needsYou: 'question', needsYouSince }))
+    expect(asks(AT - 1)).toEqual(['a'])
+    expect(asks(AT + 1)).toEqual([])
+    // It can't be dated: better shown than hidden.
+    expect(asks(undefined)).toEqual([])
+  })
+
+  it('is not one whose sub-agent or side chat asks, however deep', () => {
+    const main = chat('a', { snoozed })
+    const sub = chat('sub', { parentId: 'a' })
+    const deeper = chat('deeper', { parentId: 'sub', needsYou: 'approval' })
+    expect(asleep(main, sub, deeper)).toEqual([])
+    const side = chat('side', {
+      sessionMetadata: { side_chat_of: 'a' },
+      needsYou: 'approval',
+    })
+    expect(asleep(main, side)).toEqual([])
+  })
+
+  it('is one that works or is done, not one that failed since', () => {
+    const failed = (at: number) =>
+      asleep(
+        chat('a', {
+          snoozed,
+          status: 'error',
+          statusSince: { status: 'error', since: at, reasonSince: at },
+          serverStatusUpdatedAt: at,
+        }),
+      )
+    expect(asleep(chat('a', { snoozed, status: 'working' }))).toEqual(['a'])
+    expect(asleep(chat('a', { snoozed, status: 'done' }))).toEqual(['a'])
+    expect(failed(AT - 1)).toEqual(['a'])
+    expect(failed(AT + 1)).toEqual([])
+  })
+})
+
+it('an open approval holds its chat and the ones above, a question none', () => {
+  const chats = [
+    chat('main'),
+    chat('sub', { parentId: 'main', needsYou: 'approval' }),
+    chat('asks', { needsYou: 'question' }),
+  ]
+  expect([...approvalHolds(chats)].sort()).toEqual(['main', 'sub'])
+})
+
+it('an undo brings back the earlier time, and none that has passed', () => {
+  expect(snoozeBefore(snoozed, NOW)).toEqual({ until: LATER })
+  expect(snoozeBefore({ at: AT }, NOW)).toEqual({})
+  expect(snoozeBefore(snoozed, LATER)).toBeNull()
+  expect(snoozeBefore(undefined, NOW)).toBeNull()
+})
+
+it('a chat woke by itself once its time came', () => {
+  expect(wokeAt({ snoozed }, LATER)).toBe(LATER)
+  expect(wokeAt({ snoozed }, NOW)).toBeUndefined()
+  expect(wokeAt({ snoozed: { at: AT } }, NOW)).toBeUndefined()
+  expect(wokeAt({}, NOW)).toBeUndefined()
+})

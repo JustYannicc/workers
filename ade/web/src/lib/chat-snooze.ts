@@ -1,0 +1,176 @@
+/**
+ * Whether a snoozed chat is asleep, what keeps one from being snoozed, and
+ * where an undo leads back to.
+ *
+ * The rules are from T3 Code (`effectiveSnoozed`, `canSnooze`, `threadWokeAt`
+ * and `isThreadWokeUnseen` of packages/client-runtime/src/state/
+ * threadSettled.ts, `planThreadUndo` of state/threadUndo.ts, at 72387102edd).
+ * Copyright (c) 2026 T3 Tools Inc., MIT: see ade/NOTICE.
+ *
+ * Changed for iii: the engine keeps the snooze (`session::snooze`) and ends it
+ * itself when a chat needs the person. What is here only saves the wait for
+ * that, so nothing that asks is ever hidden.
+ */
+import { isAwaitingAnswer } from '@/lib/chat-activity'
+import { sideChatOf } from '@/lib/chat-aside'
+import type { Conversation } from '@/types/chat'
+
+/** `metadata.snoozed` of a main chat (epoch ms). */
+export interface ChatSnooze {
+  /** When it was put to sleep. */
+  readonly at: number
+  /** When it wakes; absent: not by itself. */
+  readonly until?: number
+}
+
+export function snoozeIn(
+  metadata: Readonly<Record<string, unknown>> | undefined,
+): ChatSnooze | undefined {
+  const value = metadata?.snoozed as Partial<ChatSnooze> | null | undefined
+  if (typeof value !== 'object' || value === null) return undefined
+  const { at, until } = value
+  if (typeof at !== 'number') return undefined
+  if (until === undefined || until === null) return { at }
+  return typeof until === 'number' ? { at, until } : undefined
+}
+
+export function snoozeHolds(
+  snooze: ChatSnooze | undefined,
+  now: number,
+): snooze is ChatSnooze {
+  return (
+    snooze !== undefined && (snooze.until === undefined || snooze.until > now)
+  )
+}
+
+type Asking = Pick<
+  Conversation,
+  'needsYou' | 'needsYouSince' | 'status' | 'statusReason'
+>
+
+/**
+ * Whether the chat asks for something the person did not put off with it. An
+ * approval always does. A question that was open already was what "later"
+ * meant; one that can't be dated is shown.
+ */
+function asksSince(chat: Asking, at: number): boolean {
+  if (chat.needsYou === 'approval') return true
+  if (chat.needsYou !== undefined)
+    return chat.needsYouSince === undefined || chat.needsYouSince > at
+  return false
+}
+
+/** Its own turn failed after `at`, as this tab heard it. */
+function failedSince(
+  chat: Pick<Conversation, 'status' | 'statusSince' | 'serverStatusUpdatedAt'>,
+  at: number,
+): boolean {
+  return (
+    chat.status === 'error' &&
+    chat.statusSince?.status === 'error' &&
+    (chat.serverStatusUpdatedAt ?? 0) > at
+  )
+}
+
+/** The chat a sub-agent or a side chat belongs to. */
+export function chatAbove(
+  chat: Pick<Conversation, 'parentId' | 'sessionMetadata'>,
+): string | undefined {
+  const metadata = chat.sessionMetadata
+  return (
+    chat.parentId ??
+    sideChatOf(chat) ??
+    (typeof metadata?.parent_session_id === 'string'
+      ? metadata.parent_session_id
+      : undefined)
+  )
+}
+
+/** The main chat at the top, as far as the list holds the way there. */
+export function mainChatOf(
+  chat: Conversation,
+  byId: ReadonlyMap<string, Conversation>,
+): Conversation {
+  const seen = new Set<string>()
+  let at = chat
+  for (;;) {
+    seen.add(at.id)
+    const above = chatAbove(at)
+    const next = above && !seen.has(above) ? byId.get(above) : undefined
+    if (!next) return at
+    at = next
+  }
+}
+
+/**
+ * The main chats that are asleep now, with their snooze. One whose sub-agent
+ * or side chat asks for something new is awake, as if it asked itself.
+ */
+export function asleepChats(
+  conversations: readonly Conversation[],
+  now: number,
+): ReadonlyMap<string, ChatSnooze> {
+  const asleep = new Map<string, ChatSnooze>()
+  for (const chat of conversations)
+    if (snoozeHolds(chat.snoozed, now) && !failedSince(chat, chat.snoozed.at))
+      asleep.set(chat.id, chat.snoozed)
+  if (asleep.size === 0) return asleep
+  const byId = new Map(conversations.map((c) => [c.id, c]))
+  for (const chat of conversations) {
+    if (chat.needsYou === undefined) continue
+    const main = mainChatOf(chat, byId)
+    const snooze = asleep.get(main.id)
+    if (snooze && asksSince(chat, snooze.at)) asleep.delete(main.id)
+  }
+  return asleep
+}
+
+/** Why a chat can't be snoozed: its own words in the menu. */
+export type SnoozeHold = 'Goes with its main chat' | 'Needs your approval first'
+
+/**
+ * The chats that wait for an approval, each with the ones it belongs to. An
+ * open question holds nothing back: snoozing it means "ask me later".
+ */
+export function approvalHolds(
+  conversations: readonly Conversation[],
+): ReadonlySet<string> {
+  const byId = new Map(conversations.map((c) => [c.id, c]))
+  const held = new Set<string>()
+  for (const chat of conversations) {
+    if (chat.needsYou !== 'approval') continue
+    let at: Conversation | undefined = chat
+    while (at && !held.has(at.id)) {
+      held.add(at.id)
+      const above: string | undefined = chatAbove(at)
+      at = above ? byId.get(above) : undefined
+    }
+  }
+  return held
+}
+
+/**
+ * Where undoing a snooze or a wake leads: the snooze that held before, or
+ * `null` for awake. One whose time has come meanwhile is over.
+ */
+export function snoozeBefore(
+  before: ChatSnooze | undefined,
+  now: number,
+): { until?: number } | null {
+  if (!snoozeHolds(before, now)) return null
+  return before.until === undefined ? {} : { until: before.until }
+}
+
+/** When the chat woke by itself, if it did (epoch ms). */
+export function wokeAt(
+  chat: Pick<Conversation, 'snoozed'>,
+  now: number,
+): number | undefined {
+  const until = chat.snoozed?.until
+  return until !== undefined && until <= now ? until : undefined
+}
+
+/** Whether a chat waits on the person at all, however long. */
+export function needsPerson(chat: Asking): boolean {
+  return chat.needsYou !== undefined || isAwaitingAnswer(chat)
+}
