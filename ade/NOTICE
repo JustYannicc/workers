@@ -6,7 +6,8 @@ and its questions need it:
 
 web/src/components/chat/questions/ComposerPendingUserInputPanel.tsx,
 ComposerPendingQuestionActions.tsx, question-marks.tsx, question-keys.ts,
-pendingUserInput.ts, pendingUserInputProgress.ts and the tests beside them,
+pendingUserInput.ts, pendingUserInputProgress.ts, composerTypingGuard.ts,
+useComposerTypingGuard.ts and the tests beside them,
 web/src/components/ui/ComposerBanner.tsx and
 web/src/hooks/use-stable-callback.ts.
 
