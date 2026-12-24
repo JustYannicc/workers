@@ -4987,7 +4987,12 @@ async fn a_description_beside_the_final_reply_ends_the_turn_on_it() {
             .collect();
         assert_eq!(
             names,
-            ["agent_call", "harness::set-description", "harness::todo"]
+            [
+                "agent_call",
+                "harness::set-description",
+                "harness::todo",
+                "harness::message"
+            ]
         );
         let result = description_result(&calls);
         assert_eq!(result["function_id"], "harness::set-description");
@@ -5693,7 +5698,12 @@ async fn harness_todo_is_offered_once_to_a_turn_that_may_call_something() {
         } else if functions["allow"][0] == "*" {
             assert_eq!(
                 names,
-                ["agent_call", "harness::set-description", "harness::todo"]
+                [
+                    "agent_call",
+                    "harness::set-description",
+                    "harness::todo",
+                    "harness::message"
+                ]
             );
         }
     }

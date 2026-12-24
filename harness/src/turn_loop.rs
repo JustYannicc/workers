@@ -1191,11 +1191,16 @@ async fn generate_step(
     // exposure mode, with their own descriptions, in place of any registry
     // copy: set-description while the policy allows it and the Chat setting
     // `descriptions.agent_writes` is on (chat-projects §1.2.3), the todo tool
-    // to every turn that may call something and does not deny it.
+    // to every turn that may call something and does not deny it. So is
+    // `harness::message`, while the policy allows it; its calls take the
+    // ordinary path, hooks included.
     let set_description = description_tool(&policy, cfg.descriptions.agent_writes);
     let todo = todo_tool(&policy);
+    let message = crate::functions::message::tool(&policy);
     decision_tools.retain(|tool| {
-        tool.name != crate::description::SET_DESCRIPTION_ID && tool.name != crate::todo::TODO_ID
+        tool.name != crate::description::SET_DESCRIPTION_ID
+            && tool.name != crate::todo::TODO_ID
+            && tool.name != crate::functions::message::ID
     });
     if let (Some(tool), ExposeMode::Native) = (&set_description, expose) {
         decision_tools.push(tool.clone());
@@ -1211,6 +1216,10 @@ async fn generate_step(
         decision_tools.push(tool.clone());
         decision_tools.sort_by(|a, b| a.name.cmp(&b.name));
     }
+    if let (Some(tool), ExposeMode::Native) = (&message, expose) {
+        decision_tools.push(tool.clone());
+        decision_tools.sort_by(|a, b| a.name.cmp(&b.name));
+    }
     let mut tools = provider_tools(
         expose,
         &decision_tools,
@@ -1220,6 +1229,9 @@ async fn generate_step(
         tools.push(tool);
     }
     if let (Some(tool), ExposeMode::AgentCall) = (todo, expose) {
+        tools.push(tool);
+    }
+    if let (Some(tool), ExposeMode::AgentCall) = (message, expose) {
         tools.push(tool);
     }
     if let Some(submit) = strategy.submit_result_tool() {
@@ -3194,7 +3206,7 @@ async fn finish_step(
                     let (deps, engine, policy) = (deps.clone(), engine.clone(), policy.clone());
                     let (function_id, args) = (call.function_id.clone(), eff_args.clone());
                     let (session_id, options) = (record.session_id.clone(), record.options.clone());
-                    let call_namespace = call.namespace.clone();
+                    let (call_namespace, call_id) = (call.namespace.clone(), call.id.clone());
                     async move {
                         crate::functions::observe::invoke(
                             &deps,
@@ -3205,9 +3217,10 @@ async fn finish_step(
                             &args,
                             &session_id,
                             true, // as inline: only interceptions read it
-                            Some(crate::functions::observe::CallerModel::from_options(
-                                &options,
-                            )),
+                            Some(
+                                crate::functions::observe::CallerModel::from_options(&options)
+                                    .calling(&call_id),
+                            ),
                         )
                         .await
                     }

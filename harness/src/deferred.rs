@@ -420,9 +420,10 @@ pub async fn resolve(
                 &arguments,
                 &record.session_id,
                 true, // resolve holds this session's lock
-                Some(crate::functions::observe::CallerModel::from_options(
-                    &record.options,
-                )),
+                Some(
+                    crate::functions::observe::CallerModel::from_options(&record.options)
+                        .calling(&req.function_call_id),
+                ),
             )
             .await;
             let info_raw = (function_id == "engine::functions::info").then(|| raw.clone());

@@ -625,3 +625,62 @@ fn a_budget_too_small_for_the_first_message_renders_the_framing_and_the_omitted_
 fn the_render_id_is_under_the_handoff_prefix() {
     assert!(RENDER_ID.starts_with(HANDOFF_PREFIX), "{RENDER_ID}");
 }
+
+// Prevents: the next agent reading a draft cut to a call's input limit, or
+// reading it twice; and a refused message shown as said.
+#[test]
+fn a_sent_message_renders_whole_as_what_the_agent_said() {
+    let draft = "word ".repeat(700);
+    let id = crate::functions::message::ID;
+    let call = |call_id: &str, message: &str| json!([{"type": "function_call", "id": call_id, "function_id": id, "arguments": {"message": message}}]);
+    let entries = [
+        person("e1", "Draft the note."),
+        assistant("e2", "openai", call("c1", &draft)),
+        assistant("e3", "openai", json!([{"type": "text", "text": draft}])),
+        result("e4", "c1", id, "shown", false),
+        assistant("e5", "openai", call("c2", "refused draft")),
+        result("e6", "c2", id, "denied", true),
+    ];
+    let text = text(&entries, "end", &HashMap::new());
+    assert_eq!(text.matches(draft.trim()).count(), 1, "{text}");
+    assert!(text.contains("[assistant openai] e3"), "{text}");
+    assert!(!text.contains("[call openai] e2"), "{text}");
+    assert!(text.contains("[call openai] e5"), "{text}");
+}
+
+// Prevents: the next agent reading a question before the draft it is about.
+#[test]
+fn a_sent_message_is_told_before_a_question_asked_in_the_same_reply() {
+    let id = crate::functions::message::ID;
+    let of = |mut entry: LoadedEntry, origin: Value| {
+        entry.origin = Some(origin);
+        entry
+    };
+    let mut draft = assistant(
+        "e2",
+        "openai",
+        json!([{"type": "text", "text": "The draft"}]),
+    );
+    if let Some(AgentMessage::Assistant(message)) = &mut draft.message {
+        message.native_stop_reason = Some(id.into());
+    }
+    let entries = [
+        of(
+            assistant(
+                "e1",
+                "openai",
+                json!([
+                    {"type": "function_call", "id": "c1", "function_id": id, "arguments": {"message": "The draft"}},
+                    {"type": "function_call", "id": "c2", "function_id": "harness::ask",
+                        "arguments": {"questions": [{"question": "Publish it?"}]}}]),
+            ),
+            json!({"turn_id": "t_1"}),
+        ),
+        of(draft, json!({"turn_id": "t_1", "call_id": "c1"})),
+        result("e3", "c1", id, "shown", false),
+    ];
+    let text = text(&entries, "end", &HashMap::new());
+    let (draft, question) = (text.find("The draft"), text.find("Publish it?"));
+    assert!(draft.is_some() && draft < question, "{text}");
+    assert_eq!(text.matches("The draft").count(), 1, "{text}");
+}

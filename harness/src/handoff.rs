@@ -1,7 +1,7 @@
 //! The earlier part of a session's transcript rendered as plain text, for
 //! the next agent session to read as data (`harness::handoff::render`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -10,6 +10,7 @@ use serde_json::Value;
 use crate::clients::session::LoadedEntry;
 use crate::deps::Deps;
 use crate::error::HarnessError;
+use crate::functions::message;
 use crate::types::content::ContentBlock;
 use crate::types::message::{AgentMessage, FunctionResultMessage};
 
@@ -204,6 +205,10 @@ pub fn render_entries(
     Some(Handoff { text, omitted })
 }
 
+fn origin<'a>(entry: &'a LoadedEntry, key: &str) -> Option<&'a str> {
+    entry.origin.as_ref()?.get(key)?.as_str()
+}
+
 fn items(
     entries: &[LoadedEntry],
     before_entry_id: &str,
@@ -220,12 +225,28 @@ fn items(
             _ => None,
         })
         .collect();
+    // A message sent with `harness::message` is stored after the whole reply
+    // that made the call; it is told at the call, before a question about it.
+    let sent: HashMap<(&str, &str), &LoadedEntry> = entries
+        .iter()
+        .filter(|entry| entry.message.as_ref().is_some_and(message::is_sent))
+        .filter_map(|entry| {
+            Some((
+                (origin(entry, "turn_id")?, origin(entry, "call_id")?),
+                entry,
+            ))
+        })
+        .collect();
+    let mut told: HashSet<&str> = HashSet::new();
     let mut items = Vec::new();
     for entry in entries
         .iter()
         .take_while(|entry| entry.entry_id != before_entry_id)
     {
         let id = &entry.entry_id;
+        if told.contains(id.as_str()) {
+            continue;
+        }
         let mut push = |text: String, person: bool| {
             items.push(Item {
                 entry_id: id.clone(),
@@ -268,10 +289,27 @@ fn items(
                     else {
                         continue;
                     };
+                    let result = results.get(call_id.as_str()).copied();
+                    let shown = origin(entry, "turn_id")
+                        .and_then(|turn| sent.get(&(turn, call_id.as_str())));
+                    if let Some(LoadedEntry {
+                        entry_id,
+                        message: Some(AgentMessage::Assistant(shown)),
+                        ..
+                    }) = shown
+                    {
+                        let body = cut(&ContentBlock::join_text(&shown.content), limits.text);
+                        push(format!("[assistant {provider}] {entry_id}\n{body}"), false);
+                        told.insert(entry_id);
+                        continue;
+                    }
+                    // The same text again: told where it was first sent.
+                    if result.is_some_and(message::is_shown) {
+                        continue;
+                    }
                     let text = if function_id == ASK_FUNCTION {
                         card(provider, id, call_id, arguments, answers, limits)
                     } else {
-                        let result = results.get(call_id.as_str()).copied();
                         call(provider, id, function_id, arguments, result, limits)
                     };
                     push(text, false);

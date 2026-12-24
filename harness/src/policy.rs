@@ -526,12 +526,14 @@ pub fn plan_calls(message: &AssistantMessage, expose: ExposeMode) -> Vec<Planned
 /// JSON (`_invalid`).
 const DEGRADED_MARKERS: [&str; 3] = ["_partial", "_raw", "_invalid"];
 
-/// `harness::set-description` and `harness::todo` are tools of their own in
+/// `harness::set-description`, `harness::todo` and `harness::message` are tools of their own in
 /// every mode: their arguments are never a wrapper's.
 fn is_own_tool(function_id: &str) -> bool {
     matches!(
         function_id,
-        crate::description::SET_DESCRIPTION_ID | crate::todo::TODO_ID
+        crate::description::SET_DESCRIPTION_ID
+            | crate::todo::TODO_ID
+            | crate::functions::message::ID
     )
 }
 
