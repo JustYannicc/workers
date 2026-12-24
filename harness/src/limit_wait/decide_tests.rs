@@ -1,6 +1,6 @@
 //! Every rule of [`super::next`], on a clock of its own.
 use super::*;
-use serde_json::{Value, json};
+use serde_json::json;
 
 const NOW: i64 = 1_800_000_000_000;
 const HOUR: i64 = 60 * MINUTE_MS;
@@ -9,7 +9,6 @@ fn at_limit(resets_at_ms: Option<i64>) -> How {
     How::Limit(Limit {
         window: Some("five_hour".into()),
         resets_at_ms,
-        picked: Value::Null,
     })
 }
 

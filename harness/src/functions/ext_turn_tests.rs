@@ -279,7 +279,9 @@ impl Data {
                 "functions": self.registry.iter().map(|id| json!({"function_id": id})).collect::<Vec<_>>()
             })),
             "state::claim-namespace" => Ok(json!({"claimed":true})),
-            crate::events::ON_ASK_SETTLED_FN | crate::events::ON_TURN_COMPLETED_FN => Ok(json!({})),
+            crate::events::ON_ASK_SETTLED_FN
+            | crate::events::ON_TURN_COMPLETED_FN
+            | crate::child_report::SOURCE_ID => Ok(json!({})),
             "tmux::accounts::list" if self.tmux.is_null() => Err("function_not_found".into()),
             "tmux::accounts::list" if self.tmux == "down" => Err("tmux timed out".into()),
             "tmux::accounts::list" => Ok(self.tmux.clone()),
@@ -385,7 +387,8 @@ impl Stack {
                     // Observed, engine-dispatched events, so their calls
                     // reach this mock.
                     let settled = request["id"] == crate::events::ON_ASK_SETTLED_FN
-                        || request["id"] == crate::events::ON_TURN_COMPLETED_FN;
+                        || request["id"] == crate::events::ON_TURN_COMPLETED_FN
+                        || request["id"] == crate::child_report::SOURCE_ID;
                     let gate = approval_gate
                         && request["id"] == crate::hooks::HookPoint::PreCall.function_id();
                     let observers = if settled {

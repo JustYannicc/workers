@@ -5,7 +5,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::{AskedBy, LimitWait, Wait, WaitState, decide, store, turns};
+use super::{AskedBy, LimitWait, Wait, WaitState, account, decide, store};
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::types::message::AgentMessage;
@@ -57,7 +57,11 @@ pub async fn carry_on(deps: &Deps, req: CarryOnRequest) -> Result<LimitWait, Har
             "The conversation no longer stands at that usage limit.",
         )
     };
-    let picked = turns::picks(deps, session_id).await;
+    let last = crate::child_report::read_child(deps, session_id, None).await?;
+    let picked = match &last {
+        Some(last) => account::next_account(deps, last).await.ok().flatten(),
+        None => None,
+    };
     let now = AgentMessage::now_ms();
     let wait = store::update(deps, session_id, |wait| {
         let seen = wait.filter(|wait| wait.shown.turn_id == req.turn_id);
@@ -75,7 +79,7 @@ pub async fn carry_on(deps: &Deps, req: CarryOnRequest) -> Result<LimitWait, Har
             ));
         }
         // They look at the chat as it is now, and count from here.
-        wait.picked = picked.clone();
+        wait.picked = picked.clone().or(wait.picked);
         wait.person_said_no = false;
         wait.refused = 0;
         Ok(Some(wait))
@@ -92,7 +96,8 @@ pub async fn dont_wait(
     Ok(wait.map(|wait| wait.shown))
 }
 
-/// `harness::stop` on the chat, or on one above it, is the same. One that
+/// `harness::stop` on the chat, or on one above it, is the same. The caller
+/// makes sure that no turn is just ending into a wait this would miss. One that
 /// names a turn (`turn_id`) means this wait only when that turn failed into it.
 pub(crate) async fn stopped(deps: &Deps, session_id: &str, turn_id: Option<&str>) {
     if !deps.limit_waits.has(session_id) {

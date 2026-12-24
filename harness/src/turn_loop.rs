@@ -3849,6 +3849,10 @@ async fn settle_unreseeded(
     // Written before the completion: the orphan redrive reseeds a stored
     // `continues`, which must not happen after a terminal completion.
     crate::state::put_turn(&deps.iii, record, timeout_ms).await?;
+    // Its finalizer left that to the turn that never came.
+    if failed {
+        Box::pin(crate::limit_wait::turn_ended(deps, record)).await;
+    }
     crate::hooks::recall::finish_extraction(deps, record, terminal).await;
     let error = record.result_error.as_deref().filter(|_| failed);
     deps.events

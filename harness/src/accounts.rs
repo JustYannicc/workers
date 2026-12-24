@@ -967,6 +967,9 @@ fn retry_gate(record: Option<&TurnRecord>, session_id: &str) -> Result<(), Harne
 /// the failed turn left partial output), seeded with the failed turn's
 /// options and lineage. Its first step resolves the account anew.
 pub async fn retry(deps: &Deps, req: RetryRequest) -> Result<RetryResponse, HarnessError> {
+    // Asking the harnesses what they are can take seconds. Before the lock, so
+    // the look-up under it is answered from memory; it also says what is wrong.
+    let _ = crate::functions::harnesses::resolve_route(deps, None, Some(&req.session_id)).await;
     // The turn's first step takes the same lock: the nudge lands before it reads.
     let _guard = deps.locks.guard(&req.session_id).await;
     retry_locked(deps, &req, crate::limit_wait::Trier::Person).await

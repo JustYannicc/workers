@@ -1,9 +1,9 @@
 //! Where the turns meet a chat's wait for its usage limit: a turn starts, a
 //! turn ends, a chat goes. None of it fails a turn.
 
-use serde_json::{Map, Value, json};
+use serde_json::json;
 
-use super::{Ended, How, Limit, Trier, WaitState, decide, store};
+use super::{Ended, How, Limit, Trier, WaitState, control, decide, store};
 use crate::child_report::ChildTurn;
 use crate::deps::Deps;
 use crate::error::HarnessError;
@@ -70,8 +70,16 @@ pub(crate) async fn turn_ended(deps: &Deps, record: &TurnRecord) {
             can_carry_on: true,
             how: how(record.status, stopped, record.failure.as_ref(), false),
         },
+        record.created_at,
     )
     .await;
+    // A stop that came while the turn was ending found neither a turn to
+    // cancel nor, before the write above, a wait to end.
+    let since = record.written_at.max(Some(record.created_at));
+    let asked = deps.cancels.stopped_since(&record.session_id, since);
+    if asked.is_some() {
+        control::stopped(deps, &record.session_id, None).await;
+    }
 }
 
 /// [`turn_ended`] for a turn another harness ran. `notice`: the code of the
@@ -90,7 +98,12 @@ pub(crate) async fn foreign_turn_ended(deps: &Deps, record: &ExtTurnRecord, noti
         && compacted(deps, record).await
         && !tried_by_harness(deps, session_id).await
     {
-        how = How::Compact;
+        // One the harness's worker never took is what a retry would hand over
+        // now, not the answer that waits.
+        how = match record.undelivered_entry_id {
+            Some(_) => How::Over,
+            None => How::Compact,
+        };
     }
     settle(
         deps,
@@ -104,6 +117,7 @@ pub(crate) async fn foreign_turn_ended(deps: &Deps, record: &ExtTurnRecord, noti
             can_carry_on: record.retry,
             how,
         },
+        record.started_at,
     )
     .await;
 }
@@ -120,7 +134,6 @@ fn how(status: TurnStatus, stopped: bool, failure: Option<&TurnFailure>, not_sta
                 resets_at_ms: details
                     .and_then(|details| details.resets_at_ms)
                     .and_then(|at| i64::try_from(at).ok()),
-                picked: Value::Null,
             })
         }
         // The router is gone: the engine's own answer, which nobody marks as
@@ -160,12 +173,39 @@ async fn tried_by_harness(deps: &Deps, session_id: &str) -> bool {
     wait.is_some_and(|wait| wait.shown.trying == Some(Trier::Harness))
 }
 
-async fn settle(deps: &Deps, mut ended: Ended) {
+/// Whether the turn, started at `since`, wrote anything. Then it got through,
+/// and its failure is one of its own, however passing: run again and again, it
+/// would do its work again and again. With no way to read the conversation, no
+/// turn gets as far as the provider, so then it did not.
+async fn wrote(deps: &Deps, ended: &Ended, since: i64) -> bool {
+    let session = deps.session().await;
+    let entries = match session.messages(&ended.session_id, false).await {
+        Ok(entries) => entries,
+        Err(error) => {
+            tracing::warn!(session_id = %ended.session_id, %error, "could not read what a turn at a usage limit wrote");
+            return false;
+        }
+    };
+    entries.iter().rev().any(|entry| {
+        let origin = entry.origin.as_ref();
+        let own = origin.is_some_and(|origin| origin["turn_id"] == ended.turn_id.as_str());
+        match &entry.message {
+            Some(AgentMessage::Assistant(reply)) => {
+                (own || reply.timestamp >= since) && reply.has_content()
+            }
+            _ => false,
+        }
+    })
+}
+
+/// `since`: when the turn started.
+async fn settle(deps: &Deps, mut ended: Ended, since: i64) {
     let session_id = ended.session_id.clone();
-    if let How::Limit(limit) = &mut ended.how {
-        limit.picked = picks(deps, &session_id).await;
-    } else if !deps.limit_waits.has(&session_id) {
+    if !matches!(ended.how, How::Limit(_)) && !deps.limit_waits.has(&session_id) {
         return;
+    }
+    if ended.how == How::Unreached && wrote(deps, &ended, since).await {
+        ended.how = How::Over;
     }
     let carry_on = deps.cfg().await.limits.carry_on;
     let now = AgentMessage::now_ms();
@@ -183,25 +223,6 @@ pub(super) async fn missed_end(deps: &Deps, last: &ChildTurn) {
     match last {
         ChildTurn::Iii(record) => turn_ended(deps, record).await,
         ChildTurn::Foreign(record) => foreign_turn_ended(deps, record, None).await,
-    }
-}
-
-/// The accounts a conversation is set to, in every family.
-pub(super) fn picks_in(metadata: &Map<String, Value>) -> Value {
-    json!([
-        metadata.get(crate::accounts::SESSION_KEY),
-        metadata.get(crate::accounts::SESSION_ACCOUNTS_KEY)
-    ])
-}
-
-/// [`picks_in`] now; null, which no conversation's equal, when it can't be read.
-pub(super) async fn picks(deps: &Deps, session_id: &str) -> Value {
-    match deps.session().await.metadata_of(session_id).await {
-        Ok(metadata) => metadata.as_ref().map_or(Value::Null, picks_in),
-        Err(error) => {
-            tracing::warn!(session_id, %error, "could not read the accounts of a chat at its usage limit");
-            Value::Null
-        }
     }
 }
 

@@ -212,7 +212,7 @@ impl ExtTurnRecord {
         }
     }
 
-    fn target(&self) -> ForeignTarget {
+    pub(crate) fn target(&self) -> ForeignTarget {
         ForeignTarget {
             harness: self.harness.clone(),
             namespace: self.namespace.clone(),
@@ -287,7 +287,7 @@ impl TurnEnd {
 /// The family a foreign turn resolves its account in: the one its harness
 /// declares, Claude Code's for one that declares `accounts` (records of
 /// before harness-hub W8 have only that), else none.
-fn family_of(target: &ForeignTarget) -> Option<&str> {
+pub(crate) fn family_of(target: &ForeignTarget) -> Option<&str> {
     let declared = target.account_family.as_deref();
     declared.or(target.accounts.then_some(crate::accounts::PROVIDER))
 }
@@ -2055,6 +2055,10 @@ pub(crate) async fn stop_with_deadline(
         .filter(|r| r.status == TurnStatus::Running)
         .filter(|r| req.turn_id.as_deref().is_none_or(|id| id == r.turn_id))
     else {
+        // It may wait for its usage limit. Under the lock, so a turn that was
+        // just ending has noted that by now.
+        let turn_id = req.turn_id.as_deref();
+        Box::pin(crate::limit_wait::stopped(deps, session_id, turn_id)).await;
         return answer(false);
     };
     let timer = stop_timer_id(session_id);

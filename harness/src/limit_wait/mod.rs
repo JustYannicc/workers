@@ -13,6 +13,7 @@
 //! write is a compare-and-set, so one of them wins and the record says which.
 //! As with [`crate::locks`], that is for one harness process.
 
+mod account;
 mod control;
 mod decide;
 mod run;
@@ -24,7 +25,6 @@ use std::sync::{Arc, Mutex};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 pub use control::{
     CarryOnRequest, DontWaitRequest, LimitsListRequest, LimitsListResponse, carry_on, dont_wait,
@@ -148,10 +148,11 @@ struct Wait {
     /// The person said not to wait: switching the setting on leaves it so.
     #[serde(default)]
     person_said_no: bool,
-    /// The accounts the conversation was set to ([`turns::picks_in`]) when it hit
-    /// the limit: on another one, nothing starts by itself.
+    /// The account it goes on with: the one that hit the limit, or the one the
+    /// person saw when they asked it to wait. On another one ([`account`]),
+    /// nothing starts by itself.
     #[serde(default)]
-    picked: Value,
+    picked: Option<String>,
 }
 
 /// How a turn ended, as far as a usage limit cares.
@@ -159,7 +160,7 @@ struct Wait {
 enum How {
     /// At the limit.
     Limit(Limit),
-    /// It never got through to the provider: no try.
+    /// It never got through to the provider, and wrote nothing: no try.
     Unreached,
     /// A `/compact` that failed: the answer still waits as it did.
     Compact,
@@ -171,8 +172,6 @@ enum How {
 struct Limit {
     window: Option<String>,
     resets_at_ms: Option<i64>,
-    /// See [`Wait::picked`].
-    picked: Value,
 }
 
 /// A turn that ended.

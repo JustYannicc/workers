@@ -13,7 +13,7 @@ use tokio::sync::Notify;
 use tokio::time::Instant;
 
 use super::decide::{self, LOOK_AGAIN_MS};
-use super::{AskedBy, Trier, Wait, WaitState, control, store, turns};
+use super::{AskedBy, Trier, Wait, WaitState, account, control, store, turns};
 use crate::accounts::{RetryRequest, retry_locked};
 use crate::child_report::ChildTurn;
 use crate::deps::Deps;
@@ -171,12 +171,14 @@ async fn try_look(deps: &Deps, session_id: &str) -> Result<Look, HarnessError> {
     if turn_id != wait.shown.turn_id {
         // The harness went down between that turn's end and noting it.
         turns::missed_end(deps, &last).await;
+        // Nor could the conversation that started it as a sub-agent be told.
+        crate::child_report::tell_held_end(deps, session_id);
         return Ok(Look::Later);
     }
     if status != TurnStatus::Failed {
         return drop_wait(deps, session_id).await;
     }
-    if let Some(state) = ends_as(deps, &wait, &metadata, now).await {
+    if let Some(state) = ends_as(deps, &wait, &last, now).await? {
         return leave(deps, session_id, state).await;
     }
     if let ChildTurn::Iii(_) = &last {
@@ -192,22 +194,32 @@ async fn try_look(deps: &Deps, session_id: &str) -> Result<Look, HarnessError> {
     start(deps, session_id).await
 }
 
-/// Why a chat that is due must not start by itself any more, if so.
+/// Why a chat that is due must not start by itself any more, if so. An error
+/// when that can't be told now.
 async fn ends_as(
     deps: &Deps,
     wait: &Wait,
-    metadata: &Map<String, Value>,
+    last: &ChildTurn,
     now: i64,
-) -> Option<WaitState> {
+) -> Result<Option<WaitState>, HarnessError> {
     if decide::is_late(wait, now) {
-        return Some(WaitState::Late);
+        return Ok(Some(WaitState::Late));
     }
     // The setting may have been switched in the configuration itself.
     let setting_off = wait.shown.by == AskedBy::Setting && !deps.cfg().await.limits.carry_on;
-    // The person picked another account meanwhile. That limit is not its, and
-    // nothing starts by itself on what they only just chose.
-    let picked_anew = turns::picks_in(metadata) != wait.picked;
-    (setting_off || picked_anew).then_some(WaitState::Off)
+    if setting_off {
+        return Ok(Some(WaitState::Off));
+    }
+    let next = account::next_account(deps, last).await?;
+    if next.is_none() && wait.picked.is_some() {
+        // The worker that holds the accounts is not back yet, most likely.
+        let gone = "the account of the conversation is not there";
+        return Err(HarnessError::Dependency(gone.into()));
+    }
+    // The person picked another account meanwhile, for the chat, its project or
+    // everything. That limit is not its, and nothing starts by itself on what
+    // they only just chose.
+    Ok((next != wait.picked).then_some(WaitState::Off))
 }
 
 /// A question or a permission is open in the chat, or a call held for approval.

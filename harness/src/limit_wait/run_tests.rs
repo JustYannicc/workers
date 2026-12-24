@@ -3,8 +3,8 @@ use super::*;
 use crate::functions::ext_turn::swap_record;
 use crate::functions::ext_turn::tests::{Stack, request};
 use crate::limit_wait::tests::{
-    HOUR, TURN, agent, at_limit, came, end, failed_at_limit, hit, limit_failure, put_turn,
-    set_carry_on, state, stored,
+    HOUR, TURN, agent, at_limit, came, describe, end, failed_at_limit, hear_ends, hit,
+    limit_failure, put_turn, set_carry_on, state, stored, told,
 };
 use crate::limit_wait::turn_ended;
 use serde_json::json;
@@ -98,10 +98,14 @@ async fn an_archived_chat_or_one_with_an_open_card_starts_after_that() {
     let turn = hit(&stack).await;
     came(&stack, "s1", 0).await;
     stack.data.lock().unwrap().metadata = json!({ "archived_at": 1 });
-    let next = round(&stack).await.unwrap();
+    let mut later = HashMap::new();
+    let next = pass(&stack.deps, &mut later).await.unwrap();
     assert!(next > AgentMessage::now_ms(), "it looks again later");
 
     stack.data.lock().unwrap().metadata = json!({});
+    let next = pass(&stack.deps, &mut later).await.unwrap();
+    assert!(next > AgentMessage::now_ms(), "not before a minute is over");
+    assert_eq!(stack.calls(TURN).len(), 1);
     let ask = json!({ "questions": [{ "header": "Builds", "question": "How?",
         "options": [{ "label": "Isolate" }, { "label": "Allow-list" }] }] });
     let ask = serde_json::from_value(ask).unwrap();
@@ -117,8 +121,8 @@ async fn an_archived_chat_or_one_with_an_open_card_starts_after_that() {
     assert_eq!(stack.calls(TURN).len(), 2);
 }
 
-// Prevents: a chat that starts days later out of nowhere, on an account the
-// person only just picked, or although the setting is off.
+// Prevents: a chat that starts days later out of nowhere, or although the
+// setting is off.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_late_chat_and_one_set_otherwise_do_not_start_by_themselves() {
     let stack = agent().await;
@@ -126,13 +130,6 @@ async fn a_late_chat_and_one_set_otherwise_do_not_start_by_themselves() {
     came(&stack, "s1", 25 * HOUR).await;
     assert_eq!(round(&stack).await, None);
     assert_eq!(state(&stack).await, Some(WaitState::Late));
-
-    let stack = agent().await;
-    hit(&stack).await;
-    came(&stack, "s1", 0).await;
-    stack.data.lock().unwrap().metadata = json!({ "accounts": { "codex": "other" } });
-    round(&stack).await;
-    assert_eq!(state(&stack).await, Some(WaitState::Off));
 
     let stack = agent().await;
     hit(&stack).await;
@@ -184,6 +181,84 @@ async fn a_worker_that_is_away_is_no_try() {
     came(&stack, "s1", 0).await;
     round(&stack).await;
     assert_eq!(stack.record("s1").await.status, TurnStatus::Running);
+}
+
+// Prevents: an answer that works for an hour, breaks, and is run again every
+// minute for a day.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_try_that_wrote_something_and_broke_is_not_run_again() {
+    let broke = json!({ "status": "failed", "reason": "cut off",
+        "failure": { "code": "router/provider_transient", "retryable": true } });
+    for wrote in [false, true] {
+        let stack = agent().await;
+        hit(&stack).await;
+        came(&stack, "s1", 0).await;
+        round(&stack).await;
+        let turn = stack.record("s1").await.turn_id;
+        if wrote {
+            let reply = json!({ "entry_id": "e_reply", "origin": { "turn_id": turn },
+                "message": { "role": "assistant", "stop_reason": "end", "model": "m",
+                    "provider": "p", "timestamp": AgentMessage::now_ms(),
+                    "content": [{ "type": "text", "text": "Half of it" }] } });
+            let mut data = stack.data.lock().unwrap();
+            data.messages.entry("s1".into()).or_default().push(reply);
+        }
+        end(&stack, "s1", &turn, broke.clone()).await;
+        let expected = (!wrote).then_some(WaitState::Waiting);
+        assert_eq!(state(&stack).await, expected, "wrote: {wrote}");
+    }
+}
+
+// Prevents: a chat that starts on an account the person only just picked, for
+// its project or as the default too, or on none while its worker is away.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_that_would_go_on_with_another_account_does_not_start() {
+    let accounts = |default: &str| {
+        json!({ "available": true, "global": default, "accounts": [
+            { "id": "main", "name": "Main" }, { "id": "work", "name": "Work" }] })
+    };
+    let stack = agent().await;
+    describe(
+        &stack,
+        json!({ "stop": true, "retry": true, "accounts": true }),
+    );
+    stack.data.lock().unwrap().tmux = accounts("main");
+    hit(&stack).await;
+    let picked = stored(&stack, "s1").await.unwrap().picked;
+    assert_eq!(picked.as_deref(), Some("main"));
+    came(&stack, "s1", 0).await;
+
+    stack.data.lock().unwrap().tmux = Value::Null;
+    round(&stack).await;
+    assert_eq!(state(&stack).await, Some(WaitState::Waiting));
+
+    stack.data.lock().unwrap().tmux = accounts("work");
+    round(&stack).await;
+    assert_eq!(state(&stack).await, Some(WaitState::Off));
+    assert_eq!(stack.calls(TURN).len(), 1);
+}
+
+// Prevents: a parent that waits for hours for a sub-agent whose last try ended
+// just as the harness went down.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_missed_end_reaches_the_chat_above() {
+    let stack = Stack::new().await;
+    hear_ends(&stack).await;
+    set_carry_on(&stack.deps, true).await;
+    let mut child = failed_at_limit("s1", "t1");
+    child.display_parent_session_id = Some("above".into());
+    put_turn(&stack, &child).await;
+    turn_ended(&stack.deps, &child).await;
+    came(&stack, "s1", 0).await;
+
+    child.turn_id = "t2".into();
+    child.status = TurnStatus::Completed;
+    child.failure = None;
+    put_turn(&stack, &child).await;
+    assert_eq!(told(&stack).await, 0);
+    round(&stack).await;
+    assert_eq!(state(&stack).await, None);
+    assert_eq!(told(&stack).await, 1);
 }
 
 // Prevents: every chat started into a limit that is only just back at once.

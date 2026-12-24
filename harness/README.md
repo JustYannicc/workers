@@ -1990,11 +1990,13 @@ none, or refused at it, the chat tries after 2, 5 and 15 minutes (`step` 0, 1,
 2) and then gives up; a new time named meanwhile counts instead, up to 20
 refusals in a row. A person's own try (`harness::retry`, a message) starts at
 once and uses up none of these: refused, a waiting chat waits on, and one that
-did not wait does not start to. A turn the harness started that never reached
-the provider (no connection, a worker that is away) is no try: it looks again
-every minute. It also looks again, and does not start, while the chat is
+did not wait does not start to. A turn the harness started that wrote nothing
+and failed for a passing reason (no connection, a worker that is away) is no
+try: it looks again every minute. One that wrote something and then failed is a
+failure of its own, and ends the wait. It also looks again, and does not start, while the chat is
 archived or a question, a permission or a held call is open. It stops waiting
-when the person picked another account since.
+when the chat would go on with another account by then, picked for the chat, its
+project or as the default.
 
 The clock on the wall counts, at least once a minute, so a time that passed
 while the computer slept or the harness was down is noticed. Several chats due

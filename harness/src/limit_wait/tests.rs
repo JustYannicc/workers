@@ -4,11 +4,12 @@
 //! `run_tests.rs`.
 use super::*;
 use crate::deps::Deps;
-use crate::functions::ext_turn::report;
 use crate::functions::ext_turn::tests::{Stack, report_req, start, stop_req};
+use crate::functions::ext_turn::{TurnEnd, finalize_locked, report};
 use crate::types::message::AgentMessage;
 use crate::types::turn::{TurnFailure, TurnFailureDetails, TurnRecord, TurnStatus};
-use serde_json::json;
+use serde_json::{Value, json};
+use std::time::Duration;
 
 pub(super) const TURN: &str = "agent::harness::turn";
 pub(super) const HOUR: i64 = 3_600_000;
@@ -19,7 +20,7 @@ pub(super) async fn set_carry_on(deps: &Deps, carry_on: bool) {
     *deps.config.write().await = Arc::new(cfg);
 }
 
-fn describe(stack: &Stack, capabilities: Value) {
+pub(super) fn describe(stack: &Stack, capabilities: Value) {
     let mut data = stack.data.lock().unwrap();
     data.harness = json!("agent");
     data.describe.insert(
@@ -129,6 +130,50 @@ async fn stop_ends_the_wait_and_the_setting_does_not_bring_it_back() {
     assert_eq!(state(&stack).await, Some(WaitState::Waiting));
 }
 
+// Prevents: a stop pressed while the answer is just failing at the limit, which
+// finds no turn to stop and no wait yet, and a chat that starts hours later.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_that_comes_while_the_turn_ends_at_the_limit_counts() {
+    let stack = agent().await;
+    let turn = start(&stack, "hello").await;
+    let ending = stack.deps.locks.guard("s1").await;
+    let deps = stack.deps.clone();
+    let stop = tokio::spawn(async move {
+        crate::functions::stop::handle(&deps, stop_req(None))
+            .await
+            .unwrap()
+    });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let resets_at_ms = u64::try_from(AgentMessage::now_ms() + HOUR).ok();
+    let end = TurnEnd {
+        status: TurnStatus::Failed,
+        reason: Some("usage limit".into()),
+        result_error: None,
+        error_notice: None,
+        context: None,
+        harness_ended: false,
+        failure: Some(limit_failure(resets_at_ms)),
+        phase: None,
+        detail: None,
+        undelivered: false,
+    };
+    finalize_locked(&stack.deps, "s1", &turn, end)
+        .await
+        .unwrap();
+    assert_eq!(state(&stack).await, Some(WaitState::Waiting));
+    drop(ending);
+    stop.await.unwrap();
+    assert_eq!(state(&stack).await, Some(WaitState::Off));
+
+    // In iii's loop a stop waits for no lock: the end reads that it came.
+    let stack = Stack::new().await;
+    set_carry_on(&stack.deps, true).await;
+    let cancels = &stack.deps.cancels;
+    cancels.note_stop("s1", cancels.tick(None));
+    turn_ended(&stack.deps, &failed_at_limit("s1", "t1")).await;
+    assert_eq!(state(&stack).await, Some(WaitState::Off));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_setting_reaches_the_chats_that_stand_at_a_limit() {
     let stack = agent().await;
@@ -234,6 +279,13 @@ async fn a_compaction_at_the_limit_waits_for_nothing() {
         (before.state, before.due_at_ms)
     );
     assert_eq!((after.turn_id, after.trying), (turn, None));
+
+    // One the worker never took is what would start then: nothing does.
+    let turn = start(&stack, "/compact").await;
+    let mut refused = at_limit(resets);
+    refused["undelivered"] = json!(true);
+    end(&stack, "s1", &turn, refused).await;
+    assert_eq!(state(&stack).await, None);
 }
 
 pub(super) fn failed_at_limit(session_id: &str, turn_id: &str) -> TurnRecord {
@@ -254,11 +306,30 @@ pub(super) async fn put_turn(stack: &Stack, record: &TurnRecord) {
         .unwrap();
 }
 
+/// Lets a sub-agent's end reach the engine, where [`told`] counts it.
+pub(super) async fn hear_ends(stack: &Stack) {
+    crate::child_report::register(&stack.deps.iii, &stack.deps);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !stack.deps.iii.is_observed(crate::child_report::SOURCE_ID) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the report event's observer activates");
+}
+
+/// How often the end of a sub-agent was told, once whatever is under way is.
+pub(super) async fn told(stack: &Stack) -> usize {
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    stack.calls(crate::child_report::SOURCE_ID).len()
+}
+
 // Prevents: a parent told at every refused try that its sub-agent failed, or
 // never told that it no longer waits.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_chat_above_hears_once_when_the_sub_agent_no_longer_waits() {
     let stack = agent().await;
+    hear_ends(&stack).await;
     let link = crate::types::turn::ParentLink {
         session_id: "s1".into(),
         turn_id: "e_spawn_1".into(),
@@ -278,15 +349,17 @@ async fn the_chat_above_hears_once_when_the_sub_agent_no_longer_waits() {
         .unwrap();
     assert!(!held.delivered, "{held:?}");
     assert!(stack.calls(TURN).is_empty());
+    assert_eq!(told(&stack).await, 0);
 
     let session_id = "c1".to_string();
     dont_wait(&stack.deps, DontWaitRequest { session_id })
         .await
         .unwrap();
-    let told = crate::child_report::catch_up(&stack.deps, &id)
+    assert_eq!(told(&stack).await, 1, "by itself, at once");
+    let heard = crate::child_report::catch_up(&stack.deps, &id)
         .await
         .unwrap();
-    assert!(told.delivered, "{told:?}");
+    assert!(heard.delivered, "{heard:?}");
     assert!(
         crate::child_report::catch_up(&stack.deps, &id)
             .await

@@ -65,7 +65,7 @@ fn first_hit(ended: &Ended, limit: &Limit, carry_on: bool, now: i64) -> Wait {
         },
         refused: 0,
         person_said_no: false,
-        picked: serde_json::Value::Null,
+        picked: None,
     };
     describe(&mut wait, ended, limit, now);
     if carry_on && ended.can_carry_on {
@@ -140,7 +140,7 @@ fn describe(wait: &mut Wait, ended: &Ended, limit: &Limit, now: i64) {
         .resets_at_ms
         .filter(ahead)
         .or(shown.resets_at_ms.filter(ahead));
-    wait.picked = limit.picked.clone();
+    wait.picked = ended.account.clone();
 }
 
 fn named(limit: &Limit, now: i64) -> Option<i64> {
