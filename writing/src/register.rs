@@ -8,6 +8,7 @@ use schemars::JsonSchema;
 use serde_json::{Value, json};
 
 use crate::ask;
+use crate::check::{self, CheckRequest, CheckResponse};
 use crate::configuration::SharedConfig;
 use crate::draft::{self, DraftRequest, DraftResponse};
 use crate::kinds::{self, KindsRequest, KindsResponse, Registry};
@@ -26,6 +27,13 @@ from its material with the small writing model, in the person's style. kind is a
 writing::kinds; any other word needs instructions that say what to write. With previous and change, make a \
 draft shorter or write it again. Sends and stores nothing. The error codes are those of \
 writing::title, and writing/unknown_kind when no running worker brings the kind. Can take up to 105 seconds.";
+
+pub const CHECK_ID: &str = "writing::check";
+const CHECK_DESC: &str = "Check with the small writing model whether the end of an agent's turn \
+shows that a goal is met. Answers met, true, false or null when the text doesn't tell, and a \
+reason of one sentence: what shows it, or what is still missing. Only met: true means met. The \
+model judges the text alone and looks at nothing else. Stores nothing. The error codes are those \
+of writing::title. Can take up to 100 seconds.";
 
 pub const KINDS_ID: &str = "writing::kinds";
 const KINDS_DESC: &str = "List the kinds of text writing::draft knows: those of the running \
@@ -73,6 +81,25 @@ pub fn register(iii: &Arc<IIIClient>, config: SharedConfig) {
             .request_format(schema::<DraftRequest>())
             .description(DRAFT_DESC)
             .metadata(json!({ "title": "Write a draft of a text" })),
+    );
+
+    let (engine, settings) = (iii.clone(), config.clone());
+    let check_goal = RegisterFunction::new_async(move |payload: Value| {
+        let (engine, settings) = (engine.clone(), settings.clone());
+        async move {
+            let request = check::parse(payload)?;
+            let config = settings.read().await.clone();
+            let checked = check::run(engine.as_ref(), &config, &request, now_ms()).await?;
+            tracing::info!(met = ?checked.met, model = %checked.model, "checked a goal");
+            Ok::<CheckResponse, Error>(checked)
+        }
+    });
+    iii.register_function(
+        CHECK_ID,
+        check_goal
+            .request_format(schema::<CheckRequest>())
+            .description(CHECK_DESC)
+            .metadata(json!({ "title": "Check whether a goal is met" })),
     );
 
     let engine = iii.clone();
