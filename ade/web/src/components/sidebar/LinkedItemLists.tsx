@@ -18,9 +18,11 @@ import {
 import { providerName } from '@/components/chat/linked-item-rows'
 import { ProviderIcon } from '@/components/chat/ProviderIcon'
 import type { LinkedItem, LinkedItemCategory } from '@/lib/linked-items'
+import { textDirection } from '@/lib/text-direction'
 import { cn } from '@/lib/utils'
 import github from '../../../../../judge/assets/marks/github.svg?raw'
 import {
+  foreignHost,
   type IssueState,
   issueState,
   LINKED_ITEMS_PREVIEW_LIMIT,
@@ -89,9 +91,11 @@ function LinkedItemRow({
   withPlace?: boolean
 }) {
   const state = stateLabel(item)
+  const host = foreignHost(item)
+  const title = item.title ?? item.scope
   // The Context panel's words for the same (`linkedItemRow`).
   const place = [
-    providerName(item.provider),
+    host ?? providerName(item.provider),
     item.title && item.scope !== item.title ? item.scope : null,
   ]
     .filter(Boolean)
@@ -109,13 +113,16 @@ function LinkedItemRow({
           <span className="max-w-32 shrink-0 truncate font-mono tabular-nums">
             {item.label}
           </span>
-          <span dir="auto" className="min-w-0 truncate text-ink-faint">
-            {item.title ?? item.scope}
+          <span
+            dir={textDirection(title)}
+            className="min-w-0 truncate text-ink-faint"
+          >
+            {title}
           </span>
         </span>
         {withPlace && place ? (
           <span className="flex min-w-0 items-center gap-1 text-meta text-ink-faint">
-            <TrackerMark provider={item.provider} />
+            {host ? null : <TrackerMark provider={item.provider} />}
             <span className="min-w-0 truncate">{place}</span>
           </span>
         ) : null}
@@ -194,7 +201,7 @@ export function PullRequestList({
       item={item}
       look={pullRequestLook(item.state?.category)}
       // On GitHub the number says enough, as in the Context panel.
-      withPlace={item.provider !== 'github'}
+      withPlace={item.provider !== 'github' || foreignHost(item) !== undefined}
       links={links}
     />
   )

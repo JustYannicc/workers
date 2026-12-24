@@ -13,11 +13,15 @@ import type { LinkedItem, LinkedItemCategory } from '@/lib/linked-items'
 import { conversationBadges } from './conversation-badges'
 import { linkedItemBadges } from './LinkedItemBadges'
 import {
+  foreignHost,
   overallIssueState,
   overallState,
   previewChains,
   pullRequestChains,
+  spokenTitle,
 } from './linked-item-badge'
+import { SidebarThreadRow } from './thread-row/SidebarThreadRow'
+import { base } from './thread-row/thread-row-samples'
 
 function LinkedItemBadges({ items }: { items: LinkedItem[] }) {
   const { pullRequests, issues } = linkedItemBadges(items)
@@ -333,6 +337,61 @@ describe('pullRequestChains', () => {
   })
 })
 
+describe('a stack nobody could have made', () => {
+  it('is counted all the same', () => {
+    const many = Array.from({ length: 200_000 }, (_, i) =>
+      pr(i, 'open', inStack(i + 1, 7)),
+    )
+    expect(pullRequestChains(many)[0].stackSize).toBe(200_000)
+  })
+})
+
+describe('an item that says GitHub and leads elsewhere', () => {
+  const elsewhere = { url: 'https://github.example.org/login' }
+
+  it('names the host its address really has', () => {
+    const host = (url?: string, provider = 'github') =>
+      foreignHost({ provider, url })
+    expect(host('https://github.com/acme/shop/pull/1')).toBeUndefined()
+    expect(host('https://GitHub.com/acme/shop/pull/1')).toBeUndefined()
+    expect(host('https://github.com@evil.example/1')).toBe('evil.example')
+    expect(host('https://github.com.evil.example/1')).toBe(
+      'github.com.evil.example',
+    )
+    expect(host('https://github.com:8443/1')).toBe('github.com:8443')
+    expect(host('https://[')).toBeUndefined()
+    expect(host()).toBeUndefined()
+    expect(host('https://git.example.org/1', 'gitlab')).toBeUndefined()
+  })
+
+  it('says so in the badge’s name, alone or first of several', () => {
+    expect(badges([pr(482, 'open', elsewhere)])[0].label).toBe(
+      'PR #482 on github.example.org, open: Change 482',
+    )
+    expect(
+      badges([pr(1, 'open'), pr(2, 'open', elsewhere)])[0].label,
+    ).toContain('PR #2 on github.example.org, open')
+    expect(
+      badges([issue('7', { provider: 'github', ...elsewhere })])[0].label,
+    ).toBe('Issue 7 on github.example.org: Ticket 7')
+  })
+})
+
+describe('a very long title', () => {
+  it('is cut in the names, between whole characters', () => {
+    expect(spokenTitle('a'.repeat(200))).toBe('a'.repeat(200))
+    expect(spokenTitle('a'.repeat(1_000_000))).toBe(`${'a'.repeat(200)}…`)
+    // One family, eleven units long: it is there whole or not at all.
+    const family = '👨‍👩‍👧‍👦'
+    expect(spokenTitle('a'.repeat(195) + family.repeat(9))).toBe(
+      `${'a'.repeat(195)}…`,
+    )
+    const title = 'word '.repeat(200)
+    for (const item of [pr(1, 'open', { title }), issue('A-1', { title })])
+      expect(badges([item])[0].label?.length).toBeLessThan(230)
+  })
+})
+
 describe('previewChains', () => {
   it('shows eight rows and counts the rest, cutting a stack where it ends', () => {
     const chains = pullRequestChains([
@@ -494,7 +553,11 @@ describe('the hover list', () => {
 
   it('says where an item is as the Context panel does, with a logo iii has', async () => {
     const list = await hover([
-      issue('7', { provider: 'github', scope: 'acme/shop' }),
+      issue('7', {
+        provider: 'github',
+        scope: 'acme/shop',
+        url: 'https://github.com/acme/shop/issues/7',
+      }),
       issue('SHOP-7'),
       issue('SHOP-8', { title: undefined }),
       issue('T-1', { provider: '', scope: '' }),
@@ -508,6 +571,22 @@ describe('the hover list', () => {
     expect(nowhere.textContent).toBe('T-1Ticket T-1')
     expect(onGithub.querySelector('[data-provider-icon="mark"]')).not.toBeNull()
     expect(onJira.querySelector('[data-provider-icon]')).toBeNull()
+  })
+
+  it('names the real host of an item that only says GitHub, without the logo', async () => {
+    const url = 'https://github.example.org/login'
+    const [pull] = (
+      await hover([pr(1, 'open', { url }), pr(2, 'open')])
+    ).querySelectorAll('[data-linked-item*="#1"]')
+    expect(pull.textContent).toBe('#1Change 1github.example.org · acme/shop')
+    expect(pull.querySelector('[data-provider-icon]')).toBeNull()
+  })
+
+  it('reads a title in the direction of most of its words', async () => {
+    const title = 'Webhook إعادة المحاولة عند الفشل'
+    const list = await hover([pr(1, 'open', { title }), pr(2, 'open')])
+    const dirs = [...list.querySelectorAll('[data-linked-item] [dir]')]
+    expect(dirs.map((el) => el.getAttribute('dir'))).toEqual(['ltr', 'rtl'])
   })
 
   it('names the service of a pull request that is not on GitHub', async () => {
@@ -661,4 +740,94 @@ describe('the hover list', () => {
     expect(heard).toHaveBeenCalledTimes(2)
     window.removeEventListener('keydown', heard)
   })
+})
+
+describe('the row’s card and a badge’s list', () => {
+  let host: HTMLDivElement
+  let root: Root
+  beforeEach(() => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    vi.useFakeTimers()
+    host = document.body.appendChild(document.createElement('div'))
+    root = createRoot(host)
+  })
+  afterEach(() => {
+    act(() => root.unmount())
+    host.remove()
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+  })
+
+  const wait = (ms: number) =>
+    act(async () => void (await vi.advanceTimersByTimeAsync(ms)))
+  /** What a pointer sends as it comes to `target`. */
+  const moveTo = (target: Element) =>
+    act(async () => {
+      for (const type of ['mouseenter', 'mouseover', 'mousemove'])
+        target.dispatchEvent(
+          new MouseEvent(type, { bubbles: type !== 'mouseenter' }),
+        )
+    })
+  const open = () => ({
+    card: document.querySelector('[data-thread-hover-card]') !== null,
+    list: document.querySelector('[data-linked-item] a') !== null,
+  })
+
+  function draw(count: number) {
+    const items = Array.from({ length: count }, (_, i) => pr(i + 1, 'open'))
+    const { pullRequests } = linkedItemBadges(items)
+    act(() =>
+      root.render(
+        <TooltipProvider>
+          <SidebarThreadRow {...base} pullRequestBadge={pullRequests} />
+        </TooltipProvider>,
+      ),
+    )
+    return {
+      row: host.querySelector('[data-row-variant]') as HTMLElement,
+      badge: host.querySelector('[data-linked-badge]') as HTMLElement,
+    }
+  }
+
+  // Relies on `data-base-ui-tooltip-trigger`, which Base UI may rename.
+  it.each([1, 2])(
+    'are never open together under a pointer (%i linked)',
+    async (count) => {
+      const { row, badge } = draw(count)
+      await moveTo(row)
+      await wait(700)
+      expect(open()).toEqual({ card: true, list: false })
+      await moveTo(badge)
+      expect(open().card).toBe(false)
+      await wait(700)
+      expect(open()).toEqual({ card: false, list: true })
+    },
+  )
+
+  it.each([1, 2])(
+    'nor does the card come first on the way to a badge (%i linked)',
+    async (count) => {
+      const { row, badge } = draw(count)
+      await moveTo(row)
+      await wait(300)
+      await moveTo(badge)
+      await wait(400)
+      expect(open().card).toBe(false)
+      await wait(300)
+      expect(open()).toEqual({ card: false, list: true })
+    },
+  )
+
+  it.each([1, 2])(
+    'nor when the keyboard opened the card (%i linked)',
+    async (count) => {
+      const { row, badge } = draw(count)
+      await act(async () => row.focus())
+      await wait(700)
+      expect(open().card).toBe(true)
+      await moveTo(badge)
+      await wait(700)
+      expect(open()).toEqual({ card: false, list: true })
+    },
+  )
 })

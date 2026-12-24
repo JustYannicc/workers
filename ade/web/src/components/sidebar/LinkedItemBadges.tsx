@@ -2,9 +2,20 @@
  * The badges for a chat's linked pull requests and issues. From T3 Code's
  * ThreadStatusIndicators.tsx (MIT, ade/NOTICE).
  * Copyright (c) 2026 T3 Tools Inc.
+ *
+ * Changed for iii: a badge for several opens its list, where T3 Code opens
+ * the thread's panel of linked items, and so does its list's "+45 more". Here
+ * that is a section of the Context panel, which only the open chat's own view
+ * can bring up: from a row it would take a request through ChatPanel and
+ * ChatView that waits until that chat is there. Until then "more" is text.
  */
 import { Layers } from '@iii-workers/icons'
-import type { ComponentProps, ReactNode, SyntheticEvent } from 'react'
+import {
+  type ComponentProps,
+  type ReactNode,
+  type SyntheticEvent,
+  use,
+} from 'react'
 import {
   Popover,
   PopoverContent,
@@ -32,6 +43,7 @@ import {
   pullRequestBadge,
   pullRequestChains,
 } from './linked-item-badge'
+import { CloseHoverCard } from './thread-row/ThreadHoverCard'
 
 /** A rest before a list opens, so crossing the sidebar opens none. */
 const OPEN_DELAY_MS = 600
@@ -83,6 +95,10 @@ function BadgeButton({
   return (
     <Pressable
       {...props}
+      // Base UI's own mark of a tooltip inside another's trigger: the row's card
+      // makes way as soon as the pointer is on the badge. `CloseHoverCard`
+      // would close it too, but only once the list opens.
+      data-base-ui-tooltip-trigger=""
       className={cn(BADGE, wide ? SIZE.wide : SIZE.capped, tone)}
     />
   )
@@ -108,6 +124,7 @@ function LinkedItemsBadge({
   sample: boolean
   children: ReactNode
 }) {
+  const closeCard = use(CloseHoverCard)
   const url = badge.item?.url
   const control = {
     'aria-label': badge.label,
@@ -137,7 +154,11 @@ function LinkedItemsBadge({
   }
   if (!url) {
     return (
-      <Popover>
+      <Popover
+        onOpenChange={(open) => {
+          if (open) closeCard()
+        }}
+      >
         <PopoverTrigger
           openOnHover
           delay={OPEN_DELAY_MS}
