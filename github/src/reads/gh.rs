@@ -175,6 +175,14 @@ pub(crate) fn code_of(error: &Value) -> &'static str {
     graphql_code(said("type"), said("message"))
 }
 
+/// Whether an error only says that something isn't there, or not for this login.
+pub(crate) fn is_kept_back(error: &Value) -> bool {
+    matches!(
+        code_of(error),
+        "not_found" | "forbidden" | "saml" | "missing_scope"
+    )
+}
+
 fn graphql_code(kind: &str, message: &str) -> &'static str {
     match kind {
         "INSUFFICIENT_SCOPES" => "missing_scope",

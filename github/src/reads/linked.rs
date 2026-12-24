@@ -12,13 +12,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use super::facts::{Outcome, cut, host_of, last_runs, nodes, some, state};
-use super::gh::{ask, code_of, failure, read_answer};
+use super::gh::{ask, code_of, failure, is_kept_back, read_answer};
+use super::stacks::{LinkedStack, Stack, of_github, stacks};
 use super::who::own_host;
 use crate::config::Config;
 use crate::repo::is_name;
 
 pub const LINKED_ID: &str = "github::linked-items::read";
-pub const LINKED_DESC: &str = "Read-only. The title, the state and the count of checks of up to 50 pull requests and issues at once, in any repositories of the host gh is signed in to. One that is gone or hidden is left out of the answer, one that GitHub failed on this time is named in `unread`, and one that cannot be asked for is in `refused` with the reason. For everything about one of them, github::item.";
+pub const LINKED_DESC: &str = "Read-only. The title, the state, the count of checks and the stack of up to 50 pull requests and issues at once, in any repositories of the host gh is signed in to. One that is gone or hidden is left out of the answer, one that GitHub failed on this time is named in `unread`, and one that cannot be asked for is in `refused` with the reason. For everything about one of them, github::item.";
 
 const MOST: usize = 50;
 /// Read with one query. Fifty pull requests with fifty checks each take GitHub
@@ -109,6 +110,11 @@ pub struct LinkedAnswer {
     /// when they could not be read: the login may lack the right to.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub checks: Option<LinkedChecks>,
+    /// Null when it is in none. Not there when that is not known, such as where
+    /// two pull requests build on one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<LinkedStack>")]
+    pub stack: Stack,
 }
 
 #[derive(Debug, PartialEq, Serialize, JsonSchema)]
@@ -145,6 +151,12 @@ pub struct LinkedChecks {
 /// Owner, name and number.
 type Place<'a> = (&'a str, &'a str, i32);
 
+/// Owner and name.
+pub(super) fn repository(scope: &str) -> Option<(&str, &str)> {
+    let (owner, name) = scope.split_once('/')?;
+    (is_name(owner) && is_name(name)).then_some((owner, name))
+}
+
 impl LinkedItem {
     /// Where it is, when it can be something on GitHub. One number that is no
     /// `Int` of GraphQL would have the whole query refused.
@@ -152,11 +164,7 @@ impl LinkedItem {
         if !matches!(self.kind.as_str(), "pull_request" | "issue") {
             return Err(LinkedReason::InvalidKind);
         }
-        let (owner, name) = self
-            .scope
-            .split_once('/')
-            .filter(|(owner, name)| is_name(owner) && is_name(name))
-            .ok_or(LinkedReason::InvalidScope)?;
+        let (owner, name) = repository(&self.scope).ok_or(LinkedReason::InvalidScope)?;
         let digits = self.key.bytes().all(|b| b.is_ascii_digit());
         let number = self.key.parse::<i32>().ok().filter(|n| digits && *n > 0);
         Ok((owner, name, number.ok_or(LinkedReason::InvalidKey)?))
@@ -167,22 +175,13 @@ impl LinkedItem {
     }
 }
 
-/// The query for so many items, each in a place of its own: GitHub answers
-/// null there for one it does not give.
-pub(crate) fn query(items: usize) -> String {
-    let mut vars = Vec::new();
-    let mut fields = String::new();
-    for i in 0..items {
-        vars.push(format!("$o{i}: String!, $n{i}: String!, $k{i}: Int!"));
-        fields.push_str(&format!(
-            "  r{i}: repository(owner: $o{i}, name: $n{i}) {{ item: issueOrPullRequest(number: $k{i}) {{ ...Linked }} }}\n"
-        ));
-    }
+/// How one of them stands, for [`standing`] and [`stacks`].
+pub(super) fn linked(host: &str) -> String {
     format!(
-        "query({}) {{\n{fields}}}
-fragment Linked on IssueOrPullRequest {{
+        "fragment Linked on IssueOrPullRequest {{
   ... on PullRequest {{
     title url state isDraft
+    number isCrossRepository baseRefName baseRepository {{ nameWithOwner defaultBranchRef {{ name }} }}{}
     commits(last: 1) {{ nodes {{ commit {{ statusCheckRollup {{ contexts(first: 100) {{
       totalCount
       checkRunCountsByState {{ state count }}
@@ -196,8 +195,23 @@ fragment Linked on IssueOrPullRequest {{
   }}
   ... on Issue {{ title url issueState: state stateReason }}
 }}",
-        vars.join(", ")
+        of_github(host, "\n    stack { id size } stackEntry { position }")
     )
+}
+
+/// The query for so many items, each in a place of its own: GitHub answers
+/// null there for one it does not give.
+pub(crate) fn query(items: usize, host: &str) -> String {
+    let mut vars = Vec::new();
+    let mut fields = String::new();
+    for i in 0..items {
+        vars.push(format!("$o{i}: String!, $n{i}: String!, $k{i}: Int!"));
+        fields.push_str(&format!(
+            "  r{i}: repository(owner: $o{i}, name: $n{i}) {{ item: issueOrPullRequest(number: $k{i}) {{ ...Linked }} }}\n"
+        ));
+    }
+    let vars = vars.join(", ");
+    format!("query({vars}) {{\n{fields}}}\n{}", linked(host))
 }
 
 fn variables(places: &[(&LinkedItem, Place)]) -> Value {
@@ -254,12 +268,8 @@ fn checks(rollup: &Value) -> Option<LinkedChecks> {
     Some(c)
 }
 
-/// How `item` stands, from its node; nothing for one GitHub did not give, or
-/// that is on another host than the one that answered.
-fn answer(item: &LinkedItem, node: &Value) -> Option<LinkedAnswer> {
-    if !item.is_on(&host_of(node)) {
-        return None;
-    }
+/// How one of them stands, from its node, under this `id`.
+pub(super) fn standing(id: String, node: &Value, stack: Stack) -> Option<LinkedAnswer> {
     let category = match state(node).as_str() {
         "MERGED" => Category::Merged,
         "CLOSED" => Category::Closed,
@@ -273,51 +283,59 @@ fn answer(item: &LinkedItem, node: &Value) -> Option<LinkedAnswer> {
     };
     let newest = nodes(&node["commits"]).first();
     Some(LinkedAnswer {
-        id: item.id.clone(),
+        id,
         title: cut(&some(&node["title"])?, TITLE),
         state: LinkedState {
             category,
             name: name.map(str::to_string),
         },
         checks: newest.and_then(|c| checks(&c["commit"]["statusCheckRollup"])),
+        stack,
     })
 }
 
-/// The answers in what GitHub sent for [`query`]. An error with a path is about
-/// one item. That it isn't there, or not for this login, leaves the item out, or
-/// only its checks. Any other says nothing of the item, so it was not read.
-fn answers(places: &[(&LinkedItem, Place)], mut body: Value) -> Result<LinkedResponse, Error> {
+/// What GitHub sent for [`query`], and the places it failed on. An error with a
+/// path is about one item. That it isn't there, or not for this login, leaves
+/// the item null, or only its checks. Any other says nothing of the item, so it
+/// was not read.
+fn sent(asked: usize, mut body: Value) -> Result<(Value, BTreeSet<usize>), Error> {
     let mut failed = BTreeSet::new();
     if body["data"].is_object()
         && let Some(errors) = body["errors"].as_array_mut()
     {
         errors.retain(|e| {
             let place = e["path"][0].as_str().and_then(|r| r.strip_prefix('r'));
-            let Some(place) = place.and_then(|n| n.parse::<usize>().ok()) else {
+            let Some(place) = place.and_then(|n| n.parse().ok()).filter(|n| *n < asked) else {
                 return true;
             };
-            match code_of(e) {
-                "not_found" | "forbidden" | "saml" | "missing_scope" => false,
-                // Of the login, not of an item.
-                "rate_limited" | "bad_token" | "not_signed_in" => true,
-                _ => {
-                    failed.insert(place);
-                    false
-                }
+            if is_kept_back(e) {
+                return false;
             }
+            // Of the login, not of an item.
+            if matches!(code_of(e), "rate_limited" | "bad_token" | "not_signed_in") {
+                return true;
+            }
+            failed.insert(place);
+            false
         });
     }
     let data = read_answer(body)?.data;
-    let mut answered = LinkedResponse::default();
-    for (i, (item, _)) in places.iter().enumerate() {
-        if failed.contains(&i) {
-            answered.unread.push(item.id.clone());
-        } else {
-            let node = &data[format!("r{i}")]["item"];
-            answered.items.extend(answer(item, node));
-        }
-    }
-    Ok(answered)
+    Ok((data, failed))
+}
+
+/// The items GitHub gave in the answer to [`query`], each with its node. One of
+/// another host than the one that answered is something else.
+fn given<'a>(
+    places: &[(&'a LinkedItem, Place)],
+    data: &'a Value,
+    failed: &BTreeSet<usize>,
+) -> Vec<(&'a LinkedItem, &'a Value)> {
+    let items = places.iter().enumerate();
+    items
+        .filter(|(i, _)| !failed.contains(i))
+        .map(|(i, (item, _))| (*item, &data[format!("r{i}")]["item"]))
+        .filter(|(item, node)| item.is_on(&host_of(node)))
+        .collect()
 }
 
 /// Nothing is kept here: who asks has the last answer, and is told when there
@@ -356,8 +374,18 @@ pub(crate) async fn read(cfg: &Config, r: &LinkedRequest) -> Result<LinkedRespon
         let Some(places) = places.chunks(EACH).nth(n) else {
             return Ok(LinkedResponse::default());
         };
-        let (query, vars) = (query(places.len()), variables(places));
-        answers(places, ask(cfg, Some(host), &query, vars).await?)
+        let (query, vars) = (query(places.len(), host), variables(places));
+        let (data, failed) = sent(places.len(), ask(cfg, Some(host), &query, vars).await?)?;
+        let given = given(places, &data, &failed);
+        let stood: Vec<_> = given.iter().map(|(_, node)| *node).collect();
+        let stacks = stacks(cfg, host, &stood).await;
+        let all = given.into_iter().zip(stacks);
+        let all = all.filter_map(|((item, node), stack)| standing(item.id.clone(), node, stack));
+        Ok::<_, Error>(LinkedResponse {
+            items: all.collect(),
+            unread: failed.iter().map(|i| places[*i].0.id.clone()).collect(),
+            refused: Vec::new(),
+        })
     };
     // One that fails lets the others end: gh is not stopped halfway. Then the
     // call fails: an item that is left out reads as one that is gone.
@@ -373,6 +401,7 @@ pub(crate) async fn read(cfg: &Config, r: &LinkedRequest) -> Result<LinkedRespon
 
 #[cfg(test)]
 mod tests {
+    use super::super::stacks::stack;
     use super::*;
 
     fn item(kind: &str, scope: &str, key: &str) -> LinkedItem {
@@ -388,9 +417,12 @@ mod tests {
     /// The answer to these items when GitHub sends `body`.
     fn read(items: &[LinkedItem], body: Value) -> Result<Value, Error> {
         let places: Vec<_> = items.iter().map(|i| (i, i.place().unwrap())).collect();
-        let answered = answers(&places, body)?;
-        assert!(answered.unread.is_empty());
-        Ok(serde_json::to_value(answered.items).unwrap())
+        let (data, failed) = sent(places.len(), body)?;
+        assert!(failed.is_empty());
+        let all = given(&places, &data, &failed).into_iter();
+        let all = all
+            .filter_map(|(item, node)| standing(item.id.clone(), node, stack(node, &Value::Null)));
+        Ok(serde_json::to_value(all.collect::<Vec<_>>()).unwrap())
     }
 
     fn pull(state: &str, contexts: Value) -> Value {
@@ -464,9 +496,10 @@ mod tests {
             json!([
                 { "id": "pull_request:github.com/acme/shop#482", "title": "Wait for the stock",
                   "state": { "category": "merged" },
-                  "checks": { "total": 2, "passed": 2, "failed": 0, "running": 0 } },
+                  "checks": { "total": 2, "passed": 2, "failed": 0, "running": 0 },
+                  "stack": null },
                 { "id": "issue:github.com/acme/shop#478", "title": "The page is blank",
-                  "state": { "category": "closed", "name": "Not planned" } },
+                  "state": { "category": "closed", "name": "Not planned" }, "stack": null },
             ])
         );
     }
@@ -495,15 +528,14 @@ mod tests {
                 { "type": "NOT_FOUND", "path": ["r3", "item"], "message": "Could not resolve to an issue" },
             ],
         });
-        let answered = answers(&places, body).unwrap();
-        let ids: Vec<_> = answered.items.iter().map(|i| i.id.as_str()).collect();
+        let (data, failed) = sent(places.len(), body).unwrap();
+        let read = given(&places, &data, &failed);
+        let ids: Vec<_> = read.iter().map(|(item, _)| item.id.as_str()).collect();
         assert_eq!(ids, [items[0].id.as_str()]);
-        assert_eq!(answered.unread, [items[1].id.clone(), items[2].id.clone()]);
+        assert_eq!(Vec::from_iter(failed), [1, 2]);
         // Also when it is the only one of its query: the others keep theirs.
         let body = json!({ "data": { "r0": null }, "errors": [wrong(json!(["r0"]))] });
-        let answered = answers(&places[..1], body).unwrap();
-        assert!(answered.items.is_empty());
-        assert_eq!(answered.unread, [items[0].id.clone()]);
+        assert_eq!(Vec::from_iter(sent(1, body).unwrap().1), [0]);
     }
 
     #[test]

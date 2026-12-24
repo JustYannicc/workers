@@ -1,5 +1,5 @@
 {
-  "description": "Read-only. The title, the state and the count of checks of up to 50 pull requests and issues at once, in any repositories of the host gh is signed in to. One that is gone or hidden is left out of the answer, one that GitHub failed on this time is named in `unread`, and one that cannot be asked for is in `refused` with the reason. For everything about one of them, github::item.",
+  "description": "Read-only. The title, the state, the count of checks and the stack of up to 50 pull requests and issues at once, in any repositories of the host gh is signed in to. One that is gone or hidden is left out of the answer, one that GitHub failed on this time is named in `unread`, and one that cannot be asked for is in `refused` with the reason. For everything about one of them, github::item.",
   "function_id": "github::linked-items::read",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -85,6 +85,17 @@
             "description": "The `id` it was asked with.",
             "type": "string"
           },
+          "stack": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/LinkedStack"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null when it is in none. Not there when that is not known, such as where two pull requests build on one."
+          },
           "state": {
             "$ref": "#/definitions/LinkedState"
           },
@@ -164,6 +175,35 @@
           "id",
           "message",
           "reason"
+        ],
+        "type": "object"
+      },
+      "LinkedStack": {
+        "description": "Pull requests that build on each other: GitHub's own stack, or else the open ones of a repository where each goes into the branch of the one below.",
+        "properties": {
+          "id": {
+            "description": "The same for every pull request in it.",
+            "type": "string"
+          },
+          "position": {
+            "description": "Its place: 1 is the lowest, which is merged first.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "size": {
+            "description": "How many are in it.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "size"
         ],
         "type": "object"
       },

@@ -332,7 +332,7 @@ merging or committing a change to a workflow file also needs `workflow`
 
 | Functions | Classic token | Fine-grained token |
 |---|---|---|
-| `github::pending`, `github::item`, `github::repo::overview`, `github::repo::recent`, `github::repo::options`, `github::repo::choices`, `github::pr::files`, `github::linked-items::read` | `repo` for private repositories, none for public ones; `read:org` to see that a team's review was asked for | Metadata, Issues and Pull requests: read |
+| `github::pending`, `github::item`, `github::repo::overview`, `github::repo::recent`, `github::repo::options`, `github::repo::choices`, `github::pr::files`, `github::linked-items::read`, `github::linked-items::find` | `repo` for private repositories, none for public ones; `read:org` to see that a team's review was asked for | Metadata, Issues and Pull requests: read |
 | `github::run::failed-log` | `repo` | Actions: read |
 | `github::pr::artifacts`, `github::pr::artifact`, `github::pr::artifact-media` | `repo` | GitHub has not documented it: artifacts are a preview |
 | `github::pr::review`, `github::pr::dismiss-review`, `github::pr::viewed`, `github::issue::reopen`, `github::issue::edit` | `repo` (`public_repo` for public ones) | Pull requests or Issues: write |
@@ -485,7 +485,33 @@ another worker with items of its own can answer the same as
   `invalid_kind`, `invalid_scope`, `invalid_key`, or `other_host` for one on
   another host than the one gh is signed in to. `message` says what to send.
   The others are answered all the same.
+- `stack` is `{ id, size, position? }`, with one `id` for every pull request in
+  it and 1 for the lowest, which is merged first. It is GitHub's own stack where
+  there is one (github.com). Otherwise it is a chain of open pull requests of
+  one repository, each going into the branch of the one below; a branch of a
+  fork is never taken for one of that name. `null` says that it is in none.
+  Without `stack` that is not known: two build on the same one, GitHub has only
+  some of them in a stack, more than 50 go into other branches than the default
+  one, or they could not all be read: GitHub's search lags a little behind, and
+  it can't find those into a branch whose name begins like the default one's.
 - It keeps no answers, so it has no `late` and no `fresh`.
+
+Chains cost one more query for every twenty items. It is not sent when none of
+them can be in one: each is an issue, is closed or merged, is in a stack of
+GitHub's, or comes from a fork into the default branch.
+
+`github::linked-items::find` takes `{ host, scope, branch }` and answers
+`{ items: [{ url, title, state, head?, checks?, stack? }] }`: the pull requests whose
+head is that branch of that repository. When it is a fork, the ones it opened
+into the repository it is of are among them. The open ones come first, then the
+newest, 5 at most. The default branch has none, nor has another host. A
+repository that GitHub does not show, or whose branch or pull requests it keeps
+back, is an error, such as `not_found`: it is not the same as a branch without
+pull requests.
+
+GitHub may have deleted the branch of one that is merged or closed, so those go
+by its name, among the 10 newest of that name. A name can be used again, or be
+another branch in another clone: `head`, the newest commit, tells them apart.
 
 ## Native UI
 

@@ -100,6 +100,7 @@ fn catalog_lists_all_functions_in_registration_order() {
             "github::pr::artifact",
             "github::pr::artifact-media",
             "github::linked-items::read",
+            "github::linked-items::find",
         ]
     );
 }
