@@ -17,8 +17,9 @@ use crate::access::{CallerDirectory, sole_consumer};
 use crate::api::{
     AccessRequest, BackendReferencesRequest, BackendReferencesResponse, CompareAndSetRequest,
     CompareAndSetResponse, DeleteResponse, DetectRequest, DetectResponse, EmptyRequest,
-    ImportRequest, ListResponse, NameRequest, ResolveRequest, ResolveResponse, SecretMeta,
-    SetRequest, StatusResponse, StoreKind, ids,
+    ImportRequest, ListResponse, NameRequest, OnceForgetResponse, OnceRequest, OnceSetRequest,
+    OnceSetResponse, OnceStatusResponse, ResolveRequest, ResolveResponse, SecretMeta, SetRequest,
+    StatusResponse, StoreKind, ids,
 };
 use crate::detect::{Detector, SourceKind};
 use crate::envwatch::EnvWatch;
@@ -26,6 +27,7 @@ use crate::error::{SecretsError, codes};
 use crate::events::{self, ChangedEvent};
 use crate::manager::ManagerToken;
 use crate::names::{parse_reference, validate_name};
+use crate::once::is_once_id;
 use crate::secret::SecretString;
 use crate::store::{Store, validate_detect_names};
 use crate::vault::SecretRecord;
@@ -159,8 +161,26 @@ pub fn register(ctx: &Arc<Ctx>) {
     register_fn::<ResolveRequest, ResolveResponse, _, _>(
         ctx,
         ids::RESOLVE,
-        "Return the value behind secret://NAME (the vault) or env://NAME (the project's .env, else this worker's environment) to a worker listed in its consumers; anyone else gets SECRET_FORBIDDEN. The caller is identified by the engine, not by the request.",
+        "Return the value behind secret://NAME (the vault) or env://NAME (the project's .env, else this worker's environment) to a worker listed in its consumers; anyone else gets SECRET_FORBIDDEN. The caller is identified by the engine, not by the request. A one-use value (secret://once.<id>) goes to its reader once, and only with the `for` it was saved with; after that it is SECRET_USED.",
         resolve,
+    );
+    register_fn::<OnceSetRequest, OnceSetResponse, _, _>(
+        ctx,
+        ids::ONCE_SET,
+        "Save 1 to 8 values that one worker may each resolve once, each for the purpose its `for` names, until they expire. Returns a reference per field, never a value. A request_id is used once (ONCE_EXISTS). The values are kept apart from the vault: they are in no list and no other worker keeps them.",
+        once_set,
+    );
+    register_fn::<OnceRequest, OnceStatusResponse, _, _>(
+        ctx,
+        ids::ONCE_STATUS,
+        "What became of the one-use values saved under a request_id: unknown, saved, used, expired or forgotten, with their references. Never a value.",
+        once_status,
+    );
+    register_fn::<OnceRequest, OnceForgetResponse, _, _>(
+        ctx,
+        ids::ONCE_FORGET,
+        "Remove the one-use values of a request_id that nobody has read yet. If none were saved so far, a save under that id is refused for a day (ONCE_EXISTS). Calling it again changes nothing.",
+        once_forget,
     );
     register_fn::<DetectRequest, DetectResponse, _, _>(
         ctx,
@@ -441,12 +461,16 @@ async fn resolve(ctx: Arc<Ctx>, request: ResolveRequest) -> Result<ResolveRespon
     // A bare NAME may be a raw credential a caller forgot to wrap: name it in
     // errors only once it is known to be a stored secret's name.
     let consumers = match store {
-        StoreKind::Vault => ctx.store.consumers_of(name).await?.ok_or_else(|| {
-            SecretsError::new(
-                codes::SECRET_NOT_FOUND,
-                "no secret is stored under that reference",
-            )
-        })?,
+        StoreKind::Vault => match ctx.store.consumers_of(name).await? {
+            Some(consumers) => consumers,
+            None if is_once_id(name) => return resolve_once(&ctx, name, &request).await,
+            None => {
+                return Err(SecretsError::new(
+                    codes::SECRET_NOT_FOUND,
+                    "no secret is stored under that reference",
+                ));
+            }
+        },
         StoreKind::Env => ctx.store.env_consumers_of(name).await?.unwrap_or_default(),
     };
     let caller = if consumers.is_empty() {
@@ -469,7 +493,58 @@ async fn resolve(ctx: Arc<Ctx>, request: ResolveRequest) -> Result<ResolveRespon
     Ok(ResolveResponse {
         name: name.to_owned(),
         value,
+        open: false,
     })
+}
+
+async fn resolve_once(
+    ctx: &Ctx,
+    id: &str,
+    request: &ResolveRequest,
+) -> Result<ResolveResponse, SecretsError> {
+    let caller = ctx
+        .callers
+        .name_of(request.caller_worker_id.as_deref())
+        .await?;
+    let taken = ctx
+        .store
+        .once_take(id, caller.as_deref(), request.bound_to.as_ref())
+        .await?;
+    tracing::info!(
+        id,
+        caller = caller.as_deref().unwrap_or_default(),
+        "one-use value handed out"
+    );
+    Ok(ResolveResponse {
+        name: id.to_owned(),
+        value: taken.value,
+        open: taken.open,
+    })
+}
+
+async fn once_set(ctx: Arc<Ctx>, request: OnceSetRequest) -> Result<OnceSetResponse, SecretsError> {
+    ctx.manager_only(
+        request.manager_token.as_ref(),
+        request.caller_worker_id.as_deref(),
+        "save a one-use value",
+    )
+    .await?;
+    ctx.store.once_set(request).await
+}
+
+async fn once_status(
+    ctx: Arc<Ctx>,
+    request: OnceRequest,
+) -> Result<OnceStatusResponse, SecretsError> {
+    ctx.store.once_status(&request.request_id).await
+}
+
+async fn once_forget(
+    ctx: Arc<Ctx>,
+    request: OnceRequest,
+) -> Result<OnceForgetResponse, SecretsError> {
+    let forgotten = ctx.store.once_forget(&request.request_id).await?;
+    Ok(OnceForgetResponse { forgotten })
 }
 
 async fn detect(ctx: Arc<Ctx>, request: DetectRequest) -> Result<DetectResponse, SecretsError> {
@@ -565,6 +640,18 @@ mod tests {
         let error = parse_request::<ImportRequest>(json!({"name":"A","source":"sk-live-pasted"}))
             .unwrap_err();
         assert!(!error.message.contains("sk-live-pasted"), "{error}");
+        // Neither a value of the wrong shape nor an unknown field.
+        for once in [
+            json!({"request_id":"r","reader":"ide","fields":[{"name":"a","value":["sk-live-pasted"]}]}),
+            json!({"request_id":"r","reader":"ide","fields":[],"sk-live-pasted":1}),
+            json!({"request_id":"r","reader":"ide","fields":"sk-live-pasted"}),
+            // `for` belongs to a field; beside them it would bind nothing.
+            json!({"request_id":"r","reader":"ide","fields":[],"for":"sk-live-pasted"}),
+        ] {
+            let error = parse_request::<OnceSetRequest>(once).unwrap_err();
+            assert_eq!(error.code, codes::INVALID_REQUEST);
+            assert!(!error.message.contains("sk-live-pasted"), "{error}");
+        }
         parse_request::<EmptyRequest>(Value::Null).unwrap();
     }
 
@@ -584,6 +671,8 @@ mod tests {
         refused::<NameRequest>();
         refused::<ImportRequest>();
         refused::<DetectRequest>();
+        refused::<OnceSetRequest>();
+        refused::<OnceRequest>();
         refused::<EmptyRequest>();
     }
 

@@ -106,7 +106,10 @@ case-insensitive. Provider keys reuse their environment variable name:
 `secret://OPENAI_API_KEY`, `env://TYPESAFE_API_KEY`. `secrets::resolve` also
 accepts the bare `NAME`, as a vault secret. The two stores are separate: the
 same `NAME` can be in the vault and in `.env`, and each reference reads its
-own. `III_SECRETS_KEY` is reserved and cannot be stored.
+own. `III_SECRETS_KEY` is reserved and cannot be stored, and no secret can be
+made under a name that starts with `once.`, which [one-use
+values](#one-use-values) have; one that was stored under such a name before
+stays an ordinary secret.
 
 ## Where values and the key live
 
@@ -114,6 +117,7 @@ own. `III_SECRETS_KEY` is reserved and cannot be stored.
 |---|---|---|
 | Encrypted values | `<data_dir>/vault.json`, default `data/secrets/vault.json` in the project | `data/` is gitignored by the project template; even if copied, every value is XChaCha20-Poly1305 ciphertext |
 | Master key | `III_SECRETS_KEY` (base64, 32 bytes) when set; otherwise `${XDG_CONFIG_HOME:-~/.config}/iii/secrets/<vault_id>.key` | It never lives in the project. A `key_file` inside the project directory is refused |
+| One-use values | `<data_dir>/once.json`, never `vault.json` and never another worker ([One-use values](#one-use-values)) | Beside the vault, and sealed with the same master key |
 | Values another worker keeps | That worker's own store, when `backend` names one ([Worker backends](#worker-backends)); the vault keeps the record, not the value | The record holds the worker's name and its id for the value, nothing more |
 | Env store values | The configured `env_file` (default `<III_COMPOSE_DIR>/.env`), else this worker's environment | `.env` is gitignored by the project template. It is plain text: the vault records only who may read each variable |
 | References and settings | `./config/<entry>.yaml` | Paths and `secret://` / `env://` references only |
@@ -190,7 +194,10 @@ atomically and left owner-only (`0600`).
 | `secrets::import` | Store a value from `process_env`, `dotenv` or `login_shell`, re-read by the worker. With `store: "env"`, a value already in `.env` or the worker's environment is shared as it is, and one from the login shell is copied into `.env`. Takes `manager_token` | denied |
 | `secrets::access` | Replace a secret's `consumers`; `[]` revokes everyone. With `store: "env"`, shares the variable, whether or not it is set yet. Takes `manager_token` | denied |
 | `secrets::delete` | Delete a secret and revoke all access. With `store: "env"`, stops sharing the variable; it stays in `.env`. Takes `manager_token`, except from the only consumer of a vault secret | denied |
-| `secrets::resolve` | Return `{name, value}` for `secret://NAME` or `env://NAME` to a listed consumer | denied |
+| `secrets::resolve` | Return `{name, value}` for `secret://NAME` or `env://NAME` to a listed consumer, or for `secret://once.<id>` once to its reader, with the same `for` | denied |
+| `secrets::once::set` | Save one-use values `{request_id, reader, expires_in_s?, fields: [{name, value, for?, open?}]}`; returns `{refs, expires_at}`. Takes `manager_token` | denied |
+| `secrets::once::status` | What became of a `{request_id}`: `{state, refs?, expires_at?}`, never a value | denied |
+| `secrets::once::forget` | Remove the values of a `{request_id}` that nobody has read, or refuse them if they arrive later; returns `{forgotten}`, whether that changed anything | denied |
 | `secrets::backend-references` | Current item references for the configured backend worker alone | denied |
 | `secrets::get` / `secrets::list` | Metadata: `ref`, `store`, masked `hint`, `fingerprint` (vault), `location` (env), `consumers`, timestamps, last resolver, `created_by` for a secret a worker created for itself. `get` takes `store` too | allowed |
 | `secrets::status` | Vault path, key source (`env` or `file`) and key path, count, vault format version, the `.env` the env store uses and how many variables it shares, and the master key's health as `key {ok, reason, key_file, env_var, fix}` (below), and where the manager token is as `manager {token_source, token_file}` | allowed |
@@ -200,7 +207,9 @@ atomically and left owner-only (`0600`).
 `secrets::resolve` errors with `INVALID_REFERENCE`, `SECRET_NOT_FOUND` or
 `SECRET_FORBIDDEN`. For `env://NAME`, a variable shared with nobody (or not
 with the caller) is `SECRET_FORBIDDEN`, and one that is shared but not set is
-`SECRET_NOT_FOUND`. Other codes are `INVALID_REQUEST`, `SOURCE_NOT_FOUND`
+`SECRET_NOT_FOUND`. A one-use value adds `SECRET_USED` and `SECRET_EXPIRED`,
+and saving one `ONCE_EXISTS` and `ONCE_FULL`. Other codes are
+`INVALID_REQUEST`, `SOURCE_NOT_FOUND`
 (import), `KEY_UNAVAILABLE`, `KEY_MISMATCH`, `VAULT_ERROR`, `DECRYPT_FAILED`,
 `CALLER_LOOKUP_FAILED`, and with a worker backend `SECRET_BACKEND_UNAVAILABLE`,
 `BACKEND_AUTH_FAILED` and `BACKEND_ERROR`. No error message contains a value. Schemas are
@@ -228,13 +237,69 @@ the payload is ignored, a request that is not a JSON object is
 registered in another namespace never matches, even with the same name. Each successful resolution records
 `last_resolved_at` and `last_resolved_by`.
 
+## One-use values
+
+For a value one worker needs once, such as a token for a single command.
+`secrets::once::set` saves it and answers with a reference, the reader
+resolves that reference, and the value is gone:
+
+```json
+{"request_id": "b3b1c0de-6d1f-4c1e-9a57-0f6f2f8f4a10", "reader": "ide",
+ "expires_in_s": 3600,
+ "fields": [{"name": "token", "value": "…",
+   "for": {"command": "npm", "args": ["publish"], "cwd": "/home/me/project"}}]}
+```
+
+```json
+{"refs": {"token": "secret://once.5f0c1e9a7b3d4c2e8a6f1b0d9c7e5a31"},
+ "expires_at": "2026-12-24T19:04:11.532Z"}
+```
+
+- **One reader, one purpose.** Only the worker named in `reader` gets the
+  value, and only when `secrets::resolve` brings the same `for` as its field,
+  compared as JSON; left out (or `null`) when saving, it must be left out there
+  too. Anything else is `SECRET_FORBIDDEN` and does not use the value up. For
+  any other secret, `secrets::resolve` ignores `for`.
+- **Once.** The file is saved without the value before the value is handed
+  out; if it cannot be written, the call fails and the value stays. If it was
+  written but the folder cannot be synced, the call fails too and the value is
+  gone. Of two calls at once, one gets the value and the other `SECRET_USED`.
+  A reader that loses the answer cannot ask again.
+- **Open text.** A field with `open: true` holds something that is not secret,
+  such as a user name: `secrets::resolve` answers `open: true` with it, and
+  leaves `open` out for everything else.
+- **For a time.** `expires_in_s` is 1 to 86400 seconds, 3600 by default. After
+  that the answer is `SECRET_EXPIRED` and the value is erased, at the next
+  start if the worker was off.
+- **`request_id`** (`^[A-Za-z0-9_-]{16,128}$`) is chosen by the caller and
+  works once, also after its values were read or forgotten: a second save is
+  `ONCE_EXISTS`. After a lost answer, `secrets::once::status` says whether the
+  first one arrived: `saved`, `used`, `expired`, `forgotten` or `unknown`. A
+  request is known until a day after its time is up.
+- **Forgotten first.** `secrets::once::forget` for a `request_id` nothing was
+  saved under yet marks it as `forgotten` for 24 hours, so a save that lands
+  after it is `ONCE_EXISTS`. At most 1024 such marks are kept; one more drops
+  the oldest. They take no room from requests.
+- **Limits.** 1 to 8 `fields` (names `^[A-Za-z_][A-Za-z0-9_]{0,31}$`), each
+  value 1 byte to 64 KB and kept as typed, each `for` at most 16 KB, and 256
+  requests whose time is not up (`ONCE_FULL`).
+
+The values and their `for` are sealed in `<data_dir>/once.json` with the
+vault's master key, each bound to its id. They have no hint and no
+fingerprint, are in no list, call no `secrets::on-changed`, and are never sent
+to a [worker backend](#worker-backends). If the file is damaged, every call
+that needs it fails with `VAULT_ERROR` and the file is left as it is; move it
+aside to start with an empty one. The vault is not affected. Pointing
+`data_dir` elsewhere leaves the values in the old folder, as it does the
+vault: they are erased when the worker uses that folder again.
+
 ## Who may change a secret
 
 A worker writes only its own secrets, with `secrets::compare-and-set`: it
 creates one with itself as the only consumer, and may delete a vault secret it
 is the only consumer of. Any other change takes the **manager token** in
-`manager_token`: storing, importing or sharing a secret, deleting one, and
-creating one for other workers. Without it the answer is `SECRET_FORBIDDEN`,
+`manager_token`: storing, importing or sharing a secret, deleting one,
+creating one for other workers, and saving a one-use value. Without it the answer is `SECRET_FORBIDDEN`,
 so a worker cannot add itself to a secret's consumers and then resolve it, nor
 give another worker a value of its choosing.
 
@@ -588,6 +653,13 @@ This first version is a local protected store, not a hardware-backed vault.
   one that reads your files, opens the ADE's own address, or runs in the
   Console's page. Any consumer of a shared secret can still rotate it for all
   of them with `secrets::compare-and-set`.
+- A one-use value is handed out once from the file as it is. Putting an older
+  copy of `once.json` back brings back what it held, until its time is up, and
+  so can a power cut where the platform cannot sync a directory (Windows).
+- One-use values need one `secrets` process per folder: run no second one on
+  the same `data_dir`.
+- The time of a one-use value goes by the computer's clock. If the clock is set
+  back before the time is up, a value nobody has read waits that much longer.
 - `backend` and the paths are settings: whoever can call `configuration::set`
   on the engine can point new values at another worker or folder.
 - `III_SECRETS_KEY` stays readable in the process table entry for the
