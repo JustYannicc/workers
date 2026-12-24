@@ -59,7 +59,7 @@ function render(conversations: Conversation[]) {
   act(() =>
     root.render(
       <PaletteHost
-        open={false}
+        open
         onOpenChange={vi.fn()}
         openScreen={openScreen}
         workspace={{
@@ -157,7 +157,16 @@ it('reads nothing more for a search typed past', async () => {
     ],
   })
   expect(await search('older', AbortSignal.abort())).toEqual([])
-  expect(mocks.call).toHaveBeenCalledTimes(1)
+  const asked = mocks.call.mock.calls.map(([id]) => id)
+  expect(asked).toContain('session::search')
+  expect(asked).not.toContain('session::get')
+})
+
+it('knows the chats of the moment its answer lands', async () => {
+  render([chat('new')])
+  const rows = search('older')
+  render([chat('new'), chat('old', { title: 'Renamed meanwhile' })])
+  expect((await rows).map((row) => row.title)).toEqual(['Renamed meanwhile'])
 })
 
 it('opens a new chat also where the chat page has to mount for it', () => {
