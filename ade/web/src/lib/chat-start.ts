@@ -18,7 +18,9 @@ import { getChatCapabilities } from '@/lib/chat-capabilities'
 import {
   type CreatedWorktree,
   parseGlobalWorktrees,
+  parseProjectWorktree,
   WORKTREE_CREATE_FUNCTION_ID,
+  WORKTREE_REMOVE_FUNCTION_ID,
   type WorktreeStart,
   worktreeNotice,
   worktreeStart,
@@ -135,6 +137,52 @@ export async function startNewChat(chat: NewChat): Promise<ChatStart | null> {
   return start
 }
 
+/**
+ * Several new chats on one question, each in a worktree of its own from the
+ * same commit: all of them, or an error and none. That holds whatever the
+ * setting for new chats says, because they would write into one folder
+ * otherwise. The first one fetches, so its notice is for the person.
+ */
+export async function startChatsTogether(
+  chat: Pick<NewChat, 'projectId' | 'workingDir'>,
+  count: number,
+): Promise<ChatStart[]> {
+  const how = await wanted({ ...chat, id: '', draft: true }, true)
+  if (!('from' in how))
+    throw new Error('the harness is too old for chats in worktrees')
+  const first = await own(how)
+  const from = { base: first.worktree.commit, fromRemote: false }
+  const others = await Promise.allSettled(
+    Array.from({ length: count - 1 }, () => own({ ...how, from })),
+  )
+  const failed = others.find((other) => other.status === 'rejected')
+  const made = [
+    first,
+    ...others.flatMap((o) => (o.status === 'fulfilled' ? o.value : [])),
+  ]
+  if (!failed) return made
+  await Promise.all(made.map(takeBack))
+  throw failed.reason
+}
+
+type OwnStart = ChatStart & { worktree: CreatedWorktree }
+
+async function own(how: Wanted): Promise<OwnStart> {
+  const { worktree, ...start } = await make(how)
+  if (!worktree)
+    throw new Error(start.notice ?? 'this folder is in no git repository')
+  return { ...start, worktree }
+}
+
+/** Nothing has run in it, so the IDE worker lets it go with its branch. One
+    that stays all the same is the clean-up's. */
+async function takeBack({ worktree }: OwnStart): Promise<void> {
+  const client = await getIiiClient()
+  await client
+    .call(WORKTREE_REMOVE_FUNCTION_ID, { path: worktree.path })
+    .catch(() => undefined)
+}
+
 interface Wanted {
   dir: string
   projectId?: string
@@ -144,7 +192,11 @@ interface Wanted {
 
 /** Read afresh for every start: what was read when the page opened knows
     nothing of a harness that came up later. */
-async function wanted(chat: NewChat): Promise<Wanted | ChatStart> {
+async function wanted(
+  chat: NewChat,
+  /** Also where new chats get none. */
+  always = false,
+): Promise<Wanted | ChatStart> {
   const harness = await functions('harness::')
   if (harness.size === 0) throw new Error('the harness is not there. Try again')
   const dir = chat.workingDir ?? (await fetchNewChatWorkingDir())
@@ -164,7 +216,13 @@ async function wanted(chat: NewChat): Promise<Wanted | ChatStart> {
   const project = chat.projectId
     ? list.projects.find((p) => p.id === chat.projectId)
     : projectOf(dir, list.projects)
-  const from = worktreeStart(parseGlobalWorktrees(settings), project)
+  const worktrees = parseGlobalWorktrees(settings)
+  const from = worktreeStart(
+    worktrees && always ? { ...worktrees, newChats: true } : worktrees,
+    project && always
+      ? { worktree: { ...parseProjectWorktree(project.worktree), mode: 'on' } }
+      : project,
+  )
   if (!from) return plain
   // Without this it would run wherever the harness was started.
   if (!dir) throw new Error('no folder is known yet. Pick one and send again')

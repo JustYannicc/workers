@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
   call: vi.fn<(id: string, payload: unknown) => Promise<unknown>>(),
@@ -18,6 +18,7 @@ import {
   chatStarted,
   isChatStarting,
   onChatStarts,
+  startChatsTogether,
   startNewChat,
   stopChatStart,
 } from './chat-start'
@@ -186,4 +187,56 @@ it('waits for a harness that is coming up, and takes an old one as it is', async
   await expect(startNewChat(chat())).rejects.toThrow('still starting')
   setChatCapabilitiesForTests(null)
   expect(created()).toHaveLength(0)
+})
+
+describe('several chats at once', () => {
+  const removed = () =>
+    mocks.call.mock.calls
+      .filter(([id]) => id === 'shell::worktree::remove')
+      .map(([, payload]) => (payload as { path: string }).path)
+  const from = { workingDir: '/w/acme/web' }
+  let n = 0
+  beforeEach(() => {
+    n = 0
+    // Whatever new chats and the project do otherwise.
+    settings = { worktrees: { new_chats: false, from_remote: true } }
+    project.worktree = { mode: 'off', base: 'dev' }
+    create = async () => ({ ...made, path: `/w/acme.${++n}`, commit: 'c0ffee' })
+  })
+
+  it('makes each a worktree, all from the commit of the first', async () => {
+    const starts = await startChatsTogether(from, 3)
+    expect(starts.map((start) => start.worktree?.path)).toEqual([
+      '/w/acme.1',
+      '/w/acme.2',
+      '/w/acme.3',
+    ])
+    expect(starts[2].projectId).toBe('prj_a')
+    const path = '/w/acme/web'
+    const other = { path, base: 'c0ffee', from_remote: false }
+    expect(created().map(([, payload]) => payload)).toEqual([
+      { path, base: 'dev', from_remote: true },
+      other,
+      other,
+    ])
+    expect(removed()).toEqual([])
+  })
+
+  it('makes none when one fails, and takes the others back', async () => {
+    const good = create
+    create = async () => {
+      if (n === 2) throw new Error('disk full')
+      return good()
+    }
+    await expect(startChatsTogether(from, 4)).rejects.toThrow('disk full')
+    expect(removed().sort()).toEqual(['/w/acme.1', '/w/acme.2'])
+  })
+
+  it('starts nothing where no worktree can be made', async () => {
+    create = async () => {
+      throw { code: 'S223', message: '/w/acme is not in a git repository' }
+    }
+    await expect(startChatsTogether(from, 2)).rejects.toThrow('git repository')
+    expect(created()).toHaveLength(1)
+  })
 })

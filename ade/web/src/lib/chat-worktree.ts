@@ -14,6 +14,7 @@
 import type { ChatProject } from '@/lib/backend/projects'
 
 export const WORKTREE_CREATE_FUNCTION_ID = 'shell::worktree::create'
+export const WORKTREE_REMOVE_FUNCTION_ID = 'shell::worktree::remove'
 
 export interface GlobalWorktrees {
   newChats: boolean
@@ -113,6 +114,8 @@ export interface CreatedWorktree {
   branch: string
   /** What the branch started from, such as `origin/main`. */
   base?: string
+  /** The commit a new branch was made at. */
+  commit?: string
   /** One sentence the person should read, such as an unreachable remote. */
   note?: string
   /** False when the branch had this worktree already. */
