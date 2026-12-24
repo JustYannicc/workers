@@ -1899,11 +1899,14 @@ export interface ConversationsApi {
    */
   setHarness: (id: string, harness: string, model?: ModelId | null) => void
   /** Per-session working directory; null clears a scope that is no longer usable. */
-  /** `remember: false` keeps `dir` out of the recent folders: a worktree is one chat's. */
+  /**
+   * `remember: false` keeps `dir` out of the recent folders: a worktree is
+   * one chat's. `keep` starts a draft in `dir` as it is (`keepFolder`).
+   */
   setWorkingDir: (
     id: string,
     dir: string | null,
-    opts?: { remember?: boolean },
+    opts?: { remember?: boolean; keep?: boolean },
   ) => void
   /**
    * Seed a draft's working dir with the stack default: patches state only
@@ -4342,14 +4345,21 @@ export function useConversations(
   )
 
   const setWorkingDir = useCallback(
-    (id: string, dir: string | null, opts?: { remember?: boolean }) => {
+    (
+      id: string,
+      dir: string | null,
+      opts?: { remember?: boolean; keep?: boolean },
+    ) => {
       if (
         conversationsRef.current.find((c) => c.id === id)?.sessionMetadata
           ?.read_only === true
       )
         return
       editMeta(id, (c) => {
-        const next = applyConversationMetadataPatch(c, { workingDir: dir })
+        const next: Conversation = {
+          ...applyConversationMetadataPatch(c, { workingDir: dir }),
+          keepFolder: c.draft && opts?.keep ? true : undefined,
+        }
         // A folder picked for a "No project" draft ends its no-project state.
         return dir && next.noProject ? { ...next, noProject: undefined } : next
       })

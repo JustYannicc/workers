@@ -436,6 +436,8 @@ interface ChatViewProps {
    * a started chat's profile cannot be changed.
    */
   onStartNewChat?: (draft: NewChatDraft) => void
+  /** The same, left in the new chat's composer for the person to send. */
+  onOpenNewChat?: (draft: NewChatDraft) => void
   onAppendMessage: (id: string, message: Message) => void
   onPatchMessage: (id: string, messageId: string, patch: MessagePatch) => void
   onCompactConversation: (id: string, marker: Message) => void
@@ -523,6 +525,7 @@ export function ChatView({
   onUpdateSpeed,
   onUpdateWorkingDir,
   onStartNewChat,
+  onOpenNewChat,
   onAppendMessage,
   onPatchMessage,
   onCompactConversation,
@@ -2750,6 +2753,7 @@ export function ChatView({
             parentId: conversation.parentId,
             projectId: conversation.projectId,
             workingDir: conversation.workingDir,
+            keepFolder: conversation.keepFolder,
           })
         } catch (err) {
           restoreDraft(payload)
@@ -3580,6 +3584,7 @@ export function ChatView({
       conversation.draft,
       conversation.parentId,
       conversation.projectId,
+      conversation.keepFolder,
       onUpdateWorkingDir,
       effectiveModel,
       thinkingLevel,
@@ -4615,12 +4620,26 @@ export function ChatView({
       model: profile.model ?? conversation.model ?? null,
       thinkingLevel: profile.reasoningEffort ?? thinkingLevel,
       workingDir: conversation.workingDir ?? null,
-      ...(conversation.workingDir ? {} : { noProject: true }),
+      ...(conversation.workingDir ? { keepFolder: true } : { noProject: true }),
       agentProfile: profile,
       systemPrompt: DEFAULT_SYSTEM_PROMPT_STATE,
       attachments: [],
     })
   }
+  // Another chat in this one's folder, on its model, left unsent.
+  const newChatHere =
+    onOpenNewChat && conversation.workingDir
+      ? () =>
+          onOpenNewChat({
+            text: '',
+            model: conversation.model ?? null,
+            thinkingLevel,
+            workingDir: conversation.workingDir ?? null,
+            keepFolder: true,
+            systemPrompt: DEFAULT_SYSTEM_PROMPT_STATE,
+            attachments: [],
+          })
+      : undefined
   const handoffDialog = (
     <ConfirmDialog
       open={handoffProfile !== null}
@@ -5440,6 +5459,7 @@ export function ChatView({
                 }
               }}
               onAskAgent={askAgent}
+              onNewChatHere={newChatHere}
             />
           </>
         ) : null}

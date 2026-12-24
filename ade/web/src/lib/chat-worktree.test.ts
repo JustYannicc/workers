@@ -94,6 +94,7 @@ it('leaves every other chat in its folder', async () => {
     chat({ draft: false }),
     chat({ parentId: 'c-parent' }),
     chat({ workingDir: null }),
+    chat({ keepFolder: true }),
   ]) {
     expect(await worktreeForNewChat(other)).toBeNull()
   }

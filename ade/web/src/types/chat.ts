@@ -716,6 +716,12 @@ export interface Conversation {
    */
   noProject?: boolean
   /**
+   * A new chat that goes on in `workingDir` as it is, such as another chat's
+   * worktree: it gets none of its own. Local to the draft; picking another
+   * folder clears it.
+   */
+  keepFolder?: boolean
+  /**
    * Named memory bank for this chat (session metadata `memory_bank`). The
    * memory worker injects that bank's rules + recalled memories into every
    * turn and extracts new memories back into it. Null = the worker's
