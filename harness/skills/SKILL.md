@@ -182,7 +182,7 @@ the side-chat functions. `harness::fork { session_id, entry_id?, title?,
 idempotency_key? }` copies a chat up to a finished reply into a new chat of its
 own (`{ session_id, meta }`), in the same harness and folder; nothing is sent.
 Refusals: `nothing_to_fork`, `still_answering`, `cannot_fork`,
-`unsupported_by_harness`, `not_found`.
+`unsupported_by_harness`, `harness_unavailable`, `not_found`.
 `harness::merge-fork { session_id }` merges what a fork added back into
 the chat it was forked from, as text that chat's next turn reads; refusals are
 `merge_refused` with a `reason`. Agents are denied both.

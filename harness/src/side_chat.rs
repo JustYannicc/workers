@@ -794,6 +794,9 @@ pub(crate) async fn fork_in_worker(
     )))
 }
 
+/// A chat of many megabytes takes a while to copy.
+const COPY_TIMEOUT_MS: u64 = 60_000;
+
 /// `session::fork`: the new session's id, and how many messages it got.
 pub(crate) async fn copy_session(
     deps: &Deps,
@@ -801,7 +804,8 @@ pub(crate) async fn copy_session(
     entry_id: &str,
     title: &str,
 ) -> Result<(String, u64), HarnessError> {
-    let timeout = deps.cfg().await.session_timeout_ms;
+    // A copy the store finishes after the wait stays, and nobody knows its id.
+    let timeout = deps.cfg().await.session_timeout_ms.max(COPY_TIMEOUT_MS);
     let forked = deps
         .iii
         .call(CallRequest {

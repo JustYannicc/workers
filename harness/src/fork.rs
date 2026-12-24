@@ -17,16 +17,18 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::ask_store::AskState;
 use crate::clients::session::{MetaPatch, SessionClient, SessionSummary};
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::functions::send::is_read_only;
 use crate::side_chat::{self, Base};
+use crate::titles;
 use crate::types::message::AgentMessage;
-use crate::types::turn::IdemRecord;
+use crate::types::turn::{IdemRecord, TurnRecord};
 
 pub const ID: &str = "harness::fork";
-pub const DESC: &str = "Internal control-plane: copy a chat up to a finished reply into a new chat of its own, { session_id, entry_id?, title?, idempotency_key? } -> { session_id: the copy, meta }. entry_id: the reply it ends with (default: the last finished one). It runs in the same harness, folder and project; nothing is sent, the original stays as it is. Refused with nothing_to_fork, still_answering, cannot_fork, unsupported_by_harness or not_found.";
+pub const DESC: &str = "Internal control-plane: copy a chat up to a finished reply into a new chat of its own, { session_id, entry_id?, title?, idempotency_key? } -> { session_id: the copy, meta }. entry_id: the reply it ends with (default: the last finished one). It runs in the same harness, folder and project; nothing is sent, the original stays as it is. Refused with nothing_to_fork, still_answering, cannot_fork, unsupported_by_harness, harness_unavailable or not_found.";
 
 /// What a side chat's metadata says of it, beyond [`side_chat::SPAWN_LINK_KEYS`]
 /// and [`side_chat::OWN_NAME_KEYS`]: a fork is none.
@@ -38,6 +40,17 @@ const SIDE_CHAT_KEYS: [&str; 7] = [
     side_chat::SIDE_CHAT_QUOTES,
     side_chat::SIDE_CHAT_SUMMARIES,
     side_chat::summary::SIDE_CHAT_SUMMARY_ITEMS,
+];
+
+/// What else stays with the original: the account its agent runs on, the names
+/// its agent gave it, and the pull requests whose failures it is told to fix
+/// (two chats would fix the same one, in the same folder).
+const ITS_OWN_KEYS: [&str; 5] = [
+    crate::accounts::IN_USE_KEY,
+    crate::functions::agent_named::AGENT_TITLE,
+    crate::functions::agent_named::AGENT_DESCRIPTION,
+    "subagent_display",
+    "context_autofix",
 ];
 
 /// Pages of 50 blocks looked through for a finished reply: a turn that has
@@ -140,29 +153,22 @@ pub async fn handle(deps: &Deps, req: ForkRequest) -> Result<ForkResponse, Harne
             ));
         }
     }
-    let base = Base::of(deps, from, "can't be forked yet").await?;
-    let running = base.as_ref().and_then(Base::running);
-    let reply = match given(req.entry_id) {
-        Some(entry_id) if wrote(running, &entry_id) => {
-            return Err(refused(
-                "still_answering",
-                "This reply isn't finished yet. Fork from an earlier one, or wait for it.",
-                from,
-            ));
-        }
-        Some(entry_id) => entry_id,
-        None => last_reply(&session, from, running).await?.ok_or_else(|| {
-            refused(
-                "nothing_to_fork",
-                "There is no reply to fork from yet.",
-                from,
-            )
-        })?,
-    };
-    let end = end_of(&session, from, &reply).await;
-    let title = given(req.title).unwrap_or_else(|| title_of_copy(&original.title));
+    let wanted = given(req.entry_id);
+    let named = given(req.title);
+    let (base, end) = cut(deps, &session, from, wanted.as_deref()).await?;
+    let provisional = named.is_none();
+    let title = named.unwrap_or_else(|| title_of_copy(&original.title));
     let (copy, _) = side_chat::copy_session(deps, from, &end, &title).await?;
-    let meta = match ready(deps, &session, &original, base.as_ref(), &copy, &end).await {
+    let made = ready(
+        deps,
+        &session,
+        &original,
+        base.as_ref(),
+        &copy,
+        &end,
+        provisional,
+    );
+    let meta = match made.await {
         Ok(meta) => meta,
         Err(error) => {
             side_chat::discard_untagged(deps, &session, &copy).await;
@@ -193,6 +199,66 @@ pub(crate) fn wrote(running: Option<&str>, entry_id: &str) -> bool {
     running.is_some_and(|turn_id| entry_id.starts_with(&format!("e_{turn_id}_")))
 }
 
+/// What of the chat isn't finished, so that no copy may hold it.
+#[derive(Debug, Default, PartialEq)]
+struct Unfinished {
+    /// The turn running now. Nothing but its own entries, and what the person
+    /// sent into it, comes after its start.
+    running: Option<String>,
+    /// The turns whose question cards wait. In iii's own loop a question ends
+    /// its turn, so others may have run since.
+    asking: Vec<String>,
+}
+
+impl Unfinished {
+    async fn of(deps: &Deps, id: &str, base: Option<&Base>) -> Result<Self, HarnessError> {
+        let cards = crate::ask_store::all(deps).await?.into_iter();
+        let waiting = cards.filter(|card| {
+            let waits = card.is_open() || card.state == AskState::Answering;
+            card.session_id == id && waits
+        });
+        Ok(Self {
+            running: base.and_then(Base::running).map(str::to_string),
+            asking: waiting.map(|card| card.turn_id).collect(),
+        })
+    }
+}
+
+/// Where the copy is cut, with the turn it goes on from. Read again when a
+/// turn began or ended meanwhile: its first words would pass for a reply.
+async fn cut(
+    deps: &Deps,
+    session: &SessionClient,
+    id: &str,
+    wanted: Option<&str>,
+) -> Result<(Option<Base>, String), HarnessError> {
+    let (_, mut unfinished) = state_of(deps, id).await?;
+    for _ in 0..3 {
+        let reply = reply(session, id, wanted, &unfinished).await?;
+        let end = end_of(session, id, &reply).await?;
+        let (base, now) = state_of(deps, id).await?;
+        if now == unfinished {
+            return Ok((base, end));
+        }
+        unfinished = now;
+    }
+    Err(still_answering(id))
+}
+
+async fn state_of(deps: &Deps, id: &str) -> Result<(Option<Base>, Unfinished), HarnessError> {
+    let base = Base::of(deps, id, "can't be forked yet").await?;
+    let unfinished = Unfinished::of(deps, id, base.as_ref()).await?;
+    Ok((base, unfinished))
+}
+
+fn still_answering(id: &str) -> HarnessError {
+    refused(
+        "still_answering",
+        "This reply isn't finished yet. Fork from an earlier one, or wait for it.",
+        id,
+    )
+}
+
 async fn record_of(session: &SessionClient, id: &str) -> Result<Option<Value>, HarnessError> {
     let mut answer = session
         .call_raw("session::get", json!({ "session_id": id }))
@@ -200,28 +266,66 @@ async fn record_of(session: &SessionClient, id: &str) -> Result<Option<Value>, H
     Ok(Some(answer["meta"].take()).filter(|meta| !meta.is_null()))
 }
 
-/// The last assistant message that the turn `running` did not write.
-async fn last_reply(
+/// The reply a copy ends with: `wanted`, else the last one with nothing
+/// unfinished before it.
+async fn reply(
     session: &SessionClient,
     id: &str,
-    running: Option<&str>,
-) -> Result<Option<String>, HarnessError> {
+    wanted: Option<&str>,
+    unfinished: &Unfinished,
+) -> Result<String, HarnessError> {
+    // The cards not passed yet on the way up.
+    let mut cards: Vec<&str> = unfinished.asking.iter().map(String::as_str).collect();
+    let mut found: Option<String> = None;
     let mut before: Option<String> = None;
     for _ in 0..PAGES {
         let mut page = json!({ "session_id": id, "limit": 50, "include_custom": false,
                                "include_image_data": false });
-        if let Some(before) = &before {
-            page["before_entry_id"] = json!(before);
+        match (&before, wanted) {
+            (Some(before), _) => page["before_entry_id"] = json!(before),
+            // The first page reaches back to it, however far that is.
+            (None, Some(wanted)) => page["until_entry_id"] = json!(wanted),
+            (None, None) => {}
         }
-        let page = session.call_raw("session::messages-tail", page).await?;
+        let page = session.call_raw("session::messages-tail", page).await;
+        let page = page.map_err(|error| match error {
+            HarnessError::Dependency(why) if why.contains("invalid_cursor") => {
+                side_chat::not_found(&format!("that reply in session {id}"))
+            }
+            error => error,
+        })?;
         let entries: Vec<&Value> = page["messages"].as_array().into_iter().flatten().collect();
-        let reply = entries.iter().rev().find_map(|entry| {
-            let entry_id = entry["entry_id"].as_str()?;
-            let is_reply = entry["message"]["role"] == "assistant" && !wrote(running, entry_id);
-            is_reply.then(|| entry_id.to_string())
-        });
-        if reply.is_some() {
-            return Ok(reply);
+        for entry in entries.iter().rev() {
+            let entry_id = entry["entry_id"].as_str().unwrap_or_default();
+            cards.retain(|turn| !wrote(Some(*turn), entry_id));
+            let mut turns = unfinished.running.iter().chain(&unfinished.asking);
+            if turns.any(|turn| wrote(Some(turn.as_str()), entry_id)) {
+                // Nothing after it can be the end of a copy.
+                if wanted.is_some_and(|wanted| found.is_some() || wanted == entry_id) {
+                    return Err(still_answering(id));
+                }
+                found = None;
+                continue;
+            }
+            let is_reply = entry["message"]["role"] == "assistant";
+            match wanted {
+                Some(wanted) if wanted == entry_id && !is_reply => {
+                    return Err(refused(
+                        "cannot_fork",
+                        "A fork ends with a reply, and this is none.",
+                        id,
+                    ));
+                }
+                Some(wanted) if wanted == entry_id => found = Some(entry_id.to_string()),
+                None if is_reply && found.is_none() => found = Some(entry_id.to_string()),
+                _ => {}
+            }
+        }
+        // A card further up would still wait in the copy.
+        if cards.is_empty()
+            && let Some(found) = found
+        {
+            return Ok(found);
         }
         let oldest = entries.first().and_then(|entry| entry["entry_id"].as_str());
         match oldest {
@@ -229,28 +333,29 @@ async fn last_reply(
             _ => break,
         }
     }
-    Ok(None)
+    found.ok_or_else(|| match wanted {
+        Some(_) => side_chat::not_found(&format!("that reply in session {id}")),
+        None => refused("nothing_to_fork", "There is no reply to fork from yet.", id),
+    })
 }
 
 /// The last result of the calls `reply` made, else `reply`: a turn that was
 /// stopped or failed ends with them, and without them the copy would hold
-/// calls nothing answered. Best effort: the reply is a place to cut at too.
-async fn end_of(session: &SessionClient, id: &str, reply: &str) -> String {
+/// calls nothing answered.
+async fn end_of(session: &SessionClient, id: &str, reply: &str) -> Result<String, HarnessError> {
     let after = session
         .call_raw(
             "session::messages",
-            json!({ "session_id": id, "after_entry_id": reply, "limit": 100,
+            json!({ "session_id": id, "after_entry_id": reply, "limit": 500,
                     "include_custom": false, "include_image_data": false }),
         )
-        .await;
-    let entries = after.as_ref().ok().and_then(|a| a["messages"].as_array());
-    let results = entries.into_iter().flatten();
-    results
+        .await?;
+    let results = after["messages"].as_array().into_iter().flatten();
+    let last = results
         .take_while(|entry| entry["message"]["role"] == "function_result")
         .last()
-        .and_then(|entry| entry["entry_id"].as_str())
-        .unwrap_or(reply)
-        .to_string()
+        .and_then(|entry| entry["entry_id"].as_str());
+    Ok(last.unwrap_or(reply).to_string())
 }
 
 /// Make the copied session a chat of its own that can go on; its record.
@@ -261,6 +366,7 @@ async fn ready(
     base: Option<&Base>,
     copy: &str,
     end: &str,
+    provisional: bool,
 ) -> Result<Value, HarnessError> {
     let mut patch = MetaPatch {
         description: Some(String::new()),
@@ -268,7 +374,12 @@ async fn ready(
     };
     match base {
         Some(Base::Iii(last)) => {
-            side_chat::seed_turn(deps, last, copy, end).await?;
+            // A chat of the person's, not one more level below a parent.
+            let last = TurnRecord {
+                depth: 0,
+                ..TurnRecord::clone(last)
+            };
+            side_chat::seed_turn(deps, &last, copy, end).await?;
             // It says of itself that it only reads, as a side chat does.
             let said = original.meta_str(side_chat::HELD_TO_READS);
             if last.options.keeps_to_folder() && said == Some(original.session_id.as_str()) {
@@ -279,6 +390,11 @@ async fn ready(
         }
         Some(Base::Foreign { target, .. }) => {
             side_chat::fork_in_worker(deps, target, &original.session_id, copy).await?;
+            // The agent may name it; iii would name it after its first
+            // message, which is the original's.
+            if provisional {
+                patch.set.insert("title_by".into(), json!(titles::CLIENT));
+            }
         }
         None => {}
     }
@@ -286,7 +402,8 @@ async fn ready(
         .iter()
         .chain(side_chat::OWN_NAME_KEYS.iter())
         .chain(SIDE_CHAT_KEYS.iter())
-        .chain([crate::accounts::IN_USE_KEY].iter())
+        .chain(ITS_OWN_KEYS.iter())
+        .filter(|key| !patch.set.contains_key(**key))
         .map(|key| key.to_string())
         .collect();
     session.patch_meta(copy, &patch).await

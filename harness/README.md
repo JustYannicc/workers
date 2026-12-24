@@ -2684,13 +2684,16 @@ harness its worker gets it ready (`capabilities.fork`,
 `<namespace>::harness::fork`, see [Side chats](#side-chats)). It takes no parent,
 no side chat marks, no budget and no name along: its title is the original's with
 "(fork)" behind it. What a running turn wrote, the queue, the draft, open
-questions and approvals, "always" grants and observers stay with the original. A
+questions and approvals, "always" grants, observers and auto-fixed pull requests
+stay with the original. Where a question card waits, the copy ends before it. A
 copy that could not be made ready is deleted. The same `idempotency_key` for the
 same chat answers the copy made the first time.
 
 Refusals: `nothing_to_fork` (no finished reply), `still_answering` (the reply
-belongs to the running turn), `cannot_fork` (a read-only transcript, or a side
-chat about one decision), `unsupported_by_harness`, `not_found`.
+belongs to the running turn, or a question before it still waits),
+`cannot_fork` (a read-only transcript, a side chat about one decision, or an
+entry that is no reply), `unsupported_by_harness`, `harness_unavailable`,
+`not_found`.
 `session::fork` alone copies the messages and all metadata, a sub-agent's link to
 its parent among it.
 

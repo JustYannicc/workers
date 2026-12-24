@@ -1017,6 +1017,7 @@ mod tests {
             "harness::needs-you::list",
             "harness::handoff::render",
             "harness::switch",
+            "harness::fork",
             "harness::merge-fork",
             "harness::accounts::sign_in::start",
             "harness::accounts::sign_in::status",

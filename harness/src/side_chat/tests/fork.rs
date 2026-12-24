@@ -31,7 +31,11 @@ async fn a_fork_is_a_chat_of_its_own_that_goes_on_where_the_original_was() {
         fake.set_metadata(key, json!("x"));
     }
     fake.set_metadata(SIDE_CHAT_QUOTES, json!([]));
+    fake.set_metadata("context_autofix", json!(["acme/shop#7"]));
     fake.set_metadata("linked", json!(["acme/shop#7"]));
+    let mut below = main_record();
+    below.depth = 2;
+    fake.put_turn(&below).await;
     let before = fake.session(MAIN);
 
     let forked = fake.fork(json!({ "session_id": MAIN })).await.unwrap();
@@ -63,6 +67,7 @@ async fn a_fork_is_a_chat_of_its_own_that_goes_on_where_the_original_was() {
     assert_eq!(turn.options.model, original.model);
     assert_eq!(turn.options.thinking_level, original.thinking_level);
     assert!(turn.parent.is_none());
+    assert_eq!(turn.depth, 0, "no level below a parent");
     assert!(load_lock(&fake.deps, sid).await.unwrap().is_none());
     // And may pick another model, which a side chat may not.
     let other = json!({ "message": "again", "model": "claude-opus-5-6", "provider": "anthropic" });
@@ -100,6 +105,10 @@ async fn a_fork_ends_with_a_finished_reply() {
     assert_eq!(fake.cut_at(), "e_a2");
     let half = fake.fork(at("e_t_run_0_assistant")).await.unwrap_err();
     assert_eq!(code(&half).as_deref(), Some("still_answering"));
+    for message in ["e_u2", "e_u4"] {
+        let message = fake.fork(at(message)).await.unwrap_err();
+        assert_eq!(code(&message).as_deref(), Some("cannot_fork"));
+    }
 
     // The turn was stopped after a call: what the call answered comes along.
     running.status = TurnStatus::Cancelled;
@@ -114,6 +123,46 @@ async fn a_fork_ends_with_a_finished_reply() {
     }
     fake.fork(json!({ "session_id": MAIN })).await.unwrap();
     assert_eq!(fake.cut_at(), "e_t_run_call_1");
+}
+
+// Prevents: one question in two chats, and an answer given in the copy that
+// goes to the original.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_question_that_waits_stays_in_its_chat() {
+    let fake = Fake::with_conversation().await;
+    let store = |state: &str| {
+        let card = json!({ "session_id": MAIN, "question_id": "q1", "turn_id": "t_ask",
+            "questions": [{ "header": "Database", "question": "Which?", "options": [] }],
+            "about": {}, "asked_at": 0, "on_expiry": "block", "state": state });
+        let key = (crate::ask_store::SCOPE.to_string(), format!("{MAIN}/q1"));
+        fake.data.lock().unwrap().state.insert(key, card);
+    };
+    {
+        let mut data = fake.data.lock().unwrap();
+        let entries = data.entries.get_mut(MAIN).unwrap();
+        entries.push(json!({ "entry_id": "e_u3", "message": user("Plan it") }));
+        let ask = assistant("Which database?");
+        entries.push(json!({ "entry_id": "e_t_ask_0_assistant", "message": ask }));
+        let shown = json!({ "role": "function_result" });
+        entries.push(json!({ "entry_id": "e_t_ask_call_1", "message": shown }));
+        entries.push(json!({ "entry_id": "e_u4", "message": user("First the tests") }));
+        entries.push(json!({ "entry_id": "e_a4", "message": assistant("Done.") }));
+    }
+    let main = json!({ "session_id": MAIN });
+    for state in ["open", "expired", "answering"] {
+        store(state);
+        // Also when the chat went on since: the card would come along.
+        fake.fork(main.clone()).await.unwrap();
+        assert_eq!(fake.cut_at(), "e_a2", "{state}");
+        for entry in ["e_t_ask_0_assistant", "e_a4"] {
+            let after = json!({ "session_id": MAIN, "entry_id": entry });
+            let after = fake.fork(after).await.unwrap_err();
+            assert_eq!(code(&after).as_deref(), Some("still_answering"));
+        }
+    }
+    store("answered");
+    fake.fork(main).await.unwrap();
+    assert_eq!(fake.cut_at(), "e_a4");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -191,11 +240,17 @@ async fn a_fork_in_another_harness_is_made_by_its_worker_or_not_at_all() {
         [json!({ "session_id": forked.session_id, "from_session_id": MAIN })]
     );
     assert_eq!(forked.meta["harness"], "acp-codex");
+    // The agent may give it a better name, but not where a person named it.
+    assert_eq!(forked.meta["metadata"]["title_by"], "client");
+    let named = json!({ "session_id": MAIN, "title": "With Postgres" });
+    let named = fake.fork(named).await.unwrap().meta;
+    assert_eq!(named["title"], "With Postgres");
+    assert!(named["metadata"].get("title_by").is_none());
 
     fake.data.lock().unwrap().codex_fork = json!({ "status": "unknown" });
     let error = fake.fork(main.clone()).await.unwrap_err();
     assert!(error.to_string().contains("Codex could not copy the chat"));
-    assert_eq!(fake.sessions(), 2, "no half a fork stays");
+    assert_eq!(fake.sessions(), 3, "no half a fork stays");
 
     let fake = Fake::with_codex(TurnStatus::Completed).await;
     fake.data.lock().unwrap().codex["capabilities"]["fork"] = json!(false);
@@ -206,4 +261,14 @@ async fn a_fork_in_another_harness_is_made_by_its_worker_or_not_at_all() {
         wire["message"],
         "Codex can't go on from an earlier message, so its chats can't be forked yet."
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fork_leaves_out_what_another_harness_is_writing() {
+    let fake = Fake::with_codex(TurnStatus::Running).await;
+    let half = json!({ "session_id": MAIN, "entry_id": "e_t_codex_0" });
+    let half = fake.fork(half).await.unwrap_err();
+    assert_eq!(code(&half).as_deref(), Some("still_answering"));
+    fake.fork(json!({ "session_id": MAIN })).await.unwrap();
+    assert_eq!(fake.cut_at(), "e_a1");
 }
