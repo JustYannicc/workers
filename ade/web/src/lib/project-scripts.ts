@@ -5,6 +5,11 @@
  * The harness only keeps the list. A script's command is the person's own and
  * runs with the IDE worker's rights; it gets the project's folder and the
  * worktree's as environment variables, never as text inside the command.
+ *
+ * Only the record is ever run, and only a person can write it (agents are
+ * denied `harness::projects::update`). A script found in a repository's file
+ * is an offer: it is shown with its command and copied here on a yes. A
+ * command that changes in the file is a new offer; the accepted one stays.
  */
 import {
   type ChatProject,
