@@ -10,11 +10,12 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::bridge::{WATCH_LEASE_MS, now_ms};
+use crate::bridge::{Bridge, WATCH_LEASE_MS, now_ms};
+use crate::control::{Act, Caller, ControlTold, called_by_a_chat};
 use crate::input;
 use crate::sim::{MAX_READ_CHUNK, MediaInfo, Sim, content_blocks};
 use crate::simctl::{Device, Runtime};
-use crate::tenant;
+use crate::tenant::{self, Tenant};
 
 // ── shared shapes ───────────────────────────────────────────────────────
 
@@ -31,6 +32,9 @@ pub struct DeviceInput {
     pub tenant: Option<String>,
     /// Simulator UDID from `ios-simulator::devices::list`.
     pub udid: String,
+    /// The word you took control with (`ios-simulator::control`).
+    #[serde(default)]
+    pub holder: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -42,6 +46,44 @@ pub struct BootInput {
     /// Simulators page passes false because it already shows the phone.
     #[serde(default)]
     pub preview: Option<bool>,
+    /// The word you took control with (`ios-simulator::control`).
+    #[serde(default)]
+    pub holder: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct DevicesInput {
+    /// Tenant whose simulators to list. Omit for `default`.
+    #[serde(default)]
+    pub tenant: Option<String>,
+    /// Who asks, by the word of `ios-simulator::control`: `control.yours` is
+    /// told by it.
+    #[serde(default)]
+    pub holder: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ControlInput {
+    #[serde(default)]
+    pub tenant: Option<String>,
+    pub udid: String,
+    /// A word of the caller's own making. Whoever says it in the other calls
+    /// has control. It tells one window from another and is no password.
+    pub holder: String,
+    /// How long to keep control, at most 60: renew it before it ends. 0 gives
+    /// it back, when it is this holder's.
+    pub seconds: u64,
+    /// Take or renew it only while nobody else has it. Without it control is
+    /// taken, whoever has it.
+    #[serde(default)]
+    pub if_free: bool,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ControlOutput {
+    /// Control as it is now (`yours` says whose); absent when nobody has it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub control: Option<ControlTold>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -51,6 +93,9 @@ pub struct DeviceInfo {
     /// Someone is watching the live view.
     pub streaming: bool,
     pub recording: bool,
+    /// A person has control: everybody else is refused until they give it back.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub control: Option<ControlTold>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -104,6 +149,9 @@ pub struct ScreenshotInput {
     /// saved either way.
     #[serde(default)]
     pub include_image: Option<bool>,
+    /// The word you took control with (`ios-simulator::control`).
+    #[serde(default)]
+    pub holder: Option<String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -207,6 +255,9 @@ pub struct TouchInput {
     pub x2: Option<f64>,
     #[serde(default)]
     pub y2: Option<f64>,
+    /// The word you took control with (`ios-simulator::control`).
+    #[serde(default)]
+    pub holder: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -233,6 +284,9 @@ pub struct GestureInput {
     /// Swipe/pinch/long-press duration. Defaults: 300 / 400 / 800 ms.
     #[serde(default)]
     pub duration_ms: Option<u64>,
+    /// The word you took control with (`ios-simulator::control`).
+    #[serde(default)]
+    pub holder: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -248,6 +302,9 @@ pub struct ButtonInput {
     /// How long a `press` holds the button. Default 100 ms.
     #[serde(default)]
     pub duration_ms: Option<u64>,
+    /// The word you took control with (`ios-simulator::control`).
+    #[serde(default)]
+    pub holder: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -258,6 +315,9 @@ pub struct TypeInput {
     /// Text for the focused field. US-keyboard characters are typed; anything
     /// else is pasted.
     pub text: String,
+    /// The word you took control with (`ios-simulator::control`).
+    #[serde(default)]
+    pub holder: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -267,6 +327,9 @@ pub struct KeyInput {
     pub udid: String,
     /// One key or a chord: `["enter"]`, `["cmd", "a"]`, `["shift", "tab"]`.
     pub keys: Vec<String>,
+    /// The word you took control with (`ios-simulator::control`).
+    #[serde(default)]
+    pub holder: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -276,6 +339,9 @@ pub struct AppInput {
     pub udid: String,
     /// e.g. `com.apple.mobilesafari`.
     pub bundle_id: String,
+    /// The word you took control with (`ios-simulator::control`).
+    #[serde(default)]
+    pub holder: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -285,6 +351,9 @@ pub struct OpenUrlInput {
     pub udid: String,
     /// Any URL the simulator can open: `https://…` or an app scheme.
     pub url: String,
+    /// The word you took control with (`ios-simulator::control`).
+    #[serde(default)]
+    pub holder: Option<String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -360,7 +429,10 @@ functions! {
         TenantInput => RuntimesOutput;
     DEVICES_LIST = "ios-simulator::devices::list",
         "List the tenant's simulators with their state (Booted, Shutdown, …).",
-        TenantInput => DevicesOutput;
+        DevicesInput => DevicesOutput;
+    CONTROL = "ios-simulator::control",
+        "For a person at a console, never for an agent: take, renew or give back control of a simulator. Meanwhile everybody else's gestures, typing, apps and screenshots are refused.",
+        ControlInput => ControlOutput;
     DEVICES_CREATE = "ios-simulator::devices::create",
         "Create a simulator for the tenant from a device type (and optional runtime). It starts shut down; boot it next.",
         CreateInput => DeviceOutput;
@@ -454,13 +526,30 @@ where
     );
 }
 
-async fn device_info(sim: &Sim, tenant: &str, device: Device) -> DeviceInfo {
+/// Begin an act on a simulator, or refuse it while a person has control. Call
+/// it before anything else happens, and keep it until the act ended.
+fn begin(sim: &Sim, t: &Tenant, udid: &str, holder: &Option<String>) -> Result<Act, String> {
+    let caller = Caller::of_this_call(holder.as_deref());
+    sim.controls.begin(&t.key(udid), caller)
+}
+
+/// The simulator's bridge for an act. Starting it can take a while.
+async fn drive(sim: &Sim, t: &Tenant, udid: &str, act: &Act) -> Result<Arc<Bridge>, String> {
+    let bridge = sim.bridge(t, udid).await?;
+    act.check()?;
+    Ok(bridge)
+}
+
+async fn device_info(sim: &Sim, tenant: &str, device: Device, asker: Option<&str>) -> DeviceInfo {
     DeviceInfo {
         streaming: sim
             .bridges
             .find(tenant, &device.udid)
             .is_some_and(|b| b.is_streaming()),
         recording: sim.is_recording(tenant, &device.udid).await,
+        control: sim
+            .controls
+            .told(&format!("{tenant}/{}", device.udid), asker),
         device,
     }
 }
@@ -472,7 +561,9 @@ async fn run_app(
     verb: &str,
 ) -> Result<Ack, String> {
     let t = sim.tenant(req.tenant.as_deref())?;
+    let act = begin(sim, &t, &req.udid, &req.holder)?;
     sim.device(&t, &req.udid).await?;
+    act.check()?;
     t.set.run(&[verb, &req.udid, &req.bundle_id]).await?;
     sim.used(&t.name, &req.udid, id);
     Ok(Ack { ok: true })
@@ -490,17 +581,22 @@ pub fn register_all(iii: &Arc<IIIClient>, sim: &Arc<Sim>) {
             runtimes: sim.runtimes(&t).await?,
         })
     });
-    register(iii, sim, DEVICES_LIST, |sim, req: TenantInput| async move {
-        let t = sim.tenant(req.tenant.as_deref())?;
-        let mut devices = Vec::new();
-        for d in sim.devices(&t).await? {
-            devices.push(device_info(&sim, &t.name, d).await);
-        }
-        Ok(DevicesOutput {
-            tenant: t.name,
-            devices,
-        })
-    });
+    register(
+        iii,
+        sim,
+        DEVICES_LIST,
+        |sim, req: DevicesInput| async move {
+            let t = sim.tenant(req.tenant.as_deref())?;
+            let mut devices = Vec::new();
+            for d in sim.devices(&t).await? {
+                devices.push(device_info(&sim, &t.name, d, req.holder.as_deref()).await);
+            }
+            Ok(DevicesOutput {
+                tenant: t.name,
+                devices,
+            })
+        },
+    );
     register(
         iii,
         sim,
@@ -522,13 +618,17 @@ pub fn register_all(iii: &Arc<IIIClient>, sim: &Arc<Sim>) {
         DEVICES_DELETE,
         |sim, req: DeviceInput| async move {
             let t = sim.tenant(req.tenant.as_deref())?;
-            sim.delete(&t, &req.udid).await?;
+            let act = begin(&sim, &t, &req.udid, &req.holder)?;
+            sim.delete(&t, &req.udid, &act).await?;
             Ok(Ack { ok: true })
         },
     );
     register(iii, sim, DEVICES_BOOT, |sim, req: BootInput| async move {
         let t = sim.tenant(req.tenant.as_deref())?;
-        let device = sim.boot(&t, &req.udid, req.preview.unwrap_or(true)).await?;
+        let act = begin(&sim, &t, &req.udid, &req.holder)?;
+        let device = sim
+            .boot(&t, &req.udid, req.preview.unwrap_or(true), &act)
+            .await?;
         Ok(DeviceOutput {
             tenant: t.name,
             device,
@@ -536,7 +636,8 @@ pub fn register_all(iii: &Arc<IIIClient>, sim: &Arc<Sim>) {
     });
     register(iii, sim, OPEN, |sim, req: DeviceInput| async move {
         let t = sim.tenant(req.tenant.as_deref())?;
-        let device = sim.boot(&t, &req.udid, true).await?;
+        let act = begin(&sim, &t, &req.udid, &req.holder)?;
+        let device = sim.boot(&t, &req.udid, true, &act).await?;
         sim.used(&t.name, &req.udid, OPEN.0);
         Ok(DeviceOutput {
             tenant: t.name,
@@ -549,7 +650,8 @@ pub fn register_all(iii: &Arc<IIIClient>, sim: &Arc<Sim>) {
         DEVICES_SHUTDOWN,
         |sim, req: DeviceInput| async move {
             let t = sim.tenant(req.tenant.as_deref())?;
-            let device = sim.shutdown(&t, &req.udid).await?;
+            let act = begin(&sim, &t, &req.udid, &req.holder)?;
+            let device = sim.shutdown(&t, &req.udid, &act).await?;
             Ok(DeviceOutput {
                 tenant: t.name,
                 device,
@@ -562,7 +664,8 @@ pub fn register_all(iii: &Arc<IIIClient>, sim: &Arc<Sim>) {
         DEVICES_ERASE,
         |sim, req: DeviceInput| async move {
             let t = sim.tenant(req.tenant.as_deref())?;
-            let device = sim.erase(&t, &req.udid).await?;
+            let act = begin(&sim, &t, &req.udid, &req.holder)?;
+            let device = sim.erase(&t, &req.udid, &act).await?;
             Ok(DeviceOutput {
                 tenant: t.name,
                 device,
@@ -575,8 +678,9 @@ pub fn register_all(iii: &Arc<IIIClient>, sim: &Arc<Sim>) {
         SCREENSHOT,
         |sim, req: ScreenshotInput| async move {
             let t = sim.tenant(req.tenant.as_deref())?;
+            let act = begin(&sim, &t, &req.udid, &req.holder)?;
             let shot = sim
-                .screenshot(&t, &req.udid, req.include_image.unwrap_or(true))
+                .screenshot(&t, &req.udid, req.include_image.unwrap_or(true), &act)
                 .await?;
             sim.used(&t.name, &req.udid, SCREENSHOT.0);
             let (width, height) = (shot.width, shot.height);
@@ -611,7 +715,8 @@ pub fn register_all(iii: &Arc<IIIClient>, sim: &Arc<Sim>) {
         RECORDING_START,
         |sim, req: DeviceInput| async move {
             let t = sim.tenant(req.tenant.as_deref())?;
-            let name = sim.recording_start(&t, &req.udid).await?;
+            let act = begin(&sim, &t, &req.udid, &req.holder)?;
+            let name = sim.recording_start(&t, &req.udid, &act).await?;
             sim.used(&t.name, &req.udid, RECORDING_START.0);
             Ok(RecordingStartOutput { name })
         },
@@ -622,6 +727,7 @@ pub fn register_all(iii: &Arc<IIIClient>, sim: &Arc<Sim>) {
         RECORDING_STOP,
         |sim, req: DeviceInput| async move {
             let t = sim.tenant(req.tenant.as_deref())?;
+            let _act = begin(&sim, &t, &req.udid, &req.holder)?;
             Ok(match sim.recording_stop(&t, &req.udid).await? {
                 Some((media, duration_ms)) => RecordingStopOutput {
                     ok: true,
@@ -678,7 +784,8 @@ pub fn register_all(iii: &Arc<IIIClient>, sim: &Arc<Sim>) {
     });
     register(iii, sim, GESTURE, |sim, req: GestureInput| async move {
         let t = sim.tenant(req.tenant.as_deref())?;
-        let bridge = sim.bridge(&t, &req.udid).await?;
+        let act = begin(&sim, &t, &req.udid, &req.holder)?;
+        let bridge = drive(&sim, &t, &req.udid, &act).await?;
         sim.used(&t.name, &req.udid, GESTURE.0);
         let at = (req.x, req.y);
         let steps = match req.kind.as_str() {
@@ -705,21 +812,25 @@ pub fn register_all(iii: &Arc<IIIClient>, sim: &Arc<Sim>) {
             }
             other => return Err(format!("unknown gesture '{other}'")),
         };
-        bridge.play(steps).await?;
+        bridge.play(steps, &act).await?;
         Ok(Ack { ok: true })
     });
     register(iii, sim, BUTTON, |sim, req: ButtonInput| async move {
         let t = sim.tenant(req.tenant.as_deref())?;
-        let bridge = sim.bridge(&t, &req.udid).await?;
+        let act = begin(&sim, &t, &req.udid, &req.holder)?;
+        let bridge = drive(&sim, &t, &req.udid, &act).await?;
         sim.used(&t.name, &req.udid, BUTTON.0);
         let cmd = |phase: &str| json!({ "op": "button", "button": req.button, "phase": phase });
         match req.phase.as_deref().unwrap_or("press") {
             "press" => {
                 bridge
-                    .play(vec![
-                        (cmd("down"), req.duration_ms.unwrap_or(100).min(10_000)),
-                        (cmd("up"), 0),
-                    ])
+                    .play(
+                        vec![
+                            (cmd("down"), req.duration_ms.unwrap_or(100).min(10_000)),
+                            (cmd("up"), 0),
+                        ],
+                        &act,
+                    )
                     .await?
             }
             phase @ ("down" | "up") => bridge.call(cmd(phase)).await?,
@@ -729,17 +840,19 @@ pub fn register_all(iii: &Arc<IIIClient>, sim: &Arc<Sim>) {
     });
     register(iii, sim, TYPE, |sim, req: TypeInput| async move {
         let t = sim.tenant(req.tenant.as_deref())?;
-        sim.type_text(&t, &req.udid, &req.text).await?;
+        let act = begin(&sim, &t, &req.udid, &req.holder)?;
+        sim.type_text(&t, &req.udid, &req.text, &act).await?;
         sim.used(&t.name, &req.udid, TYPE.0);
         Ok(Ack { ok: true })
     });
     register(iii, sim, KEY, |sim, req: KeyInput| async move {
         let t = sim.tenant(req.tenant.as_deref())?;
-        let bridge = sim.bridge(&t, &req.udid).await?;
+        let act = begin(&sim, &t, &req.udid, &req.holder)?;
+        let bridge = drive(&sim, &t, &req.udid, &act).await?;
         sim.used(&t.name, &req.udid, KEY.0);
         let cmds = input::chord_commands(&req.keys)?;
         bridge
-            .play(cmds.into_iter().map(|c| (c, 0)).collect())
+            .play(cmds.into_iter().map(|c| (c, 0)).collect(), &act)
             .await?;
         Ok(Ack { ok: true })
     });
@@ -751,14 +864,17 @@ pub fn register_all(iii: &Arc<IIIClient>, sim: &Arc<Sim>) {
     });
     register(iii, sim, OPEN_URL, |sim, req: OpenUrlInput| async move {
         let t = sim.tenant(req.tenant.as_deref())?;
+        let act = begin(&sim, &t, &req.udid, &req.holder)?;
         sim.device(&t, &req.udid).await?;
+        act.check()?;
         t.set.run(&["openurl", &req.udid, &req.url]).await?;
         sim.used(&t.name, &req.udid, OPEN_URL.0);
         Ok(Ack { ok: true })
     });
     register(iii, sim, TOUCH, |sim, req: TouchInput| async move {
         let t = sim.tenant(req.tenant.as_deref())?;
-        let bridge = sim.bridge(&t, &req.udid).await?;
+        let act = begin(&sim, &t, &req.udid, &req.holder)?;
+        let bridge = drive(&sim, &t, &req.udid, &act).await?;
         if !matches!(req.phase.as_str(), "down" | "move" | "up") {
             return Err("phase must be down, move or up".into());
         }
@@ -773,6 +889,21 @@ pub fn register_all(iii: &Arc<IIIClient>, sim: &Arc<Sim>) {
         bridge.send(cmd).await?;
         Ok(Ack { ok: true })
     });
+    register(iii, sim, CONTROL, |sim, req: ControlInput| async move {
+        if called_by_a_chat() {
+            return Err("control is for a person at a console, not for a chat".into());
+        }
+        if req.holder.trim().is_empty() || req.holder.len() > 200 {
+            return Err("holder must be 1-200 characters".into());
+        }
+        let t = sim.tenant(req.tenant.as_deref())?;
+        let asked = sim
+            .control(&t, &req.udid, &req.holder, req.seconds, req.if_free)
+            .await?;
+        Ok(ControlOutput {
+            control: asked.control,
+        })
+    });
     register(iii, sim, WATCH, |sim, req: DeviceInput| async move {
         let t = sim.tenant(req.tenant.as_deref())?;
         let bridge = sim.bridge(&t, &req.udid).await?;
@@ -786,6 +917,11 @@ pub fn register_all(iii: &Arc<IIIClient>, sim: &Arc<Sim>) {
     });
     register(iii, sim, FRAME, |sim, req: FrameInput| async move {
         let t = sim.tenant(req.tenant.as_deref())?;
+        // Another person may go on watching, a chat may not.
+        let caller = Caller::of_this_call(None);
+        if caller.chat {
+            sim.controls.may(&t.key(&req.udid), caller)?;
+        }
         let bridge = sim
             .bridges
             .find(&t.name, &req.udid)
