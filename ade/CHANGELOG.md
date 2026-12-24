@@ -16,6 +16,8 @@
   In the sidebar an agent the console doesn't know shows the logo it brings instead of a letter.
   In a reply's header the model's logo now stands beside the model's name. The console serves
   their notices at `/NOTICE.txt`.
+- **A long reply costs less while it is written.** Blocks that are finished keep what was drawn; only
+  the last one is read again as text arrives.
 - **The Console proves it changes secrets for the person.** The `/ws` proxy adds the `secrets`
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before
