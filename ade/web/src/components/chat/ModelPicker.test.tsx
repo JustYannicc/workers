@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { BUILT_IN_HARNESS } from '@/lib/harnesses'
+import { resetHiddenModelsForTests, setModelsHidden } from '@/lib/hidden-models'
 import { shortcutPlatform } from '@/lib/keybindings/bindings'
 import type { ProviderListEntry } from '@/lib/models-catalog'
 import { loadPinnedModels, savePinnedModels } from '@/lib/pinned-models'
@@ -58,6 +59,7 @@ const onSpeed = vi.fn()
 beforeEach(() => {
   localStorage.clear()
   savePinnedModels([])
+  resetHiddenModelsForTests()
   vi.clearAllMocks()
   onChange.mockReset()
   host = document.body.appendChild(document.createElement('div'))
@@ -253,6 +255,22 @@ describe('the automatic choice', () => {
   it('has no star', async () => {
     await panel({ value: null, automatic })
     expect(get(row(':automatic')).querySelector('[data-model-star]')).toBeNull()
+  })
+})
+
+describe('hidden models', () => {
+  it('are not listed, but the chat’s own stays', async () => {
+    setModelsHidden('iii', [LUNA.id, SOL.id], true)
+    await panel()
+    expect(rows()).toEqual([LUNA.id, OPUS.id])
+    await act(async () => setModelsHidden('iii', [SOL.id], false))
+    expect(rows()).toEqual([LUNA.id, SOL.id, OPUS.id])
+  })
+
+  it('belong to one harness', async () => {
+    setModelsHidden('claude-code', [SOL.id], true)
+    await panel()
+    expect(rows()).toContain(SOL.id)
   })
 })
 

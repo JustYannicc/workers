@@ -93,7 +93,7 @@ while #2640 keeps rows in place; favorites are listed by harness, not in an orde
 - [x] iii's own providers: setup, xAI's notice, add a provider
 - [ ] The Automatic choice of worker forms; quick edit; the new chat dialog; the phone's settings sheet
 - [x] "Manage models" removed
-- [ ] Hiding a model in the provider's settings
+- [x] Hiding a model: in the provider's settings, and per harness in Settings › Harnesses
 - [ ] MIT notice in `ade/NOTICE`; no name or logo of T3 Code
 - [ ] Nothing that changes by itself is read while drawing (React Compiler, #2637)
 - [ ] Every file under 500 lines

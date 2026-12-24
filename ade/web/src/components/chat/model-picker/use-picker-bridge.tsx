@@ -11,6 +11,7 @@ import {
   type HarnessEntry,
   harnessPickable,
 } from '@/lib/harnesses'
+import { useHiddenModels } from '@/lib/hidden-models'
 import { requestModelLibrary } from '@/lib/model-library/open'
 import type { ProviderListEntry } from '@/lib/models-catalog'
 import {
@@ -130,6 +131,7 @@ export function usePickerBridge(
   } = input
   const ctx = useConversationsCtxOptional()
   const stored = usePinnedModels()
+  const hidden = useHiddenModels()
   const ownProviders = input.providers ?? ctx?.presentProviders ?? []
   const own = ownEntry(harness, choice)
   const entries = choice?.entries.some(({ id }) => id === harness)
@@ -164,9 +166,12 @@ export function usePickerBridge(
   const instanceEntries = entries.map((entry) => {
     const list = listOf(entry)
     const isOwn = entry.id === harness
+    const offered = list.options.filter(
+      ({ id }) => !hidden[entry.id]?.includes(id) || (isOwn && id === value),
+    )
     const models = !entry.capabilities.model
       ? [ownModelRow(entry)]
-      : pickerModels(list.options, {
+      : pickerModels(offered, {
           providerName: (id) => providerLabel(list.providers, id),
           ...(isOwn ? { current: value, loading: reading } : {}),
         })
@@ -186,7 +191,9 @@ export function usePickerBridge(
         !reading &&
         list.options.length === 0
           ? { notice: 'No models yet. Add a provider to get some.' }
-          : {}),
+          : list.options.length > 0 && offered.length === 0
+            ? { notice: 'All its models are hidden in Settings.' }
+            : {}),
       },
       DEFAULT_HARNESS_ID,
     )

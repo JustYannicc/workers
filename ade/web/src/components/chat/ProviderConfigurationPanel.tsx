@@ -6,6 +6,7 @@ import { StatusPanel } from '@/components/ui/StatusPanel'
 import { CLAUDE_CODE_PROVIDER } from '@/lib/backend/claude-accounts'
 import { resolveConfigurationFamily } from '@/lib/configuration-family'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
+import { DEFAULT_HARNESS_ID } from '@/lib/harnesses'
 import { fetchProviderList, type ProviderListEntry } from '@/lib/models-catalog'
 import { checkProviderKey, type ProviderKeyCheck } from '@/lib/onboarding/api'
 import { useExtProviderConfigForm } from '@/lib/ui-slots'
@@ -32,6 +33,7 @@ import {
 import { ClaudeCodeAccountsSection } from './ClaudeAccountsDialog'
 import { providerForModel } from './model-picker-presentation'
 import { ProviderSettingsForm } from './ProviderSettingsForm'
+import { ShownModels } from './ShownModels'
 import { ClaudeCodeSkipPermissionsSection } from './SkipPermissionsSwitch'
 import { XaiDiscoveryStatus } from './XaiDiscoveryStatus'
 
@@ -280,10 +282,11 @@ export function ProviderConfigurationPanel({
   const provider = ctx?.presentProviders.find(
     (entry) => entry.id === providerId,
   )
-  const modelCount =
+  const providerModels =
     ctx?.modelOptions.filter(
       (option) => providerForModel(option.id) === providerId,
-    ).length ?? 0
+    ) ?? []
+  const modelCount = providerModels.length
 
   // Resolution is a prerequisite, not a fallback. No schema/value request is
   // enabled until this exact live id is known.
@@ -782,6 +785,9 @@ export function ProviderConfigurationPanel({
               : 'This provider does not expose editable configuration.'}
           </div>
         )}
+        <div className="mt-6">
+          <ShownModels harness={DEFAULT_HARNESS_ID} options={providerModels} />
+        </div>
       </div>
       <SaveBar
         dirty={dirty}
