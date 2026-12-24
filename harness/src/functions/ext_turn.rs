@@ -2399,6 +2399,7 @@ pub async fn retry(deps: &Deps, session_id: &str) -> Result<Option<String>, Harn
         Some(record) if record.status == TurnStatus::Failed => record,
         _ => return Err(crate::accounts::nothing_to_retry(session_id)),
     };
+    crate::fresh::refuse_turn_before_line(deps, session_id, failed.started_at).await?;
     // A turn refused before its worker ran never handed over the person's
     // message: the retry hands it over now. Gone from the transcript, the
     // worker continues as for any other failure.
