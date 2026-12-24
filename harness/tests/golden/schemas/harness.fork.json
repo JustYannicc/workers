@@ -5,7 +5,7 @@
     "properties": {
       "draft": {
         "default": null,
-        "description": "Words that wait in the copy's composer, unsent. They are there when the copy is, or there is no copy.",
+        "description": "Words that wait in the copy's composer, unsent: the copy is created with them.",
         "type": [
           "string",
           "null"

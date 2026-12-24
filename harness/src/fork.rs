@@ -72,8 +72,8 @@ pub struct ForkRequest {
     /// The copy's title. Default: the original's with "(fork)" behind it.
     #[serde(default)]
     pub title: Option<String>,
-    /// Words that wait in the copy's composer, unsent. They are there when the
-    /// copy is, or there is no copy.
+    /// Words that wait in the copy's composer, unsent: the copy is created with
+    /// them.
     #[serde(default)]
     pub draft: Option<String>,
     /// The same key again answers the copy made the first time.
@@ -167,17 +167,9 @@ pub async fn handle(deps: &Deps, req: ForkRequest) -> Result<ForkResponse, Harne
     let (base, end) = cut(deps, &session, from, wanted.as_deref()).await?;
     let provisional = named.is_none();
     let title = named.unwrap_or_else(|| title_of_copy(&original.title));
-    let (copy, _) = side_chat::copy_session(deps, from, &end, &title).await?;
-    let made = async {
-        let base = base.as_ref();
-        let meta = ready(deps, &session, &original, base, &copy, &end, provisional).await?;
-        if let Some(draft) = &draft {
-            let park = json!({ "session_id": copy, "draft": draft });
-            session.call_raw("session::set-draft", park).await?;
-        }
-        Ok::<_, HarnessError>(meta)
-    };
-    let meta = match made.await {
+    let (copy, _) = side_chat::copy_session(deps, from, &end, &title, draft.as_deref()).await?;
+    let base = base.as_ref();
+    let meta = match ready(deps, &session, &original, base, &copy, &end, provisional).await {
         Ok(meta) => meta,
         Err(error) => {
             side_chat::discard_untagged(deps, &session, &copy).await;

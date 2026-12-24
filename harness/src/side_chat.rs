@@ -806,19 +806,26 @@ pub(crate) async fn fork_in_worker(
 const COPY_TIMEOUT_MS: u64 = 60_000;
 
 /// `session::fork`: the new session's id, and how many messages it got.
+/// `draft` waits in its composer from the start: who opens the copy while it
+/// is being made ready finds it, and nothing written there is replaced.
 pub(crate) async fn copy_session(
     deps: &Deps,
     from: &str,
     entry_id: &str,
     title: &str,
+    draft: Option<&str>,
 ) -> Result<(String, u64), HarnessError> {
     // A copy the store finishes after the wait stays, and nobody knows its id.
     let timeout = deps.cfg().await.session_timeout_ms.max(COPY_TIMEOUT_MS);
+    let mut request = json!({ "session_id": from, "entry_id": entry_id, "title": title });
+    if let Some(draft) = draft {
+        request["draft"] = json!(draft);
+    }
     let forked = deps
         .iii
         .call(CallRequest {
             function_id: "session::fork".into(),
-            payload: json!({ "session_id": from, "entry_id": entry_id, "title": title }),
+            payload: request,
             action: None,
             timeout_ms: Some(timeout),
         })
@@ -833,6 +840,17 @@ pub(crate) async fn copy_session(
         .get("session_id")
         .and_then(Value::as_str)
         .ok_or_else(|| HarnessError::Dependency("session::fork returned no session_id".into()))?;
+    if let Some(draft) = draft
+        && forked["meta"]["draft"] != draft
+    {
+        // A session-manager from before `session::fork` took a draft.
+        let session = deps.session().await;
+        let park = json!({ "session_id": id, "draft": draft });
+        if let Err(error) = session.call_raw("session::set-draft", park).await {
+            discard_untagged(deps, &session, id).await;
+            return Err(error);
+        }
+    }
     let copied = forked["meta"]["message_count"].as_u64().unwrap_or(0);
     Ok((id.to_string(), copied))
 }
@@ -883,7 +901,7 @@ pub async fn open(
                 .ok_or_else(|| nothing_to_fork(parent_id))?,
         },
     };
-    let (side_chat_id, copied) = copy_session(deps, parent_id, &entry_id, TITLE).await?;
+    let (side_chat_id, copied) = copy_session(deps, parent_id, &entry_id, TITLE, None).await?;
     let tagged = tag(
         deps,
         &session,

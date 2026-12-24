@@ -3809,6 +3809,7 @@ mod tests {
                 session_id: "s_1".into(),
                 entry_id: "e_3".into(),
                 title: None,
+                draft: None,
             })
             .await
             .unwrap();
