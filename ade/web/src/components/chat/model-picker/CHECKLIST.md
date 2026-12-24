@@ -10,7 +10,8 @@ Everything is over: no file imports T3 Code's packages any more. `ModelPickerCon
 `lib/picker-rows.ts` (what is listed), `ModelPickerList.tsx`, `ModelPickerSectionRow.tsx`,
 `ModelPickerProviderNotices.tsx`, `pickerSearchKeys.ts`, `usePickerShortcuts.ts` and the content;
 `ProviderModelPicker.tsx` has its inside in `DockedModelPicker.tsx`, for the phone's sheet too.
-Not wired into the composer yet; `e2e/t3-model-picker.spec.ts` shows it on a page of its own.
+Wired into the composer, the phone sheet and worker forms by `use-picker-bridge.tsx`;
+`e2e/model-picker.spec.ts` tries it in a browser.
 A ticked box has a test of the part, not yet a try in the console.
 
 Left out, and why: several windows (iii has none), ChatGPT's data sharing switch, "needs a newer
@@ -79,19 +80,20 @@ while #2640 keeps rows in place; favorites are listed by harness, not in an orde
 - [ ] Effort as word or bars is a setting
 
 ## iii's side
-- [ ] Harness catalogue and each harness's models → `ProviderInstanceEntry` and `modelOptionsByInstance`
+- [x] Harness catalogue and each harness's models → `ProviderInstanceEntry` and `modelOptionsByInstance`
 - [ ] `option_descriptors` of a model row → descriptors; picks → `options.model_options` (iii-hq/workers#2686); `legacy` → `isLegacy`
 - [ ] An agent's mode (`role: "mode"`) goes to the agent through `options::set`, never into `model_options`: that fails the turn (`lib/iii-options.ts` takes it out, not wired yet)
 - [ ] A send carries only options the current model lists: iii refuses any other (`modelOptionsForSend`, not wired yet)
 - [ ] In a side chat the options are its conversation's, or the send is refused
-- [ ] Rows without `option_descriptors` (older router): effort and speeds from the old fields
-- [ ] Favorites with harness and model from `lib/pinned-models` (#2640)
+- [x] Rows without `option_descriptors` (older router): effort and speeds from the old fields
+- [x] Favorites with harness and model from `lib/pinned-models` (#2640)
 - [ ] Picking another harness runs the handover, said before the click; picked model and options go along
 - [ ] Agent profile sets the model: said in the picker; a running turn: said too
 - [ ] The context check of a started iii chat: nothing else is taken while it runs
-- [ ] iii's own providers: setup, xAI's notice, add a provider
+- [x] iii's own providers: setup, xAI's notice, add a provider
 - [ ] The Automatic choice of worker forms; quick edit; the new chat dialog; the phone's settings sheet
-- [ ] "Manage models" removed; hiding a model in the provider's settings
+- [x] "Manage models" removed
+- [ ] Hiding a model in the provider's settings
 - [ ] MIT notice in `ade/NOTICE`; no name or logo of T3 Code
 - [ ] Nothing that changes by itself is read while drawing (React Compiler, #2637)
 - [ ] Every file under 500 lines
@@ -101,6 +103,6 @@ while #2640 keeps rows in place; favorites are listed by harness, not in an orde
 - [ ] The effort comes back after a look at another model
 - [ ] A second pick during the context check is not lost without a word
 - [x] A slow or broken harness holds back only its own tab
-- [ ] A provider without a key cannot be picked through a favorite
+- [x] A provider without a key cannot be picked through a favorite
 - [ ] A late answer does not close a picker that was opened again
 - [ ] The popup does not slide when the button's label changes

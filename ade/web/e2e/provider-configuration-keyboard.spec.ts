@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import { expect, type Page, test } from '@playwright/test'
+import { openProviders } from './open-providers'
 
 test.use({
   channel: process.env.CONSOLE_E2E_BROWSER_CHANNEL,
@@ -30,26 +31,11 @@ async function runtime() {
   return { consoleUrl, configurationId }
 }
 
-async function openModelPicker(page: Page) {
-  const settings = page.getByRole('button', {
-    name: 'attach files, model and settings',
-  })
-  if (await settings.count()) {
-    await settings.click()
-    await page.locator('[aria-labelledby="chat-settings-model"] button').click()
-  } else {
-    await page.locator('button[aria-label^="model"]:visible').first().click()
-    // The desktop menu shows the favorites; the provider catalog (and its
-    // Configure links) lives in the library dialog behind Manage models.
-    await page.getByRole('button', { name: 'Manage models' }).click()
-  }
-}
-
 async function openProvider(
   page: Page,
   options: { expectHealthy?: boolean } = {},
 ) {
-  await openModelPicker(page)
+  await openProviders(page)
   const group = page.locator(`[data-provider-group="${providerId}"]`)
   await expect(group).toBeVisible()
   await group
@@ -148,7 +134,7 @@ async function activeElement(page: Page) {
   })
 }
 
-test.describe('Provider configuration ModelPicker keyboard journeys', () => {
+test.describe('Provider configuration keyboard journeys', () => {
   test('desktop keeps native Tab traversal, typing, Escape, dirty guard, and Back', async ({
     page,
   }) => {
@@ -162,7 +148,7 @@ test.describe('Provider configuration ModelPicker keyboard journeys', () => {
     const group = await openProvider(page)
 
     const afterConfigure = await activeElement(page)
-    expect(afterConfigure?.ariaLabel).toBe('back to models')
+    expect(afterConfigure?.ariaLabel).toBe('back to providers')
     await page.keyboard.press('Tab')
     await expect(page.locator('input[inputmode="url"]')).toBeFocused()
     await page.keyboard.press('Tab')
@@ -196,7 +182,7 @@ test.describe('Provider configuration ModelPicker keyboard journeys', () => {
     await expect(url).toBeVisible()
 
     await page.getByRole('button', { name: /^reset$/i }).click()
-    await page.getByRole('button', { name: 'back to models' }).click()
+    await page.getByRole('button', { name: 'back to providers' }).click()
     await expect(group).toBeVisible()
   })
 
@@ -245,9 +231,7 @@ test.describe('Provider configuration ModelPicker keyboard journeys', () => {
     }
   })
 
-  test('phone BottomSheet keeps Configure, Back, and Escape usable', async ({
-    page,
-  }) => {
+  test('a phone keeps Configure, Back, and Escape usable', async ({ page }) => {
     test.skip(
       !process.env.CONSOLE_E2E_URL && !process.env.CONSOLE_E2E_READY_FILE,
     )
@@ -257,9 +241,9 @@ test.describe('Provider configuration ModelPicker keyboard journeys', () => {
     await expect(page).toHaveTitle(/iii ADE/i)
     const group = await openProvider(page)
     await expect(
-      page.getByRole('button', { name: 'back to models' }),
+      page.getByRole('button', { name: 'back to providers' }),
     ).toBeFocused()
-    await page.getByRole('button', { name: 'back to models' }).click()
+    await page.getByRole('button', { name: 'back to providers' }).click()
     await expect(group).toBeVisible()
     await page.keyboard.press('Escape')
     await expect(group).toBeHidden()

@@ -4,6 +4,15 @@
 
 ### Changed
 
+- **One picker for the harness, the model and its options.** The composer's model button opens
+  T3 Code's model picker, on iii's harnesses and models: favorites and harnesses down the side,
+  their models beside them, and the effort, speed and other options of the current model next to
+  the list. It keeps its size, searches all harnesses and works by keyboard alone. It says what a
+  switch of harness does to the chat before you click, and why something can't be changed. The
+  separate harness button is gone.
+- **"Manage models" is gone.** What is left of it is **Providers**: who serves iii's models, their
+  settings and adding one. It opens from the picker's +, Settings and ⌘K. xAI's notice about its
+  last model lookup stands in xAI's settings.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
@@ -20,12 +29,9 @@
 
 ### Added
 
-- **A star on every model.** A click on it adds the model to the favorites or takes it out, in the
-  model menu, its search, the phone's list and Manage models. There is no limit of five any more, and
-  the phone's list shows the favorites first. No row moves while you star: the favorites are up to
-  date the next time the picker opens. A favorite belongs to the harness it was starred in; the ones
-  you already have stay, and are shared by every harness that offers the model. Until you star
-  something the menu opens on all models instead of five it picked itself.
+- **A star on every model.** A click on it makes the model a favorite, or takes that away. There
+  is no limit of five any more. A favorite belongs to the harness it was starred in; the ones you
+  already have stay, and are shared by every harness that offers the model.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it

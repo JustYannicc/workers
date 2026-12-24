@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { ComposerEffortColumn } from '../src/components/chat/model-picker/ComposerEffortColumn'
@@ -13,6 +14,7 @@ import { ProviderModelPicker } from '../src/components/chat/model-picker/Provide
 import type { ModelEsque } from '../src/components/chat/model-picker/providerIconUtils'
 import { TooltipProvider } from '../src/components/shadcn/tooltip'
 import { BUILT_IN_HARNESS } from '../src/lib/harnesses'
+import { ConsolePicker } from './console-picker.fixture'
 import '../src/index.css'
 
 const effort = (...ids: string[]): ProviderOptionDescriptor => ({
@@ -160,8 +162,12 @@ function Fixture() {
   )
 }
 
+const at = new URLSearchParams(window.location.search).get('at')
+
 createRoot(document.getElementById('root') as HTMLElement).render(
-  <TooltipProvider>
-    <Fixture />
-  </TooltipProvider>,
+  <QueryClientProvider client={new QueryClient()}>
+    <TooltipProvider>
+      {at ? <ConsolePicker at={at} /> : <Fixture />}
+    </TooltipProvider>
+  </QueryClientProvider>,
 )

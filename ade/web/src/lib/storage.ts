@@ -89,7 +89,7 @@ export function saveActiveId(id: string | null): void {
 /**
  * What a new chat starts on: the model of the chat the person started (or
  * switched) last, so a provider they chose sticks across new chats. Before
- * there is one, iii's first favorite (Manage models badges it "Default").
+ * there is one, iii's first favorite.
  */
 export function loadLastModel(): string | null {
   try {

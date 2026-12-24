@@ -214,7 +214,7 @@ export function HarnessesSection({ onClose }: { onClose?: () => void }) {
                       requestModelLibrary()
                     }}
                   >
-                    Models and providers
+                    Providers
                   </Button>
                 ) : undefined
               }

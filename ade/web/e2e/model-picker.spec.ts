@@ -35,7 +35,7 @@ test.beforeAll(async () => {
     build: {
       write: false,
       minify: false,
-      rollupOptions: { input: web('e2e/t3-model-picker.fixture.tsx') },
+      rollupOptions: { input: web('e2e/model-picker.fixture.tsx') },
     },
   })) as Rollup.RollupOutput
   let head = ''
@@ -83,13 +83,13 @@ const TRIGGER = '[data-model-picker-trigger]'
 const BOX = '[data-slot="popover-content"]'
 const SEARCH = 'Search models...'
 
-async function openPicker(page: Page) {
-  await openPage(page, '')
+async function openPicker(page: Page, query = '') {
+  await openPage(page, query)
   await page.locator(TRIGGER).click()
   await expect(page.getByPlaceholder(SEARCH)).toBeVisible()
 }
 
-async function boxOf(page: Page) {
+async function boxOf(page: Page, selector = BOX) {
   await page.evaluate(async () => {
     await new Promise((done) => requestAnimationFrame(done))
     await new Promise((done) => requestAnimationFrame(done))
@@ -99,7 +99,7 @@ async function boxOf(page: Page) {
         .map((animation) => animation.finished.catch(() => undefined)),
     )
   })
-  const box = await page.locator(BOX).boundingBox()
+  const box = await page.locator(selector).boundingBox()
   if (!box) throw new Error('the picker is not open')
   return box
 }
@@ -109,7 +109,7 @@ const option = (page: Page, slug: string) =>
   page.locator(`[data-model-option="${slug}"]`)
 const shot = (page: Page, name: string) =>
   process.env.PICKER_SHOTS
-    ? page.screenshot({ path: `${process.env.PICKER_SHOTS}/t3-${name}.png` })
+    ? page.screenshot({ path: `${process.env.PICKER_SHOTS}/${name}.png` })
     : undefined
 
 test.beforeEach(({ page }) =>
@@ -230,4 +230,88 @@ test('on a phone the effort is under the list, nothing wider than the screen', a
   expect(levels?.y).toBeGreaterThanOrEqual(
     (list?.y ?? 0) + (list?.height ?? 0) - 1,
   )
+})
+
+for (const [name, height, query] of [
+  ['above its button', 900, '?at=right'],
+  ['with no room above it', 900, '?at=top'],
+  ['in a short window', 420, '?at=right'],
+] as const) {
+  test(`the console's picker is whole and keeps its box: ${name}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height })
+    await openPicker(page, query)
+    const box = await boxOf(page)
+    await shot(page, `console-${name.replaceAll(' ', '-')}`)
+    expect(box.y).toBeGreaterThanOrEqual(0)
+    expect(box.y + box.height).toBeLessThanOrEqual(height)
+    for (const text of ['model', 'cobalt model 2', 'nothing here', '']) {
+      await page.getByPlaceholder(SEARCH).fill(text)
+      expect(await boxOf(page), text).toEqual(box)
+    }
+    // A model whose effort is fixed has a column too.
+    await option(page, 'acme::model-3').click()
+    expect((await boxOf(page)).width).toEqual(box.width)
+    expect((await boxOf(page)).x).toEqual(box.x)
+  })
+}
+
+for (const at of ['left', 'right']) {
+  test(`a longer label does not move the popup: button on the ${at}`, async ({
+    page,
+  }) => {
+    await openPicker(page, `?at=${at}`)
+    const label = await page.locator(TRIGGER).boundingBox()
+    const box = await boxOf(page)
+    for (const level of ['Low', 'Extra High']) {
+      await page.locator(`[data-effort-level="${level}"]`).click()
+      expect(await boxOf(page), level).toEqual(box)
+    }
+    await page.getByRole('radio', { name: 'Fast' }).click()
+    expect(await boxOf(page)).toEqual(box)
+    // The label did change its size, or this would prove nothing.
+    expect((await page.locator(TRIGGER).boundingBox())?.width).not.toBe(
+      label?.width,
+    )
+  })
+}
+
+test('the popup stays beside a button that gets narrower', async ({ page }) => {
+  await openPicker(page, '?at=wide')
+  const gap = async () => {
+    const box = await boxOf(page)
+    const button = await page.locator(TRIGGER).boundingBox()
+    if (!button) throw new Error('no button')
+    return Math.round(button.x + button.width - box.x - box.width)
+  }
+  expect(await gap()).toBe(0)
+  for (const margin of ['400px', '0px']) {
+    await page.locator('main').evaluate((main, right) => {
+      main.style.marginRight = right
+    }, margin)
+    await expect.poll(gap).toBe(0)
+  }
+})
+
+const SHEET = '[role="dialog"]'
+
+test('the phone sheet keeps its box, and adding a provider comes back', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await openPage(page, '?at=sheet')
+  await page.getByRole('button', { name: /Acme model 1/i }).click()
+  await expect(page.getByPlaceholder(SEARCH)).toBeVisible()
+  const box = await boxOf(page, SHEET)
+  await shot(page, 'phone-sheet')
+  for (const text of ['cobalt model 3', 'nothing here', '']) {
+    await page.getByPlaceholder(SEARCH).fill(text)
+    expect(await boxOf(page, SHEET), text).toEqual(box)
+  }
+  // Every row and level can be reached inside the sheet.
+  const levels = await page.locator('[data-model-picker-effort]').boundingBox()
+  expect((levels?.y ?? 0) + (levels?.height ?? 0)).toBeLessThanOrEqual(844)
+  await option(page, 'acme::model-2').click()
+  await expect(page.locator('[data-effort-level="Medium"]')).toBeVisible()
 })

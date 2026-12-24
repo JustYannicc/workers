@@ -77,7 +77,7 @@ export interface PickerBridgeInput {
   switching?: boolean
   /** Adding a provider and setting one up belong to this picker. */
   showProviderConfiguration?: boolean
-  /** Where a provider is added, when not in the Models dialog. */
+  /** Where a provider is added, when not in the Providers dialog. */
   onAddProvider?: () => void
   loading?: boolean
 }
