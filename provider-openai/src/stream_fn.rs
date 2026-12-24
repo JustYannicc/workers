@@ -3,7 +3,7 @@
 //! the router-owned channel, terminal done/error last, then close.
 use crate::config::{ApiMode, config_from_resolve};
 use crate::errors::classify_bus_error;
-use crate::reasoning::{is_reasoning_model, reasoning_effort_for};
+use crate::reasoning::{reasoning_effort_for, requested};
 use crate::request::{
     BodyArgs, PRIORITY_TIER, build_body, build_headers, cache_retention, is_official_endpoint,
     supports_explicit_cache_breakpoints, supports_extended_cache_retention,
@@ -32,16 +32,16 @@ fn compatible_reasoning_effort(
     api_mode: ApiMode,
     model: &str,
     has_tools: bool,
-    effort: Option<&'static str>,
-) -> (Option<&'static str>, bool) {
+    effort: Option<String>,
+) -> (Option<String>, bool) {
     let model = model.to_ascii_lowercase();
     let needs_none = api_mode == ApiMode::ChatCompletions
         && has_tools
         && (model.contains("luna") || model.starts_with("gpt-6-sol"))
         && !model.contains("-pro")
-        && effort != Some("none");
+        && effort.as_deref() != Some("none");
     if needs_none {
-        (Some("none"), effort.is_some())
+        (Some("none".to_string()), effort.is_some())
     } else {
         (effort, false)
     }
@@ -155,27 +155,23 @@ async fn run_stream_call(
         Some(m) => Some(m),
         None => router_client::models_get(iii, &model).await,
     };
-    let mut reasoning_effort = if is_reasoning_model(
-        &model,
-        model_meta.as_ref().and_then(|m| m.supports_thinking),
-    ) {
-        let effort = reasoning_effort_for(input.thinking_level, &model);
-        if input.thinking_level.is_some() && effort.is_none() {
-            // Report-and-continue: the family takes no effort param
-            // (o1/chat-tuned) — the request still succeeds at the default.
-            warnings.push(format!(
-                "thinking_level ignored: {model} does not accept reasoning_effort"
-            ));
+    // Without a catalog row, the id says what it did before.
+    let row = model_meta
+        .clone()
+        .unwrap_or_else(|| crate::curated::enrich(&model));
+    let choice = match requested(input.thinking_level, input.provider_options.as_ref())
+        .and_then(|asked| reasoning_effort_for(asked, &row))
+    {
+        Ok(choice) => choice,
+        Err(refused) => {
+            let _ = send_event(
+                sink,
+                &synthetic_error_event(&refused, &model, ErrorKind::Permanent),
+            );
+            return;
         }
-        effort
-    } else {
-        if input.thinking_level.is_some() {
-            warnings.push(format!(
-                "thinking_level ignored: {model} is not a reasoning model"
-            ));
-        }
-        None
     };
+    warnings.extend(choice.warning);
 
     // Fast mode = priority processing, on api.openai.com only (a compatible
     // gateway may reject `service_tier`), for models that price it.
@@ -204,9 +200,8 @@ async fn run_stream_call(
     };
 
     let tools = input.tools.unwrap_or_default();
-    let (compatible_effort, effort_was_disabled) =
-        compatible_reasoning_effort(cfg.api_mode, &model, !tools.is_empty(), reasoning_effort);
-    reasoning_effort = compatible_effort;
+    let (reasoning_effort, effort_was_disabled) =
+        compatible_reasoning_effort(cfg.api_mode, &model, !tools.is_empty(), choice.effort);
     if effort_was_disabled {
         warnings.push(format!(
             "reasoning effort disabled: {model} does not support function tools with reasoning_effort on Chat Completions"
@@ -315,7 +310,7 @@ mod tests {
         ] {
             // Nobody named an effort, so there is nothing to warn about.
             let built = compatible_reasoning_effort(ApiMode::ChatCompletions, model, true, None);
-            assert_eq!(built, (sent, false), "{model}");
+            assert_eq!(built, (sent.map(String::from), false), "{model}");
             let built = compatible_reasoning_effort(ApiMode::Responses, model, true, None);
             assert_eq!(built, (None, false), "{model}");
         }
@@ -323,27 +318,29 @@ mod tests {
 
     #[test]
     fn luna_tools_disable_effort_only_on_chat_completions() {
-        assert_eq!(
-            compatible_reasoning_effort(
-                ApiMode::ChatCompletions,
-                "gpt-5.6-luna",
-                true,
-                Some("high")
-            ),
-            (Some("none"), true)
-        );
-        assert_eq!(
-            compatible_reasoning_effort(ApiMode::Responses, "gpt-5.6-luna", true, Some("high")),
-            (Some("high"), false)
-        );
-        assert_eq!(
-            compatible_reasoning_effort(
-                ApiMode::ChatCompletions,
-                "gpt-5.6-luna",
-                false,
-                Some("high")
-            ),
-            (Some("high"), false)
-        );
+        for effort in ["high", "max"] {
+            let guarded = |api_mode, has_tools| {
+                compatible_reasoning_effort(
+                    api_mode,
+                    "gpt-5.6-luna",
+                    has_tools,
+                    Some(effort.to_string()),
+                )
+            };
+            assert_eq!(
+                guarded(ApiMode::ChatCompletions, true),
+                (Some("none".to_string()), true)
+            );
+            for (api_mode, has_tools) in [
+                (ApiMode::Responses, true),
+                (ApiMode::ChatCompletions, false),
+            ] {
+                assert_eq!(
+                    guarded(api_mode, has_tools),
+                    (Some(effort.to_string()), false),
+                    "{effort}"
+                );
+            }
+        }
     }
 }
