@@ -89,6 +89,12 @@ pub(crate) async fn foreign_turn_ended(deps: &Deps, record: &ExtTurnRecord, noti
     let not_started = notice == Some("harness_start_failed");
     let failure = record.failure.as_ref();
     let mut how = how(record.status, record.stopping, failure, not_started);
+    // Once its worker took the turn, a failure is only what the agent made of
+    // it, and may call an expired sign-in passing too.
+    let taken = notice.is_none() && record.undelivered_entry_id.is_none();
+    if how == How::Unreached && taken {
+        how = How::Unclear;
+    }
     let known = deps.limit_waits.has(session_id);
     if !known && !matches!(how, How::Limit(_)) {
         return;
@@ -204,7 +210,8 @@ async fn settle(deps: &Deps, mut ended: Ended, since: i64) {
     if !matches!(ended.how, How::Limit(_)) && !deps.limit_waits.has(&session_id) {
         return;
     }
-    if ended.how == How::Unreached && wrote(deps, &ended, since).await {
+    let passing = matches!(ended.how, How::Unreached | How::Unclear);
+    if passing && wrote(deps, &ended, since).await {
         ended.how = How::Over;
     }
     let carry_on = deps.cfg().await.limits.carry_on;

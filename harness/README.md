@@ -1247,7 +1247,8 @@ and `harness::on-turn-completed` expose `open_asks`, counting entries in
 `open` or `expired`. The end of a turn another harness runs says `1` when the
 count cannot be read: hold, and read `harness::status`. `harness::status` also
 returns the session's `todo` list
-(see [Execution list](#execution-list-harnesstodo)).
+(see [Execution list](#execution-list-harnesstodo)), and `waiting_for_limit`
+while a failed turn is not the end (see [At a usage limit](#at-a-usage-limit)).
 
 At a blocking expiry, the entry moves to `expired` and the harness sends the
 agent a message that it must not decide for the person, using idempotency key
@@ -1993,7 +1994,10 @@ once and uses up none of these: refused, a waiting chat waits on, and one that
 did not wait does not start to. A turn the harness started that wrote nothing
 and failed for a passing reason (no connection, a worker that is away) is no
 try: it looks again every minute. One that wrote something and then failed is a
-failure of its own, and ends the wait. It also looks again, and does not start, while the chat is
+failure of its own, and ends the wait. When another harness's agent took the
+turn, wrote nothing and calls the failure passing, nobody can say whether it got
+through (an expired sign-in looks the same): that uses up a `step`, and after the
+last one the failure stands. It also looks again, and does not start, while the chat is
 archived or a question, a permission or a held call is open. It stops waiting
 when the chat would go on with another account by then, picked for the chat, its
 project or as the default.
@@ -2002,6 +2006,13 @@ The clock on the wall counts, at least once a minute, so a time that passed
 while the computer slept or the harness was down is noticed. Several chats due
 at once start three seconds apart, the one that has waited longest first. A
 failed `/compact` makes no wait and changes none.
+
+`harness::status` carries `waiting_for_limit: { until_ms, provider_named }` on
+the failed turn of a chat that carries on by itself: when it starts next, and
+whether the provider named that time or it is a `step`. Whoever follows a run
+goes on following it then. Without the field, the failure is the end. It is
+written before `harness::on-turn-completed` and a moment after the turn's
+record: a poller that finds a new `llm.usage_limit` without it reads once more.
 
 A sub-agent waits like any chat. Its parent is not told of a failure while it
 waits, and hears once: the result, or the failure when it no longer waits.

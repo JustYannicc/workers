@@ -4,7 +4,7 @@ use crate::functions::ext_turn::swap_record;
 use crate::functions::ext_turn::tests::{Stack, request};
 use crate::limit_wait::tests::{
     HOUR, TURN, agent, at_limit, came, describe, end, failed_at_limit, hear_ends, hit,
-    limit_failure, put_turn, set_carry_on, state, stored, told,
+    limit_failure, put_turn, set_carry_on, state, status, stored, told,
 };
 use crate::limit_wait::turn_ended;
 use serde_json::json;
@@ -39,6 +39,7 @@ async fn a_chat_carries_on_once_when_its_limit_is_back() {
     assert_eq!(stack.appended("s1").len(), appended, "nothing appended");
     let trying = stored(&stack, "s1").await.unwrap().shown.trying;
     assert_eq!(trying, Some(Trier::Harness));
+    assert_eq!(status(&stack).await, None, "it runs");
 
     round(&stack).await;
     assert_eq!(stack.calls(TURN).len(), 2, "it runs already");
@@ -204,8 +205,11 @@ async fn a_try_that_wrote_something_and_broke_is_not_run_again() {
             data.messages.entry("s1".into()).or_default().push(reply);
         }
         end(&stack, "s1", &turn, broke.clone()).await;
-        let expected = (!wrote).then_some(WaitState::Waiting);
-        assert_eq!(state(&stack).await, expected, "wrote: {wrote}");
+        // Without a word of it, nobody can say whether it got through: a try.
+        let wait = stored(&stack, "s1").await.map(|wait| wait.shown);
+        let step = wait.map(|wait| (wait.state, wait.step));
+        let expected = (!wrote).then_some((WaitState::Waiting, Some(0)));
+        assert_eq!(step, expected, "wrote: {wrote}");
     }
 }
 
@@ -255,10 +259,10 @@ async fn a_missed_end_reaches_the_chat_above() {
     child.status = TurnStatus::Completed;
     child.failure = None;
     put_turn(&stack, &child).await;
-    assert_eq!(told(&stack).await, 0);
+    told(&stack, 0).await;
     round(&stack).await;
     assert_eq!(state(&stack).await, None);
-    assert_eq!(told(&stack).await, 1);
+    told(&stack, 1).await;
 }
 
 // Prevents: every chat started into a limit that is only just back at once.

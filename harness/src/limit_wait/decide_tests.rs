@@ -199,6 +199,28 @@ fn a_try_that_never_got_through_is_none() {
     assert_eq!(next(Some(&wait), &unreached, true, NOW), None);
 }
 
+/// Three tries as for a limit without a time, then it is a failure like any
+/// other: a sign-in that expired is not tried every minute for a day.
+#[test]
+fn a_failure_nobody_can_place_is_tried_three_times() {
+    let unclear = ended(How::Unclear);
+    let mut wait = waiting(Some(NOW));
+    for (step, pause) in STEPS_MS.into_iter().enumerate() {
+        let tried = tried_by(wait, Trier::Harness);
+        wait = next(Some(&tried), &unclear, true, NOW).unwrap();
+        let expected = (WaitState::Waiting, Some(NOW + pause), Some(step as u8));
+        assert_eq!(stands(&wait), expected);
+        assert_eq!((wait.refused, wait.shown.trying), (0, None));
+        assert_eq!(wait.shown.turn_id, "t_next");
+    }
+    let tried = tried_by(wait.clone(), Trier::Harness);
+    assert_eq!(next(Some(&tried), &unclear, true, NOW), None);
+    // A person sees their own try fail.
+    let person = tried_by(wait, Trier::Person);
+    assert_eq!(next(Some(&person), &unclear, true, NOW), None);
+    assert_eq!(next(None, &unclear, true, NOW), None);
+}
+
 #[test]
 fn a_compaction_neither_starts_nor_changes_a_wait() {
     let compact = ended(How::Compact);

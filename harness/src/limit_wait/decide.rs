@@ -33,6 +33,7 @@ pub(super) fn next(
             None => first_hit(ended, limit, carry_on, now),
         }),
         How::Unreached => unreached(previous?.clone(), ended, now),
+        How::Unclear => unclear(previous?.clone(), ended, now),
         How::Compact => {
             let mut wait = previous?.clone();
             wait.shown.turn_id = ended.turn_id.clone();
@@ -104,9 +105,9 @@ fn refused(mut wait: Wait, ended: &Ended, limit: &Limit, now: i64) -> Wait {
     wait
 }
 
-/// The provider was never asked: no try. Only a turn the harness started
-/// itself goes on waiting; a person sees their own fail.
-fn unreached(mut wait: Wait, ended: &Ended, now: i64) -> Option<Wait> {
+/// The wait after a turn that failed without a word from the limit. Only one
+/// the harness started itself goes on waiting; a person sees their own fail.
+fn tried_in_vain(mut wait: Wait, ended: &Ended, now: i64) -> Option<Wait> {
     let by_harness = wait.shown.trying == Some(Trier::Harness);
     if !by_harness || wait.shown.state != WaitState::Waiting {
         return None;
@@ -115,10 +116,26 @@ fn unreached(mut wait: Wait, ended: &Ended, now: i64) -> Option<Wait> {
     wait.shown.trying = None;
     // From the end of the turn, so the next look is a minute after it.
     wait.shown.last_tried_at_ms = Some(now);
+    Some(wait)
+}
+
+/// The provider was never asked: no try.
+fn unreached(wait: Wait, ended: &Ended, now: i64) -> Option<Wait> {
+    let mut wait = tried_in_vain(wait, ended, now)?;
     if is_late(&wait, now) {
         end_wait(&mut wait, WaitState::Late);
     }
     Some(wait)
+}
+
+/// A failure that may pass, or may not: a sign-in that has expired looks like
+/// a lost connection from here. As often as a limit without a time, then it is
+/// the failure it says it is.
+fn unclear(wait: Wait, ended: &Ended, now: i64) -> Option<Wait> {
+    let mut wait = tried_in_vain(wait, ended, now)?;
+    let step = wait.shown.step.map_or(0, |step| usize::from(step) + 1);
+    wait_step(&mut wait, step, now);
+    (wait.shown.state == WaitState::Waiting).then_some(wait)
 }
 
 /// What the ended turn and its failure say, whatever follows from it.

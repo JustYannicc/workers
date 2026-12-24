@@ -27,10 +27,10 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 pub use control::{
-    CarryOnRequest, DontWaitRequest, LimitsListRequest, LimitsListResponse, carry_on, dont_wait,
-    list,
+    CarryOnRequest, DontWaitRequest, LimitsListRequest, LimitsListResponse, WaitingForLimit,
+    carry_on, dont_wait, list,
 };
-pub(crate) use control::{setting_changed, stopped};
+pub(crate) use control::{setting_changed, stopped, waiting};
 pub use run::run;
 pub use store::SCOPE;
 pub use turns::recover;
@@ -162,6 +162,9 @@ enum How {
     Limit(Limit),
     /// It never got through to the provider, and wrote nothing: no try.
     Unreached,
+    /// It wrote nothing, and nobody can say whether it got through: a try, but
+    /// not one the limit refused.
+    Unclear,
     /// A `/compact` that failed: the answer still waits as it did.
     Compact,
     /// Any other way: completed, stopped, or failed for a reason of its own.

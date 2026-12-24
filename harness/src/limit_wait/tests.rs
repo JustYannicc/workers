@@ -216,7 +216,12 @@ async fn the_functions_answer_what_the_chat_does() {
     assert_eq!(code(carry("t").await.unwrap_err()), "limit_changed");
 
     let turn = hit(&stack).await;
+    let waits = stored(&stack, "s1").await.unwrap().shown;
+    let said = status(&stack).await.unwrap();
+    assert_eq!(Some(said.until_ms), waits.resets_at_ms);
+    assert!(said.provider_named);
     let off = dont().await.unwrap();
+    assert_eq!(status(&stack).await, None, "the failure is the end");
     assert_eq!(off.as_ref().unwrap().state, WaitState::Off);
     assert_eq!(dont().await.unwrap(), off, "safe to repeat");
     let listed = list(&stack.deps, LimitsListRequest::default())
@@ -238,6 +243,22 @@ async fn the_functions_answer_what_the_chat_does() {
     .await
     .unwrap();
     assert_eq!(code(carry(&turn).await.unwrap_err()), "limit_is_back");
+}
+
+// Prevents: a chat that stands at its limit for good, because the message that
+// was to follow could not start.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_limit_counts_when_the_message_behind_it_cannot_start() {
+    let stack = agent().await;
+    let turn = start(&stack, "hello").await;
+    start(&stack, "and this").await;
+    stack.data.lock().unwrap().fail_append = true;
+    let mut body = at_limit(AgentMessage::now_ms() + HOUR);
+    body["session_id"] = json!("s1");
+    body["turn_id"] = json!(turn);
+    body["kind"] = json!("completed");
+    assert!(report(&stack.deps, report_req(body)).await.is_err());
+    assert_eq!(state(&stack).await, Some(WaitState::Waiting));
 }
 
 // Prevents: a promise a harness can't keep.
@@ -318,10 +339,30 @@ pub(super) async fn hear_ends(stack: &Stack) {
     .expect("the report event's observer activates");
 }
 
-/// How often the end of a sub-agent was told, once whatever is under way is.
-pub(super) async fn told(stack: &Stack) -> usize {
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    stack.calls(crate::child_report::SOURCE_ID).len()
+/// The end of a sub-agent was told `times` times, and is not told again.
+pub(super) async fn told(stack: &Stack, times: usize) {
+    let count = || stack.calls(crate::child_report::SOURCE_ID).len();
+    for _ in 0..500 {
+        if count() >= times {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(count(), times);
+}
+
+/// What `harness::status` says of `s1`'s wait.
+pub(super) async fn status(stack: &Stack) -> Option<WaitingForLimit> {
+    let request = crate::functions::status::StatusRequest {
+        session_id: "s1".into(),
+        verbose: false,
+    };
+    let report = crate::functions::status::handle(&stack.deps, request)
+        .await
+        .unwrap()
+        .unwrap();
+    report.waiting_for_limit
 }
 
 // Prevents: a parent told at every refused try that its sub-agent failed, or
@@ -349,13 +390,13 @@ async fn the_chat_above_hears_once_when_the_sub_agent_no_longer_waits() {
         .unwrap();
     assert!(!held.delivered, "{held:?}");
     assert!(stack.calls(TURN).is_empty());
-    assert_eq!(told(&stack).await, 0);
+    told(&stack, 0).await;
 
     let session_id = "c1".to_string();
     dont_wait(&stack.deps, DontWaitRequest { session_id })
         .await
         .unwrap();
-    assert_eq!(told(&stack).await, 1, "by itself, at once");
+    told(&stack, 1).await;
     let heard = crate::child_report::catch_up(&stack.deps, &id)
         .await
         .unwrap();

@@ -1,6 +1,6 @@
 //! The account a chat at its usage limit would go on with.
 
-use crate::accounts::{Resolved, TurnResolution, resolve_foreign, resolve_turn};
+use crate::accounts::{AccountSource, Resolved, TurnResolution, resolve_foreign, resolve_turn};
 use crate::child_report::ChildTurn;
 use crate::deps::Deps;
 use crate::error::HarnessError;
@@ -30,6 +30,11 @@ pub(super) async fn next_account(
             };
             match resolve_foreign(deps, &record.session_id, family).await {
                 Resolved::None => Ok(None),
+                // Its owner is away, likely for a moment: nobody picked this one.
+                Resolved::Account(account) if account.source == AccountSource::Fallback => {
+                    let away = account.why.unwrap_or_default();
+                    Err(HarnessError::Dependency(away))
+                }
                 Resolved::Account(account) | Resolved::Unknown(account) => Ok(Some(account.id)),
                 Resolved::Unavailable(detail) => Err(HarnessError::Dependency(detail)),
             }

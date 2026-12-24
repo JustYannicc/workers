@@ -36,6 +36,39 @@ pub struct DontWaitRequest {
     pub session_id: String,
 }
 
+/// What `harness::status` says of a chat that carries on by itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct WaitingForLimit {
+    /// When it starts next (epoch ms). A try the limit refuses moves it; in
+    /// the past, something else holds the chat.
+    pub until_ms: i64,
+    /// The provider named that time. False: the chat tries again after 2, 5
+    /// and 15 minutes.
+    pub provider_named: bool,
+}
+
+/// Whether the chat carries on by itself after its failed turn `turn_id`, and
+/// when. `None` while a turn tries it.
+pub(crate) async fn waiting(
+    deps: &Deps,
+    session_id: &str,
+    turn_id: &str,
+) -> Result<Option<WaitingForLimit>, HarnessError> {
+    if !deps.limit_waits.has(session_id) {
+        return Ok(None);
+    }
+    let wait = store::get(deps, session_id).await?.map(|wait| wait.shown);
+    Ok(wait
+        .filter(|wait| wait.state == WaitState::Waiting)
+        .filter(|wait| wait.trying.is_none() && wait.turn_id == turn_id)
+        .and_then(|wait| {
+            Some(WaitingForLimit {
+                until_ms: wait.due_at_ms?,
+                provider_named: wait.step.is_none(),
+            })
+        }))
+}
+
 pub async fn list(deps: &Deps, req: LimitsListRequest) -> Result<LimitsListResponse, HarnessError> {
     let waits: Vec<Wait> = match &req.session_id {
         Some(session_id) => store::get(deps, session_id).await?.into_iter().collect(),

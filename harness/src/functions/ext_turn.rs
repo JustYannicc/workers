@@ -1592,9 +1592,28 @@ pub(crate) async fn finalize_locked(
     turn_id: &str,
     end: TurnEnd,
 ) -> Result<bool, HarnessError> {
-    let Some((finished, mut queued)) = settle(deps, session_id, turn_id, end).await? else {
+    let Some((finished, queued)) = settle(deps, session_id, turn_id, end).await? else {
         return Ok(false);
     };
+    let started = Box::pin(start_queued(deps, session_id, &finished, queued)).await;
+    if started.is_err()
+        && let Ok(Some(last)) = get_record(deps, session_id).await
+        && last.turn_id == finished.turn_id
+    {
+        // [`settle`] left to the message that was to follow what the chat does
+        // at a usage limit.
+        Box::pin(crate::limit_wait::foreign_turn_ended(deps, &finished, None)).await;
+    }
+    started.map(|()| true)
+}
+
+/// Start the messages queued behind the `finished` turn, until one runs.
+async fn start_queued(
+    deps: &Deps,
+    session_id: &str,
+    finished: &ExtTurnRecord,
+    mut queued: Vec<QueuedMessage>,
+) -> Result<(), HarnessError> {
     let target = finished.target();
     let timeout = deps.cfg().await.session_timeout_ms;
     // A loop, not a recursion through `start_turn_locked`: a start that
@@ -1630,7 +1649,7 @@ pub(crate) async fn finalize_locked(
             None => break,
         };
     }
-    Ok(true)
+    Ok(())
 }
 
 /// The end of one turn: its terminal record, the session status, the
@@ -2350,6 +2369,8 @@ pub async fn status(
             .failure
             .clone()
             .filter(|_| record.status == TurnStatus::Failed),
+        waiting_for_limit: crate::limit_wait::waiting(deps, &record.session_id, &record.turn_id)
+            .await?,
         context: req.verbose.then(|| foreign_snapshot(&record)).flatten(),
         todo: None,
     }))

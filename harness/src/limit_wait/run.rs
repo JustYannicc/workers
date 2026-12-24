@@ -131,6 +131,9 @@ async fn look(deps: &Deps, session_id: &str) -> Look {
 /// Start the chat, or find out why not. Everything is read again under the
 /// chat's lock, which every turn of it starts and ends under.
 async fn try_look(deps: &Deps, session_id: &str) -> Result<Look, HarnessError> {
+    // Asking the harnesses what they are can take seconds: not under the lock,
+    // which a Stop waits for. What is wrong shows when the turn starts.
+    let _ = crate::functions::harnesses::resolve_route(deps, None, Some(session_id)).await;
     // Held by a step that runs, maybe for long: the other chats don't wait for it.
     let Some(_guard) = deps.locks.try_guard(session_id) else {
         return Ok(Look::Later);
