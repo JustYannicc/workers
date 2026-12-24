@@ -1,10 +1,13 @@
 // @vitest-environment jsdom
 import { beforeEach, expect, it } from 'vitest'
+import type { Attachment } from '@/types/chat'
 import { type MessageChange, messagesToAsk } from './message-record'
 import {
   forgetMessageRecordsForTests,
   messageRecordsOf,
 } from './message-record-store'
+
+type Bare<T> = T extends { composer: unknown } ? Omit<T, 'composer'> : T
 
 /**
  * A person, a harness and a connection that do things in any order. Every
@@ -46,9 +49,9 @@ function walk(seed: number, steps: number): string[] {
    *  and then sent whole, or deleted and not saved since. They stand there
    *  beside the message. Seen at once, and nothing is lost by it. */
   const oldDraft = new Set<string>()
-  const words = (text: string) => text.match(/w\d+/g) ?? []
+  const words = (text: string): string[] => text.match(/w\d+/g) ?? []
+  let wrong: string | undefined
 
-  type Bare<T> = T extends { composer: unknown } ? Omit<T, 'composer'> : T
   const change = (event: Bare<MessageChange>) => {
     const records = messageRecordsOf('s').get()
     const step = messageRecordsOf('s').change({
@@ -112,6 +115,8 @@ function walk(seed: number, steps: number): string[] {
       log.push(`${message.id} goes to the chat`)
       chat.push(message)
       change({ kind: 'in-chat', ids: [message.id] })
+      // The answer to its call, or an older reading of the queue.
+      if (roll(2)) received(message.id)
     },
     () => {
       if (queue.length === 0) return
@@ -123,6 +128,18 @@ function walk(seed: number, steps: number): string[] {
         kind: 'taken-back',
         messages: taken.map((m) => ({ ...m, attachments: [], sure })),
       })
+      const open = messageRecordsOf('s')
+        .get()
+        .filter((r) => r.state === 'out' || r.state === 'unsure')
+      const elsewhere = [
+        composer,
+        ...[...open, ...queue, ...chat, ...late].map((m) => m.text),
+      ]
+      for (const word of taken.flatMap((m) => words(m.text))) {
+        if (!elsewhere.some((text) => words(text).includes(word))) {
+          wrong ??= `SWALLOWED ${word}`
+        }
+      }
     },
     () => {
       for (const { id } of messagesToAsk(messageRecordsOf('s').get())) {
@@ -160,6 +177,7 @@ function walk(seed: number, steps: number): string[] {
       queue.push(...calls.filter((c) => c.fate === 'arrives'))
       calls = []
       forgetMessageRecordsForTests()
+      change({ kind: 'draft-loaded' })
     },
     () => {
       if (!composer || roll(3)) return
@@ -177,6 +195,7 @@ function walk(seed: number, steps: number): string[] {
     },
   ]
   for (let i = 0; i < steps; i += 1) deeds[roll(deeds.length)]()
+  if (wrong) return [...log, wrong]
 
   log.push('— everything is answered —')
   while (calls.length > 0) settleCall(false)
@@ -199,7 +218,17 @@ function walk(seed: number, steps: number): string[] {
     if (there > 0 && sentTimes > 0 && !told.has(word)) {
       return [...log, `NOT SAID that ${word} is in the chat as well`]
     }
+    if (sentTimes > 1 && !told.has(word)) {
+      return [...log, `NOT SAID that ${word} is in the chat twice`]
+    }
   }
+  change({ kind: 'draft-saved' })
+  change({ kind: 'in-chat', ids: [...chat, ...queue].map((m) => m.id) })
+  const left = messageRecordsOf('s').get()
+  const unfinished = left.find((r) =>
+    ['out', 'unsure', 'received'].includes(r.state),
+  )
+  if (unfinished) return [...log, `LEFT OVER ${JSON.stringify(unfinished)}`]
   return []
 }
 
@@ -207,19 +236,161 @@ const WALKS = 4_000
 
 beforeEach(() => window.sessionStorage.clear())
 
-it('loses no word and doubles none, whatever happens in between', () => {
+/**
+ * The same, with short messages that are equal or stand in one another, each
+ * with a file of its own. Nothing is typed without being sent, so of every
+ * word and file there must be at least as many at the end.
+ */
+function walkOfEqualOnes(seed: number, steps: number): string[] {
+  window.sessionStorage.clear()
+  forgetMessageRecordsForTests()
+  const roll = dice(seed)
+  const log: string[] = []
+  type Content = { text: string; attachments: Attachment[] }
+  type Sent = Content & { id: string }
+  let composer: Content = { text: '', attachments: [] }
+  let saved = composer
+  let sent = 0
+  let calls: (Sent & { arrives: boolean })[] = []
+  let queue: Sent[] = []
+  const chat: Sent[] = []
+  const written: string[] = []
+  const files: string[] = []
+  const tokens = (text: string) => text.match(/\p{L}+/gu) ?? []
+
+  const change = (event: Bare<MessageChange>) => {
+    const step = messageRecordsOf('s').change({
+      ...event,
+      composer,
+    } as MessageChange)
+    if (step.composer) composer = step.composer
+  }
+  const enter = (content: Content) => {
+    sent += 1
+    const message = { id: `m${sent}`, ...content }
+    composer = { text: '', attachments: [] }
+    const names = message.attachments.map((a) => a.id)
+    log.push(`sends ${message.id}: ${JSON.stringify(message.text)} ${names}`)
+    change({ kind: 'sent', message, fromComposer: true })
+    calls.push({ ...message, arrives: roll(2) === 0 })
+  }
+  const answer = (id: string) => {
+    if (queue.some((m) => m.id === id)) change({ kind: 'received', ids: [id] })
+    else if (chat.some((m) => m.id === id)) {
+      change({ kind: 'in-chat', ids: [id] })
+    } else change({ kind: 'not-sent', id, sure: true })
+  }
+  const settleCall = () => {
+    const call = calls.shift()
+    if (!call) return
+    if (call.arrives) queue.push(call)
+    const isKnown = roll(2) === 0
+    log.push(`${call.id} arrives: ${call.arrives}, known: ${isKnown}`)
+    if (isKnown) answer(call.id)
+    else change({ kind: 'not-sent', id: call.id, sure: false })
+  }
+  const askAll = () => {
+    for (const { id } of messagesToAsk(messageRecordsOf('s').get())) {
+      log.push(`asks for ${id}`)
+      answer(id)
+    }
+  }
+  const deeds: (() => void)[] = [
+    () => {
+      if (composer.text || composer.attachments.length > 0) return
+      const text = ['go', 'go on', 'and go', ''][roll(4)]
+      const id = `f${files.length + 1}`
+      files.push(id)
+      written.push(...tokens(text))
+      const file = { id, name: id, size: 1, type: 'text/plain' }
+      enter({ text, attachments: [{ ...file, attachmentId: `srv-${id}` }] })
+    },
+    () => {
+      if (composer.text || composer.attachments.length > 0) enter(composer)
+    },
+    () => {
+      if (!composer.text) return
+      log.push('writes more')
+      composer = { ...composer, text: `${composer.text} please` }
+    },
+    settleCall,
+    () => {
+      const message = queue.shift()
+      if (!message) return
+      log.push(`${message.id} goes to the chat`)
+      chat.push(message)
+      change({ kind: 'in-chat', ids: [message.id] })
+    },
+    () => {
+      const all = roll(2) === 0
+      const taken = all ? queue : queue.splice(roll(queue.length || 1), 1)
+      if (all) queue = []
+      if (taken.length === 0) return
+      log.push(`takes back ${taken.map((m) => m.id)}`)
+      change({
+        kind: 'taken-back',
+        messages: taken.map((m) => ({ ...m, sure: true })),
+      })
+    },
+    askAll,
+    () => {
+      log.push('draft saved')
+      saved = composer
+      change({ kind: 'draft-saved' })
+    },
+    () => {
+      log.push(`reloads with: ${JSON.stringify(saved.text)}`)
+      composer = saved
+      queue.push(...calls.filter((c) => c.arrives))
+      calls = []
+      forgetMessageRecordsForTests()
+      change({ kind: 'draft-loaded' })
+    },
+  ]
+  for (let i = 0; i < steps; i += 1) {
+    deeds[roll(deeds.length)]()
+    const chips = composer.attachments.map((a) => a.id)
+    if (new Set(chips).size < chips.length) {
+      return [...log, `TWICE in the composer: ${chips}`]
+    }
+  }
+  while (calls.length > 0) settleCall()
+  askAll()
+  const all = [composer, ...queue, ...chat]
+  const there = all.flatMap((m) => tokens(m.text))
+  for (const word of new Set(written)) {
+    const count = (list: string[]) => list.filter((w) => w === word).length
+    if (count(there) < count(written)) {
+      return [
+        ...log,
+        `LOST ${word}: ${count(there)} of ${count(written)}, composer ${JSON.stringify(composer.text)}`,
+      ]
+    }
+  }
+  const lost = files.find(
+    (id) => !all.some((m) => m.attachments.some((a) => a.id === id)),
+  )
+  return lost ? [...log, `LOST ${lost}`] : []
+}
+
+function failuresOf(walks: (seed: number, steps: number) => string[]): string {
   const failures: string[][] = []
   for (let seed = 1; seed <= WALKS; seed += 1) {
-    const failure = walk(seed, 6 + (seed % 40))
+    const failure = walks(seed, 6 + (seed % 40))
     if (failure.length > 0) failures.push([`walk ${seed}`, ...failure])
   }
-  failures.sort((a, b) => a.length - b.length)
-  expect(
-    failures.length === 0
-      ? ''
-      : `${failures.length} of ${WALKS} fail, the shortest:\n${failures
-          .slice(0, 3)
-          .map((f) => f.join('\n  '))
-          .join('\n\n')}`,
-  ).toBe('')
+  if (failures.length === 0) return ''
+  const shortest = failures
+    .sort((a, b) => a.length - b.length)
+    .slice(0, 3)
+    .map((f) => f.join('\n  '))
+  return `${failures.length} of ${WALKS} fail, the shortest:\n${shortest.join('\n\n')}`
+}
+
+it('loses no word and doubles none, whatever happens in between', () => {
+  expect(failuresOf(walk)).toBe('')
+})
+
+it('loses none of several equal messages, nor their files', () => {
+  expect(failuresOf(walkOfEqualOnes)).toBe('')
 })

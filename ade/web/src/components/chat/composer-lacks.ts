@@ -19,7 +19,9 @@ export function lacks(
   const at = placeOf(message.text, there.text)
   const left = [...there.attachments]
   const missing = message.attachments.filter((file) => {
-    const same = left.findIndex((other) => sameFile(file, other))
+    const chip = left.findIndex((other) => other.id === file.id)
+    const same =
+      chip === -1 ? left.findIndex((other) => sameFile(file, other)) : chip
     if (same !== -1) left.splice(same, 1)
     return same === -1
   })
@@ -51,20 +53,20 @@ export function standsIn(words: string, text: string): boolean {
 function placeOf(words: string, text: string): number {
   const wanted = words.trim()
   if (wanted === '') return 0
-  for (let at = text.indexOf(wanted); at !== -1; ) {
-    const before = text.slice(0, at)
-    const after = text.slice(at + wanted.length)
-    if (!/[\p{L}\p{N}]$/u.test(before) && !/^[\p{L}\p{N}]/u.test(after))
-      return at
+  let at = text.indexOf(wanted)
+  if (at === -1) return -1
+  // Asked of the platform, not of the spaces: Chinese has none.
+  const edges = new Set([text.length])
+  for (const { index } of WORDS.segment(text)) edges.add(index)
+  while (at !== -1 && !(edges.has(at) && edges.has(at + wanted.length))) {
     at = text.indexOf(wanted, at + 1)
   }
-  return -1
+  return at
 }
 
-/** The same chip, or the same file attached again by hand. */
+const WORDS = new Intl.Segmenter(undefined, { granularity: 'word' })
+
+/** The same file, attached again by hand. */
 function sameFile(a: Attachment, b: Attachment): boolean {
-  return (
-    a.id === b.id ||
-    (a.name === b.name && a.size === b.size && a.type === b.type)
-  )
+  return a.name === b.name && a.size === b.size && a.type === b.type
 }

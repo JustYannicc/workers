@@ -10,7 +10,8 @@ import {
 /**
  * The message records of each chat in this tab: one list per chat, however
  * many views of it are open, and kept over a reload of the page in the tab's
- * own storage. What was on its way when the page went is `unsure` afterwards.
+ * own storage. What was on its way when the page went is `unsure` afterwards;
+ * report the draft the page found (`draft-loaded`) before anything else.
  */
 export interface MessageRecords {
   get(): readonly MessageRecord[]
@@ -31,7 +32,13 @@ export function messageRecordsOf(conversationId: string): MessageRecords {
     get: () => records,
     change(change) {
       const step = changeMessages(records, change)
-      if (step.records === records) return step
+      // Most readings of the queue say nothing new.
+      const { length } = step.records
+      if (
+        length === records.length &&
+        step.records.every((r, i) => r === records[i])
+      )
+        return step
       records = step.records
       save(conversationId, records)
       for (const listener of [...listeners]) listener()
@@ -100,19 +107,14 @@ function toStored(records: readonly MessageRecord[]): Stored[] {
 
 function fromStored(raw: unknown): MessageRecord[] {
   if (!Array.isArray(raw)) return []
-  return raw.filter(isStored).map(({ files, draftBehind, ...record }) => {
+  return raw.filter(isStored).map(({ files, ...record }) => {
     const lostFiles = [
       ...(record.lostFiles ?? []),
       ...files.filter((file) => !file.attachmentId).map((file) => file.name),
     ]
-    // The composer shows the draft from before: words that came back may be
-    // missing from it, and words that were sent may still be in it.
-    const doubtful =
-      !record.sentWith && (draftBehind || record.copy === 'check')
     return {
       ...record,
-      ...(doubtful && { copy: 'check' as const }),
-      state: record.state === 'out' || doubtful ? 'unsure' : record.state,
+      state: record.state === 'out' ? 'unsure' : record.state,
       attachments: files.filter((file) => file.attachmentId),
       ...(lostFiles.length > 0 ? { lostFiles } : {}),
     }

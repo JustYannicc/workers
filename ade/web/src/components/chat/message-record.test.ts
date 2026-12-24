@@ -100,6 +100,11 @@ describe('a send', () => {
     expect(c.text).toBe('')
   })
 
+  it('the answer to its call comes after the chat has it: nothing stays', () => {
+    const c = chat().sends('1', 'the plums').inChat('1').arrives('1')
+    expect(c.draftSaved().records).toEqual([])
+  })
+
   it('that is refused comes back with its files, ahead of newer words', () => {
     const c = chat().sends('1', 'the plums', [file('a')])
     c.text = 'something new'
@@ -146,6 +151,16 @@ describe('late arrivals', () => {
     expect(c.last.arrivedAfterAll).toEqual([{ id: '1', is: 'copy' }])
     expect(c.inChat('1').last.arrivedAfterAll).toEqual([])
     expect(c.draftSaved().records).toEqual([])
+  })
+
+  it('are said for a copy that was reworded and still has the file', () => {
+    const c = chat()
+      .sends('1', 'read the plan', [file('a')])
+      .notSent('1')
+    c.text = 'read this plan'
+    expect(c.arrives('1').last.arrivedAfterAll).toEqual([
+      { id: '1', is: 'copy' },
+    ])
   })
 
   it('are not said when the person has deleted the copy', () => {
@@ -244,6 +259,15 @@ describe('sent again', () => {
     expect(c.takenBack('1', 'the plums').text).toBe('')
   })
 
+  it('three times, the middle one taken back: the last one has the words', () => {
+    const c = chat().sends('1', 'the plums').notSent('1').sendsIt('2')
+    c.notSent('2', false).arrives('2')
+    c.text += ' and the pears'
+    c.sendsIt('3').takenBack('2', 'the plums').arrives('1')
+    expect(c.takenBack('1', 'the plums').text).toBe('')
+    expect(c.notSent('3').text).toBe('the plums and the pears')
+  })
+
   it('arrived after its own copy came back: it has the words all the same', () => {
     const c = chat().sends('1', 'the plums').notSent('1', false).sendsIt('2')
     c.notSent('2', false).inChat('2')
@@ -277,6 +301,40 @@ describe('sent again', () => {
     c.files = []
     c.sendsIt('3').inChat('3').allTakenBack('the plums', '1', '2')
     expect(names(c.files)).toEqual(['plan.txt'])
+  })
+
+  it('and once more with fewer words: the last one has them', () => {
+    const more = () => {
+      const c = chat().sends('1', 'the plums').notSent('1', false)
+      c.text += ' and the pears'
+      c.sendsIt('2').notSent('2')
+      c.text = 'the plums'
+      return c.sendsIt('3').inChat('3')
+    }
+    expect(more().arrives('1').last.arrivedAfterAll).toEqual([
+      { id: '1', is: 'twice' },
+    ])
+    expect(more().takenBack('1', 'the plums').text).toBe('')
+  })
+
+  it('reworded, with the same file: the file comes back once', () => {
+    const c = chat()
+      .sends('1', 'read the plan', [file('a')])
+      .notSent('1', false)
+    c.text = 'read this plan'
+    c.sendsIt('2').arrives('1', '2').allTakenBack('', '1', '2')
+    expect(c.text).toBe('read the plan\n\nread this plan')
+    expect(ids(c.files)).toEqual(['a'])
+  })
+
+  it('both arrive after the copy was deleted: said', () => {
+    const c = chat().sends('1', 'the plums').notSent('1').sendsIt('2')
+    c.notSent('2')
+    c.text = ''
+    expect(c.arrives('1').last.arrivedAfterAll).toEqual([])
+    expect(c.arrives('2').last.arrivedAfterAll).toEqual([
+      { id: '2', is: 'twice' },
+    ])
   })
 
   it('past the composer, such as an answer: its copy stays its own', () => {
@@ -362,6 +420,14 @@ describe('taken back out of the queue', () => {
     expect(c.allTakenBack('go', '1', '2').text).toBe('go\n\ngo')
   })
 
+  it('two equal messages one by one, one copy deleted: both are there', () => {
+    const c = chat().sends('1', 'go').sends('2', 'go')
+    c.notSent('1', false).notSent('2', false)
+    c.text = 'go'
+    c.takenBack('1', 'go').takenBack('2', 'go')
+    expect(c.text).toBe('go\n\ngo')
+  })
+
   it('nobody can tell: it comes back, and is asked about', () => {
     const c = chat().sends('1', 'one').arrives('1').takenBack('1', 'one', false)
     expect(c.text).toBe('one')
@@ -443,6 +509,7 @@ it.each([
   ['the plums', 'the plumsy ones', false],
   ['- a\n- b', 'first:\n- a\n- b', true],
   ['', 'anything', true],
+  ['修复登录', '修复登录的问题', true],
   ['the plums', '', false],
 ])('%j stands in %j: %s', (words, text, there) => {
   expect(standsIn(words, text)).toBe(there)
