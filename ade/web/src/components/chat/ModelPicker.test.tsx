@@ -3,6 +3,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
+import { resetHarnessModelsForTests } from '@/hooks/use-harness-models'
 import { BUILT_IN_HARNESS } from '@/lib/harnesses'
 import { resetHiddenModelsForTests, setModelsHidden } from '@/lib/hidden-models'
 import { shortcutPlatform } from '@/lib/keybindings/bindings'
@@ -16,6 +17,13 @@ import {
   type ModelPickerProps,
 } from './ModelPicker'
 import type { HarnessChoice } from './model-picker/types'
+
+const mocks = vi.hoisted(() => ({ fetch: vi.fn() }))
+vi.mock('@/lib/models-catalog', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/models-catalog')>()),
+  fetchHarnessModels: mocks.fetch,
+  subscribeHarnessModelChanges: async () => () => {},
+}))
 
 vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
 Element.prototype.scrollIntoView = () => {}
@@ -62,6 +70,8 @@ beforeEach(() => {
   resetHiddenModelsForTests()
   vi.clearAllMocks()
   onChange.mockReset()
+  mocks.fetch.mockReset().mockResolvedValue({ rows: [], providers: [] })
+  resetHarnessModelsForTests()
   host = document.body.appendChild(document.createElement('div'))
   root = createRoot(host)
 })
@@ -414,6 +424,62 @@ describe('effort and speed', () => {
     expect(onEffort).not.toHaveBeenCalled()
   })
 
+  it('takes the effort of a favorite along from a harness without any', async () => {
+    const onPick = vi.fn(() => ({ asks: false }))
+    savePinnedModels([{ id: SOL.id, effort: 'high', harness: 'x' }])
+    const bare = { ...BUILT_IN_HARNESS.capabilities, effort: false }
+    const other = { ...BUILT_IN_HARNESS, id: 'x', name: 'X' }
+    mocks.fetch.mockResolvedValue({
+      providers: [],
+      rows: [
+        {
+          id: 'sol',
+          provider: 'openai',
+          display_name: 'Sol',
+          reasoning_efforts: EFFORTS,
+        },
+      ],
+    })
+    await panel({
+      value: null,
+      options: [],
+      harness: 'bare',
+      takesEffort: false,
+      choice: {
+        entries: [
+          { ...BUILT_IN_HARNESS, id: 'bare', name: 'Bare', capabilities: bare },
+          other,
+        ],
+        reasonFor: () => null,
+        note: null,
+        onPick,
+        onOpen: () => {},
+      },
+    })
+    await click('[data-model-picker-sidebar] button[aria-label^="X"]')
+    await click(row(SOL.id))
+    expect(onPick).toHaveBeenCalledWith(other, SOL.id, 'high')
+  })
+
+  it('opens a page of the phone’s sheet without closing the sheet', async () => {
+    const onAddProvider = vi.fn()
+    const onClose = await panel({
+      value: null,
+      options: [],
+      onAddProvider,
+      choice: {
+        entries: [BUILT_IN_HARNESS],
+        reasonFor: () => null,
+        note: null,
+        onPick: () => ({ asks: false }),
+        onOpen: () => {},
+      },
+    })
+    await click('[data-provider-setup="iii"] button')
+    expect(onAddProvider).toHaveBeenCalledTimes(1)
+    expect(onClose).not.toHaveBeenCalled()
+  })
+
   it('says what a pick elsewhere does only when the chat can move', async () => {
     const choice = (reason: string | null): HarnessChoice => ({
       entries: [BUILT_IN_HARNESS, { ...BUILT_IN_HARNESS, id: 'x', name: 'X' }],
@@ -423,6 +489,14 @@ describe('effort and speed', () => {
       onOpen: () => {},
     })
     await panel({ choice: choice(null) })
+    expect(get('[role="note"]').textContent).toBe('You are asked first.')
+    // One that names no models of its own takes a chat over as well.
+    const own = choice(null)
+    own.entries[1] = {
+      ...own.entries[1],
+      capabilities: { ...BUILT_IN_HARNESS.capabilities, model: false },
+    }
+    await panel({ choice: own })
     expect(get('[role="note"]').textContent).toBe('You are asked first.')
     await panel({ choice: choice('This chat can’t switch yet') })
     expect(document.querySelector('[role="note"]')).toBeNull()

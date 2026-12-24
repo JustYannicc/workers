@@ -6,6 +6,9 @@ import {
   type SpeedOption,
 } from '@/types/chat'
 
+/** The chord the composer listens for: the next level of the model. */
+export const CYCLE_EFFORT_BINDING = 'Mod+Shift+/'
+
 /** Toggles Fast from anywhere in the composer, like the effort chord. */
 export const TOGGLE_FAST_BINDING = 'Mod+Shift+E'
 

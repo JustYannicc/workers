@@ -1,10 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ModelOption } from '@/types/chat'
-import {
-  effectiveSpeed,
-  speedOptionsFor,
-  toggledSpeed,
-} from './speed'
+import { effectiveSpeed, speedOptionsFor, toggledSpeed } from './speed'
 
 const FAST: ModelOption = {
   id: 'anthropic::claude-opus-5-5',

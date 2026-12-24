@@ -13,12 +13,10 @@ import { ComboboxEmpty } from './ui/combobox'
 export function ModelPickerProviderNotices({
   setupEntries,
   emptyLabel,
-  onRequestClose,
   onOpenProviderSetup,
 }: {
   setupEntries: ReadonlyArray<ProviderInstanceEntry>
   emptyLabel: string
-  onRequestClose: (() => void) | undefined
   onOpenProviderSetup: ((instanceId: ProviderInstanceId) => void) | undefined
 }) {
   if (setupEntries.length === 0)
@@ -39,10 +37,7 @@ export function ModelPickerProviderNotices({
             variant="secondary"
             size="xs"
             className="mt-2"
-            onClick={() => {
-              onRequestClose?.()
-              onOpenProviderSetup?.(entry.instanceId)
-            }}
+            onClick={() => onOpenProviderSetup?.(entry.instanceId)}
           >
             {setupEntries.length > 1
               ? `Set up ${entry.displayName}`

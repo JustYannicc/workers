@@ -499,11 +499,11 @@ function QuickEditModelPicker({
   const ctx = useConversationsCtxOptional()
   const options = ctx?.modelOptions ?? []
   const chosen = React.useRef(model)
+  const latest = React.useRef({ onChange, thinkingLevel })
   React.useEffect(() => {
     chosen.current = model
-  }, [model])
-  const latest = React.useRef({ onChange, thinkingLevel })
-  latest.current = { onChange, thinkingLevel }
+    latest.current = { onChange, thinkingLevel }
+  })
   React.useEffect(() => {
     if (model !== null || options.length === 0) return
     const saved = loadQuickEditModel()

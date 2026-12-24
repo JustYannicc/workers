@@ -123,7 +123,7 @@ import {
   $attachmentIdsInDraft,
   $insertPromptWithChips,
 } from './lexical/paste-prompt'
-import { toggledFast } from './model-picker/lib/iii-models'
+import { nextEffort, toggledFast } from './model-picker/lib/iii-models'
 import type { ProviderOptionSelection } from './model-picker/lib/types'
 import type { HarnessChoice } from './model-picker/types'
 import {
@@ -131,8 +131,7 @@ import {
   nextHistoryTarget,
   queuedTargetFor,
 } from './queue-history'
-import { CYCLE_EFFORT_BINDING, effortOptionsFor } from './reasoning-efforts'
-import { TOGGLE_FAST_BINDING } from './speed'
+import { CYCLE_EFFORT_BINDING, TOGGLE_FAST_BINDING } from './speed'
 import { useFileDrop } from './use-file-drop'
 
 // viewport: phone chrome — the sm and md utilities here are the console's
@@ -1256,13 +1255,8 @@ export function Composer({
   )
   const cycleEffort = useCallback(() => {
     if (!takesEffort || optionsDisabled || modelFixed) return
-    const levels = effortOptionsFor(selectedOption).filter(
-      (option) => !option.disabled,
-    )
-    if (levels.length < 2) return
-    const at = levels.findIndex((option) => option.effort === thinkingLevel)
-    const next = levels[(at + 1) % levels.length]
-    if (next) onThinkingLevelChange(next.effort)
+    const next = nextEffort(selectedOption, thinkingLevel)
+    if (next) onThinkingLevelChange(next)
   }, [
     takesEffort,
     optionsDisabled,

@@ -3,6 +3,7 @@ import { catalogRowsToModelOptions, parseModelRows } from '@/lib/models-catalog'
 import type { ModelOption } from '@/types/chat'
 import {
   chosenOptions,
+  nextEffort,
   optionDescriptorsOf,
   pickerModels,
   toggledFast,
@@ -151,6 +152,40 @@ describe('what a chat chose, as choices of the model', () => {
     expect(chosenOptions(agent, { ...standard, modelOptions: off })).toEqual(
       off,
     )
+  })
+
+  it('steps through the levels the picker shows, round and round', () => {
+    const walk = (option: ModelOption, from = 'default') => {
+      const seen = [from]
+      for (let level = nextEffort(option, from); level; ) {
+        if (seen.includes(level)) break
+        seen.push(level)
+        level = nextEffort(option, level)
+      }
+      return seen
+    }
+    // As OpenRouter lists them: `none` is what Off already says.
+    const reasoningEfforts = [
+      { effort: 'none' },
+      { effort: 'high' },
+      { effort: 'low' },
+    ]
+    const router = { ...field, reasoningEfforts, supportsThinkingOff: true }
+    expect(walk(router)).toEqual(['default', 'off', 'low', 'high'])
+    expect(
+      chosenOptions(router, { ...standard, thinkingLevel: 'none' }),
+    ).toContainEqual({ id: 'effort', value: 'off' })
+    // Without an Off it is the only way to say so, and stays.
+    expect(walk({ ...field, reasoningEfforts })).toEqual([
+      'default',
+      'none',
+      'low',
+      'high',
+    ])
+    // Levels only the newer list has; `low` is this model's own.
+    expect(nextEffort(agent, 'default')).toBe('max')
+    expect(nextEffort(agent, 'max')).toBe('low')
+    expect(nextEffort({ id: 'x', label: 'X' }, 'default')).toBeNull()
   })
 
   it('flips Fast where the model keeps it', () => {

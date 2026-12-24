@@ -130,6 +130,7 @@ beforeEach(() => {
     memoryAvailable: false,
     approvalGateAvailable: false,
     setHarness: vi.fn(),
+    setModelOptions: vi.fn(),
     newChatModel: () => null,
   }
   mocks.composer = null
@@ -253,6 +254,8 @@ it('moves the chat once the switch is done, onto the model picked with it', asyn
   const { onUpdateModel, onUpdateThinkingLevel } = await open(started)
   act(() => mocks.switchOptions?.onSwitched('claude-code', PICK))
   expect(mocks.ctx?.setHarness).toHaveBeenCalledWith('s-1', 'claude-code')
+  // What was chosen for the old agent's model does not go along.
+  expect(mocks.ctx?.setModelOptions).toHaveBeenCalledWith('s-1', undefined)
   expect(onUpdateModel).toHaveBeenCalledWith('s-1', PICK.model)
   expect(onUpdateThinkingLevel).toHaveBeenCalledWith('s-1', 'high')
 })

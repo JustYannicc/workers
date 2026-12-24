@@ -220,12 +220,15 @@ export function usePickerBridge(
     return entry && listOf(entry).options.find((option) => option.id === id)
   }
   /** What can be changed here for a model. */
-  const descriptorsOf = (option: ModelOption | undefined) => {
+  const descriptorsOf = (
+    option: ModelOption | undefined,
+    withEffort = takesEffort,
+  ) => {
     if (!option) return []
     const inSpeedField = isSpeedField(option)
     return optionDescriptorsOf(option).filter((descriptor) =>
       isEffort(descriptor)
-        ? takesEffort
+        ? withEffort
         : inSpeedField(descriptor)
           ? input.onSpeedChange !== undefined
           : // An agent's own mode has its pill beside the picker.
@@ -294,7 +297,13 @@ export function usePickerBridge(
   /** The effort a model starts at: where it was here, else its favorite's. */
   const startOf = (instanceId: string, id: ModelId): ThinkingLevel =>
     effortOn(
-      descriptorsOf(optionOf(instanceId, id)),
+      descriptorsOf(
+        optionOf(instanceId, id),
+        instanceId === harness
+          ? takesEffort
+          : entries.find((entry) => entry.id === instanceId)?.capabilities
+              .effort,
+      ),
       remembered.current.get(memoryKey(instanceId, id)) ??
         listedIn(stored, instanceId).find((one) => one.id === id && !one.off)
           ?.effort ??
@@ -342,7 +351,9 @@ export function usePickerBridge(
   // Said only where a pick can do it: most chats can't move to every harness.
   const canMove = entries.some(
     (entry) =>
-      entry.id !== harness && readable(entry) && !choice?.reasonFor(entry),
+      entry.id !== harness &&
+      harnessPickable(entry) &&
+      !choice?.reasonFor(entry),
   )
   const note = switching
     ? CHECKING
@@ -398,12 +409,21 @@ export function usePickerBridge(
       onInstanceModelChange: pick,
       ...(choice || canConfigure
         ? {
-            onOpenProviderSetup: (instanceId: string) =>
-              instanceId !== DEFAULT_HARNESS_ID
-                ? openGeneralSettingsRow([GENERAL_ANCHOR.harnesses])
-                : listOf(ownEntry(instanceId, choice)).options.length > 0
-                  ? (input.onAddProvider ?? requestModelLibrary)()
-                  : addProvider(),
+            onOpenProviderSetup: (instanceId: string) => {
+              // A page of the phone's sheet opens in it; the rest over all.
+              if (instanceId !== DEFAULT_HARNESS_ID) {
+                onClose()
+                openGeneralSettingsRow([GENERAL_ANCHOR.harnesses])
+              } else if (input.onAddProvider) input.onAddProvider()
+              else {
+                onClose()
+                requestModelLibrary(
+                  listOf(ownEntry(instanceId, choice)).options.length > 0
+                    ? { view: 'library' }
+                    : { view: 'add-provider' },
+                )
+              }
+            },
           }
         : {}),
       ...(canConfigure ||

@@ -457,7 +457,6 @@ export function ModelPickerContent(props: ModelPickerContentProps) {
                   ? 'Loading models…'
                   : 'No models found'
             }
-            onRequestClose={onRequestClose}
             onOpenProviderSetup={onOpenProviderSetup}
           />
           {props.listFooter}

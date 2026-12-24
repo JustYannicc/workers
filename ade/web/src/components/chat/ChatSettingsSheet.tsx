@@ -404,11 +404,12 @@ export function ChatSettingsSheet({
             backLabel="Back to models"
             contentClassName="flex flex-col overflow-hidden"
           >
-            {/* One that is there already has no row in the registry's list. */}
-            {providers.length > 0 ? (
+            {/* iii's own, also in an agent's chat; the registry's list
+                leaves out what is there already. */}
+            {ctxProviders.length > 0 ? (
               <div className="max-h-2/5 shrink-0 overflow-y-auto px-4 pb-3">
                 <SheetMenuGroup>
-                  {providers.map((provider) => (
+                  {ctxProviders.map((provider) => (
                     <SheetMenuRow
                       key={provider.id}
                       label={

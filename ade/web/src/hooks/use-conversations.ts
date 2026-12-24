@@ -1892,8 +1892,12 @@ export interface ConversationsApi {
   setThinkingLevel: (id: string, level: ThinkingLevel) => void
   /** Persist this session's inference speed and remember it for new chats. */
   setSpeed: (id: string, speed: SpeedLevel) => void
-  /** Persist what this session chose for its model beside effort and speed. */
-  setModelOptions: (id: string, options: ProviderOptionSelection[]) => void
+  /** Persist what this session chose for its model beside effort and speed;
+   *  `undefined` as if nothing ever was. */
+  setModelOptions: (
+    id: string,
+    options: ProviderOptionSelection[] | undefined,
+  ) => void
   /** Point this chat at a named memory bank (null = worker default). */
   setMemoryBank: (id: string, memoryBank: string | null) => void
   /**
@@ -4256,7 +4260,7 @@ export function useConversations(
   )
 
   const setModelOptions = useCallback(
-    (id: string, modelOptions: ProviderOptionSelection[]) =>
+    (id: string, modelOptions: ProviderOptionSelection[] | undefined) =>
       editMeta(id, (c) => applyConversationMetadataPatch(c, { modelOptions })),
     [editMeta],
   )
@@ -4331,7 +4335,16 @@ export function useConversations(
           // Same harness, other model: a draft moving onto the harness's own
           // starting model, which is not the person's pick and is not saved as one.
           return c.harness !== harness || c.model !== (model ?? null)
-            ? { ...c, harness, model: model ?? null }
+            ? {
+                ...c,
+                harness,
+                model: model ?? null,
+                // Another agent may have options of the same name.
+                modelOptions:
+                  conversationHarnessId(c) === harness
+                    ? c.modelOptions
+                    : undefined,
+              }
             : c
         }
         if (conversationHarnessId(c) !== harness) {

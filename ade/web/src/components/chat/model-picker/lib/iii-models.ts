@@ -31,7 +31,15 @@ const EFFORT = 'effort'
 const FAST_MODE = 'fastMode'
 const SERVICE_TIER = 'serviceTier'
 /** Least to most: providers list their levels in an order of their own. */
-const EFFORT_ORDER = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max']
+const EFFORT_ORDER = [
+  'none',
+  'minimal',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+]
 
 /** A level's name: `Default`, `High`, `Extra High`. */
 export const choiceLabel = (id: string) =>
@@ -49,7 +57,13 @@ function effortFromFields(option: ModelOption): ProviderOptionDescriptor[] {
     return at < 0 ? EFFORT_ORDER.length : at
   }
   const levels = listed
-    .filter(({ effort }) => ![DEFAULT, THINKING_OFF, 'none'].includes(effort))
+    .filter(
+      ({ effort }) =>
+        effort !== DEFAULT &&
+        effort !== THINKING_OFF &&
+        // Off says the same, in the words every provider understands.
+        !(effort === 'none' && option.supportsThinkingOff),
+    )
     .sort((a, b) => rank(a.effort) - rank(b.effort))
   if (levels.length === 0) return []
   const own = levels.find((level) => 'default' in level && level.default)
@@ -202,10 +216,10 @@ export function chosenOptions(
   return [
     ...descriptors.flatMap((descriptor): ProviderOptionSelection[] => {
       const { id } = descriptor
-      if (isEffort(descriptor))
-        return effortOn(descriptors, thinkingLevel) === DEFAULT
-          ? []
-          : [{ id, value: thinkingLevel }]
+      if (isEffort(descriptor)) {
+        const level = effortOn(descriptors, thinkingLevel)
+        return level === DEFAULT ? [] : [{ id, value: level }]
+      }
       if (!speedField(descriptor)) return []
       if (descriptor.type === 'boolean')
         return [{ id, value: speed === SPEED_FAST }]
@@ -223,12 +237,38 @@ export function effortOn(
   descriptors: ReadonlyArray<ProviderOptionDescriptor>,
   wanted: ThinkingLevel,
 ): ThinkingLevel {
-  const effort = descriptors.find(isEffort)
-  return effort?.type === 'select' &&
-    effort.options.some(({ id }) => id === wanted)
-    ? wanted
+  const levels = levelsOf(descriptors)
+  if (levels.some(({ id }) => id === wanted)) return wanted
+  // A chat from when both were offered.
+  return wanted === 'none' && levels.some(({ id }) => id === THINKING_OFF)
+    ? THINKING_OFF
     : DEFAULT
 }
+
+const levelsOf = (descriptors: ReadonlyArray<ProviderOptionDescriptor>) => {
+  const effort = descriptors.find(isEffort)
+  return effort?.type === 'select' ? effort.options : []
+}
+
+/** What ⌘⇧/ goes to: the model's next level, round and round. */
+export function nextEffort(
+  option: ModelOption | undefined,
+  level: ThinkingLevel,
+): ThinkingLevel | null {
+  if (!option) return null
+  const descriptors = optionDescriptorsOf(option)
+  const levels = levelsOf(descriptors)
+  if (levels.length < 2) return null
+  const now = effortOn(descriptors, level)
+  const at = levels.findIndex(({ id, isDefault }) =>
+    now === DEFAULT ? isDefault : id === now,
+  )
+  return levels[(at + 1) % levels.length].id
+}
+
+/** The model lists this level by name. */
+export const hasEffort = (option: ModelOption, level: ThinkingLevel) =>
+  levelsOf(optionDescriptorsOf(option)).some(({ id }) => id === level)
 
 /** A chosen speed as the chat's field has it. */
 export const speedOf = ({ value }: ProviderOptionSelection): SpeedLevel =>

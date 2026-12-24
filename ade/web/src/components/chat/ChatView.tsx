@@ -1892,7 +1892,11 @@ export function ChatView({
     catalog: harnessCatalog,
     onSwitched: (to, pick) => {
       conversationsCtx?.setHarness(conversation.id, to)
-      if (pick) applyHarnessPick(pick)
+      if (!pick) return
+      // The switch clears the session's model, effort and speed, but knows
+      // nothing of these; the next agent may have options of the same name.
+      conversationsCtx?.setModelOptions?.(conversation.id, undefined)
+      applyHarnessPick(pick)
     },
     onNotice: (text) => {
       onAppendMessage(conversation.id, makeSystemNotice(text, 'warn'))

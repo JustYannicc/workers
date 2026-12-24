@@ -6,7 +6,7 @@
  */
 import {
   buildExplicitProviderOptionSelectionsFromDescriptors,
-  buildProviderOptionSelectionsFromDescriptors,
+  getProviderOptionCurrentValue,
   getProviderOptionDescriptors,
 } from './model-options'
 import type { ProviderOptionDescriptor, ProviderOptionSelection } from './types'
@@ -17,13 +17,16 @@ export function changedOptions(
   chosen: ReadonlyArray<ProviderOptionSelection>,
   next: ReadonlyArray<ProviderOptionSelection>,
 ): ProviderOptionSelection[] {
+  // As the column reads it: some options show nothing until one was chosen.
+  const selection = { instanceId: '', model: '', options: chosen }
   const shown = new Map(
-    buildProviderOptionSelectionsFromDescriptors(
-      getProviderOptionDescriptors({
-        caps: { optionDescriptors: descriptors },
-        selections: chosen,
-      }),
-    )?.map(({ id, value }) => [id, value]),
+    getProviderOptionDescriptors({
+      caps: { optionDescriptors: descriptors },
+      selections: chosen,
+    }).map((descriptor) => [
+      descriptor.id,
+      getProviderOptionCurrentValue(descriptor, selection),
+    ]),
   )
   return next.filter(({ id, value }) => shown.get(id) !== value)
 }

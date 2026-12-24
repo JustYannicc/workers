@@ -42,6 +42,19 @@ it('finds what a click changed in all the picker writes back', () => {
   expect(changedOptions(all, [on], [low, on])).toEqual([low])
 })
 
+it('lets an option that shows nothing yet be set to its default', () => {
+  const variant: ProviderOptionDescriptor = {
+    id: 'variant',
+    label: 'Variant',
+    type: 'select',
+    options: [{ id: 'mid', label: 'Mid', isDefault: true }],
+    currentValue: 'mid',
+  }
+  const mid = { id: 'variant', value: 'mid' }
+  expect(changedOptions([variant], [], [mid])).toEqual([mid])
+  expect(changedOptions([variant], [mid], [mid])).toEqual([])
+})
+
 it('sends only what the model lists, after a switch from one with Ultracode', () => {
   const chosen = [
     { id: 'effort', value: 'max' },

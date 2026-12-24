@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ModelOption } from '@/types/chat'
 import { Composer } from './Composer'
-import { CYCLE_EFFORT_BINDING } from './reasoning-efforts'
+import { CYCLE_EFFORT_BINDING } from './speed'
 
 const OPUS = 'claude-code::claude-code/claude-opus-5-5'
 const SONNET = 'claude-code::claude-code/claude-sonnet-5-5'
