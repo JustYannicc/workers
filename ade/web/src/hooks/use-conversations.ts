@@ -64,6 +64,7 @@ import { retireChatDraftSeed } from '@/lib/chat-draft-seeds'
 import { summarizeChatTitle } from '@/lib/chat-title'
 import { ringForCompletionEvent } from '@/lib/completion-bell'
 import { claimDraftSend, requestComposerFocus } from '@/lib/composer-insert'
+import { refillComposers } from '@/lib/composer-refills'
 import {
   applyPatchToMetadata,
   buildDetailsPatch,
@@ -3161,6 +3162,7 @@ export function useConversations(
               title: event.title || event.session_id,
               model: null,
               messages: [],
+              announced: true,
               status: event.status,
               serverMetaUpdatedAt: event.created_at,
               serverMetadataUpdatedAt: event.created_at,
@@ -4794,6 +4796,9 @@ export function useConversations(
       back to back and must land in ONE `set-draft` that empties both. */
   const queueDraftSave = useCallback(
     (id: string, patch: { text?: string; attachmentIds?: string[] }) => {
+      const known = conversationsRef.current.find((c) => c.id === id)
+      // It would replace the draft in the record, which nobody has seen yet.
+      if (known?.announced) return
       const pending = pendingDraftRef.current
       if (pending && pending.id !== id) flushDraft()
       const carried = pending?.id === id ? pending : undefined
@@ -4801,7 +4806,7 @@ export function useConversations(
         patch.text ??
         carried?.text ??
         draftTextsRef.current.get(id) ??
-        conversationsRef.current.find((c) => c.id === id)?.draftText ??
+        known?.draftText ??
         ''
       const attachmentIds = patch.attachmentIds ?? carried?.attachmentIds
       pendingDraftRef.current = {
@@ -4949,6 +4954,25 @@ export function useConversations(
     },
     [],
   )
+
+  /* The record of a chat that was only announced is there: the draft it was
+     created with goes ahead of what was typed meanwhile, which is saved now. */
+  const announcedRef = useRef<ReadonlySet<string>>(new Set())
+  useEffect(() => {
+    const before = announcedRef.current
+    announcedRef.current = new Set(
+      conversations.filter((c) => c.announced).map((c) => c.id),
+    )
+    for (const { id, announced, draftText } of conversations) {
+      if (announced || !before.has(id)) continue
+      const typed = draftTextsRef.current.get(id)
+      if (typed !== undefined)
+        setDraftText(id, [draftText, typed].filter(Boolean).join('\n\n'))
+      const files = draftAttachmentsRef.current.get(id)
+      if (files) setDraftAttachments(id, files)
+      if (draftText) refillComposers(id)
+    }
+  }, [conversations, setDraftText, setDraftAttachments])
 
   /* A hidden tab may be a refresh in progress — flush the pending save so
      the debounce window doesn't swallow the last keystrokes. */

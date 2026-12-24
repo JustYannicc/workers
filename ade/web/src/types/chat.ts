@@ -833,6 +833,11 @@ export interface Conversation {
   /** Local-only until the first send creates the session server-side. */
   draft?: boolean
   /**
+   * Known only from the event that it was created: its record, and the draft
+   * it may have been created with (a fork's words), is still being read.
+   */
+  announced?: boolean
+  /**
    * Unsent composer input restored from `SessionMeta.draft` (persisted via
    * `session::set-draft`, so a page refresh doesn't lose what was typed).
    * Distinct from `draft` above, which marks a not-yet-created session.

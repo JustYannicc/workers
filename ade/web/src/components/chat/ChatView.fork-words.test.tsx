@@ -50,7 +50,6 @@ const chat = (id: string): Conversation => ({
   started: true,
   hydrated: true,
   status: 'idle',
-  draftText: stored.get(id),
   messages: replies.map((reply, at) => ({
     id: reply,
     role: 'assistant',
@@ -64,8 +63,6 @@ const chat = (id: string): Conversation => ({
 let root: Root
 let host: HTMLDivElement
 let drafts: Map<string, string>
-/** The drafts in the chats' records. */
-let stored: Map<string, string>
 let replies: string[]
 let files: Map<string, Attachment[]>
 let said: Message[]
@@ -81,7 +78,6 @@ beforeEach(() => {
   sessionStorage.clear()
   forgetForksForTests()
   drafts = new Map()
-  stored = new Map()
   replies = ['e1']
   files = new Map()
   said = []
@@ -111,8 +107,7 @@ beforeEach(() => {
       installing: false,
       error: null,
     },
-    getDraftText: (id: string) =>
-      drafts.has(id) ? drafts.get(id) || undefined : stored.get(id),
+    getDraftText: (id: string) => drafts.get(id),
     setDraftText: (id: string, text: string) => drafts.set(id, text),
     getDraftAttachments: (id: string) => files.get(id),
     setDraftAttachments: (id: string, list: Attachment[]) =>
@@ -137,27 +132,28 @@ const settle = () =>
   act(async () => {
     await new Promise((resolve) => setTimeout(resolve, 30))
   })
-async function open(id = 'main') {
+function view(id: string) {
   const noop = vi.fn()
-  await act(async () =>
-    root.render(
-      <TooltipProvider>
-        <ChatView
-          key={id}
-          conversation={chat(id)}
-          backend={realBackend}
-          modelOptions={[{ id: MODEL, label: 'Astra' }]}
-          catalogLoading={false}
-          onUpdateModel={noop}
-          onUpdateThinkingLevel={noop}
-          onUpdateWorkingDir={noop}
-          onAppendMessage={(_id, message) => said.push(message)}
-          onPatchMessage={noop}
-          onCompactConversation={noop}
-        />
-      </TooltipProvider>,
-    ),
+  return (
+    <TooltipProvider>
+      <ChatView
+        key={id}
+        conversation={chat(id)}
+        backend={realBackend}
+        modelOptions={[{ id: MODEL, label: 'Astra' }]}
+        catalogLoading={false}
+        onUpdateModel={noop}
+        onUpdateThinkingLevel={noop}
+        onUpdateWorkingDir={noop}
+        onAppendMessage={(_id, message) => said.push(message)}
+        onPatchMessage={noop}
+        onCompactConversation={noop}
+      />
+    </TooltipProvider>
   )
+}
+async function open(id = 'main') {
+  await act(async () => root.render(view(id)))
   await settle()
 }
 const editor = () =>
@@ -294,6 +290,26 @@ describe('the words behind /fork', () => {
     expect(editor()).toBe('/fork try it')
   })
 
+  // Prevents: words that nobody sees again while a list can't be read.
+  it('are put back when what the engine can never gets known', async () => {
+    await open()
+    await fork('try it')
+    await reload()
+    forgetForksForTests()
+    setChatCapabilitiesForTests({ loaded: false })
+    vi.useFakeTimers()
+    try {
+      await act(async () => root.render(view('main')))
+      await act(async () => vi.advanceTimersByTimeAsync(4_000))
+      expect(editor()).toBe('')
+      await act(async () => vi.advanceTimersByTimeAsync(2_000))
+      expect(editor()).toBe('/fork try it')
+      expect(forks).toHaveLength(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('mean a new copy at a later reply, and the same one at the same', async () => {
     const key = (at: number) => forks[at].request.idempotency_key
     await open()
@@ -306,22 +322,5 @@ describe('the words behind /fork', () => {
     await open()
     await send()
     expect(key(2)).not.toBe(key(0))
-  })
-})
-
-describe('a copy opened while it is made', () => {
-  // Prevents: a first letter that replaces the words in the copy.
-  it('shows its words once its record is read, and keeps what was typed', async () => {
-    await open('copy')
-    expect(editor()).toBe('')
-    stored.set('copy', 'try it')
-    await open('copy')
-    expect(editor()).toBe('try it')
-
-    await open('typed')
-    await write('mine')
-    stored.set('typed', 'try it')
-    await open('typed')
-    expect(editor()).toBe('mine')
   })
 })

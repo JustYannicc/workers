@@ -131,6 +131,7 @@ import { useChatCapabilities } from '@/lib/chat-capabilities'
 import { handoffMessage, summarizeForHandoff } from '@/lib/chat-handoff'
 import { ACCOUNT_ROW_LABEL, globalRefusal } from '@/lib/claude-accounts-words'
 import { claimDraftSend, requestComposerFocus } from '@/lib/composer-insert'
+import { onComposerRefill, refillComposers } from '@/lib/composer-refills'
 import {
   chatAccountResolution,
   lockedAccountOf,
@@ -523,12 +524,6 @@ const unsureCopies = new Map<
   string,
   QueuedRow & { attachments: Attachment[] }
 >()
-
-/**
- * Remount the composers of each chat's open views, also for a draft that a
- * view that is gone put back.
- */
-const composerRefills = new Map<string, Set<() => void>>()
 
 /** Coordinate a conversation's composer, transcript and file navigation using its own workspace. */
 export function ChatView({
@@ -1288,12 +1283,7 @@ export function ChatView({
       })
       setComposerGeneration((generation) => generation + 1)
     }
-    const refills = composerRefills.get(conversation.id) ?? new Set()
-    composerRefills.set(conversation.id, refills.add(refill))
-    return () => {
-      refills.delete(refill)
-      if (refills.size === 0) composerRefills.delete(conversation.id)
-    }
+    return onComposerRefill(conversation.id, refill)
   }, [conversation.id])
   // Answers waiting until the chat can send (`Composer`). One that still
   // waits when the chat closes stays in its draft.
@@ -1311,11 +1301,7 @@ export function ChatView({
       )
       // Another view of the chat shows it too, or its next letter would save
       // over it. One that opens in this same moment is there a turn later.
-      queueMicrotask(() => {
-        for (const refill of composerRefills.get(conversation.id) ?? []) {
-          refill()
-        }
-      })
+      queueMicrotask(() => refillComposers(conversation.id))
     },
     [conversation.id],
   )
@@ -2615,18 +2601,8 @@ export function ChatView({
   const composerInitialText = conversationsCtx
     ? conversationsCtx.getDraftText(conversation.id)
     : conversation.draftText
-  // A chat opened before its record was read (a copy still being made): the
-  // draft in it arrives late, and is shown while nothing was written here.
-  const emptyComposer = useRef(!composerInitialText)
-  useEffect(() => {
-    if (!conversation.draftText || !emptyComposer.current) return
-    emptyComposer.current = false
-    if (composerInitialText !== conversation.draftText) return
-    for (const refill of composerRefills.get(conversation.id) ?? []) refill()
-  }, [conversation.id, conversation.draftText, composerInitialText])
   const handleComposerTextChange = useCallback(
     (text: string) => {
-      emptyComposer.current = false
       conversationsCtx?.setDraftText(conversation.id, text)
     },
     [conversationsCtx, conversation.id],
@@ -2724,29 +2700,31 @@ export function ChatView({
       putBack(conversation.id, [copy])
       // At once: a key pressed before the composer is replaced would save
       // the old one's text over what was just put back.
-      flushSync(() => {
-        for (const refill of composerRefills.get(conversation.id) ?? []) {
-          refill()
-        }
-      })
+      flushSync(() => refillComposers(conversation.id))
       return copy
     },
     [conversationsCtx, putBack, conversation.id],
   )
   // A `/fork` this page was reloaded under is asked for again, which answers
   // the copy that was made meanwhile; without one its words are back here.
-  const canAskAgain = conversation.hydrated !== false && forksKnown
+  const finishLeftForkRef = useRef(async () => {})
+  finishLeftForkRef.current = async () => {
+    const left = takeLeftFork(conversation.id)
+    if (!left) return
+    const { words, reply, askAgain } = left
+    if (askAgain && forksHere && (await forkFromHere(words, reply))) return
+    restoreDraft({ text: `/fork ${words}`, attachments: [] })
+  }
+  const draftKnown = conversation.hydrated !== false
+  // biome-ignore lint/correctness/useExhaustiveDependencies: another chat starts over
   useEffect(() => {
-    if (!canAskAgain) return
-    // Not in the effect itself: the composer is replaced at once.
-    const timer = setTimeout(async () => {
-      const left = takeLeftFork(conversation.id)
-      if (!left) return
-      if (left.askAgain && (await forkFromHere(left.words, left.reply))) return
-      restoreDraft({ text: `/fork ${left.words}`, attachments: [] })
-    }, 0)
+    if (!draftKnown) return
+    // Never in the effect itself: the composer is replaced at once. And no
+    // longer than this for a list of agents that can't be read.
+    const wait = forksKnown ? 0 : 5_000
+    const timer = setTimeout(() => void finishLeftForkRef.current(), wait)
     return () => clearTimeout(timer)
-  }, [conversation.id, canAskAgain, forkFromHere, restoreDraft])
+  }, [conversation.id, draftKnown, forksKnown])
   // An engine side chat sends no model or option: the harness runs it on
   // its lock (chat-projects §2.2), and refuses a different value.
   const sideLocked = Boolean(side?.locked)
