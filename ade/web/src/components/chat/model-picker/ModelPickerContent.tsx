@@ -4,7 +4,7 @@
  * Taken from T3 Code (https://github.com/pingdotgg/t3code, commit 72387102edd),
  * MIT License, Copyright (c) 2026 T3 Tools Inc.; see ade/NOTICE.
  */
-import { type CSSProperties, useRef, useState } from 'react'
+import { type CSSProperties, useLayoutEffect, useRef, useState } from 'react'
 import { LiveRegion } from '@/components/ui/LiveRegion'
 import { useLiveAnnouncer } from '@/hooks/use-live-announcer'
 import { cn } from '@/lib/utils'
@@ -78,6 +78,11 @@ export function ModelPickerContent(props: ModelPickerContentProps) {
   } = props
   const active = { instanceId: activeInstanceId, model: props.model }
   const [searchQuery, setSearchQuery] = useState('')
+  // As if typed, before it is painted: that also marks the first match.
+  const { initialQuery } = props
+  useLayoutEffect(() => {
+    if (initialQuery) setSearchQuery(initialQuery)
+  }, [initialQuery])
   const [searchHeight, setSearchHeight] = useState(0)
   const modelListRef = useRef<ModelPickerListHandle | null>(null)
   const pickerContentRef = useRef<HTMLDivElement>(null)
@@ -310,6 +315,7 @@ export function ModelPickerContent(props: ModelPickerContentProps) {
   const onSearchKeyDown = pickerSearchKeys({
     query: searchQuery,
     highlighted: highlightedRef,
+    firstMatch: isSearching ? (rows.keys[0] ?? null) : null,
     activeModelKey,
     onActivate: activate,
     onClose: onRequestClose,

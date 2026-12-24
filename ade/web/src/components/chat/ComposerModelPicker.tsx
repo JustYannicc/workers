@@ -23,6 +23,7 @@ export function ComposerModelPicker({
   loading,
   providers,
   openRequest,
+  openQuery,
   locked,
   fixed,
   onSelect,
@@ -70,6 +71,7 @@ export function ComposerModelPicker({
       switching={switching}
       pausedReason={pausedReason}
       openRequest={openRequest}
+      openQuery={openQuery}
       thinkingLevel={thinkingLevel}
       onChange={onSelect}
       onThinkingLevelChange={onThinkingLevelChange}

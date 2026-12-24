@@ -222,6 +222,8 @@ interface ComposerProps {
   catalogLoading?: boolean
   /** Increment to open the visible model picker from an external CTA. */
   modelPickerOpenRequest?: number
+  /** What the picker then searches for (`/model opus`). */
+  modelPickerOpenQuery?: string
   /** The model can't be changed now: a switch or the first read is under way. */
   modelLocked?: boolean
   /**
@@ -536,6 +538,7 @@ export function Composer({
   modelOptions,
   catalogLoading,
   modelPickerOpenRequest,
+  modelPickerOpenQuery,
   modelLocked,
   lockedModel,
   permissionMode,
@@ -1391,6 +1394,7 @@ export function Composer({
       loading={catalogLoading}
       providers={modelProviders}
       openRequest={modelPickerOpenRequest}
+      openQuery={modelPickerOpenQuery}
       locked={!!modelLocked}
       fixed={lockedModel}
       onSelect={onModelChange}

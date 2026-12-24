@@ -48,6 +48,7 @@ export function lexicalComposerProps(host: ComposerHost): MappedProps {
     catalogLoading: models.loading,
     modelProviders: models.providers,
     modelPickerOpenRequest: models.openRequest,
+    modelPickerOpenQuery: models.openQuery,
     modelLocked: models.locked,
     lockedModel: models.fixed,
     onModelChange: models.onSelect,

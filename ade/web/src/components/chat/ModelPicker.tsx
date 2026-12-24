@@ -35,6 +35,8 @@ export interface ModelPickerProps extends PickerBridgeInput {
   pausedReason?: string | null
   /** Incremented by a parent CTA to open this picker when its trigger is visible. */
   openRequest?: number
+  /** What such an opening searches for; empty shows the list. */
+  openQuery?: string
   disabled?: boolean
   showRefresh?: boolean
   /** Copy shown when models exist but this optional field has no selection. */
@@ -54,6 +56,7 @@ export interface ModelPickerProps extends PickerBridgeInput {
 export function ModelPicker({
   pausedReason = null,
   openRequest,
+  openQuery = '',
   disabled = false,
   showRefresh = true,
   placeholder = 'Choose model',
@@ -65,6 +68,8 @@ export function ModelPicker({
   const { value, options, loading = false, automatic, choice } = input
   const ctx = useConversationsCtxOptional()
   const [open, setOpen] = useState(false)
+  /** The words of the request it was opened by; none when opened by hand. */
+  const [asked, setAsked] = useState({ query: '', at: 0 })
   const anchorRef = useRef<HTMLSpanElement>(null)
   const pickerDisabled = disabled || (loading && !choice)
   const lockedReason = input.lockedReason ?? pausedReason
@@ -77,9 +82,12 @@ export function ModelPicker({
     if (next) choice?.onOpen()
     setOpen(next)
   }
-  const openPicker = useRef(changeOpen)
+  const openPicker = useRef(() => {})
   useEffect(() => {
-    openPicker.current = changeOpen
+    openPicker.current = () => {
+      setAsked(({ at }) => ({ query: openQuery.trim(), at: at + 1 }))
+      changeOpen(true)
+    }
   })
   const consumedOpenRequest = useRef(openRequest)
   useEffect(() => {
@@ -91,7 +99,7 @@ export function ModelPicker({
     consumedOpenRequest.current = openRequest
     if (pickerDisabled || anchorRef.current?.getClientRects().length === 0)
       return
-    openPicker.current(true)
+    openPicker.current()
   }, [openRequest, pickerDisabled])
   useEffect(() => {
     if (pickerDisabled) setOpen(false)
@@ -142,7 +150,12 @@ export function ModelPicker({
       <ProviderModelPicker
         {...picker}
         open={open}
-        onOpenChange={changeOpen}
+        onOpenChange={(next) => {
+          setAsked(({ at }) => ({ query: '', at }))
+          changeOpen(next)
+        }}
+        initialQuery={asked.query}
+        openedAt={asked.at}
         disabled={pickerDisabled}
         lockedReason={lockedReason}
         triggerLabel={triggerLabel}

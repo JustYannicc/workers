@@ -294,6 +294,23 @@ test('the popup stays beside a button that gets narrower', async ({ page }) => {
   }
 })
 
+test('opened on some words it marks the first match, and Enter takes it', async ({
+  page,
+}) => {
+  await openPage(page, '?at=right&ask=cobalt%20model%202')
+  await expect(page.getByPlaceholder(SEARCH)).toHaveValue('cobalt model 2')
+  await expect(page.getByPlaceholder(SEARCH)).toBeFocused()
+  await expect(option(page, 'cobalt::model-2')).toHaveAttribute(
+    'data-highlighted',
+    '',
+  )
+  await page.keyboard.press('Enter')
+  await expect(page.locator(TRIGGER)).toHaveAttribute(
+    'aria-label',
+    /Cobalt model 2,/i,
+  )
+})
+
 const SHEET = '[role="dialog"]'
 
 test('the phone sheet keeps its box, and adding a provider comes back', async ({

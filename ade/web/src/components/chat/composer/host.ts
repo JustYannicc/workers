@@ -115,6 +115,8 @@ export interface ComposerModelsHost {
   providers?: ProviderListEntry[]
   /** Increment to open the picker from elsewhere. */
   openRequest?: number
+  /** What the picker then searches for; empty shows its list. */
+  openQuery?: string
   /** The model cannot be changed, on top of a running turn's lock. */
   locked: boolean
   /** A side chat's lock: the label shown instead of the picker, and why. */

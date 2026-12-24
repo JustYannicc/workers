@@ -14,6 +14,8 @@ export function pickerSearchKeys(input: {
   query: string
   /** The row the arrows or the search are on; none right after opening. */
   highlighted: RefObject<string | null>
+  /** The first row of a search, for Enter when nothing is highlighted yet. */
+  firstMatch: string | null
   activeModelKey: string | null
   onActivate: (key: string, additive: boolean) => void
   onClose: (() => void) | undefined
@@ -52,7 +54,7 @@ export function pickerSearchKeys(input: {
       input.onClose?.()
       return
     }
-    const highlighted = input.highlighted.current
+    const highlighted = input.highlighted.current ?? input.firstMatch
     if (
       input.onFocusEffort &&
       event.key === 'ArrowRight' &&

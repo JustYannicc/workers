@@ -50,6 +50,8 @@ export interface ProviderModelPickerProps
   triggerSuffix?: ReactNode
   /** Names the suffix for the tooltip and screen readers. */
   triggerDetail?: string | null
+  /** Another number starts the list afresh, on `initialQuery`. */
+  openedAt?: number
   /** Why the model is set for this chat; the picker still opens to look. */
   lockedReason?: string | null
 }
@@ -64,6 +66,7 @@ export function ProviderModelPicker({
   triggerLabel,
   triggerSuffix,
   triggerDetail,
+  openedAt = 0,
   lockedReason,
   ...picker
 }: ProviderModelPickerProps) {
@@ -181,7 +184,7 @@ export function ProviderModelPicker({
         className="w-auto max-sm:w-[calc(100vw-1.5rem)]"
       >
         <DockedModelPicker
-          key={visit}
+          key={`${visit}/${openedAt}`}
           {...picker}
           {...closing}
           searchInputRef={searchInputRef}

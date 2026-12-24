@@ -307,6 +307,61 @@ describe('the automatic choice', () => {
   })
 })
 
+describe('opened by a request', () => {
+  beforeEach(() => {
+    // jsdom lays nothing out, and a picker the CSS hides doesn't open.
+    vi.spyOn(Element.prototype, 'getClientRects').mockReturnValue([
+      {},
+    ] as unknown as DOMRectList)
+  })
+  afterEach(() => vi.restoreAllMocks())
+  const search = () => get('[role="dialog"] input') as HTMLInputElement
+  const enter = () =>
+    act(async () => {
+      search().dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      )
+    })
+
+  it('searches for its words, and takes the first match on Enter', async () => {
+    await render({ openRequest: 0 })
+    await render({ openRequest: 1, openQuery: 'opus' })
+    expect(search().value).toBe('opus')
+    expect(rows()).toEqual([OPUS.id])
+    // Another one while it is open starts over.
+    await render({ openRequest: 2, openQuery: 'sol' })
+    expect(search().value).toBe('sol')
+    await enter()
+    expect(onChange).toHaveBeenCalledWith(SOL.id, 'default')
+  })
+
+  it('opens on the list without words, and says when nothing matches', async () => {
+    await render({ openRequest: 0 })
+    await render({ openRequest: 1, openQuery: 'no such model' })
+    expect(document.body.textContent).toContain('No models found')
+    await render({ openRequest: 2 })
+    expect(search().value).toBe('')
+    expect(rows()).toHaveLength(OPTIONS.length)
+  })
+
+  it('forgets the words for the next opening by hand', async () => {
+    await render({ openRequest: 0 })
+    await render({ openRequest: 1, openQuery: 'opus' })
+    await act(async () => trigger().click())
+    await act(async () => trigger().click())
+    expect(search().value).toBe('')
+  })
+
+  it('opens to look while a turn runs', async () => {
+    const pausedReason = 'Wait for the current turn to finish.'
+    await render({ openRequest: 0, pausedReason })
+    await render({ openRequest: 1, openQuery: 'sol', pausedReason })
+    await enter()
+    expect(onChange).not.toHaveBeenCalled()
+    expect(get('[role="note"]').textContent).toContain(pausedReason)
+  })
+})
+
 describe('hidden models', () => {
   it('are not listed, but the chat’s own stays', async () => {
     setModelsHidden('iii', [LUNA.id, SOL.id], true)

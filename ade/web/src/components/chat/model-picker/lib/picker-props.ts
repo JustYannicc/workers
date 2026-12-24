@@ -28,6 +28,8 @@ export interface ModelPickerContentProps {
   onRequestClose?: () => void
   onOpenProviderSetup?: (instanceId: ProviderInstanceId) => void
   onInstanceModelChange: (instanceId: ProviderInstanceId, model: string) => void
+  /** What the search starts with, for a picker opened on some words. */
+  initialQuery?: string
   /** The owning popup moves focus here when it opens (its `initialFocus`). */
   searchInputRef: RefObject<HTMLInputElement | null>
   /** Sits beside an effort column: fills the shared row, and stacks above it on narrow screens. */

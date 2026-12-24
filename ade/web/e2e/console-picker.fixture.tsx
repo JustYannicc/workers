@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { ChatSettingsSheet } from '../src/components/chat/ChatSettingsSheet'
 import { ModelPicker } from '../src/components/chat/ModelPicker'
 import type { ModelOption, SpeedLevel, ThinkingLevel } from '../src/types/chat'
@@ -52,6 +52,12 @@ export function ConsolePicker({ at }: { at: string }) {
   const [value, setValue] = useState('acme::model-1')
   const [effort, setEffort] = useState<ThinkingLevel>('medium')
   const [speed, setSpeed] = useState<SpeedLevel>('standard')
+  // `ask` opens the picker on those words, as a command in the chat does.
+  const ask = new URLSearchParams(window.location.search).get('ask')
+  const [openRequest, setOpenRequest] = useState(0)
+  useEffect(() => {
+    if (ask !== null) setOpenRequest(1)
+  }, [ask])
   if (at === 'sheet') {
     return (
       <ChatSettingsSheet
@@ -81,6 +87,8 @@ export function ConsolePicker({ at }: { at: string }) {
         speed={speed}
         onSpeedChange={setSpeed}
         showRefresh={false}
+        openRequest={openRequest}
+        openQuery={ask ?? undefined}
         triggerAppearance={at === 'wide' ? 'default' : 'subtle'}
         className={at === 'wide' ? 'w-full' : undefined}
       />
