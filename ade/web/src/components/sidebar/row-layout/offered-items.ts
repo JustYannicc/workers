@@ -12,15 +12,12 @@ import {
 
 /**
  * Items a layout can name and the list has nothing to show for yet. It knows a
- * chat's folder, and would have to ask git about each one for its branch; the
- * badges of linked pull requests and issues come with the list's own.
+ * chat's folder, and would have to ask git about each one for its branch.
  */
 const NOT_OFFERED: ReadonlySet<SidebarRowItemId> = new Set([
   'environment',
   'branch',
   'terminals',
-  'pullRequest',
-  'issues',
 ])
 
 const isOffered = (token: SidebarRowToken) => !NOT_OFFERED.has(token.id)

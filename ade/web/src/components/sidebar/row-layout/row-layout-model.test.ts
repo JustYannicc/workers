@@ -28,7 +28,13 @@ const ids = (layout: SidebarRowLayout, line: SidebarRowLine) =>
 describe('items that are not offered', () => {
   it('are left out of what the editor shows', () => {
     const shown = offeredSidebarRowLayout(DEFAULT_SIDEBAR_ROW_LAYOUT)
-    expect(ids(shown, 'bottom')).toEqual(['spacer', 'subagents', 'agents'])
+    expect(ids(shown, 'bottom')).toEqual([
+      'spacer',
+      'subagents',
+      'pullRequest',
+      'issues',
+      'agents',
+    ])
   })
 
   it('stay in the layout, where they were, when something moves around them', () => {

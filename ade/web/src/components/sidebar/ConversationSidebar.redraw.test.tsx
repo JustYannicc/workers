@@ -23,6 +23,7 @@ vi.mock('./thread-row/SidebarThreadRow', async (original) => {
 })
 
 import { ConversationSidebar } from './ConversationSidebar'
+import { conversationBadges } from './conversation-badges'
 
 const chat = (id: string, extra: Partial<Conversation> = {}): Conversation => ({
   id,
@@ -56,6 +57,7 @@ const render = (
           onSaveDetails={async () => {}}
           onDiscardDraft={() => {}}
           onDropFiles={() => {}}
+          badgesOf={conversationBadges}
         />
       </TooltipProvider>,
     ),
@@ -94,6 +96,27 @@ it('draws only the row of the chat that changed', () => {
     ...others.slice(1),
   ])
   expect(new Set(drawn)).toEqual(new Set(['streaming', 'helper']))
+})
+
+it('draws only the row of the chat whose links changed', () => {
+  const linked = (id: string, ...numbers: number[]) =>
+    chat(id, {
+      sessionMetadata: {
+        linked_items: numbers.map((number) => ({
+          id: `issue:acme.example/shop#${number}`,
+          kind: 'issue',
+          key: String(number),
+        })),
+      },
+    })
+  const [first, second] = [linked('chat-a', 1), linked('chat-b', 2)]
+  render([first, second, ...chats])
+  const badges = () =>
+    [...host.querySelectorAll('[data-linked-badge]')].map((b) => b.textContent)
+  expect(badges()).toEqual(['1', '2'])
+  render([linked('chat-a', 1, 3), second, ...chats])
+  expect(drawn).toEqual(['chat-a'])
+  expect(badges()).toEqual(['+2', '2'])
 })
 
 it('leaves the rows alone that wait on the reader or an observer', () => {

@@ -10,15 +10,24 @@ import {
   TooltipTrigger,
 } from '@/components/shadcn/tooltip'
 import type { LinkedItem, LinkedItemCategory } from '@/lib/linked-items'
-import type { Conversation } from '@/types/chat'
-import { LinkedItemBadges, linkedItemBadges } from './LinkedItemBadges'
+import { conversationBadges } from './conversation-badges'
+import { linkedItemBadges } from './LinkedItemBadges'
 import {
   overallIssueState,
   overallState,
   previewChains,
   pullRequestChains,
 } from './linked-item-badge'
-import { useLinkedItems } from './use-linked-items'
+
+function LinkedItemBadges({ items }: { items: LinkedItem[] }) {
+  const { pullRequests, issues } = linkedItemBadges(items)
+  return (
+    <>
+      {pullRequests}
+      {issues}
+    </>
+  )
+}
 
 function pr(
   number: number,
@@ -130,17 +139,6 @@ describe('the pull request badge', () => {
     expect(badge.label).toBe(
       'PR #23, open: Change 23, and 3 more linked; overall open',
     )
-  })
-
-  it('counts an item named twice once', () => {
-    expect(
-      badges([pr(1, 'open'), pr(1, 'open'), issue('A-1'), issue('A-1')]).map(
-        (badge) => [badge.text, badge.icon],
-      ),
-    ).toEqual([
-      ['1', 'git-pull-request'],
-      ['A-1', 'circle-dot'],
-    ])
   })
 
   it('shows a stack by its own symbol with how many of it are linked', () => {
@@ -351,60 +349,41 @@ describe('previewChains', () => {
   })
 })
 
-describe('useLinkedItems', () => {
-  it('reads the metadata again only when it changes', () => {
-    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
-    const seen: LinkedItem[][] = []
-    function Row(props: Pick<Conversation, 'sessionMetadata' | 'title'>) {
-      seen.push(useLinkedItems({ id: 'c', ...props }))
-      return null
-    }
-    const root = createRoot(document.createElement('div'))
-    const metadata = { linked_items: [pr(1), { id: 'broken' }] }
-    act(() => root.render(<Row title="a" sessionMetadata={metadata} />))
-    act(() => root.render(<Row title="b" sessionMetadata={metadata} />))
-    expect(seen).toHaveLength(2)
-    expect(keys(seen[0])).toEqual(['1'])
-    expect(seen[1]).toBe(seen[0])
+describe('conversationBadges', () => {
+  const read = (linked: unknown[]) =>
+    conversationBadges({ sessionMetadata: { linked_items: linked } })
 
-    const next = { linked_items: [pr(1), pr(2)] }
-    act(() => root.render(<Row title="b" sessionMetadata={next} />))
-    expect(keys(seen[2])).toEqual(['1', '2'])
-    act(() => root.render(<Row title="b" />))
-    expect(seen[3]).toEqual([])
-    act(() => root.unmount())
-    vi.unstubAllGlobals()
+  it('reads the metadata again only when it is another', () => {
+    const sessionMetadata = { linked_items: [pr(1), { id: 'broken' }] }
+    const badges = conversationBadges({ sessionMetadata })
+    expect(badges?.label).toBe('PR #1, state unknown: Change 1')
+    expect(conversationBadges({ sessionMetadata })).toBe(badges)
+    expect(read([pr(1), pr(2)])?.label).toContain('and 1 more linked')
   })
-})
 
-describe('useLinkedItems for a row below its root', () => {
-  it('reads the root’s links when it is given the list, else its own', () => {
-    const chat = (id: string, extra: Partial<Conversation>): Conversation => ({
-      id,
-      title: id,
-      model: null,
-      messages: [],
-      createdAt: 1,
-      updatedAt: 1,
-      ...extra,
-    })
-    const root = chat('root', { sessionMetadata: { linked_items: [pr(1)] } })
-    const child = chat('child', { parentId: 'root' })
-    const grandchild = chat('grandchild', { parentId: 'child' })
-    const list = [grandchild, child, root]
-    const read = (of: Conversation, among?: Conversation[]) => {
-      let items: LinkedItem[] = []
-      function Row() {
-        items = useLinkedItems(of, among)
-        return null
-      }
-      renderToStaticMarkup(<Row />)
-      return keys(items)
-    }
-    expect(read(grandchild, list)).toEqual(['1'])
-    expect(read(root, list)).toEqual(['1'])
-    expect(read(root)).toEqual(['1'])
-    expect(read(grandchild)).toEqual([])
+  it('has none without links, from an engine or a worker that knows none', () => {
+    expect(conversationBadges({})).toBeUndefined()
+    expect(conversationBadges({ sessionMetadata: {} })).toBeUndefined()
+    expect(read([])).toBeUndefined()
+    expect(read([{ id: 'broken' }])).toBeUndefined()
+  })
+
+  it('counts an item named twice once', () => {
+    expect(read([pr(1), pr(1)])?.label).toBe('PR #1, state unknown: Change 1')
+  })
+
+  it('has a list for the hover card only with a pull request in it', () => {
+    expect(read([issue('SHOP-7')])?.pullRequestList).toBeUndefined()
+    const box = document.createElement('div')
+    box.innerHTML = renderToStaticMarkup(
+      read([pr(1, 'open', inStack(1)), pr(2, 'open', inStack(2)), issue('A')])
+        ?.pullRequestList,
+    )
+    expect(box.textContent).toBe(
+      'Stack2 of 3 pull requests#1Change 1#2Change 2',
+    )
+    // The pointer never gets to that card, so nothing in it is a link.
+    expect(box.querySelector('a')).toBeNull()
   })
 })
 

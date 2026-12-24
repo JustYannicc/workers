@@ -4,6 +4,7 @@
  * Copyright (c) 2026 T3 Tools Inc.
  */
 import {
+  isDropped,
   type LinkedItem,
   type LinkedItemCategory,
   STATE_LABEL,
@@ -16,15 +17,6 @@ export const LINKED_ITEMS_PREVIEW_LIMIT = 8
 /** The service's own word for the state, else ours; nothing when unknown. */
 export function stateLabel(item: LinkedItem): string | undefined {
   return item.state && (item.state.name ?? STATE_LABEL[item.state.category])
-}
-
-/**
- * The items without repeats: the first of each id stays. Anybody can write a
- * session's metadata, and one pull request named twice is not two.
- */
-export function distinctItems(items: readonly LinkedItem[]): LinkedItem[] {
-  const seen = new Set<string>()
-  return items.filter((item) => !seen.has(item.id) && seen.add(item.id))
 }
 
 /** One pull request, or the linked ones of a stack, lowest first. */
@@ -117,13 +109,8 @@ export function overallState(
 /** An issue's state; `dropped` is one closed without the work being done. */
 export type IssueState = LinkedItemCategory | 'dropped'
 
-/* What `github::linked-items::read` names a closed issue that was not
-   finished; one that was has no name of its own. */
-const DROPPED = /^(not planned|duplicate)$/i
-
 export function issueState(item: LinkedItem): IssueState | undefined {
-  const { category, name = '' } = item.state ?? {}
-  return category === 'closed' && DROPPED.test(name) ? 'dropped' : category
+  return isDropped(item) ? 'dropped' : item.state?.category
 }
 
 /**

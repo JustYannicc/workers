@@ -418,6 +418,7 @@ export function ConversationRow({
             [
               status ? spokenRowStatus(status, activityLabel) : null,
               project && !view.underProject ? `in ${project.name}` : null,
+              view.badges?.label || null,
               unsentText ? `not sent: ${unsentText}` : null,
               handedOffFrom.length > 0
                 ? `handed off from ${handedOffFrom

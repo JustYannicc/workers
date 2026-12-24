@@ -79,9 +79,12 @@ function LinkedItemRow({
   item,
   look: { Icon, tone },
   withPlace = false,
+  links = true,
 }: {
   item: LinkedItem
   look: Look
+  /** The hover card only names them: the pointer never gets to it. */
+  links?: boolean
   /** Says under the title which service it is on, and where there. */
   withPlace?: boolean
 }) {
@@ -119,10 +122,13 @@ function LinkedItemRow({
       </span>
     </>
   )
-  const className = 'flex min-w-0 items-center gap-2 rounded-sm px-1 py-1'
+  const className = cn(
+    'flex min-w-0 items-center gap-2',
+    links && 'rounded-sm px-1 py-1 pointer-coarse:min-h-11',
+  )
   return (
     <li data-linked-item={item.id}>
-      {item.url ? (
+      {links && item.url ? (
         <a
           href={item.url}
           target="_blank"
@@ -150,9 +156,20 @@ function Overflow({ hidden }: { hidden: number }) {
 }
 
 /** "Stack 3 pull requests", or "Stack 2 of 3 …" when not all are linked. */
-function StackHeading({ chain }: { chain: PullRequestChain }) {
+function StackHeading({
+  chain,
+  className,
+}: {
+  chain: PullRequestChain
+  className?: string
+}) {
   return (
-    <div className="flex min-w-0 items-center gap-2 px-1 text-ink-faint">
+    <div
+      className={cn(
+        'flex min-w-0 items-center gap-2 text-ink-faint',
+        className,
+      )}
+    >
       <Layers aria-hidden className="size-4 shrink-0" />
       <span className="shrink-0 text-ink">Stack</span>
       <span className="min-w-0 truncate">
@@ -165,8 +182,10 @@ function StackHeading({ chain }: { chain: PullRequestChain }) {
 
 export function PullRequestList({
   chains,
+  links = true,
 }: {
   chains: readonly PullRequestChain[]
+  links?: boolean
 }) {
   const { shown, hidden } = previewChains(chains)
   const row = (item: LinkedItem) => (
@@ -176,11 +195,14 @@ export function PullRequestList({
       look={pullRequestLook(item.state?.category)}
       // On GitHub the number says enough, as in the Context panel.
       withPlace={item.provider !== 'github'}
+      links={links}
     />
   )
+  // Links have a padding of their own, which the stack's heading lines up with.
+  const gap = links ? 'gap-1' : 'gap-1.5'
   return (
     <>
-      <ul className="flex flex-col gap-1">
+      <ul className={cn('flex flex-col', gap)}>
         {shown.map((chain) =>
           chain.stackSize === 0 ? (
             chain.items.map(row)
@@ -188,10 +210,18 @@ export function PullRequestList({
             <li
               key={chain.key}
               data-linked-stack=""
-              className="rounded-md py-0.5 outline outline-border"
+              className={cn(
+                'rounded-md outline outline-border',
+                links ? 'py-0.5' : '-mx-1.5 px-1.5 py-1',
+              )}
             >
-              <StackHeading chain={chain} />
-              <ul className="mt-1 flex flex-col gap-1">
+              <StackHeading
+                chain={chain}
+                className={links ? 'px-1' : undefined}
+              />
+              <ul
+                className={cn('flex flex-col', links ? 'mt-1' : 'mt-1.5', gap)}
+              >
                 {chain.items.map(row)}
               </ul>
             </li>

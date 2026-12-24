@@ -209,6 +209,8 @@ export interface ConversationBadges {
   issues?: ReactNode
   /** The pull requests by name, for the foot of the hover card. */
   pullRequestList?: ReactNode
+  /** The badges in words, for the row's description. */
+  label?: string
 }
 
 /** What the list knows about all its rows. */

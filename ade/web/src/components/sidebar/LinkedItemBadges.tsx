@@ -18,6 +18,7 @@ import {
 import { Pressable } from '@/components/ui/Pressable'
 import { isPullRequest, type LinkedItem } from '@/lib/linked-items'
 import { cn } from '@/lib/utils'
+import type { ConversationBadges } from './conversation-thread'
 import {
   IssueList,
   issueLook,
@@ -26,7 +27,6 @@ import {
   pullRequestLook,
 } from './LinkedItemLists'
 import {
-  distinctItems,
   issueBadge,
   type LinkBadge,
   pullRequestBadge,
@@ -97,6 +97,7 @@ function LinkedItemsBadge({
   badge,
   look: { Icon, tone },
   wide = false,
+  sample,
   children,
 }: {
   badge: Pick<LinkBadge, 'text' | 'label' | 'item'>
@@ -104,11 +105,13 @@ function LinkedItemsBadge({
   /** An issue's key takes the room its line has left, before it is cut: it
    *  is what tells neighbouring issues apart. */
   wide?: boolean
+  sample: boolean
   children: ReactNode
 }) {
   const url = badge.item?.url
   const control = {
     'aria-label': badge.label,
+    'data-linked-badge': '',
     onClick: stop,
     onDoubleClick: stop,
     onPointerDown: stop,
@@ -119,6 +122,19 @@ function LinkedItemsBadge({
       <span className={cn('truncate', !wide && 'max-w-16')}>{badge.text}</span>
     </>
   )
+  const className = cn(BADGE, wide ? SIZE.wide : SIZE.capped, tone)
+  if (sample) {
+    return (
+      <span
+        role="img"
+        aria-label={badge.label}
+        data-linked-badge=""
+        className={className}
+      >
+        {face}
+      </span>
+    )
+  }
   if (!url) {
     return (
       <Popover>
@@ -152,7 +168,7 @@ function LinkedItemsBadge({
             rel="noopener noreferrer"
             // A drag that starts here moves the row, not the address.
             draggable={false}
-            className={cn(BADGE, wide ? SIZE.wide : SIZE.capped, tone)}
+            className={className}
             {...control}
           />
         }
@@ -171,30 +187,25 @@ function LinkedItemsBadge({
   )
 }
 
-/** The badges a chat's row places by itself; without one there is none. */
-export interface LinkedItemBadgeNodes {
-  pullRequests?: ReactNode
-  issues?: ReactNode
-}
-
 /**
  * What a chat is linked to, on its row: a badge for the pull requests and one
  * for the issues, tickets and anything else. One item shows its number or
  * key, several show how many, and a stack its own symbol with how many of it
- * are linked.
+ * are linked. A `sample` only shows: it links nowhere and opens nothing.
  */
 export function linkedItemBadges(
   items: readonly LinkedItem[],
-): LinkedItemBadgeNodes {
-  const distinct = distinctItems(items)
-  const pullRequests = distinct.filter(isPullRequest)
-  const issues = distinct.filter((item) => !isPullRequest(item))
+  sample = false,
+): ConversationBadges {
+  const pullRequests = items.filter(isPullRequest)
+  const issues = items.filter((item) => !isPullRequest(item))
   const chains = pullRequestChains(pullRequests)
   const pulls = pullRequestBadge(pullRequests, chains)
   const others = issueBadge(issues)
   return {
     pullRequests: pulls ? (
       <LinkedItemsBadge
+        sample={sample}
         badge={pulls}
         look={{
           ...pullRequestLook(pulls.state),
@@ -205,20 +216,19 @@ export function linkedItemBadges(
       </LinkedItemsBadge>
     ) : undefined,
     issues: others ? (
-      <LinkedItemsBadge badge={others} look={issueLook(others.state)} wide>
+      <LinkedItemsBadge
+        sample={sample}
+        badge={others}
+        look={issueLook(others.state)}
+        wide
+      >
         <IssueList issues={issues} />
       </LinkedItemsBadge>
     ) : undefined,
+    pullRequestList: pulls ? (
+      <PullRequestList chains={chains} links={false} />
+    ) : undefined,
+    label:
+      [pulls?.label, others?.label].filter(Boolean).join(', ') || undefined,
   }
-}
-
-/** Both badges, side by side. */
-export function LinkedItemBadges({ items }: { items: LinkedItem[] }) {
-  const { pullRequests, issues } = linkedItemBadges(items)
-  return (
-    <>
-      {pullRequests}
-      {issues}
-    </>
-  )
 }

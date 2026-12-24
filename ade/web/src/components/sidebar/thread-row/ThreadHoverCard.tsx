@@ -83,7 +83,7 @@ export function ThreadHoverCard({
       </div>
       <div className="grid gap-1.5 text-xs text-ink-faint">{children}</div>
       {footer ? (
-        <div className="border-t border-border/60 pt-2 text-xs text-ink-faint">
+        <div className="border-t border-border/60 pt-2 pl-0.5 text-xs text-ink-faint">
           {footer}
         </div>
       ) : null}
