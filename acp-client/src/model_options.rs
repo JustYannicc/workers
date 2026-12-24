@@ -9,6 +9,7 @@
 //! without it does not reset it either.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -261,7 +262,7 @@ impl Manager {
     /// session lists in the turn's model, `asked` that model where it lists
     /// nothing. Answers what to tell the person.
     pub(crate) async fn take_model_options(
-        &self,
+        self: &Arc<Self>,
         entry: &AgentEntry,
         session_id: &str,
         picks: &Picks,
@@ -347,7 +348,7 @@ impl Manager {
             Err(error) => return Err(error),
         };
         if record.values != values {
-            self.changed(entry, Some(&shared), &record);
+            self.tell_later(entry.clone(), Some(shared), record);
         }
         Ok(notices)
     }
