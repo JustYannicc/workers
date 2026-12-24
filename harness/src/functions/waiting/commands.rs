@@ -228,7 +228,7 @@ fn jobs(
         };
         // Its own Stop asks a server to end; a kill does not.
         let end = match server {
-            Some(server) if server.can_stop && !server.ask_first => End::Server(server.id.clone()),
+            Some(server) if server.can_stop => End::Server(server.id.clone()),
             _ => End::Job {
                 namespace,
                 job_id: job.job_id.clone(),
@@ -245,6 +245,7 @@ fn jobs(
             since_ms: Some(job.started_at_ms),
             session_id: Some(job.session_id).filter(|owner| owner != session_id),
             server_id: server.map(|server| server.id.clone()),
+            ask_first: server.is_some_and(|server| server.ask_first),
             ..Entry::new(id, kind, state, Some(end))
         }
     };
@@ -291,6 +292,7 @@ fn background(
             since_ms: Some(item.started_at_ms),
             until_ms: item.deadline_ms,
             server_id: server.map(|server| server.id.clone()),
+            ask_first: server.is_some_and(|server| server.ask_first),
             ..Entry::new(id, kind, state, Some(end))
         }
     };
@@ -405,8 +407,9 @@ mod tests {
         assert_eq!(entries[3].session_id.as_deref(), Some("ended"));
         assert_eq!(entries[1].session_id, None);
         assert_eq!(entries[1].end, Some(End::Server("42-1:5173".into())));
-        // Its Stop would want a question first; the job's own does not.
-        assert!(matches!(entries[2].end, Some(End::Job { .. })));
+        // iii did not start all that ends with this one: no way round the question.
+        let asks: Vec<bool> = entries.iter().map(|e| e.ask_first).collect();
+        assert_eq!(asks, [false, false, true, false, false]);
         assert_eq!(states(&observers), [("observer:o2", State::Waiting)]);
     }
 

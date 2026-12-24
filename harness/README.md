@@ -3056,7 +3056,7 @@ custom type `observer_fired`.
 list for every client: `{ waiting, now_ms, items, unknown? }`. An item is a sub-agent,
 a command, an observer, a timer or a card that needs a person, a sub-agent's card also
 in the conversation at the top: `{ id, kind, state, title?, since_ms?, until_ms?,
-session_id?, server_id?, can_stop }`. `state` is `waiting` (the agent goes on by itself
+session_id?, server_id?, can_stop, ask_first? }`. `state` is `waiting` (the agent goes on by itself
 after it; `waiting` at the top says whether there is one), `running` (nobody waits for
 it, such as a dev server), `needs_you`, or `stuck` (a minute past its deadline and still
 there). `unknown` names what could not be read, so that a client never takes a failed
@@ -3072,7 +3072,9 @@ unless an observer is on its job's end.
 `title` is the agent's words for the command or the program's name, never the command
 line, which can hold a password. No event says that a command or a
 harness's own sub-agent has ended: read the list every few seconds while it has one. `harness::waiting::stop { session_id, id }`
-(internal) ends one item that says `can_stop`, and answers `{ stopped }`.
+(internal) ends one item that says `can_stop`, and answers `{ stopped }`. One with
+`ask_first` ends something iii did not start as well: the person is asked, and the
+call says `asked: true`, else it is refused (`ask_first`).
 
 While a session is observing, `harness::status` answers `observing: true`,
 and its verbose report lists the active observers that park the turn under

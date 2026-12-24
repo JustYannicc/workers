@@ -107,6 +107,10 @@ pub struct Entry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server_id: Option<String>,
     pub can_stop: bool,
+    /// Something ends with it that iii did not start: the person is asked before
+    /// harness::waiting::stop, which then gets `asked`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ask_first: bool,
     #[serde(skip)]
     #[schemars(skip)]
     end: Option<End>,
@@ -140,6 +144,7 @@ impl Entry {
             session_id: None,
             server_id: None,
             can_stop: end.is_some(),
+            ask_first: false,
             end,
         }
     }
@@ -355,6 +360,10 @@ pub struct WaitingStopRequest {
     pub session_id: String,
     /// The entry's `id`.
     pub id: String,
+    /// The person was asked, and said yes. An entry with `ask_first` is not stopped
+    /// without it.
+    #[serde(default)]
+    pub asked: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -379,6 +388,13 @@ pub async fn stop(
     let Some(entry) = listed.items.into_iter().find(|item| item.id == req.id) else {
         return Ok(WaitingStopResponse { stopped: false });
     };
+    if entry.ask_first && !req.asked {
+        return Err(HarnessError::rejected(
+            "ask_first",
+            "Something ends with it that iii did not start. Ask the person first.",
+            json!({ "id": entry.id }),
+        ));
+    }
     let Some(end) = entry.end else {
         return Err(HarnessError::InvalidRequest(format!(
             "{} cannot be stopped from here",
@@ -411,7 +427,7 @@ pub async fn stop(
             call(namespace, "shell::kill".into(), payload).await?["killed"] == true
         }
         End::Server(id) => {
-            let payload = json!({ "id": id });
+            let payload = json!({ "id": id, "asked": req.asked });
             call(None, "shell::servers::stop".into(), payload).await?["state"] == "stopped"
         }
         End::Background { harness, id } => {
