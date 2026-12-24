@@ -1,6 +1,6 @@
 # iii's tools in every harness
 
-Status: contract, draft 10. Nothing here is built yet.
+Status: contract, draft 11. Built in the pull requests that follow it.
 
 An agent that iii starts (Claude Code, Codex, any ACP agent) gets iii's
 functions as MCP tools, tied to its chat. Its calls pass the same function
@@ -89,6 +89,30 @@ worker's SDK may hand on inside the message: unwrap it.
 The same `call_id` again never runs the function twice, and one that is reused
 with other arguments is refused. A turn that ends or is
 stopped withdraws its waiting calls.
+
+**What a call may name**
+- The gate gets the real function, its real input and the namespace it runs in,
+  never `harness::tools::call`. A yes counts for that one `call_id`.
+- `never` and `always_ask` hold in every mode, as for iii's own agent, because it
+  is the same gate at the same place.
+- `approval::*`, `harness::tools::*`, `harness::chat-key::*` and every function of
+  the harness that is not opened by name are refused before the gate, in every
+  namespace.
+- `fp::pipe` and `fp::batch` are refused too. They call others with their own
+  rights, and neither the policy nor the gate sees those inner calls. The agent
+  calls each function itself.
+- Other functions that run code or start something, such as a workflow or a
+  schedule, are judged by the gate as the one call they are.
+
+**An unknown `call_id`,** another chat's and one that is forgotten get the same
+answer in the same words: `tools.unknown_call`, "This chat made no call with this
+call_id."
+
+**A stop** closes the key at once, before the agent has ended. Waiting calls are
+withdrawn, and background commands of the shell that were started through
+`harness::tools::call` are ended. A function that is already running cannot be
+called back: it goes on, and nobody gets its answer. The key works again with the
+chat's next turn, also for a process that outlived the stop.
 
 A held call shows the card the chat shows for iii's own agent, and
 `approval::resolve` settles it through `harness::function::resolve` as today. A
