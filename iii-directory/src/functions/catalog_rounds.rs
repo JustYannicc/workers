@@ -3,8 +3,10 @@
 
 use std::future::Future;
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use tokio::sync::oneshot;
+use tokio::time::Instant;
 
 /// `Ok(true)` = the round changed the catalog.
 pub type RoundResult = Result<bool, String>;
@@ -12,8 +14,9 @@ pub type RoundResult = Result<bool, String>;
 /// The rounds of ONE catalog. A change is served by whichever caller's
 /// `round` runs next, so all callers must pass equivalent ones.
 pub struct CatalogRounds {
-    /// Changes no round has started for yet.
-    waiting: Mutex<Vec<oneshot::Sender<RoundResult>>>,
+    /// Changes no round has started for yet, each with the time from which on
+    /// one may.
+    waiting: Mutex<Vec<(Instant, oneshot::Sender<RoundResult>)>>,
     running: tokio::sync::Mutex<()>,
 }
 
@@ -32,19 +35,35 @@ impl CatalogRounds {
     where
         R: Future<Output = RoundResult> + Send + 'static,
     {
+        self.refresh_after(Duration::ZERO, round).await
+    }
+
+    /// [`Self::refresh`], but the round starts no sooner than `pause` after
+    /// this call: what arrives until then shares it.
+    pub async fn refresh_after<R>(&'static self, pause: Duration, round: R) -> RoundResult
+    where
+        R: Future<Output = RoundResult> + Send + 'static,
+    {
+        // From the call on: a change that waited for a running round for that
+        // long does not pause again.
+        let start = Instant::now() + pause;
         let (answer, answered) = oneshot::channel();
-        self.lock_waiting().push(answer);
+        self.lock_waiting().push((start, answer));
         // A task of its own: a dropped caller must not stop a round that
         // others wait for.
         tokio::spawn(async move {
             let _running = self.running.lock().await;
+            // Not its own `start`: an earlier round may have served its change,
+            // and others wait now.
+            let start = self.lock_waiting().iter().map(|(start, _)| *start).min();
+            let Some(start) = start else {
+                return;
+            };
+            tokio::time::sleep_until(start).await;
             // Taken before the round starts, so it sees all their changes.
             let callers = std::mem::take(&mut *self.lock_waiting());
-            if callers.is_empty() {
-                return;
-            }
             let mut result = round.await;
-            for caller in callers {
+            for (_, caller) in callers {
                 if caller.send(result.clone()).is_ok() && result.is_ok() {
                     result = Ok(false);
                 }
@@ -56,7 +75,7 @@ impl CatalogRounds {
             .unwrap_or_else(|_| Err("catalog_refresh_task_failed".into()))
     }
 
-    fn lock_waiting(&self) -> MutexGuard<'_, Vec<oneshot::Sender<RoundResult>>> {
+    fn lock_waiting(&self) -> MutexGuard<'_, Vec<(Instant, oneshot::Sender<RoundResult>)>> {
         self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
@@ -98,9 +117,13 @@ mod tests {
 
         /// One change; returns once its caller waits.
         async fn change(&self) -> JoinHandle<RoundResult> {
+            self.change_after(Duration::ZERO).await
+        }
+
+        async fn change_after(&self, pause: Duration) -> JoinHandle<RoundResult> {
             self.changes.fetch_add(1, SeqCst);
             let (changes, start) = (self.changes.clone(), self.start.clone());
-            let caller = tokio::spawn(self.rounds.refresh(async move {
+            let caller = tokio::spawn(self.rounds.refresh_after(pause, async move {
                 let (end, ended) = oneshot::channel();
                 let saw = changes.load(SeqCst);
                 start.send(Round { saw, end }).unwrap();
@@ -218,6 +241,45 @@ mod tests {
         engine.no_round().await;
         // The change is reported to a caller that is still there.
         assert_eq!(kept.await.unwrap(), Ok(true));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn changes_during_the_pause_share_its_round() {
+        const PAUSE: Duration = Duration::from_secs(1);
+        let mut engine = Engine::new();
+        // A page that registers its functions over some time.
+        let begin = Instant::now();
+        let mut callers = Vec::new();
+        for _ in 0..9 {
+            callers.push(engine.change_after(PAUSE).await);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        engine.no_round().await;
+        tokio::time::sleep_until(begin + PAUSE).await;
+        let running = engine.round().await;
+        assert_eq!(running.saw, 9);
+
+        // During the round: exactly one more, a pause after the first of them.
+        let first = Instant::now();
+        for _ in 0..3 {
+            callers.push(engine.change_after(PAUSE).await);
+        }
+        running.end.send(Ok(true)).unwrap();
+        engine.no_round().await;
+        tokio::time::sleep_until(first + PAUSE).await;
+        let running = engine.round().await;
+        assert_eq!(running.saw, 12);
+
+        // One that waited longer than the pause for a round starts at once.
+        callers.push(engine.change_after(PAUSE).await);
+        tokio::time::sleep(2 * PAUSE).await;
+        running.end.send(Ok(true)).unwrap();
+        let last = engine.round().await;
+        assert_eq!(last.saw, 13);
+        last.end.send(Ok(true)).unwrap();
+        tokio::time::sleep(2 * PAUSE).await;
+        engine.no_round().await;
+        assert!(results(callers).await.iter().all(Result::is_ok));
     }
 
     #[tokio::test(start_paused = true)]
