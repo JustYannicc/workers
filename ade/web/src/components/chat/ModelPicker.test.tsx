@@ -328,9 +328,11 @@ describe('opened by a request', () => {
     await render({ openRequest: 1, openQuery: 'opus' })
     expect(search().value).toBe('opus')
     expect(rows()).toEqual([OPUS.id])
-    // Another one while it is open starts over.
+    expect(get(row(OPUS.id)).hasAttribute('data-highlighted')).toBe(true)
+    // Another one while it is open starts over, with the focus in its search.
     await render({ openRequest: 2, openQuery: 'sol' })
     expect(search().value).toBe('sol')
+    expect(document.activeElement).toBe(search())
     await enter()
     expect(onChange).toHaveBeenCalledWith(SOL.id, 'default')
   })
@@ -350,6 +352,35 @@ describe('opened by a request', () => {
     await act(async () => trigger().click())
     await act(async () => trigger().click())
     expect(search().value).toBe('')
+  })
+
+  it('opens only the one of two pickers that is seen', async () => {
+    vi.mocked(Element.prototype.getClientRects).mockImplementation(function (
+      this: Element,
+    ) {
+      return (this.closest('[hidden]') ? [] : [{}]) as unknown as DOMRectList
+    })
+    const both = (openRequest: number) =>
+      act(async () =>
+        root.render(
+          <TooltipProvider>
+            <div hidden>
+              <ModelPicker {...props} openRequest={openRequest} />
+            </div>
+            <ModelPicker {...props} openRequest={openRequest} />
+          </TooltipProvider>,
+        ),
+      )
+    await both(0)
+    await both(1)
+    expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1)
+    expect(
+      [
+        ...document.querySelectorAll<HTMLElement>(
+          '[data-model-picker-trigger]',
+        ),
+      ].map((one) => one.getAttribute('aria-expanded')),
+    ).toEqual(['false', 'true'])
   })
 
   it('opens to look while a turn runs', async () => {

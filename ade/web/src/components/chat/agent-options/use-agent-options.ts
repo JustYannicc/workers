@@ -82,6 +82,18 @@ interface Link {
   answered: number
 }
 
+/**
+ * Whether what was refused can still be tried again. Not once the picked model
+ * lists its options and this one isn't among them: it would stay for good.
+ */
+function canRetry(view: AgentOptionsView | null, id: unknown): boolean {
+  return (
+    id === undefined ||
+    view?.model === undefined ||
+    view.options.some((option) => option.id === id)
+  )
+}
+
 function withValue(
   view: AgentOptionsView,
   id: string,
@@ -149,16 +161,10 @@ export function useAgentOptions({
     if (link.floor !== null && next.rev < link.floor) return
     link.floor = next.rev
     link.confirmed = next
-    // What was refused of an option this model does not have can't be tried
-    // again, and would stay.
-    if (next.model !== undefined)
-      setErrors((shown) => {
-        const left = shown.filter(
-          ({ id }) =>
-            id === undefined || next.options.some((one) => one.id === id),
-        )
-        return left.length === shown.length ? shown : left
-      })
+    setErrors((shown) => {
+      const left = shown.filter(({ id }) => canRetry(next, id))
+      return left.length === shown.length ? shown : left
+    })
     if (link.out === 0) setView(next)
   }, [])
 
@@ -210,6 +216,7 @@ export function useAgentOptions({
       const told = refusals
         .filter((r) => r.harness === harness && r.link !== link)
         .filter((r) => !link?.changed.has(r.id))
+        .filter((r) => canRetry(link?.confirmed ?? null, r.id))
         .map((r) => ({ id: r.id, text: errText(r.err) }))
       if (told.length > 0) setErrors((shown) => [...shown, ...told])
     })
@@ -247,7 +254,7 @@ export function useAgentOptions({
           // It brings the last list seen of the agent. For a worker that
           // knows of models that is only a sign to ask for this one's.
           if (!current.answersForModel) take(current, input)
-          if (current.model) read(current)
+          if (current.model || current.answersForModel) read(current)
         }),
       )
       const offObserver = c.observe(
@@ -318,7 +325,13 @@ export function useAgentOptions({
           return refusals
         } catch (err) {
           const text = errText(err)
-          if (link.alive) setErrors((shown) => [...others(shown), { id, text }])
+          // It may arrive after another model was picked, and its list read.
+          if (link.alive)
+            setErrors((shown) =>
+              canRetry(link.confirmed, id)
+                ? [...others(shown), { id, text }]
+                : others(shown),
+            )
           return [...refusals, { harness: link.harness, id, err, link }]
         }
       })

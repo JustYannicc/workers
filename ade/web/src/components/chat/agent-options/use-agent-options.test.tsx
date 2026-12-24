@@ -847,4 +847,46 @@ describe('useAgentOptions', () => {
     await settle()
     expect(handle?.error).toBeNull()
   })
+
+  it('drops it too when it arrives after the new model’s list', async () => {
+    const refused = deferred<unknown>()
+    const fake = fakeClient({
+      [GET]: (payload) => {
+        const { model } = payload as { model: string }
+        return {
+          ...wire(1),
+          model,
+          ...(model === 'luna' ? { options: [] } : {}),
+        }
+      },
+      [SET]: () => refused.promise,
+    })
+    const render = await mount(fake.client, { model: 'sol' })
+    await act(async () => handle?.pick('mode', 'plan'))
+    await render({ model: 'luna' })
+    await settle()
+    await act(async () => refused.reject({ message: 'needs a paid plan' }))
+    await settle()
+    await render({ model: 'sol' })
+    await settle()
+    expect(handle?.view.model).toBe('sol')
+    expect(handle?.error).toBeNull()
+  })
+
+  it('asks again on a notice also once the chat has no model any more', async () => {
+    let mode = 'plan'
+    const fake = fakeClient({
+      [GET]: (payload) => {
+        const { model } = payload as { model?: string }
+        return wire(1, mode, model ? { model } : {})
+      },
+    })
+    const render = await mount(fake.client, { model: 'sol' })
+    await render({ model: null })
+    await settle()
+    mode = 'auto'
+    act(() => fake.notice({ session_id: 's1', ...wire(2, 'auto') }))
+    await settle()
+    expect(modeOf()).toBe('auto')
+  })
 })

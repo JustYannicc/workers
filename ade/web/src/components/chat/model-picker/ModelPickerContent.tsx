@@ -4,7 +4,7 @@
  * Taken from T3 Code (https://github.com/pingdotgg/t3code, commit 72387102edd),
  * MIT License, Copyright (c) 2026 T3 Tools Inc.; see ade/NOTICE.
  */
-import { type CSSProperties, useLayoutEffect, useRef, useState } from 'react'
+import { type CSSProperties, useRef, useState } from 'react'
 import { LiveRegion } from '@/components/ui/LiveRegion'
 import { useLiveAnnouncer } from '@/hooks/use-live-announcer'
 import { cn } from '@/lib/utils'
@@ -77,12 +77,8 @@ export function ModelPickerContent(props: ModelPickerContentProps) {
     onOpenProviderSetup,
   } = props
   const active = { instanceId: activeInstanceId, model: props.model }
-  const [searchQuery, setSearchQuery] = useState('')
-  // As if typed, before it is painted: that also marks the first match.
-  const { initialQuery } = props
-  useLayoutEffect(() => {
-    if (initialQuery) setSearchQuery(initialQuery)
-  }, [initialQuery])
+  const { initialQuery = '' } = props
+  const [searchQuery, setSearchQuery] = useState(initialQuery)
   const [searchHeight, setSearchHeight] = useState(0)
   const modelListRef = useRef<ModelPickerListHandle | null>(null)
   const pickerContentRef = useRef<HTMLDivElement>(null)
@@ -348,7 +344,10 @@ export function ModelPickerContent(props: ModelPickerContentProps) {
       // Docked, the popup sets the height; a minimum here would overflow short windows.
       style={
         {
-          '--picker-h': `${searchHeight}px`,
+          // None is measured when it opened on a search.
+          '--picker-h': searchHeight
+            ? `${searchHeight}px`
+            : 'var(--picker-min-h)',
           '--picker-min-h': `min(calc(var(--spacing) * ${tallestTabUnits(flatModels, favorites, subProvidersByInstance) + LIST_CHROME_UNITS} + 1px), calc(var(--spacing) * 86.5))`,
         } as CSSProperties
       }
@@ -376,7 +375,13 @@ export function ModelPickerContent(props: ModelPickerContentProps) {
         inline
         open
         virtualized
-        autoHighlight
+        // `true` marks the first match of what is typed only. Base UI's own
+        // `'always'` is missing from the type; it marks it from the start.
+        autoHighlight={
+          (searchQuery !== '' && searchQuery === initialQuery
+            ? 'always'
+            : true) as boolean
+        }
         items={allPickerRowKeys(flatModels, subProvidersByInstance)}
         filteredItems={rows.keys}
         filter={null}

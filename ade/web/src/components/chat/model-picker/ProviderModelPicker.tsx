@@ -5,7 +5,7 @@
  * Taken from T3 Code (https://github.com/pingdotgg/t3code, commit 72387102edd),
  * MIT License, Copyright (c) 2026 T3 Tools Inc.; see ade/NOTICE.
  */
-import { type ReactNode, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { Badge } from '@/components/shadcn/badge'
 import {
   Popover,
@@ -80,6 +80,18 @@ export function ProviderModelPicker({
   const [anchor, setAnchor] = useState(() => steadyAnchor(triggerRef))
   // Touch opens on the popup itself so the on-screen keyboard stays down until the search is tapped.
   const isCoarsePointer = useMediaQuery('(pointer: coarse)')
+
+  // The popup focuses its search when it opens. Starting the list afresh while
+  // it is open takes the focused field away, so the new one gets the focus.
+  const shown = useRef({ openedAt, open: false })
+  useEffect(() => {
+    const again = shown.current.open && shown.current.openedAt !== openedAt
+    shown.current = { openedAt, open: isMenuOpen }
+    if (again && isMenuOpen)
+      (isCoarsePointer ? popupRef : searchInputRef).current?.focus({
+        preventScroll: true,
+      })
+  }, [openedAt, isMenuOpen, isCoarsePointer])
 
   const activeEntry =
     picker.instanceEntries.find(

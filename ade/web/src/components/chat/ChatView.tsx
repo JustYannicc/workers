@@ -268,6 +268,7 @@ import {
   optionChanges,
   useAgentOptions,
 } from './agent-options/use-agent-options'
+import { useKeepsOptions } from './agent-options/use-keeps-options'
 import {
   actionRequiredText,
   approvedAlwaysText,
@@ -1153,12 +1154,8 @@ export function ChatView({
   // The ACP agent's mode and other options in this chat, kept by acp-client.
   // `harnessUi` is never true in a side chat, which runs on its parent's.
   const agentAnswers = chatCaps.optionHarnesses.includes(harnessId)
-  // It still keeps them while its worker restarts and its functions are gone:
-  // a click then may not land in the chat, where nobody would read it.
-  const [keeper, setKeeper] = useState<string | null>(null)
-  if (agentAnswers && keeper !== harnessId) setKeeper(harnessId)
-  const agentKeepsOptions =
-    realBackend && harnessUi && (agentAnswers || keeper === harnessId)
+  const keepsOptions = useKeepsOptions(harnessId, agentAnswers)
+  const agentKeepsOptions = realBackend && harnessUi && keepsOptions
   const agentModel = effectiveModel
     ? (parseCatalogModelKey(effectiveModel)?.id ?? effectiveModel)
     : null
