@@ -170,7 +170,7 @@ async fn a_key_that_may_have_been_stored_is_deleted_and_its_name_pointed_at() {
             .unwrap_err();
         assert!(error.contains("key k123 was deleted"), "{error}");
         assert!(
-            error.contains("Whether secret://HUB_AUTH_KEY was stored could not be asked"),
+            error.contains("secret://HUB_AUTH_KEY may hold this dead credential"),
             "{error}"
         );
         assert!(!error.contains("VALUE"), "{error}");
@@ -182,6 +182,38 @@ async fn a_key_that_may_have_been_stored_is_deleted_and_its_name_pointed_at() {
             .contains_key("HUB_AUTH_KEY");
         assert_eq!(stored, landed);
     }
+}
+
+/// Nothing may point at a name as holding a dead credential when it does not: here it is someone
+/// else's, and there the key could not be deleted and may work.
+#[tokio::test]
+async fn a_name_that_may_hold_a_working_credential_is_never_called_dead() {
+    let w = world(hook_token(), |_| {}).await;
+    makes_one_key(&w, 1, 200).await;
+    {
+        let mut engine = w.engine.lock().unwrap();
+        engine.written_before_store = Some(("HUB_AUTH_KEY".into(), "someone else's".into()));
+        engine.fail_resolve = true;
+    }
+    let error = keys::create(&w.api, create_input("HUB_AUTH_KEY"))
+        .await
+        .unwrap_err();
+    assert!(error.starts_with("secret_exists:"), "{error}");
+    assert!(error.contains("key k123 was deleted"), "{error}");
+    assert!(!error.contains("could not be asked"), "{error}");
+
+    let w = world(hook_token(), |_| {}).await;
+    makes_one_key(&w, 1, 500).await;
+    {
+        let mut engine = w.engine.lock().unwrap();
+        engine.store_lands_then_fails = true;
+        engine.fail_resolve = true;
+    }
+    let error = keys::create(&w.api, create_input("HUB_AUTH_KEY"))
+        .await
+        .unwrap_err();
+    assert!(error.contains("may hold the working credential"), "{error}");
+    assert!(!error.contains("dead"), "{error}");
 }
 
 #[tokio::test]

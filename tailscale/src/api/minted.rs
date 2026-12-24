@@ -84,22 +84,27 @@ impl Minted {
 
     /// Deletes it where it can be, and says what is left at Tailscale.
     pub async fn undo(&self, api: &Api) -> String {
+        self.delete(api).await.unwrap_or_else(|left| left)
+    }
+
+    /// `Ok` when it is gone from Tailscale, `Err` when it is or may still be there; both in words.
+    async fn delete(&self, api: &Api) -> Result<String, String> {
         let what = &self.what;
         match &self.after {
             After::Delete(path) => {
                 match api.send(Request::new(Method::DELETE, path.clone())).await {
-                    Ok(_) => format!("{what} was deleted at Tailscale again"),
+                    Ok(_) => Ok(format!("{what} was deleted at Tailscale again")),
                     Err(error) => {
                         tracing::warn!(%what, %error, "created at Tailscale, not stored, and not deleted");
-                        format!(
+                        Err(format!(
                             "{what} could not be deleted at Tailscale ({error}) and may still be valid there: delete it by hand"
-                        )
+                        ))
                     }
                 }
             }
             After::Stays(why) => {
                 tracing::warn!(%what, "created at Tailscale and its credential not stored");
-                format!("{what} stays at Tailscale: {why}")
+                Err(format!("{what} stays at Tailscale: {why}"))
             }
         }
     }
@@ -118,27 +123,42 @@ impl Minted {
             Err(error) => error.replace(value, secrets::WITHHELD),
         };
         let reference = format!("secret://{name}");
-        let unsure = match secrets::resolve(api.engine(), &reference).await {
-            Ok(now) if now == value => {
-                tracing::warn!(what = %self.what, "storing its credential answered an error, but it was kept");
-                return Ok(reference);
-            }
-            // Someone else's value, or none: this one was not stored.
-            Ok(_) => false,
-            Err(why) => !["NOT_FOUND", "FORBIDDEN"]
-                .iter()
-                .any(|code| why.contains(code)),
-        };
-        let undone = self.undo(api).await;
-        // Undone all the same: a credential that may be nobody's is worse than one to make again.
-        Err(if unsure {
-            format!(
-                "{error}; {undone}. Whether {reference} was stored could not be asked: if it is there, it holds this credential, so delete it before you use the name again"
-            )
+        let unsure = if error.starts_with("secret_exists:") {
+            // Someone else's value is under the name.
+            false
         } else {
-            format!("{error}; {undone}")
+            match secrets::resolve(api.engine(), &reference).await {
+                Ok(now) if now == value => {
+                    tracing::warn!(what = %self.what, "storing its credential answered an error, but it was kept");
+                    return Ok(reference);
+                }
+                Ok(_) => false,
+                Err(why) => !says_not_ours(&why),
+            }
+        };
+        // Undone all the same: a credential that may be nobody's is worse than one to make again.
+        let undone = self.delete(api).await;
+        if !unsure {
+            return Err(format!("{error}; {}", undone.unwrap_or_else(|left| left)));
+        }
+        tracing::warn!(what = %self.what, %reference, gone = undone.is_ok(), "whether its credential was stored could not be asked");
+        Err(match undone {
+            Ok(gone) => format!(
+                "{error}; {gone}. Whether it was stored could not be asked: {reference} may hold this dead credential, so check it before you use the name"
+            ),
+            Err(left) => format!(
+                "{error}; {left}. Whether it was stored could not be asked: look at {reference} first, it may hold the working credential"
+            ),
         })
     }
+}
+
+/// Whether the refusal to resolve a name proves that this worker's own value is not there: nothing
+/// is, or it lists other readers only, which a record of this worker's never does. Its code in
+/// brackets, as the engine words it: the text also holds the name, and a backend's inner code.
+fn says_not_ours(why: &str) -> bool {
+    why.contains("(SECRET_NOT_FOUND)")
+        || (why.contains("(SECRET_FORBIDDEN)") && why.contains("not a consumer"))
 }
 
 #[cfg(test)]
@@ -179,6 +199,31 @@ mod tests {
                 matches!(after(path, answer.clone()), After::Stays(_)),
                 "{path} {answer}"
             );
+        }
+    }
+
+    #[test]
+    fn only_a_clear_answer_says_the_value_is_not_there() {
+        for (why, clear) in [
+            (
+                "remote error (SECRET_NOT_FOUND): no secret is stored under that reference",
+                true,
+            ),
+            (
+                "remote error (SECRET_FORBIDDEN): worker `tailscale` is not a consumer of X",
+                true,
+            ),
+            (
+                "remote error (SECRET_FORBIDDEN): the caller could not be identified",
+                false,
+            ),
+            (
+                "remote error (BACKEND_ERROR): secret://X_NOT_FOUND (inner_code: SECRET_NOT_FOUND)",
+                false,
+            ),
+            ("remote error (TIMEOUT): secret://X_FORBIDDEN", false),
+        ] {
+            assert_eq!(says_not_ours(why), clear, "{why}");
         }
     }
 }

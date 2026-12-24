@@ -224,6 +224,37 @@ async fn what_a_call_created_and_could_not_store_is_deleted_or_named() {
 }
 
 #[tokio::test]
+async fn a_new_tailnet_whose_client_may_have_been_stored_points_at_the_name() {
+    let w = world(hook_token(), |_| {}).await;
+    Mock::given(method("POST"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"id": "T1", "oauthClient": {"id": "c", "secret": "VALUE"}})),
+        )
+        .expect(1)
+        .mount(&w.server)
+        .await;
+    {
+        let mut engine = w.engine.lock().unwrap();
+        engine.store_lands_then_fails = true;
+        engine.fail_resolve = true;
+    }
+    let mut input = call_input(
+        HttpMethod::Post,
+        "/organizations/o1/tailnets",
+        Some(json!({})),
+    );
+    input.store_secret_as = Some("T1_CLIENT".into());
+    let error = raw::call(&w.api, input).await.unwrap_err();
+    assert!(error.contains("tailnet T1 stays"), "{error}");
+    assert!(
+        error.contains("look at secret://T1_CLIENT first, it may hold the working credential"),
+        "{error}"
+    );
+    assert!(!error.contains("VALUE"), "{error}");
+}
+
+#[tokio::test]
 async fn what_a_call_did_not_make_or_has_no_credential_is_named_and_never_deleted() {
     for (at, answer, what) in [
         (
