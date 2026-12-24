@@ -1,0 +1,72 @@
+import { isErrorOutput } from '@/components/function-call/FunctionCallCard'
+import { SEND_MESSAGE_ID } from '@/lib/sessions/entry-mapper'
+import type { FunctionCallMessage, Message } from '@/types/chat'
+
+interface CallInput {
+  function?: unknown
+  message?: unknown
+  payload?: { message?: unknown } | null
+}
+
+/**
+ * The text a `harness::message` call of another harness sends, whose agent
+ * calls it as an MCP tool: by a name that ends in the id
+ * (`iii-chat::harness::message`), or through a tool that names it. `undefined`
+ * for any other call, also one that passes the same text on, such as a mail.
+ */
+function toolText(call: FunctionCallMessage): unknown {
+  const input = call.input as CallInput | null | undefined
+  if (call.functionId.endsWith(`::${SEND_MESSAGE_ID}`)) return input?.message
+  return input?.function === SEND_MESSAGE_ID
+    ? input.payload?.message
+    : undefined
+}
+
+/**
+ * The transcript with each message sent by `harness::message` in the place of
+ * the call that sent it. The message is stored after the whole reply that made
+ * the call, so a question asked in the same reply would stand above the draft
+ * it is about.
+ *
+ * A call that waits for an approval or failed stays, and so does one that sent
+ * nothing yet. A tool of another harness has an id of its own and can answer
+ * that the call still waits: there, only its text on show tells.
+ */
+export function withSentInPlace(messages: Message[]): Message[] {
+  if (!messages.some((m) => m.role === 'assistant' && m.sent)) return messages
+  const out: (Message | null)[] = []
+  // Latest first: ids and texts can come again in a later turn.
+  const calls: { at: number; call: FunctionCallMessage }[] = []
+  for (const m of messages) {
+    if (m.role === 'assistant' && m.sent) {
+      const { callId } = m.sent
+      const index = calls.findIndex(({ call }) =>
+        callId !== undefined
+          ? call.functionCallId === callId
+          : toolText(call) === m.content,
+      )
+      if (index !== -1) {
+        out[calls[index].at] = m
+        calls.splice(index, 1)
+        continue
+      }
+    }
+    if (
+      m.role === 'function-call' &&
+      !m.pendingApproval &&
+      !m.failed &&
+      !isErrorOutput(m.output) &&
+      (m.functionId === SEND_MESSAGE_ID || toolText(m) !== undefined)
+    ) {
+      calls.unshift({ at: out.length, call: m })
+    }
+    out.push(m)
+  }
+  // The same text sent again in one turn is one message, already on show.
+  for (const { at, call } of calls) {
+    const settled =
+      call.resultEntryId !== undefined || call.output !== undefined
+    if (call.functionId === SEND_MESSAGE_ID && settled) out[at] = null
+  }
+  return out.filter((m) => m !== null)
+}
