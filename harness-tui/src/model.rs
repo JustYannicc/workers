@@ -903,6 +903,9 @@ pub struct ModelInfo {
     pub display_name: Option<String>,
     #[serde(default)]
     pub context_window: Option<u64>,
+    /// What can be chosen for the model, its effort levels among it.
+    #[serde(default)]
+    pub option_descriptors: Vec<Value>,
 }
 
 impl ModelInfo {
