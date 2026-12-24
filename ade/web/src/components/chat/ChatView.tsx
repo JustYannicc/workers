@@ -160,6 +160,13 @@ import {
   useFreshSessionArmed,
 } from '@/lib/fresh-session'
 import {
+  changeGoal,
+  describeGoal,
+  type GoalWord,
+  goalOf,
+  goesOnAfterRetry,
+} from '@/lib/goal'
+import {
   ALL_HARNESS_CAPABILITIES,
   compactIsCommand,
   DEFAULT_HARNESS_ID,
@@ -309,6 +316,7 @@ import { useChecklist } from './checklist/use-checklist'
 import { requestClaudeAccountsDialog } from './claude-accounts-dialog-request'
 import { bindComposerHandoff } from './composer-handoff'
 import { FreshSessionBanner } from './FreshSession'
+import { GoalLine } from './GoalLine'
 import { HarnessMark } from './HarnessMark'
 import { HarnessPicker } from './HarnessPicker'
 import { JUDGE_CONTROL_ID, JudgeSetupPill } from './JudgeSetupPill'
@@ -1932,9 +1940,24 @@ export function ChatView({
     },
     [claudeAccounts],
   )
+  const goal = useMemo(
+    () => goalOf(conversation.sessionMetadata, conversation.id),
+    [conversation.sessionMetadata, conversation.id],
+  )
+  const changeThisGoal = useCallback(
+    async (word: GoalWord) => {
+      try {
+        await changeGoal(conversation.id, word)
+      } catch (err) {
+        const why = `The goal is as it was. ${errText(err)}`
+        onAppendMessage(conversation.id, makeSystemNotice(why, 'warn'))
+      }
+    },
+    [conversation.id, onAppendMessage],
+  )
   const retryFailedTurn = useCallback(async () => {
-    await retryTurn(conversation.id)
-  }, [conversation.id])
+    await retryTurn(conversation.id, goesOnAfterRetry(goal))
+  }, [conversation.id, goal])
 
   const modelSwitch = useModelSwitch({
     backend,
@@ -2771,6 +2794,18 @@ export function ChatView({
           ? null
           : 'This session is fresh already.'),
     armFreshSession: armThisChat,
+    goalFixed:
+      clearHarness.id !== DEFAULT_HARNESS_ID
+        ? undefined
+        : side
+          ? "A side chat can't have a goal. Set it in the main chat."
+          : conversation.parentId
+            ? 'This chat belongs to a sub-agent. Set the goal in the chat that started it.'
+            : clearHarness.capabilities.goal
+              ? null
+              : 'Needs a newer harness worker.',
+    describeGoal: () => describeGoal(goal, streamingIndicator, Date.now()),
+    changeGoal: changeThisGoal,
     showSideChat: (id) => {
       if (onScreenRef.current) openSideChat(id)
       return onScreenRef.current
@@ -5364,6 +5399,13 @@ export function ChatView({
                 <ChecklistDock
                   list={checklists.list}
                   running={streamingIndicator}
+                />
+              ) : null}
+              {goal ? (
+                <GoalLine
+                  goal={goal}
+                  working={streamingIndicator}
+                  onChange={readOnly ? undefined : changeThisGoal}
                 />
               ) : null}
               <QuestionNotice

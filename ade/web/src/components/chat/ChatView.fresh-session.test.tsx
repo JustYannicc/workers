@@ -22,11 +22,12 @@ import type { Conversation, Message } from '@/types/chat'
  * typed into the composer the chat really mounts, down to what is sent.
  */
 
+const engine = vi.hoisted(() => vi.fn(async (): Promise<unknown> => null))
 const mocks = vi.hoisted(() => ({
   ctx: null as Record<string, unknown> | null,
 }))
 vi.mock('@/lib/iii-client', () => ({
-  getIiiClient: async () => ({ call: async () => null }),
+  getIiiClient: async () => ({ call: engine }),
 }))
 vi.mock('@/lib/conversations-context', async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -68,7 +69,7 @@ function canClear(clear: boolean) {
     harnesses: [
       {
         ...BUILT_IN_HARNESS,
-        capabilities: { ...ALL_HARNESS_CAPABILITIES, clear },
+        capabilities: { ...ALL_HARNESS_CAPABILITIES, clear, goal: true },
       },
     ],
   })
@@ -501,5 +502,50 @@ describe('in a side chat', () => {
     expect(stream).not.toHaveBeenCalled()
     expect(banner()).not.toBeNull()
     expect(host.textContent).toContain('Done.')
+  })
+})
+
+/** A goal, in the same chat: what sets one is a message, the rest is not. */
+describe('/goal', () => {
+  const goal = {
+    session_id: 's-1',
+    objective: 'All tests pass',
+    status: 'active',
+    turn: 2,
+    max_turns: 25,
+    started_at: 1,
+  }
+  const line = () => host.querySelector('[data-goal]')
+
+  it('goes out as it was written when it sets one', async () => {
+    const queueMessage = vi.fn<Queue>(async () => {})
+    await open({ queueMessage }, working)
+    expect(line()).toBeNull()
+    await say('/goal All tests pass')
+    expect(queueMessage.mock.calls.map(([text]) => text)).toEqual([
+      '/goal All tests pass',
+    ])
+  })
+
+  it('is shown above the composer, and paused from there', async () => {
+    const queueMessage = vi.fn<Queue>(async () => {})
+    await open({ queueMessage }, { ...working, sessionMetadata: { goal } })
+    expect(line()?.textContent).toContain('Pursuing goal · turn 2 of 25')
+    engine.mockClear()
+    await press('Pause the goal')
+    expect(engine).toHaveBeenCalledWith(
+      'harness::send',
+      expect.objectContaining({ session_id: 's-1', message: '/goal pause' }),
+    )
+    engine.mockRejectedValueOnce(new Error('the engine is gone'))
+    await say('/goal clear')
+    expect(lastNotice()).toContain('the engine is gone')
+    expect(queueMessage).not.toHaveBeenCalled()
+  })
+
+  it('of the chat a fork came from is not shown', async () => {
+    const other = { ...goal, session_id: 'other' }
+    await open({}, { sessionMetadata: { goal: other } })
+    expect(line()).toBeNull()
   })
 })
