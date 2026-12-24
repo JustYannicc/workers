@@ -21,6 +21,7 @@ use email::events::dispatcher::{Delivery, EngineDispatcher, EventDispatcher};
 use email::events::new_mail::{self, NewMailEvent, ON_NEW_MAIL_FN};
 use email::provider::imap::resume::{Mark, MarkStore, Place, Stored};
 use email::provider::imap::state_marks::{STATE_SCOPE, StateMarks};
+use email::watch::event::{self as watch_event, Kind, MailWatchEvent, ON_EVENT_FN, Outlet};
 use iii_sdk::runtime::{IIIConnectionState, WorkerMetadata};
 use iii_sdk::{
     CallRequest, Capture, IIIClient, InitOptions, RegisterFunction, Source, register_worker,
@@ -755,6 +756,87 @@ async fn a_restarted_worker_knows_the_observers_before_it_catches_up() {
         vec![serde_json::to_value(NewMailEvent::from(mail("support", "INBOX", 1))).unwrap()]
     );
 
+    consumer.shutdown_async().await;
+    iii.shutdown_async().await;
+}
+
+fn watched(watch_id: &str, kind: Kind) -> MailWatchEvent {
+    MailWatchEvent {
+        event_id: format!("{watch_id}/7/1"),
+        watch_id: watch_id.into(),
+        kind,
+        account: "support".into(),
+        folder: "INBOX".into(),
+        uid_validity: Some(7),
+        messages: Vec::new(),
+        omitted: 0,
+        read_with: "email::get".into(),
+        stopped_because: None,
+        final_event: false,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_watchs_event_is_private_and_reaches_the_observer_of_that_watch() {
+    let Some(engine) = RealEngine::start().await else {
+        eprintln!("skipping: set III_ENGINE_BIN to run against a real engine");
+        return;
+    };
+    let iii = engine.client("email").await;
+    watch_event::register(&iii);
+    let consumer = engine.client("support-bot").await;
+    until_answers(&iii, "engine::functions::list").await;
+
+    let received: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let log = received.clone();
+    consumer.register_function(
+        TARGET,
+        RegisterFunction::new_async(move |event: Value| {
+            let log = log.clone();
+            async move {
+                log.lock().unwrap().push(event["output"].clone());
+                Ok::<_, iii_sdk::Error>(Value::Null)
+            }
+        }),
+    );
+    let mine = watched("mine", Kind::Reply);
+    let other = watched("other", Kind::Reply);
+    let outlet: &dyn Outlet = iii.as_ref();
+    assert!(!outlet.observed(std::slice::from_ref(&mine)));
+
+    let observer = consumer.observe(
+        Source::function(ON_EVENT_FN)
+            .filters(json!({ "input.watch_id": { "$eq": "mine" } }))
+            .capture([Capture::Output]),
+        TARGET,
+    );
+    tokio::time::timeout(Duration::from_secs(10), observer.ready())
+        .await
+        .expect("observer answered")
+        .expect("observer accepted");
+    until("the watch is observed", || {
+        outlet.observed(std::slice::from_ref(&mine))
+    })
+    .await;
+    assert!(
+        !outlet.observed(std::slice::from_ref(&other)),
+        "another watch is not"
+    );
+
+    let refused = call(&consumer, ON_EVENT_FN, json!(mine)).await.unwrap_err();
+    assert!(refused.to_string().contains("FORBIDDEN"), "{refused}");
+    assert!(outlet.tell(&other).await && outlet.tell(&mine).await);
+    until("the observer receives its event", || {
+        !received.lock().unwrap().is_empty()
+    })
+    .await;
+    assert_eq!(received.lock().unwrap().clone(), vec![json!(mine)]);
+
+    observer.dispose().await.unwrap();
+    until("the watch is not observed any more", || {
+        !outlet.observed(std::slice::from_ref(&mine))
+    })
+    .await;
     consumer.shutdown_async().await;
     iii.shutdown_async().await;
 }

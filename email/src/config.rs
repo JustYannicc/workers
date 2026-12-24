@@ -76,11 +76,23 @@ pub struct Limits {
     #[serde(default = "default_max_catch_up_messages")]
     pub max_catch_up_messages: usize,
     /// How often the worker looks for new mail on an IMAP server without
-    /// `IDLE`, in milliseconds, at least 10000. Only while something
-    /// observes `email::on-new-mail`. A server with `IDLE` is never polled.
+    /// `IDLE`, in milliseconds, at least 10000, while something observes
+    /// `email::on-new-mail`. A folder with a watch (`email::message::watch`)
+    /// is read as often on any server.
     #[serde(default = "default_poll_interval")]
     #[schemars(range(min = 10_000))]
     pub poll_interval_ms: u64,
+    /// Longest an `email::message::watch` may run, in days (1 to 365).
+    #[serde(default = "default_max_watch_days")]
+    #[schemars(range(min = 1, max = 365))]
+    pub max_watch_days: u32,
+    /// Minutes a watch may be without an observer of
+    /// `email::message::on-event` before it stops (at most 1440). An agent's
+    /// observer delivers once and is gone until the agent observes again at
+    /// the end of its turn, so allow more than a turn.
+    #[serde(default = "default_watch_grace_minutes")]
+    #[schemars(range(max = 1440))]
+    pub watch_grace_minutes: u32,
 }
 
 /// The shortest `limits.poll_interval_ms`: providers lock out an account that
@@ -96,6 +108,8 @@ impl Default for Limits {
             imap_connect_timeout_ms: default_imap_connect_timeout(),
             max_catch_up_messages: default_max_catch_up_messages(),
             poll_interval_ms: default_poll_interval(),
+            max_watch_days: default_max_watch_days(),
+            watch_grace_minutes: default_watch_grace_minutes(),
         }
     }
 }
@@ -130,6 +144,14 @@ fn default_max_catch_up_messages() -> usize {
 
 fn default_poll_interval() -> u64 {
     60_000
+}
+
+fn default_max_watch_days() -> u32 {
+    30
+}
+
+fn default_watch_grace_minutes() -> u32 {
+    60
 }
 
 fn configured_credential(username: &Option<String>, password: &Option<String>) -> Option<Value> {
@@ -221,6 +243,12 @@ impl WorkerConfig {
             return Err(format!(
                 "limits.poll_interval_ms must be at least {MIN_POLL_INTERVAL_MS}"
             ));
+        }
+        if !(1..=365).contains(&self.limits.max_watch_days) {
+            return Err("limits.max_watch_days must be 1 to 365".to_string());
+        }
+        if self.limits.watch_grace_minutes > 1440 {
+            return Err("limits.watch_grace_minutes must be at most 1440".to_string());
         }
         Ok(())
     }

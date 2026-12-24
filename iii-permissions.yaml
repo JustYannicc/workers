@@ -26,7 +26,14 @@ rules:
   - '!email::config-status'
   # email: the IDLE listener's new-mail marks, kept in its private state
   # namespace; a mark's key names the login, and moving a mark replays mail.
+  # The mail watches beside them name addresses and subjects.
   - '!email::state::*'
+  # email's events: only the worker calls them.
+  - '!email::on-new-mail'
+  - '!email::message::on-event'
+  # How a mail watch goes, without a mail's text, subject or address.
+  # email::message::watch asks: it tells whether such mail has arrived.
+  - email::message::watch-status
   # Provider credentials live in the `llm-router` configuration entry. Agents
   # must never resolve a secret through router internals, self-register a
   # provider, poison the model catalog, or rewrite the configuration value

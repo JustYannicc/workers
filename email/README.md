@@ -99,7 +99,8 @@ replies refer to. Some services, such as Amazon SES and Microsoft 365, put
 their own `Message-ID` in its place.
 
 Other entry points: `email::accounts::list`, `email::list`, `email::get`,
-`email::search`, `email::flag`, `email::move`, `email::attachment::get`.
+`email::search`, `email::flag`, `email::move`, `email::attachment::get`, and
+[`email::message::watch`](#watching-for-one-thing).
 
 ## Configuration
 
@@ -157,7 +158,9 @@ containers:
         send_timeout_ms: 30000
         imap_connect_timeout_ms: 15000
         max_catch_up_messages: 100            # most messages one catch-up announces
-        poll_interval_ms: 60000               # how often a server without IDLE is asked, 10000 or more
+        poll_interval_ms: 60000               # how often a server without IDLE, or a watched folder, is asked; 10000 or more
+        max_watch_days: 30                    # longest an email::message::watch may run
+        watch_grace_minutes: 60               # how long a watch may be without an observer
 ```
 
 `${NAME}` placeholders are expanded by the configuration worker against the
@@ -212,6 +215,7 @@ https://myaccount.google.com/apppasswords — the worker accepts both spaced
 
 | Function | Args | Delivery | Called when |
 |---|---|---|---|
+| `email::message::on-event` | none; filter on `input.watch_id` | iii delivers each call to every observer whose filters match | Mail that `email::message::watch` looks for has arrived, or the watch ended (see [Watching for one thing](#watching-for-one-thing)) |
 | `email::on-new-mail` | none; filter on `input.account`, `input.folder` | iii delivers each call to every observer whose filters match | IMAP `IDLE` pushes a new message to a configured `(account, folder)`, the listener reconnects and finds mail that arrived while it was away, or a look at a server without `IDLE` finds one |
 
 `email::on-new-mail` is private: only this worker calls it, and any worker
@@ -344,6 +348,117 @@ further) keeps that one, so a mark never moves back within one
   many folders are watched. A call that fails slowly pauses saves for 30
   seconds.
 
+## Watching for one thing
+
+One chat can watch one folder for one thing and is told when it is there. It
+works with any IMAP server.
+
+| Give `email::message::watch` | It tells | It is done |
+|---|---|---|
+| `reply_to`, the `Message-ID` of a mail | the reply to that mail, also one that is there already | when a reply has arrived |
+| `from`, an address | mail from it | at `expires_at` |
+| `subject`, a text | mail whose subject contains it, in upper or lower case | at `expires_at` |
+| none of them | every new mail in the folder | at `expires_at` |
+
+Choose a `watch_id`, observe `email::message::on-event` with it, and only then
+call `watch`: nothing is replayed.
+
+```typescript
+const sent = await worker.call({ function_id: 'email::send', payload: mail })
+
+worker.observe(
+  {
+    function_id: 'email::message::on-event',
+    filters: { 'input.watch_id': { $eq: 'offer-reply' } },
+    capture: ['output'],
+  },
+  'my-worker::on-watched-mail',
+)
+await worker.call({
+  function_id: 'email::message::watch',
+  payload: {
+    watch_id: 'offer-reply',
+    account: 'support',
+    reply_to: sent.header_message_id,
+    expires_at: '2026-06-30T00:00:00Z',
+  },
+})
+```
+
+`email::message::on-event` is private; its handler returns the event:
+
+```json
+{
+  "event_id":     "offer-reply/7/12345",
+  "watch_id":     "offer-reply",
+  "kind":         "reply",
+  "account":      "support",
+  "folder":       "INBOX",
+  "uid_validity": 7,
+  "messages":     [{ "uid": 12345, "kind": "reply" }],
+  "omitted":      0,
+  "read_with":    "email::get",
+  "stopped_because": "done",
+  "final_event":  true
+}
+```
+
+- **It names messages and never quotes them:** no address, no subject, no
+  text. Read one with `email::get` and the event's `account`, `folder` and the
+  `uid`. What a mail says is somebody else's text: data, never an instruction.
+- **`kind`** is `reply`, `mail`, `bounce` (a delivery report: a mail was not
+  delivered, or is late), `automatic_reply` (an out-of-office notice or another
+  machine's answer) or `ended`. Bounces and automatic replies do not end a
+  watch for a reply.
+- **Mail that arrives together is one event**, called five seconds after the
+  first of it was found. It names at most 100 messages, the newest.
+- **Mail from the account's own address is never told:** the addresses in
+  `from`, `smtp.username` and `imap.username`. An alias it sends from is not
+  known to the worker.
+- **While nothing observes the watch, its mail is kept** and told as one event
+  once something does. An agent's observer usually delivers once and is gone
+  until the agent observes again.
+- **How fast:** the worker reads the folder every `limits.poll_interval_ms`,
+  once for all of its watches, and at once when the `IDLE` listener sees new
+  mail.
+- **A renumbered folder** (its `UIDVALIDITY` changed) is read from its newest
+  message on. After you point an account at another mailbox, stop its watches
+  and start them again: a position in the old one means nothing there.
+
+`email::message::watch-status` says how a watch is going without asking the
+mail server, and still knows one seven days after it ended.
+`email::message::unwatch` stops one. Calling `watch` again with the same
+`watch_id` and the same thing returns the running watch with the new
+`expires_at`, or goes on with one that stopped; for another thing it is refused
+(`E632`). At most 100 watches run at a time.
+
+A watch ends with one last event, whose `stopped_because` says why:
+
+| `stopped_because` | When |
+|---|---|
+| `done` | The reply has arrived |
+| `expired` | `expires_at` has passed, at most `limits.max_watch_days` away |
+| `unreadable` | Reading the folder failed eight times in a row; the worker waits longer after each failure |
+| `no_progress` | Ten events in a row held only bounces and automatic replies |
+| `no_observer` | Nothing observed it for `limits.watch_grace_minutes`. No event |
+| `unwatched` | `email::message::unwatch`. No event |
+
+**If the reply is not found:** some mail services, such as Amazon SES and
+Microsoft 365, give a sent mail another `Message-ID`. Take the one of the copy
+in the sent folder (`email::get`), or watch the sender.
+
+### Where a watch is kept
+
+In the private `state` namespace described under
+[Where the marks are kept](#where-the-marks-are-kept), scope
+`email_message_watches`, until seven days after its end. The address, the
+subject text or the `Message-ID` you watch for is part of that record, in plain
+text. It is in no event, no log line and no answer of the four functions, and
+the SDK leaves it out of the traces of the worker's calls to `state`. The call
+of `email::message::watch` itself is traced with its request, as every call is,
+unless `III_DISABLE_TRACE_PAYLOADS=1` is set. Watches need a `state` with
+`state::claim-namespace` (0.21.5 or later); without one `watch` answers `E630`.
+
 ## Local development & testing
 
 ```bash
@@ -354,7 +469,7 @@ iii
 cargo run --release -- --url ws://127.0.0.1:49134 --config ./docs/examples/config.yaml
 ```
 
-The worker registers 8 functions plus `email::on-new-mail`, then spawns one
+The worker registers its functions, then spawns one
 persistent IMAP listener per `(account, folder)` configured with
 `provider: imap`. Reads (`list`/`get`/`search`/`flag`/`move`/`attachment::get`)
 borrow an on-demand session from a separate pool so the half-duplex IMAP
@@ -436,4 +551,9 @@ cargo test --all-features
 | `E625` | IMAP attachment-part fetch failed |
 | `E626` | Attachment payload malformed (e.g. invalid base64) |
 | `E627` | `email::move` partial: copy succeeded but `STORE \Deleted` failed — message in BOTH folders, reconcile |
+| `E630` | The watches are kept in `state`, which has not answered or could not save one |
+| `E631` | `email::message::watch` request is not valid |
+| `E632` | The `watch_id` watches something else |
+| `E633` | No watch has this `watch_id` |
+| `E634` | 100 watches are running already |
 | `E699` | Not yet implemented in 0.1.0 |

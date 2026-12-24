@@ -46,6 +46,8 @@ pub struct Folder {
     pub has_idle: bool,
     /// The server closes every connection at its next command.
     pub down: bool,
+    /// A UID whose fetch the server answers by closing the connection.
+    pub close_on_fetch: Option<u32>,
     pub commands: Vec<String>,
 }
 
@@ -60,6 +62,7 @@ impl Server {
             uid_next: 1,
             has_idle,
             down: false,
+            close_on_fetch: None,
             commands: Vec::new(),
         })))
     }
@@ -100,7 +103,8 @@ impl Server {
                     "LOGIN" => verb.to_string(),
                     _ => command.to_string(),
                 });
-                if folder.down {
+                let fatal = folder.close_on_fetch.map(|uid| format!("UID FETCH {uid} "));
+                if folder.down || fatal.is_some_and(|fetch| command.starts_with(&fetch)) {
                     return;
                 }
             }
@@ -184,6 +188,19 @@ impl Server {
                 };
                 if items.contains("RFC822.HEADER") {
                     literal("RFC822.HEADER", &format!("{}\r\n", mail.headers));
+                }
+                if let Some((_, rest)) = items.split_once("HEADER.FIELDS (") {
+                    let names = rest.split(')').next().unwrap().to_lowercase();
+                    let named = |line: &&str| {
+                        let name = line.split(':').next().unwrap().to_lowercase();
+                        names.split(' ').any(|asked| asked == name)
+                    };
+                    let lines: String =
+                        mail.headers.split_inclusive("\r\n").filter(named).collect();
+                    literal(
+                        "BODY[HEADER.FIELDS (FROM SUBJECT)]",
+                        &format!("{lines}\r\n"),
+                    );
                 }
                 if items.contains("BODY.PEEK[TEXT]") {
                     literal("BODY[TEXT]<0>", &mail.body);

@@ -131,7 +131,10 @@ where
 }
 
 /// `UIDNEXT - 1` of the folder as it is now.
-async fn newest<T>(session: &mut async_imap::Session<T>, folder: &str) -> Result<HighWater>
+pub(crate) async fn newest<T>(
+    session: &mut async_imap::Session<T>,
+    folder: &str,
+) -> Result<HighWater>
 where
     T: AsyncRead + AsyncWrite + Unpin + Debug + Send,
 {
@@ -272,9 +275,9 @@ async fn capped(feed: &Feed, high_water: &mut HighWater, uids: Vec<u32>) -> Vec<
 }
 
 /// The highest UID announced, and the `UIDVALIDITY` it belongs to.
-pub(super) struct HighWater {
-    uid_validity: Option<u32>,
-    uid: u32,
+pub(crate) struct HighWater {
+    pub(crate) uid_validity: Option<u32>,
+    pub(crate) uid: u32,
 }
 
 impl HighWater {
@@ -339,8 +342,6 @@ where
                     account = %account,
                     folder = %folder,
                     uid,
-                    from = summary.from.as_deref().unwrap_or(""),
-                    subject = summary.subject.as_deref().unwrap_or(""),
                     "imap IDLE: new message; dispatching email::on-new-mail"
                 );
                 let delivery = feed

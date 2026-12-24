@@ -1,0 +1,19 @@
+# Agent permissions for the email worker. First match wins; what no rule
+# names asks a person first. No process loads this file: the live policy is the
+# approval gate's configuration, and the root iii-permissions.yaml carries the
+# same rules.
+version: 1
+
+rules:
+  - '!email::on-config-change'
+  - '!email::config-status'
+  # The listeners' marks and the watches, in this worker's private state: they
+  # name logins, addresses and subjects.
+  - '!email::state::*'
+  # Events: only the email worker calls them; they are observed.
+  - '!email::on-new-mail'
+  - '!email::message::on-event'
+  # Says how a watch goes, without a mail's text, subject or address.
+  # email::message::watch keeps the default, which asks: it tells an agent
+  # whether mail from an address or about a subject has arrived.
+  - email::message::watch-status
