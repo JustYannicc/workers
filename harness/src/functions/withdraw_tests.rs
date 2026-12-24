@@ -169,6 +169,26 @@ async fn a_message_taken_back_is_not_answered_as_sent_before() {
     assert_eq!(queued(&stack).await, ["e_idem_k2"]);
 }
 
+// Prevents: "Send again" doing nothing. It is the same words under a new key,
+// whether they were taken out of the queue or never arrived.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_same_words_under_a_new_key_are_a_new_message() {
+    let stack = waiting().await;
+    take(&stack, ID, "laptop").await;
+    take(&stack, "e_idem_k3", "laptop").await;
+
+    for (old, new) in [("k1", "k4"), ("k3", "k5")] {
+        assert_refused(&stack, old).await;
+        let sent = write(&stack, new).await.unwrap();
+        assert_eq!(sent.queued, Some(true), "{new}");
+        assert_eq!(sent.deduplicated, None, "{new}");
+        assert_refused(&stack, old).await;
+    }
+
+    assert_eq!(stack.drain("s").await, 3);
+    assert_eq!(transcript(&stack), ["e_idem_k2", "e_idem_k4", "e_idem_k5"]);
+}
+
 /// `answer` is true of what became of the message.
 async fn assert_true(stack: &Stack, sent: &Result<SendResponse, HarnessError>, answer: &Value) {
     stack.drain("s").await;

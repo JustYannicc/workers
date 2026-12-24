@@ -110,6 +110,28 @@ async fn a_message_nobody_has_seen_is_refused_when_it_comes_late() {
     }
 }
 
+// Prevents: "Send again" doing nothing, with a turn that runs and without.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_same_words_under_a_new_key_are_a_new_message() {
+    for is_running in [true, false] {
+        let stack = running().await;
+        write(&stack, "k1").await.unwrap();
+        take(&stack).await;
+        if !is_running {
+            end(&stack).await;
+        }
+
+        assert_refused(write(&stack, "k1").await);
+        write(&stack, "k2").await.unwrap();
+
+        if is_running {
+            end(&stack).await;
+        }
+        assert_eq!(given(&stack, TURN), ["e_idem_k0", "e_idem_k2"]);
+        assert!(!is_in_chat(&stack), "{is_running}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn what_the_agent_was_given_is_not_taken_back() {
     let stack = running().await;
