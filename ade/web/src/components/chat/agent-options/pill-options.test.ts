@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import type { ModelOption } from '@/types/chat'
-import { pillOptions, withAgentValues } from './pill-options'
+import { pillOptions, withAgentChoices, withAgentValues } from './pill-options'
 import type { AgentOptionsHandle } from './use-agent-options'
 
 const option = (id: string) => ({
@@ -75,6 +75,32 @@ it('knows an option by the model’s name for it', () => {
   // Not known: its own word for it is no value of the model's switch.
   own.view.options[1] = row(null)
   expect(shown()).not.toHaveProperty('currentValue')
+})
+
+it('sends what was set in the pill along with a first pick in the picker', () => {
+  const offered = [
+    ...(model.optionDescriptors ?? []),
+    { id: 'web', label: 'Web', type: 'boolean' as const },
+    {
+      id: 'depth',
+      label: 'Depth',
+      type: 'select' as const,
+      options: [{ id: 'deep', label: 'Deep' }],
+    },
+  ]
+  const own = handle(['mode', 'fastMode', 'web', 'depth', 'gone'], true)
+  for (const row of own.view.options) row.value = true
+  // A value the model doesn't list, as a mode and an unknown option, is refused.
+  own.view.options[3].value = 'shallow'
+  const pick = [{ id: 'fastMode', value: false }]
+  expect(withAgentChoices(pick, offered, own)).toEqual([
+    ...pick,
+    { id: 'web', value: true },
+  ])
+  // Without a record of its own the chat has only the agent's defaults.
+  own.view.chosen = false
+  expect(withAgentChoices(pick, offered, own)).toEqual(pick)
+  expect(withAgentChoices(pick, offered, null)).toEqual(pick)
 })
 
 it('stays as it was for a worker that lists no options with its models', () => {

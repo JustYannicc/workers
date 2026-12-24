@@ -379,6 +379,7 @@ it('looks the model up when a send comes before the page has read the list', asy
     if (id !== 'harness::harnesses::models') throw new Error('not here')
     return {
       providers: [],
+      model_options: true,
       models: [
         {
           id: 'one',
@@ -416,4 +417,24 @@ it('gives the message back when the harness does not say what the model takes', 
       ),
     }),
   ])
+})
+
+it('does not wait for the model’s options with /compact, which takes none', async () => {
+  mocks.unread = true
+  mocks.models = []
+  mocks.call.mockRejectedValue(new Error('timed out'))
+  await open({
+    ...switched,
+    id: 'c-compact',
+    harness: undefined,
+    model: 'claude-code::one',
+    modelOptions: [{ id: 'ultracode', value: true }],
+  })
+  mocks.append.mockClear()
+  await act(async () =>
+    mocks.composer?.onSubmit({ text: '/compact', attachments: [] }),
+  )
+  expect(
+    mocks.append.mock.calls.map(([, { content }]) => content),
+  ).not.toContainEqual(expect.stringContaining('options could not be read'))
 })

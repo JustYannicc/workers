@@ -11,7 +11,7 @@ import {
   BUILT_IN_HARNESS,
   setHarnessCatalogForTests,
 } from '@/lib/harnesses'
-import type { Conversation } from '@/types/chat'
+import type { Conversation, ModelOption } from '@/types/chat'
 import type { AgentOptionsHandle } from './agent-options/use-agent-options'
 import type { ComposerSubmitPayload } from './composer/host'
 
@@ -85,6 +85,8 @@ const chat: Conversation = {
   updatedAt: 2,
 }
 
+let models: ModelOption[]
+
 function view(
   conversation: Conversation,
   backendId: string,
@@ -98,7 +100,7 @@ function view(
       <ChatView
         conversation={conversation}
         backend={backend as unknown as ChatBackend}
-        modelOptions={[{ id: 'acp-codex/gpt', label: 'GPT' }]}
+        modelOptions={models}
         catalogLoading={false}
         onUpdateModel={noop}
         onUpdateThinkingLevel={noop}
@@ -137,6 +139,7 @@ function withPending(pending: Promise<void> | null) {
 }
 
 beforeEach(() => {
+  models = [{ id: 'acp-codex/gpt', label: 'GPT' }]
   hook.args = []
   hook.handle = null
   hook.changes = null
@@ -343,6 +346,41 @@ describe("a send and the agent's options", () => {
     created.shift()?.()
     await next
     expect(queueMessage).toHaveBeenCalledTimes(1)
+  })
+
+  it('sends what the pill set along with a pick from the picker', async () => {
+    withPending(null)
+    models = [
+      {
+        id: 'acp-codex/gpt',
+        label: 'GPT',
+        optionDescriptors: [
+          { id: 'web', label: 'Web', type: 'boolean' },
+          { id: 'fastMode', label: 'Fast', type: 'boolean' },
+        ],
+      },
+    ]
+    hook.handle?.view.options.push({
+      id: 'web',
+      name: 'Web',
+      description: null,
+      type: 'boolean',
+      permission: false,
+      value: true,
+      values: [],
+    })
+    const fast = { id: 'fastMode', value: true }
+    await render({ ...chat, modelOptions: [fast] }).onSubmit({
+      text: 'Go',
+      attachments: [],
+    })
+    expect(stream).toHaveBeenCalledWith(
+      'Go',
+      'acp-codex/gpt',
+      expect.objectContaining({
+        modelOptions: [fast, { id: 'web', value: true }],
+      }),
+    )
   })
 
   it('hands the options to the composer', () => {

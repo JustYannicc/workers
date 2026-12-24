@@ -257,7 +257,11 @@ import { ActiveSubagentChips } from './ActiveSubagentChips'
 import { AgentProfilePicker } from './AgentProfilePicker'
 import { subagentName } from './active-subagents'
 import { DEFAULT_AGENT_ID, idleComposerPlaceholder } from './agent-defaults'
-import { pillOptions, withAgentValues } from './agent-options/pill-options'
+import {
+  pillOptions,
+  withAgentChoices,
+  withAgentValues,
+} from './agent-options/pill-options'
 import {
   optionChanges,
   useAgentOptions,
@@ -1948,17 +1952,19 @@ export function ChatView({
     const of = (match: ModelOption | undefined) => {
       if (!match) return undefined
       const offered = optionDescriptorsOf(match)
-      const list = modelOptionsForSend(
+      const picked = modelOptionsForSend(
         offered,
         chosenOptions(match, { thinkingLevel, speed, modelOptions: chosen }),
       )
+      const list = picked && withAgentChoices(picked, offered, agentOptions)
       // Left out means the model's own, but not where the agent profile names
       // an effort: there the person's Default has to be said.
       const { reasoningEffort } = conversation.agentProfile ?? {}
       return list &&
         reasoningEffort &&
         thinkingLevel === DEFAULT_THINKING_LEVEL &&
-        offered.some(isEffort)
+        offered.some(isEffort) &&
+        !list.some(({ id }) => id === 'effort')
         ? [{ id: 'effort', value: 'default' }, ...list]
         : list
     }
@@ -1973,6 +1979,7 @@ export function ChatView({
     effectiveModel,
     conversation.modelOptions,
     conversation.agentProfile,
+    agentOptions,
     thinkingLevel,
     speed,
     chatCaps.harnessModels,
@@ -2719,7 +2726,12 @@ export function ChatView({
       }
       const optionsChange = optionChanges(conversationId, harnessBefore)
       // As they are now: what is changed while this waits is for the next one.
-      const picked = sideLocked ? undefined : sendModelOptions()
+      // `/compact` starts no turn and takes none.
+      const compact = harnessSendRef.current.compact
+        ? parseCompactCommand(payload.text.trim())
+        : null
+      const picked =
+        sideLocked || compact !== null ? undefined : sendModelOptions()
       let turnOptions = picked instanceof Promise ? undefined : picked
       if (optionsChange || picked instanceof Promise) {
         const notSent = (why: string, err: unknown) => {
@@ -2864,9 +2876,6 @@ export function ChatView({
       // Text after the command is one-shot guidance for the summariser.
       // `/compact` is a command only in iii; another harness that takes it
       // gets it as its turn's message, like any prompt (H21).
-      const compact = harnessSendRef.current.compact
-        ? parseCompactCommand(trimmed)
-        : null
       const isCompact = compact !== null
       const userMsg: UserMessage = {
         id: predictedUserEntryId(messageId),

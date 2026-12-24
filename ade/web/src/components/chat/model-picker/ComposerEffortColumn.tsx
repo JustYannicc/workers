@@ -26,6 +26,10 @@ import {
   ULTRATHINK_IN_BODY_NOTE,
 } from './traits'
 
+// viewport: phone chrome — the sm and max-sm utilities here are the console's
+// phone-vs-desktop presentation (sheet width, stacked columns, 16px text), not
+// pane layout; see viewport-breakpoint-conformance.test.ts.
+
 /** The Latin letter of a key on a layout without them (Russian, Greek, Hebrew). */
 const latinKey = (event: globalThis.KeyboardEvent) =>
   /^[\p{L}\p{M}]+$/u.test(event.key) && !/\p{Script=Latin}/u.test(event.key)
@@ -294,7 +298,7 @@ export function ComposerEffortColumn(props: {
       </div>
       {/* pt-2.5 puts the first level on the same line as the first model. */}
       <div
-        className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto overscroll-contain px-2 pt-2.5 pb-1.5"
+        className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto overscroll-contain max-sm:overscroll-auto px-2 pt-2.5 pb-1.5"
         // Capture, so Up and Down on an option row move rows instead of opening its menu.
         onKeyDownCapture={moveBetweenRows}
       >

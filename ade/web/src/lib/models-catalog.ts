@@ -83,9 +83,15 @@ export async function fetchModelsCatalog(): Promise<CatalogModelRow[]> {
 /**
  * The `models` rows of a `router::models::list` (or
  * `harness::harnesses::models`) reply. A row without an id or a provider is
- * left out.
+ * left out. `takesOptions` is whether a send hands `model_options` on: a
+ * harness from before them passes a newer worker's `option_descriptors` through
+ * all the same and drops the choice without a word, so there the older fields
+ * are what can be chosen.
  */
-export function parseModelRows(rows: unknown): CatalogModelRow[] {
+export function parseModelRows(
+  rows: unknown,
+  takesOptions = false,
+): CatalogModelRow[] {
   if (!Array.isArray(rows)) return []
   const out: CatalogModelRow[] = []
   for (const raw of rows) {
@@ -109,7 +115,9 @@ export function parseModelRows(rows: unknown): CatalogModelRow[] {
         : undefined
     const reasoning_efforts = parseReasoningEfforts(o.reasoning_efforts)
     const speeds = parseSpeeds(o.speeds)
-    const option_descriptors = parseOptionDescriptors(o.option_descriptors)
+    const option_descriptors = takesOptions
+      ? parseOptionDescriptors(o.option_descriptors)
+      : undefined
     if (!id || !provider) continue
     out.push({
       id,
@@ -317,14 +325,22 @@ export async function fetchHarnessModels(
   timeoutMs?: number,
 ): Promise<HarnessModelList> {
   const client = await getIiiClient()
-  const res = await client.call<{ providers?: unknown; models?: unknown }>(
+  const res = await client.call<{
+    providers?: unknown
+    models?: unknown
+    /** The harness takes `options.model_options` on a send. */
+    model_options?: unknown
+  }>(
     HARNESS_MODELS_FN,
     { harness },
     ...(timeoutMs === undefined ? [] : ([{ timeoutMs }] as const)),
   )
   const providers = parseProviderList(res?.providers)
   if (harness === 'iii') rememberProviderList(providers)
-  return { providers, rows: parseModelRows(res?.models) }
+  return {
+    providers,
+    rows: parseModelRows(res?.models, res?.model_options === true),
+  }
 }
 
 /**

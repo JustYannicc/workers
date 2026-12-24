@@ -1,6 +1,10 @@
 import type { AgentOption } from '@/lib/backend/acp-options'
 import type { ModelId, ModelOption } from '@/types/chat'
 import { optionDescriptorsOf } from '../model-picker/lib/iii-models'
+import type {
+  ProviderOptionDescriptor,
+  ProviderOptionSelection,
+} from '../model-picker/lib/types'
 import type { AgentOptionsHandle } from './use-agent-options'
 
 /** The option as the model lists it, where the agent has its own name for it. */
@@ -65,4 +69,30 @@ export function withAgentValues(
           }),
         },
   )
+}
+
+/**
+ * A send's options with those the agent has in this chat and nobody chose in the
+ * picker since: what a list leaves out goes back to the model's own, and the
+ * first pick there would reset all that was set in the pill before.
+ */
+export function withAgentChoices(
+  chosen: ProviderOptionSelection[],
+  offered: ReadonlyArray<ProviderOptionDescriptor>,
+  handle: AgentOptionsHandle | null,
+): ProviderOptionSelection[] {
+  if (!handle?.view.chosen) return chosen
+  const has = new Set(chosen.map(({ id }) => id))
+  const kept = handle.view.options
+    .map(asModelOption)
+    .flatMap(({ id, value }): ProviderOptionSelection[] => {
+      const descriptor = offered.find((one) => one.id === id)
+      if (!descriptor || descriptor.role === 'mode' || has.has(id)) return []
+      const known =
+        descriptor.type === 'boolean'
+          ? typeof value === 'boolean'
+          : descriptor.options.some((option) => option.id === value)
+      return known && value !== null ? [{ id, value }] : []
+    })
+  return [...chosen, ...kept]
 }

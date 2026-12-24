@@ -18,6 +18,10 @@ import { observeNonEmptyRect } from '@/components/chat/transcript-window'
 import { cn } from '@/lib/utils'
 import { ComboboxListVirtualized } from './ui/combobox'
 
+// viewport: phone chrome — the sm and max-sm utilities here are the console's
+// phone-vs-desktop presentation (sheet width, stacked columns, 16px text), not
+// pane layout; see viewport-breakpoint-conformance.test.ts.
+
 const MODEL_LIST_ESTIMATED_ITEM_SIZE = 32
 const ROW_SEPARATOR = 2
 /** The list's height before it is measured. */
@@ -79,7 +83,7 @@ export function ModelPickerList({
           onScroll={updateFades}
           data-model-picker-list
           className={cn(
-            'h-full overflow-x-hidden overflow-y-auto overscroll-y-contain py-1.5 pr-px pl-2 [--fade-size:1.5rem]',
+            'h-full overflow-x-hidden overflow-y-auto overscroll-y-contain max-sm:overscroll-y-auto py-1.5 pr-px pl-2 [--fade-size:1.5rem]',
             fade.top &&
               fade.bottom &&
               '[mask-image:linear-gradient(to_bottom,transparent,black_var(--fade-size),black_calc(100%-var(--fade-size)),transparent)]',

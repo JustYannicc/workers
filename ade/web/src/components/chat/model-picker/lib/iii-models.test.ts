@@ -11,9 +11,12 @@ import {
 } from './iii-models'
 import type { ProviderOptionDescriptor } from './types'
 
-const read = (row: object) =>
+const read = (row: object, takesOptions = true) =>
   catalogRowsToModelOptions(
-    parseModelRows([{ id: 'm', provider: 'p', display_name: 'M 1', ...row }]),
+    parseModelRows(
+      [{ id: 'm', provider: 'p', display_name: 'M 1', ...row }],
+      takesOptions,
+    ),
   )[0]
 
 describe('what can be chosen for a model', () => {
@@ -42,6 +45,15 @@ describe('what can be chosen for a model', () => {
         read({ option_descriptors: [], supports_thinking: true }),
       ),
     ).toEqual([])
+  })
+
+  it('is not taken from a harness that would drop the choice', () => {
+    const row = {
+      supports_thinking: false,
+      option_descriptors: [{ id: 'web', label: 'Web', type: 'boolean' }],
+    }
+    expect(optionDescriptorsOf(read(row))).toHaveLength(1)
+    expect(optionDescriptorsOf(read(row, false))).toEqual([])
   })
 
   it('comes from the older fields where a router sends no list', () => {

@@ -28,6 +28,10 @@ import {
 } from './lib/instances'
 import type { ProviderInstanceId } from './lib/types'
 
+// viewport: phone chrome — the sm and max-sm utilities here are the console's
+// phone-vs-desktop presentation (sheet width, stacked columns, 16px text), not
+// pane layout; see viewport-breakpoint-conformance.test.ts.
+
 function describeUnavailableInstance(entry: ProviderInstanceEntry): string {
   const label = entry.displayName
   // An unavailable instance (a driver this build lacks or the policy leaves out) says why instead.
@@ -203,7 +207,7 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
         }
       }}
     >
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain max-sm:overscroll-auto [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         <div
           ref={sidebarContentRef}
           className="relative flex min-h-full flex-col gap-1 p-1"

@@ -60,6 +60,18 @@ const viewportAllowlist: Record<string, { max: number; reason: string }> = {
   },
   'components/chat/ModelPicker.tsx': { max: 1, reason: TOUCH },
   'components/chat/model-picker/ComposerControl.tsx': { max: 5, reason: TOUCH },
+  'components/chat/model-picker/ComposerEffortColumn.tsx': {
+    max: 1,
+    reason: 'phone chrome: a swipe goes on to the page around it',
+  },
+  'components/chat/model-picker/ModelPickerList.tsx': {
+    max: 1,
+    reason: 'phone chrome: a swipe goes on to the page around it',
+  },
+  'components/chat/model-picker/ModelPickerSidebar.tsx': {
+    max: 1,
+    reason: 'phone chrome: a swipe goes on to the page around it',
+  },
   'components/chat/model-picker/DockedModelPicker.tsx': {
     max: 11,
     reason: 'phone chrome: the effort goes under the models on a phone',
