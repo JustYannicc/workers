@@ -216,6 +216,20 @@ async fn a_name_that_may_hold_a_working_credential_is_never_called_dead() {
     assert!(!error.contains("dead"), "{error}");
 }
 
+/// The engine connection broke while the key was stored, and the call was sent again: the name is
+/// taken, by this very key.
+#[tokio::test]
+async fn a_key_that_finds_itself_under_the_name_is_kept() {
+    let w = world(hook_token(), |_| {}).await;
+    makes_one_key(&w, 0, 200).await;
+    w.engine.lock().unwrap().written_before_store =
+        Some(("HUB_AUTH_KEY".into(), "tskey-auth-k123-VALUE".into()));
+    let created = keys::create(&w.api, create_input("HUB_AUTH_KEY"))
+        .await
+        .unwrap();
+    assert_eq!(created.secret, "secret://HUB_AUTH_KEY");
+}
+
 #[tokio::test]
 async fn a_key_whose_name_was_taken_meanwhile_is_deleted_and_the_other_kept() {
     let w = world(hook_token(), |_| {}).await;

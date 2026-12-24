@@ -123,18 +123,17 @@ impl Minted {
             Err(error) => error.replace(value, secrets::WITHHELD),
         };
         let reference = format!("secret://{name}");
-        let unsure = if error.starts_with("secret_exists:") {
-            // Someone else's value is under the name.
-            false
-        } else {
-            match secrets::resolve(api.engine(), &reference).await {
-                Ok(now) if now == value => {
-                    tracing::warn!(what = %self.what, "storing its credential answered an error, but it was kept");
-                    return Ok(reference);
-                }
-                Ok(_) => false,
-                Err(why) => !says_not_ours(&why),
+        let unsure = match secrets::resolve(api.engine(), &reference).await {
+            // Also when the name was taken: a call sent again after a broken connection finds what
+            // it stored the first time.
+            Ok(now) if now == value => {
+                tracing::warn!(what = %self.what, "storing its credential answered an error, but it was kept");
+                return Ok(reference);
             }
+            Ok(_) => false,
+            // Taken, most likely by someone else: nothing to say about the name.
+            Err(_) if error.starts_with("secret_exists:") => false,
+            Err(why) => !says_not_ours(&why),
         };
         // Undone all the same: a credential that may be nobody's is worse than one to make again.
         let undone = self.delete(api).await;
