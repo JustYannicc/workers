@@ -71,6 +71,14 @@ describe('waiting on the person’s answer', () => {
     expect(endsOnQuestion([user, accepted, closing])).toBe(true)
   })
 
+  it('a transcript that ends on a card for a secret does too', () => {
+    const secret = {
+      ...accepted,
+      functionId: 'harness::ask::secret',
+    } as Message
+    expect(endsOnQuestion([user, secret, closing])).toBe(true)
+  })
+
   it('a question the agent goes on beside does not', () => {
     const besides = ask({
       content: [{ type: 'text', text: 'asked' }],
@@ -176,6 +184,29 @@ describe('question cards in the transcript', () => {
         questionCount: 1,
       },
     ])
+  })
+
+  it('lists a card for a secret by its label', () => {
+    const [secret] = questionCardsIn([
+      call(
+        'fc_1',
+        {
+          content: [],
+          details: {
+            status: 'awaiting_answer',
+            question_id: 'q1',
+            secret: { label: 'npm token', reader: 'shell' },
+          },
+        },
+        { functionId: 'harness::ask::secret' } as Partial<Message>,
+      ),
+    ])
+    expect(secret).toMatchObject({
+      questionId: 'q1',
+      header: 'Secret',
+      title: 'npm token',
+      questionCount: 1,
+    })
   })
 
   it('skips running, failed, rejected and other functions’ calls', () => {

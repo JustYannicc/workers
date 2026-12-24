@@ -55,8 +55,18 @@ export function waitingOnObserverText(observers: number): string {
     : `Waiting on ${observers} observers`
 }
 
-/** The function id of the agent's question card. */
-const ASK_FUNCTION_ID = 'harness::ask'
+/** The calls that show the person a card to answer: questions, and the
+ *  private card for a secret. */
+const CARD_FUNCTION_IDS: ReadonlySet<string> = new Set([
+  'harness::ask',
+  'harness::ask::secret',
+])
+
+/** Whether a call to this function shows a card the person answers. */
+export function isQuestionCardFunction(functionId: string): boolean {
+  return CARD_FUNCTION_IDS.has(functionId)
+}
+
 /** `details.status` of an ask the harness accepted and showed. */
 const ASK_AWAITING_STATUS = 'awaiting_answer'
 
@@ -64,11 +74,12 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-/** The details of an accepted `harness::ask` result (`{ content, details:
+/** The details of an accepted question card's result (`{ content, details:
  *  { status, question_id, … } }`), or `null`. */
 function acceptedAskDetails(message: Message): Record<string, unknown> | null {
   if (message.role !== 'function-call') return null
-  if (message.functionId !== ASK_FUNCTION_ID || message.running) return null
+  if (!isQuestionCardFunction(message.functionId) || message.running)
+    return null
   const { output } = message
   if (!isRecord(output) || 'error' in output) return null
   const details = Array.isArray(output.content) ? output.details : output
@@ -96,6 +107,10 @@ export interface QuestionCardRef {
 }
 
 function firstQuestion(details: Record<string, unknown>) {
+  // A secret's card asks for one thing, by its label.
+  if (isRecord(details.secret) && typeof details.secret.label === 'string') {
+    return { count: 1, header: 'Secret', question: details.secret.label }
+  }
   const questions = Array.isArray(details.questions) ? details.questions : []
   const first = questions[0]
   return {

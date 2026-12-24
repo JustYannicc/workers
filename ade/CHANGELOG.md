@@ -20,6 +20,10 @@
 
 ### Added
 
+- **A chat that waits for a secret says so.** The harness's private card for a key or a password
+  (`harness::ask::secret`) counts as a question: the chat reads "waiting for your answer", the
+  notice above the composer names it and jumps to it, and the card stays open while you scroll, with
+  what you typed in it. Once its time is up it no longer counts.
 - **A chat whose agent goes on beside its question reads as working.** A card with
   `keep_working` no longer makes it say "waiting for your answer" while the agent works.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
