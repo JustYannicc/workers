@@ -1,7 +1,7 @@
 //! Upstream failure → shared ErrorKind taxonomy (spec § provider protocol
 //! rule 5: five providers MUST NOT invent five taxonomies).
 use iii_sdk::errors::Error;
-use llm_router::types::events::{ErrorDetails, ErrorKind};
+use llm_router::types::events::{ErrorDetails, ErrorKind, UsageWindow};
 use serde_json::Value;
 
 /// Map an OpenAI HTTP status + error body to the shared taxonomy.
@@ -36,13 +36,14 @@ const LONG_PAUSE_MS: u64 = 120_000;
 /// is `{"error":{"type":"usage_limit_reached","resets_at":<unix s>,"resets_in_seconds":<s>,…}}`;
 /// this provider sees it when its `api_url` points at a gateway that forwards
 /// a subscription account's answer. The reset is `resets_at`, else
-/// `resets_in_seconds` from `now_ms`. The body names no window.
+/// `resets_in_seconds` from `now_ms`, and `limit_window_minutes` the window.
 ///
 /// A gateway that shares several accounts and has none left answers a 429 of
 /// its own (`{"error":{"code":"model_cooldown","reset_seconds":<s>,…}}`). Its
 /// `Retry-After`, `retry_after` here, is when the first account is back, so it
 /// counts before any other time, and a 429 that asks for [`LONG_PAUSE_MS`] or
-/// more is a limit too. An empty balance is none, whatever it asks for.
+/// more is a limit too. An empty balance or a spend cap is none, whatever it
+/// asks for.
 pub fn usage_limit_details(
     body: &str,
     retry_after: Option<&str>,
@@ -67,7 +68,12 @@ pub fn usage_limit_details(
             .and_then(back_in)
             .or_else(|| named("resets_at"))
             .or_else(|| named("resets_in_seconds").and_then(back_in));
-        return Some(ErrorDetails::usage_limit(None, resets_at_ms));
+        let window = match err["limit_window_minutes"].as_u64() {
+            Some(300) => Some(UsageWindow::FiveHour),
+            Some(10_080) => Some(UsageWindow::Week),
+            _ => None,
+        };
+        return Some(ErrorDetails::usage_limit(window, resets_at_ms));
     }
     let cooldown = err["code"] == "model_cooldown";
     let pause = pause
@@ -100,6 +106,8 @@ fn classify_openai_value(v: &Value, status: Option<u16>) -> Option<ErrorKind> {
         "insufficient_quota" | "credit_balance_exhausted" => {
             return Some(ErrorKind::Permanent);
         }
+        // Nor what a workspace, or a gateway's key, may spend.
+        "spend_limit_reached" | "cap_reached" => return Some(ErrorKind::Permanent),
         "invalid_api_key" | "account_deactivated" => return Some(ErrorKind::AuthExpired),
         _ => {}
     }
@@ -226,8 +234,30 @@ mod tests {
             }
         }
         // Waiting fills no balance.
-        let empty = r#"{"error":{"message":"You exceeded your current quota.","type":"insufficient_quota","code":"insufficient_quota"}}"#;
-        assert_eq!(usage_limit_details(empty, Some("3600"), 0), None);
+        for body in [
+            r#"{"error":{"message":"You exceeded your current quota.","type":"insufficient_quota","code":"insufficient_quota"}}"#,
+            r#"{"error":{"type":"usage_limit_reached","code":"spend_limit_reached","resets_at":1788773623}}"#,
+            r#"{"error":{"code":"cap_reached"}}"#,
+        ] {
+            assert_eq!(usage_limit_details(body, Some("3600"), 0), None, "{body}");
+            assert_eq!(classify(Some(429), body), ErrorKind::Permanent, "{body}");
+        }
+    }
+
+    #[test]
+    fn a_usage_limit_names_the_windows_it_knows() {
+        for (minutes, window) in [
+            ("300", Some(UsageWindow::FiveHour)),
+            ("10080", Some(UsageWindow::Week)),
+            ("43200", None),
+            ("null", None),
+        ] {
+            let body = format!(
+                r#"{{"error":{{"type":"usage_limit_reached","limit_window_minutes":{minutes}}}}}"#
+            );
+            let limit = Some(ErrorDetails::usage_limit(window, None));
+            assert_eq!(usage_limit_details(&body, None, 0), limit, "{minutes}");
+        }
     }
 
     #[test]

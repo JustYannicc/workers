@@ -56,7 +56,10 @@ and costs nothing).
   a gateway that has no account left: any 429 whose `Retry-After` is two
   minutes or more, or that says `model_cooldown` with such a `reset_seconds`.
   `Retry-After` counts before any other time: a gateway names there when its
-  first account is back. Other 429s are read as listed under Errors.
+  first account is back. `limit_window_minutes` gives the window. A used-up
+  spend cap (`spend_limit_reached`, a gateway's `cap_reached`) is `permanent`,
+  as an empty balance is: waiting does not help. Other 429s are read as listed
+  under Errors.
 - **Structured output:** native. A `response_format` with a schema maps to
   strict `json_schema` mode; without one, `json_object` mode (the caller
   must mention "JSON" in the prompt per OpenAI's rules). Every curated
