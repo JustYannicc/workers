@@ -300,7 +300,7 @@ import { requestClaudeAccountsDialog } from './claude-accounts-dialog-request'
 import { bindComposerHandoff } from './composer-handoff'
 import { ForkedFrom } from './fork/ForkRows'
 import { ForkContext } from './fork/fork-links'
-import { isForkingFromHere, unansweredFork, wordsShown } from './fork/fork-runs'
+import { takeLeftFork } from './fork/fork-runs'
 import { useForkChat } from './fork/use-fork-chat'
 import { HarnessMark } from './HarnessMark'
 import { HarnessPicker } from './HarnessPicker'
@@ -982,7 +982,6 @@ export function ChatView({
     known: listedConversations,
     canFork: forksHere && started,
     working: isStreaming || conversation.status === 'working',
-    onDraft: conversationsCtx?.setDraftText,
     onStarted: () => forkStartedRef.current(),
     onFailed: (why) => forkFailedRef.current(why),
   })
@@ -2616,8 +2615,18 @@ export function ChatView({
   const composerInitialText = conversationsCtx
     ? conversationsCtx.getDraftText(conversation.id)
     : conversation.draftText
+  // A chat opened before its record was read (a copy still being made): the
+  // draft in it arrives late, and is shown while nothing was written here.
+  const emptyComposer = useRef(!composerInitialText)
+  useEffect(() => {
+    if (!conversation.draftText || !emptyComposer.current) return
+    emptyComposer.current = false
+    if (composerInitialText !== conversation.draftText) return
+    for (const refill of composerRefills.get(conversation.id) ?? []) refill()
+  }, [conversation.id, conversation.draftText, composerInitialText])
   const handleComposerTextChange = useCallback(
     (text: string) => {
+      emptyComposer.current = false
       conversationsCtx?.setDraftText(conversation.id, text)
     },
     [conversationsCtx, conversation.id],
@@ -2724,20 +2733,20 @@ export function ChatView({
     },
     [conversationsCtx, putBack, conversation.id],
   )
-  // A `/fork` this page was reloaded under: what it had to say is back here,
-  // and sent again it answers the copy that was made meanwhile.
-  const draftKnown = conversation.hydrated !== false
+  // A `/fork` this page was reloaded under is asked for again, which answers
+  // the copy that was made meanwhile; without one its words are back here.
+  const canAskAgain = conversation.hydrated !== false && forksKnown
   useEffect(() => {
-    if (!draftKnown) return
+    if (!canAskAgain) return
     // Not in the effect itself: the composer is replaced at once.
-    const timer = setTimeout(() => {
-      const kept = unansweredFork(conversation.id)
-      if (!kept || kept.shown || isForkingFromHere(conversation.id)) return
-      wordsShown(conversation.id)
-      restoreDraft({ text: `/fork ${kept.words}`, attachments: [] })
+    const timer = setTimeout(async () => {
+      const left = takeLeftFork(conversation.id)
+      if (!left) return
+      if (left.askAgain && (await forkFromHere(left.words, left.reply))) return
+      restoreDraft({ text: `/fork ${left.words}`, attachments: [] })
     }, 0)
     return () => clearTimeout(timer)
-  }, [conversation.id, draftKnown, restoreDraft])
+  }, [conversation.id, canAskAgain, forkFromHere, restoreDraft])
   // An engine side chat sends no model or option: the harness runs it on
   // its lock (chat-projects §2.2), and refuses a different value.
   const sideLocked = Boolean(side?.locked)
@@ -3742,6 +3751,8 @@ export function ChatView({
       // Where chats can be forked it is never a message to the agent.
       const fork = parseForkCommand(payload.text)
       if (fork && realBackend && !forksKnown) {
+        // Also after a list that could not be read.
+        void refreshHarnessCatalog()
         await composerCleared()
         restoreDraft(payload)
         forkFailedRef.current(
@@ -3757,7 +3768,6 @@ export function ChatView({
         }
         if (!(await forkFromHere(fork.words))) {
           restoreDraft({ text: payload.text, attachments: [] })
-          wordsShown(conversation.id)
         }
         return
       }
@@ -3788,7 +3798,6 @@ export function ChatView({
       restoreDraft,
       realBackend,
       forksKnown,
-      conversation.id,
     ],
   )
   const handleSubmit = useMemo(

@@ -17,9 +17,10 @@ export interface ForkChat {
   links: ForkLinks
   /**
    * Forks from the last finished reply. `words` wait in the copy's composer,
-   * unsent. False when there is no copy: `onFailed` said why.
+   * unsent. `askedAt` is the reply an earlier page asked at. False when the
+   * words are the caller's again: `onFailed` said why.
    */
-  forkFromHere: (words: string) => Promise<boolean>
+  forkFromHere: (words: string, askedAt?: string) => Promise<boolean>
 }
 
 /**
@@ -33,7 +34,6 @@ export function useForkChat({
   canFork,
   working,
   onStarted,
-  onDraft,
   onFailed,
 }: {
   conversation: Conversation
@@ -42,8 +42,6 @@ export function useForkChat({
   /** A turn runs: what it wrote so far can't be forked. */
   working: boolean
   onStarted: () => void
-  /** The copy's composer has `words`: this tab shows them at once. */
-  onDraft: ((copy: string, words: string) => void) | undefined
   onFailed: (why: string) => void
 }): ForkChat {
   const { id, messages } = conversation
@@ -56,35 +54,53 @@ export function useForkChat({
     }
   }, [id])
 
+  // A message that just joined the turn hides which one runs until it writes
+  // again, so it is remembered as long as the chat works.
+  const running = useRef<{ id: string; turn: string | null } | null>(null)
+  const seen = unfinishedOf(messages, working)
+  if (seen && running.current?.id === id) seen.turn ??= running.current.turn
+  running.current = seen && { id, turn: seen.turn }
   // Keyed on what they say, so no reply is drawn again while one streams.
-  const unfinishedKey = JSON.stringify(unfinishedOf(messages, working))
+  const unfinishedKey = JSON.stringify(seen)
   const originalKey = JSON.stringify(originalOf(conversation))
   const copiesKey = JSON.stringify(copiesOf(conversation, known ?? []))
   const replies = useForking(id)
   const forkingKey = JSON.stringify(
-    replies.map((reply) => [reply, rowOf(messages, reply, Infinity)]),
+    replies
+      .filter(Boolean)
+      .map((reply) => [reply, rowOf(messages, reply, Infinity)]),
   )
 
-  const heard = useRef({ onStarted, onDraft, onFailed, messages, working })
-  heard.current = { onStarted, onDraft, onFailed, messages, working }
+  const heard = useRef({ onStarted, onFailed, messages, unfinished: seen })
+  heard.current = { onStarted, onFailed, messages, unfinished: seen }
   const run = useCallback(
-    async (entryId?: string, words?: string): Promise<boolean> => {
-      const { messages, working } = heard.current
-      const unfinished = unfinishedOf(messages, working)
+    async (
+      entryId?: string,
+      words?: string,
+      askedAt?: string,
+    ): Promise<boolean> => {
+      const { messages, unfinished } = heard.current
       let last = ''
       for (const message of messages) {
         const { role, id } = message
         if (role !== 'assistant' || isUnfinished(message, unfinished)) continue
         last = entryIdOfMessage(id)
       }
+      const reply = entryId ?? askedAt ?? last
+      const fork = startFork(id, { entryId, words, reply })
+      if (!fork) {
+        heard.current.onFailed(
+          'A copy of this chat is being made. Send /fork again when it is there.',
+        )
+        return false
+      }
       heard.current.onStarted()
       try {
-        const reply = entryId ?? last
-        const copy = await startFork(id, { entryId, words, reply })
-        if (words) heard.current.onDraft?.(copy, words)
+        const copy = await fork.made
         if (shown.current === id) openMentionSession(copy)
         return true
       } catch (error) {
+        if (fork.joined) return true
         heard.current.onFailed(errText(error))
         return false
       }
@@ -103,8 +119,8 @@ export function useForkChat({
     [canFork, run, forkingKey, unfinishedKey, originalKey, copiesKey],
   )
   const forkFromHere = useCallback(
-    async (words: string) => {
-      if (canFork) return run(undefined, words)
+    async (words: string, askedAt?: string) => {
+      if (canFork) return run(undefined, words, askedAt)
       heard.current.onFailed('There is no reply to fork from yet.')
       return false
     },

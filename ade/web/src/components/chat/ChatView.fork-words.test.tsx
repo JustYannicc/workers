@@ -50,7 +50,13 @@ const chat = (id: string): Conversation => ({
   started: true,
   hydrated: true,
   status: 'idle',
-  messages: [{ id: 'e1', role: 'assistant', content: 'Done.', createdAt: 1 }],
+  draftText: stored.get(id),
+  messages: replies.map((reply, at) => ({
+    id: reply,
+    role: 'assistant',
+    content: 'Done.',
+    createdAt: at + 1,
+  })),
   createdAt: 1,
   updatedAt: 2,
 })
@@ -58,6 +64,9 @@ const chat = (id: string): Conversation => ({
 let root: Root
 let host: HTMLDivElement
 let drafts: Map<string, string>
+/** The drafts in the chats' records. */
+let stored: Map<string, string>
+let replies: string[]
 let files: Map<string, Attachment[]>
 let said: Message[]
 /** The forks asked for, and how each is answered. */
@@ -72,6 +81,8 @@ beforeEach(() => {
   sessionStorage.clear()
   forgetForksForTests()
   drafts = new Map()
+  stored = new Map()
+  replies = ['e1']
   files = new Map()
   said = []
   forks = []
@@ -100,7 +111,8 @@ beforeEach(() => {
       installing: false,
       error: null,
     },
-    getDraftText: (id: string) => drafts.get(id),
+    getDraftText: (id: string) =>
+      drafts.has(id) ? drafts.get(id) || undefined : stored.get(id),
     setDraftText: (id: string, text: string) => drafts.set(id, text),
     getDraftAttachments: (id: string) => files.get(id),
     setDraftAttachments: (id: string, list: Attachment[]) =>
@@ -174,6 +186,8 @@ async function reload() {
   root = createRoot(host)
 }
 
+const refused = () => said.map((m) => m.role === 'system' && m.content)
+
 describe('the words behind /fork', () => {
   it('go with the request, and leave the composer to the person', async () => {
     await open()
@@ -188,10 +202,12 @@ describe('the words behind /fork', () => {
     await answer(() => forks[0].copy('copy'))
     expect(editor()).toBe('And the plums')
     expect(drafts.get('main')).toBe('And the plums')
-    expect(drafts.get('copy')).toBe('try it')
+    // The copy came with them: written here they'd replace what it has now.
+    expect(drafts.has('copy')).toBe(false)
     expect(mocks.call.mock.calls.map(([id]) => id)).not.toContain(
       'harness::send',
     )
+    expect(sessionStorage).toHaveLength(0)
   })
 
   it('are back once, beside what was typed, when there is no copy', async () => {
@@ -201,12 +217,12 @@ describe('the words behind /fork', () => {
     await answer(() => forks[0].refuse('A question waits.'))
     expect(editor()).toContain('And the plums')
     expect(editor()?.match(/try it/g)).toHaveLength(1)
-    expect(said.map((m) => m.role === 'system' && m.content)).toEqual([
-      'A question waits.',
-    ])
+    expect(refused()).toEqual(['A question waits.'])
     await reload()
+    forgetForksForTests()
     await open()
     expect(editor()?.match(/try it/g)).toHaveLength(1)
+    expect(forks).toHaveLength(1)
   })
 
   it('are not shown again on the way back while the copy is made', async () => {
@@ -215,23 +231,97 @@ describe('the words behind /fork', () => {
     await open('other')
     await open()
     expect(editor()).toBe('')
-    await fork('try it')
-    expect(forks).toHaveLength(1)
     await answer(() => forks[0].copy('copy'))
     expect(editor()).toBe('')
     expect(sessionStorage).toHaveLength(0)
   })
 
-  it('outlive a reload, and asked again they are the same fork', async () => {
+  it('come back once when the same was asked for twice', async () => {
     await open()
     await fork('try it')
+    await open('other')
+    await open()
+    await fork('try it')
+    expect(forks).toHaveLength(1)
+    await answer(() => forks[0].refuse('A question waits.'))
+    expect(editor()).toBe('/fork try it')
+    expect(refused()).toEqual(['A question waits.'])
+  })
+
+  it('stay here while another copy is being made', async () => {
+    await open()
+    await fork('one')
+    await fork('two')
+    expect(forks).toHaveLength(1)
+    expect(editor()).toBe('/fork two')
+    expect(refused()).toEqual([
+      'A copy of this chat is being made. Send /fork again when it is there.',
+    ])
+    // The first one's words are still known, whatever happens to the page.
+    await reload()
+    forgetForksForTests()
+    await open()
+    expect(forks[1].request).toEqual(forks[0].request)
+    expect(editor()).toBe('/fork two')
+  })
+
+  it('outlive a reload: the same fork is asked for again', async () => {
+    await open()
+    await fork('try it')
+    await write('And the plums')
     // The page is gone before the answer, and what it knew with it.
     await reload()
     forgetForksForTests()
     await open()
-    expect(editor()).toBe('/fork try it')
-    await send()
     expect(forks).toHaveLength(2)
     expect(forks[1].request).toEqual(forks[0].request)
+    expect(editor()).toBe('And the plums')
+    await answer(() => forks[1].refuse('A question waits.'))
+    expect(editor()).toContain('And the plums')
+    expect(editor()?.match(/try it/g)).toHaveLength(1)
+  })
+
+  it('are only put back in a tab that comes back much later', async () => {
+    await open()
+    await fork('try it')
+    await reload()
+    forgetForksForTests()
+    const now = Date.now()
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now + 86_400_000)
+    await open()
+    clock.mockRestore()
+    expect(forks).toHaveLength(1)
+    expect(editor()).toBe('/fork try it')
+  })
+
+  it('mean a new copy at a later reply, and the same one at the same', async () => {
+    const key = (at: number) => forks[at].request.idempotency_key
+    await open()
+    await fork('try it')
+    await answer(() => forks[0].refuse('The answer got lost.'))
+    await send()
+    expect(key(1)).toBe(key(0))
+    await answer(() => forks[1].refuse('The answer got lost.'))
+    replies = ['e1', 'e2']
+    await open()
+    await send()
+    expect(key(2)).not.toBe(key(0))
+  })
+})
+
+describe('a copy opened while it is made', () => {
+  // Prevents: a first letter that replaces the words in the copy.
+  it('shows its words once its record is read, and keeps what was typed', async () => {
+    await open('copy')
+    expect(editor()).toBe('')
+    stored.set('copy', 'try it')
+    await open('copy')
+    expect(editor()).toBe('try it')
+
+    await open('typed')
+    await write('mine')
+    stored.set('typed', 'try it')
+    await open('typed')
+    expect(editor()).toBe('mine')
   })
 })

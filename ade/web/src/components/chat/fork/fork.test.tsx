@@ -22,7 +22,6 @@ let container: HTMLDivElement
 let root: Root
 const opened = vi.fn()
 const failed = vi.fn()
-const drafted = vi.fn()
 let forgetOpener: () => void
 
 beforeEach(() => {
@@ -63,7 +62,7 @@ afterEach(async () => {
   container.remove()
   forgetOpener()
   setMentionRuntime(iiiMentionRuntime)
-  for (const mock of [call, opened, failed, drafted]) mock.mockReset()
+  for (const mock of [call, opened, failed]) mock.mockReset()
   vi.unstubAllGlobals()
 })
 
@@ -125,7 +124,6 @@ function Chat({
     canFork,
     working,
     onStarted: () => {},
-    onDraft: drafted,
     onFailed: failed,
   })
   return (
@@ -245,6 +243,20 @@ describe('the Fork button', () => {
     expect(opened).not.toHaveBeenCalled()
   })
 
+  // Prevents: two notices for one refusal.
+  it('says once why, however often it was asked for', async () => {
+    let refuse = (_: Error) => {}
+    call.mockReturnValue(new Promise((_, reject) => (refuse = reject)))
+    await render(<Chat words="it" />)
+    await click(FORK)
+    await click(FORK)
+    const message = 'A question waits.'
+    const no = new Error(JSON.stringify({ code: 'question_waits', message }))
+    await act(async () => refuse(no))
+    await settle()
+    expect(failed.mock.calls).toEqual([[message]])
+  })
+
   it('leaves the person where they went meanwhile', async () => {
     let answer = (_: unknown) => {}
     call.mockReturnValue(new Promise((resolve) => (answer = resolve)))
@@ -266,11 +278,16 @@ describe('the Fork button', () => {
       said('e5', 'user', 5),
       said('e_t_9f_1_assistant', 'assistant', 6),
     ]
-    await render(<Chat working conversation={chat({ messages })} />)
-    const at = [...container.querySelectorAll('[data-message-action="fork"]')]
-    expect(
-      at.map((b) => b.closest('[data-footer]')?.getAttribute('data-footer')),
-    ).toEqual(['e2:0'])
+    const forkable = () =>
+      [...container.querySelectorAll('[data-message-action="fork"]')].map((b) =>
+        b.closest('[data-footer]')?.getAttribute('data-footer'),
+      )
+    // Also while the turn has written nothing since the message.
+    for (const length of [4, 5, 6]) {
+      const soFar = chat({ messages: messages.slice(0, length) })
+      await render(<Chat working conversation={soFar} />)
+      expect(forkable(), `${length} rows`).toEqual(['e2:0'])
+    }
     // "Forking…" stands where the harness cuts, not under half a reply.
     call.mockReturnValue(new Promise(() => {}))
     await click('[data-command]')
@@ -302,7 +319,18 @@ describe('/fork', () => {
         { timeoutMs: 90_000 },
       ],
     ])
-    expect(drafted).toHaveBeenCalledWith('copy', 'with Postgres')
+    expect(opened).toHaveBeenCalledWith('copy')
+  })
+})
+
+describe('a chat with no finished reply in sight', () => {
+  it('says nowhere that it is being forked', async () => {
+    call.mockReturnValue(new Promise(() => {}))
+    const messages = [said('e_t_9f_0_assistant', 'assistant', 4)]
+    await render(<Chat working conversation={chat({ messages })} />)
+    await click('[data-command]')
+    expect(call).toHaveBeenCalledTimes(1)
+    expect(row('e_t_9f_0_assistant')).toBe('')
   })
 })
 
