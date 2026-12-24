@@ -4,7 +4,9 @@
  * Taken from T3 Code (https://github.com/pingdotgg/t3code, commit 72387102edd),
  * MIT License, Copyright (c) 2026 T3 Tools Inc.; see ade/NOTICE.
  */
+
 import { Workflow as WorkflowIcon } from '@iii-workers/icons'
+import { Pressable } from '@/components/ui/Pressable'
 import { FastBolt } from './EffortGlyph'
 import { splitSpeed } from './effort-controls'
 import { selectableProviderOptionChoices } from './lib/model-options'
@@ -41,9 +43,13 @@ function SpeedSegment(props: {
       {props.label}
     </>
   )
-  if (!props.description) return <button {...buttonProps}>{content}</button>
+  if (!props.description)
+    return <Pressable {...buttonProps}>{content}</Pressable>
   return (
-    <RowTooltip render={<button {...buttonProps} />} label={props.description}>
+    <RowTooltip
+      render={<Pressable {...buttonProps} />}
+      label={props.description}
+    >
       {content}
     </RowTooltip>
   )
@@ -98,7 +104,7 @@ function UltracodeControl(props: { traits: TraitsSelectionInput }) {
   const on = ultracodeToggle.currentValue === true
   return (
     <div className="flex rounded-lg bg-input/40 p-0.5">
-      <button
+      <Pressable
         type="button"
         aria-pressed={on}
         data-checked={on || undefined}
@@ -107,7 +113,7 @@ function UltracodeControl(props: { traits: TraitsSelectionInput }) {
       >
         <WorkflowIcon aria-hidden="true" className="size-3" />
         {ultracodeToggle.label}
-      </button>
+      </Pressable>
     </div>
   )
 }

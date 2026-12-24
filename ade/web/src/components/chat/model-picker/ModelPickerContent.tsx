@@ -50,6 +50,10 @@ import {
   usePickerShortcuts,
 } from './usePickerShortcuts'
 
+// viewport: phone chrome — the sm and max-sm utilities here are the console's
+// phone-vs-desktop presentation (sheet width, stacked columns, 16px text), not
+// pane layout; see viewport-breakpoint-conformance.test.ts.
+
 const NO_REASON = () => null
 const NONE: ReadonlySet<ProviderInstanceId> = new Set()
 

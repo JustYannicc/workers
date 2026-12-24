@@ -33,6 +33,7 @@ export interface ModelPickerItem {
   badge?: 'new'
   isLegacy: boolean
   isUnavailable: boolean
+  isFixed: boolean
   instanceId: ProviderInstanceId
   entry: ProviderInstanceEntry
 }
@@ -133,6 +134,7 @@ export function flattenPickerModels(
           ...(model.badge ? { badge: model.badge } : {}),
           isLegacy: model.isLegacy === true,
           isUnavailable: model.isUnavailable === true,
+          isFixed: model.isFixed === true,
           instanceId: entry.instanceId,
           entry,
         },

@@ -1,5 +1,5 @@
 import { agentProfileFromEntry } from '@/components/chat/agent-defaults'
-import { effortOptionsFor } from '@/components/chat/ModelPicker'
+import { effortOptionsFor } from '@/components/chat/reasoning-efforts'
 import type { ConversationsApi } from '@/hooks/use-conversations'
 import { type AgentEntry, listAgents } from '@/lib/backend/directory-prompts'
 import { sendDraftWhenReady } from '@/lib/composer-insert'

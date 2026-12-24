@@ -151,6 +151,8 @@ import {
   compactIsCommand,
   DEFAULT_HARNESS_ID,
   harnessEntry,
+  harnessPickable,
+  harnessStateLabel,
   harnessSwitchBlock,
   refreshHarnessCatalog,
   useHarnessCatalog,
@@ -293,10 +295,10 @@ import type { ComposerHost, ComposerSubmitPayload } from './composer/host'
 import { composerControlNodes } from './composer/worker-controls'
 import { bindComposerHandoff } from './composer-handoff'
 import { HarnessMark } from './HarnessMark'
-import { HarnessPicker } from './HarnessPicker'
 import { JUDGE_CONTROL_ID, JudgeSetupPill } from './JudgeSetupPill'
 import { LimitCard } from './LimitCard'
 import { MessageList, resolveEmptyState } from './MessageList'
+import type { HarnessChoice } from './model-picker/types'
 import { formatModelLabel } from './model-picker-presentation'
 import type { NewChatDraft } from './NewChatDialog'
 import { QuestionNotice } from './QuestionNotice'
@@ -305,7 +307,7 @@ import type { OffscreenQuestions, QuestionJumps } from './question-jump'
 import { isPersonQueuedRow } from './queued-strip'
 import { RegisteredObserverStatusProvider } from './RegisteredObserverStatus'
 import { type ReplyHarness, ReplyHarnessContext } from './reply-harness'
-import { effectiveSpeed, speedOptionsFor } from './SpeedControl'
+import { effectiveSpeed, speedOptionsFor } from './speed'
 import {
   draftWithPulledBack,
   pullBackQueued,
@@ -324,7 +326,7 @@ import {
   type AwaitingQuestion,
   useAwaitingQuestions,
 } from './use-awaiting-questions'
-import { useHarnessSwitch } from './use-harness-switch'
+import { type HarnessPick, useHarnessSwitch } from './use-harness-switch'
 import { useModelSwitch } from './use-model-switch'
 import {
   type KeptReason,
@@ -570,10 +572,12 @@ export function ChatView({
     if (onboardingWizardAvailable()) requestOnboardingWizard('models')
     else handleOpenModelPicker()
   }, [handleOpenModelPicker])
-  /* An agent profile that pins the model locks the model-and-reasoning panel
-     (ChatSettingsSheet passes `modelDisabled` to the panel that carries the
- effort control, not only to the model list). */
+  /* An agent profile that pins the model locks model, effort and speed: the
+     picker opens to look, and says this. */
   const modelLocked = Boolean(conversation.agentProfile?.model)
+  const profileLock = modelLocked
+    ? `The agent profile “${conversation.agentProfile?.name}” sets the model and effort for this chat.${conversation.draft ? ' Choose another agent to change them.' : ''}`
+    : null
   const handleThinkingLevelChange = useCallback(
     (next: ThinkingLevel) => onUpdateThinkingLevel(conversation.id, next),
     [conversation.id, onUpdateThinkingLevel],
@@ -612,8 +616,8 @@ export function ChatView({
   const [asideVisible, setAsideVisible] = useState(false)
   const realBackend = backend.id === 'real'
   const chatCaps = useChatCapabilities(realBackend)
-  // The harness that runs this conversation (chat harnesses M2): its chip,
-  // its mark and the controls it takes. A side chat runs on its parent's.
+  // The harness that runs this conversation (chat harnesses M2): its model
+  // list, its mark and the controls it takes. A side chat runs on its parent's.
   const harnessUi = chatCaps.harnesses && !side && conversationsCtx !== null
   const harnessCatalog = useHarnessCatalog(harnessUi)
   const harnessId = harnessUi
@@ -1872,11 +1876,19 @@ export function ChatView({
       )
     },
   })
+  // The person's own pick, so it is saved as one, unlike a starting model.
+  const applyHarnessPick = ({ model, effort }: HarnessPick) => {
+    if (model) onUpdateModel(conversation.id, model)
+    if (model) onUpdateThinkingLevel(conversation.id, effort)
+  }
   const harnessSwitch = useHarnessSwitch({
     backend,
     sessionId: conversation.id,
     catalog: harnessCatalog,
-    onSwitched: (to) => conversationsCtx?.setHarness(conversation.id, to),
+    onSwitched: (to, pick) => {
+      conversationsCtx?.setHarness(conversation.id, to)
+      if (pick) applyHarnessPick(pick)
+    },
     onNotice: (text) => {
       onAppendMessage(conversation.id, makeSystemNotice(text, 'warn'))
       announcer.announceAssertive(text)
@@ -4487,46 +4499,59 @@ export function ChatView({
         conversation.started === true ||
         conversation.messages.length > 0))
   const draftHarness = conversation.draft === true
-  const harnessPicker =
-    harnessUi && conversationsCtx ? (
-      <HarnessPicker
-        catalog={harnessCatalog}
-        value={harnessId}
-        locked={draftHarness && selectionLocked}
-        disabled={readOnly || harnessSwitch.pending}
-        // Idle reads isStreaming and serverWorking, not streamingIndicator,
-        // which turns false at Stop while the harness still runs the turn.
-        switchBlock={
-          draftHarness
-            ? undefined
-            : (entry) =>
-                harnessSwitchBlock(
-                  harnessCatalog,
-                  {
-                    harness: conversation.harness,
-                    legacyHarness: conversation.legacyHarness,
-                    parentId: conversation.parentId,
-                    idle: !isStreaming && !serverWorking,
-                  },
-                  entry,
-                )
-        }
-        onOpen={() => void refreshHarnessCatalog()}
-        onChange={(next) => {
-          if (draftHarness)
+  const harnessChoice: HarnessChoice | undefined =
+    harnessUi && conversationsCtx
+      ? {
+          entries: harnessCatalog.harnesses,
+          reasonFor: (entry) => {
+            if (!harnessPickable(entry))
+              return (
+                entry.detail || harnessStateLabel(entry, harnessCatalog.default)
+              )
+            if (readOnly || harnessSwitch.pending)
+              return 'This chat can’t switch now'
+            if (draftHarness)
+              return selectionLocked ? 'Fixed for this chat' : null
+            // Idle reads isStreaming and serverWorking, not streamingIndicator,
+            // which turns false at Stop while the harness still runs the turn.
+            return harnessSwitchBlock(
+              harnessCatalog,
+              {
+                harness: conversation.harness,
+                legacyHarness: conversation.legacyHarness,
+                parentId: conversation.parentId,
+                idle: !isStreaming && !serverWorking,
+              },
+              entry,
+            )
+          },
+          noteFor: (entry) =>
+            draftHarness
+              ? null
+              : entry
+                ? `A model picked here continues this chat in ${entry.name}. You are asked first.`
+                : 'A model of another harness continues this chat there. You are asked first.',
+          onPick: (entry, model, effort) => {
+            if (!draftHarness) {
+              void harnessSwitch.request(entry, { model, effort })
+              return { asks: true }
+            }
             conversationsCtx.setHarness(
               conversation.id,
-              next,
+              entry.id,
               // iii starts where a new chat does; another harness's list is
-              // read once it is picked, and the person chooses from it.
-              next === DEFAULT_HARNESS_ID
-                ? conversationsCtx.newChatModel()
-                : null,
+              // read once it is picked, and names its own starting model.
+              model ??
+                (entry.id === DEFAULT_HARNESS_ID
+                  ? conversationsCtx.newChatModel()
+                  : null),
             )
-          else void harnessSwitch.request(harnessEntry(harnessCatalog, next))
-        }}
-      />
-    ) : undefined
+            applyHarnessPick({ model, effort })
+            return { asks: false }
+          },
+          onOpen: () => void refreshHarnessCatalog(),
+        }
+      : undefined
   // A started chat keeps its profile (its instructions are already in the
   // session's context, and swapping in place would not take them out).
   // Picking another one offers a new chat with it instead, which is sent a
@@ -4650,9 +4675,9 @@ export function ChatView({
       providers: ownModelList ? ownModels.presentProviders : undefined,
       openRequest: modelPickerOpenRequest,
       locked:
-        modelSwitch.pending ||
+        (modelSwitch.pending && !modelSwitch.checking) ||
         harnessSwitch.pending ||
-        (!importedAwaitingSetup && (modelLocked || sessionHydrating)),
+        (!importedAwaitingSetup && sessionHydrating),
       fixed: side?.locked
         ? { label: side.locked.label, hint: SIDE_CHAT_LOCK_HINT }
         : undefined,
@@ -4661,7 +4686,9 @@ export function ChatView({
       onThinkingLevelChange: handleThinkingLevelChange,
       speed,
       onSpeedChange: side ? undefined : handleSpeedChange,
-      harnessPicker,
+      harnesses: harnessChoice,
+      lockedReason: profileLock,
+      switching: modelSwitch.checking,
     },
     commands: { functions: functionEntries, mentionContext },
     files: {

@@ -17,6 +17,10 @@ import { getDisplayModelName } from './providerIconUtils'
 import { RowTooltip } from './RowTooltip'
 import { ComboboxItem } from './ui/combobox'
 
+// viewport: phone chrome — the sm and max-sm utilities here are the console's
+// phone-vs-desktop presentation (sheet width, stacked columns, 16px text), not
+// pane layout; see viewport-breakpoint-conformance.test.ts.
+
 export function ModelListRow(props: {
   index: number
   model: ModelPickerItem
@@ -81,34 +85,36 @@ export function ModelListRow(props: {
       </div>
 
       <div className="flex shrink-0 items-center gap-1.5">
-        <RowTooltip
-          render={
-            <Button
-              size="icon-xs"
-              variant="quiet"
-              onClick={(event) => {
-                event.stopPropagation()
-                props.onToggleFavorite(model.instanceId, model.slug)
-              }}
-              onKeyDown={(event) => {
-                if (event.key !== 'Escape') event.stopPropagation()
-              }}
-              disabled={Boolean(props.disabledReason)}
-              data-model-star={props.isFavorite ? 'on' : 'off'}
-              aria-label={`${starLabel}: ${name}`}
+        {model.isFixed ? null : (
+          <RowTooltip
+            render={
+              <Button
+                size="icon-xs"
+                variant="quiet"
+                onClick={(event) => {
+                  event.stopPropagation()
+                  props.onToggleFavorite(model.instanceId, model.slug)
+                }}
+                onKeyDown={(event) => {
+                  if (event.key !== 'Escape') event.stopPropagation()
+                }}
+                disabled={Boolean(props.disabledReason)}
+                data-model-star={props.isFavorite ? 'on' : 'off'}
+                aria-label={`${starLabel}: ${name}`}
+              />
+            }
+            label={starLabel}
+          >
+            <StarIcon
+              className={cn(
+                'size-3.5 sm:size-3',
+                props.isFavorite && 'fill-current text-warn',
+                (!props.isFavorite || props.favoriteStarOnHover) &&
+                  'opacity-0 group-hover:opacity-100 group-data-highlighted:opacity-100 in-focus-visible:opacity-100 pointer-coarse:opacity-100',
+              )}
             />
-          }
-          label={starLabel}
-        >
-          <StarIcon
-            className={cn(
-              'size-3.5 sm:size-3',
-              props.isFavorite && 'fill-current text-warn',
-              (!props.isFavorite || props.favoriteStarOnHover) &&
-                'opacity-0 group-hover:opacity-100 group-data-highlighted:opacity-100 in-focus-visible:opacity-100 pointer-coarse:opacity-100',
-            )}
-          />
-        </RowTooltip>
+          </RowTooltip>
+        )}
         {props.jumpLabel ? (
           <Kbd aria-hidden className="pointer-coarse:hidden">
             {props.jumpLabel}

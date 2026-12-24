@@ -1,400 +1,312 @@
-import { renderToStaticMarkup } from 'react-dom/server'
-import { describe, expect, it } from 'vitest'
+// @vitest-environment jsdom
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
+import { BUILT_IN_HARNESS } from '@/lib/harnesses'
+import { shortcutPlatform } from '@/lib/keybindings/bindings'
 import type { ProviderListEntry } from '@/lib/models-catalog'
+import { loadPinnedModels, savePinnedModels } from '@/lib/pinned-models'
+import { loadLastModel } from '@/lib/storage'
 import type { ModelOption } from '@/types/chat'
-import { ModelPicker, ModelPickerPanel } from './ModelPicker'
+import {
+  ModelPicker,
+  ModelPickerPanel,
+  type ModelPickerProps,
+} from './ModelPicker'
+import type { HarnessChoice } from './model-picker/types'
 
-const MARK =
-  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M0 0h24v24H0z"/></svg>'
-
-const PROVIDERS: ProviderListEntry[] = [
-  {
-    id: 'anthropic',
-    display_name: 'Anthropic',
-    supports_model_listing: true,
-    credential_env_var: 'ANTHROPIC_API_KEY',
-    configured: true,
-    available: true,
-    icon_svg: MARK,
+vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+Element.prototype.scrollIntoView = () => {}
+Element.prototype.scrollTo = () => {}
+vi.stubGlobal(
+  'ResizeObserver',
+  class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
   },
-  {
-    id: 'openai',
-    display_name: 'OpenAI',
-    supports_model_listing: true,
-    credential_env_var: 'OPENAI_API_KEY',
-    configured: true,
-    available: true,
-  },
-]
+)
 
-const OPTIONS: ModelOption[] = [
-  { id: 'anthropic::claude-opus-4-7', label: 'claude opus 4.7' },
-  {
-    id: 'openai::gpt-5',
-    label: 'gpt-5',
-    supportsThinking: true,
-    reasoningEfforts: [
-      { effort: 'low', description: 'quick' },
-      { effort: 'medium', description: 'balanced' },
-      { effort: 'high', description: 'deep' },
-    ],
-  },
-  { id: 'openai::gpt-4.1', label: 'gpt-4.1' },
-]
-
-function render(ui: React.ReactElement): string {
-  return renderToStaticMarkup(<TooltipProvider>{ui}</TooltipProvider>)
+const provider = (id: string, over = {}): ProviderListEntry => ({
+  id,
+  display_name: id === 'openai' ? 'OpenAI' : 'Anthropic',
+  supports_model_listing: true,
+  credential_env_var: 'SOME_KEY',
+  configured: true,
+  available: true,
+  ...over,
+})
+const PROVIDERS = [provider('openai'), provider('anthropic')]
+const EFFORTS = [{ effort: 'low' }, { effort: 'high' }]
+const LUNA: ModelOption = {
+  id: 'openai::luna',
+  label: 'Luna',
+  supportsThinking: true,
+  reasoningEfforts: EFFORTS,
+  speeds: [{ speed: 'fast', description: 'Faster' }],
 }
+const SOL: ModelOption = { ...LUNA, id: 'openai::sol', label: 'Sol' }
+const OPUS: ModelOption = { id: 'anthropic::opus', label: 'Opus' }
+const OPTIONS = [LUNA, SOL, OPUS]
 
-describe('ModelPickerPanel', () => {
-  it('heads each provider group with its mark and name, then the add affordance', () => {
-    const html = render(
-      <ModelPickerPanel
-        value="openai::gpt-5"
-        options={OPTIONS}
-        providers={PROVIDERS}
-        thinkingLevel="medium"
-        onChange={() => {}}
-        onThinkingLevelChange={() => {}}
-        onAddProvider={() => {}}
-      />,
+let host: HTMLDivElement
+let root: Root
+const onChange = vi.fn()
+const onEffort = vi.fn()
+const onSpeed = vi.fn()
+beforeEach(() => {
+  localStorage.clear()
+  savePinnedModels([])
+  vi.clearAllMocks()
+  onChange.mockReset()
+  host = document.body.appendChild(document.createElement('div'))
+  root = createRoot(host)
+})
+afterEach(async () => {
+  await act(async () => root.unmount())
+  host.remove()
+})
+
+const props = {
+  value: LUNA.id,
+  options: OPTIONS,
+  providers: PROVIDERS,
+  thinkingLevel: 'default',
+  onChange,
+  onThinkingLevelChange: onEffort,
+}
+const render = (over: Partial<ModelPickerProps> = {}) =>
+  act(async () =>
+    root.render(
+      <TooltipProvider>
+        <ModelPicker {...props} showRefresh={false} {...over} />
+      </TooltipProvider>,
+    ),
+  )
+const panel = async (
+  over: Partial<ModelPickerProps> = {},
+  onClose = vi.fn(),
+) => {
+  await act(async () =>
+    root.render(
+      <TooltipProvider>
+        <ModelPickerPanel {...props} onClose={onClose} {...over} />
+      </TooltipProvider>,
+    ),
+  )
+  return onClose
+}
+const get = (selector: string) => {
+  const found = document.querySelector<HTMLElement>(selector)
+  if (!found) throw new Error(`${selector} is missing`)
+  return found
+}
+const click = (selector: string) => act(async () => get(selector).click())
+const trigger = () => get('[data-model-picker-trigger]')
+const row = (id: string) => `[data-model-option="${id}"]`
+const rows = () =>
+  [...document.querySelectorAll<HTMLElement>('[data-model-option]')].map(
+    (one) => one.dataset.modelOption,
+  )
+const picked = (id: string) => get(row(id)).getAttribute('aria-selected')
+
+describe('the button', () => {
+  it('names the model, its effort and its harness', async () => {
+    await render({ thinkingLevel: 'high' })
+    expect(trigger().textContent).toContain('Luna')
+    expect(trigger().getAttribute('aria-label')).toMatch(
+      /^model: Luna, .*High.*, iii$/,
     )
-    expect(html).toContain('aria-label="Anthropic"')
-    expect(html).toContain('aria-label="OpenAI"')
-    expect(html).toContain('aria-label="Add a provider"')
-    // The console's own logos, whatever the workers declared.
-    expect(html).toContain('data-logo="anthropic"')
-    expect(html).toContain('data-logo="openai"')
-    expect(html).not.toContain('data-logo="own"')
-    expect(html).toContain('data-provider-group="anthropic"')
-    expect(html).toContain('data-provider-group="openai"')
   })
 
-  it('marks the selection with the stronger wash, not a ring; keyboard focus gets the house ring', () => {
-    const html = render(
-      <ModelPickerPanel
-        value="openai::gpt-5"
-        options={OPTIONS}
-        providers={PROVIDERS}
-        thinkingLevel="medium"
-        onChange={() => {}}
-        onThinkingLevelChange={() => {}}
-      />,
-    )
-    // The wash is the row's, star included; the ring is its button's.
-    const rows =
-      html.match(
-        /<div class="group\/model-row[^>]*><button[^>]*data-model-option=[^>]*>/g,
-      ) ?? []
-    expect(rows).toHaveLength(3)
-    for (const row of rows) {
-      const selected = row.includes('aria-pressed="true"')
-      // The selected row keeps its wash under the pointer; every other row
-      // takes the lighter hover wash. Neither draws a ring.
-      expect(row).toContain(
-        selected ? 'hover:bg-surface-active' : 'hover:bg-surface-hover',
-      )
-      expect(row.includes('bg-surface-selected')).toBe(selected)
-      expect(row).not.toContain('ring-rule-focus')
-      expect(row).toContain('focus-visible:ring-2')
-    }
+  it('says what there is to choose while nothing is chosen', async () => {
+    await render({ value: null, options: [] })
+    expect(trigger().textContent).toBe('No models')
+    await render({ value: null, options: [], loading: true })
+    expect(trigger().textContent).toBe('Loading…')
+    await render({ value: null, placeholder: 'Chat default' })
+    expect(trigger().textContent).toBe('Chat default')
   })
 
-  it('shows the effort slider for the selected model and a quiet note otherwise', () => {
-    const withLevels = render(
-      <ModelPickerPanel
-        value="openai::gpt-5"
-        options={OPTIONS}
-        providers={PROVIDERS}
-        thinkingLevel="high"
-        onChange={() => {}}
-        onThinkingLevelChange={() => {}}
-      />,
-    )
-    expect(withLevels).toContain('type="range"')
-    expect(withLevels).toContain('aria-valuetext="high"')
-    // default + low + medium + high → high sits at the end of the ramp.
-    expect(withLevels).toContain('--effort-ratio:1')
-
-    const fixed = render(
-      <ModelPickerPanel
-        value="openai::gpt-4.1"
-        options={OPTIONS}
-        providers={PROVIDERS}
-        thinkingLevel="default"
-        onChange={() => {}}
-        onThinkingLevelChange={() => {}}
-      />,
-    )
-    expect(fixed).not.toContain('type="range"')
-    expect(fixed).toContain('Fixed for this model')
-
-    const hidden = render(
-      <ModelPickerPanel
-        value="openai::gpt-5"
-        options={OPTIONS}
-        providers={PROVIDERS}
-        thinkingLevel="high"
-        onChange={() => {}}
-        onThinkingLevelChange={() => {}}
-        showReasoningEffort={false}
-      />,
-    )
-    expect(hidden).not.toContain('Reasoning effort')
+  it('names the automatic choice until a model is stored', async () => {
+    const automatic = { label: 'Automatic · Luna', onSelect: () => {} }
+    await render({ value: null, options: [], loading: true, automatic })
+    expect(trigger().textContent).toBe('Automatic · Luna')
+    await render({ automatic })
+    expect(trigger().textContent).not.toContain('Automatic')
   })
 
-  it('invites adding a provider when the catalog is empty', () => {
-    const html = render(
-      <ModelPickerPanel
-        value={null}
-        options={[]}
-        providers={[]}
-        thinkingLevel="default"
-        onChange={() => {}}
-        onThinkingLevelChange={() => {}}
-        onAddProvider={() => {}}
-      />,
-    )
-    expect(html).toContain('Add one from the registry')
-    expect(html).toContain('aria-label="Add a provider"')
-    expect(html).toContain('Choose a model to adjust')
-  })
-
-  it('without the prop the list and trigger are unchanged', () => {
-    const panel = render(
-      <ModelPickerPanel
-        value={null}
-        options={OPTIONS}
-        providers={PROVIDERS}
-        thinkingLevel="default"
-        onChange={() => {}}
-        onThinkingLevelChange={() => {}}
-      />,
-    )
-    const rows = panel.match(/<button[^>]*data-model-option=[^>]*>/g) ?? []
-    expect(rows).toHaveLength(3)
-    expect(panel).not.toContain('Automatic')
-    const trigger = (options: ModelOption[], loading?: boolean) =>
-      render(
-        <ModelPicker
-          value={null}
-          options={options}
-          providers={PROVIDERS}
-          thinkingLevel="default"
-          onChange={() => {}}
-          onThinkingLevelChange={() => {}}
-          loading={loading}
-          placeholder="Chat default"
-        />,
-      )
-    expect(trigger([])).toContain('No models')
-    expect(trigger(OPTIONS)).toContain('Chat default')
-    expect(trigger([], true)).toContain('Loading…')
+  it('keeps naming a model that is no longer listed', async () => {
+    await render({ value: 'openai::gpt-5.5' })
+    expect(trigger().textContent).toContain('GPT-5.5')
+    expect(trigger().textContent).toContain('Unavailable')
   })
 })
 
-describe('ModelPicker automatic choice', () => {
-  const automatic = { label: 'Automatic · no usable model', onSelect: () => {} }
-
-  it('the trigger names the automatic choice with an empty catalog', () => {
-    for (const loading of [false, true]) {
-      const html = render(
-        <ModelPicker
-          value={null}
-          options={[]}
-          providers={[]}
-          thinkingLevel="default"
-          onChange={() => {}}
-          onThinkingLevelChange={() => {}}
-          loading={loading}
-          automatic={automatic}
-        />,
-      )
-      expect(html).toContain('Automatic · no usable model')
-      expect(html).not.toContain('No models')
-      expect(html).not.toContain('Loading…')
-    }
-    // A stored model wins over the automatic label.
-    const pinned = render(
-      <ModelPicker
-        value="openai::gpt-5"
-        options={OPTIONS}
-        providers={PROVIDERS}
-        thinkingLevel="default"
-        onChange={() => {}}
-        onThinkingLevelChange={() => {}}
-        automatic={automatic}
-      />,
-    )
-    expect(pinned).not.toContain('Automatic')
+describe('a pick', () => {
+  it('goes to the host with the effort the model starts at', async () => {
+    savePinnedModels([{ id: SOL.id, effort: 'low', harness: 'iii' }])
+    await panel()
+    await click(row(SOL.id))
+    expect(onChange).toHaveBeenCalledWith(SOL.id, 'low')
+    expect(onEffort).toHaveBeenCalledWith('low')
   })
 
-  it('leads the panel list, selected only while no model is stored', () => {
-    const panel = (value: string | null) =>
-      render(
-        <ModelPickerPanel
-          value={value}
-          options={OPTIONS}
-          providers={PROVIDERS}
-          thinkingLevel="default"
-          onChange={() => {}}
-          onThinkingLevelChange={() => {}}
-          automatic={{ label: 'Automatic · gpt-5', onSelect: () => {} }}
-        />,
+  it.each([true, false])(
+    'waits for a host that asks first (accepted: %s)',
+    async (accepted) => {
+      let settle: (accepted: boolean) => void = () => {}
+      onChange.mockReturnValue(
+        new Promise<boolean>((resolve) => {
+          settle = resolve
+        }),
       )
-    const rows = (html: string) =>
-      html.match(/<button[^>]*data-model-option=[^>]*>/g) ?? []
-    const unset = rows(panel(null))
-    expect(unset).toHaveLength(4)
-    expect(unset[0]).toContain('data-model-option=":automatic"')
-    expect(unset[0]).toContain('aria-pressed="true"')
-    // The sheet does not trap Tab the way the menu does, so a tabbed-to row needs the ring.
-    expect(unset[0]).toContain('focus-visible:ring-2')
-    const pinned = rows(panel('openai::gpt-5'))
-    expect(pinned[0]).toContain('aria-pressed="false"')
-  })
-})
-
-describe('Speed', () => {
-  const FAST_OPTIONS: ModelOption[] = [
-    {
-      id: 'anthropic::claude-opus-5-5',
-      label: 'claude opus 5.5',
-      speeds: [
-        {
-          speed: 'fast',
-          description: 'Up to 2.5x faster output at 2x the token price',
-        },
-      ],
+      const onClose = await panel({ thinkingLevel: 'high' })
+      await click(row(OPUS.id))
+      expect(onEffort).not.toHaveBeenCalled()
+      await act(async () => settle(accepted))
+      expect(onEffort).toHaveBeenCalledTimes(accepted ? 1 : 0)
+      expect(onClose).toHaveBeenCalledTimes(accepted ? 0 : 1)
     },
-    { id: 'anthropic::claude-sonnet-5-5', label: 'claude sonnet 5.5' },
-  ]
+  )
 
-  const panel = (
-    value: string,
-    speed: string,
-    onSpeedChange: ((next: string) => void) | null = () => {},
-  ) =>
-    render(
-      <ModelPickerPanel
-        value={value}
-        options={FAST_OPTIONS}
-        providers={PROVIDERS}
-        thinkingLevel="default"
-        onChange={() => {}}
-        onThinkingLevelChange={() => {}}
-        speed={speed}
-        onSpeedChange={onSpeedChange ?? undefined}
-      />,
-    )
-
-  it('shows one Fast row with its chord and a switch for a model that offers fast', () => {
-    const html = panel('anthropic::claude-opus-5-5', 'standard')
-    expect(html).toContain('data-speed-control')
-    expect(html).toMatch(/<label[^>]*>Fast<\/label>/)
-    expect(html).toContain('data-speed-shortcut')
-    expect(html).toContain('data-slot="switch"')
-    // What Fast trades rides as the row's description.
-    expect(html).toContain(
-      'Prioritizes response speed. Up to 2.5x faster output at 2x the token price.',
-    )
-    expect(html).not.toContain('Standard')
-    expect(html).toMatch(
-      /role="switch"[^>]*aria-checked="false"|aria-checked="false"[^>]*role="switch"/,
-    )
-    expect(panel('anthropic::claude-opus-5-5', 'fast')).toMatch(
-      /role="switch"[^>]*aria-checked="true"|aria-checked="true"[^>]*role="switch"/,
-    )
+  it('of the chat’s own model leaves its effort alone', async () => {
+    savePinnedModels([{ id: LUNA.id, effort: 'low', harness: 'iii' }])
+    await panel({ thinkingLevel: 'high' })
+    await click(row(LUNA.id))
+    expect(onChange).not.toHaveBeenCalled()
+    expect(onEffort).not.toHaveBeenCalled()
   })
 
-  it('hides the switch for a model without tiers and for pickers that configure no sends', () => {
-    expect(panel('anthropic::claude-sonnet-5-5', 'fast')).not.toContain(
-      'data-speed-control',
+  it('is refused with the reason while the chat is locked', async () => {
+    await panel({ lockedReason: 'Wait for the current turn to finish.' })
+    await click(row(SOL.id))
+    expect(onChange).not.toHaveBeenCalled()
+    expect(get('[role="note"]').textContent).toBe(
+      'Wait for the current turn to finish.',
     )
-    expect(panel('anthropic::claude-opus-5-5', 'fast', null)).not.toContain(
-      'data-speed-control',
-    )
+    const levels = get('[data-model-picker-effort] fieldset')
+    expect((levels as HTMLFieldSetElement).disabled).toBe(true)
   })
 
-  it('names Fast on the trigger only when the model runs it', () => {
-    const trigger = (value: string, speed: string) =>
-      render(
-        <ModelPicker
-          value={value}
-          options={FAST_OPTIONS}
-          providers={PROVIDERS}
-          thinkingLevel="default"
-          onChange={() => {}}
-          onThinkingLevelChange={() => {}}
-          speed={speed}
-          onSpeedChange={() => {}}
-        />,
-      )
-    const fast = trigger('anthropic::claude-opus-5-5', 'fast')
-    expect(fast).toContain('data-speed-label')
-    expect(fast).toContain('speed: fast')
-    expect(trigger('anthropic::claude-opus-5-5', 'standard')).not.toContain(
-      'data-speed-label',
-    )
-    // A chat still set to Fast on a model without the tier runs standard.
-    expect(trigger('anthropic::claude-sonnet-5-5', 'fast')).not.toContain(
-      'data-speed-label',
-    )
+  it('is refused for a provider that is not set up, and only for that', async () => {
+    await panel({
+      providers: [PROVIDERS[0], provider('anthropic', { configured: false })],
+    })
+    await click(row(OPUS.id))
+    expect(onChange).not.toHaveBeenCalled()
+    await click(row(SOL.id))
+    expect(onChange).toHaveBeenCalledTimes(1)
+  })
+
+  it('is refused for a provider that refuses its key', async () => {
+    const discovery = {
+      outcome: 'billing' as const,
+      stale: false,
+      checked_at_ms: 1,
+    }
+    const grok = { id: 'xai::grok-4', label: 'Grok 4' }
+    await panel({
+      options: [LUNA, grok],
+      providers: [PROVIDERS[0], provider('xai', { discovery })],
+    })
+    await click(row(grok.id))
+    expect(onChange).not.toHaveBeenCalled()
+  })
+
+  it('in another harness is the host’s to make, with its reason to refuse', async () => {
+    const onPick = vi.fn(() => ({ asks: true }))
+    const own = { ...BUILT_IN_HARNESS.capabilities, model: false }
+    const choice: HarnessChoice = {
+      entries: [
+        BUILT_IN_HARNESS,
+        { ...BUILT_IN_HARNESS, id: 'acp-one', name: 'One', capabilities: own },
+      ],
+      reasonFor: () => null,
+      noteFor: () => null,
+      onPick,
+      onOpen: () => {},
+    }
+    const onClose = await panel({ choice })
+    await click('[data-model-picker-sidebar] button[aria-label^="One"]')
+    await click(row(':own'))
+    expect(onPick).toHaveBeenCalledWith(choice.entries[1], null, 'default')
+    expect(onChange).not.toHaveBeenCalled()
+    expect(onClose).toHaveBeenCalled()
   })
 })
 
-describe('inEffortOrder', () => {
-  it('puts a provider’s levels least to most, whatever order it listed them in', async () => {
-    const { inEffortOrder } = await import('./ModelPicker')
-    expect(
-      inEffortOrder([
-        { effort: 'max' },
-        { effort: 'high' },
-        { effort: 'low' },
-      ]).map((option) => option.effort),
-    ).toEqual(['low', 'high', 'max'])
-    // A level it does not know keeps its place after the known ones.
-    expect(
-      inEffortOrder([{ effort: 'turbo' }, { effort: 'medium' }]).map(
-        (option) => option.effort,
-      ),
-    ).toEqual(['medium', 'turbo'])
+describe('the automatic choice', () => {
+  const automatic = { label: 'Automatic · Luna', onSelect: vi.fn() }
+
+  it('leads the list, and is chosen only while no model is stored', async () => {
+    await panel({ value: null, automatic })
+    expect(rows()[0]).toBe(':automatic')
+    expect(picked(':automatic')).toBe('true')
+    await click(row(':automatic'))
+    expect(automatic.onSelect).toHaveBeenCalledTimes(1)
+    await panel({ value: 'openai::gone', automatic })
+    expect(picked(':automatic')).toBe('false')
+  })
+
+  it('has no star', async () => {
+    await panel({ value: null, automatic })
+    expect(get(row(':automatic')).querySelector('[data-model-star]')).toBeNull()
   })
 })
 
-describe('ModelPicker trigger identity', () => {
-  it('marks the provider’s connection on the trigger and spells it in the title', () => {
-    const html = render(
-      <ModelPicker
-        value="openai::gpt-5"
-        options={OPTIONS}
-        providers={PROVIDERS}
-        thinkingLevel="default"
-        onChange={() => {}}
-        onThinkingLevelChange={() => {}}
-        showRefresh={false}
-      />,
-    )
-    expect(html).toContain('data-connection-kind="api"')
-    expect(html).toContain('title="GPT-5 · OpenAI · API key"')
+describe('a star', () => {
+  it('picks nothing and leaves the last model alone', async () => {
+    await panel()
+    await click(`${row(SOL.id)} [data-model-star]`)
+    expect(loadPinnedModels().map(({ id }) => id)).toEqual([SOL.id])
+    expect(onChange).not.toHaveBeenCalled()
+    expect(localStorage.getItem('iii-chat-last-model')).toBeNull()
+    // Nothing was started yet: the first favorite is where a new chat begins.
+    expect(loadLastModel()).toBe(SOL.id)
+    await click(`${row(SOL.id)} [data-model-star="on"]`)
+    expect(loadPinnedModels()).toEqual([])
   })
 
-  it('keeps naming a model whose provider is missing instead of asking for one', () => {
-    const html = render(
-      <ModelPicker
-        value="openai-codex::gpt-5.5"
-        options={OPTIONS}
-        providers={PROVIDERS}
-        thinkingLevel="default"
-        onChange={() => {}}
-        onThinkingLevelChange={() => {}}
-        showRefresh={false}
-      />,
-    )
-    expect(html).toContain('GPT-5.5')
-    expect(html).toContain('data-model-unavailable')
-    expect(html).toContain('data-connection-kind="subscription"')
-    expect(html).not.toContain('Choose model')
+  it('belongs to the harness the picker is in', async () => {
+    await panel({ harness: 'claude-code' })
+    await click(`${row(SOL.id)} [data-model-star]`)
+    expect(loadPinnedModels()).toEqual([
+      { id: SOL.id, effort: 'default', harness: 'claude-code' },
+    ])
+  })
+})
+
+describe('effort and speed', () => {
+  it('shows neither for a field that stores only a model', async () => {
+    await panel({ showReasoningEffort: false, onSpeedChange: onSpeed })
+    expect(document.querySelector('[data-model-picker-effort]')).toBeNull()
+  })
+
+  it('hears ⌘⇧E in the open popup, which is outside the composer’s pane', async () => {
+    await render({ speed: 'standard', onSpeedChange: onSpeed })
+    await act(async () => trigger().click())
+    const mac = shortcutPlatform() === 'mac'
+    const chord = { key: 'E', code: 'KeyE', shiftKey: true, bubbles: true }
+    const press = () =>
+      act(async () => {
+        get('[role="dialog"] input').dispatchEvent(
+          new KeyboardEvent('keydown', {
+            ...chord,
+            metaKey: mac,
+            ctrlKey: !mac,
+          }),
+        )
+      })
+    await press()
+    expect(onSpeed).toHaveBeenCalledWith('fast')
+    await render({
+      speed: 'standard',
+      onSpeedChange: onSpeed,
+      lockedReason: 'No',
+    })
+    await press()
+    expect(onSpeed).toHaveBeenCalledTimes(1)
   })
 })

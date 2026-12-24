@@ -11,6 +11,10 @@ import { DockedPickerContext } from './ComposerEffortColumn'
 import type { ModelPick, ModelPickerContentProps } from './lib/picker-props'
 import { ModelPickerContent } from './ModelPickerContent'
 
+// viewport: phone chrome — the sm and max-sm utilities here are the console's
+// phone-vs-desktop presentation (sheet width, stacked columns, 16px text), not
+// pane layout; see viewport-breakpoint-conformance.test.ts.
+
 export interface DockedModelPickerProps
   extends Omit<ModelPickerContentProps, 'docked' | 'onFocusEffort'> {
   modelLabel: string
@@ -84,7 +88,6 @@ export function DockedModelPicker({
   if (!effortColumn) return content
   return (
     <DockedPickerContext value={{ modelLabel }}>
-      {/* biome-ignore lint/a11y/noStaticElementInteractions: only notices that the person went on by hand */}
       <div
         ref={rootRef}
         // On by hand: a model still on its way no longer takes the focus along.

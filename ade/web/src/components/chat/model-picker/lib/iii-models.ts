@@ -31,7 +31,8 @@ const SERVICE_TIER = 'serviceTier'
 /** Least to most: providers list their levels in an order of their own. */
 const EFFORT_ORDER = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max']
 
-const choiceLabel = (id: string) =>
+/** A level's name: `Default`, `High`, `Extra High`. */
+export const choiceLabel = (id: string) =>
   id === 'xhigh' ? 'Extra High' : id.charAt(0).toUpperCase() + id.slice(1)
 
 /** The effort of a row that only has the older fields. */
@@ -160,6 +161,12 @@ export function pickerModels(
     ...models,
   ]
 }
+
+/** The options a chat's two fields can keep; without a speed only the effort. */
+export const storedInFields =
+  (withSpeed: boolean) =>
+  ({ id }: ProviderOptionDescriptor) =>
+    id === EFFORT || (withSpeed && (id === FAST_MODE || id === SERVICE_TIER))
 
 export interface ChosenFields {
   thinkingLevel: ThinkingLevel

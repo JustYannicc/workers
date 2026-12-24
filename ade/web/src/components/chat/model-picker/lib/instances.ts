@@ -35,18 +35,20 @@ export interface HarnessModelsState {
   /** `failed` keeps the list read before, if there was one. */
   readonly state: 'loading' | 'ready' | 'failed'
   readonly subProviders?: ReadonlyArray<ServerProviderSubProvider>
+  /** What a ready harness still needs before it has a model to offer. */
+  readonly notice?: string
 }
 
 export function providerInstanceEntry(
   harness: HarnessEntry,
-  { models, state, subProviders }: HarnessModelsState,
+  { models, state, subProviders, notice }: HarnessModelsState,
   defaultHarness: string,
 ): ProviderInstanceEntry {
   const ready = harness.state === 'ready'
   const message = ready
     ? state === 'failed'
       ? `${harness.name} did not answer. Its models show once it does.`
-      : undefined
+      : notice
     : harness.detail || harnessStateLabel(harness, defaultHarness)
   return {
     instanceId: harness.id,

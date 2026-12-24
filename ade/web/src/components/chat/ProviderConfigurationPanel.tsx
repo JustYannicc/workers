@@ -33,6 +33,7 @@ import { ClaudeCodeAccountsSection } from './ClaudeAccountsDialog'
 import { providerForModel } from './model-picker-presentation'
 import { ProviderSettingsForm } from './ProviderSettingsForm'
 import { ClaudeCodeSkipPermissionsSection } from './SkipPermissionsSwitch'
+import { XaiDiscoveryStatus } from './XaiDiscoveryStatus'
 
 // viewport: phone chrome — the sm and md utilities here are the console's
 // phone-vs-desktop presentation (touch sizes, 16px text, sheet vs popover),
@@ -684,6 +685,13 @@ export function ProviderConfigurationPanel({
                 the accounts, shown on D8 alone (not the accounts gate). */}
             <ClaudeCodeSkipPermissionsSection />
           </>
+        ) : null}
+        {providerId === 'xai' && shownProvider?.discovery ? (
+          <XaiDiscoveryStatus
+            status={shownProvider.discovery}
+            onRetry={ctx ? () => ctx.refreshModels('xai') : undefined}
+            unavailable={shownProvider.available === false}
+          />
         ) : null}
         {configurationsQuery.error ? (
           loadErrorPanel(

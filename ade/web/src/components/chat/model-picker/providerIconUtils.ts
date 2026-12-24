@@ -17,6 +17,8 @@ export type ModelEsque = {
   badge?: 'new' | undefined
   isLegacy?: boolean | undefined
   isUnavailable?: boolean | undefined
+  /** Stands for a choice that is no model: it takes no star. */
+  isFixed?: boolean | undefined
   /** What can be chosen for it. */
   capabilities?: ModelCapabilities | undefined
 }

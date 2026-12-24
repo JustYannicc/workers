@@ -2,10 +2,9 @@ import { describe, expect, it } from 'vitest'
 import type { ModelOption } from '@/types/chat'
 import {
   effectiveSpeed,
-  speedLabel,
   speedOptionsFor,
   toggledSpeed,
-} from './SpeedControl'
+} from './speed'
 
 const FAST: ModelOption = {
   id: 'anthropic::claude-opus-5-5',
@@ -24,11 +23,9 @@ describe('effectiveSpeed', () => {
     expect(effectiveSpeed(FAST, 'ultrafast')).toBe('standard')
   })
 
-  it('lists tiers and labels them', () => {
+  it('lists tiers', () => {
     expect(speedOptionsFor(FAST)).toEqual([{ speed: 'fast' }])
     expect(speedOptionsFor(PLAIN)).toEqual([])
-    expect(speedLabel('fast')).toBe('Fast')
-    expect(speedLabel('standard')).toBe('')
   })
 })
 

@@ -4,11 +4,19 @@
  * Taken from T3 Code (https://github.com/pingdotgg/t3code, commit 72387102edd),
  * MIT License, Copyright (c) 2026 T3 Tools Inc.; see ade/NOTICE.
  */
+
 import {
   Check as CheckIcon,
   ChevronRight as ChevronRightIcon,
 } from '@iii-workers/icons'
-import { createContext, type KeyboardEvent, use, useRef, useState } from 'react'
+import {
+  type ComponentProps,
+  createContext,
+  type KeyboardEvent,
+  use,
+  useRef,
+  useState,
+} from 'react'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -17,6 +25,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/shadcn/dropdown-menu'
 import { Switch } from '@/components/shadcn/switch'
+import { Pressable } from '@/components/ui/Pressable'
 import { cn } from '@/lib/utils'
 import {
   type BooleanDescriptor,
@@ -88,10 +97,10 @@ function ColumnRow(props: {
       ) : null}
     </>
   )
-  if (!props.description) return <button {...rowProps}>{content}</button>
+  if (!props.description) return <Pressable {...rowProps}>{content}</Pressable>
   return (
     <RowTooltip
-      render={<button {...rowProps} />}
+      render={<Pressable {...rowProps} />}
       label={props.description}
       side="right"
       wide
@@ -120,9 +129,8 @@ function moveBetweenRows(event: KeyboardEvent<HTMLElement>) {
       '[data-effort-row]:not(:disabled)',
     ),
   )
-  const index = rows.findIndex(
-    (row) => row === event.currentTarget.ownerDocument.activeElement,
-  )
+  const focused = event.currentTarget.ownerDocument.activeElement
+  const index = rows.findIndex((row) => row === focused)
   const nextLevel = (key: string) =>
     [...rows.slice(index + 1), ...rows.slice(0, index + 1)].find((row) =>
       row.dataset.effortLevel?.toLowerCase().startsWith(key.toLowerCase()),
@@ -268,6 +276,15 @@ function EffortRows(props: {
 
 const OPTION_ROW = cn(COLUMN_ROW, 'h-auto py-1')
 
+function OptionRow(props: ComponentProps<typeof Pressable>) {
+  return (
+    <Pressable
+      {...props}
+      className={cn(OPTION_ROW, 'data-popup-open:bg-surface-hover')}
+    />
+  )
+}
+
 /** An option's name over its current value. */
 function OptionRowText(props: { label: string; value: string }) {
   return (
@@ -315,13 +332,11 @@ function OptionMenuRow(props: {
       {/* No hover opening: an opened menu takes focus, which would steal typing from search. */}
       <DropdownMenuTrigger
         render={
-          <button
+          <OptionRow
             ref={triggerRef}
-            type="button"
             data-effort-row
             tabIndex={props.tabStop ? 0 : -1}
             aria-label={`${descriptor.label}: ${current}`}
-            className={cn(OPTION_ROW, 'data-popup-open:bg-surface-hover')}
             onKeyDown={(event) => {
               if (event.key !== 'ArrowRight') return
               event.preventDefault()

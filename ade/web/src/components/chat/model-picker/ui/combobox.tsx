@@ -9,6 +9,10 @@ import { Search as SearchIcon } from '@iii-workers/icons'
 import type { ComponentProps, Ref } from 'react'
 import { cn } from '@/lib/utils'
 
+// viewport: phone chrome — the sm and max-sm utilities here are the console's
+// phone-vs-desktop presentation (sheet width, stacked columns, 16px text), not
+// pane layout; see viewport-breakpoint-conformance.test.ts.
+
 export const Combobox = ComboboxPrimitive.Root
 
 export function ComboboxSearchInput({
