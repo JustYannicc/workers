@@ -35,6 +35,9 @@
   command finds the project's own folder in `III_PROJECT_DIR` and the worktree's in
   `III_WORKTREE_DIR`, such as `ln -s "$III_PROJECT_DIR/dev.env" .env && pnpm install`. Scripts need
   `sh` on the IDE worker's machine.
+- **Move to a new worktree.** The menu of the folder row in a chat's side panel moves a chat that has
+  started into a worktree of its own, made from the commit its folder is at. If files have changes
+  that are not committed, it asks first: they stay behind. The next message runs in the new folder.
 - **New chat in this folder.** The menu of the folder row in a chat's side panel opens a new, unsent
   chat that works in the same folder, also when that is a worktree. It gets no worktree of its own,
   and neither does the chat that carries on after another agent profile is picked.

@@ -52,6 +52,7 @@ import {
   WIDE_HEADER_QUERY,
 } from '@/hooks/use-media-query'
 import { useModelPickerSource } from '@/hooks/use-model-picker-source'
+import { useMoveToWorktree } from '@/hooks/use-move-to-worktree'
 import { useProviderAccountsValue } from '@/hooks/use-provider-accounts-value'
 import { useScriptHolds } from '@/hooks/use-script-runs'
 import { useSideChatParent } from '@/hooks/use-side-chat-parent'
@@ -4196,7 +4197,7 @@ export function ChatView({
   // lock); a change after the chat has started drops a visible marker so the
   // directory the agent operates in is never silently swapped.
   const handleWorkingDirChange = useCallback(
-    (next: string) => {
+    (next: string, opts?: { remember?: boolean }) => {
       // While it starts, its worktree is made of the folder it had.
       if (readOnly || isChatStarting(conversation.id)) return
       const id = conversation.id
@@ -4207,7 +4208,7 @@ export function ChatView({
       // A worktree picked for a new chat is where it works, not where one more
       // is made from.
       const keep = pickedWorktreeRef.current === next
-      onUpdateWorkingDir(id, next, keep ? { keep, remember: false } : undefined)
+      onUpdateWorkingDir(id, next, keep ? { keep, remember: false } : opts)
       // The editor follows the chat: picking a folder here repoints the
       // shared editor workspace so the editor page shows this project.
       void syncEditorWorkspace(next)
@@ -4231,6 +4232,17 @@ export function ChatView({
       onAppendMessage,
     ],
   )
+
+  const mover = useMoveToWorktree({
+    dir: conversation.workingDir,
+    enabled: workingDirEnabled && !conversation.draft && !side,
+    onMoved: (folder, note) => {
+      handleWorkingDirChange(folder, { remember: false })
+      if (note) onAppendMessage(conversation.id, makeSystemNotice(note))
+    },
+    onFailed: (message) =>
+      onAppendMessage(conversation.id, makeSystemNotice(message, 'error')),
+  })
 
   // "No project" in a new chat's folder picker: the chat starts unscoped,
   // and so does the next new chat until a folder is picked again. A chat
@@ -5539,7 +5551,9 @@ export function ChatView({
               }}
               onAskAgent={askAgent}
               onNewChatHere={newChatHere}
+              onMoveToWorktree={mover.move}
             />
+            {mover.dialog}
           </>
         ) : null}
       </div>
