@@ -365,6 +365,19 @@ Errors carry `{ code, message }`:
 | `ROUTER_FAILED` | `router::complete` failed (provider not configured, `llm-router` not installed, timeout) or the model's turn ended in an error; the message names `router::complete` and the router's reason. |
 | `EMPTY_MESSAGE` | The model answered with no text. |
 
+## Worktrees (`shell::worktree::*`)
+
+`shell::worktree::create` makes a git worktree of the repository a folder is in, as `<repo>.<branch>` beside its main checkout. It is a console function: an agent runs `git worktree add` itself, and [its session follows](#the-session-follows-a-worktree-it-creates).
+
+| Field | Meaning |
+|-------|---------|
+| `path` | Any folder in the repository, or in one of its worktrees. |
+| `branch` | An existing branch is checked out; a new name becomes a new branch. Left out: a new `chat-<id>`. |
+| `base` | Where a new branch starts: a branch, tag or commit. Left out: the default branch. Refused for a branch that exists. |
+| `from_remote` | Default `true`: fetch the base branch and start from the remote's newest commit. Without that branch on a remote, the local one counts. `false` starts from what is here. |
+
+It answers `{ path, branch, created, base?, commit?, note? }`. `created: false` means the branch already had this worktree. `note` is one sentence for the person: the remote could not be reached, local commits were left out, or the `post-checkout` hook failed. A refused or failed call leaves no folder and no branch behind. The folder must be inside `fs.host_roots` when those are set.
+
 ## Two surfaces, one contract
 
 `shell::fs::*` and `coder::*` are two views of the same filesystem, served by
