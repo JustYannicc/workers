@@ -262,7 +262,7 @@ async fn flag_cut(deps: &Deps, note: &Asked, timeout: u64) -> Result<(), Harness
     crate::state::put_turn(&deps.iii, &record, timeout).await
 }
 
-/// The rest of those stops: a turn that waits for an approval, or that another harness
+/// The rest of those stops: a turn that is parked, or that another harness
 /// runs, has no step to see the flag, and jobs and parents outlive the harness.
 pub async fn finish_cut(deps: &Deps, notes: Vec<Asked>) {
     let mut finished = Vec::new();
@@ -464,7 +464,12 @@ async fn settle(
         .iter()
         .map(|node| Box::pin(stop_node(deps, plan, node)));
     let stopped = futures_util::future::join_all(stops).await;
+    // One that could not be stopped keeps its note: a restart tries again.
+    let mut through = plan.notes(&running);
     for (node, stopped) in running.iter().zip(stopped) {
+        if stopped.is_err() {
+            through.retain(|note| note.session_id != node.session_id);
+        }
         done.add(&node.session_id, stopped);
     }
     for (session_id, reports) in &plan.dropped {
@@ -480,7 +485,7 @@ async fn settle(
     }
     kill_session_jobs(deps, stopped).await;
     if swept {
-        clear(deps, &plan.notes(&running)).await;
+        clear(deps, &through).await;
     }
     if !done.errors.is_empty() {
         return Err(HarnessError::Dependency(done.errors.join("; ")));
