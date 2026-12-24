@@ -216,9 +216,6 @@ impl Data {
                 json!({ "entry_id": id })
             }
             "session::delete" => json!({ "deleted": self.sessions.remove(&sid).is_some() }),
-            "session::set-draft" if p["draft"] == "refused" => {
-                return Err(("session/storage".into(), "the store is away".into()));
-            }
             "acp-codex::harness::describe" => self.codex.clone(),
             "acp-codex::harness::fork" => self.codex_fork.clone(),
             "acp-codex::harness::turn" => json!({ "accepted": true }),

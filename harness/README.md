@@ -2692,8 +2692,9 @@ same chat answers the copy made the first time.
 
 Refusals: `nothing_to_fork` (no finished reply), `still_answering` (the reply
 belongs to the running turn), `question_waits` (a question before it does),
-`cannot_fork` (a read-only transcript, a side chat about one decision, or an
-entry that is no reply), `unsupported_by_harness`, `harness_unavailable`,
+`cannot_fork` (a read-only transcript, a side chat about one decision, an entry
+that is no reply, or a `draft` for a session-manager whose `session::fork` takes
+none), `unsupported_by_harness`, `harness_unavailable`,
 `not_found`.
 `session::fork` alone copies the messages and all metadata, a sub-agent's link to
 its parent among it.

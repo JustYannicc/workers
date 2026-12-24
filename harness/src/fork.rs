@@ -73,7 +73,7 @@ pub struct ForkRequest {
     #[serde(default)]
     pub title: Option<String>,
     /// Words that wait in the copy's composer, unsent: the copy is created with
-    /// them.
+    /// them. A session-manager that can't do that is `cannot_fork`.
     #[serde(default)]
     pub draft: Option<String>,
     /// The same key again answers the copy made the first time.
@@ -169,6 +169,8 @@ pub async fn handle(deps: &Deps, req: ForkRequest) -> Result<ForkResponse, Harne
     let title = named.unwrap_or_else(|| title_of_copy(&original.title));
     let (copy, _) = side_chat::copy_session(deps, from, &end, &title, draft.as_deref()).await?;
     let base = base.as_ref();
+    // Whoever opened the copy already and sends in it waits until it is ready.
+    let _until_ready = deps.locks.guard(&copy).await;
     let meta = match ready(deps, &session, &original, base, &copy, &end, provisional).await {
         Ok(meta) => meta,
         Err(error) => {

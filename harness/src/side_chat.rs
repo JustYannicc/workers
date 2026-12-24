@@ -840,16 +840,14 @@ pub(crate) async fn copy_session(
         .get("session_id")
         .and_then(Value::as_str)
         .ok_or_else(|| HarnessError::Dependency("session::fork returned no session_id".into()))?;
-    if let Some(draft) = draft
-        && forked["meta"]["draft"] != draft
-    {
-        // A session-manager from before `session::fork` took a draft.
-        let session = deps.session().await;
-        let park = json!({ "session_id": id, "draft": draft });
-        if let Err(error) = session.call_raw("session::set-draft", park).await {
-            discard_untagged(deps, &session, id).await;
-            return Err(error);
-        }
+    if draft.is_some_and(|draft| forked["meta"]["draft"] != draft) {
+        // Written afterwards they could replace what somebody types there.
+        discard_untagged(deps, &deps.session().await, id).await;
+        return Err(HarnessError::rejected(
+            "cannot_fork",
+            "This session-manager can't take words along yet. Update it, or fork without them.",
+            json!({ "session_id": from }),
+        ));
     }
     let copied = forked["meta"]["message_count"].as_u64().unwrap_or(0);
     Ok((id.to_string(), copied))
