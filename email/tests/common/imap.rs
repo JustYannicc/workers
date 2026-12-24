@@ -51,6 +51,16 @@ pub struct Folder {
     pub ends_at: Option<u32>,
     /// And once more, at this command after that.
     pub then_ends_at: Option<u32>,
+    /// A UID whose fetch the server answers by closing the connection.
+    pub close_on_fetch: Option<u32>,
+    /// A UID whose fetch the server never answers.
+    pub hangs_on_fetch: Option<u32>,
+    /// The server closes the connection at any fetch.
+    pub no_fetch: bool,
+    /// How long it takes to answer a fetch.
+    pub fetch_takes: Duration,
+    /// A command it answers with `NO`, and the text it says.
+    pub refuses: Option<(&'static str, &'static str)>,
     pub commands: Vec<String>,
 }
 
@@ -67,6 +77,11 @@ impl Server {
             down: false,
             ends_at: None,
             then_ends_at: None,
+            close_on_fetch: None,
+            hangs_on_fetch: None,
+            no_fetch: false,
+            fetch_takes: Duration::ZERO,
+            refuses: None,
             commands: Vec::new(),
         })))
     }
@@ -111,7 +126,11 @@ impl Server {
         }
         while let Ok(Some(line)) = lines.next_line().await {
             let (tag, command) = line.split_once(' ').unwrap_or((&line, ""));
-            {
+            let fetches = command.starts_with("UID FETCH");
+            let fetches_uid = |uid: Option<u32>| {
+                uid.is_some_and(|uid| command.starts_with(&format!("UID FETCH {uid} ")))
+            };
+            let (hangs, takes) = {
                 let mut folder = self.folder();
                 let verb = command.split(' ').next().unwrap_or_default();
                 // Not what somebody logged in with.
@@ -124,9 +143,17 @@ impl Server {
                     return;
                 }
                 folder.ends_at = folder.ends_at.map(|left| left - 1);
-                if folder.down {
+                let fatal = fetches_uid(folder.close_on_fetch) || (fetches && folder.no_fetch);
+                if folder.down || fatal {
                     return;
                 }
+                (fetches_uid(folder.hangs_on_fetch), folder.fetch_takes)
+            };
+            if hangs {
+                std::future::pending::<()>().await;
+            }
+            if fetches && !takes.is_zero() {
+                tokio::time::sleep(takes).await;
             }
             if command == "IDLE" {
                 let seen = self.folder().mails.len();
@@ -175,6 +202,11 @@ impl Server {
 
     fn answer(&self, tag: &str, command: &str) -> String {
         let folder = self.folder();
+        if let Some((refused, text)) = folder.refuses
+            && command.starts_with(refused)
+        {
+            return format!("{tag} NO {text}\r\n");
+        }
         if command == "CAPABILITY" {
             let idle = if folder.has_idle { " IDLE" } else { "" };
             return format!("* CAPABILITY IMAP4rev1{idle}\r\n{tag} OK done\r\n");
@@ -208,6 +240,19 @@ impl Server {
                 };
                 if items.contains("RFC822.HEADER") {
                     literal("RFC822.HEADER", &format!("{}\r\n", mail.headers));
+                }
+                if let Some((_, rest)) = items.split_once("HEADER.FIELDS (") {
+                    let names = rest.split(')').next().unwrap().to_lowercase();
+                    let named = |line: &&str| {
+                        let name = line.split(':').next().unwrap().to_lowercase();
+                        names.split(' ').any(|asked| asked == name)
+                    };
+                    let lines: String =
+                        mail.headers.split_inclusive("\r\n").filter(named).collect();
+                    literal(
+                        "BODY[HEADER.FIELDS (FROM SUBJECT)]",
+                        &format!("{lines}\r\n"),
+                    );
                 }
                 if items.contains("BODY.PEEK[TEXT]") {
                     literal("BODY[TEXT]<0>", &mail.body);
