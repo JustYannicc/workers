@@ -10,7 +10,8 @@ import {
   toggleStar,
 } from './pinned-models'
 
-const KEY = 'iii-chat-pinned-models'
+const KEY = 'iii-chat-favorite-models'
+const FORMER_KEY = 'iii-chat-pinned-models'
 
 afterEach(() => localStorage.clear())
 
@@ -20,10 +21,28 @@ describe('the stored favorites', () => {
       { id: 'claude-code::opus', effort: 'high' },
       { id: 'openai::gpt-5', effort: 'default' },
     ]
-    localStorage.setItem(KEY, JSON.stringify(before))
+    localStorage.setItem(FORMER_KEY, JSON.stringify(before))
     const stored = loadPinnedModels()
     expect(listedIn(stored, 'iii')).toEqual(before)
     expect(listedIn(stored, 'claude-code')).toEqual(before)
+  })
+
+  it('keeps its list when a tab on the version before saves its own', () => {
+    const both = ['iii', 'claude-code'].map((harness) => ({
+      id: 'claude-code::opus',
+      effort: 'high',
+      harness,
+    }))
+    savePinnedModels(both)
+    // That version knows a model once, and nothing of harnesses.
+    localStorage.setItem(
+      FORMER_KEY,
+      JSON.stringify([{ id: 'claude-code::opus', effort: 'low' }]),
+    )
+    expect(loadPinnedModels()).toEqual(both)
+    // The last star taken away is a list too: the former one is not back.
+    savePinnedModels([])
+    expect(loadPinnedModels()).toEqual([])
   })
 
   it('has no limit', () => {
