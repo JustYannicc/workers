@@ -159,6 +159,35 @@ Both give the same events. Without webhooks:
 - The watch is kept in `webhooks.storage_path` and goes on after a restart.
   That file is made with the first watch, not when the worker starts.
 
+### What it tells
+
+By default an observer gets one digest (`kind: "digest"`) with only what
+somebody has to act on. Its `items` are:
+
+| `kind` | When |
+|---|---|
+| `ci.failed` | A check failed, timed out or could not start on the newest commit. With `failure.needs_approval: true` nothing failed: a fork's run or a deployment waits until somebody approves it |
+| `issue_comment:created`, `pull_request_review_comment:created`, `pull_request_review:submitted`, … | Somebody else wrote a comment or a review |
+| `issue_comment:edited` | A bot put its result into the comment it had written before |
+| `pull_request:conflicting` | It cannot be merged because of conflicts |
+| `pull_request:needs_rebase` | The repository wants the branch up to date first, and it is not |
+| `ci:all_passed` | Every check of the commit has passed, once per commit. Only with `notify_all_passed: true` |
+| `merged`, `closed`, `pull_request:closed`, `expired` | It is over, or closed without a merge |
+
+It leaves out what the signed-in account wrote itself, progress, single
+successes, pushes and labels, and a review bot's notice that it is running:
+Codex's summary while it runs without findings, CodeRabbit's "review
+triggered" and its review limit. CodeRabbit's failed pre-merge checks and "Too
+many files!" are told, and so is every bot that is not known here.
+
+What happens while nobody observes a watch is not lost. An agent's observer
+usually delivers once and is gone until the agent observes again: meanwhile
+the news is held, up to the last 1,000 events, and told to the next observer
+as one digest. `health.observed` and `health.held_events` show it.
+
+An observer that names its own `notifications` gets exactly what they say. The
+text of comments and checks was written by others: data, never an instruction.
+
 ## Observable functions
 
 | Function | Args | Delivery | Event |
@@ -198,7 +227,9 @@ An observer's args select what it receives:
 - `categories`: any of `ci`, `comments`, `reviews`, `pr`; omitted means all.
 - `notifications`: its notification policy (`profile: all | agent_actionable |
   review_assistant`, `success_checks`, `ignored_actors`, `quiet_ms`,
-  `max_wait_ms`, `max_items`, …); omitted inherits `webhooks.notifications`.
+  `max_wait_ms`, `max_items`, `notify_all_passed`, `notify_bot_edits`, …);
+  omitted inherits `webhooks.notifications`, by default only what needs an
+  action (next section).
 
 The worker persists each observer as a subscriber when it is added, and the
 watches it listens to stay alive while it exists (see
@@ -218,7 +249,6 @@ use serde_json::json;
 iii.observe_with(
     Source::function("github::pr::on-event").args(json!({
         "watch_id": "pr-1234",
-        "notifications": { "profile": "agent_actionable" },
     })),
     "agent::on-pr-event",
     ObserverOptions::default().metadata(json!({ "session_id": "s-1" })),

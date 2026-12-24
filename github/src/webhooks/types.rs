@@ -44,7 +44,7 @@ pub fn valid_watch_days(days: u32) -> bool {
 impl Default for WebhookConfig {
     fn default() -> Self {
         Self {
-            notifications: Default::default(),
+            notifications: super::notifications::NotificationPolicy::actionable(),
             enabled: false,
             storage_path: "./data/github-webhooks/store.sqlite3".into(),
             tunnel_id: "webhooks".into(),
@@ -200,6 +200,13 @@ pub struct Snapshot {
     /// CI is per-entity, never an aggregate success inferred from one check.
     pub ci: BTreeMap<String, CiEntity>,
     pub updated_at: Option<String>,
+    /// It cannot be merged because of conflicts. Absent while GitHub has not
+    /// worked it out, as right after a push.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conflicting: Option<bool>,
+    /// The repository wants the branch up to date before a merge, and it is not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub needs_rebase: Option<bool>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct CiEntity {
@@ -219,6 +226,11 @@ pub struct Health {
     pub enabled: bool,
     pub pending_jobs: usize,
     pub last_error: Option<String>,
+    /// Whether anybody observes the watch now. While nobody does, what happens
+    /// is held and told to the next observer.
+    pub observed: bool,
+    /// Events held for the next observer.
+    pub held_events: usize,
     pub hook_ready: bool,
     pub tunnel_status: String,
     pub cleanup_attempts: u32,
@@ -255,7 +267,8 @@ pub struct WatchResponse {
 #[derive(Debug, Default, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct EventFilter {
-    /// Omitted inherits webhooks.notifications; profile=all explicitly keeps the legacy stream.
+    /// Omitted inherits webhooks.notifications, by default only what needs an
+    /// action; profile=all explicitly keeps the legacy stream.
     pub notifications: Option<super::notifications::NotificationPolicy>,
     pub watch_id: Option<String>,
     pub repo: Option<String>,
@@ -326,6 +339,11 @@ pub struct Watch {
     pub orphaned_at: Option<DateTime<Utc>>,
     #[serde(default)]
     pub progress: Progress,
+    #[serde(default)]
+    pub standing: super::standing::Standing,
+    /// Events that wait in `event_history` for somebody to observe the watch.
+    #[serde(default)]
+    pub held: Vec<String>,
 }
 /// How far the worker's own looks at GitHub got, for a watch without webhooks.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]

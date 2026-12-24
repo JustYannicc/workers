@@ -30,6 +30,8 @@ fn watch(id: &str) -> Watch {
         seen: Default::default(),
         orphaned_at: None,
         progress: Default::default(),
+        standing: Default::default(),
+        held: Vec::new(),
     }
 }
 fn hook() -> RepoHook {

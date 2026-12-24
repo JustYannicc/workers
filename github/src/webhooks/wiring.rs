@@ -123,6 +123,12 @@ impl Service {
                 .map_err(|e| ObserveRejection::new(INVALID_ARGS, e.to_string()))?;
         }
         let id = obs.id().to_owned();
+        // What happened while nobody observed it is told now, not at the next turn.
+        if let Some(watch) = &filter.watch_id
+            && let Ok(mut clock) = self.clock.try_lock()
+        {
+            clock.forget(watch);
+        }
         storage_task(async move {
             // Without a store nothing is watched yet: `open_for_polling` takes
             // the observers that are there by then.

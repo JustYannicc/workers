@@ -21,6 +21,8 @@ fn watch(id: &str, number: u64) -> Watch {
         seen: BTreeSet::new(),
         orphaned_at: None,
         progress: Default::default(),
+        standing: Default::default(),
+        held: Vec::new(),
     }
 }
 fn by_watch(id: &str) -> EventFilter {

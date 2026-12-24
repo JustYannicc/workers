@@ -19,7 +19,7 @@ const CHECK_PAGES: usize = 5;
 
 /// A run that waits for approval has no checks yet: only its suite shows it.
 const WATCHED: &str = "fragment Watched on PullRequest {
-  number title url state isDraft merged updatedAt headRefOid
+  number title url state isDraft merged updatedAt headRefOid mergeable mergeStateStatus
   author { ...By }
   commits(last: 1) { nodes { commit { oid
     statusCheckRollup { contexts(first: 100) { ...Contexts } }
@@ -32,7 +32,10 @@ fragment Contexts on StatusCheckRollupContextConnection {
   pageInfo { hasNextPage endCursor }
   nodes {
     __typename
-    ... on CheckRun { databaseId name status conclusion startedAt completedAt url }
+    ... on CheckRun {
+      databaseId name status conclusion startedAt completedAt url
+      pendingDeploymentRequest { waitTimer currentUserCanApprove }
+    }
     ... on StatusContext { context state targetUrl createdAt updatedAt }
   }
 }
@@ -233,6 +236,12 @@ impl Look {
                 "state": state,
                 "merged": node["merged"],
                 "updated_at": node["updatedAt"],
+                "mergeable": match node["mergeable"].as_str() {
+                    Some("MERGEABLE") => Some(true),
+                    Some("CONFLICTING") => Some(false),
+                    _ => None,
+                },
+                "mergeable_state": lower(&node["mergeStateStatus"]),
                 "head": { "sha": head },
                 "user": user(&node["author"]),
             }),
@@ -367,7 +376,12 @@ fn check(context: &Value, head: &Value) -> Option<(String, &'static str, Value)>
         return Some((format!("status:{name}"), "status", body));
     }
     let id = id(&context["databaseId"])?;
-    let status = lower(&context["status"])?;
+    let mut status = lower(&context["status"])?;
+    // One that waits for a timer goes on by itself.
+    let held = &context["pendingDeploymentRequest"];
+    if status == "waiting" && held["currentUserCanApprove"] != true && held["waitTimer"] != 0 {
+        status = "pending".into();
+    }
     let action = if status == "completed" {
         "completed"
     } else {

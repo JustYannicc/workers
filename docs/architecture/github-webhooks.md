@@ -104,6 +104,15 @@ delivered as a call of `github::pr::on-event` that the function's deliver hook
 hands to that observer's target; the target's result acks the job, and an error
 retries it. A watch stays alive while an observer listens to it.
 
+An observer that delivers once is gone until its agent observes again. While a
+watch has no observer, its events are held with it (`held.rs`): those that
+arrive, and those the leaving observer had not been told. What it was told goes
+along, so the next observer gets the rest once, as one digest.
+
+Conflicts, a needed rebase and "all checks passed" have no delivery of their
+own. They are read from the stored state after each change (`standing.rs`),
+whichever way the change came in, and told once per commit.
+
 The provider manages one hook per installation/repository, shared by all
 interested watches. It must not adopt or remove hooks belonging to other tools. The one exception
 is a hook that targets this worker's own `/webhooks/github/` route on its

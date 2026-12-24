@@ -22,9 +22,13 @@ use read::Look;
 /// A pull request: its repository and number.
 type Thing = (String, u64);
 
+/// What a look brought: events with the source of each, and what the pull
+/// request as a whole came to.
+type News = (Vec<(PrEvent, String)>, Vec<PrEvent>);
+
 /// What `look` brings to `w`, through the same normalization as a webhook
 /// delivery: each event with the source its id is made from.
-fn take_in(w: &mut Watch, look: &Look) -> Result<Vec<(PrEvent, String)>> {
+fn take_in(w: &mut Watch, look: &Look) -> Result<News> {
     let first = w.progress.remarks_through.is_none();
     let mut events = Vec::new();
     let mut news = look.deliveries(w);
@@ -55,15 +59,16 @@ fn take_in(w: &mut Watch, look: &Look) -> Result<Vec<(PrEvent, String)>> {
     w.snapshot = normalize::snapshot(&look.pr, &w.snapshot)?;
     w.error = None;
     look.remember(w);
+    let standing = standing::news(w);
     if first {
         // What was there before the watch is its state, not its news.
         w.status = WatchState::Active;
-        return Ok(vec![(normalize::state_event(w), "initial".into())]);
+        return Ok((vec![(normalize::state_event(w), "initial".into())], vec![]));
     }
     if w.live() {
         w.status = WatchState::Active;
     }
-    Ok(events)
+    Ok((events, standing))
 }
 
 impl Service {
@@ -254,17 +259,19 @@ impl Service {
     ) -> Result<Vec<String>> {
         let policy = self.policy(&self.store()?.read()?).await;
         self.store()?.change(|d| {
+            // Before the news of this look, so that both are one digest.
+            held::tell(d, &policy, Utc::now().timestamp_millis());
             let mut seen = Vec::new();
             for (thing, look) in looks {
                 for id in watches_of(d, thing) {
                     let Some(w) = d.watches.get_mut(&id) else {
                         continue;
                     };
-                    let events = match look {
+                    let (events, standing) = match look {
                         Ok(look) => take_in(w, look)?,
                         Err(problem) => {
                             w.error = Some(Failure::from(problem.clone()).to_string());
-                            Vec::new()
+                            Default::default()
                         }
                     };
                     for (event, source) in events {
@@ -275,6 +282,7 @@ impl Service {
                             d.event_history.remove(&id);
                         }
                     }
+                    normalize::persist_standing(d, standing, &policy);
                     seen.push(id);
                 }
             }

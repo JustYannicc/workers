@@ -62,6 +62,10 @@ impl Clock {
             looked.whole = now;
         }
     }
+    /// Looks at a watch again as soon as possible: somebody observes it again.
+    pub(in crate::webhooks) fn forget(&mut self, id: &str) {
+        self.looked.remove(id);
+    }
     /// Which of the observed watches to look at now, and whether as a whole.
     /// One that is due takes the others along: they share the request.
     pub(super) fn due<'a>(&self, observed: &[&'a Watch], now: Instant) -> (Vec<&'a Watch>, bool) {
@@ -112,6 +116,8 @@ mod tests {
             seen: Default::default(),
             orphaned_at: None,
             progress: Default::default(),
+            standing: Default::default(),
+            held: Vec::new(),
         };
         if let Some(status) = check {
             let ci = json!({ "sha": "head-1", "status": status, "conclusion": null, "attempt": 1, "updated_at": "" });
