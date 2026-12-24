@@ -1,0 +1,115 @@
+import { act } from 'react'
+import type { ChatGrouping } from '@/hooks/use-chat-grouping'
+import type { ChatGroup } from '@/lib/chat-groups'
+import type { Conversation } from '@/types/chat'
+
+/** For the list's tests: what it shows, what was asked, and what to answer. */
+export const engine = {
+  shown: [] as Conversation[],
+  show: (_conversations: Conversation[]) => {},
+  calls: [] as string[],
+  /** Set, every change is refused with this. */
+  refuses: undefined as unknown,
+  /** Groups that have no chat in the list. */
+  others: [] as ChatGroup[],
+}
+
+/** An engine that keeps the groups on the chats that are engine.shown. */
+export const grouping: ChatGrouping = {
+  available: true,
+  save: async (saved, joining, over) => {
+    engine.calls.push(`save ${saved.name} ${joining.join()}`.trim())
+    if (engine.refuses) return { error: engine.refuses }
+    const next = { ...saved, revision: (over?.revision ?? 0) + 1 }
+    engine.show(
+      engine.shown.map((c) =>
+        c.chatGroup?.id === saved.id || joining.includes(c.id)
+          ? { ...c, chatGroup: next }
+          : c,
+      ),
+    )
+    return {}
+  },
+  assign: async (ids, to) => {
+    engine.calls.push(`assign ${ids.join()} ${to?.name ?? '-'}`)
+    if (engine.refuses) return { error: engine.refuses }
+    engine.show(
+      engine.shown.map((c) =>
+        ids.includes(c.id) ? { ...c, chatGroup: to } : c,
+      ),
+    )
+    return {}
+  },
+  remove: async (gone) => {
+    engine.calls.push(`remove ${gone.name}`)
+    if (engine.refuses) return { error: engine.refuses, members: [] }
+    const members = engine.shown
+      .filter((c) => c.chatGroup?.id === gone.id)
+      .map((c) => c.id)
+    engine.show(
+      engine.shown.map((c) =>
+        members.includes(c.id) ? { ...c, chatGroup: undefined } : c,
+      ),
+    )
+    return { members }
+  },
+  list: async () => engine.others.map((g) => ({ ...g, session_ids: [] })),
+}
+
+export const settle = () =>
+  act(async () => void (await new Promise((resolve) => setTimeout(resolve, 5))))
+export const click = async (el: Element | null | undefined, detail = 1) => {
+  await act(async () => {
+    if (!el) throw new Error('nothing to click')
+    el.dispatchEvent(new MouseEvent('click', { bubbles: true, detail }))
+  })
+  await settle()
+}
+export const menuOf = (el: Element | null | undefined) =>
+  act(async () => {
+    el?.dispatchEvent(
+      new MouseEvent('contextmenu', { bubbles: true, cancelable: true }),
+    )
+  })
+export const line = (text: string) =>
+  [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+    (item) => item.textContent?.startsWith(text),
+  )
+export const dialog = () =>
+  document.querySelector<HTMLElement>('[role="dialog"]')
+export const button = (text: string) =>
+  [...(dialog()?.querySelectorAll('button') ?? [])].find(
+    (b) => b.textContent === text,
+  )
+export const write = (
+  field: HTMLInputElement | null | undefined,
+  value: string,
+) =>
+  act(async () => {
+    if (!field) throw new Error('no field')
+    Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'value',
+    )?.set?.call(field, value)
+    field.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+export const nameField = () =>
+  dialog()?.querySelector<HTMLInputElement>('input[maxlength]')
+export const drag = async (
+  from: Element | null,
+  ...over: (Element | null)[]
+) => {
+  const send = (type: string, el: Element | null) =>
+    act(async () => {
+      const event = new Event(type, { bubbles: true, cancelable: true })
+      Object.assign(event, { dataTransfer: { types: [], setData: () => {} } })
+      el?.dispatchEvent(event)
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      return event.defaultPrevented
+    })
+  await send('dragstart', from)
+  let allowed = false
+  for (const el of over) allowed = await send('dragover', el)
+  if (allowed) await send('drop', over.at(-1) ?? null)
+  await send('dragend', from)
+}

@@ -3,7 +3,6 @@ import { act, useMemo, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
-import type { ChatGrouping } from '@/hooks/use-chat-grouping'
 import type { ChatGroup } from '@/lib/chat-groups'
 import { tellListFailure, useListFailure } from '@/lib/list-failure'
 import { PINNED_CONVERSATIONS_KEY } from '@/lib/pinned-conversations'
@@ -11,6 +10,19 @@ import { currentUndo } from '@/lib/undo-offers'
 import type { Conversation } from '@/types/chat'
 import { useGroupActions } from '../chat/use-group-actions'
 import { ConversationSidebar } from './ConversationSidebar'
+import {
+  button,
+  click,
+  dialog,
+  drag,
+  engine,
+  grouping,
+  line,
+  menuOf,
+  nameField,
+  settle,
+  write,
+} from './groups/list-test-kit'
 
 const chat = (id: string, extra: Partial<Conversation> = {}): Conversation => ({
   id,
@@ -32,52 +44,9 @@ const [red, blue] = [group('Red', 1), group('Blue', 2)]
 
 let root: Root
 let host: HTMLElement
-let shown: Conversation[]
-let show: (conversations: Conversation[]) => void
 let failure: string | null
-let calls: string[]
-let refuses: unknown
-let others: ChatGroup[]
 let newChats: [string, string | undefined][]
 let snoozed: [readonly string[], object][]
-
-/** An engine that keeps the groups on the chats that are shown. */
-const grouping: ChatGrouping = {
-  available: true,
-  save: async (saved, joining, over) => {
-    calls.push(`save ${saved.name} ${joining.join()}`.trim())
-    if (refuses) return { error: refuses }
-    const next = { ...saved, revision: (over?.revision ?? 0) + 1 }
-    show(
-      shown.map((c) =>
-        c.chatGroup?.id === saved.id || joining.includes(c.id)
-          ? { ...c, chatGroup: next }
-          : c,
-      ),
-    )
-    return {}
-  },
-  assign: async (ids, to) => {
-    calls.push(`assign ${ids.join()} ${to?.name ?? '-'}`)
-    if (refuses) return { error: refuses }
-    show(shown.map((c) => (ids.includes(c.id) ? { ...c, chatGroup: to } : c)))
-    return {}
-  },
-  remove: async (gone) => {
-    calls.push(`remove ${gone.name}`)
-    if (refuses) return { error: refuses, members: [] }
-    const members = shown
-      .filter((c) => c.chatGroup?.id === gone.id)
-      .map((c) => c.id)
-    show(
-      shown.map((c) =>
-        members.includes(c.id) ? { ...c, chatGroup: undefined } : c,
-      ),
-    )
-    return { members }
-  },
-  list: async () => others.map((g) => ({ ...g, session_ids: [] })),
-}
 
 function List({
   available,
@@ -88,9 +57,9 @@ function List({
   activeId: string | null
   snooze: boolean
 }) {
-  const [conversations, setConversations] = useState(shown)
-  show = (next) => {
-    shown = next
+  const [conversations, setConversations] = useState(engine.shown)
+  engine.show = (next) => {
+    engine.shown = next
     setConversations(next)
   }
   failure = useListFailure()
@@ -123,7 +92,7 @@ function render(
   conversations: Conversation[],
   options: Partial<Parameters<typeof List>[0]> = {},
 ) {
-  shown = conversations
+  engine.shown = conversations
   act(() =>
     root.render(
       <TooltipProvider>
@@ -154,57 +123,6 @@ const heading = (name: string) =>
   [...host.querySelectorAll<HTMLElement>('[data-chat-group-header]')].find(
     (el) => el.textContent?.includes(name),
   )
-const settle = () =>
-  act(async () => void (await new Promise((resolve) => setTimeout(resolve, 5))))
-const click = async (el: Element | null | undefined, detail = 1) => {
-  await act(async () => {
-    if (!el) throw new Error('nothing to click')
-    el.dispatchEvent(new MouseEvent('click', { bubbles: true, detail }))
-  })
-  await settle()
-}
-const menuOf = (el: Element | null | undefined) =>
-  act(async () => {
-    el?.dispatchEvent(
-      new MouseEvent('contextmenu', { bubbles: true, cancelable: true }),
-    )
-  })
-const line = (text: string) =>
-  [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
-    (item) => item.textContent?.startsWith(text),
-  )
-const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]')
-const button = (text: string) =>
-  [...(dialog()?.querySelectorAll('button') ?? [])].find(
-    (b) => b.textContent === text,
-  )
-const write = (field: HTMLInputElement | null | undefined, value: string) =>
-  act(async () => {
-    if (!field) throw new Error('no field')
-    Object.getOwnPropertyDescriptor(
-      HTMLInputElement.prototype,
-      'value',
-    )?.set?.call(field, value)
-    field.dispatchEvent(new Event('input', { bubbles: true }))
-  })
-const nameField = () =>
-  dialog()?.querySelector<HTMLInputElement>('input[maxlength]')
-const drag = async (from: Element | null, ...over: (Element | null)[]) => {
-  const send = (type: string, el: Element | null) =>
-    act(async () => {
-      const event = new Event(type, { bubbles: true, cancelable: true })
-      Object.assign(event, { dataTransfer: { types: [], setData: () => {} } })
-      el?.dispatchEvent(event)
-      await new Promise((resolve) => setTimeout(resolve, 20))
-      return event.defaultPrevented
-    })
-  await send('dragstart', from)
-  let allowed = false
-  for (const el of over) allowed = await send('dragover', el)
-  if (allowed) await send('drop', over.at(-1) ?? null)
-  await send('dragend', from)
-}
-
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   vi.stubGlobal('matchMedia', () => ({
@@ -212,11 +130,11 @@ beforeEach(() => {
     addEventListener: () => {},
     removeEventListener: () => {},
   }))
-  calls = []
+  engine.calls = []
   newChats = []
   snoozed = []
-  others = []
-  refuses = undefined
+  engine.others = []
+  engine.refuses = undefined
   host = document.body.appendChild(document.createElement('div'))
   root = createRoot(host)
 })
@@ -262,8 +180,8 @@ describe('groups in the list', () => {
   it('hold still while their chats work and finish', () => {
     render(chats)
     act(() =>
-      show(
-        shown.map((c) =>
+      engine.show(
+        engine.shown.map((c) =>
           c.id === 'b1' ? { ...c, status: 'working', updatedAt: 99 } : c,
         ),
       ),
@@ -278,10 +196,10 @@ describe('groups in the list', () => {
     render(asks, { activeId: 'r2' })
     await click(heading('Red')?.querySelector('button'))
     expect(outline().slice(0, 2)).toEqual(['[RedInput]', 'r2'])
-    act(() => show(chats))
+    act(() => engine.show(chats))
     // Its sub-agent works.
     expect(outline()[0]).toBe('[RedWorking]')
-    act(() => show(chats.filter((c) => c.id !== 'sub')))
+    act(() => engine.show(chats.filter((c) => c.id !== 'sub')))
     expect(outline()[0]).toBe('[Red2]')
   })
 
@@ -320,20 +238,20 @@ describe('into a group and out of it', () => {
     expect(button('Create group')?.disabled).toBe(true)
     await write(nameField(), ' Next up ')
     await click(button('Create group'))
-    expect(calls).toEqual(['save Next up a'])
+    expect(engine.calls).toEqual(['save Next up a'])
     // On top, as a new one is.
     expect(outline().slice(0, 2)).toEqual(['[Next up1]', 'a'])
     expect(dialog()).toBeNull()
   })
 
   it('by the name of one there is, whatever the capitals', async () => {
-    others = [group('Old', 5)]
+    engine.others = [group('Old', 5)]
     render([chat('a'), chat('r', { chatGroup: red })])
     await menuOf(row('a'))
     await click(line('Add to group…'))
     await write(nameField(), 'RED')
     await click(button('Add to group'))
-    expect(calls).toEqual(['assign a Red'])
+    expect(engine.calls).toEqual(['assign a Red'])
     await menuOf(row('a'))
     await click(line('Move to group…'))
     // Not the one it is in; one with only archived chats is there as well.
@@ -342,11 +260,11 @@ describe('into a group and out of it', () => {
     await write(nameField(), 'old')
     await click(button('Move to group'))
     // It has no chat in the list, so it comes with all it is.
-    expect(calls.at(-1)).toBe('save Old a')
+    expect(engine.calls.at(-1)).toBe('save Old a')
   })
 
   it('stays open with the reason when the engine refuses', async () => {
-    refuses = new Error('a name on one line')
+    engine.refuses = new Error('a name on one line')
     render([chat('a')])
     await menuOf(row('a'))
     await click(line('Add to group…'))
@@ -365,8 +283,8 @@ describe('into a group and out of it', () => {
     await click(line('Remove from group'))
     expect(heading('Red')).toBeUndefined()
     await act(async () => currentUndo()?.undo())
-    expect(calls).toEqual(['assign a -', 'save Red a'])
-    expect(shown[0].chatGroup).toEqual(whole)
+    expect(engine.calls).toEqual(['assign a -', 'save Red a'])
+    expect(engine.shown[0].chatGroup).toEqual(whole)
   })
 
   it('by drag, onto the heading or between its chats, and out anywhere else', async () => {
@@ -377,24 +295,24 @@ describe('into a group and out of it', () => {
       chat('l', { chatGroup: blue }),
     ])
     await drag(row('a'), heading('Red') ?? null)
-    expect(calls).toEqual(['assign a Red'])
+    expect(engine.calls).toEqual(['assign a Red'])
     await drag(row('b'), row('r'))
-    expect(calls.at(-1)).toBe('assign b Red')
+    expect(engine.calls.at(-1)).toBe('assign b Red')
     // Within its own group nothing happens.
     await drag(row('b'), row('r'))
-    expect(calls).toHaveLength(2)
+    expect(engine.calls).toHaveLength(2)
     await drag(row('b'), row('l'))
-    expect(calls.at(-1)).toBe('assign b Blue')
-    await act(async () => show([...shown, chat('plain')]))
+    expect(engine.calls.at(-1)).toBe('assign b Blue')
+    await act(async () => engine.show([...engine.shown, chat('plain')]))
     await drag(row('b'), row('plain'))
-    expect(calls.at(-1)).toBe('assign b -')
+    expect(engine.calls.at(-1)).toBe('assign b -')
   })
 
   it('moves no pin when a pinned chat is dropped on a group', async () => {
     localStorage.setItem(PINNED_CONVERSATIONS_KEY, '["a","b"]')
     render([chat('a'), chat('b'), chat('r', { chatGroup: red })])
     await drag(row('a'), row('b'), heading('Red') ?? null)
-    expect(calls).toEqual(['assign a Red'])
+    expect(engine.calls).toEqual(['assign a Red'])
     expect(localStorage.getItem(PINNED_CONVERSATIONS_KEY)).toBe('["a","b"]')
   })
 
@@ -419,7 +337,7 @@ describe('the heading’s menu', () => {
     expect(outline().slice(0, 2)).toEqual(['[Blue1]', 'b1'])
     expect(currentUndo()?.text).toBe('“Red” ungrouped')
     await act(async () => currentUndo()?.undo())
-    expect(calls).toEqual(['remove Red', 'save Red r1,r2'])
+    expect(engine.calls).toEqual(['remove Red', 'save Red r1,r2'])
     expect(outline()[0]).toBe('[Red2]')
   })
 
@@ -459,14 +377,14 @@ describe('the heading’s menu', () => {
       set: vi.fn(async () => ({ archived: true })),
       bringBack: vi.fn(),
     }
-    shown = [two[0], { ...two[1], status: 'working' }]
+    engine.shown = [two[0], { ...two[1], status: 'working' }]
     function Plain() {
       failure = useListFailure()
       return (
         <ConversationSidebar
-          conversations={shown}
+          conversations={engine.shown}
           archive={archive as never}
-          groups={useGroupActions(grouping, shown)}
+          groups={useGroupActions(grouping, engine.shown)}
           activeId={null}
           onSelect={vi.fn()}
           onRename={vi.fn()}
@@ -492,7 +410,7 @@ describe('the heading’s menu', () => {
     await menuOf(heading('Red'))
     await click(line('New chat in group'))
     expect(newChats).toEqual([['Red', '/work/x']])
-    act(() => show([two[0], { ...two[1], workingDir: '/work/y' }]))
+    act(() => engine.show([two[0], { ...two[1], workingDir: '/work/y' }]))
     await menuOf(heading('Red'))
     await click(line('New chat in group'))
     await act(async () => void (await new Promise((r) => setTimeout(r, 250))))
@@ -518,7 +436,7 @@ describe('the heading’s menu', () => {
     })
     await settle()
     expect(outline()[0]).toBe('[Red2]')
-    expect(calls).toEqual(['save Red', 'save Red'])
+    expect(engine.calls).toEqual(['save Red', 'save Red'])
     await drag(heading('Red') ?? null, heading('Blue') ?? null)
     expect(outline()[0]).toBe('[Blue1]')
   })
@@ -539,8 +457,8 @@ describe('editing a group', () => {
     await write(dialog()?.querySelectorAll<HTMLInputElement>('input')[1], 'rb')
     await click(dialog()?.querySelector('[aria-label="Rose"]'))
     await click(button('Save'))
-    expect(calls).toEqual(['save Ruby'])
-    expect(shown[0].chatGroup).toEqual({
+    expect(engine.calls).toEqual(['save Ruby'])
+    expect(engine.shown[0].chatGroup).toEqual({
       id: 'Red',
       name: 'Ruby',
       icon: 'RB',
@@ -557,7 +475,7 @@ describe('editing a group', () => {
     await edit([chat('r', { chatGroup: red }), chat('b', { chatGroup: blue })])
     await write(nameField(), 'blue')
     await click(button('Save'))
-    expect(calls).toEqual([])
+    expect(engine.calls).toEqual([])
     expect(dialog()?.textContent).toContain('already a group with this name')
   })
 
@@ -565,13 +483,13 @@ describe('editing a group', () => {
     await edit([chat('r', { chatGroup: red })])
     await write(nameField(), 'Mine')
     const theirs = { ...red, name: 'Theirs', revision: 2 }
-    act(() => show([chat('r', { chatGroup: theirs })]))
+    act(() => engine.show([chat('r', { chatGroup: theirs })]))
     await click(button('Save'))
-    expect(calls).toEqual([])
+    expect(engine.calls).toEqual([])
     expect(dialog()?.textContent).toContain('it is “Theirs” now')
     expect(nameField()?.value).toBe('Mine')
     await click(button('Save'))
-    expect(calls).toEqual(['save Mine'])
-    expect(shown[0].chatGroup?.revision).toBe(3)
+    expect(engine.calls).toEqual(['save Mine'])
+    expect(engine.shown[0].chatGroup?.revision).toBe(3)
   })
 })
