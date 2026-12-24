@@ -1,0 +1,192 @@
+use super::*;
+
+fn agent(name: &str, model: Option<(&str, Option<&str>)>, account: Option<&str>) -> Agent {
+    Agent {
+        name: name.into(),
+        model: model.map(|(id, name)| RanModel {
+            id: id.into(),
+            name: name.map(str::to_string),
+        }),
+        account: account.map(str::to_string),
+    }
+}
+
+fn codex_to_two(state: State) -> Details {
+    let old = agent(
+        "Codex",
+        Some(("gpt-6-astra", Some("GPT-6 Astra"))),
+        Some("Work"),
+    );
+    Details {
+        state,
+        ..planned("acp-codex", "acp-two", old, "Two")
+    }
+}
+
+// Prevents: a client that knows nothing of a handover showing an empty line,
+// or a line that says "done" of a move that is not.
+#[test]
+fn every_state_reads_as_a_plain_sentence() {
+    let mut details = codex_to_two(State::HandingOver);
+    assert_eq!(
+        sentence(&details, Next::Again),
+        "Handing over from Codex (GPT-6 Astra, account Work) to Two."
+    );
+    details.state = State::Done;
+    details.new_agent = agent("Two", Some(("two-large", None)), None);
+    let gave = |messages, calls, left_out| Earlier {
+        messages,
+        calls,
+        left_out,
+        before_entry_id: "e_1".into(),
+    };
+    for (earlier, said) in [
+        (
+            gave(42, 76, 6),
+            "Two got 42 earlier messages and 76 calls; 6 items were left out for size.",
+        ),
+        (gave(1, 1, 0), "Two got 1 earlier message and 1 call."),
+        (
+            gave(2, 0, 1),
+            "Two got 2 earlier messages; 1 item was left out for size.",
+        ),
+        (gave(0, 0, 0), "There was nothing earlier to hand over."),
+    ] {
+        details.earlier = Some(earlier);
+        assert_eq!(
+            sentence(&details, Next::Never),
+            format!(
+                "Handed over from Codex (GPT-6 Astra, account Work) to Two (two-large). {said}"
+            )
+        );
+    }
+    details.earlier = None;
+    assert!(sentence(&details, Next::Never).ends_with("to Two (two-large)."));
+}
+
+// Prevents: a failed move that does not say who has the chat.
+#[test]
+fn a_failure_says_why_and_who_has_the_chat() {
+    let mut details = codex_to_two(State::Failed);
+    details.old_agent = agent("Codex", None, None);
+    details.reason = Some("Two is signed out.".into());
+    let failed = "Handing over from Codex to Two failed: Two is signed out.";
+    assert_eq!(
+        sentence(&details, Next::Again),
+        format!(
+            "{failed} The chat is with Two now, which gets the earlier messages with the next message."
+        )
+    );
+    assert_eq!(
+        sentence(&details, Next::Never),
+        format!("{failed} The chat is with Two now, without the earlier messages.")
+    );
+    assert_eq!(
+        sentence(&details, Next::Unknown),
+        format!("{failed} The chat is with Two now.")
+    );
+    details.now = Some("acp-codex".into());
+    assert_eq!(
+        sentence(&details, Next::Never),
+        format!("{failed} The chat is still with Codex.")
+    );
+    details.now = Some("acp-three".into());
+    assert_eq!(sentence(&details, Next::Never), failed);
+    details.now = None;
+    assert_eq!(
+        sentence(&details, Next::Never),
+        format!(
+            "{failed} It is not known whether the chat is with Codex or Two: its next message shows it."
+        )
+    );
+}
+
+#[test]
+fn a_reason_is_one_short_line() {
+    assert_eq!(
+        one_line("exited:\n  no  such file"),
+        "exited: no such file."
+    );
+    assert_eq!(one_line("Why?"), "Why?");
+    let long = one_line(&"é".repeat(REASON_CHARS + 1));
+    assert_eq!(long, "é".repeat(REASON_CHARS) + "…");
+}
+
+// Prevents: "done" for an agent that never read the chat, and a chat whose
+// worker is older saying "handing over" for ever.
+#[test]
+fn only_a_read_chat_is_done() {
+    use EarlierPart::{Owed, Refused, Taken};
+    use TurnStatus::{Cancelled, Completed, Failed};
+    let done = Some((State::Done, Next::Never));
+    let failed = |next| Some((State::Failed, next));
+    let row = |asked, next, command| Row {
+        entry_id: "e_switch_1".into(),
+        details: codex_to_two(State::HandingOver),
+        past: None,
+        written: true,
+        shown: true,
+        next,
+        asked,
+        command,
+    };
+    let (asked, not) = (
+        row(true, Next::Again, false),
+        row(false, Next::Again, false),
+    );
+    // Given it in a turn that failed: it may have been read.
+    let maybe = row(false, Next::Unknown, false);
+    let maybe_command = row(false, Next::Unknown, true);
+    for (told, ended, row, expected) in [
+        (Some(Taken), None, &asked, done),
+        (Some(Taken), Some(Failed), &asked, done),
+        (Some(Refused), Some(Failed), &asked, failed(Next::Never)),
+        (Some(Owed), Some(Completed), &asked, None),
+        (Some(Owed), Some(Cancelled), &not, None),
+        (Some(Owed), Some(Failed), &asked, failed(Next::Again)),
+        // A worker that says nothing of it, or a turn that never reached one.
+        (None, Some(Completed), &asked, done),
+        (None, Some(Completed), &not, None),
+        (
+            None,
+            Some(Cancelled),
+            &asked,
+            Some((State::HandingOver, Next::Unknown)),
+        ),
+        (None, Some(Cancelled), &not, None),
+        (None, Some(Cancelled), &maybe, None),
+        (None, Some(Failed), &asked, failed(Next::Unknown)),
+        (None, Some(Failed), &not, failed(Next::Again)),
+        (None, Some(Completed), &maybe, done),
+        (None, Some(Completed), &maybe_command, None),
+        (None, Some(Failed), &maybe, failed(Next::Unknown)),
+        (Some(Owed), Some(Completed), &maybe, None),
+    ] {
+        assert_eq!(
+            verdict(told, ended, row),
+            expected,
+            "{told:?} {ended:?} {row:?}"
+        );
+    }
+}
+
+#[test]
+fn the_agent_that_leaves_joins_the_list_of_earlier_ones() {
+    let first = past_with(&Map::new(), "acp-codex", "Codex");
+    let metadata = Map::from_iter([(PAST_KEY.to_string(), first)]);
+    let both = past_with(&metadata, "acp-two", "Two");
+    let names: Vec<_> = both
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|past| (past["harness"].as_str(), past["name"].as_str()))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            (Some("acp-codex"), Some("Codex")),
+            (Some("acp-two"), Some("Two"))
+        ]
+    );
+    assert!(both[1]["until"].is_i64());
+}

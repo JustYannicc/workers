@@ -2472,12 +2472,18 @@ call the agent's `adopt`).
 These internal functions serve the owning worker:
 
 - `harness::turn::report { session_id, turn_id, kind, status?, reason?,
-  result_error?, error_kind?, context?, failure?, undelivered? }`: `progress`
+  result_error?, error_kind?, context?, failure?, undelivered?, account?,
+  model?, earlier? }`: `progress`
   keeps the context window, `completed` ends the turn once and starts the
   next queued message. A failed end's `failure { code, retryable, details? }`
   is what `harness::status` answers as the turn's `failure`; `undelivered:
   true` says the worker failed before it handed the message to its agent, so
-  `harness::retry` hands it over again.
+  `harness::retry` hands it over again. `model { id, name? }` is the model the
+  turn runs on. `earlier` says what became of the earlier part of the chat
+  that the agent was owed: `taken` (it has read it, or there was none),
+  `owed` (it comes with the next message) or `refused` (the agent turned the
+  message with it down, and it is not sent again); see
+  [the line of a switch](#the-line-of-a-switch).
   A turn that is not the session's running one answers
   `{ ok: false, stale: true }`; the worker then stops the agent and writes
   nothing more.
@@ -2661,7 +2667,7 @@ stays the one it started in. A spawn of this kind is refused,
 
 ### Switching a chat's harness
 
-`harness::switch { session_id, harness }` (internal) answers
+`harness::switch { session_id, harness, anyway? }` (internal) answers
 `{ session_id, from, to }`. Phase 1 moves a chat only from a harness that
 advertises `switch_from` (or one no longer listed) to one that advertises
 `switch_to`; iii, legacy, read-only, archived and sub-agent chats are refused.
@@ -2692,22 +2698,71 @@ Under the lock, `switch_refused { reason, session_id, from, to }`:
 - `agent_busy`: the old agent's worker answered busy.
 - `release_failed`: the release call failed or timed out. The old agent
   may already have ended its agent session for the chat; the chat is still
-  in the old harness, and the switch can be tried again.
+  in the old harness, and the switch can be tried again. With `worker_gone:
+  true` nothing was touched: neither the harness nor the worker that ran the
+  chat's last turn is registered, and `anyway: true` moves the chat without it.
+  A worker that runs is always asked, and its refusal stands.
 
 Other failures are not refusals and carry no `extra`:
 `harness/invalid_request` (no such chat, or it is being deleted),
 `harness/dependency` (session-manager does not register
 `session::set-harness`, or that call failed) and `harness/state` (the
-harness could not clear its record of the chat's last turn). A client shows
-their text as is.
+harness could not clear its record of the chat's last turn, or store the
+move). A client shows their text as is.
 
-Then, in order: `<namespace>::harness::release` (15 s; skipped for a
-harness not listed whose worker registers no release), forget the turn
-record, `session::set-harness` with
+Then, in order: `<namespace>::harness::release` (15 s; skipped for a worker
+that runs but registers none for the harness, as for an agent removed from its
+settings), forget the turn
+record, store the move, `session::set-harness` with
 `unset: ["model","thinking_level","speed","account_in_use"]` (the old
-harness's agent ran on that account), the `harness_switch { from, to }`
-custom entry. A crash between steps leaves a chat that still sends. Callers
-give the call a timeout above the 15 s release (the ADE uses 60 s).
+harness's agent ran on that account), the session's
+`metadata.earlier_harnesses`, the chat's line. A crash between steps leaves a
+chat that still sends. Callers give the call a timeout above the 15 s release
+(the ADE uses 60 s).
+
+#### The line of a switch
+
+Each move is one transcript entry, a `role: "custom"` message of type
+`harness_switch`. Its text is a plain sentence, and its `details` are:
+
+```json
+{
+  "message": "Handed over from Codex (GPT-6 Astra) to OpenCode (Big Pickle). OpenCode got 42 earlier messages and 76 calls; 6 items were left out for size.",
+  "from": "acp-codex",
+  "to": "acp-opencode",
+  "state": "done",
+  "now": "acp-opencode",
+  "old_agent": { "name": "Codex", "model": { "id": "gpt-6-astra", "name": "GPT-6 Astra" } },
+  "new_agent": { "name": "OpenCode", "model": { "id": "opencode/big-pickle", "name": "Big Pickle" } },
+  "earlier": { "messages": 42, "calls": 76, "left_out": 6, "before_entry_id": "e_1f" }
+}
+```
+
+- `state` is `handing_over` from the move on, `done` once the new agent has
+  read the earlier part (its worker's `earlier: "taken"`; for a worker that
+  says nothing of it, once a turn completed in which that worker asked for the
+  part, or one after a failed or stopped turn in which it had), or
+  `failed` with a `reason`. After a first turn that failed, the next message
+  carries the part again, and the state is `handing_over` again; only a chat too
+  long for the agent, or one handed on before it was read, stays `failed`. The entry is
+  updated in place (`session::on-message-updated`).
+- `now` is the harness that has the chat, also after a failure. It is absent
+  when session-manager answered neither to the move nor to the question
+  whether it happened; the chat's next message shows it.
+- `old_agent` and `new_agent` name the model as far as it is known, and the
+  `account` when its family has several.
+- `harness::handoff::render` with `earlier.before_entry_id` answers the text
+  the new agent got.
+
+A move that failed after the old agent was asked to let go, and left the chat
+where it was, is an entry of its own type, `harness_switch_failed`, with the
+same details (one entry for tries with nothing in between): a client that knows only `from` and `to` reads every
+`harness_switch` as a move. Entries written before are custom entries with
+`from` and `to` alone.
+
+The chat's `metadata.earlier_harnesses` lists the agents that had it, oldest
+first: `[{ "harness", "name", "until" }]`, `until` in epoch milliseconds. A
+line or a list that could not be written comes with the chat's next turn.
 
 ## Chats that call other chats
 

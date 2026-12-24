@@ -248,6 +248,8 @@ struct HubInner {
 pub(crate) struct Listed {
     pub default: Option<String>,
     pub builtin: Option<(String, String)>,
+    /// It listed more than one account.
+    pub several: bool,
 }
 
 /// tmux's request schemas the engine described, for the registry as it was
@@ -304,6 +306,7 @@ impl Hub {
         let listed = Listed {
             default: family.default.clone(),
             builtin: builtin.map(|account| (account.id.clone(), account.name.clone())),
+            several: family.accounts.len() > 1,
         };
         let mut all = self.0.listed.lock().unwrap_or_else(|p| p.into_inner());
         all.insert(family.id.clone(), listed);

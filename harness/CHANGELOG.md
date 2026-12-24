@@ -4,6 +4,19 @@
 
 ### Added
 
+- **A chat that moves to another agent says how that went.** The
+  `harness_switch` entry of `harness::switch` names both agents with their
+  model, and the account where there are several. It says "handing over" until
+  the new agent has read the earlier messages, then "handed over" with how many
+  messages and calls it got and how many were left out, or that it failed, why,
+  and who has the chat. It also is a plain sentence, for a client that knows
+  nothing of it. A line that could not be written comes with the next message.
+  `metadata.earlier_harnesses` lists the agents that had the chat.
+  `harness::turn::report` takes `model` and `earlier` for it, and
+  `harness::handoff::render` answers `messages` and `calls`.
+- **A chat can leave an agent whose worker is gone.** `harness::switch` refused
+  with `release_failed` and `worker_gone: true` can be repeated with
+  `anyway: true`.
 - **A message remembers which chat sent it.** When a chat's agent calls
   `harness::send`, the message carries `sender { kind: "session", session_id,
   title }`: in the transcript entry, on `harness::status` as

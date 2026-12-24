@@ -49,7 +49,14 @@ pub(crate) struct Data {
     /// What `*::harness::release` answers; unset, `{"status":"released"}`.
     pub(crate) release: Value,
     pub(crate) fail_release: bool,
+    /// Nobody registers `*::harness::release` any more.
+    pub(crate) release_gone: bool,
     pub(crate) fail_set_harness: bool,
+    /// `session::set-harness` stores the harness and answers an error.
+    pub(crate) lose_set_harness_answer: bool,
+    /// `session::set-harness` answers an error, and no session is read any
+    /// more.
+    pub(crate) lose_session_at_set_harness: bool,
     /// The rows `session::list` answers for a `metadata.parent_session_id` filter.
     pub(crate) children: Vec<Value>,
     /// What `tmux::accounts::list` answers: unset, it is not registered;
@@ -79,6 +86,8 @@ pub(crate) struct Data {
     pub(crate) stop_during: Option<(String, crate::locks::TurnCancels, String)>,
 }
 
+/// What the mock engine's `rpc` answers for a function nobody registers.
+const NOT_FOUND: &str = "__not_found__";
 /// What the mock engine's `rpc` answers to leave a call without a reply.
 pub(crate) const NO_REPLY: &str = "__no_reply__";
 impl Data {
@@ -108,6 +117,7 @@ impl Data {
             {
                 Ok(self.describe[f.strip_suffix("::harness::describe").unwrap()].clone())
             }
+            f if f.ends_with("::harness::release") && self.release_gone => Err(NOT_FOUND.into()),
             f if f.ends_with("::harness::release") && self.fail_release => {
                 Err("release crashed".into())
             }
@@ -118,7 +128,11 @@ impl Data {
             }),
             "session::set-harness" if self.fail_set_harness => Err("store unavailable".into()),
             "session::set-harness" => {
+                self.fail_session_get |= self.lose_session_at_set_harness;
                 self.harness = p["harness"].clone();
+                if self.lose_set_harness_answer || self.lose_session_at_set_harness {
+                    return Err("invocation timed out".into());
+                }
                 Ok(json!({"meta":{"session_id":session}}))
             }
             "session::list" if p["metadata"]["parent_session_id"].is_string() => Ok(json!({
@@ -252,6 +266,13 @@ impl Data {
                 }
                 Ok(json!({"messages": self.messages.get(session).cloned().unwrap_or_default()}))
             }
+            "session::messages-tail" => {
+                let last = self
+                    .messages
+                    .get(session)
+                    .and_then(|entries| entries.last());
+                Ok(json!({"messages": last.into_iter().collect::<Vec<_>>(), "has_more": false}))
+            }
             "session::get-message" => Ok(self
                 .messages
                 .get(session)
@@ -270,6 +291,17 @@ impl Data {
                 }
                 Ok(json!({"entry_id":id}))
             }
+            "session::update-message" if self.fail_append => Err("store unavailable".into()),
+            "session::update-message" => {
+                let entries = self.messages.entry(session.into()).or_default();
+                let entry = entries
+                    .iter_mut()
+                    .find(|e| e["entry_id"] == p["entry_id"] && e["message"].is_object())
+                    .ok_or("no such message")?;
+                entry["message"]["content"] = p["content"].clone();
+                entry["message"]["details"] = p["details"].clone();
+                Ok(json!({"updated":true,"revision":1}))
+            }
             "acp-fake::harness::describe" => Ok(
                 json!({"id":"acp-fake","name":"Fake","worker":"fake","state":"ready",
                 "capabilities":{"switch_from":true,"switch_to":true}}),
@@ -279,6 +311,14 @@ impl Data {
             "acp-fake::harness::cancel" => Ok(json!({"cancelling":true})),
             "acp-fake::harness::answer" => Ok(json!({"delivered":true})),
             "engine::workers::register" => Ok(json!({"success":true})),
+            // Each worker by its name, with the turns of its one harness.
+            "engine::workers::info" => {
+                let name = p["name"].as_str().unwrap_or_default();
+                Ok(
+                    json!({"worker": {"id": format!("conn-{name}"), "name": name},
+                    "functions": [{"function_id": format!("acp-{name}::harness::turn")}]}),
+                )
+            }
             "engine::functions::list" => Ok(json!({
                 "functions": self.registry.iter().map(|id| json!({"function_id": id})).collect::<Vec<_>>()
             })),
@@ -413,6 +453,9 @@ impl Stack {
                     let mut reply = json!({"type":"invocationresult","invocation_id":request["invocation_id"],"function_id":function});
                     match result {
                         Ok(value) => reply["result"] = value,
+                        Err(error) if error == NOT_FOUND => {
+                            reply["error"] = json!({"code":"function_not_found","message":format!("Function {function} not found")})
+                        }
                         Err(error) => {
                             reply["error"] = json!({"code":"offline_denied","message":error})
                         }
@@ -1038,6 +1081,7 @@ async fn a_send_to_a_session_whose_worker_is_gone_is_unavailable() {
         parent_session_id: None,
         user_entry_id: None,
         ended_at: None,
+        ran_model: None,
     };
     assert!(
         swap_record(&stack.deps, None, Some(&finished))
@@ -1101,6 +1145,7 @@ async fn a_finished_turn_starts_each_queued_message_until_one_runs() {
         phase: None,
         detail: None,
         undelivered: false,
+        earlier: None,
     };
     let _guard = stack.deps.locks.guard("s1").await;
     assert!(
@@ -1173,6 +1218,7 @@ fn the_foreign_context_meter_never_goes_below_zero() {
         parent_session_id: None,
         user_entry_id: None,
         ended_at: None,
+        ran_model: None,
     };
     let snapshot = foreign_snapshot(&record).unwrap();
     assert_eq!(
@@ -1999,6 +2045,7 @@ fn running(turn_id: &str) -> ExtTurnRecord {
         parent_session_id: None,
         user_entry_id: None,
         ended_at: None,
+        ran_model: None,
     }
 }
 
@@ -2488,6 +2535,7 @@ fn only_a_gone_worker_withdraws_with_hook_gone() {
         phase: None,
         detail: None,
         undelivered: false,
+        earlier: None,
     };
     assert_eq!(
         withdraw_reason(&end(TurnStatus::Failed, Some("harness_worker_gone"))),
@@ -3110,11 +3158,16 @@ fn handoff_path() -> Vec<Value> {
         json!({"entry_id": "e3", "message": {"role": "user", "content": [{"type": "text", "text": "Go."}], "timestamp": 0}}),
     ]
 }
-fn handoff_req(before: &str) -> crate::handoff::HandoffRequest {
-    crate::handoff::HandoffRequest {
+async fn handoff_render(
+    stack: &Stack,
+    before: &str,
+) -> Result<Option<crate::handoff::Handoff>, HarnessError> {
+    let req = crate::handoff::HandoffRequest {
         session_id: "s1".into(),
         before_entry_id: before.into(),
-    }
+    };
+    let nobody = crate::ask_store::RelayCaller::default();
+    crate::handoff::render(&stack.deps, req, &nobody).await
 }
 
 // Prevents: the card answer missing from the context, or the read pulling image bytes.
@@ -3130,20 +3183,12 @@ async fn handoff_render_reads_the_path_and_the_card_answers() {
             "about": {}, "asked_at": 0, "on_expiry": "block", "state": "answered", "outcome": "answered",
             "answer_text": "Fix: Patch"}));
     }
-    let rendered = crate::handoff::render(&stack.deps, handoff_req("e3"))
-        .await
-        .unwrap()
-        .unwrap();
+    let rendered = handoff_render(&stack, "e3").await.unwrap().unwrap();
     assert!(rendered.text.contains("[person] e1\nFix it.\n\n[card acp-fake] e2\nquestion: Patch or rewrite?\nanswer: Fix: Patch"), "{}", rendered.text);
     assert_eq!(rendered.omitted, None);
     let read = &stack.calls("session::messages")[0];
     assert_eq!(read["include_image_data"], false);
-    assert_eq!(
-        crate::handoff::render(&stack.deps, handoff_req("e1"))
-            .await
-            .unwrap(),
-        None
-    );
+    assert_eq!(handoff_render(&stack, "e1").await.unwrap(), None);
 }
 
 // Prevents: a context lost because the ask store is down, or one silently
@@ -3156,10 +3201,7 @@ async fn handoff_render_fails_only_when_the_transcript_cannot_be_read() {
         data.messages.insert("s1".into(), handoff_path());
         data.fail_ask_list = true;
     }
-    let rendered = crate::handoff::render(&stack.deps, handoff_req("e3"))
-        .await
-        .unwrap()
-        .unwrap();
+    let rendered = handoff_render(&stack, "e3").await.unwrap().unwrap();
     assert!(
         rendered
             .text
@@ -3168,11 +3210,7 @@ async fn handoff_render_fails_only_when_the_transcript_cannot_be_read() {
         rendered.text
     );
     stack.data.lock().unwrap().fail_messages = true;
-    assert!(
-        crate::handoff::render(&stack.deps, handoff_req("e3"))
-            .await
-            .is_err()
-    );
+    assert!(handoff_render(&stack, "e3").await.is_err());
 }
 
 // ── Claude Code accounts and retry in a foreign harness (H22, H23) ──

@@ -820,7 +820,10 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         deps,
         crate::handoff::RENDER_ID,
         crate::handoff::RENDER_DESC,
-        |d, r| async move { crate::handoff::render(&d, r).await },
+        |d, r| async move {
+            let caller = crate::ask_store::RelayCaller::current();
+            crate::handoff::render(&d, r, &caller).await
+        },
     );
     register_internal(
         iii,

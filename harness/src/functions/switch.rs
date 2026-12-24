@@ -15,17 +15,18 @@ use serde_json::{Value, json};
 use crate::clients::SessionClient;
 use crate::clients::session::SET_HARNESS_FN;
 use crate::deps::Deps;
+use crate::discovery::FunctionsSnapshot;
 use crate::error::HarnessError;
 use crate::functions::harnesses::{
     HarnessEntry, HarnessState, III, RELEASE_SUFFIX, describe_all, find_described, namespace_of,
     registered, session_harness, turn_registered,
 };
-use crate::handoff::SWITCH_ENTRY;
+use crate::handover;
 use crate::types::message::AgentMessage;
 use crate::types::turn::TurnStatus;
 
 pub const SWITCH_ID: &str = "harness::switch";
-pub const SWITCH_DESC: &str = "Internal control-plane: move a started chat to another harness between turns, { session_id, harness } -> { session_id, from, to }. Only between agent-worker harnesses that advertise switch_from / switch_to. The old agent's worker releases the chat (<namespace>::harness::release, 15 s), its turn record is dropped, session::set-harness stores the new harness and clears model, thinking_level, speed and account_in_use, and a harness_switch entry marks the transcript. Refused with target_unavailable, target_cannot_switch, or switch_refused and a reason; every refusal but release_failed comes before anything changes, and after release_failed the chat is still on the old harness.";
+pub const SWITCH_DESC: &str = "Internal control-plane: move a started chat to another harness between turns, { session_id, harness, anyway? } -> { session_id, from, to }. Only between agent-worker harnesses that advertise switch_from / switch_to. The old agent's worker releases the chat (<namespace>::harness::release, 15 s), its turn record is dropped, session::set-harness stores the new harness and clears model, thinking_level, speed and account_in_use, and a harness_switch entry in the transcript says from whom to whom, and once the new agent has read the earlier part, that it is done and how much it got. Refused with target_unavailable, target_cannot_switch, or switch_refused and a reason; every refusal but release_failed comes before anything changes, and after release_failed the chat is still on the old harness. A release_failed with worker_gone: true can be repeated with anyway: true, which moves the chat without its old worker.";
 
 const RELEASE_TIMEOUT_MS: u64 = 15_000;
 /// The per-chat model settings the ADE writes, and the account the old
@@ -43,6 +44,12 @@ pub struct SwitchRequest {
     pub session_id: String,
     /// The harness to move it to: an id from harness::harnesses::list.
     pub harness: String,
+    /// Move the chat although its old agent's worker is gone and cannot let
+    /// go of it: what that agent remembers of the chat is lost. Only after a
+    /// `release_failed` refusal with `worker_gone: true`; a worker that runs
+    /// is still asked, and its refusal stands.
+    #[serde(default)]
+    pub anyway: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
@@ -79,6 +86,41 @@ fn refused(
         extra[key] = value;
     }
     HarnessError::rejected("switch_refused", message, extra)
+}
+
+/// Whether the call failed because nobody registers the function any more.
+/// Only the outer code counts: a worker quotes the errors of its own calls.
+fn is_gone(error: &str) -> bool {
+    error.starts_with("remote error (function_not_found)")
+}
+
+/// What the registry says of the old agent's worker.
+enum OldWorker {
+    /// It lets go of a chat when asked.
+    Asked,
+    /// It runs and holds nothing: its harness registers no release, or the
+    /// agent was removed from its settings.
+    Left,
+    /// Nothing of it is registered.
+    Gone,
+}
+
+/// `worker` is the one that ran the chat's last turn; without one, a harness
+/// nobody registers counts as gone.
+fn old_worker(snapshot: &FunctionsSnapshot, from: &str, worker: Option<&str>) -> OldWorker {
+    let runs = |worker: &str| {
+        let own = format!("{worker}::");
+        let mut callable = snapshot.functions.iter().map(|f| &f.function_id);
+        snapshot.internal_ids.iter().any(|id| id.starts_with(&own))
+            || callable.any(|id| id.starts_with(&own))
+    };
+    if registered(snapshot, &format!("{from}{RELEASE_SUFFIX}")) {
+        OldWorker::Asked
+    } else if turn_registered(snapshot, from) || worker.is_some_and(runs) {
+        OldWorker::Left
+    } else {
+        OldWorker::Gone
+    }
 }
 
 enum Released {
@@ -132,6 +174,12 @@ async fn working_descendant(
         }
     }
     Ok(false)
+}
+
+/// `text` as the start of a sentence.
+fn capitalized(text: &str) -> String {
+    let (first, rest) = text.split_at(text.chars().next().map_or(0, char::len_utf8));
+    first.to_uppercase() + rest
 }
 
 pub async fn handle(deps: &Deps, req: SwitchRequest) -> Result<SwitchResponse, HarnessError> {
@@ -394,11 +442,20 @@ pub async fn handle(deps: &Deps, req: SwitchRequest) -> Result<SwitchResponse, H
             "session-manager does not register session::set-harness; update it to switch a chat's harness".into(),
         ));
     }
+    let old_agent = handover::old_agent(deps, from_name, last_turn.as_ref(), &stored.metadata);
+    let planned = handover::planned(&from, to, old_agent, to_name);
     let release = format!("{from}{RELEASE_SUFFIX}");
-    let releases = source.is_some() || registered(&snapshot, &release);
-    if releases {
-        match call_release(deps, &release, id).await {
-            Ok(Released::Released) => {}
+    let worker_gone = || {
+        let message = format!(
+            "{from_name} can't let go of this chat: its worker is not running. The chat is still in {from_name}. Start it and try again, or hand the chat over anyway: what {from_name} remembers of it is then lost."
+        );
+        let more = Some(("worker_gone", json!(true)));
+        refused("release_failed", message, more, ids)
+    };
+    let worker = last_turn.as_ref().map(|turn| turn.worker.as_str());
+    let releases = match old_worker(&snapshot, &from, worker) {
+        OldWorker::Asked => match call_release(deps, &release, id).await {
+            Ok(Released::Released) => true,
             Ok(Released::Busy(reason)) if reason == "subagent" => {
                 return Err(refuse(
                     "agent_busy",
@@ -413,16 +470,27 @@ pub async fn handle(deps: &Deps, req: SwitchRequest) -> Result<SwitchResponse, H
                     format!("{from_name} is still finishing its last turn. Try again in a moment."),
                 ));
             }
+            Err(detail) if is_gone(&detail) => {
+                if !req.anyway {
+                    return Err(worker_gone());
+                }
+                false
+            }
             Err(detail) => {
+                let why = format!("{from_name} did not let go of this chat ({detail}).");
+                handover::not_moved(deps, id, planned, &why, true).await;
                 return Err(refuse(
                     "release_failed",
                     format!(
-                        "{from_name} did not let go of this chat ({detail}). It may already have ended its agent session for this chat; the chat is still in {from_name}. Try the switch again."
+                        "{why} It may already have ended its agent session for this chat; the chat is still in {from_name}. Try the switch again."
                     ),
                 ));
             }
-        }
-    }
+        },
+        OldWorker::Left => false,
+        OldWorker::Gone if req.anyway => false,
+        OldWorker::Gone => return Err(worker_gone()),
+    };
     // From here a failure leaves the chat on the old harness: say so to the
     // person.
     let tail = if releases {
@@ -434,33 +502,59 @@ pub async fn handle(deps: &Deps, req: SwitchRequest) -> Result<SwitchResponse, H
     };
     if let Err(error) = super::ext_turn::forget(deps, id).await {
         tracing::warn!(session_id = id, %error, "harness switch: turn record not cleared");
+        let why = "the harness could not clear its record of the chat's last turn";
+        handover::not_moved(deps, id, planned, &capitalized(why), true).await;
         return Err(HarnessError::State(format!(
-            "The switch to {to_name} did not finish: the harness could not clear its record of the chat's last turn. {tail}"
+            "The switch to {to_name} did not finish: {why}. {tail}"
         )));
     }
+    // Stored before the chat moves, so its line can still be written later.
+    let past = handover::past_with(&stored.metadata, &from, from_name);
+    let replaced = match handover::open(deps, id, planned.clone(), past).await {
+        Ok(replaced) => replaced,
+        Err(error) => {
+            tracing::warn!(session_id = id, %error, "harness switch: the move was not stored");
+            let why = "the harness could not store the move";
+            handover::not_moved(deps, id, planned, &capitalized(why), true).await;
+            return Err(HarnessError::State(format!(
+                "The switch to {to_name} did not finish: {why}. {tail}"
+            )));
+        }
+    };
     if let Err(error) = session.set_harness(id, to, &CLEARED_META_KEYS).await {
-        tracing::warn!(session_id = id, %error, "harness switch: new harness not saved");
-        let detail = match &error {
-            HarnessError::Dependency(text) => text.clone(),
-            other => other.to_string(),
+        // The answer may be all that was lost. Without this one either, nobody
+        // can say where the chat is.
+        let moved = match session.stored(id).await {
+            Ok(Some(now)) => Some(now.harness.as_deref() == Some(to)),
+            _ => None,
         };
-        return Err(HarnessError::Dependency(format!(
-            "The switch to {to_name} did not finish: the new harness could not be saved ({detail}). {tail}"
-        )));
+        if moved != Some(true) {
+            tracing::warn!(session_id = id, %error, "harness switch: new harness not saved");
+            let known = moved.is_some();
+            // Else it stays stored: if the chat did move, its line comes with
+            // the next turn there.
+            if known {
+                handover::undo(deps, id, replaced).await;
+            }
+            let detail = match &error {
+                HarnessError::Dependency(text) => text.clone(),
+                other => other.to_string(),
+            };
+            let why = format!("the new harness could not be saved ({detail})");
+            handover::not_moved(deps, id, planned, &capitalized(&why), known).await;
+            let stands = if known {
+                tail
+            } else {
+                format!(
+                    "It is not known whether the chat is in {from_name} or {to_name} now: its next message shows it."
+                )
+            };
+            return Err(HarnessError::Dependency(format!(
+                "The switch to {to_name} did not finish: {why}. {stands}"
+            )));
+        }
     }
-    if let Err(error) = session
-        .append_custom(
-            id,
-            SWITCH_ENTRY,
-            json!({ "from": from, "to": to }),
-            &crate::ids::switch_entry_id(),
-            None,
-        )
-        .await
-    {
-        // The chat already moved; a lost divider loses no data.
-        tracing::warn!(session_id = id, %error, "harness switch entry not written");
-    }
+    handover::moved(deps, id, replaced).await;
 
     Ok(SwitchResponse {
         session_id: req.session_id.clone(),

@@ -98,6 +98,26 @@ pub struct ReportedContext {
     pub size: u64,
 }
 
+/// The model a turn ran on, as its worker's agent names it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RanModel {
+    /// The model id the agent takes.
+    pub id: String,
+    /// Its name for a person.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+impl RanModel {
+    /// A model known by its id alone.
+    pub(crate) fn named(id: &str) -> Self {
+        Self {
+            id: id.into(),
+            name: None,
+        }
+    }
+}
+
 /// A session's foreign turn. `name` and `worker` are the described ones, for
 /// messages a person reads; the turn inputs are reused by a queued message
 /// that carries none.
@@ -185,9 +205,19 @@ pub struct ExtTurnRecord {
     /// report event.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended_at: Option<i64>,
+    /// The model the worker says the turn ran on. `model` is what the send
+    /// named, which a queued message is run with again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ran_model: Option<RanModel>,
 }
 
 impl ExtTurnRecord {
+    /// The model it ran on, as its worker said, else as its send named it.
+    pub(crate) fn model_ran(&self) -> Option<RanModel> {
+        let named = || self.model.as_deref().map(RanModel::named);
+        self.ran_model.clone().or_else(named)
+    }
+
     /// The send this turn runs, as [`TurnRecord::taken`]: none when its agent
     /// never got the message or was stopped, for then the same send is new.
     ///
@@ -267,6 +297,8 @@ pub struct TurnEnd {
     /// The worker never got the turn's message: the failed record keeps
     /// [`ExtTurnRecord::undelivered_entry_id`] for a retry.
     pub undelivered: bool,
+    /// What the worker said of the earlier part of the chat.
+    pub earlier: Option<EarlierPart>,
 }
 
 impl TurnEnd {
@@ -284,6 +316,7 @@ impl TurnEnd {
             phase: Some("pre_turn"),
             detail,
             undelivered: true,
+            earlier: None,
         }
     }
 }
@@ -1043,6 +1076,8 @@ pub(crate) async fn start_turn_locked(
     opts: TurnOpts,
     marks: Marks<'_>,
 ) -> Result<String, HarnessError> {
+    let model = opts.model.as_deref();
+    crate::handover::turn_starts(deps, session_id, &target.harness, model, Some(&message)).await;
     append_user(deps, session_id, &message, &entry_id, marks).await?;
     let (turn_id, failed) = launch(
         deps,
@@ -1163,6 +1198,7 @@ async fn launch(
         parent_session_id: opts.parent_session_id.clone(),
         user_entry_id,
         ended_at: None,
+        ran_model: None,
     };
     if let Some(send) = previous.as_ref().and_then(ExtTurnRecord::taken) {
         let timeout = deps.cfg().await.session_timeout_ms;
@@ -1253,6 +1289,7 @@ async fn launch(
                 // Even a timeout: the message sent twice beats a retry that
                 // types "continue" into a session that never got it.
                 undelivered: true,
+                earlier: None,
             }
         });
     Ok((turn_id, failed))
@@ -1315,6 +1352,21 @@ pub enum ErrorKind {
     Other,
 }
 
+/// What became of the earlier part of a chat, which an agent gets with its
+/// first message there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EarlierPart {
+    /// The agent has read it, or there was none.
+    Taken,
+    /// The agent turned the message that carried it down; it is not sent again.
+    Refused,
+    /// The agent has not read it yet: it comes with the next message. A newer
+    /// worker's word reads as this.
+    #[serde(other)]
+    Owed,
+}
+
 // No `deny_unknown_fields`: the engine injects `_caller_worker_id`.
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct TurnReportRequest {
@@ -1350,6 +1402,14 @@ pub struct TurnReportRequest {
     /// `harness::status` then name it, as `source: "fallback"`.
     #[serde(default)]
     pub account: Option<RanOn>,
+    /// The model the turn runs on.
+    #[serde(default)]
+    pub model: Option<RanModel>,
+    /// What became of the earlier part of the chat, while its agent is owed
+    /// it or once it was sent: the line of a chat that was handed over says
+    /// "done" only then. Absent: nothing was owed, or an older worker.
+    #[serde(default)]
+    pub earlier: Option<EarlierPart>,
 }
 
 /// The account a worker ran a turn on instead of the turn's.
@@ -1436,6 +1496,9 @@ pub async fn report(
             if req.context.is_some() {
                 next.context = req.context;
             }
+            if req.model.is_some() {
+                next.ran_model = req.model;
+            }
             if !swap_record(deps, Some(&record), Some(&next)).await? {
                 return Err(HarnessError::State(format!(
                     "the turn record of session {session_id} changed during a progress report"
@@ -1444,6 +1507,7 @@ pub async fn report(
             if req.context.is_some() {
                 store_context(deps, &next).await;
             }
+            crate::handover::heard(deps, &next, req.earlier, None).await;
         }
         ReportKind::Completed => {
             let status = match req.status.unwrap_or(ReportStatus::Completed) {
@@ -1454,10 +1518,13 @@ pub async fn report(
             if let Some(kind) = req.error_kind {
                 tracing::info!(session_id, turn_id = %req.turn_id, ?kind, "foreign turn reported a failure");
             }
-            // The account it ran on goes into the record the end settles.
-            if let Some(next) = ran_on(deps, &record, req.account.as_ref())
-                && !swap_record(deps, Some(&record), Some(&next)).await?
-            {
+            // The account and the model it ran on go into the record the end
+            // settles.
+            let mut next = ran_on(deps, &record, req.account.as_ref()).unwrap_or(record.clone());
+            if req.model.is_some() {
+                next.ran_model = req.model;
+            }
+            if next != record && !swap_record(deps, Some(&record), Some(&next)).await? {
                 return Err(HarnessError::State(format!(
                     "the turn record of session {session_id} changed during its report"
                 )));
@@ -1474,6 +1541,7 @@ pub async fn report(
                 phase: None,
                 detail: None,
                 undelivered: req.undelivered,
+                earlier: req.earlier,
             };
             if !finalize_locked(deps, session_id, &req.turn_id, end).await? {
                 return Ok(TurnReportResponse::stale(None));
@@ -1644,6 +1712,10 @@ pub(crate) async fn finalize_locked(
     // fails settles here and the next message goes on.
     while !queued.is_empty() {
         let row = queued.remove(0);
+        let opts = row.turn_opts.clone().unwrap_or_else(|| finished.opts());
+        let model = opts.model.as_deref();
+        let message = Some(&row.message);
+        crate::handover::turn_starts(deps, session_id, &target.harness, model, message).await;
         // Appended before the row goes, so a failed append keeps the message.
         append_user(
             deps,
@@ -1657,7 +1729,6 @@ pub(crate) async fn finalize_locked(
         )
         .await?;
         crate::state::delete_queued(&deps.iii, session_id, &row.id, timeout).await?;
-        let opts = row.turn_opts.clone().unwrap_or_else(|| finished.opts());
         let (next, failed) = launch(
             deps,
             &target,
@@ -1757,6 +1828,8 @@ async fn settle(
             )
             .await;
     }
+    let reason = end.reason.as_deref().or(end.result_error.as_deref());
+    crate::handover::heard(deps, &done, end.earlier, Some((end.status, reason))).await;
     if end.harness_ended {
         withdraw_worker_cards(deps, session_id, turn_id, withdraw_reason(&end)).await;
     }
@@ -1914,6 +1987,9 @@ async fn relaunch_locked(
     message: Option<&Undelivered>,
 ) -> Result<String, HarnessError> {
     let message = message.map(|(message, id, sender)| (message, id.as_str(), sender.as_ref()));
+    let model = failed.model.as_deref();
+    let sent = message.as_ref().map(|(message, _, _)| *message);
+    crate::handover::turn_starts(deps, session_id, &target.harness, model, sent).await;
     let (turn_id, refused) = launch(deps, target, session_id, message, failed.opts()).await?;
     if let Some(end) = refused {
         finalize_locked(deps, session_id, &turn_id, end).await?;
@@ -2144,6 +2220,7 @@ fn arm_stop_deadline(deps: &Deps, record: &ExtTurnRecord, deadline_ms: i64) {
                 phase: None,
                 detail: None,
                 undelivered: false,
+                earlier: None,
             };
             if let Err(error) = finalize_locked(&deps, &session_id, &turn_id, end).await {
                 tracing::warn!(%session_id, %turn_id, %error, "could not end the stopped foreign turn");
@@ -2248,6 +2325,7 @@ pub async fn liveness_pass(deps: &Deps, now_ms: i64, grace_ms: i64) -> LivenessP
                 phase: None,
                 detail: None,
                 undelivered: false,
+                earlier: None,
             };
             match finalize_locked(deps, &record.session_id, &record.turn_id, end).await {
                 Ok(true) => pass.finalized += 1,
