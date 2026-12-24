@@ -4,6 +4,14 @@
 
 ### Added
 
+- **iii's functions for agents of other harnesses.** An agent another harness
+  runs can search, read and call iii's functions as the agent of its chat
+  (`harness::tools::search`, `describe`, `call`, `result`), proven by a key
+  its worker registers (`harness::chat-key::register`, `revoke`, `check`). Its
+  calls pass the chat's function policy, the approval gate and the chat's
+  folder, as iii's own agent's do. `harness::send` keeps
+  `options.functions` for such a chat, and a sub-agent there gets no more than
+  its parent.
 - **A held message is a card** (held-messages §1). `harness::ask::open` takes
   a fourth object, `held_message`: a message another session sent that an
   agent holds until the person delivers or declines it. The Needs-you index

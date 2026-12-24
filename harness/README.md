@@ -2551,6 +2551,104 @@ An answer's harness is the one that wrote it: the assistant message's
 `agent` names the agent worker that produced it, and is absent on this
 worker's turns. After a switch, a chat holds replies of both harnesses.
 
+### iii's functions for an agent of another harness
+
+An agent another harness runs can call iii's functions as the agent of its
+chat: under the chat's function policy, the approval gate and the chat's
+folder. The contract is in
+[the spec](../tech-specs/2026-12-chat-tools/README.md). All seven functions are
+internal, can't be observed, and leave neither input nor output in the
+harness's traces.
+
+**The key.** The worker that runs the agent makes a key for the chat and
+registers its SHA-256, the digest. The key itself never comes here, and the
+harness stores only a hash of the digest.
+
+- `harness::chat-key::register { session_id, digest }` answers `{ ok, gated }`.
+  `gated` says that the approval gate is bound, so the agent need not ask the
+  person as well; calls with such a key, and those of the chat's
+  observers, are refused while no gate is bound. Only
+  the connection that registers `<namespace>::harness::turn` of the chat's
+  harness may call it (`chat_key.not_owner`). A new key replaces the chat's
+  earlier one at once. A key of another chat is refused (`chat_key.taken`).
+- `harness::chat-key::revoke { session_id }`: the same caller ends the key.
+  Deleting the chat or switching its harness ends it too.
+- `harness::chat-key::check { digest }` answers `{ session_id, harness,
+  turn_id }`, with `turn_id: null` between turns.
+
+An unknown, a replaced and a revoked key all get the same `chat_key.refused`.
+
+**The proof.** The four functions below take the chat from one of two proofs,
+never from an argument. Both together, or none, is `chat_key.refused`.
+
+- `key_digest`, only from the connection that registered
+  `mcp-server::chat::endpoint`. A worker that only has that name is refused.
+- The context the engine keeps for a listener's connection
+  (`caller.context { session_id, key }`). It is compared with the chat's
+  present key at every call. No released engine sends it yet.
+
+A good key opens nothing while the chat has no running turn, or while its turn
+is being stopped: `chat_key.no_turn`.
+
+**The functions.**
+
+- `harness::tools::search { query, limit? }` answers `{ functions: [{
+  function_id, namespace?, description }] }`: what this chat may call. An empty
+  `query` answers `servers` instead: the names of the MCP servers it may use.
+- `harness::tools::describe { function_ids, namespace? }` answers their
+  contracts. One the chat may not call reads `error: "not available"`, like one
+  that is not there.
+- `harness::tools::call { function_id, namespace?, arguments, description,
+  call_id, wait_ms? }` answers `{ status: "done", content, is_error, details }`,
+  `{ status: "denied", reason }`, or `{ status: "waiting", call_id }` when a
+  person has not decided or the function still runs after `wait_ms` (25 s by
+  default, at most 50 s).
+- `harness::tools::result { call_id, wait_ms? }` answers the same for a call
+  that was still waiting.
+
+The same `call_id` again answers the first call and never runs the function a
+second time, also after the turn or a restart; a chat's call ids are known for
+a week. An answer is kept while its turn runs: after that, or after a restart,
+a call that ran says that its answer is gone. With another function or other
+arguments a used `call_id` is refused (`tools.call_id_taken`).
+
+A held call shows the approval card iii's own agent gets, and
+`approval::resolve` settles it. The chat's policy is checked again then: what
+was switched off while the call waited is refused. A restart keeps it; it repeats none
+of the calls that were being checked or were running. A turn that ends or is stopped withdraws
+its waiting calls. A function that already runs goes on, since nothing can stop
+it, but background jobs of the chat (`shell::exec_bg`) end with a Stop.
+
+**What a chat may call.** `options.functions` of its send, else what its last
+turn could, also in another harness before a switch, else `default_functions`.
+A sub-agent has what its parent could call when it started it, without the
+control plane, and works in the folder it was given; no message changes either.
+Shell and file calls run in the chat's folder, and so do the calls its observers
+make. A send with `metadata.fs_scope.boundary: "workspace"` holds iii's functions
+to that folder and to what the chat may call then, for good, as for an iii chat;
+the other harness's own tools are not held. Of a queued message, functions and
+folder are kept apart from the queue, which is public state.
+
+These are refused whatever the policy says, each with what to do instead:
+
+| Function | Instead |
+|---|---|
+| `harness::spawn` | The other harness's own sub-agents |
+| `harness::ask`, `harness::ask::withdraw` | Its own question tool |
+| `harness::todo` | Its own task list |
+| `harness::agent::extend` | `directory::agents::get` |
+| `harness::send` to the chat itself | `harness::observe` |
+| `harness::observe` of a post-turn validator | None: only iii's turns run them |
+| `fp::pipe`, `fp::batch`, also as what an observer calls | Each function by itself: the policy and the gate don't see the calls these two make |
+| `approval::*`, every id iii's own agent can never call, and every other `harness::*` control | None |
+
+`harness::observe`, `harness::unobserve` and `harness::set-description` work
+for the chat itself, and so do the harness's reads (`harness::status`,
+`harness::observers::list` and the like).
+
+This holds only for calls made this way. An agent with a shell that can reach
+the engine's open port can go around it.
+
 ### A sub-agent in another harness
 
 An agent's way to hand work to another harness's agent is a sub-agent there
