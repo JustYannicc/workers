@@ -395,6 +395,28 @@ async fn one_turn_follows_another_until_the_model_says_it_is_met() {
     );
 }
 
+/// A goal lets the chat work longer, never with more than it was given.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn its_turns_may_call_what_the_last_one_could() {
+    let stack = chat().await;
+    let mut last = turn(&stack).await;
+    let policy = crate::types::turn::FunctionPolicy {
+        allow: vec!["session::messages".into()],
+        deny: vec!["shell::*".into()],
+        ..Default::default()
+    };
+    last.options.functions = Some(policy);
+    put(&stack.deps, &last).await;
+    types(&stack, "/goal All tests pass").await.unwrap();
+    will_say(&stack, &[(json!(false), "No test ran")]);
+    let first = completes(&stack, "Not yet.").await;
+    turn_ended(&stack.deps, &first, true).await;
+    let next = turn(&stack).await;
+    assert_ne!(next.turn_id, first.turn_id);
+    assert_eq!(next.options.functions, last.options.functions);
+    assert_eq!(first.options.functions, last.options.functions);
+}
+
 /// A step delivered again, and two harnesses on one engine.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_finished_turn_is_followed_by_exactly_one() {
