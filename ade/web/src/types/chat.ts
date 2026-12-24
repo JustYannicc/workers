@@ -1,4 +1,7 @@
-import type { ProviderOptionDescriptor } from '@/components/chat/model-picker/lib/types'
+import type {
+  ProviderOptionDescriptor,
+  ProviderOptionSelection,
+} from '@/components/chat/model-picker/lib/types'
 import type { SystemPromptState } from '@/components/chat/system-prompt-selection'
 import type { CompactionFacts } from '@/lib/autocompact'
 import type { MemoryNote } from '@/lib/memory-note'
@@ -608,6 +611,7 @@ export interface ConversationMetadataEdits {
   model?: ModelId | null
   thinkingLevel?: ThinkingLevel
   speed?: SpeedLevel
+  modelOptions?: ProviderOptionSelection[] | undefined
   workingDir?: string | null
   memoryBank?: string | null
   systemPrompt?: SystemPromptState
@@ -715,6 +719,12 @@ export interface Conversation {
    * like `thinkingLevel`. Sent only to models that advertise the tier.
    */
   speed?: SpeedLevel
+  /**
+   * What was chosen for the model beside its effort and speed (its context
+   * window, Ultracode), persisted as session metadata `model_options`. Absent
+   * until something was: then a send names none, and the model's own stand.
+   */
+  modelOptions?: ProviderOptionSelection[]
   /**
    * Per-session filesystem scope root. Confines this chat's shell/coder
    * operations to one project directory. Chosen explicitly (no silent default),

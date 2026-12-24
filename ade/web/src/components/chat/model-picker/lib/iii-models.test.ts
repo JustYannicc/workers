@@ -57,6 +57,13 @@ describe('what can be chosen for a model', () => {
       effort.type === 'select' && effort.options.map((option) => option.id),
     ).toEqual(['default', 'off', 'low', 'max'])
     expect(fast).toMatchObject({ id: 'fastMode', type: 'boolean' })
+    // Where the router says which level the model runs at, Default names it.
+    const [named] = optionDescriptorsOf(
+      read({ reasoning_efforts: [{ effort: 'xhigh', default: true }] }),
+    )
+    expect(named.type === 'select' && named.options[0].label).toBe(
+      'Default (Extra High)',
+    )
     expect(optionDescriptorsOf(read({}))).toEqual([])
   })
 })

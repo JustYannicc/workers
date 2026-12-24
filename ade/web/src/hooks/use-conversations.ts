@@ -35,6 +35,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { normalizeComposerPlaceholder } from '@/components/chat/agent-defaults'
+import type { ProviderOptionSelection } from '@/components/chat/model-picker/lib/types'
 import {
   agentIdFromSystemPrompt,
   DEFAULT_SYSTEM_PROMPT_STATE,
@@ -1061,6 +1062,20 @@ export function speedFromMetadata(
     : DEFAULT_SPEED
 }
 
+/** What was chosen for the model beside effort and speed; absent = nothing. */
+export function modelOptionsFromMetadata(
+  md: Readonly<Record<string, unknown>>,
+): ProviderOptionSelection[] | undefined {
+  if (!Array.isArray(md.model_options)) return undefined
+  return md.model_options.flatMap((row): ProviderOptionSelection[] => {
+    const { id, value } = (row ?? {}) as Record<string, unknown>
+    return typeof id === 'string' &&
+      (typeof value === 'string' || typeof value === 'boolean')
+      ? [{ id, value }]
+      : []
+  })
+}
+
 /** The console's session metadata convention (replaces wholesale on writes). */
 export function metadataFor(
   c: Pick<
@@ -1068,6 +1083,7 @@ export function metadataFor(
     | 'model'
     | 'thinkingLevel'
     | 'speed'
+    | 'modelOptions'
     | 'titleManual'
     | 'workingDir'
     | 'memoryBank'
@@ -1102,6 +1118,7 @@ export function metadataFor(
     model: _model,
     thinking_level: _thinkingLevel,
     speed: _speed,
+    model_options: _modelOptions,
     // `mode` (ask | agent) is gone; drop it from sessions written before.
     mode: _legacyMode,
     title_manual: _titleManual,
@@ -1120,6 +1137,7 @@ export function metadataFor(
       ? { thinking_level: c.thinkingLevel }
       : {}),
     ...(c.speed && c.speed !== DEFAULT_SPEED ? { speed: c.speed } : {}),
+    ...(c.modelOptions ? { model_options: c.modelOptions } : {}),
     ...(c.titleManual ? { title_manual: true } : {}),
     ...(c.workingDir ? { fs_scope: { root: c.workingDir } } : {}),
     ...(c.memoryBank ? { memory_bank: c.memoryBank } : {}),
@@ -1134,6 +1152,7 @@ export const CONSOLE_METADATA_KEYS = [
   'model',
   'thinking_level',
   'speed',
+  'model_options',
   'title_manual',
   'fs_scope',
   'memory_bank',
@@ -1299,6 +1318,7 @@ function conversationFromMeta(
         ? md.thinking_level
         : (agentProfile?.reasoningEffort ?? DEFAULT_THINKING_LEVEL),
     speed: speedFromMetadata(md),
+    modelOptions: modelOptionsFromMetadata(md),
     workingDir:
       typeof md.fs_scope === 'object' &&
       md.fs_scope !== null &&
@@ -1411,6 +1431,7 @@ export function applyConversationMetadataEvent(
         ? md.thinking_level
         : (agentProfile?.reasoningEffort ?? DEFAULT_THINKING_LEVEL),
     speed: speedFromMetadata(md),
+    modelOptions: modelOptionsFromMetadata(md),
     memoryBank:
       typeof md.memory_bank === 'string' && md.memory_bank.length > 0
         ? md.memory_bank
@@ -1687,6 +1708,7 @@ export function mergeConversationMeta(
       model: existing.model,
       thinkingLevel: existing.thinkingLevel,
       speed: existing.speed,
+      modelOptions: existing.modelOptions,
       workingDir: existing.workingDir,
       memoryBank: existing.memoryBank,
       systemPrompt: existing.systemPrompt,
@@ -1870,6 +1892,8 @@ export interface ConversationsApi {
   setThinkingLevel: (id: string, level: ThinkingLevel) => void
   /** Persist this session's inference speed and remember it for new chats. */
   setSpeed: (id: string, speed: SpeedLevel) => void
+  /** Persist what this session chose for its model beside effort and speed. */
+  setModelOptions: (id: string, options: ProviderOptionSelection[]) => void
   /** Point this chat at a named memory bank (null = worker default). */
   setMemoryBank: (id: string, memoryBank: string | null) => void
   /**
@@ -4231,6 +4255,12 @@ export function useConversations(
     [editMeta],
   )
 
+  const setModelOptions = useCallback(
+    (id: string, modelOptions: ProviderOptionSelection[]) =>
+      editMeta(id, (c) => applyConversationMetadataPatch(c, { modelOptions })),
+    [editMeta],
+  )
+
   const setMemoryBank = useCallback(
     (id: string, memoryBank: string | null) =>
       editMeta(id, (c) => applyConversationMetadataPatch(c, { memoryBank })),
@@ -4311,6 +4341,7 @@ export function useConversations(
             model: model ?? null,
             thinkingLevel: DEFAULT_THINKING_LEVEL,
             speed: DEFAULT_SPEED,
+            modelOptions: undefined,
           }
         }
         return !c.model && model ? { ...c, model } : c
@@ -4944,6 +4975,7 @@ export function useConversations(
     setModel,
     setThinkingLevel,
     setSpeed,
+    setModelOptions,
     setMemoryBank,
     setSessionMetadata,
     setSystemPrompt,

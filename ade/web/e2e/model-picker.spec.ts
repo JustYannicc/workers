@@ -309,9 +309,11 @@ test('the phone sheet keeps its box, and adding a provider comes back', async ({
     await page.getByPlaceholder(SEARCH).fill(text)
     expect(await boxOf(page, SHEET), text).toEqual(box)
   }
-  // Every row and level can be reached inside the sheet.
+  // The list takes what the levels leave, down to the sheet's foot.
   const levels = await page.locator('[data-model-picker-effort]').boundingBox()
-  expect((levels?.y ?? 0) + (levels?.height ?? 0)).toBeLessThanOrEqual(844)
+  const foot = (levels?.y ?? 0) + (levels?.height ?? 0)
+  expect(foot).toBeLessThanOrEqual(box.y + box.height)
+  expect(foot).toBeGreaterThan(box.y + box.height - 40)
   await option(page, 'acme::model-2').click()
   await expect(page.locator('[data-effort-level="Medium"]')).toBeVisible()
 })

@@ -50,10 +50,11 @@ function effortFromFields(option: ModelOption): ProviderOptionDescriptor[] {
     .filter(({ effort }) => ![DEFAULT, THINKING_OFF, 'none'].includes(effort))
     .sort((a, b) => rank(a.effort) - rank(b.effort))
   if (levels.length === 0) return []
+  const own = levels.find((level) => 'default' in level && level.default)
   const options: ProviderOptionChoice[] = [
     {
       id: DEFAULT,
-      label: 'Default',
+      label: own ? `Default (${choiceLabel(own.effort)})` : 'Default',
       description: 'What the model does by itself',
       isDefault: true,
     },

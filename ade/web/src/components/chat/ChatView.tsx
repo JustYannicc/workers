@@ -298,6 +298,8 @@ import { HarnessMark } from './HarnessMark'
 import { JUDGE_CONTROL_ID, JudgeSetupPill } from './JudgeSetupPill'
 import { LimitCard } from './LimitCard'
 import { MessageList, resolveEmptyState } from './MessageList'
+import { selectionsFromFields } from './model-picker/lib/iii-models'
+import { modelOptionsForSend } from './model-picker/lib/iii-options'
 import type { HarnessChoice } from './model-picker/types'
 import { formatModelLabel } from './model-picker-presentation'
 import type { NewChatDraft } from './NewChatDialog'
@@ -1916,6 +1918,25 @@ export function ChatView({
       : undefined
   }, [modelOptions, effectiveModel, speed])
 
+  /* All options of the model once this chat chose one; see
+     `ChatStreamOptions.modelOptions`. A model without any gets `[]`, or the
+     harness would carry the last one's over, and refuse them. */
+  const sendModelOptions = useMemo(() => {
+    const match = modelOptions.find((o) => o.id === effectiveModel)
+    if (!match || !conversation.modelOptions) return undefined
+    const offered = match.optionDescriptors ?? []
+    return modelOptionsForSend(offered, [
+      ...selectionsFromFields(offered, { thinkingLevel, speed }),
+      ...conversation.modelOptions,
+    ])
+  }, [
+    modelOptions,
+    effectiveModel,
+    conversation.modelOptions,
+    thinkingLevel,
+    speed,
+  ])
+
   /* What the send path may do with an attached picture. `undefined` when the
  catalog has no row or the router said nothing — the attachment router
  treats that as "send it", so a missing capability flag never silently
@@ -3135,6 +3156,7 @@ export function ChatView({
               messageId,
               thinkingLevel,
               speed: sendSpeed,
+              modelOptions: sendModelOptions,
               systemPrompt,
               skills,
               ...(agentId ? { agent: agentId } : {}),
@@ -3201,6 +3223,7 @@ export function ChatView({
             messageId,
             thinkingLevel,
             speed: sendSpeed,
+            modelOptions: sendModelOptions,
             systemPrompt,
             skills,
             ...(agentId ? { agent: agentId } : {}),
@@ -3541,6 +3564,7 @@ export function ChatView({
       effectiveModel,
       thinkingLevel,
       sendSpeed,
+      sendModelOptions,
       handleThinkingLevelChange,
       effectiveSystemPrompt,
       sessionId,
@@ -4686,6 +4710,11 @@ export function ChatView({
       onThinkingLevelChange: handleThinkingLevelChange,
       speed,
       onSpeedChange: side ? undefined : handleSpeedChange,
+      modelOptions: conversation.modelOptions,
+      onModelOptionsChange:
+        side || !conversationsCtx
+          ? undefined
+          : (next) => conversationsCtx.setModelOptions(conversation.id, next),
       harnesses: harnessChoice,
       lockedReason: profileLock,
       switching: modelSwitch.checking,

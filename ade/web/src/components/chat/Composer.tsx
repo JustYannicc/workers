@@ -122,6 +122,7 @@ import {
   $attachmentIdsInDraft,
   $insertPromptWithChips,
 } from './lexical/paste-prompt'
+import type { ProviderOptionSelection } from './model-picker/lib/types'
 import type { HarnessChoice } from './model-picker/types'
 import {
   type HistoryTarget,
@@ -245,6 +246,9 @@ interface ComposerProps {
   speed?: SpeedLevel
   /** Absent hides the Speed switch. */
   onSpeedChange?: (next: SpeedLevel) => void
+  /** See `ComposerModelsHost.modelOptions`; `modelOptions` here is the catalog. */
+  modelOptionChoices?: ProviderOptionSelection[]
+  onModelOptionsChange?: (next: ProviderOptionSelection[]) => void
   /** Show the per-session working-directory picker (real backend only). */
   showWorkingDir?: boolean
   /** The working-directory picker's worker is still being probed: hold the
@@ -538,6 +542,8 @@ export function Composer({
   thinkingLevel,
   speed,
   onSpeedChange,
+  modelOptionChoices,
+  onModelOptionsChange,
   showWorkingDir,
   workingDirPending = false,
   workingDirNoProject,
@@ -1388,6 +1394,8 @@ export function Composer({
       onThinkingLevelChange={onThinkingLevelChange}
       speed={speed}
       onSpeedChange={onSpeedChange}
+      modelOptions={modelOptionChoices}
+      onModelOptionsChange={onModelOptionsChange}
     />
   )
 
@@ -1725,6 +1733,8 @@ export function Composer({
         thinkingLevel={thinkingLevel}
         speed={speed}
         onSpeedChange={onSpeedChange}
+        modelOptionChoices={modelOptionChoices}
+        onModelOptionsChange={onModelOptionsChange}
         showWorkingDir={showWorkingDir}
         workingDir={workingDir}
         showMemoryBank={showMemoryBank}

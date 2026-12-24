@@ -51,6 +51,7 @@ import type {
 } from '@/types/chat'
 import type { AgentOptionsHandle } from '../agent-options/use-agent-options'
 import type { WorktreePickerOptions } from '../DirectoryPicker'
+import type { ProviderOptionSelection } from '../model-picker/lib/types'
 import type { HarnessChoice } from '../model-picker/types'
 
 /**
@@ -124,6 +125,10 @@ export interface ComposerModelsHost {
   speed?: SpeedLevel
   /** Absent hides the speed switch. */
   onSpeedChange?: (next: SpeedLevel) => void
+  /** What was chosen beside effort and speed; see `Conversation.modelOptions`. */
+  modelOptions?: ProviderOptionSelection[]
+  /** Absent hides those options. */
+  onModelOptionsChange?: (next: ProviderOptionSelection[]) => void
   /** Every harness, to pick from; absent without a harness catalogue. */
   harnesses?: HarnessChoice
   /** Why the model is set for this chat (its agent profile), in a sentence. */

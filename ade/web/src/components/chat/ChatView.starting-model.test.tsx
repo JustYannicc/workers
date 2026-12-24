@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { ChatBackend } from '@/lib/backend'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
-import type { Conversation, Message } from '@/types/chat'
+import type { Conversation, Message, ModelOption } from '@/types/chat'
 import type { ComposerSubmitPayload } from './composer/host'
 
 const mocks = vi.hoisted(() => ({
@@ -311,4 +311,47 @@ it('a draft gets its starting model before any transcript read', async () => {
     'claude-code',
     'claude-code::one',
   )
+})
+
+it('sends all options of the model once the chat chose one, and none the next model lacks', async () => {
+  const effort = {
+    id: 'effort',
+    label: 'Reasoning',
+    type: 'select' as const,
+    options: [{ id: 'high', label: 'High', isDefault: true }],
+  }
+  const ultracode = {
+    id: 'ultracode',
+    label: 'Ultracode',
+    type: 'boolean' as const,
+  }
+  const models: ModelOption[] = [
+    {
+      id: 'claude-code::one',
+      label: 'one',
+      optionDescriptors: [effort, ultracode],
+    },
+    { id: 'claude-code::two', label: 'two', optionDescriptors: [effort] },
+    { id: 'claude-code::three', label: 'three' },
+  ]
+  mocks.models = models as typeof mocks.models
+  const chat: Conversation = {
+    ...switched,
+    model: 'claude-code::one',
+    thinkingLevel: 'high',
+  }
+  const sent = async (over: Partial<Conversation>) => {
+    mocks.stream.mockClear()
+    await open({ ...chat, id: `c-${JSON.stringify(over)}`, ...over })
+    await send()
+    return mocks.stream.mock.calls[0]?.[2]?.modelOptions
+  }
+  expect(await sent({})).toBeUndefined()
+  const modelOptions = [{ id: 'ultracode', value: true }]
+  const high = { id: 'effort', value: 'high' }
+  expect(await sent({ modelOptions })).toEqual([high, ...modelOptions])
+  expect(await sent({ modelOptions, model: 'claude-code::two' })).toEqual([
+    high,
+  ])
+  expect(await sent({ modelOptions, model: 'claude-code::three' })).toEqual([])
 })

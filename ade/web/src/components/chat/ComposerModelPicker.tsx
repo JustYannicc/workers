@@ -30,6 +30,8 @@ export function ComposerModelPicker({
   onThinkingLevelChange,
   speed,
   onSpeedChange,
+  modelOptions,
+  onModelOptionsChange,
   harnesses,
   lockedReason,
   switching,
@@ -72,6 +74,8 @@ export function ComposerModelPicker({
       onThinkingLevelChange={onThinkingLevelChange}
       speed={speed}
       onSpeedChange={onSpeedChange}
+      modelOptions={modelOptions}
+      onModelOptionsChange={onModelOptionsChange}
       disabled={disabled || locked}
       loading={loading}
       showRefresh={false}

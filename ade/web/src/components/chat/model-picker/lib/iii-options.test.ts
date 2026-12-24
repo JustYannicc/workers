@@ -1,6 +1,5 @@
-import { expect, it, vi } from 'vitest'
-import { traitsSelection } from '../traits'
-import { modelOptionsForSend, splitOptionChange } from './iii-options'
+import { expect, it } from 'vitest'
+import { modelOptionsForSend, otherOptions } from './iii-options'
 import type { ProviderOptionDescriptor } from './types'
 
 const mode = {
@@ -27,36 +26,24 @@ const optionDescriptors: ProviderOptionDescriptor[] = [
   },
   mode,
 ]
-const open = () => {
-  const write = vi.fn()
-  const traits = traitsSelection({
-    instanceId: 'acp-codex',
-    model: 'gpt',
-    models: [{ slug: 'gpt', name: 'GPT', capabilities: { optionDescriptors } }],
-    onModelOptionsChange: (next) =>
-      write(splitOptionChange(optionDescriptors, next)),
-  })
-  return { traits, write }
+const ultracode: ProviderOptionDescriptor = {
+  id: 'ultracode',
+  label: 'Ultracode',
+  type: 'boolean',
 }
+const on = { id: 'ultracode', value: true }
+const window1m = { id: 'contextWindow', value: '1m' }
 
-it('hands a changed mode to the agent and never sends it with a turn', () => {
-  const { traits, write } = open()
-  traits.changeSelect(mode, 'plan')
-  expect(write).toHaveBeenCalledWith({
-    modelOptions: [{ id: 'effort', value: 'high' }],
-    modes: [{ id: 'mode', value: 'plan' }],
-  })
+it('keeps a change to what the model offers, and leaves effort to its field', () => {
+  const next = [{ id: 'effort', value: 'high' }, on]
+  expect(otherOptions([ultracode], [], next)).toEqual([on])
+  expect(otherOptions([ultracode], [on], next)).toBeNull()
+  expect(otherOptions([ultracode], [on], [])).toEqual([])
 })
 
-it('leaves the mode alone when another option changes', () => {
-  const { traits, write } = open()
-  const effort = traits.primarySelectDescriptor
-  if (!effort) throw new Error('no effort')
-  traits.changeSelect(effort, 'low')
-  expect(write).toHaveBeenCalledWith({
-    modelOptions: [{ id: 'effort', value: 'low' }],
-    modes: [],
-  })
+it('keeps what only another model has, for the way back to it', () => {
+  expect(otherOptions([ultracode], [window1m], [on])).toEqual([window1m, on])
+  expect(otherOptions([], [window1m], [])).toBeNull()
 })
 
 it('sends only what the model lists, after a switch from one with Ultracode', () => {

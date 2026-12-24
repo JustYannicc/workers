@@ -55,6 +55,8 @@ export function lexicalComposerProps(host: ComposerHost): MappedProps {
     onThinkingLevelChange: models.onThinkingLevelChange,
     speed: models.speed,
     onSpeedChange: models.onSpeedChange,
+    modelOptionChoices: models.modelOptions,
+    onModelOptionsChange: models.onModelOptionsChange,
     harnessChoice: models.harnesses,
     modelLockedReason: models.lockedReason,
     modelSwitching: models.switching,

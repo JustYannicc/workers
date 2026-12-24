@@ -265,7 +265,8 @@ function EffortRows(props: {
           selected={option.id === value}
           tabStop={shown ? option.id === value : index === 0}
           description={option.description}
-          isDefault={option.isDefault}
+          // One that is called so needs no second word for it.
+          isDefault={option.isDefault && !option.label.startsWith('Default')}
           disabled={locked}
           onPick={() => traits.changeSelect(control.descriptor, option.id)}
         />

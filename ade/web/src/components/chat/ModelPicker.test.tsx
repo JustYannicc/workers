@@ -284,6 +284,59 @@ describe('effort and speed', () => {
     expect(document.querySelector('[data-model-picker-effort]')).toBeNull()
   })
 
+  it('shows every option of the model, and keeps the ones without a field', async () => {
+    const onOptions = vi.fn()
+    const opus: ModelOption = {
+      id: 'claude::opus',
+      label: 'Opus',
+      optionDescriptors: [
+        {
+          id: 'effort',
+          label: 'Reasoning',
+          type: 'select',
+          role: 'reasoning',
+          options: [
+            { id: 'high', label: 'High', isDefault: true },
+            { id: 'max', label: 'Max' },
+          ],
+        },
+        { id: 'ultracode', label: 'Ultracode', type: 'boolean' },
+        { id: 'brandNew', label: 'Brand new', type: 'boolean' },
+        {
+          id: 'permission',
+          label: 'Mode',
+          type: 'select',
+          role: 'mode',
+          options: [{ id: 'plan', label: 'Plan' }],
+        },
+      ],
+    }
+    const show = (modelOptions?: ModelPickerProps['modelOptions']) =>
+      panel({
+        value: opus.id,
+        options: [opus],
+        thinkingLevel: 'max',
+        modelOptions,
+        onModelOptionsChange: onOptions,
+      })
+    await show()
+    expect(document.body.textContent).toContain('Brand new')
+    // The agent's own mode has a pill of its own.
+    expect(document.body.textContent).not.toContain('Mode')
+    const ultracode = () =>
+      [...document.querySelectorAll('button')].find(
+        (button) => button.textContent === 'Ultracode',
+      )
+    await act(async () => ultracode()?.click())
+    expect(onOptions).toHaveBeenCalledTimes(1)
+    const chosen = onOptions.mock.calls[0][0]
+    expect(chosen).toContainEqual({ id: 'ultracode', value: true })
+    expect(chosen.map(({ id }: { id: string }) => id)).not.toContain('effort')
+    expect(onEffort).not.toHaveBeenCalled()
+    await show(chosen)
+    expect(ultracode()?.getAttribute('aria-pressed')).toBe('true')
+  })
+
   it('hears ⌘⇧E in the open popup, which is outside the composer’s pane', async () => {
     await render({ speed: 'standard', onSpeedChange: onSpeed })
     await act(async () => trigger().click())

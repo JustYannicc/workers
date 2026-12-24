@@ -37,6 +37,7 @@ import { BankPickerPanel } from './BankPicker'
 import { DirectoryPicker, type WorktreePickerOptions } from './DirectoryPicker'
 import { ModelIdentityMeta } from './ModelIdentity'
 import { ModelPickerPanel } from './ModelPicker'
+import type { ProviderOptionSelection } from './model-picker/lib/types'
 import type { HarnessChoice } from './model-picker/types'
 import {
   formatProviderLabel,
@@ -86,6 +87,9 @@ interface ChatSettingsSheetProps {
   /** The chat's chosen speed; see `ModelPickerProps.speed`. */
   speed?: SpeedLevel
   onSpeedChange?: (next: SpeedLevel) => void
+  /** See `ComposerModelsHost.modelOptions`; `modelOptions` here is the catalog. */
+  modelOptionChoices?: ProviderOptionSelection[]
+  onModelOptionsChange?: (next: ProviderOptionSelection[]) => void
   showWorkingDir?: boolean
   workingDir?: string | null
   showMemoryBank?: boolean
@@ -174,6 +178,8 @@ export function ChatSettingsSheet({
   thinkingLevel,
   speed,
   onSpeedChange,
+  modelOptionChoices,
+  onModelOptionsChange,
   showWorkingDir,
   workingDir,
   showMemoryBank,
@@ -353,7 +359,7 @@ export function ChatSettingsSheet({
         {navigation.page === 'model' ? (
           <SheetPage
             title="Model & reasoning"
-            description="Choose the model, its reasoning effort and speed."
+            description="Choose the model and its options."
             onBack={navigation.back}
             backLabel="Back to chat settings"
             contentClassName="flex overflow-hidden"
@@ -376,6 +382,8 @@ export function ChatSettingsSheet({
               onThinkingLevelChange={onThinkingLevelChange}
               speed={speed}
               onSpeedChange={onSpeedChange}
+              modelOptions={modelOptionChoices}
+              onModelOptionsChange={onModelOptionsChange}
               showReasoningEffort={showReasoningEffort}
               showProviderConfiguration={modelProviders === undefined}
               onAddProvider={() => navigation.push('add-provider')}

@@ -1,8 +1,8 @@
 /**
- * The picker writes all of a model's options back together. An agent's own
- * mode is among them but is no option of the model: the agent sets it itself
- * (`options::set`), and a turn that carries it in `model_options` is refused.
- * So a change is taken apart here, on the way out.
+ * What was chosen for a model beside effort and speed: kept with the chat, and
+ * put together with both for a send. An agent's own mode is no option of the
+ * model: the agent sets it itself (`options::set`), and a turn that carries it
+ * is refused.
  */
 import {
   buildExplicitProviderOptionSelectionsFromDescriptors,
@@ -10,35 +10,25 @@ import {
 } from './model-options'
 import type { ProviderOptionDescriptor, ProviderOptionSelection } from './types'
 
-export interface OptionChange {
-  /** What goes with a send, as `options.model_options`. */
-  modelOptions: ProviderOptionSelection[]
-  /** The modes that changed, for the agent. */
-  modes: ProviderOptionSelection[]
-}
-
-export function splitOptionChange(
-  descriptors: ReadonlyArray<ProviderOptionDescriptor>,
-  next: ReadonlyArray<ProviderOptionSelection> | undefined,
-): OptionChange {
-  const modes = new Map(
-    descriptors
-      .filter((descriptor) => descriptor.role === 'mode')
-      .map((descriptor) => [
-        descriptor.id,
-        descriptor.type === 'boolean'
-          ? descriptor.currentValue
-          : (descriptor.currentValue ??
-            descriptor.options.find((option) => option.isDefault)?.id),
-      ]),
+/**
+ * What a chat keeps beside effort and speed after a change: what the model
+ * offers as it is now, and what only another model has as it was. Null when
+ * nothing of it changed.
+ */
+export function otherOptions(
+  offered: ReadonlyArray<ProviderOptionDescriptor>,
+  kept: ReadonlyArray<ProviderOptionSelection>,
+  next: ReadonlyArray<ProviderOptionSelection>,
+): ProviderOptionSelection[] | null {
+  const here = new Set(offered.map(({ id }) => id))
+  const now = next.filter(({ id }) => here.has(id))
+  const before = new Map(kept.map(({ id, value }) => [id, value]))
+  if (
+    now.every(({ id, value }) => before.get(id) === value) &&
+    kept.every(({ id }) => !here.has(id) || now.some((one) => one.id === id))
   )
-  const chosen = next ?? []
-  return {
-    modelOptions: chosen.filter(({ id }) => !modes.has(id)),
-    modes: chosen.filter(
-      ({ id, value }) => modes.has(id) && modes.get(id) !== value,
-    ),
-  }
+    return null
+  return [...kept.filter(({ id }) => !here.has(id)), ...now]
 }
 
 /**

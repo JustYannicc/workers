@@ -41,6 +41,7 @@ import {
   selectionsFromFields,
   storedInFields,
 } from './lib/iii-models'
+import { otherOptions } from './lib/iii-options'
 import {
   AUTOMATIC_MODEL,
   OWN_MODEL,
@@ -50,6 +51,10 @@ import {
 } from './lib/iii-reasons'
 import { providerInstanceEntry } from './lib/instances'
 import type { ModelPick } from './lib/picker-props'
+import type {
+  ProviderOptionDescriptor,
+  ProviderOptionSelection,
+} from './lib/types'
 import { PickerNote } from './PickerNote'
 import type { HarnessChoice, ModelPickerAutomatic } from './types'
 
@@ -69,6 +74,10 @@ export interface PickerBridgeInput {
   speed?: SpeedLevel
   /** Absent hides the speed. */
   onSpeedChange?: (next: SpeedLevel) => void
+  /** What was chosen beside effort and speed. */
+  modelOptions?: ReadonlyArray<ProviderOptionSelection>
+  /** Absent hides those options. */
+  onModelOptionsChange?: (next: ProviderOptionSelection[]) => void
   showReasoningEffort?: boolean
   automatic?: ModelPickerAutomatic
   /** Why nothing can be changed here; the models can still be looked at. */
@@ -190,11 +199,17 @@ export function usePickerBridge(
   const remembered = useRef(new Map<string, ChosenFields>())
   const memoryKey = (instanceId: string, id: ModelId) => `${instanceId}/${id}`
   const ownModels = modelOptionsByInstance.get(harness) ?? []
+  // An agent's own mode has its pill beside the picker, and its own way there.
+  const inFields = storedInFields(input.onSpeedChange !== undefined)
+  const isOther = (descriptor: ProviderOptionDescriptor) =>
+    input.onModelOptionsChange !== undefined &&
+    descriptor.role !== 'mode' &&
+    !storedInFields(true)(descriptor)
   const descriptorsOf = (instanceId: string, id: ModelId) =>
     (
       modelOptionsByInstance.get(instanceId)?.find((one) => one.slug === id)
         ?.capabilities?.optionDescriptors ?? []
-    ).filter(storedInFields(input.onSpeedChange !== undefined))
+    ).filter((descriptor) => inFields(descriptor) || isOther(descriptor))
   const traits = {
     instanceId: harness,
     model,
@@ -202,10 +217,13 @@ export function usePickerBridge(
       ...one,
       capabilities: { optionDescriptors: descriptorsOf(harness, one.slug) },
     })),
-    modelOptions: selectionsFromFields(descriptorsOf(harness, model), {
-      thinkingLevel,
-      speed,
-    }),
+    modelOptions: [
+      ...selectionsFromFields(descriptorsOf(harness, model), {
+        thinkingLevel,
+        speed,
+      }),
+      ...(input.modelOptions ?? []),
+    ],
     onModelOptionsChange: (
       next: Parameters<typeof fieldsFromSelections>[0],
     ) => {
@@ -220,6 +238,12 @@ export function usePickerBridge(
       if (fields.thinkingLevel !== thinkingLevel)
         input.onThinkingLevelChange(fields.thinkingLevel)
       if (fields.speed !== speed) input.onSpeedChange?.(fields.speed)
+      const others = otherOptions(
+        descriptorsOf(harness, model).filter(isOther),
+        input.modelOptions ?? [],
+        next ?? [],
+      )
+      if (others) input.onModelOptionsChange?.(others)
     },
   }
   const { suffix, detail } =
