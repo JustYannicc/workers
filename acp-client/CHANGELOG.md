@@ -260,6 +260,10 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   mode, it follows its own settings, whatever it reports. The worker now writes it
   once each time it opens a session, and Antigravity's model, whose first
   message failed without it.
+- **A Kiro chat runs on the model picked for it.** Kiro lists its models a
+  moment after it opened a session, so the pick was dropped without a word.
+  The worker now sets it anyway and waits up to 2 s for Kiro to confirm it;
+  if it doesn't, the turn fails and says so.
 - **An engine URL with a path or a fragment is no longer passed to agents.** It
   may hold a secret, and `iii call` refuses it. As with a user name, a password
   or a query string, agents get no `III_URL` and no note: their `iii` tool then

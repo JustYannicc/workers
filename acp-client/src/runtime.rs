@@ -46,6 +46,8 @@ pub const SESSION_SCOPE: &str = "acp_client_session";
 pub const RPC_TIMEOUT: Duration = Duration::from_secs(30);
 /// `session/resume` and `session/load`, which may replay a long conversation.
 pub const RESUME_TIMEOUT: Duration = Duration::from_secs(120);
+/// Kiro lists it well within 100 ms of the answer.
+const MODEL_LISTED: Duration = Duration::from_secs(2);
 /// How long a cancelled prompt has to answer before its process is stopped.
 pub const CANCEL_GRACE: Duration = Duration::from_secs(10);
 pub const PROGRESS_EVERY: Duration = Duration::from_secs(5);
@@ -141,6 +143,8 @@ impl SessionRow {
 pub struct RunTimings {
     pub rpc: Duration,
     pub resume: Duration,
+    /// How long a model set before the agent listed any may take to show.
+    pub model_listed: Duration,
     pub cancel_grace: Duration,
     pub stop_grace: Duration,
     /// At most one streamed transcript write per batch.
@@ -163,6 +167,7 @@ impl Default for RunTimings {
         RunTimings {
             rpc: RPC_TIMEOUT,
             resume: RESUME_TIMEOUT,
+            model_listed: MODEL_LISTED,
             cancel_grace: CANCEL_GRACE,
             stop_grace: process::STOP_GRACE,
             stream_batch: STREAM_BATCH,
@@ -499,10 +504,13 @@ impl TurnSender {
 
     /// False when the turn reads no more events.
     pub(crate) fn send(&self, event: TurnEvent) -> bool {
-        if event.stops() {
+        let stops = event.stops();
+        let sent = self.events.send(event).is_ok();
+        // Flagged after it is queued: whoever wakes on the flag finds the stop.
+        if stops {
             self.stopping.send_replace(true);
         }
-        self.events.send(event).is_ok()
+        sent
     }
 
     /// Waits until the turn is told to stop.

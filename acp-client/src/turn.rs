@@ -1030,6 +1030,13 @@ impl Turn {
         ];
         for (kind, value) in wanted {
             let Some(option) = option(&live.values, kind) else {
+                if let Some(value) = value.filter(|_| kind == OptionKind::Model)
+                    && habits.models_come_late
+                    && !self.set_late_model(live, &value).await?
+                {
+                    // The prompt reads the stop itself.
+                    return Ok(());
+                }
                 continue;
             };
             let due = habits.writes(kind) && !live.written.contains(&option.id);
@@ -1353,6 +1360,50 @@ impl Turn {
             .options_applied(&session_id, &key, &applied)
             .await;
         Ok(())
+    }
+
+    /// Sets the model of a session that lists none yet, and waits until the
+    /// agent lists it as the current one. False when the turn was stopped
+    /// meanwhile.
+    async fn set_late_model(&self, live: &mut Live, model: &str) -> Result<bool, Failure> {
+        let limit = self.timings().rpc;
+        let method = "session/set_config_option";
+        let (rpc, session) = (&live.process.rpc, &live.acp_session_id);
+        let params = wire::set_config_option(rpc.wire(), session, "model", Some("select"), model);
+        let (fence, answer) = rpc.send_fenced(method, params);
+        let answer = timeout(limit, answer).await;
+        let answer = answer.map_err(|_| too_late(method, limit))??;
+        self.read_until(live, true, Some(fence)).await;
+        // The answer can still leave the models out, also after an update
+        // that listed them: only one that has them counts.
+        let mut answered = live.values.clone();
+        answered.absorb_config_answer(&answer);
+        if answered.model().is_some() {
+            live.values = answered;
+        }
+        let mut limit = pin!(sleep(self.timings().model_listed));
+        loop {
+            let now = live.values.model().and_then(|listed| listed.current);
+            if now.as_deref() == Some(model) {
+                return Ok(true);
+            }
+            let message = tokio::select! {
+                biased;
+                () = self.events.stopped() => return Ok(false),
+                message = live.inbound.recv() => message,
+                () = &mut limit => None,
+            };
+            let Some(message) = message else {
+                let name = &self.entry.name;
+                return Err(Failure::Other(match now {
+                    Some(now) => {
+                        format!("{name} did not take the model \"{model}\": it reports \"{now}\".")
+                    }
+                    None => format!("{name} has no model \"{model}\": it listed none."),
+                }));
+            };
+            between::handle(&self.manager, &self.entry.key, live, message, false).await;
+        }
     }
 
     /// Sends one option change. True when the answer listed the options,

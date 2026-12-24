@@ -2246,3 +2246,88 @@ async fn a_written_out_auto_allow_or_another_program_leaves_autopilot_alone() {
     assert!(sent(&s).is_empty());
     assert_eq!(get(&s, "s1").await["mode_follows"], false);
 }
+
+/// An agent that lists its models only with an update after a model was set,
+/// as Kiro does. `now` is the one it then reports.
+#[cfg(unix)]
+fn late_models(now: Option<&str>) -> Value {
+    let list = |now: &str| json!([select("model", now, &["fast", "smart"])]);
+    let update = |now| json!({"sessionUpdate": "config_option_update", "configOptions": list(now)});
+    let after: Vec<Value> = now.into_iter().map(update).collect();
+    json!({
+        "answers": {"session/new": {"result": {"sessionId": "fake-1", "configOptions": []}},
+            "session/set_config_option": {"result": {"configOptions": []}}},
+        "after": {"session/set_config_option": after},
+        "prompts": [{"updates": [msg("ok")]}],
+    })
+}
+
+#[cfg(unix)]
+async fn run_on(s: &Started, turn: &str, model: &str) -> Value {
+    s.turn("s1", turn, json!({"model": model})).await.unwrap();
+    s.completed("s1", turn).await
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_model_kiro_does_not_list_yet_is_set_and_confirmed_before_the_prompt() {
+    let (_dir, entry) = as_program("kiro-cli");
+    let s = boot(late_models(Some("smart")), entry, fast_run()).await;
+    assert_eq!(run_on(&s, "t1", "smart").await["status"], "completed");
+    // Listed by now, and the current one.
+    assert_eq!(run_on(&s, "t2", "smart").await["status"], "completed");
+    let set = ("model".to_string(), json!("smart"));
+    assert_eq!(sent(&s), [set]);
+    let methods = s.methods();
+    let at = |method: &str| methods.iter().position(|m| m == method).unwrap();
+    assert!(at("session/set_config_option") < at("session/prompt"));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_model_kiro_does_not_confirm_fails_the_turn() {
+    for (now, reason) in [
+        (None, "Fake has no model \"smart\": it listed none."),
+        (
+            Some("fast"),
+            "Fake did not take the model \"smart\": it reports \"fast\".",
+        ),
+    ] {
+        let (_dir, entry) = as_program("kiro-cli");
+        let s = boot(late_models(now), entry, fast_run()).await;
+        let failed = run_on(&s, "t1", "smart").await;
+        assert_eq!(failed["status"], "failed");
+        assert_eq!(failed["reason"], reason);
+        assert!(logged(&s, "session/prompt").is_empty());
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_stop_while_kiros_model_is_awaited_counts_at_once() {
+    let (_dir, entry) = as_program("kiro-cli");
+    let run = acp_client::runtime::RunTimings {
+        model_listed: Duration::from_secs(60),
+        ..fast_run()
+    };
+    let s = boot(late_models(None), entry, run).await;
+    s.turn("s1", "t1", json!({"model": "smart"})).await.unwrap();
+    eventually("the model was set", || async { !sent(&s).is_empty() }).await;
+    let stop = json!({"session_id": "s1", "turn_id": "t1"});
+    s.host
+        .invoke("acp-fake::harness::cancel", stop)
+        .await
+        .unwrap();
+    assert_eq!(s.completed("s1", "t1").await["status"], "cancelled");
+    assert!(logged(&s, "session/prompt").is_empty());
+}
+
+/// Any other agent without models runs on its own, as before.
+#[cfg(unix)]
+#[tokio::test]
+async fn another_agent_that_lists_no_model_is_sent_none() {
+    let (_dir, entry) = as_program("other");
+    let s = boot(late_models(Some("smart")), entry, fast_run()).await;
+    assert_eq!(run_on(&s, "t1", "smart").await["status"], "completed");
+    assert!(sent(&s).is_empty());
+}

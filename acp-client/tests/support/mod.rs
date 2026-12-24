@@ -469,6 +469,7 @@ pub fn fast_run() -> RunTimings {
     RunTimings {
         rpc: Duration::from_secs(3),
         resume: Duration::from_secs(3),
+        model_listed: Duration::from_millis(500),
         cancel_grace: Duration::from_millis(500),
         stop_grace: Duration::from_millis(300),
         stream_batch: Duration::from_millis(100),

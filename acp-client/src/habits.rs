@@ -12,6 +12,9 @@ pub(crate) struct Habits {
     /// The options written once per opened session, also where the agent
     /// already reports the value.
     writes: &'static [OptionKind],
+    /// A new session lists its models only a moment later, and a model set
+    /// before that is in force once the agent lists it as the current one.
+    pub(crate) models_come_late: bool,
     pub(crate) modes: Modes,
 }
 
@@ -38,6 +41,7 @@ const CODEX: Modes = Modes {
 /// An agent with Codex's modes follows the chat under any program's name.
 const NONE: Habits = Habits {
     writes: &[],
+    models_come_late: false,
     modes: CODEX,
 };
 
@@ -65,12 +69,13 @@ const FX: Habits = Habits {
 /// Kiro's `mode` is its list of agents. What it asks is up to a switch, on in
 /// every new session: with it on, Kiro asks for nothing.
 const KIRO: Habits = Habits {
-    writes: &[],
+    models_come_late: true,
     modes: Modes {
         option: Some("autopilot"),
         steps: &["off", "on"],
         auto: 0,
     },
+    ..NONE
 };
 
 impl Habits {
