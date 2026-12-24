@@ -84,8 +84,8 @@ import {
   sessionHarnessId,
 } from '@/lib/harnesses'
 import { getIiiClient, type IIIConnectionState } from '@/lib/iii-client'
-import { chatLabel } from '@/lib/mentions/live-views'
 import { publishLiveDraft } from '@/lib/live-drafts'
+import { chatLabel } from '@/lib/mentions/live-views'
 import { findMentions } from '@/lib/mentions/token'
 import {
   getMentionViewState,
