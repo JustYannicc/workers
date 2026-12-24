@@ -1,6 +1,6 @@
 # iii's tools in every harness
 
-Status: contract, draft 9. Nothing here is built yet.
+Status: contract, draft 10. Nothing here is built yet.
 
 An agent that iii starts (Claude Code, Codex, any ACP agent) gets iii's
 functions as MCP tools, tied to its chat. Its calls pass the same function
@@ -93,6 +93,8 @@ stopped withdraws its waiting calls.
 A held call shows the card the chat shows for iii's own agent, and
 `approval::resolve` settles it through `harness::function::resolve` as today. A
 sub-agent never gets more than its parent.
+A chat that moves to another harness keeps its function policy: a switch never
+gives it more than it had.
 
 ## The MCP endpoint
 
