@@ -184,6 +184,7 @@ import {
   onboardingWizardAvailable,
   requestOnboardingWizard,
 } from '@/lib/onboarding/open'
+import { projectOfChat } from '@/lib/project-scripts'
 import { ProviderAccountsProvider } from '@/lib/provider-accounts'
 import { withScreenWakeLock } from '@/lib/screen-wake-lock'
 import { newMessageId } from '@/lib/session-id'
@@ -4197,7 +4198,7 @@ export function ChatView({
   // lock); a change after the chat has started drops a visible marker so the
   // directory the agent operates in is never silently swapped.
   const handleWorkingDirChange = useCallback(
-    (next: string, opts?: { remember?: boolean }) => {
+    (next: string, opts?: { remember?: boolean; keep?: boolean }) => {
       // While it starts, its worktree is made of the folder it had.
       if (readOnly || isChatStarting(conversation.id)) return
       const id = conversation.id
@@ -4235,10 +4236,25 @@ export function ChatView({
 
   const mover = useMoveToWorktree({
     dir: conversation.workingDir,
-    enabled: workingDirEnabled && !conversation.draft && !side,
-    onMoved: (folder, note) => {
-      handleWorkingDirChange(folder, { remember: false })
-      if (note) onAppendMessage(conversation.id, makeSystemNotice(note))
+    // Not while it works: what the agent writes next would stay behind.
+    enabled:
+      workingDirEnabled &&
+      !conversation.draft &&
+      !side &&
+      !streamingIndicator &&
+      conversation.status !== 'working',
+    onMoved: (made, from) => {
+      const project = projectOfChat(conversation, chatProjects.projects)
+      handleWorkingDirChange(made.folder, { keep: true, remember: false })
+      // The new folder lies outside the project's.
+      if (project && !conversation.projectId)
+        void conversationsCtx?.moveToProject(conversation.id, project.id)
+      if (made.note)
+        onAppendMessage(conversation.id, makeSystemNotice(made.note))
+      void setUpWorktree(conversation.id, {
+        ...made,
+        origin: { dir: from, project },
+      })
     },
     onFailed: (message) =>
       onAppendMessage(conversation.id, makeSystemNotice(message, 'error')),

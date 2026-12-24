@@ -1,6 +1,8 @@
 import { type ReactNode, useRef } from 'react'
 import { useConfirm } from '@/components/ui/ConfirmDialog'
 import { useChatSettings } from '@/hooks/use-chat-settings'
+import { useChatCapabilities } from '@/lib/chat-capabilities'
+import type { CreatedWorktree } from '@/lib/chat-worktree'
 import { errText } from '@/lib/errors'
 import {
   createMoveWorktree,
@@ -10,7 +12,8 @@ import {
 
 /**
  * "Move to a new worktree" for a chat that has started. `move` is undefined
- * where it can't be offered: no folder, or a harness without worktrees.
+ * where it can't be offered: no folder, a chat that works, or a harness or an
+ * IDE worker without worktrees.
  */
 export function useMoveToWorktree({
   dir,
@@ -20,11 +23,12 @@ export function useMoveToWorktree({
 }: {
   dir: string | null | undefined
   enabled: boolean
-  /** The chat's next messages run in `folder`; `note` is for the person. */
-  onMoved: (folder: string, note?: string) => void
+  /** The chat's next messages run in the worktree made for it. */
+  onMoved: (made: CreatedWorktree, from: string) => void
   onFailed: (message: string) => void
 }): { move?: () => void; dialog: ReactNode } {
-  const known = useChatSettings(enabled).worktrees !== null
+  const settings = useChatSettings(enabled).worktrees
+  const known = useChatCapabilities(enabled).worktrees && settings !== null
   const { confirm, dialog } = useConfirm()
   const busy = useRef(false)
   // The folder the chat is in when the worktree is there, not when asked.
@@ -52,7 +56,7 @@ export function useMoveToWorktree({
         )
         return
       }
-      onMoved(made.folder, made.note)
+      onMoved(made, from)
     } catch (err) {
       onFailed(
         `could not make a worktree, so the chat stays where it is: ${errText(err)}`,

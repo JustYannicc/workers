@@ -37,7 +37,8 @@
   `sh` on the IDE worker's machine.
 - **Move to a new worktree.** The menu of the folder row in a chat's side panel moves a chat that has
   started into a worktree of its own, made from the commit its folder is at. If files have changes
-  that are not committed, it asks first: they stay behind. The next message runs in the new folder.
+  that are not committed, it asks first: they stay behind. The next message runs in the new folder,
+  and the project's script for new worktrees runs there.
 - **New chat in this folder.** The menu of the folder row in a chat's side panel opens a new, unsent
   chat that works in the same folder, also when that is a worktree. It gets no worktree of its own,
   and neither does the chat that carries on after another agent profile is picked.

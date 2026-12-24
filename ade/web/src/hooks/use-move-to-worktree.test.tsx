@@ -54,7 +54,7 @@ beforeEach(async () => {
   vi.clearAllMocks()
   mocks.status = ''
   mocks.create.mockResolvedValue(made)
-  setChatCapabilitiesForTests({ chatSettings: true })
+  setChatCapabilitiesForTests({ chatSettings: true, worktrees: true })
   host = document.createElement('div')
   document.body.append(host)
   root = createRoot(host)
@@ -74,7 +74,13 @@ afterEach(async () => {
   vi.unstubAllGlobals()
 })
 
-it('is not offered on a harness without worktrees', async () => {
+it('is not offered on a harness or an IDE worker without worktrees', async () => {
+  await act(async () => setChatCapabilitiesForTests({ chatSettings: true }))
+  expect(move).toBeUndefined()
+  await act(async () =>
+    setChatCapabilitiesForTests({ chatSettings: true, worktrees: true }),
+  )
+  expect(move).toBeDefined()
   await act(async () =>
     seedChatSettingsForTests({ descriptions: { agent_writes: true } }),
   )
@@ -88,7 +94,7 @@ it("starts from the commit the chat's folder is at, not from the remote", async 
     base: 'c0ffee',
     from_remote: false,
   })
-  expect(onMoved).toHaveBeenCalledWith('/w/acme.chat-1/web', 'n')
+  expect(onMoved).toHaveBeenCalledWith(made, '/w/acme/web')
 })
 
 it('asks before it leaves changes behind, and makes nothing on a no', async () => {
