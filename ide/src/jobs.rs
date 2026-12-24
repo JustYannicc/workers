@@ -360,20 +360,61 @@ pub async fn list_all() -> Vec<JobRecord> {
     out
 }
 
-/// Ids of the running jobs owned by any of `session_ids`.
-pub async fn running_owned_by(session_ids: &[String]) -> Vec<String> {
+/// A running job that a harness session started.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct OwnedJob {
+    pub job_id: String,
+    pub session_id: String,
+    /// The program's name, never its arguments: they can hold a password.
+    pub program: String,
+    pub started_at_ms: u64,
+}
+
+/// The running jobs owned by any of `session_ids`.
+pub async fn running_owned_by(session_ids: &[String]) -> Vec<OwnedJob> {
     let mut out = Vec::new();
-    for (id, handle) in snapshot().await {
+    for (job_id, handle) in snapshot().await {
         let h = handle.lock().await;
         if h.record.status == JobStatus::Running
-            && h.owner_session_id
-                .as_ref()
-                .is_some_and(|owner| session_ids.contains(owner))
+            && let Some(owner) = &h.owner_session_id
+            && session_ids.contains(owner)
         {
-            out.push(id);
+            out.push(OwnedJob {
+                job_id,
+                session_id: owner.clone(),
+                program: program(&h.record.argv),
+                started_at_ms: h.record.started_at_ms,
+            });
         }
     }
     out
+}
+
+/// What `argv` runs, to call it by. For a shell with a script, the script's first
+/// program: `sh -c 'cd web && PORT=1 npm run dev'` is `npm`. Quotes and substitutions
+/// are not read: a part of what they hold could pass for the program.
+fn program(argv: &[String]) -> String {
+    let file = |path: &str| path.rsplit('/').next().unwrap_or(path).to_string();
+    let plain = |text: &str| {
+        text.chars()
+            .all(|c| c.is_ascii_alphanumeric() || " ._-/+~=".contains(c))
+    };
+    let own = argv.first().map(|path| file(path)).unwrap_or_default();
+    let script = match argv {
+        [_, flags, script, ..] if own.ends_with("sh") && flags.starts_with('-') => script,
+        _ => return own,
+    };
+    for command in script.split(['&', ';', '|', '\n']) {
+        let assigns = |word: &str| word.contains('=') && plain(word);
+        let Some(word) = command.split_whitespace().find(|word| !assigns(word)) else {
+            continue;
+        };
+        if word == "cd" && plain(command) {
+            continue;
+        }
+        return if plain(word) { file(word) } else { own };
+    }
+    own
 }
 
 /// The running jobs with a process on this host: its pid, which leads a session
@@ -497,6 +538,60 @@ mod tests {
         ] {
             assert_eq!(script_chat(other), None, "{other}");
         }
+    }
+
+    // Prevents: a password on the command line shown to every client of the list.
+    #[test]
+    fn a_program_is_named_without_its_arguments() {
+        let cases: [(&[&str], &str); 9] = [
+            (&["/usr/bin/npm", "run", "dev", "--token=s3cret"], "npm"),
+            (&["sh", "-c", "cd web && TOKEN=s3cret npm run dev"], "npm"),
+            (
+                &["/bin/bash", "-lc", "./scripts/serve.sh s3cret"],
+                "serve.sh",
+            ),
+            (&["zsh", "-c", "TOKEN=s3cret"], "zsh"),
+            (&["sh", "-c", "TOKEN='my s3cret here' npm run dev"], "sh"),
+            (&["sh", "-c", "TOKEN=$(read s3cret here) npm run dev"], "sh"),
+            (&["sh", "-c", "cd 'a; s3cret b' && npm run dev"], "cd"),
+            (&["bash", "build.sh"], "bash"),
+            (&[], ""),
+        ];
+        for (argv, name) in cases {
+            let argv: Vec<String> = argv.iter().map(|word| word.to_string()).collect();
+            assert_eq!(program(&argv), name, "{argv:?}");
+        }
+    }
+
+    // Prevents: another chat's command listed, or one that has ended.
+    #[tokio::test]
+    async fn only_the_running_jobs_of_these_sessions_are_named() {
+        let _gate = GAUGE_TEST_GUARD.lock().await;
+        let mine = format!("s-{}", uuid::Uuid::new_v4());
+        let mut ids = Vec::new();
+        for (owner, status) in [
+            (Some(mine.clone()), JobStatus::Running),
+            (Some(mine.clone()), JobStatus::Finished),
+            (Some("another".into()), JobStatus::Running),
+            (None, JobStatus::Running),
+        ] {
+            let id = format!("owned-{}", uuid::Uuid::new_v4());
+            let mut handle = make_handle(&id, status);
+            handle.owner_session_id = owner;
+            assert!(try_reserve_and_insert(handle, usize::MAX).await.is_ok());
+            ids.push(id);
+        }
+
+        let jobs = running_owned_by(std::slice::from_ref(&mine)).await;
+
+        for id in &ids {
+            JOBS.map.lock().await.remove(id);
+        }
+        let named: Vec<_> = jobs
+            .iter()
+            .map(|job| (&job.job_id, &job.session_id))
+            .collect();
+        assert_eq!(named, [(&ids[0], &mine)]);
     }
 
     #[tokio::test]

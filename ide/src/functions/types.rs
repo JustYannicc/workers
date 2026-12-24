@@ -265,6 +265,18 @@ pub struct KillSessionJobsResponse {
     pub killed: Vec<String>,
 }
 
+/// Wire request for `shell::list-session-jobs` (harness-internal).
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ListSessionJobsRequest {
+    /// Harness sessions whose running background jobs are named.
+    pub session_ids: Vec<String>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ListSessionJobsResponse {
+    pub jobs: Vec<crate::jobs::OwnedJob>,
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct StatusRequest {
     pub job_id: String,

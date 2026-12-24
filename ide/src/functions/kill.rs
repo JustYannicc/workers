@@ -98,7 +98,7 @@ pub async fn handle(req: KillRequest) -> Result<KillResponse, ExecError> {
 /// sessions own, through the same per-job paths as `shell::kill`.
 pub async fn handle_session(req: KillSessionJobsRequest) -> KillSessionJobsResponse {
     let mut killed = Vec::new();
-    for job_id in jobs::running_owned_by(&req.session_ids).await {
+    for jobs::OwnedJob { job_id, .. } in jobs::running_owned_by(&req.session_ids).await {
         // A job that finished or was pruned since the scan has nothing to kill.
         if let Ok(resp) = handle(KillRequest { job_id }).await
             && resp.killed
