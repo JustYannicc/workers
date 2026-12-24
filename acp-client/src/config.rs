@@ -90,6 +90,40 @@ impl AgentEntry {
         };
         format!("{:x}", Sha256::digest(launch.to_string()))
     }
+
+    /// Whether a process of `other` is one of this entry too, so that what it
+    /// says about itself holds here. Neither a built-in and an entry of the
+    /// person's with the same launch nor two versions of an installed agent
+    /// speak for each other.
+    pub(crate) fn runs_the_same(&self, other: &AgentEntry) -> bool {
+        Origin::of(self, 0) == Origin::of(other, 0)
+    }
+}
+
+/// What a process was started from, and when: only the entry it is of takes
+/// what it says into its cache.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Origin {
+    pub(crate) key: String,
+    pub(crate) fingerprint: String,
+    pub(crate) builtin: bool,
+    pub(crate) installed: Option<Installed>,
+    /// The agent's sign-in count when it started: one from before a sign-in
+    /// or a sign-out may hold the old account.
+    pub(crate) sign_ins: u64,
+}
+
+impl Origin {
+    /// Of a process of `entry` that started at `sign_ins`.
+    pub fn of(entry: &AgentEntry, sign_ins: u64) -> Self {
+        Self {
+            key: entry.key.clone(),
+            fingerprint: entry.fingerprint(),
+            builtin: entry.builtin,
+            installed: entry.installed.clone(),
+            sign_ins,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]

@@ -6,10 +6,12 @@ mod support;
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use acp_client::config::RawConfig;
+use acp_client::cache::ProbeStatus;
+use acp_client::config::{Origin, RawConfig};
 use acp_client::manager::{Manager, ManagerOptions};
 use acp_client::registry::fetch::{Fetch, Seen};
 use acp_client::registry::install::{Progress, Step};
@@ -35,6 +37,8 @@ struct Publisher {
     now: Mutex<(String, Vec<u8>)>,
     /// What it sends instead of what the list says.
     sends: Mutex<Option<Vec<u8>>>,
+    /// Its downloads begin and don't end.
+    hangs: AtomicBool,
 }
 
 #[async_trait::async_trait]
@@ -64,6 +68,11 @@ impl Fetch for Publisher {
         to: mpsc::Sender<Vec<u8>>,
         progress: &(dyn Fn(u64) + Send + Sync),
     ) -> Result<Seen, String> {
+        if self.hangs.load(Ordering::SeqCst) {
+            to.send(b"#!".to_vec()).await.map_err(|e| e.to_string())?;
+            progress(2);
+            std::future::pending::<()>().await;
+        }
         let sends = self.sends.lock().unwrap().clone();
         let body = sends.unwrap_or_else(|| self.now.lock().unwrap().1.clone());
         progress(body.len() as u64);
@@ -92,6 +101,7 @@ impl Desk {
             publisher: Arc::new(Publisher {
                 now: Mutex::new((String::new(), Vec::new())),
                 sends: Mutex::default(),
+                hangs: AtomicBool::new(false),
             }),
             agent,
             data: tempfile::tempdir().unwrap(),
@@ -662,4 +672,82 @@ async fn nothing_starts_once_the_worker_stops() {
     at(&worker, Step::Failed).await;
     assert_eq!(desk.agent.log().len(), 0);
     assert!(desk.folders().is_empty());
+}
+
+#[tokio::test]
+async fn removing_an_agent_ends_its_install() {
+    for (hangs, step) in [(true, Step::Downloading), (false, Step::Unsigned)] {
+        let mut desk = Desk::new();
+        desk.signer = Some(Arc::new(|_| Box::pin(async { Ok(None) })));
+        desk.publisher.hangs.store(hangs, Ordering::SeqCst);
+        let worker = desk.worker().await;
+        install(&worker).await;
+        at(&worker, step).await;
+        eventually("some of it is here", || async {
+            worker.registry_status("made-up").unwrap().bytes > 0
+        })
+        .await;
+        remove(&worker).await.unwrap();
+        let ended = worker.registry_status("made-up").unwrap();
+        assert_eq!(ended.step, Step::Failed);
+        assert_eq!(ended.problem.as_deref(), Some("The install was stopped."));
+        assert_eq!(versions(&worker).await, [None, None, None]);
+        assert!(desk.folders().is_empty(), "{:?}", desk.folders());
+
+        // The next one is a new one, and only that one starts.
+        desk.publisher.hangs.store(false, Ordering::SeqCst);
+        install(&worker).await;
+        let fingerprint = at(&worker, Step::Unsigned).await.fingerprint;
+        assert_eq!(desk.agent.log().len(), 0);
+        let yes = json!({"id": "made-up", "fingerprint": fingerprint, "start": true});
+        worker.registry_answer(request(yes)).unwrap();
+        at(&worker, Step::Done).await;
+    }
+}
+
+#[tokio::test]
+async fn an_update_that_is_stopped_leaves_what_was_there() {
+    let desk = Desk::new();
+    let worker = desk.worker().await;
+    install(&worker).await;
+    at(&worker, Step::Done).await;
+    see(&worker).await;
+    desk.releases("2.0.0");
+    desk.publisher.hangs.store(true, Ordering::SeqCst);
+    install(&worker).await;
+    let fingerprint = at(&worker, Step::Downloading).await.fingerprint;
+    let stop =
+        |of: &str| worker.registry_stop(request(json!({"id": "made-up", "fingerprint": of})));
+    stop("another").await.unwrap_err();
+    assert_eq!(stop(&fingerprint).await.unwrap().step, Step::Failed);
+    stop(&fingerprint).await.unwrap_err();
+    assert_eq!(versions(&worker).await, [some("1.0.0"), None, None]);
+    assert_eq!(desk.folders().len(), 1);
+    assert!(desk.offered());
+}
+
+/// A turn that still runs on the old version, or its open chat.
+#[tokio::test]
+async fn what_the_old_version_says_is_not_taken_for_the_new_one_s() {
+    let desk = Desk::new();
+    let worker = desk.worker().await;
+    install(&worker).await;
+    at(&worker, Step::Done).await;
+    see(&worker).await;
+    let of_now = || async {
+        let entry = worker.entry("reg-made-up").await.unwrap();
+        Origin::of(&entry, worker.sign_in_count("reg-made-up"))
+    };
+    let old = of_now().await;
+    update(&desk, &worker, "2.0.0").await;
+    see(&worker).await;
+    worker.probe("reg-made-up").await.unwrap();
+    let new = of_now().await;
+    for (from, expected) in [(old, ProbeStatus::Ready), (new, ProbeStatus::SignIn)] {
+        worker
+            .update_cache(&from, |cache| cache.status = ProbeStatus::SignIn)
+            .await;
+        let cache = worker.cache("reg-made-up").await.unwrap();
+        assert_eq!(cache.status, expected);
+    }
 }

@@ -25,7 +25,7 @@ use crate::allow::{ChatFolder, Named};
 use crate::between::{Between, Parked};
 use crate::cache::AgentCache;
 use crate::checked::Installed;
-use crate::config::HARNESS_PREFIX;
+use crate::config::{HARNESS_PREFIX, Origin};
 use crate::history::{HistoryAnswer, HistoryStatus, Loaded, write_history};
 use crate::host::{Host, state_get, state_list, state_set};
 use crate::manager::Manager;
@@ -412,6 +412,18 @@ pub(crate) struct Conversation {
     /// Processes a turn found stopping for being idle, left to finish that.
     pub(crate) stopping: Mutex<Vec<Parked>>,
     pub(crate) turn: Mutex<Option<TurnHandle>>,
+}
+
+impl Live {
+    pub(crate) fn origin(&self) -> Origin {
+        Origin {
+            key: self.key.clone(),
+            fingerprint: self.fingerprint.clone(),
+            builtin: self.builtin,
+            installed: self.installed.clone(),
+            sign_ins: self.sign_ins,
+        }
+    }
 }
 
 /// An agent process with its ACP session open.

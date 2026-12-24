@@ -117,7 +117,7 @@ Changing `command`, `args` or `env` starts the agent again to learn what it offe
 
 ### Installing one
 
-`acp-client::registry::install {id, fingerprint}` installs the agent as its page showed it, and answers at once; `acp-client::registry::status {id}` follows it. When the page would be another one by now, nothing is installed.
+`acp-client::registry::install {id, fingerprint}` installs the agent as its page showed it, and answers at once; `acp-client::registry::status {id}` follows it, and `acp-client::registry::stop {id, fingerprint}` ends it. When the page would be another one by now, nothing is installed.
 
 1. **Download.** The program comes into a folder of its own, `data/acp-agents/<id>/<version>-<checksum>`. Another checksum, size or last address than the page showed ends the install, and nothing is left. An archive may hold only files, folders and links that stay inside that folder.
 2. **Who signed it,** on a Mac only. A program that was changed after it was signed is refused. For one nobody signed, the install waits up to 15 minutes at `unsigned` until the person says with `acp-client::registry::answer {id, fingerprint, start}` whether to start it. What is asked about is the program file; other files of an archive are not looked at.
@@ -126,7 +126,7 @@ Changing `command`, `args` or `env` starts the agent again to learn what it offe
 
 - **Updates never come by themselves.** `acp-client::registry::installed` names another version the list has, and installing it goes through the same page. An open conversation takes the new version with its next message, and goes on in its agent session where the agent can open it again. `acp-client::registry::back {id, fingerprint}` returns to the version before in the same way.
 - **Before each start** the files are compared with what was installed. An agent whose files are damaged or changed doesn't start and says so. That includes one that updated itself: install it again.
-- **`acp-client::registry::remove {id}`** stops the agent and removes its files. Its own settings and its sign-in stay, and so do its conversations.
+- **`acp-client::registry::remove {id}`** stops the agent, and an install of it that runs, and removes its files. Its own settings and its sign-in stay, and so do its conversations.
 - An entry of your own under the key `reg-<id>` wins over the installed agent.
 
 ## Built-in agents

@@ -119,6 +119,15 @@ pub(super) fn can_be_key(id: &str) -> bool {
 
 type All = BTreeMap<String, Versions>;
 
+/// Whether each version is in a folder of its agent, by the names alone. This
+/// worker writes no other; what starts and what is deleted goes by them.
+fn stays_inside(all: &All) -> bool {
+    let is_name =
+        |name: &str| !name.contains('/') && check::inner_path(name).as_deref() == Some(name);
+    all.iter()
+        .all(|(id, versions)| check::is_id(id) && versions.all().all(|v| is_name(&v.folder)))
+}
+
 #[derive(Default)]
 pub(crate) struct Record {
     /// None until it was read.
@@ -206,8 +215,17 @@ impl Record {
         }
         let all = match private_get(host, SCOPE, KEY).await? {
             // Not taken for an empty one: the next change would drop them all.
-            Some(value) => serde_json::from_value(value)
-                .map_err(|e| format!("The record of installed agents can't be read: {e}"))?,
+            Some(value) => {
+                let all: All = serde_json::from_value(value)
+                    .map_err(|e| format!("The record of installed agents can't be read: {e}"))?;
+                if !stays_inside(&all) {
+                    return Err(
+                        "The record of installed agents names a folder that is none of theirs."
+                            .into(),
+                    );
+                }
+                all
+            }
             None => All::new(),
         };
         self.hold(all.clone());
@@ -247,4 +265,28 @@ pub(super) fn free_folder(agents: &Path, id: &str, version: &str) -> PathBuf {
         .map(of)
         .find(|folder| folder.symlink_metadata().is_err())
         .expect("some number is free")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_folder_that_leads_out_is_no_folder_of_an_agent() {
+        let all = |id: &str, folder: &str| -> All {
+            let program = json!({"address": "", "ends_at": null, "size": null, "sha256": null,
+                "folder": "", "command": [], "env": {}});
+            let version = json!({"name": "", "version": "", "program": program,
+                "fingerprint": "", "folder": folder, "seal": {"whole": "", "quick": ""},
+                "signed": null, "installed_at_ms": 0});
+            let versions = json!({"now": null, "before": version, "new": null});
+            serde_json::from_value(json!({id: versions})).unwrap()
+        };
+        assert!(stays_inside(&all("made-up", "1.2.3-0123456789ab-2")));
+        for folder in ["..", ".", "", "../other", "/tmp", "a/b"] {
+            assert!(!stays_inside(&all("made-up", folder)), "{folder}");
+        }
+        assert!(!stays_inside(&all("../made-up", "1.2.3")));
+    }
 }

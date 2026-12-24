@@ -34,6 +34,7 @@ pub const REGISTRY_SHOW: &str = "acp-client::registry::show";
 pub const REGISTRY_INSTALL: &str = "acp-client::registry::install";
 pub const REGISTRY_STATUS: &str = "acp-client::registry::status";
 pub const REGISTRY_ANSWER: &str = "acp-client::registry::answer";
+pub const REGISTRY_STOP: &str = "acp-client::registry::stop";
 pub const REGISTRY_INSTALLED: &str = "acp-client::registry::installed";
 pub const REGISTRY_SEEN: &str = "acp-client::registry::seen";
 pub const REGISTRY_BACK: &str = "acp-client::registry::back";
@@ -456,6 +457,18 @@ fn register_installs(iii: &IIIClient, manager: &Arc<Manager>) {
     );
     let m = manager.clone();
     iii.register_function(
+        REGISTRY_STOP,
+        RegisterFunction::new_async(move |request: VersionRequest| {
+            let m = m.clone();
+            async move { m.registry_stop(request).await.map_err(Error::Handler) }
+        })
+        .description(
+            "Stop the running install of this version, whatever it is at, and remove what came of it. The versions installed before stay.",
+        )
+        .metadata(internal()),
+    );
+    let m = manager.clone();
+    iii.register_function(
         REGISTRY_INSTALLED,
         RegisterFunction::new_async(move |_: EmptyRequest| {
             let m = m.clone();
@@ -498,7 +511,7 @@ fn register_installs(iii: &IIIClient, manager: &Arc<Manager>) {
             async move { done(m.registry_remove(request).await) }
         })
         .description(
-            "Stop an installed agent and remove its files. Its own settings and sign-in stay, and so do its chats.",
+            "Stop an installed agent, and an install of it that runs, and remove its files. Its own settings and sign-in stay, and so do its chats.",
         )
         .metadata(internal()),
     );

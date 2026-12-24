@@ -17,7 +17,7 @@ use tokio::task::JoinHandle;
 use crate::agent_path::{PathSources, build, read_shell_path, usable_folders};
 use crate::builtin::{Builtin, Found, declared_files, detect, iii_cli_env, merge, missing_adapter};
 use crate::cache::{AgentCache, ProbeStatus, SCOPE};
-use crate::config::{AgentEntry, AutoAllow, Issue, RawConfig, Settings, parse};
+use crate::config::{AgentEntry, AutoAllow, Issue, Origin, RawConfig, Settings, parse};
 use crate::describe;
 use crate::functions::agent_functions;
 use crate::host::{Host, state_get, state_set};
@@ -321,15 +321,7 @@ impl Manager {
                 .agents
                 .values()
                 .filter(|e| !e.disabled)
-                // A built-in and an entry of the person's can run the same
-                // launch (the bare `codex-acp`): neither keeps the other's state.
-                .filter(|e| {
-                    enabled(old, &e.key).is_none_or(|o| {
-                        o.fingerprint() != e.fingerprint()
-                            || o.builtin != e.builtin
-                            || o.installed != e.installed
-                    })
-                })
+                .filter(|e| enabled(old, &e.key).is_none_or(|o| !o.runs_the_same(e)))
                 .cloned()
                 .collect();
             for key in gone
@@ -585,7 +577,7 @@ impl Manager {
             let mut inner = self.lock();
             // The entry changed while it ran: its own probe follows this one.
             let current = inner.settings.agents.get(key).filter(|e| !e.disabled);
-            if current.is_none_or(|e| e.fingerprint() != cache.fingerprint) {
+            if current.is_none_or(|e| !e.runs_the_same(&entry)) {
                 return false;
             }
             // A turn's `initialize` or `session/new` ended while it ran (a
@@ -626,13 +618,14 @@ impl Manager {
     }
 
     /// Adds the agents the person installed from the public list. An entry of
-    /// their own under the same key wins, also one that fails a check.
+    /// their own under the same key wins, also one that fails a check. Until
+    /// the record was read once, each apply waits up to 5 s for it, and the
+    /// person's own agents with it.
     async fn add_installed(self: Arc<Self>, settings: &mut Settings, raw: &RawConfig) {
         let Some(agents) = &self.options.registry.folder else {
             return;
         };
         let read = self.installed.entries(self.host.as_ref(), agents);
-        // The person's own agents don't wait for a state worker that is away.
         let read = tokio::time::timeout(Duration::from_secs(5), read).await;
         let entries = match read.unwrap_or_else(|_| Err("no answer in time".into())) {
             Ok(entries) => entries,
@@ -818,28 +811,23 @@ impl Manager {
     }
 
     /// Applies `f` to the agent's cache, a new one when none is cached, and
-    /// stores it. Does nothing for a key with no enabled entry. `since`: the
-    /// sign-in count the sending process started under; a process from before
-    /// a sign-in or sign-out writes nothing. For a live session's partial
-    /// update: a probe running meanwhile still stores its result.
-    pub async fn update_cache(
-        &self,
-        key: &str,
-        since: u64,
-        f: impl FnOnce(&mut AgentCache) + Send,
-    ) {
-        self.write_cache(key, since, false, f).await;
+    /// stores it. Does nothing for a key with no enabled entry. `from`: the
+    /// process that says it; one from before a sign-in or sign-out, or of
+    /// what the entry was before a change or an update, writes nothing. For a
+    /// live session's partial update: a probe running meanwhile still stores
+    /// its result.
+    pub async fn update_cache(&self, from: &Origin, f: impl FnOnce(&mut AgentCache) + Send) {
+        self.write_cache(from, false, f).await;
     }
 
     /// `update_cache` with what a turn's `initialize` or `session/new` found:
     /// newer than any probe already running, which then stores nothing.
     pub(crate) async fn record_outcome(
         &self,
-        key: &str,
-        since: u64,
+        from: &Origin,
         f: impl FnOnce(&mut AgentCache) + Send,
     ) {
-        self.write_cache(key, since, true, f).await;
+        self.write_cache(from, true, f).await;
     }
 
     /// Whether the agent's turns, lists and history loads offer ACP v1.
@@ -875,30 +863,23 @@ impl Manager {
     /// `outcome`: a turn's outcome, which a probe running meanwhile then does not overwrite.
     async fn write_cache(
         &self,
-        key: &str,
-        since: u64,
+        from: &Origin,
         outcome: bool,
         f: impl FnOnce(&mut AgentCache) + Send,
     ) {
+        let key = from.key.as_str();
         let _write = self.writes.lock().await;
         let cache = {
             let mut inner = self.lock();
-            if since != self.sign_in_count(key) {
+            let now = inner.settings.agents.get(key).filter(|e| !e.disabled);
+            let now = now.map(|e| Origin::of(e, self.sign_in_count(key)));
+            if now.as_ref() != Some(from) {
                 return;
             }
-            let Some(fingerprint) = inner
-                .settings
-                .agents
-                .get(key)
-                .filter(|e| !e.disabled)
-                .map(AgentEntry::fingerprint)
-            else {
-                return;
-            };
             let cache = inner
                 .caches
                 .entry(key.to_string())
-                .or_insert_with(|| AgentCache::new(&fingerprint));
+                .or_insert_with(|| AgentCache::new(&from.fingerprint));
             f(cache);
             let cache = cache.clone();
             if outcome {

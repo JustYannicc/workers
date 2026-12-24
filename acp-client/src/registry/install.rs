@@ -11,7 +11,7 @@ use std::time::Duration;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 use tokio::time::timeout;
 
 use super::bring::{Arrived, Unfinished, bring};
@@ -35,7 +35,7 @@ pub struct InstallRequest {
     pub id: String,
     /// The fingerprint of the page the person said yes to.
     pub fingerprint: String,
-    /// Only a person installs: a call from a conversation is refused.
+    /// Only a person installs: a call that names a conversation is refused.
     #[serde(default)]
     pub session_id: Option<Value>,
 }
@@ -48,7 +48,7 @@ pub struct AnswerRequest {
     pub fingerprint: String,
     /// Whether to start the program although nobody signed it.
     pub start: bool,
-    /// Only a person answers: a call from a conversation is refused.
+    /// Only a person answers: a call that names a conversation is refused.
     #[serde(default)]
     pub session_id: Option<Value>,
 }
@@ -59,7 +59,7 @@ pub struct VersionRequest {
     pub id: String,
     /// The fingerprint of the version that is meant, as `installed` lists it.
     pub fingerprint: String,
-    /// Only a person does this: a call from a conversation is refused.
+    /// Only a person does this: a call that names a conversation is refused.
     #[serde(default)]
     pub session_id: Option<Value>,
 }
@@ -68,7 +68,7 @@ pub struct VersionRequest {
 pub struct AgentRequest {
     /// The agent's id in the list.
     pub id: String,
-    /// Only a person does this: a call from a conversation is refused.
+    /// Only a person does this: a call that names a conversation is refused.
     #[serde(default)]
     pub session_id: Option<Value>,
 }
@@ -155,22 +155,53 @@ pub(crate) struct Installs {
 }
 
 struct Run {
-    progress: Mutex<Progress>,
+    progress: watch::Sender<Progress>,
     /// Set while it waits for the second yes.
     answer: Mutex<Option<oneshot::Sender<bool>>>,
+    /// The person stopped it.
+    stopped: watch::Sender<bool>,
+}
+
+impl Step {
+    fn is_last(self) -> bool {
+        matches!(self, Step::Done | Step::Failed)
+    }
 }
 
 impl Run {
     fn change(&self, change: impl FnOnce(&mut Progress)) {
-        change(&mut lock(&self.progress));
+        self.progress.send_modify(change);
     }
 
     fn now(&self) -> Progress {
-        lock(&self.progress).clone()
+        self.progress.borrow().clone()
     }
 
     fn ended(&self) -> bool {
-        matches!(self.now().step, Step::Done | Step::Failed)
+        self.progress.borrow().step.is_last()
+    }
+
+    /// Ends it, and waits until it ended: nothing of it starts after this.
+    /// One that was just being written down is done instead.
+    async fn stop(&self) {
+        self.stopped.send_replace(true);
+        let mut progress = self.progress.subscribe();
+        // Its sender is this one's own, so it can't be gone.
+        let _ = progress.wait_for(|progress| progress.step.is_last()).await;
+    }
+
+    /// What `work` gives, unless the person stops the install first: then
+    /// `work` is dropped, and its download or its process with it.
+    async fn unless_stopped<T>(
+        &self,
+        work: impl Future<Output = Result<T, String>>,
+    ) -> Result<T, String> {
+        let mut stopped = self.stopped.subscribe();
+        tokio::select! {
+            biased;
+            _ = stopped.wait_for(|stopped| *stopped) => Err(STOPPED.into()),
+            done = work => done,
+        }
     }
 }
 
@@ -186,6 +217,7 @@ fn persons(session_id: &Option<Value>) -> Result<(), String> {
     }
 }
 
+const STOPPED: &str = "The install was stopped.";
 const UNKNOWN: &str = "No such agent is installed.";
 const ANOTHER: &str = "Another version came meanwhile. Look at it first.";
 
@@ -206,7 +238,7 @@ impl Manager {
         }
         let program = page.program.clone().ok_or("There is nothing to install.")?;
         let run = Arc::new(Run {
-            progress: Mutex::new(Progress {
+            progress: watch::Sender::new(Progress {
                 id: page.id.clone(),
                 name: page.name.clone(),
                 version: page.version.clone(),
@@ -217,6 +249,7 @@ impl Manager {
                 problem: None,
             }),
             answer: Mutex::default(),
+            stopped: watch::Sender::new(false),
         });
         {
             let _none_goes = self.installs.folders.lock().await;
@@ -263,7 +296,22 @@ impl Manager {
         }
         let waits = lock(&run.answer).take();
         let waits = waits.ok_or("This install doesn't wait for an answer.")?;
-        let _ = waits.send(req.start);
+        // Nobody waits for it any more once the install was stopped.
+        waits.send(req.start).map_err(|_| STOPPED)?;
+        Ok(run.now())
+    }
+
+    /// Ends the running install of this version, whatever it is at. The
+    /// versions installed before stay.
+    pub async fn registry_stop(&self, req: VersionRequest) -> Result<Progress, String> {
+        persons(&req.session_id)?;
+        let run = lock(&self.installs.runs).get(&req.id).cloned();
+        let run = run.filter(|run| !run.ended());
+        let run = run.ok_or("Nothing is being installed.")?;
+        if run.now().fingerprint != req.fingerprint {
+            return Err(ANOTHER.into());
+        }
+        run.stop().await;
         Ok(run.now())
     }
 
@@ -276,19 +324,23 @@ impl Manager {
         let place = &self.options.registry;
         let fetch = place.fetch.as_ref().ok_or("There is no way to it.")?;
         let arrived = |bytes: u64| run.change(|p| p.bytes += bytes);
-        let Arrived { new, seal } = bring(fetch.as_ref(), &program, &arrived).await?;
+        let brought = bring(fetch.as_ref(), &program, &arrived);
+        let Arrived { new, seal } = run.unless_stopped(brought).await?;
 
         run.change(|p| p.step = Step::Checking);
         let command = program.command.first().ok_or("It names no program.")?;
         let signed = match &place.signer {
             Some(signer) => match signer(new.files().join(command)).await? {
                 Some(name) => Some(name),
-                None => self.second_yes(run).await.map(|()| None)?,
+                None => run
+                    .unless_stopped(self.second_yes(run))
+                    .await
+                    .map(|()| None)?,
             },
             None => None,
         };
 
-        self.goes_on()?;
+        self.goes_on(run)?;
         run.change(|p| p.step = Step::Starting);
         let folder = PathBuf::from(&program.folder);
         let name = folder.file_name().and_then(|name| name.to_str());
@@ -304,8 +356,8 @@ impl Manager {
             signed,
             installed_at_ms: now_ms(),
         };
-        self.goes_on()?;
-        self.starts(&page.id, &version).await?;
+        self.goes_on(run)?;
+        run.unless_stopped(self.starts(&page.id, &version)).await?;
         // Else it would be installed, and refused at every start after this.
         let (seal, at) = (version.seal.clone(), self.agents().join(&page.id));
         let at = at.join(&version.folder);
@@ -316,7 +368,9 @@ impl Manager {
                 version.name
             ));
         }
-        self.goes_on()?;
+        // From here on it ends by itself: what stops it takes away what it
+        // wrote down.
+        self.goes_on(run)?;
         let host = self.host().as_ref();
         self.installed
             .change(host, |all| {
@@ -326,10 +380,14 @@ impl Manager {
             .await
     }
 
-    /// Nothing starts, and nothing is recorded, once the worker stops.
-    fn goes_on(&self) -> Result<(), String> {
-        match self.is_closing() {
-            true => Err("The acp-client worker is shutting down.".into()),
+    /// Nothing starts, and nothing is recorded, once the worker stops or the
+    /// person stops the install.
+    fn goes_on(&self, run: &Run) -> Result<(), String> {
+        if self.is_closing() {
+            return Err("The acp-client worker is shutting down.".into());
+        }
+        match *run.stopped.borrow() {
+            true => Err(STOPPED.into()),
             false => Ok(()),
         }
     }
@@ -431,10 +489,15 @@ impl Manager {
         .await
     }
 
-    /// Takes away iii's copy, and stops it. What the agent keeps itself, its
-    /// settings and its sign-in, stays.
+    /// Takes away iii's copy, and stops it, and an install of it that runs.
+    /// What the agent keeps itself, its settings and its sign-in, stays.
     pub async fn registry_remove(self: &Arc<Self>, req: AgentRequest) -> Result<(), String> {
         persons(&req.session_id)?;
+        let run = lock(&self.installs.runs).get(&req.id).cloned();
+        let run = run.filter(|run| !run.ended());
+        if let Some(run) = &run {
+            run.stop().await;
+        }
         let removed = self.change_installed(&req.id, |versions| {
             *versions = Default::default();
             Ok(())
@@ -444,7 +507,11 @@ impl Manager {
             // What an install left that the worker didn't live to end.
             self.sweep(&req.id, false).await;
         }
-        removed
+        match removed {
+            // There was only the install, and that one is gone.
+            Err(why) if run.is_some() && why == UNKNOWN => Ok(()),
+            removed => removed,
+        }
     }
 
     async fn change_installed(

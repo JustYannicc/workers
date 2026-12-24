@@ -17,7 +17,7 @@ use crate::allow::{self, ChatFolder, Named};
 use crate::between::{self, Between, Parked};
 use crate::cache::{AgentCache, OptionKind, ProbeStatus, SelectOption};
 use crate::checked::Checked;
-use crate::config::{AgentEntry, AutoAllow};
+use crate::config::{AgentEntry, AutoAllow, Origin};
 use crate::elicitation::{self, Form, MAX_NOTICE_MESSAGE_CHARS};
 use crate::handoff::{self, Handoff, Omitted, Rendered, range_hint};
 use crate::launch::TurnEnd;
@@ -497,6 +497,11 @@ impl Turn {
             && !crate::builtin::moves_sessions(self.manager.options.builtins, &self.entry)
     }
 
+    /// What the process of this turn was started from.
+    fn origin(&self) -> Origin {
+        Origin::of(&self.entry, self.sign_ins)
+    }
+
     /// Keeps the process the last turn left in `slot` when it can serve
     /// this one; else it is stopped.
     async fn reuse(&self, slot: &mut Option<Live>, cwd: &str) {
@@ -716,7 +721,6 @@ impl Turn {
         cwd: &str,
         offer: Wire,
     ) -> Result<(String, AgentCache, bool), Failure> {
-        let key = self.entry.key.clone();
         let fingerprint = self.entry.fingerprint();
         let mut values = AgentCache::new(&fingerprint);
         let params = wire::initialize_params(offer);
@@ -724,7 +728,7 @@ impl Turn {
         values.absorb_initialize(&init);
         let v2 = process.rpc.wire() == Wire::V2;
         self.manager
-            .record_outcome(&key, self.sign_ins, |c| {
+            .record_outcome(&self.origin(), |c| {
                 c.absorb_initialize(&init);
                 // Only an offer of 2 that was taken clears a refusal.
                 if v2 {
@@ -811,7 +815,7 @@ impl Turn {
         // (D470).
         let own = !self.placed.added();
         self.manager
-            .record_outcome(&key, self.sign_ins, |c| {
+            .record_outcome(&self.origin(), |c| {
                 if let Some(session) = &new {
                     c.absorb_session(session);
                 } else if let Some(commands) = &values.available_commands {
@@ -1240,7 +1244,7 @@ impl Turn {
         let listed = live.values.absorb_config_answer(&answer);
         if listed {
             self.manager
-                .update_cache(&self.entry.key, self.sign_ins, |c| {
+                .update_cache(&self.origin(), |c| {
                     c.keeping_currents(|c| {
                         c.absorb_config_answer(&answer);
                     });
@@ -1836,7 +1840,7 @@ impl Turn {
                 let after = live.values.chat_options();
                 // First, so the windows are told the list the new value is in.
                 self.manager
-                    .update_cache(key, self.sign_ins, |c| {
+                    .update_cache(&self.origin(), |c| {
                         c.keeping_currents(|c| c.absorb_update(&update));
                     })
                     .await;
@@ -2235,7 +2239,7 @@ impl Turn {
                     .sign_in_detail(&self.entry.command, &self.entry.args);
                 let detail = text.clone();
                 self.manager
-                    .record_outcome(key, self.sign_ins, move |c| {
+                    .record_outcome(&self.origin(), move |c| {
                         c.status = ProbeStatus::SignIn;
                         c.detail = Some(detail);
                     })
