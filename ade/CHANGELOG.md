@@ -70,6 +70,8 @@
 
 ### Fixed
 
+- **A chat that finishes while you are elsewhere always gets its mark.** With other changes on the way
+  at the same moment the list missed it, and the chat showed its age as if the reply had been read.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out
