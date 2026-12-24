@@ -24,6 +24,9 @@ export const GENERAL_ANCHOR = {
   autocompact: 'settings-general-autocompact',
   harnesses: 'settings-general-harnesses',
   harnessDefault: 'settings-general-harness-default',
+  newChats: 'settings-general-new-chats',
+  defaultModel: 'settings-general-default-model',
+  fallbackModel: 'settings-general-fallback-model',
   permissions: 'settings-general-permissions',
   defaultMode: 'settings-general-default-mode',
   allowlist: 'settings-general-allowlist',
@@ -203,6 +206,26 @@ const SKIP_PERMISSION_FIELDS: SettingsSearchField[] = [
   },
 ]
 
+/** New chats, on a harness that keeps what they start on. */
+const NEW_CHATS_FIELDS: SettingsSearchField[] = [
+  {
+    key: 'default-model',
+    label: 'Model',
+    trail: ['New chats'],
+    description: 'Default model for new chats. Projects can override it.',
+    keywords: ['default', 'effort', 'reasoning', 'start', 'new chat'],
+    anchor: A.defaultModel,
+  },
+  {
+    key: 'fallback-model',
+    label: 'Fallback model',
+    trail: ['New chats'],
+    description: "Used when the default model's provider is out of usage.",
+    keywords: ['limit', 'usage', 'quota', 'default model'],
+    anchor: A.fallbackModel,
+  },
+]
+
 /** Chat › Auto-compact, on a harness with `harness::autocompact::models` (chat-projects §3.3.1). */
 const AUTOCOMPACT_FIELDS: SettingsSearchField[] = [
   {
@@ -353,11 +376,13 @@ export function generalSearchFields(
     skipPermissions?: boolean
     autocompact?: boolean
     harnesses?: boolean
+    newChats?: boolean
   } = {},
 ): SettingsSearchField[] {
   return [
     ...BASE_FIELDS,
     ...(chat.harnesses ? HARNESS_FIELDS : []),
+    ...(chat.newChats ? NEW_CHATS_FIELDS : []),
     ...(chat.projects ? PROJECT_FIELDS : []),
     ...(chat.descriptions ? DESCRIPTION_FIELDS : []),
     ...(chat.claudeAccounts ? CLAUDE_ACCOUNT_FIELDS : []),
