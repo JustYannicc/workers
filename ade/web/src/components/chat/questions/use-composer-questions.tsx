@@ -24,6 +24,7 @@ import {
   writeAnswer,
   writeDraft,
 } from './answer-drafts'
+import { answersWithFiles, changeFiles } from './answer-files'
 import {
   ClosedQuestionNotice,
   ComposerQuestionActions,
@@ -67,6 +68,8 @@ interface ComposerQuestionsOptions {
   /** A caret brings up a keyboard here. */
   touch: boolean
   capabilities: HarnessCapabilities
+  /** Whether the chat's model sees pictures, when that is known. */
+  seesPictures: () => boolean | undefined
   /** The chat's unsent message. */
   getMessage: () => { text?: string; attachments?: readonly Attachment[] }
   /** Put this at the end of it, in every open box of the chat. */
@@ -91,6 +94,9 @@ interface ComposerQuestions {
   /** Laid over the chat's own composer props. */
   composer: Partial<ComposerProps>
 }
+
+const TOO_MANY_PICTURES =
+  'Not all pictures fit into one answer. The agent gets the rest as files it can open.'
 
 const filesStamp = (files: readonly Attachment[] = []) =>
   files.map((file) => file.id).join()
@@ -223,10 +229,20 @@ export function useComposerQuestions(
       writeDraft(key, { index: open })
       return
     }
+    const sees = options.seesPictures()
     onSend()
     void deliver(
       key,
-      async () => askAnswers(entry.questions, answers),
+      async () => {
+        const { answers: sent, unseen } = await answersWithFiles(
+          sessionId,
+          key,
+          entry,
+          sees,
+        )
+        if (unseen > 0) notify(TOO_MANY_PICTURES)
+        return sent
+      },
       (sent) => questions.answer(sessionId, entry, sent ?? []),
     ).then(refresh)
   })
@@ -358,6 +374,10 @@ export function useComposerQuestions(
         if (!isShown()) {
           // Read from the disk only now, after the box was replaced.
           if (reason !== 'attach') return
+          if (!isClosed(key) && entry.takesFiles) {
+            changeFiles(sessionId, key, index, attachments)
+            return
+          }
           const there = options.getMessage().attachments ?? []
           const late = attachments.filter(
             (file) => !there.some((each) => each.id === file.id),
@@ -365,7 +385,10 @@ export function useComposerQuestions(
           if (late.length > 0) addToMessage({ text: '', attachments: late })
           return
         }
-        if (attachments.length > 0) {
+        if (entry.takesFiles && question.freeText) {
+          box.current.files = filesStamp(attachments)
+          changeFiles(sessionId, key, index, attachments)
+        } else if (attachments.length > 0) {
           // Dropped or pasted: there is no button for it.
           addToMessage({ text: '', attachments })
           setReseeds((count) => count + 1)
@@ -375,7 +398,8 @@ export function useComposerQuestions(
       onSubmit: advance,
       harnessControls: {
         ...capabilities,
-        attachments: false,
+        attachments:
+          capabilities.attachments && entry.takesFiles && question.freeText,
       },
       // The message's: asking for a decided send uses it up, and a waiting
       // send must not go out as the answer.

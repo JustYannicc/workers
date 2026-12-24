@@ -3810,6 +3810,7 @@ export function ChatView({
     blocked: harnessBlocked,
     stopping,
     chatRef: viewRef,
+    seesPictures: () => visionRef.current.supports,
     getMessage: () => ({
       text: conversationsCtx?.getDraftText(conversation.id),
       attachments: conversationsCtx?.getDraftAttachments(conversation.id),
