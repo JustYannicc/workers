@@ -61,6 +61,10 @@
   date the next time the picker opens. A favorite belongs to the harness it was starred in; the ones
   you already have stay, and are shared by every harness that offers the model. Until you star
   something the menu opens on all models instead of five it picked itself.
+- **Open in VS Code, Cursor or Zed, always in reach.** The chat header has a button that opens the
+  chat's folder in your preferred editor, the one you picked last. Its menu, the context pane's
+  folder menu and the palette have it too; the key is ⌃⌘O on a Mac and Alt+Shift+O elsewhere. A
+  folder opens in a window of its own instead of replacing the last one.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
