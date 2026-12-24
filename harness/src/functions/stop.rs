@@ -51,7 +51,7 @@ pub(crate) async fn handle_at(
 ) -> Result<StopResponse, HarnessError> {
     // First: a foreign session has no `TurnRecord`, so the checks below
     // would answer `stopping: false` and start the repair.
-    match super::ext_turn::stop_soon(deps, &req).await {
+    match super::ext_turn::stop_soon(deps, &req, asked_at).await {
         Ok(Some(answer)) => return Ok(answer),
         Ok(None) => {}
         Err(error) => {
@@ -309,7 +309,10 @@ async fn finish_turn(deps: &Deps, note: &Asked) -> Result<(), HarnessError> {
         turn_id: Some(turn_id.clone()),
         quiet_deadlines: false,
     };
-    if super::ext_turn::stop(deps, &req).await?.is_none() {
+    if super::ext_turn::stop(deps, &req, note.asked_at)
+        .await?
+        .is_none()
+    {
         stop_one_at(deps, req, note.asked_at).await?;
     }
     Ok(())
@@ -536,7 +539,7 @@ async fn try_stop_node(
     // A sub-agent another harness runs (chat-harnesses H32): its worker
     // cancels the agent, and the Stop deadline ends the turn.
     if node.session_id != plan.root
-        && let Some(answer) = super::ext_turn::stop(deps, &req).await?
+        && let Some(answer) = super::ext_turn::stop(deps, &req, plan.noted_at).await?
     {
         return Ok(answer.stopping);
     }
