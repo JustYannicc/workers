@@ -36,6 +36,10 @@ pub async fn handle(deps: &Deps, req: StopRequest) -> Result<StopResponse, Harne
     // First: a foreign session has no `TurnRecord`, so the checks below
     // would answer `stopping: false` and start the repair.
     if let Some(answer) = super::ext_turn::stop(deps, &req).await? {
+        // Those its agent started through `harness::tools::call`.
+        if answer.stopping {
+            kill_session_jobs(deps, vec![req.session_id]).await;
+        }
         return Ok(answer);
     }
     let cfg = deps.cfg().await;

@@ -416,6 +416,9 @@ pub(crate) async fn spawn(
         thinking_level: options.thinking_level,
         cwd: Some(cwd),
         parent_session_id: Some(link.session_id.clone()),
+        functions: Some(subagent::leaf_functions(cfg, parent)),
+        // Its parent is not: a held chat starts none in another harness.
+        held: false,
     };
     // A stop that came while the child was being set up.
     let started = match stopping(deps, parent) {

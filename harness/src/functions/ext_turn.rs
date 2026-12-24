@@ -23,15 +23,17 @@ use super::send::{DeliveryChannel, SendRequest, SendResponse};
 use super::status::{StatusReport, StatusRequest};
 use super::stop::{StopRequest, StopResponse};
 use crate::accounts_facade::conversations;
+use crate::chat_tools::kept;
 use crate::clients::session::StoredSession;
 use crate::context_snapshot::ContextSnapshotV1;
 use crate::deps::Deps;
 use crate::error::HarnessError;
+use crate::filesystem_scope::FilesystemBoundary;
 use crate::ids;
 use crate::state::QueuedMessage;
 use crate::types::message::AgentMessage;
 use crate::types::model::ThinkingLevel;
-use crate::types::turn::{IdemRecord, TurnFailure, TurnFailureDetails, TurnStatus};
+use crate::types::turn::{FunctionPolicy, IdemRecord, TurnFailure, TurnFailureDetails, TurnStatus};
 
 pub const SCOPE: &str = "harness_ext_turn";
 
@@ -88,6 +90,15 @@ pub struct TurnOpts {
     /// the harness; a send never carries it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_session_id: Option<String>,
+    /// What the chat may call of iii ([`ExtTurnRecord::functions`]); none
+    /// named keeps the last turn's. Never serialized: the worker and
+    /// `harness::status` have no use for it, and a queued message's row is
+    /// public state ([`crate::chat_tools::kept`]).
+    #[serde(skip)]
+    pub functions: Option<FunctionPolicy>,
+    /// The send holds the chat to its folder ([`ExtTurnRecord::held`]).
+    #[serde(skip)]
+    pub held: bool,
 }
 
 /// The context window as the owning worker last reported it, in tokens.
@@ -180,6 +191,15 @@ pub struct ExtTurnRecord {
     /// report event.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended_at: Option<i64>,
+    /// What this chat's agent may call of iii: what its send named, else what
+    /// its last turn could, and for a sub-agent what its parent gave it.
+    /// None: `default_functions` ([`crate::chat_tools`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub functions: Option<FunctionPolicy>,
+    /// iii's functions are held to `cwd` and `functions` for good, whatever a
+    /// later message names (`metadata.fs_scope.boundary: "workspace"`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub held: bool,
 }
 
 impl ExtTurnRecord {
@@ -201,6 +221,12 @@ impl ExtTurnRecord {
         })
     }
 
+    /// Whether `turn_id` is this turn and its agent may still call functions
+    /// for the chat: not once it ended, nor while it is being stopped.
+    pub(crate) fn takes_calls_of(&self, turn_id: &str) -> bool {
+        self.turn_id == turn_id && self.status == TurnStatus::Running && !self.stopping
+    }
+
     fn opts(&self) -> TurnOpts {
         TurnOpts {
             model: self.model.clone(),
@@ -208,7 +234,13 @@ impl ExtTurnRecord {
             thinking_level: self.thinking_level,
             cwd: self.cwd.clone(),
             parent_session_id: self.parent_session_id.clone(),
+            functions: self.functions.clone(),
+            held: self.held,
         }
+    }
+
+    pub(crate) fn rights(&self) -> kept::Rights {
+        kept::Rights::of(&self.opts())
     }
 
     fn target(&self) -> ForeignTarget {
@@ -439,9 +471,21 @@ pub(crate) async fn swap_record(
     Ok(swapped?.is_none())
 }
 
+/// Whether an `fs_scope` holds its chat to the folder.
+fn holds(scope: Option<&Value>) -> bool {
+    scope
+        .and_then(|scope| scope.get(crate::types::turn::FS_SCOPE_BOUNDARY_KEY))
+        .is_some_and(|boundary| boundary == FilesystemBoundary::Workspace.as_str())
+}
+
+fn stored_hold(stored: Option<&StoredSession>) -> bool {
+    holds(stored.and_then(|s| s.metadata.get(crate::types::turn::FS_SCOPE_KEY)))
+}
+
 /// `harness::send` for a harness another worker runs (6.3 steps 1 to 5).
-/// Of the send's options only `thinking_level`, `require_existing_session`
-/// and `metadata.fs_scope.root` apply; the rest belong to iii's loop.
+/// Of the send's options only `thinking_level`, `require_existing_session`,
+/// `functions` and `metadata.fs_scope` (`root`, `boundary`) apply; the rest
+/// belong to iii's loop.
 pub async fn send(
     deps: &Deps,
     req: SendRequest,
@@ -479,12 +523,11 @@ pub async fn send(
             .and_then(Value::as_str)
             .map(str::to_string)
     };
-    let sent_root = root(
-        options
-            .metadata
-            .as_ref()
-            .and_then(|m| m.get(crate::types::turn::FS_SCOPE_KEY)),
-    );
+    let sent_scope = options
+        .metadata
+        .as_ref()
+        .and_then(|m| m.get(crate::types::turn::FS_SCOPE_KEY));
+    let sent_root = root(sent_scope);
     // A client that sends no options (the CLI, the mobile app) still runs
     // the turn in the folder the session was opened in.
     let stored_root = || {
@@ -495,11 +538,13 @@ pub async fn send(
         )
     };
     let mut init = req.session.unwrap_or_default();
-    let init_root = root(
-        init.metadata
-            .as_ref()
-            .and_then(|m| m.get(crate::types::turn::FS_SCOPE_KEY)),
-    );
+    let init_scope = init
+        .metadata
+        .as_ref()
+        .and_then(|m| m.get(crate::types::turn::FS_SCOPE_KEY));
+    let init_root = root(init_scope);
+    let held = holds(sent_scope) || holds(init_scope) || stored_hold(stored.as_ref());
+    let named_root = sent_root.clone().or_else(|| init_root.clone());
     // Membership on send (D8) takes the default folder only for a session
     // this send creates, as an iii send does.
     let folder_known = sent_root.is_some() || init_root.is_some() || stored_root().is_some();
@@ -509,12 +554,14 @@ pub async fn send(
         .or(init_root)
         .or_else(stored_root)
         .or_else(|| cfg.resolved_default_filesystem_root());
-    let opts = TurnOpts {
+    let mut opts = TurnOpts {
         model: req.model,
         provider: req.provider,
         thinking_level: options.thinking_level,
         cwd: cwd.clone(),
         parent_session_id: None,
+        functions: options.functions,
+        held,
     };
     // Stored with the session it creates, so a follow-up without options
     // runs in the same folder. `session::ensure` keeps an existing session's.
@@ -612,6 +659,16 @@ pub async fn send(
     .await;
     let keyed_entry = req.idempotency_key.as_deref().map(ids::idem_user_entry_id);
     let mut last = get_record(deps, &session_id).await?;
+    // No message gives a sub-agent more than its parent did.
+    if let Some(last) = last.as_ref().filter(|r| r.parent_session_id.is_some()) {
+        opts.functions = None;
+        opts.cwd = last.cwd.clone();
+    } else if let Some(hold) = kept::prior(deps, &session_id, last.as_ref())
+        .await?
+        .and_then(|prior| prior.hold())
+    {
+        super::send::check_folder(&hold, named_root.as_deref())?;
+    }
     // Only a turn that ran before this send takes it in: one `wait_behind`
     // starts now carries a refused message of its own first.
     let was_running = last
@@ -621,6 +678,8 @@ pub async fn send(
     let steered = match last
         .as_ref()
         .filter(|r| was_running && behind.as_ref() == Some(&r.turn_id))
+        // A turn that is not held would go on half held.
+        .filter(|r| r.held || !opts.held)
     {
         Some(record) => {
             let entry_id = keyed_entry
@@ -641,6 +700,7 @@ pub async fn send(
         (Some(live_turn_id), None) => {
             let id = keyed_entry.clone().unwrap_or_else(ids::new_queued_id);
             let entry_id = keyed_entry.unwrap_or_else(|| ids::queued_entry_id(&id));
+            kept::keep_queued(deps, &session_id, &id, &opts).await?;
             let row = QueuedMessage {
                 id,
                 session_id: session_id.clone(),
@@ -763,6 +823,7 @@ pub(crate) async fn inject(
             .map(str::to_string);
         TurnOpts {
             cwd: root.or_else(|| cfg.resolved_default_filesystem_root()),
+            held: stored_hold(stored.as_ref()),
             ..Default::default()
         }
     });
@@ -832,8 +893,10 @@ pub(crate) async fn delegate(
     }
     if let Some(live_turn_id) = wait_behind(deps, target, session_id, &mut last).await? {
         let timeout = deps.cfg().await.session_timeout_ms;
+        let id = ids::new_queued_id();
+        kept::keep_queued(deps, session_id, &id, &opts).await?;
         let row = QueuedMessage {
-            id: ids::new_queued_id(),
+            id,
             session_id: session_id.to_string(),
             message: task,
             entry_id,
@@ -1069,6 +1132,18 @@ async fn launch(
     if opts.parent_session_id.is_none() {
         opts.parent_session_id = previous.as_ref().and_then(|p| p.parent_session_id.clone());
     }
+    // As an iii chat, one that names no functions keeps its own and one that
+    // is held stays so, also in another harness than its last turn's.
+    let prior = kept::prior(deps, session_id, previous.as_ref()).await?;
+    let cfg = deps.cfg().await;
+    let default = cfg.default_functions.as_ref();
+    let default = default.filter(|_| opts.parent_session_id.is_none());
+    let rights = kept::Rights::of(&opts).after(prior, default);
+    // For the copies a person makes of the chat.
+    if let Some(hold) = rights.hold() {
+        super::send::say_what_holds(deps, session_id, &hold).await;
+    }
+    rights.give(&mut opts);
     let user_entry_id = message
         .map(|(_, entry_id)| entry_id.to_string())
         .or_else(|| previous.as_ref().and_then(|p| p.user_entry_id.clone()));
@@ -1118,6 +1193,8 @@ async fn launch(
         parent_session_id: opts.parent_session_id.clone(),
         user_entry_id,
         ended_at: None,
+        functions: opts.functions.clone(),
+        held: opts.held,
     };
     if let Some(send) = previous.as_ref().and_then(ExtTurnRecord::taken) {
         let timeout = deps.cfg().await.session_timeout_ms;
@@ -1589,15 +1666,16 @@ pub(crate) async fn finalize_locked(
     turn_id: &str,
     end: TurnEnd,
 ) -> Result<bool, HarnessError> {
-    let Some((finished, mut queued)) = settle(deps, session_id, turn_id, end).await? else {
+    let Some((finished, mut waiting)) = settle(deps, session_id, turn_id, end).await? else {
         return Ok(false);
     };
     let target = finished.target();
     let timeout = deps.cfg().await.session_timeout_ms;
     // A loop, not a recursion through `start_turn_locked`: a start that
     // fails settles here and the next message goes on.
-    while !queued.is_empty() {
-        let row = queued.remove(0);
+    while !waiting.is_empty() {
+        let row = waiting.remove(0);
+        let named = kept::queued(deps, session_id, &row.id).await?;
         // Appended before the row goes, so a failed append keeps the message.
         append_user(
             deps,
@@ -1608,7 +1686,20 @@ pub(crate) async fn finalize_locked(
         )
         .await?;
         crate::state::delete_queued(&deps.iii, session_id, &row.id, timeout).await?;
-        let opts = row.turn_opts.clone().unwrap_or_else(|| finished.opts());
+        kept::retain_queued(deps, session_id, &waiting).await;
+        // The row is public state, so it only says how the agent answers. Its
+        // folder and functions come from what was kept, else from the turn
+        // before, and whose sub-agent it is from the record.
+        let mut opts = finished.opts();
+        opts.functions = None;
+        if let Some(sent) = row.turn_opts {
+            opts.model = sent.model;
+            opts.provider = sent.provider;
+            opts.thinking_level = sent.thinking_level;
+        }
+        if let Some(named) = named {
+            named.give(&mut opts);
+        }
         let (next, failed) = launch(
             deps,
             &target,
@@ -1621,7 +1712,7 @@ pub(crate) async fn finalize_locked(
             mark_launched(deps, session_id, &row.entry_id, &next).await;
         }
         let Some(end) = failed else { break };
-        queued = match settle(deps, session_id, &next, end).await? {
+        waiting = match settle(deps, session_id, &next, end).await? {
             Some((_, rows)) => rows,
             None => break,
         };
@@ -1667,6 +1758,8 @@ async fn settle(
             "the turn record of session {session_id} changed while turn {turn_id} ended"
         )));
     }
+    // Before the end is announced: approval-gate then clears their cards.
+    crate::chat_tools::withdraw(deps, session_id, turn_id).await;
     if end.context.is_some() {
         store_context(deps, &done).await;
     }
@@ -2056,6 +2149,7 @@ pub(crate) async fn stop_with_deadline(
     }
     spawn_cancel(deps, &record);
     arm_stop_deadline(deps, &record, deadline_ms);
+    crate::chat_tools::withdraw(deps, session_id, &record.turn_id).await;
     answer(true)
 }
 

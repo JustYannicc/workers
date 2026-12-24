@@ -635,7 +635,7 @@ fn call_allowed(binding: &Binding, target: &str) -> Result<(), String> {
 /// capability the binding froze at registration. Returns the payload as
 /// finally dispatched (or as far as it got before the failure) so the fired
 /// record shows what ran — or what was attempted.
-async fn call_target(
+pub(crate) async fn call_target(
     deps: &Deps,
     binding: &Binding,
     target: &str,
@@ -652,6 +652,14 @@ async fn call_target(
             Ok(turn) => turn,
             Err(e) => return (payload, Err(e.to_string())),
         };
+    // A chat that another harness runs keeps its folder here too.
+    let turn = match turn {
+        Some(turn) => Some(turn),
+        None => match crate::chat_tools::as_iii_turn(deps, &binding.owner.session_id).await {
+            Ok(turn) => turn,
+            Err(e) => return (payload, Err(e.to_string())),
+        },
+    };
     let grants = if turn.is_some() {
         match crate::filesystem_grants::roots(
             &deps.iii,
@@ -688,6 +696,9 @@ async fn call_target(
     .await
     {
         return (payload, Err(e));
+    }
+    if let Err(e) = crate::chat_key::check_gate(deps, &binding.owner.session_id).await {
+        return (payload, Err(e.to_string()));
     }
     // A starting scaffold runs compose::add inside the ide, unseen by approval.
     if crate::call::scaffold_starts(target, &payload)

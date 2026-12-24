@@ -365,6 +365,24 @@ pub async fn prove(
     })
 }
 
+/// Whether a call made for a chat outside its agent's own, by an observer, may
+/// go out as far as the gate goes: not while none is bound that the chat's key
+/// was registered under. A chat without a key relies on none.
+pub(crate) async fn check_gate(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
+    if deps.hooks.approval_gate_bound() {
+        return Ok(());
+    }
+    match get(deps, session_id).await? {
+        Some(key) if key.gated => Err(HarnessError::rejected(
+            "chat_key.no_gate",
+            "The approval gate, which this chat relies on, is not running, so nothing is called \
+             for it.",
+            json!({}),
+        )),
+        _ => Ok(()),
+    }
+}
+
 async fn by_context(deps: &Deps, context: &Value) -> Result<Option<ChatKey>, HarnessError> {
     let (Some(session_id), Some(key)) = (context["session_id"].as_str(), context["key"].as_str())
     else {

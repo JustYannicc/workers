@@ -106,6 +106,18 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<crate::chat_key::CheckRequest, crate::chat_key::CheckResponse>(
             crate::chat_key::CHECK_ID,
         ),
+        spec::<crate::chat_tools::SearchRequest, crate::chat_tools::SearchResponse>(
+            crate::chat_tools::SEARCH_ID,
+        ),
+        spec::<crate::chat_tools::DescribeRequest, crate::chat_tools::DescribeResponse>(
+            crate::chat_tools::DESCRIBE_ID,
+        ),
+        spec::<crate::chat_tools::CallRequest, crate::chat_tools::Answer>(
+            crate::chat_tools::CALL_ID,
+        ),
+        spec::<crate::chat_tools::ResultRequest, crate::chat_tools::Answer>(
+            crate::chat_tools::RESULT_ID,
+        ),
         spec::<DirectObserveRequest, ObserveResponse>(OBSERVE_ID),
         spec::<DirectUnobserveRequest, UnobserveResponse>(UNOBSERVE_ID),
         spec::<TurnStepPayload, TurnStepResult>(TURN_ID),

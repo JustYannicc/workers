@@ -51,5 +51,9 @@ pub async fn handle(
     deps: &Deps,
     req: FunctionResolveRequest,
 ) -> Result<FunctionResolveResponse, HarnessError> {
+    // A call of another harness's agent has no turn record to look in.
+    if let Some(answer) = crate::chat_tools::resolve(deps, &req).await? {
+        return Ok(answer);
+    }
     crate::deferred::resolve(deps, req).await
 }

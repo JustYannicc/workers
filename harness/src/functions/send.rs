@@ -1041,7 +1041,7 @@ async fn start_with_delivery_lock(
         && let Some(session_id) = req.session_id.as_deref()
         && let Some(hold) = hold_of_a_copy(deps, &cfg, session_id).await?
     {
-        check_folder(&hold, &options)?;
+        check_folder(&hold, options.filesystem_root())?;
     }
     if req.options.as_ref().and_then(|o| o.parallel) == Some(true) {
         turn_loop::mark_parallel_request(&mut options);
@@ -1906,7 +1906,7 @@ fn refuse_other_ledger(turn: &TurnRecord, requested: Option<&str>) -> Result<(),
 /// choice, and theirs would show one while the agent reads another.
 fn check_hold(prior: &TurnRecord, incoming: &TurnOptions) -> Result<(), HarnessError> {
     if let Some(hold) = prior.options.hold() {
-        return check_folder(&hold, incoming);
+        return check_folder(&hold, incoming.filesystem_root());
     }
     // Its turn would go on with the functions it started with, half held.
     if incoming.keeps_to_folder() && !prior.status.is_terminal() {
@@ -1920,8 +1920,7 @@ fn check_hold(prior: &TurnRecord, incoming: &TurnOptions) -> Result<(), HarnessE
 }
 
 /// A folder outside the one a session is held to is refused.
-fn check_folder(hold: &Hold, incoming: &TurnOptions) -> Result<(), HarnessError> {
-    let root = incoming.filesystem_root();
+pub(crate) fn check_folder(hold: &Hold, root: Option<&str>) -> Result<(), HarnessError> {
     let Some(root) = root.filter(|root| !hold.may_move_to(root)) else {
         return Ok(());
     };
@@ -2982,7 +2981,7 @@ const HELD_TO_FOLDER: &str = "held_to_folder";
 /// words of a conversation and would otherwise start with whatever its message
 /// brings. Its own metadata says so, or, in a copy of a conversation no turn
 /// of this version ran in, the last turn of that one.
-async fn hold_of_a_copy(
+pub(crate) async fn hold_of_a_copy(
     deps: &Deps,
     cfg: &WorkerConfig,
     session_id: &str,
@@ -3016,7 +3015,7 @@ async fn hold_of_a_copy(
 /// Write what holds this turn into its session's metadata, for the copies a
 /// person makes of it, and give a copy that says it only reads its own name
 /// there. Best effort: a copy also looks at the conversation it came from.
-async fn say_what_holds(deps: &Deps, session_id: &str, hold: &Hold) {
+pub(crate) async fn say_what_holds(deps: &Deps, session_id: &str, hold: &Hold) {
     let session = deps.session().await;
     let write = async {
         let Some((_, metadata)) = session.origin(session_id).await? else {
@@ -3065,7 +3064,7 @@ async fn seed_or_merge(
         Some(_) => None,
     };
     if let Some(hold) = &copy {
-        check_folder(hold, &options)?;
+        check_folder(hold, options.filesystem_root())?;
         options.stay_held_by(hold);
     }
     apply_default_filesystem_root(

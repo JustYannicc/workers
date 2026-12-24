@@ -1,0 +1,51 @@
+{
+  "function_id": "harness::tools::describe",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "function_ids": {
+        "description": "At most 20.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "key_digest": {
+        "default": null,
+        "description": "Only from the worker that serves the MCP endpoint.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "namespace": {
+        "default": null,
+        "description": "Where all of them are, as `search` answered it for a function.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "function_ids"
+    ],
+    "title": "DescribeRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "functions": {
+        "description": "Each contract as `engine::functions::info` gives it. One the chat may not call reads like one that does not exist: `error: \"not available\"`.",
+        "items": true,
+        "type": "array"
+      }
+    },
+    "required": [
+      "functions"
+    ],
+    "title": "DescribeResponse",
+    "type": "object"
+  }
+}

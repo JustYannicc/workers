@@ -132,6 +132,8 @@ pub(crate) async fn state_set(
                 | crate::todo::SCOPE
                 | crate::chat_key::SCOPE
                 | crate::chat_key::FINGERPRINT_SCOPE
+                | crate::chat_tools::SCOPE
+                | crate::chat_tools::kept::SCOPE
         )
     {
         for _ in 0..8 {
@@ -182,6 +184,8 @@ pub(crate) async fn state_delete(
                 | crate::todo::SCOPE
                 | crate::chat_key::SCOPE
                 | crate::chat_key::FINGERPRINT_SCOPE
+                | crate::chat_tools::SCOPE
+                | crate::chat_tools::kept::SCOPE
         )
     {
         return state_set(iii, scope, key, Value::Null, timeout_ms).await;
@@ -1018,7 +1022,7 @@ fn is_unregistered_accessor(error: &HarnessError) -> bool {
 /// Every scope the private namespace claims, and so every scope the
 /// `harness::state::*` accessors serve: one list, so the claim and the
 /// routing ([`is_binding_scope`]) cannot drift apart.
-const PRIVATE_SCOPES: [&str; 13] = [
+const PRIVATE_SCOPES: [&str; 15] = [
     crate::ask_store::SCOPE,
     IDEM_SCOPE,
     BINDING_SCOPE,
@@ -1039,6 +1043,10 @@ const PRIVATE_SCOPES: [&str; 13] = [
     // A public write could point a key at another chat.
     crate::chat_key::SCOPE,
     crate::chat_key::FINGERPRINT_SCOPE,
+    // A public write could release a held call past the approval gate.
+    crate::chat_tools::SCOPE,
+    // A public write could widen what a chat may do.
+    crate::chat_tools::kept::SCOPE,
 ];
 
 fn is_binding_scope(scope: &str) -> bool {
@@ -1917,6 +1925,8 @@ mod tests {
             crate::todo::SCOPE,
             crate::chat_key::SCOPE,
             crate::chat_key::FINGERPRINT_SCOPE,
+            crate::chat_tools::SCOPE,
+            crate::chat_tools::kept::SCOPE,
         ] {
             assert!(
                 is_binding_scope(scope),

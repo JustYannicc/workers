@@ -6,7 +6,7 @@ use crate::call::ResultData;
 use crate::child_report::{Mode, Report};
 use crate::functions::ext_turn::tests::Stack;
 use crate::functions::ext_turn::{ExtTurnRecord, ReportKind, ReportStatus, TurnReportRequest};
-use crate::types::turn::TurnStatus;
+use crate::types::turn::{FunctionPolicy, TurnStatus};
 use serde_json::json;
 
 const REGISTRY: [&str; 4] = [
@@ -859,6 +859,30 @@ async fn a_chat_the_person_started_is_never_taken_over() {
         "{message}"
     );
     assert_eq!(stack.calls("cc::harness::turn").len(), 1);
+}
+
+// Prevents: a sub-agent in another harness calling more of iii than its
+// parent could, or running the control plane.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_child_may_call_what_its_parent_could_without_the_control_plane() {
+    for allow in [Some(vec!["web::*".to_string()]), None] {
+        let stack = stack().await;
+        let mut parent = parent("/work");
+        parent.options.functions = allow.clone().map(|allow| FunctionPolicy {
+            allow,
+            ..Default::default()
+        });
+        let args = task(json!({}));
+        let spawned = crate::subagent::spawn_from_turn(&stack.deps, &parent, "c", &args, true);
+        started(spawned.await);
+        let given = stack.record("s-new").await.functions.unwrap();
+        let policy = crate::policy::CompiledPolicy::from(Some(&given));
+        assert_eq!(policy.allows("web::fetch"), allow.is_some());
+        assert!(!policy.allows("shell::exec"));
+        assert!(!policy.allows("harness::spawn"));
+        let sent = &stack.calls("cc::harness::turn")[0];
+        assert!(sent.get("functions").is_none(), "{sent}");
+    }
 }
 
 // Prevents: an agent's message answering its sub-agent's permission card

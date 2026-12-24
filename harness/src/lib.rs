@@ -19,6 +19,7 @@ pub mod bindings;
 pub mod budget;
 pub mod call;
 pub mod chat_key;
+pub mod chat_tools;
 pub mod child_report;
 pub mod clients;
 pub mod compaction;

@@ -3450,7 +3450,7 @@ async fn finish_step(
 
 /// Answer one in-turn `harness::set-description` for the turn's own session:
 /// read the conversation, decide, and write with one `session::patch-meta`.
-async fn set_description_result(
+pub(crate) async fn set_description_result(
     session: &SessionClient,
     session_id: &str,
     args: &Value,
@@ -3543,7 +3543,7 @@ async fn agent_extend_result(
 /// an unseeded snapshot, a failed lookup or any other answer lets the call go
 /// on as before, and so does an id another namespace registers (the engine's
 /// own miss names where it is). The harness's own controls are never judged.
-async fn unregistered_refusal(
+pub(crate) async fn unregistered_refusal(
     deps: &Deps,
     engine: &crate::clients::EngineClient,
     policy: &CompiledPolicy,

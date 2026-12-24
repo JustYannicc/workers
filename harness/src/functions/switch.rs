@@ -370,6 +370,7 @@ pub async fn handle(deps: &Deps, req: SwitchRequest) -> Result<SwitchResponse, H
     // The old harness's key ends here; none is taken until the chat has moved.
     let cleared = async {
         let key = crate::chat_key::end(deps, id).await?;
+        crate::chat_tools::kept::keep_chat(deps, id).await?;
         super::ext_turn::forget(deps, id).await.map(|()| key)
     };
     let _key = cleared.await.map_err(|error| {

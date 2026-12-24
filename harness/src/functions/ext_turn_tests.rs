@@ -5,6 +5,7 @@ use crate::config::WorkerConfig;
 use crate::functions::send::handle;
 use crate::functions::status::StatusRequest;
 use crate::functions::stop::StopRequest;
+use crate::hooks::HookPoint;
 use futures_util::{SinkExt, StreamExt};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
@@ -80,6 +81,19 @@ pub(crate) struct Data {
     /// The connected workers `engine::workers::info` knows, by name: the
     /// connection's id and the functions it registered.
     pub(crate) workers: BTreeMap<String, (String, Vec<String>)>,
+    /// What other functions answer, one after the other; the last one stays.
+    /// [`NO_REPLY`] leaves the call without an answer.
+    pub(crate) answers: BTreeMap<String, Vec<Value>>,
+    /// The metadata each call came with, in the order of `calls`.
+    pub(crate) metadata_of_calls: Vec<Value>,
+    /// The replies still owed to calls that got [`NO_REPLY`].
+    unanswered: Vec<Value>,
+    /// So many state calls for foreign chats' calls, from the next
+    /// compare-and-set on, do their work and answer an error.
+    pub(crate) lost_answers: usize,
+    /// The same, but they do nothing. These come first.
+    pub(crate) state_down: usize,
+    losing: bool,
 }
 
 /// What the mock engine's `rpc` answers to leave a call without a reply.
@@ -104,6 +118,31 @@ impl Data {
         let scope = p["scope"].as_str().unwrap_or_default();
         let key = p["key"].as_str().unwrap_or_default();
         let session = p["session_id"].as_str().unwrap_or_default();
+        let cas = function == "harness::state::compare-and-set";
+        if self.lost_answers + self.state_down > 0
+            && (cas || self.losing)
+            && p["scope"] == crate::chat_tools::SCOPE
+        {
+            if self.state_down > 0 {
+                self.state_down -= 1;
+            } else {
+                let left = std::mem::take(&mut self.lost_answers) - 1;
+                let _ = self.rpc(function, p, action);
+                self.lost_answers = left;
+            }
+            self.losing = self.lost_answers + self.state_down > 0;
+            return Err("the answer was lost".into());
+        }
+        if let Some(answers) = self.answers.get_mut(function) {
+            let answer = match answers.len() {
+                1 => answers[0].clone(),
+                _ => answers.remove(0),
+            };
+            return match answer == NO_REPLY {
+                true => Err(NO_REPLY.into()),
+                false => Ok(answer),
+            };
+        }
         match function {
             f if f
                 .strip_suffix("::harness::describe")
@@ -338,6 +377,8 @@ impl Data {
 pub(crate) struct Stack {
     pub(crate) deps: Deps,
     pub(crate) data: Arc<Mutex<Data>>,
+    /// Replies that come late ([`Stack::answer_late`]).
+    late: tokio::sync::mpsc::UnboundedSender<Value>,
     server: tokio::task::JoinHandle<()>,
 }
 impl Drop for Stack {
@@ -359,12 +400,23 @@ pub(crate) const SWITCH_REGISTRY: [&str; 9] = [
 ];
 impl Stack {
     pub(crate) async fn new() -> Self {
-        Self::observed(false).await
+        Self::observed(Vec::new()).await
     }
     /// A stack whose engine runs approval-gate: `approval::gate` observes
-    /// the pre-call hook (nothing invokes it here).
+    /// the pre-call hook. [`Data::answers`] says what it answers.
     pub(crate) async fn with_approval_gate() -> Self {
-        let stack = Self::observed(true).await;
+        Self::with_hooks(&[(HookPoint::PreCall, crate::hooks::APPROVAL_GATE_ID)]).await
+    }
+    /// A stack whose engine has these hook observers, the gate among them.
+    pub(crate) async fn with_hooks(hooks: &[(HookPoint, &str)]) -> Self {
+        let observer = |(point, target): &(HookPoint, &str)| {
+            (*point, json!({ "id": target, "target": target }))
+        };
+        Self::with_observers(hooks.iter().map(observer).collect()).await
+    }
+    /// [`Self::with_hooks`], each observer as the engine announces it.
+    pub(crate) async fn with_observers(hooks: Vec<(HookPoint, Value)>) -> Self {
+        let stack = Self::observed(hooks).await;
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             while !stack.deps.hooks.approval_gate_bound() {
                 tokio::time::sleep(std::time::Duration::from_millis(5)).await;
@@ -374,19 +426,30 @@ impl Stack {
         .expect("the approval gate observes the pre-call hook");
         stack
     }
-    async fn observed(approval_gate: bool) -> Self {
+    async fn observed(hooks: Vec<(HookPoint, Value)>) -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}", listener.local_addr().unwrap());
         let data = Arc::new(Mutex::new(Data::default()));
         let shared = data.clone();
         let (ready, wait) = tokio::sync::oneshot::channel();
+        let (late, mut answered_late) = tokio::sync::mpsc::unbounded_channel::<Value>();
         let server = tokio::spawn(async move {
             let (tcp, _) = listener.accept().await.unwrap();
             let mut socket = tokio_tungstenite::accept_async(tcp).await.unwrap();
             socket.send(tokio_tungstenite::tungstenite::Message::Text(json!({"type":"workerregistered","worker_id":"ext-turn-offline","features":["observe.v1","observe.v2","local-dispatch.v1"]}).to_string().into())).await.unwrap();
             let _ = ready.send(());
             let mut revision = 0_u64;
-            while let Some(Ok(frame)) = socket.next().await {
+            loop {
+                let frame = tokio::select! {
+                    Some(reply) = answered_late.recv() => {
+                        let reply = reply.to_string().into();
+                        let reply = tokio_tungstenite::tungstenite::Message::Text(reply);
+                        let _ = socket.send(reply).await;
+                        continue;
+                    }
+                    frame = socket.next() => frame,
+                };
+                let Some(Ok(frame)) = frame else { break };
                 let Ok(text) = frame.to_text() else { continue };
                 let Ok(request) = serde_json::from_str::<Value>(text) else {
                     continue;
@@ -397,27 +460,28 @@ impl Stack {
                     // reach this mock.
                     let settled = request["id"] == crate::events::ON_ASK_SETTLED_FN
                         || request["id"] == crate::events::ON_TURN_COMPLETED_FN;
-                    let gate = approval_gate
-                        && request["id"] == crate::hooks::HookPoint::PreCall.function_id();
                     let observers = if settled {
                         json!([{"id":"settled","target":"test::settled"}])
-                    } else if gate {
-                        json!([{"id":"gate","target":crate::hooks::APPROVAL_GATE_ID}])
                     } else {
-                        json!([])
+                        hooks
+                            .iter()
+                            .filter(|(point, _)| request["id"] == point.function_id())
+                            .map(|(_, observer)| observer.clone())
+                            .collect()
                     };
                     json!({"type":"functionregistered","id":request["id"],"namespace":"default","revision":revision,"local_dispatch":!settled,"observers":observers})
                 } else if request["type"] == "invokefunction" {
                     let function = request["function_id"].as_str().unwrap();
-                    let result =
-                        shared
-                            .lock()
-                            .unwrap()
-                            .rpc(function, &request["data"], &request["action"]);
+                    let result = {
+                        let mut data = shared.lock().unwrap();
+                        data.metadata_of_calls.push(request["metadata"].clone());
+                        data.rpc(function, &request["data"], &request["action"])
+                    };
+                    let mut reply = json!({"type":"invocationresult","invocation_id":request["invocation_id"],"function_id":function});
                     if matches!(&result, Err(error) if error == NO_REPLY) {
+                        shared.lock().unwrap().unanswered.push(reply);
                         continue;
                     }
-                    let mut reply = json!({"type":"invocationresult","invocation_id":request["invocation_id"],"function_id":function});
                     match result {
                         Ok(value) => reply["result"] = value,
                         Err(error) => {
@@ -460,7 +524,20 @@ impl Stack {
             crate::events::TurnEvents::register(&iii),
             crate::hooks::HookRegistry::register(&iii),
         );
-        Self { deps, data, server }
+        Self {
+            deps,
+            data,
+            late,
+            server,
+        }
+    }
+    /// Answer the calls of `function` that got [`NO_REPLY`].
+    pub(crate) fn answer_late(&self, function: &str, answer: Value) {
+        let owed = std::mem::take(&mut self.data.lock().unwrap().unanswered);
+        for mut reply in owed.into_iter().filter(|r| r["function_id"] == function) {
+            reply["result"] = answer.clone();
+            self.late.send(reply).unwrap();
+        }
     }
     /// `acp-fake`'s functions in the registry snapshot routing reads.
     pub(crate) async fn with_fake_worker(self) -> Self {
@@ -1048,6 +1125,8 @@ async fn a_send_to_a_session_whose_worker_is_gone_is_unavailable() {
         parent_session_id: None,
         user_entry_id: None,
         ended_at: None,
+        functions: None,
+        held: false,
     };
     assert!(
         swap_record(&stack.deps, None, Some(&finished))
@@ -1182,6 +1261,8 @@ fn the_foreign_context_meter_never_goes_below_zero() {
         parent_session_id: None,
         user_entry_id: None,
         ended_at: None,
+        functions: None,
+        held: false,
     };
     let snapshot = foreign_snapshot(&record).unwrap();
     assert_eq!(
@@ -2007,6 +2088,8 @@ fn running(turn_id: &str) -> ExtTurnRecord {
         parent_session_id: None,
         user_entry_id: None,
         ended_at: None,
+        functions: None,
+        held: false,
     }
 }
 

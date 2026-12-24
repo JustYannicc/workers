@@ -123,6 +123,9 @@ pub async fn evaluate(deps: &Deps, binding: &Binding, event: Value) -> Result<Va
                 false,
             ));
         }
+        if let Err(e) = crate::chat_key::check_gate(deps, &binding.owner.session_id).await {
+            return Err(Skip::new("condition-approval", e.to_string(), false));
+        }
         let timeout_ms = deps.cfg().await.dispatch_timeout_ms;
         let raw = deps
             .iii

@@ -297,6 +297,7 @@ fn register_with_metadata_meta<Req, Resp, F, Fut>(
 pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     crate::child_report::register(iii, deps);
     crate::chat_key::register_functions(iii, deps);
+    crate::chat_tools::register_functions(iii, deps);
     register_internal(
         iii,
         deps,
@@ -1021,6 +1022,10 @@ mod tests {
             crate::chat_key::REGISTER_ID,
             crate::chat_key::REVOKE_ID,
             crate::chat_key::CHECK_ID,
+            crate::chat_tools::SEARCH_ID,
+            crate::chat_tools::DESCRIBE_ID,
+            crate::chat_tools::CALL_ID,
+            crate::chat_tools::RESULT_ID,
         ] {
             assert_eq!(
                 seen.get(id),

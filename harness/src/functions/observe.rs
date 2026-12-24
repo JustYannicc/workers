@@ -356,6 +356,7 @@ pub async fn direct_observe(
             model: "",
             provider: None,
             functions: cfg.default_functions.as_ref(),
+            delegated: false,
         },
     };
     let policy = CompiledPolicy::from(caller.functions);
@@ -379,6 +380,8 @@ pub struct CallerModel<'a> {
     pub model: &'a str,
     pub provider: Option<&'a str>,
     pub functions: Option<&'a crate::types::turn::FunctionPolicy>,
+    /// A sub-agent that another harness runs: it has no iii turn to say so.
+    pub delegated: bool,
 }
 
 impl<'a> CallerModel<'a> {
@@ -387,6 +390,7 @@ impl<'a> CallerModel<'a> {
             model: &options.model,
             provider: options.provider.as_deref(),
             functions: options.functions.as_ref(),
+            delegated: false,
         }
     }
 }
@@ -410,7 +414,7 @@ pub async fn invoke(
     caller_holds_session_lock: bool,
     caller: Option<CallerModel<'_>>,
 ) -> ResultData {
-    if agent_call_forbidden(function_id) || is_harness_event(function_id) {
+    if closed_to_agents(function_id) {
         return call::denied_result(function_id);
     }
     // Every dispatch below is made for this session and says so.
@@ -565,6 +569,11 @@ fn is_harness_event(function_id: &str) -> bool {
             .is_some_and(|segment| segment.starts_with("on-"))
 }
 
+/// Whether [`invoke`] refuses `function_id` whatever the policy says.
+pub(crate) fn closed_to_agents(function_id: &str) -> bool {
+    agent_call_forbidden(function_id) || is_harness_event(function_id)
+}
+
 /// Agent calls carry the harness worker's authority. Private state accessors
 /// do not check their caller, so neither those nor credential-management RPCs
 /// may be reached by agents, even with `allow = ["*"]`. Namespace claims are
@@ -617,6 +626,8 @@ fn agent_call_forbidden(function_id: &str) -> bool {
             "harness::state::",
             // The key that ties another harness's agent to its chat.
             "harness::chat-key::",
+            // What that key opens: an iii agent has its own way to call.
+            "harness::tools::",
             "provider::openai-codex::login::",
             "provider::openai-codex::auth::",
             "provider-openai-codex::state::",
@@ -1149,9 +1160,10 @@ async fn handle(
     // Leafness is lineage, not a policy shape: a root under a narrow
     // allow-list cannot spawn either, and must keep both binding shapes.
     let turn = crate::state::get_turn(&deps.iii, session_id, cfg.session_timeout_ms).await?;
-    let has_parent = turn
-        .as_ref()
-        .is_some_and(|r| r.parent.is_some() || r.display_parent_session_id.is_some());
+    let has_parent = caller.is_some_and(|c| c.delegated)
+        || turn
+            .as_ref()
+            .is_some_and(|r| r.parent.is_some() || r.display_parent_session_id.is_some());
     reject_leaf_control_plane(
         policy,
         has_parent,
@@ -3239,6 +3251,8 @@ pub(crate) mod tests {
         crate::chat_key::REGISTER_ID,
         crate::chat_key::REVOKE_ID,
         crate::chat_key::CHECK_ID,
+        crate::chat_tools::CALL_ID,
+        crate::chat_tools::RESULT_ID,
         "provider::openai-codex::login::start",
         "provider::openai-codex::login::poll",
         "provider::openai-codex::login::cancel",

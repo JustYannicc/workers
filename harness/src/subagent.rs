@@ -287,6 +287,14 @@ fn child_functions(
     }
 }
 
+/// What a sub-agent in another harness may call of iii: what a leaf of
+/// `parent` could, so nothing when the parent can call nothing.
+pub(crate) fn leaf_functions(cfg: &WorkerConfig, parent: &TurnRecord) -> FunctionPolicy {
+    child_functions(cfg, Some(parent), None, false)
+        .policy
+        .unwrap_or_default()
+}
+
 /// A child's dispatch policy plus the ids [`child_functions`] injected into
 /// it. The injected ids are grants, not tools: `TurnRecord::dispatch_only_functions`
 /// keeps them out of the native toolset (INT-015/INT-020 pin that toolset to

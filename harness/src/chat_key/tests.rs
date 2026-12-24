@@ -10,7 +10,7 @@ pub(crate) fn digest(c: char) -> String {
     c.to_string().repeat(64)
 }
 
-fn connection(id: &str, name: &str) -> RelayCaller {
+pub(crate) fn connection(id: &str, name: &str) -> RelayCaller {
     RelayCaller {
         worker_id: Some(id.into()),
         worker_name: Some(name.into()),
@@ -65,7 +65,7 @@ pub(crate) async fn chat_with_key(stack: &Stack, digest: &str) -> String {
     turn
 }
 
-async fn set_key(
+pub(crate) async fn set_key(
     stack: &Stack,
     session_id: &str,
     digest: &str,

@@ -93,6 +93,10 @@ pub struct HookChainOutcome {
     /// on-post-call: the working directory a scoped target moved the session to.
     #[serde(skip)]
     pub(crate) fs_scope_root: Option<String>,
+    /// on-pre-call, resumed after a holder: that hook was not in the chain, so
+    /// none ran.
+    #[serde(skip)]
+    pub(crate) holder_missing: bool,
     /// on-post-turn deny: the corrective prompt, from the validator's
     /// `retry_prompt`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -388,6 +392,34 @@ impl HookRegistry {
         description: Option<&str>,
         resume_after: Option<&str>,
     ) -> PreCallOutcome {
+        self.resume_pre_call(
+            record,
+            step,
+            call_id,
+            function_id,
+            namespace,
+            arguments,
+            description,
+            resume_after,
+        )
+        .await
+        .0
+    }
+
+    /// [`Self::run_pre_call`], and whether the chain was to resume after a
+    /// hook that is not in it any more: then no hook was asked.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn resume_pre_call(
+        &self,
+        record: &TurnRecord,
+        step: u64,
+        call_id: &str,
+        function_id: &str,
+        namespace: &str,
+        arguments: &Value,
+        description: Option<&str>,
+        resume_after: Option<&str>,
+    ) -> (PreCallOutcome, bool) {
         let mut input = self.call_hook_input(
             HookPoint::PreCall,
             record,
@@ -402,12 +434,14 @@ impl HookRegistry {
             input[RESUME_AFTER] = Value::String(holder.to_string());
         }
         let Some(outcome) = self.call_point(HookPoint::PreCall, input).await else {
-            return PreCallOutcome::Continue {
+            let unasked = PreCallOutcome::Continue {
                 arguments: arguments.clone(),
                 annotations: Map::new(),
             };
+            return (unasked, resume_after.is_some());
         };
-        match outcome.decision {
+        let holder_missing = outcome.holder_missing;
+        let outcome = match outcome.decision {
             ChainDecision::Deny => PreCallOutcome::Deny(
                 outcome
                     .reason
@@ -422,7 +456,8 @@ impl HookRegistry {
                 arguments: outcome.arguments.unwrap_or_else(|| arguments.clone()),
                 annotations: outcome.annotations,
             },
-        }
+        };
+        (outcome, holder_missing)
     }
 
     /// `post_call`: rewrite result content / details / is_error (redaction,
@@ -1023,6 +1058,11 @@ async fn chain_pre_call(
     let (namespace, function_id) = called(&input);
     let mut args = input["call"]["arguments"].clone();
     let mut annotations = Map::new();
+    let holder_missing = resume_after.is_some_and(|holder| {
+        !bindings
+            .iter()
+            .any(|b| b.target == holder && functions_match(b, &namespace, &function_id))
+    });
     for binding in chain_slice(bindings, &namespace, &function_id, resume_after) {
         input["call"]["arguments"] = args.clone();
         match invoke(invoker, &binding, input.clone()).await {
@@ -1053,6 +1093,7 @@ async fn chain_pre_call(
     HookChainOutcome {
         arguments: Some(args),
         annotations,
+        holder_missing,
         ..HookChainOutcome::default()
     }
 }

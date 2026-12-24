@@ -1,0 +1,85 @@
+{
+  "function_id": "harness::tools::search",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "key_digest": {
+        "default": null,
+        "description": "Only from the worker that serves the MCP endpoint.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "limit": {
+        "default": null,
+        "description": "Default 20, at most 50.",
+        "format": "uint",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "query": {
+        "description": "Words to look for. Empty: the names of the connected MCP servers.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "query"
+    ],
+    "title": "SearchRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "FoundFunction": {
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "function_id": {
+            "type": "string"
+          },
+          "namespace": {
+            "description": "Pass it to `call` too. Absent: a call without one reaches it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "description",
+          "function_id"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "functions": {
+        "items": {
+          "$ref": "#/definitions/FoundFunction"
+        },
+        "type": "array"
+      },
+      "servers": {
+        "description": "Only for an empty query: the MCP servers this chat may use, by name.",
+        "items": {
+          "type": "string"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "functions"
+    ],
+    "title": "SearchResponse",
+    "type": "object"
+  }
+}
