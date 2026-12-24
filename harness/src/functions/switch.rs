@@ -22,6 +22,7 @@ use crate::functions::harnesses::{
     registered, session_harness, turn_registered,
 };
 use crate::handover;
+use crate::standing_approvals::{self, Standing};
 use crate::types::message::AgentMessage;
 use crate::types::turn::TurnStatus;
 
@@ -90,7 +91,7 @@ fn refused(
 
 /// Whether the call failed because nobody registers the function any more.
 /// Only the outer code counts: a worker quotes the errors of its own calls.
-fn is_gone(error: &str) -> bool {
+pub(crate) fn is_gone(error: &str) -> bool {
     error.starts_with("remote error (function_not_found)")
 }
 
@@ -442,8 +443,35 @@ pub async fn handle(deps: &Deps, req: SwitchRequest) -> Result<SwitchResponse, H
             "session-manager does not register session::set-harness; update it to switch a chat's harness".into(),
         ));
     }
+    // Asked before anything is let go: a chat whose approvals cannot end stays.
+    if let Err(standing) = standing_approvals::check(deps, id).await {
+        let (reason, message) = match standing {
+            Standing::GateTooOld => (
+                "approvals_outdated_gate",
+                format!(
+                    "What you always allowed in this chat was allowed to {from_name} and ends when the chat goes to {to_name}, but this engine's approval-gate worker is too old to end it. Update approval-gate, or remove these approvals by hand, then switch."
+                ),
+            ),
+            Standing::GateStopped => (
+                "approvals_unread",
+                format!(
+                    "The approval-gate worker isn't running, so what you always allowed in this chat can't end, as it does when the chat goes to {to_name}. Start approval-gate, then switch."
+                ),
+            ),
+            Standing::Unread(detail) => {
+                tracing::warn!(session_id = id, %detail, "harness switch: the chat's standing approvals were not read");
+                (
+                    "approvals_unread",
+                    format!(
+                        "The approval gate did not say what you always allowed in this chat, which ends when the chat goes to {to_name}. Try again in a moment."
+                    ),
+                )
+            }
+        };
+        return Err(refuse(reason, message));
+    }
     let old_agent = handover::old_agent(deps, from_name, last_turn.as_ref(), &stored.metadata);
-    let planned = handover::planned(&from, to, old_agent, to_name);
+    let mut planned = handover::planned(&from, to, old_agent, to_name);
     let release = format!("{from}{RELEASE_SUFFIX}");
     let worker_gone = || {
         let message = format!(
@@ -521,6 +549,25 @@ pub async fn handle(deps: &Deps, req: SwitchRequest) -> Result<SwitchResponse, H
             )));
         }
     };
+    // Before the chat moves: a failure leaves it with the agent they were
+    // given to.
+    let ended = standing_approvals::end(deps, id).await;
+    if let Some(detail) = ended.failed {
+        handover::undo(deps, id, replaced).await;
+        let why = if ended.any {
+            format!("only a part of what you always allowed in this chat has ended ({detail})")
+        } else {
+            format!("what you always allowed in this chat could not be ended ({detail})")
+        };
+        handover::not_moved(deps, id, planned, &capitalized(&why), true).await;
+        return Err(HarnessError::Dependency(format!(
+            "The switch to {to_name} did not finish: {why}. {tail}"
+        )));
+    }
+    planned.approvals_ended = ended.any;
+    if ended.any {
+        handover::approvals_ended(deps, id).await;
+    }
     if let Err(error) = session.set_harness(id, to, &CLEARED_META_KEYS).await {
         // The answer may be all that was lost. Without this one either, nobody
         // can say where the chat is.
@@ -554,7 +601,7 @@ pub async fn handle(deps: &Deps, req: SwitchRequest) -> Result<SwitchResponse, H
             )));
         }
     }
-    handover::moved(deps, id, replaced).await;
+    handover::moved(deps, id, replaced, ended.any).await;
 
     Ok(SwitchResponse {
         session_id: req.session_id.clone(),

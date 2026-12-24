@@ -2702,6 +2702,10 @@ Under the lock, `switch_refused { reason, session_id, from, to }`:
   true` nothing was touched: neither the harness nor the worker that ran the
   chat's last turn is registered, and `anyway: true` moves the chat without it.
   A worker that runs is always asked, and its refusal stands.
+- `approvals_unread`: the approval gate did not say whether the person allowed
+  something for good in the chat, or it is not running and its record of the
+  chat holds something or cannot be read: start it first; `approvals_outdated_gate`: they did, and the
+  gate has no `approval::clear-grants` to end it.
 
 Other failures are not refusals and carry no `extra`:
 `harness/invalid_request` (no such chat, or it is being deleted),
@@ -2710,10 +2714,19 @@ Other failures are not refusals and carry no `extra`:
 harness could not clear its record of the chat's last turn, or store the
 move). A client shows their text as is.
 
+What the person allowed for good in the chat was allowed to the agent that has
+it, and ends with it: the gate's "approve always" grants and the auto-mode
+entries they added (`approval::clear-grants`), and the folders they let the chat
+reach (`harness::filesystem::grant`). The chat's permission mode and its own
+folder stay. They end before the chat moves; when that fails, the chat stays
+with the old agent (`harness/dependency`). On an engine without an approval
+gate, and without a record of one for the chat (state scope
+`approval_settings`), only the folders end.
+
 Then, in order: `<namespace>::harness::release` (15 s; skipped for a worker
 that runs but registers none for the harness, as for an agent removed from its
-settings), forget the turn
-record, store the move, `session::set-harness` with
+settings), forget the turn record, store the move, end the standing approvals,
+`session::set-harness` with
 `unset: ["model","thinking_level","speed","account_in_use"]` (the old
 harness's agent ran on that account), the session's
 `metadata.earlier_harnesses`, the chat's line. A crash between steps leaves a
@@ -2753,6 +2766,8 @@ Each move is one transcript entry, a `role: "custom"` message of type
   `account` when its family has several.
 - `harness::handoff::render` with `earlier.before_entry_id` answers the text
   the new agent got.
+- `approvals_ended: true`: the person had allowed something for good in the
+  chat, and it ended.
 
 A move that failed after the old agent was asked to let go, and left the chat
 where it was, is an entry of its own type, `harness_switch_failed`, with the

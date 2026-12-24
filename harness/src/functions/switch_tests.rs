@@ -1321,3 +1321,211 @@ async fn the_earlier_part_of_an_entry_the_chat_never_had_is_an_error() {
     assert_eq!(error.code(), "harness/invalid_request");
     assert!(error.to_string().contains("e_elsewhere"), "{error}");
 }
+
+/// The gate's settings of a chat in which the person approved one function.
+fn approved_always() -> Value {
+    json!({"mode": "manual", "always_allow": [], "mode_set_at": 1, "approved_always":
+        [{"function_id": "shell::run", "granted_at": 1, "granted_by": "user_click"}]})
+}
+async fn switch_stack_with_gate(clears: bool) -> Stack {
+    let mut ids = SWITCH_REGISTRY.to_vec();
+    ids.push("approval::get-settings");
+    if clears {
+        ids.push("approval::clear-grants");
+    }
+    let stack = switch_stack().await.with_registry(&ids).await;
+    finished_turn(&stack).await;
+    stack
+}
+async fn folders(stack: &Stack) -> Vec<String> {
+    crate::filesystem_grants::roots(&stack.deps.iii, "s1", 1000)
+        .await
+        .unwrap()
+}
+
+// Prevents: approvals that outlast the agent they were given to, and a chat
+// that loses its permission mode or its folder with them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn standing_approvals_end_before_the_chat_moves() {
+    let stack = switch_stack_with_gate(true).await;
+    {
+        let mut data = stack.data.lock().unwrap();
+        data.approvals = approved_always();
+        data.metadata = json!({"fs_scope": {"root": "/work"}});
+    }
+    crate::filesystem_grants::grant(&stack.deps.iii, "s1", "/other".into(), 1000)
+        .await
+        .unwrap();
+    handle(&stack.deps, req("acp-two")).await.unwrap();
+    assert!(folders(&stack).await.is_empty());
+    {
+        let data = stack.data.lock().unwrap();
+        assert_eq!(data.approvals["approved_always"], json!([]));
+        assert_eq!(data.approvals["mode"], "manual");
+        assert_eq!(data.metadata["fs_scope"]["root"], "/work");
+        let at = |id: &str| data.calls.iter().position(|(f, _)| f == id).unwrap();
+        assert!(at("acp-fake::harness::release") < at("approval::clear-grants"));
+        assert!(at("approval::clear-grants") < at("session::set-harness"));
+        assert!(
+            !data
+                .calls
+                .iter()
+                .any(|(f, _)| f == "approval::clear-settings" || f == "approval::set-mode")
+        );
+    }
+    let line = moved_line(&stack);
+    assert_eq!(line["approvals_ended"], true);
+    assert_eq!(
+        line["message"],
+        "Handing over from Fake to Two. What you had always allowed Fake in this chat has ended."
+    );
+}
+
+// Prevents: a chat with nothing to end held back by a gate too old to end it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_without_standing_approvals_never_asks_to_end_them() {
+    let stack = switch_stack_with_gate(false).await;
+    stack.data.lock().unwrap().approvals = json!({"mode": "auto", "approved_always": [],
+        "always_allow": [{"function_id": "state::get", "granted_at": 0, "granted_by": "seed"}]});
+    handle(&stack.deps, req("acp-two")).await.unwrap();
+    assert!(stack.calls("approval::clear-grants").is_empty());
+    assert!(moved_line(&stack)["approvals_ended"].is_null());
+}
+
+// Prevents: a chat let go although its approvals cannot end.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_gate_that_cannot_end_the_approvals_keeps_the_chat_where_it_is() {
+    let stack = switch_stack_with_gate(false).await;
+    stack.data.lock().unwrap().approvals = approved_always();
+    assert_eq!(
+        refusal(&stack, "acp-two").await,
+        refused(
+            "approvals_outdated_gate",
+            "What you always allowed in this chat was allowed to Fake and ends when the chat goes to Two, but this engine's approval-gate worker is too old to end it. Update approval-gate, or remove these approvals by hand, then switch."
+        )
+    );
+    untouched(&stack);
+    stack.data.lock().unwrap().approvals = json!("down");
+    assert_eq!(
+        refusal(&stack, "acp-two").await,
+        refused(
+            "approvals_unread",
+            "The approval gate did not say what you always allowed in this chat, which ends when the chat goes to Two. Try again in a moment."
+        )
+    );
+    untouched(&stack);
+}
+
+// Prevents: a gate that is only stopped taken for none, whose approvals would
+// count again once it is back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stopped_gate_is_asked_through_its_record_of_the_chat() {
+    let seeded = json!({"mode": "auto", "approved_always": [], "mode_set_at": 1, "always_allow":
+        [{"function_id": "state::get", "granted_at": 0, "granted_by": "seed"}]});
+    let stack = switch_stack().await;
+    finished_turn(&stack).await;
+    let key = ("approval_settings".to_string(), "s1".to_string());
+    let record = |value: Value| {
+        let mut data = stack.data.lock().unwrap();
+        data.state.insert(key.clone(), value);
+    };
+    for held in [
+        approved_always(),
+        json!("not settings"),
+        json!({"mode": "auto", "always_allow": "?"}),
+    ] {
+        record(held.clone());
+        assert_eq!(
+            refusal(&stack, "acp-two").await,
+            refused(
+                "approvals_unread",
+                "The approval-gate worker isn't running, so what you always allowed in this chat can't end, as it does when the chat goes to Two. Start approval-gate, then switch."
+            ),
+            "{held}"
+        );
+        untouched(&stack);
+        assert_eq!(stack.data.lock().unwrap().state[&key], held, "read only");
+    }
+    record(seeded.clone());
+    handle(&stack.deps, req("acp-two")).await.unwrap();
+    assert!(moved_line(&stack)["approvals_ended"].is_null());
+    assert_eq!(stack.data.lock().unwrap().state[&key], seeded, "read only");
+}
+
+// Prevents: approvals ended for nothing because the rest could not be read, a
+// lost answer taken for a failure, and a line that does not say what ended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_line_says_what_really_ended() {
+    let allowed = |stack: &Stack| stack.data.lock().unwrap().approvals["approved_always"].clone();
+    let stack_with_both = || async {
+        let stack = switch_stack_with_gate(true).await;
+        stack.data.lock().unwrap().approvals = approved_always();
+        crate::filesystem_grants::grant(&stack.deps.iii, "s1", "/other".into(), 1000)
+            .await
+            .unwrap();
+        stack
+    };
+    // The folders cannot be read: nothing ends.
+    let stack = stack_with_both().await;
+    stack.data.lock().unwrap().fail_folder_reads = true;
+    handle(&stack.deps, req("acp-two")).await.unwrap_err();
+    assert!(stack.calls("approval::clear-grants").is_empty());
+    assert_eq!(allowed(&stack), approved_always()["approved_always"]);
+    assert!(
+        failed_line(&stack)["reason"]
+            .as_str()
+            .unwrap()
+            .starts_with("What you always allowed in this chat could not be ended (")
+    );
+    assert_eq!(stored_move(&stack), Value::Null);
+    // The gate ended them, and the folders stay.
+    let stack = stack_with_both().await;
+    stack.data.lock().unwrap().fail_folder_purge = true;
+    handle(&stack.deps, req("acp-two")).await.unwrap_err();
+    assert_eq!(allowed(&stack), json!([]));
+    assert_eq!(folders(&stack).await, ["/other"]);
+    let line = failed_line(&stack);
+    assert!(
+        line["reason"]
+            .as_str()
+            .unwrap()
+            .starts_with("Only a part of what you always allowed in this chat has ended (")
+    );
+    assert!(line["approvals_ended"].is_null());
+    assert!(stack.calls("session::set-harness").is_empty());
+    // Only the gate's answer is lost.
+    let stack = stack_with_both().await;
+    stack.data.lock().unwrap().lose_clear_grants_answer = true;
+    handle(&stack.deps, req("acp-two")).await.unwrap();
+    assert_eq!(moved_line(&stack)["approvals_ended"], true);
+    assert!(folders(&stack).await.is_empty());
+    // Nobody could say whether the chat moved: its line comes with the next turn.
+    let stack = stack_with_both().await;
+    stack.data.lock().unwrap().lose_session_at_set_harness = true;
+    handle(&stack.deps, req("acp-two")).await.unwrap_err();
+    assert_eq!(failed_line(&stack)["approvals_ended"], true);
+    stack.data.lock().unwrap().fail_session_get = false;
+    start(&stack, "go on").await;
+    assert_eq!(moved_line(&stack)["approvals_ended"], true);
+}
+
+// Prevents: a chat that moves with its approvals because the gate stopped after
+// the old agent let go.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn approvals_that_do_not_end_keep_the_chat_with_the_agent_that_got_them() {
+    let stack = switch_stack_with_gate(true).await;
+    stack.data.lock().unwrap().approvals = approved_always();
+    stack.data.lock().unwrap().fail_clear_grants = true;
+    let error = handle(&stack.deps, req("acp-two")).await.unwrap_err();
+    assert_eq!(error.code(), "harness/dependency");
+    assert!(error.to_string().ends_with(RELEASED_TAIL), "{error}");
+    assert_eq!(stack.data.lock().unwrap().harness, json!("acp-fake"));
+    assert!(stack.calls("session::set-harness").is_empty());
+    let line = failed_line(&stack);
+    assert_eq!(line["now"], "acp-fake");
+    assert_eq!(
+        line["reason"],
+        "What you always allowed in this chat could not be ended (remote error (offline_denied): gate stopped)."
+    );
+    assert_eq!(stored_move(&stack), Value::Null);
+}

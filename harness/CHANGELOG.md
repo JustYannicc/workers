@@ -14,6 +14,10 @@
   `metadata.earlier_harnesses` lists the agents that had the chat.
   `harness::turn::report` takes `model` and `earlier` for it, and
   `harness::handoff::render` answers `messages` and `calls`.
+- **Standing approvals end when a chat goes to another agent.** What a person
+  always allowed in a chat, and the folders they let it reach, were given to the
+  agent that had it. The permission mode and the chat's folder stay. A chat with
+  such approvals needs an approval-gate with `approval::clear-grants`.
 - **A chat can leave an agent whose worker is gone.** `harness::switch` refused
   with `release_failed` and `worker_gone: true` can be repeated with
   `anyway: true`.

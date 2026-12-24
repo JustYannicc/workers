@@ -49,6 +49,16 @@ pub(crate) struct Data {
     /// What `*::harness::release` answers; unset, `{"status":"released"}`.
     pub(crate) release: Value,
     pub(crate) fail_release: bool,
+    /// What `approval::get-settings` answers as `settings`: unset, there is no
+    /// gate; `"down"`, it fails.
+    pub(crate) approvals: Value,
+    /// `approval::clear-grants` answers an error.
+    pub(crate) fail_clear_grants: bool,
+    /// `approval::clear-grants` ends them and answers an error.
+    pub(crate) lose_clear_grants_answer: bool,
+    /// A read or a removal of the chat's folder grants answers an error.
+    pub(crate) fail_folder_reads: bool,
+    pub(crate) fail_folder_purge: bool,
     /// Nobody registers `*::harness::release` any more.
     pub(crate) release_gone: bool,
     pub(crate) fail_set_harness: bool,
@@ -86,6 +96,7 @@ pub(crate) struct Data {
     pub(crate) stop_during: Option<(String, crate::locks::TurnCancels, String)>,
 }
 
+const FOLDER_GRANTS: &str = crate::filesystem_grants::FILESYSTEM_GRANTS_SCOPE;
 /// What the mock engine's `rpc` answers for a function nobody registers.
 const NOT_FOUND: &str = "__not_found__";
 /// What the mock engine's `rpc` answers to leave a call without a reply.
@@ -148,6 +159,12 @@ impl Data {
             ),
             "acp-two::harness::turn" => Ok(json!({"accepted":true})),
             "acp-two::harness::cancel" => Ok(json!({"cancelling":true})),
+            "state::get" if self.fail_folder_reads && scope == FOLDER_GRANTS => {
+                Err("state unavailable".into())
+            }
+            "state::delete" if self.fail_folder_purge && scope == FOLDER_GRANTS => {
+                Err("state unavailable".into())
+            }
             "state::get" | "harness::state::get" => Ok(self.get(scope, key)),
             "state::set" => {
                 self.state
@@ -290,6 +307,18 @@ impl Data {
                     entries.push(entry);
                 }
                 Ok(json!({"entry_id":id}))
+            }
+            "approval::get-settings" if self.approvals.is_null() => Err(NOT_FOUND.into()),
+            "approval::get-settings" if self.approvals == "down" => Err("gate timed out".into()),
+            "approval::get-settings" => Ok(json!({"settings": self.approvals, "source": "stored"})),
+            "approval::clear-grants" if self.fail_clear_grants => Err("gate stopped".into()),
+            "approval::clear-grants" => {
+                self.approvals["always_allow"] = json!([]);
+                self.approvals["approved_always"] = json!([]);
+                if self.lose_clear_grants_answer {
+                    return Err("invocation timed out".into());
+                }
+                Ok(json!({"settings": self.approvals}))
             }
             "session::update-message" if self.fail_append => Err("store unavailable".into()),
             "session::update-message" => {

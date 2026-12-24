@@ -79,6 +79,9 @@ pub(crate) struct Details {
     pub reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub earlier: Option<Earlier>,
+    /// The person had allowed something for good in the chat, and it ended.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub approvals_ended: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -137,6 +140,7 @@ pub(crate) fn planned(from: &str, to: &str, old_agent: Agent, new_name: &str) ->
         },
         reason: None,
         earlier: None,
+        approvals_ended: false,
     }
 }
 
@@ -215,12 +219,34 @@ pub(crate) async fn undo(deps: &Deps, session_id: &str, replaced: Replaced) {
     }
 }
 
+/// All the person had always allowed in the chat has ended: kept with the move
+/// at once, so a line that is written late says it too.
+pub(crate) async fn approvals_ended(deps: &Deps, session_id: &str) {
+    let noted = async {
+        let before = read(deps, session_id).await?;
+        let Some(mut row) = parse(session_id, &before) else {
+            return Ok(());
+        };
+        row.details.approvals_ended = true;
+        swap(deps, session_id, &before, json!(row)).await
+    };
+    if let Err(error) = noted.await {
+        tracing::warn!(session_id, %error, "handover: that the approvals ended is not noted");
+    }
+}
+
 /// The chat moved: write its line, and end the line of a move whose new agent
 /// never got the earlier part before the chat went on.
-pub(crate) async fn moved(deps: &Deps, session_id: &str, replaced: Replaced) {
+pub(crate) async fn moved(
+    deps: &Deps,
+    session_id: &str,
+    replaced: Replaced,
+    approvals_ended: bool,
+) {
     let Some(mut row) = load(deps, session_id).await else {
         return;
     };
+    row.details.approvals_ended = approvals_ended;
     // Only a move that brought the chat to where it left now: a row of one that
     // never happened, after a crash in between, is not told.
     if let Some(mut older) =
@@ -545,7 +571,7 @@ fn entry(custom_type: &str, details: &Details) -> CustomMessage {
 fn sentence(details: &Details, next: Next) -> String {
     let (old, new) = (called(&details.old_agent), called(&details.new_agent));
     let name = &details.new_agent.name;
-    match details.state {
+    let said = match details.state {
         State::HandingOver => format!("Handing over from {old} to {new}."),
         State::Done => format!(
             "Handed over from {old} to {new}.{}",
@@ -578,6 +604,12 @@ fn sentence(details: &Details, next: Next) -> String {
             };
             format!("Handing over from {old} to {new} failed: {reason}{stands}")
         }
+    };
+    if details.approvals_ended {
+        let old = &details.old_agent.name;
+        said + &format!(" What you had always allowed {old} in this chat has ended.")
+    } else {
+        said
     }
 }
 

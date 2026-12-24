@@ -101,6 +101,22 @@ fn a_failure_says_why_and_who_has_the_chat() {
     );
 }
 
+// Prevents: a person asked again for what they had always allowed, with nothing
+// that says why.
+#[test]
+fn ended_approvals_are_said_in_every_state() {
+    for state in [State::HandingOver, State::Done, State::Failed] {
+        let mut details = codex_to_two(state);
+        details.reason = Some("Two is signed out.".into());
+        let plain = sentence(&details, Next::Again);
+        details.approvals_ended = true;
+        assert_eq!(
+            sentence(&details, Next::Again),
+            format!("{plain} What you had always allowed Codex in this chat has ended.")
+        );
+    }
+}
+
 #[test]
 fn a_reason_is_one_short_line() {
     assert_eq!(
