@@ -1,6 +1,6 @@
 # iii's tools in every harness
 
-Status: contract, draft 2. Nothing here is built yet.
+Status: contract, draft 3. Nothing here is built yet.
 
 An agent that iii starts (Claude Code, Codex, any ACP agent) gets iii's
 functions as MCP tools, tied to its chat. Its calls pass the same function
@@ -117,10 +117,22 @@ that passes `caller_context` on.
   `harness::chat-key::check`. The prefix `iii_chat_` tells a chat's key from
   other keys.
 
-iii's own agent has a shell too, in `ide`. Its chats get a key the same way in a
-later step. The worker that runs the shell makes it, so that it never crosses the
-engine, and `register` then also takes the connection that registers
-`shell::exec`, for chats of the harness `iii` only.
+### iii's own agent (later step, not to be built yet)
+
+iii's own agent has a shell too, in `ide`. A key for its chats is made by the
+worker that runs the shell, so that it never crosses the engine.
+
+- **A chat has one shell namespace, kept by the harness:** the namespace whose
+  `shell::exec` serves it. Only the deployment's settings decide it, never an
+  agent or a function's argument.
+- **`register` takes the connection that registers `shell::exec` in exactly that
+  namespace,** for chats of the harness `iii` only. The function's name alone is
+  not enough: an engine may have two shells, one behind a wall and one not.
+- **Without a shell namespace a chat gets no key.** That is every chat today, so
+  a shell outside a wall makes none.
+- **Such a chat's shell and file calls run in that namespace only.** Today an
+  agent may name another namespace in a call; for these chats that is refused,
+  before the approval gate is asked.
 
 This is a wall only where the agent cannot reach the engine's open port. Without
 that, an agent with a shell can go around it, and no text may claim otherwise.
