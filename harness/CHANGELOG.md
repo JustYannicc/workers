@@ -4,6 +4,12 @@
 
 ### Added
 
+- **What a chat waits for, in one list.** `harness::waiting::list { session_id }`,
+  internal, names a chat's sub-agents, observers, timers and the cards that need
+  a person, and says whether the agent goes on by itself afterwards (`waiting`)
+  or the thing only runs along (`running`), so that every client shows the same.
+  `harness::waiting::stop { session_id, id }` ends one of them, and
+  `harness::on-waiting-changed` says when to read the list again.
 - **An agent may stop its own chat's servers.** `shell::servers::stop-own` hears
   from the call's metadata (`__harness_own_turn`) which chat's own turn calls it.
   Only the turn loop sets that, also for a call the person released.
