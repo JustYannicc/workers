@@ -11,7 +11,17 @@ import {
 } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { Check } from '@iii-workers/icons'
-import { type FocusEvent, type FormEvent, Fragment, useCallback, useEffect, useId, useRef, useState } from 'react'
+import {
+  type FocusEvent,
+  type FormEvent,
+  Fragment,
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react'
 import {
   askCardState,
   DETAIL_FOLD_CHARS,
@@ -76,13 +86,31 @@ function useSettlement(host: Host, sessionId: string, questionId: string) {
       if (document.visibilityState === 'visible') void read()
     }
     document.addEventListener('visibilitychange', onVisibility)
+    // An event rung while the connection was down is gone. A new listener hears
+    // the state as it is first, which is no reason to read again.
+    let before: unknown = 'connected'
+    const offConnection = host.iii.addConnectionStateListener?.((state) => {
+      if (state === 'connected' && before !== 'connected') void read()
+      before = state
+    })
     return () => {
       latest.current += 1
+      offConnection?.()
       document.removeEventListener('visibilitychange', onVisibility)
     }
-  }, [read])
+  }, [host, read])
 
   return { settlement, entry, readFailed, read, acceptEntry }
+}
+
+const NEVER_CHANGES = () => () => {}
+
+/** Whether the chat's own composer takes this answer: the card is then only a
+ *  record. Never on a console that predates it. */
+function useAnsweredInComposer(host: Host, sessionId: string, questionId: string): boolean {
+  const answers = host.chat?.answersQuestions
+  const takes = () => answers?.takes(sessionId, questionId) ?? false
+  return useSyncExternalStore(answers?.subscribe ?? NEVER_CHANGES, takes, takes)
 }
 
 /**
@@ -442,7 +470,10 @@ function AskCard({ host, view }: { host: Host; view: AskView }) {
   const state = askCardState(entry === null ? settlement : undefined, phase, entry)
   const settled = state === 'answered' || state === 'dismissed' || state === 'withdrawn'
   const sending = state === 'sending'
-  const interactive = !settled
+  const inComposer = useAnsweredInComposer(host, view.sessionId, view.questionId)
+  // A sub-agent's question goes to the agent that started it first.
+  const withAgent = !settled && entry?.waits_on === 'agent'
+  const interactive = !settled && !inComposer && !withAgent
   const loading = entry === undefined
   const about = entry?.about ?? view.about
   const allowDismiss = mayDismiss({ ...view, about })
@@ -507,7 +538,7 @@ function AskCard({ host, view }: { host: Host; view: AskView }) {
   // Focus arriving from outside an open card re-reads the session, so a
   // card settled elsewhere closes before a second send.
   const onFocus = (event: FocusEvent<HTMLFormElement>) => {
-    if (!interactive) return
+    if (settled) return
     const from = event.relatedTarget
     if (from instanceof Node && event.currentTarget.contains(from)) return
     void recheckSettlement()
@@ -525,8 +556,11 @@ function AskCard({ host, view }: { host: Host; view: AskView }) {
   else if (cameTooLate) note = 'Already settled. Your last choice was not sent.'
   else if (state === 'answered') note = entry?.by ? answeredBy(entry.by) : ''
   else if (state === 'dismissed') note = 'Dismissed without answering.'
+  else if (sending) note = sent?.outcome === 'dismissed' ? 'Dismissing…' : 'Sending your answer…'
+  else if (readFailed && !interactive) note = 'Could not load this question. Retry.'
+  else if (withAgent) note = 'The agent that started this one looks at it first.'
+  else if (inComposer) note = 'Answer it above the message box.'
   else if (loading) note = readFailed ? 'Could not load this question. Retry to answer.' : 'Loading question…'
-  else if (state === 'sending') note = sent?.outcome === 'dismissed' ? 'Dismissing…' : 'Sending your answer…'
   else if (state === 'failed') note = sendError || 'Could not send. Try again.'
   else if (entry?.state === 'expired') note = 'The deadline passed. You can still answer.'
   else if (text === null) note = canSkip ? 'Answer or skip each question to send.' : 'Pick an answer to send.'
@@ -577,17 +611,17 @@ function AskCard({ host, view }: { host: Host; view: AskView }) {
         <span id={hintId} className="harness-ui-ask-note" role="status">
           {note}
         </span>
+        {readFailed && !settled ? (
+          <Button type="button" variant="secondary" size="sm" onClick={() => void recheckSettlement()}>
+            Retry
+          </Button>
+        ) : null}
         {state === 'answered' ? (
           <Badge variant="ok">Answered</Badge>
         ) : state === 'dismissed' || state === 'withdrawn' ? (
           <Badge>{state === 'withdrawn' ? 'Withdrawn' : 'Dismissed'}</Badge>
         ) : interactive ? (
           <>
-            {readFailed ? (
-              <Button type="button" variant="secondary" size="sm" onClick={() => void recheckSettlement()}>
-                Retry
-              </Button>
-            ) : null}
             {allowDismiss ? (
               <Button
                 type="button"
@@ -626,6 +660,8 @@ function answeredBy(by: { channel: string; user?: string }): string {
       return 'Answered from Needs you.'
     case 'kanban':
       return 'Answered from the board.'
+    case 'agent':
+      return 'Answered by the agent that started this one.'
     case 'expiry':
       return 'The deadline passed, so its default was used.'
     default:

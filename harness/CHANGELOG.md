@@ -4,6 +4,10 @@
 
 ### Added
 
+- **The question card is a record where the composer takes the answer.** A console that answers
+  questions in its composer says so (`host.chat.answersQuestions`); the card then shows what was
+  asked and what was chosen. Permission requests and every other card still
+  take the answer themselves, as they all do on an older console and in a read-only transcript.
 - **A held message is a card** (held-messages §1). `harness::ask::open` takes
   a fourth object, `held_message`: a message another session sent that an
   agent holds until the person delivers or declines it. The Needs-you index
