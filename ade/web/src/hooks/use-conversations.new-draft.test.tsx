@@ -3,6 +3,8 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
+import { beginChatStart } from '@/lib/chat-start'
+import { heldMessage, holdMessage } from '@/lib/held-message'
 import { getIiiClient } from '@/lib/iii-client'
 import {
   ensureSession,
@@ -10,6 +12,7 @@ import {
   getSession,
   listSessions,
   patchSessionMeta,
+  setSessionDraft,
   setSessionMeta,
 } from '@/lib/sessions/api'
 import { subscribeSessionDirectory } from '@/lib/sessions/events'
@@ -25,6 +28,7 @@ vi.mock('@/lib/sessions/api', async (original) => ({
   ensureSession: vi.fn(),
   patchSessionMeta: vi.fn(),
   setSessionMeta: vi.fn(),
+  setSessionDraft: vi.fn(),
 }))
 vi.mock('@/lib/sessions/events', () => ({
   subscribeSessionDirectory: vi.fn(() => () => {}),
@@ -59,6 +63,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   vi.spyOn(console, 'warn').mockImplementation(() => {})
   localStorage.clear()
+  sessionStorage.clear()
   vi.mocked(getIiiClient).mockResolvedValue({
     addConnectionStateListener: (listener: (state: string) => void) => {
       listener('connected')
@@ -151,6 +156,100 @@ describe('the new chat across a browser restart', () => {
       workingDir: '/w/acme.chat-1',
       projectId: 'prj_a',
     })
+  })
+
+  /** The engine keeps what the session is created with, as it is. */
+  const engineKeeps = () =>
+    vi.mocked(ensureSession).mockImplementation(async (input) => {
+      const { session_id, title, metadata } = input as {
+        session_id: string
+        title: string
+        metadata: Record<string, unknown>
+      }
+      const meta = {
+        session_id,
+        title,
+        description: '',
+        status: 'idle',
+        metadata,
+        created_at: 1,
+        updated_at: 1,
+        message_count: 0,
+      }
+      return { meta } as never
+    })
+
+  it('keeps a name picked and text typed while the chat was starting', async () => {
+    await boot()
+    engineKeeps()
+    const { id } = newChat()
+    // The send holds on to what it had when it began.
+    const { ensureSession: send } = api
+    await act(async () => {
+      api.rename(id, 'Fix the parser')
+      api.setDraftText(id, 'and then')
+    })
+    await act(async () => send(id, 'go'))
+    expect(vi.mocked(ensureSession).mock.calls[0][0]).toMatchObject({
+      title: 'Fix the parser',
+    })
+    await vi.waitFor(() =>
+      expect(vi.mocked(setSessionDraft)).toHaveBeenCalledWith(
+        id,
+        'and then',
+        undefined,
+      ),
+    )
+  })
+
+  it('does not hand out a chat that is starting, but one whose send failed', async () => {
+    await boot()
+    const { id } = newChat()
+    const begun = beginChatStart(id)
+    let other = ''
+    await act(async () => {
+      other = api.createNew()
+    })
+    expect(other).not.toBe(id)
+    begun?.end()
+    await act(async () => {
+      api.select(id)
+      api.appendMessage(id, {
+        id: 'n',
+        role: 'system',
+        content: 'could not start this chat',
+        createdAt: 1,
+      })
+    })
+    let again = ''
+    await act(async () => {
+      again = api.createNew()
+    })
+    expect(again).toBe(id)
+  })
+
+  it("does not start a plain new chat in another chat's worktree", async () => {
+    await boot()
+    const { id } = newChat()
+    await act(async () => {
+      api.setWorkingDir(id, '/w/acme.chat-1', { keep: true, remember: false })
+      api.setDraftText(id, 'typed there')
+    })
+    await act(async () => api.select('somewhere-else'))
+    await act(async () => api.createNew())
+    expect(newChat()).toMatchObject({ id, workingDir: null })
+    expect(newChat().keepFolder).toBeUndefined()
+    expect(api.getDraftText(id)).toBe('typed there')
+  })
+
+  it('brings back a first message a reload stopped, before what was typed since', async () => {
+    holdMessage({ chatId: 'c-held', text: 'Go' }, [])
+    await boot()
+    expect(newChat()).toMatchObject({ id: 'c-held', draftText: 'Go' })
+    await act(async () => {})
+    expect(heldMessage()).toBeNull()
+    await boot()
+    expect(api.getDraftText(newChat().id)).toBe('Go')
   })
 
   it('starts empty once what was typed was sent', async () => {

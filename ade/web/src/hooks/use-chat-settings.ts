@@ -246,7 +246,9 @@ export function useChatSettings(enabled = true): ChatSettingsApi {
         try {
           set(await setChatSettings({ worktrees: change }))
         } catch (err) {
-          set(before)
+          // Only this setting: another one may have changed meanwhile.
+          if (state.settings)
+            set({ ...state.settings, worktrees: before?.worktrees })
           throw err
         }
       },

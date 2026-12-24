@@ -61,6 +61,7 @@ import {
 } from '@/lib/backend/projects'
 import { getChatCapabilities } from '@/lib/chat-capabilities'
 import { retireChatDraftSeed } from '@/lib/chat-draft-seeds'
+import { isChatStarting } from '@/lib/chat-start'
 import { summarizeChatTitle } from '@/lib/chat-title'
 import { ringForCompletionEvent } from '@/lib/completion-bell'
 import { claimDraftSend, requestComposerFocus } from '@/lib/composer-insert'
@@ -81,6 +82,7 @@ import {
   getHarnessCatalog,
   sessionHarnessId,
 } from '@/lib/harnesses'
+import { heldFiles, heldMessage, releaseMessage } from '@/lib/held-message'
 import { getIiiClient, type IIIConnectionState } from '@/lib/iii-client'
 import { findMentions } from '@/lib/mentions/token'
 import { getMentionViewState } from '@/lib/mentions/views'
@@ -357,8 +359,12 @@ export function unsentDraft(
   conversations: Conversation[],
   activeId: string | null,
 ): Conversation | undefined {
+  // A notice (a send that failed) does not make it sent. One that starts right
+  // now is on its way out: what is typed next belongs to another chat.
   const unsent = (c: Conversation) =>
-    c.draft === true && c.messages.length === 0
+    c.draft === true &&
+    c.messages.every((message) => message.role === 'system') &&
+    !isChatStarting(c.id)
   return (
     conversations.find((c) => c.id === activeId && unsent(c)) ??
     conversations.find(unsent)
@@ -2443,6 +2449,16 @@ export function useConversations(
       undefined,
       loadLastSpeed() ?? DEFAULT_SPEED,
     )
+    // A reload stopped its first message on the way: back in the composer.
+    const held = heldMessage()
+    if (held)
+      return [
+        {
+          ...draft,
+          id: held.chatId,
+          draftText: [held.text, typed].filter(Boolean).join('\n\n'),
+        },
+      ]
     return [typed ? { ...draft, draftText: typed } : draft]
   })
   const conversationsRef = useRef(conversations)
@@ -3815,6 +3831,14 @@ export function useConversations(
         // Handed back as a blank new chat: a send decided for it earlier
         // (a setup wizard example that never got to go) is void.
         claimDraftSend(pending.id)
+        // Left in another chat's folder: a plain new chat starts in its own.
+        if (pending.keepFolder && pending.id !== activeId)
+          patchConversation(pending.id, (c) => ({
+            ...c,
+            workingDir: null,
+            projectId: undefined,
+            keepFolder: undefined,
+          }))
         setActiveId(pending.id)
         requestComposerFocus()
         return pending.id
@@ -3834,7 +3858,14 @@ export function useConversations(
       setActiveId(next.id)
       return next.id
     },
-    [conversations, activeId, preferredModel, catalogSig, firstCatalogKey],
+    [
+      conversations,
+      activeId,
+      preferredModel,
+      catalogSig,
+      firstCatalogKey,
+      patchConversation,
+    ],
   )
 
   const restoreDraft = useCallback(
@@ -4632,7 +4663,9 @@ export function useConversations(
 
   const ensureSession = useCallback(
     async (id: string, titleHint?: string, start?: SessionStart) => {
-      const draft = conversations.find((c) => c.id === id)
+      // As it is now: a worktree takes a while, and a name or a level picked
+      // meanwhile counts.
+      const draft = conversationsRef.current.find((c) => c.id === id)
       if (!serverEnabled || !draft) return
       // Stored with the session, so a reload finds the chat where it works.
       const conv = draft.draft ? { ...draft, ...start } : draft
@@ -4708,6 +4741,9 @@ export function useConversations(
           // events that race the fetch survive.
           hydrated: false,
         }))
+        // Typed while the chat started: the session keeps it from now on.
+        const typed = draftTextsRef.current.get(id)
+        if (typed) queueDraftSaveRef.current(id, { text: typed })
       } catch (err) {
         if (import.meta.env.DEV) {
           console.warn('[conversations] session::ensure failed', err)
@@ -4717,7 +4753,6 @@ export function useConversations(
     },
     [
       serverEnabled,
-      conversations,
       patchConversation, // Sent: the session holds its draft now, not the new chat's slot.
       forgetNewChatDraft,
     ],
@@ -4768,6 +4803,9 @@ export function useConversations(
     chain.set(pending.id, tail)
   }, [])
 
+  const queueDraftSaveRef = useRef<
+    (id: string, patch: { text?: string }) => void
+  >(() => {})
   /** Queue one debounced save for a server-backed session. Text and list
       changes for the same session fold into one pending write: a keystroke
       keeps a pending list, and a list change keeps the pending text — the
@@ -4796,6 +4834,7 @@ export function useConversations(
     [flushDraft],
   )
 
+  queueDraftSaveRef.current = queueDraftSave
   const setDraftText = useCallback(
     (id: string, text: string) => {
       draftTextsRef.current.set(id, text)
@@ -4919,6 +4958,18 @@ export function useConversations(
     },
     [serverEnabled, patchConversation, storeDraftAttachments, queueDraftSave],
   )
+
+  // The files of a message a reload stopped, once, behind its text.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: once, on boot.
+  useEffect(() => {
+    const held = heldMessage()
+    if (!held) return
+    saveNewChatDraft(conversationsRef.current[0]?.draftText ?? held.text)
+    void heldFiles(held.chatId).then((found) => {
+      if (found.length > 0) setDraftAttachments(held.chatId, found)
+      releaseMessage(held.chatId)
+    })
+  }, [])
 
   const getDraftAttachments = useCallback(
     (id: string): Attachment[] | undefined => {

@@ -5,8 +5,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { ChatBackend } from '@/lib/backend'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
-import type { ChatStart } from '@/lib/chat-worktree'
-import { loadNewChatDraft } from '@/lib/storage'
+import { type ChatStart, isChatStarting } from '@/lib/chat-start'
+import { heldMessage } from '@/lib/held-message'
 import type { Conversation } from '@/types/chat'
 import type { ComposerSubmitPayload } from './Composer'
 
@@ -18,11 +18,19 @@ const mocks = vi.hoisted(() => ({
   start: vi.fn<(chat: unknown) => Promise<ChatStart | null>>(),
   session: vi.fn(),
   setDraftText: vi.fn(),
+  setDraftAttachments: vi.fn(),
   append: vi.fn(),
   updateDir: vi.fn(),
   stream: vi.fn<ChatBackend['stream']>(async function* () {}),
+  newChatHere: undefined as undefined | (() => void),
+  open: vi.fn(),
   composer: null as null | {
     onSubmit: (payload: ComposerSubmitPayload) => Promise<void>
+    onStop: () => void
+    isStreaming?: boolean
+    submitBlocked?: boolean
+    workingDirPending?: boolean
+    onWorkingDirChange?: (dir: string) => void
   },
 }))
 vi.mock('@/lib/iii-client', () => ({
@@ -30,7 +38,7 @@ vi.mock('@/lib/iii-client', () => ({
     call: async () => Promise.reject(new Error('no engine in tests')),
   }),
 }))
-vi.mock('@/lib/chat-worktree', async (importOriginal) => ({
+vi.mock('@/lib/chat-start', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   startNewChat: mocks.start,
 }))
@@ -58,7 +66,7 @@ vi.mock('@/lib/conversations-context', async (importOriginal) => ({
     getDraftText: () => undefined,
     getDraftAttachments: () => undefined,
     setDraftText: mocks.setDraftText,
-    setDraftAttachments: vi.fn(),
+    setDraftAttachments: mocks.setDraftAttachments,
     saveDetails: vi.fn(),
     setHarness: vi.fn(),
     shellAvailable: true,
@@ -85,7 +93,10 @@ vi.mock('./Composer', () => ({
 }))
 vi.mock('./ChatAside', async (importOriginal) => ({
   ...(await importOriginal<object>()),
-  ChatAside: () => null,
+  ChatAside: (props: { onNewChatHere?: () => void }) => {
+    mocks.newChatHere = props.onNewChatHere
+    return null
+  },
 }))
 vi.mock('./MessageList', async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -128,18 +139,27 @@ beforeEach(async () => {
   host = document.createElement('div')
   document.body.append(host)
   root = createRoot(host)
+  sessionStorage.clear()
+  await show(draft)
+})
+
+/** A mount of its own each time: what leaving the chat and coming back does. */
+let mounts = 0
+async function show(conversation: Conversation) {
   const noop = vi.fn()
   await act(async () => {
     root.render(
       <TooltipProvider>
         <ChatView
-          conversation={draft}
+          key={++mounts}
+          conversation={conversation}
           backend={backend}
           modelOptions={[]}
           catalogLoading={false}
           onUpdateModel={noop}
           onUpdateThinkingLevel={noop}
           onUpdateWorkingDir={mocks.updateDir}
+          onOpenNewChat={mocks.open}
           onAppendMessage={mocks.append}
           onPatchMessage={noop}
           onCompactConversation={noop}
@@ -147,17 +167,28 @@ beforeEach(async () => {
       </TooltipProvider>,
     )
   })
-})
+}
 afterEach(async () => {
   await act(async () => root.unmount())
   host.remove()
   setChatCapabilitiesForTests(null)
   vi.unstubAllGlobals()
 })
+const file = { id: 'f', name: 'a.txt', size: 1, type: 'text/plain' }
 const send = () =>
   act(async () => mocks.composer?.onSubmit({ text: 'Go', attachments: [] }))
-
-it("sends a new chat's first message in its worktree, made before the session", async () => {
+const inWorktree: ChatStart = {
+  folder: '/w/acme.chat-1',
+  worktree: {
+    path: '/w/acme.chat-1',
+    folder: '/w/acme.chat-1',
+    branch: 'chat-1',
+  },
+  projectId: 'prj_a',
+  notice: 'Fetching from origin failed.',
+}
+/** Send, and stay in the wait for the worktree until `ready`. */
+async function sendAndWait() {
   let ready = (_: ChatStart) => {}
   mocks.start.mockImplementation(() => {
     mocks.order.push('worktree')
@@ -167,23 +198,23 @@ it("sends a new chat's first message in its worktree, made before the session", 
   })
   let sent: Promise<void> | undefined
   await act(async () => {
-    sent = mocks.composer?.onSubmit({ text: 'Go', attachments: [] })
+    sent = mocks.composer?.onSubmit({ text: 'Go', attachments: [file] })
   })
-  // Still fetching: a reload now finds the text again.
-  expect(loadNewChatDraft()).toBe('Go')
+  return {
+    finish: async (start = inWorktree) => {
+      await act(async () => ready(start))
+      await act(async () => sent)
+    },
+    sent: () => act(async () => sent),
+  }
+}
+
+it("sends a new chat's first message in its worktree, made before the session", async () => {
+  const wait = await sendAndWait()
   expect(mocks.order).toEqual(['worktree'])
-  await act(async () =>
-    ready({
-      worktree: {
-        path: '/w/acme.chat-1',
-        folder: '/w/acme.chat-1',
-        branch: 'chat-1',
-      },
-      projectId: 'prj_a',
-      notice: 'Fetching from origin failed.',
-    }),
-  )
-  await act(async () => sent)
+  // A reload now finds the message again, whatever is typed meanwhile.
+  expect(heldMessage()).toEqual({ chatId: 'c-new', text: 'Go' })
+  await wait.finish()
   expect(mocks.order).toEqual(['worktree', 'session'])
   expect(mocks.session).toHaveBeenCalledWith('c-new', 'Go', {
     workingDir: '/w/acme.chat-1',
@@ -198,8 +229,45 @@ it("sends a new chat's first message in its worktree, made before the session", 
     'c-new',
     expect.objectContaining({ content: 'Fetching from origin failed.' }),
   )
-  // Sent: it must not come back in the next new chat.
-  expect(loadNewChatDraft()).toBe('')
+  // Sent: it must not come back after the next reload.
+  expect(heldMessage()).toBeNull()
+  expect(isChatStarting('c-new')).toBe(false)
+})
+
+it('is blocked in every view of the chat while it starts, and goes out once', async () => {
+  const wait = await sendAndWait()
+  await show(draft)
+  expect(mocks.composer).toMatchObject({
+    submitBlocked: true,
+    isStreaming: true,
+    workingDirPending: true,
+  })
+  await send()
+  // Its worktree is made of the folder it had: that one stays.
+  await act(async () => mocks.composer?.onWorkingDirChange?.('/w/other'))
+  expect(mocks.updateDir).not.toHaveBeenCalled()
+  await wait.finish()
+  expect(mocks.start).toHaveBeenCalledOnce()
+  expect(mocks.session).toHaveBeenCalledOnce()
+  expect(mocks.stream).toHaveBeenCalledOnce()
+  expect(mocks.composer?.submitBlocked).toBe(false)
+})
+
+it('gives the message and its files back when it is stopped, from any view', async () => {
+  const wait = await sendAndWait()
+  await show(draft)
+  await act(async () => mocks.composer?.onStop())
+  await wait.sent()
+  expect(mocks.order).toEqual(['worktree'])
+  expect(mocks.stream).not.toHaveBeenCalled()
+  expect(mocks.setDraftText).toHaveBeenCalledWith('c-new', 'Go')
+  expect(mocks.setDraftAttachments).toHaveBeenCalledWith('c-new', [file])
+  expect(heldMessage()).toBeNull()
+  // Free again: the next send asks for the worktree, which is still made.
+  expect(mocks.composer?.submitBlocked).toBe(false)
+  mocks.start.mockResolvedValue(inWorktree)
+  await send()
+  expect(mocks.stream).toHaveBeenCalledOnce()
 })
 
 it('sends nothing when the worktree cannot be made, and gives the text back', async () => {
@@ -212,15 +280,41 @@ it('sends nothing when the worktree cannot be made, and gives the text back', as
     'c-new',
     expect.objectContaining({ content: expect.stringContaining('disk full') }),
   )
+  expect(isChatStarting('c-new')).toBe(false)
 })
 
 it('sends in the picked folder when the chat gets no worktree', async () => {
-  mocks.start.mockResolvedValue({ worktree: null })
+  mocks.start.mockResolvedValue({ folder: '/w/acme', worktree: null })
   await send()
-  expect(mocks.session).toHaveBeenCalledWith('c-new', 'Go', undefined)
   expect(mocks.stream).toHaveBeenCalledWith(
     'Go',
     'openai::one',
     expect.objectContaining({ workingDir: '/w/acme' }),
+  )
+})
+
+it("tells the start what the chat's folder is for", async () => {
+  mocks.start.mockResolvedValue(null)
+  await show({ ...draft, keepFolder: true, projectId: 'prj_a' })
+  await send()
+  expect(mocks.start).toHaveBeenCalledWith(
+    expect.objectContaining({
+      keepFolder: true,
+      projectId: 'prj_a',
+      workingDir: '/w/acme',
+    }),
+  )
+})
+
+it('opens another chat in this folder as it is, in the same project', async () => {
+  await show({ ...draft, draft: undefined, started: true, projectId: 'prj_a' })
+  await act(async () => mocks.newChatHere?.())
+  expect(mocks.open).toHaveBeenCalledWith(
+    expect.objectContaining({
+      workingDir: '/w/acme',
+      keepFolder: true,
+      projectId: 'prj_a',
+      text: '',
+    }),
   )
 })
