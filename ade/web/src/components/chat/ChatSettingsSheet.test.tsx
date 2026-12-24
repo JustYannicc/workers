@@ -22,6 +22,11 @@ vi.mock('@/lib/conversations-context', async (importOriginal) => ({
   }),
 }))
 vi.mock('./AddProviderPanel', () => ({ AddProviderPanel: () => null }))
+vi.mock('./ProviderConfigurationPanel', () => ({
+  ProviderConfigurationPanel: (props: { className?: string }) => (
+    <div data-provider-page className={props.className} />
+  ),
+}))
 
 vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
 Element.prototype.scrollIntoView = () => {}
@@ -96,6 +101,22 @@ it('lists iii’s own providers, also in an agent’s chat', async () => {
   await click('[aria-label="Add provider"], [aria-label="Add a provider"]')
   expect(document.body.textContent).toContain('Anthropic')
   expect(document.body.textContent).not.toContain('One Cloud')
+})
+
+it('keeps a provider’s page as wide as the sheet, whatever it says', async () => {
+  await click(MODEL)
+  await click('[aria-label="Add provider"], [aria-label="Add a provider"]')
+  const row = [...document.querySelectorAll('button')].find((one) =>
+    one.textContent?.includes('Anthropic'),
+  )
+  await act(async () => row?.click())
+  // A save error is one line: a flex item that may not get narrower than it
+  // pushes Reset and Save changes out of the sheet.
+  expect(
+    document
+      .querySelector('[data-provider-page]')
+      ?.classList.contains('min-w-0'),
+  ).toBe(true)
 })
 
 it('opens on its first page again after a pick that asked', async () => {
