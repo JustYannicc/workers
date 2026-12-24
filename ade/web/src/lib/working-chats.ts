@@ -106,7 +106,7 @@ const NONE: ReadonlyMap<string, number> = new Map()
  * its place (the newest first). One for the page, so a list that is drawn anew
  * finds the same. The answer is the same object while it says the same.
  */
-export function createWorkingTracker(clock: () => number = Date.now) {
+export function createWorkingTracker() {
   const states = new Map<string, State>()
   const listeners = new Set<() => void>()
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -133,7 +133,7 @@ export function createWorkingTracker(clock: () => number = Date.now) {
     if (deadlines.length === 0) return
     timer = setTimeout(
       () => {
-        const now = clock()
+        const now = Date.now()
         for (const state of states.values())
           if (state.deadline !== undefined && state.deadline <= now) {
             state.shown = false
@@ -142,7 +142,7 @@ export function createWorkingTracker(clock: () => number = Date.now) {
         schedule()
         publish()
       },
-      Math.max(0, Math.min(...deadlines) - clock()),
+      Math.max(0, Math.min(...deadlines) - Date.now()),
     )
   }
 
@@ -156,7 +156,7 @@ export function createWorkingTracker(clock: () => number = Date.now) {
     getSnapshot: () => shown,
     /** The chats as they are now; `null` while the section is off. */
     observe(chats: readonly WorkingInput[] | null): void {
-      const now = clock()
+      const now = Date.now()
       const here = new Set(chats?.map((chat) => chat.id))
       for (const id of states.keys()) if (!here.has(id)) states.delete(id)
       for (const chat of chats ?? []) {

@@ -37,6 +37,7 @@ import type { OlderConversations } from '@/hooks/use-older-conversations'
 import { useStableActions } from '@/hooks/use-stable-actions'
 import { useUnsentRows, useUnsentTexts } from '@/hooks/use-unsent-rows'
 import { useWakeTime } from '@/hooks/use-wake-time'
+import { useWorkingChats } from '@/hooks/use-working-chats'
 import { isChildSession } from '@/lib/archive-calls'
 import { archiveHolds } from '@/lib/archive-hold'
 import type { ChatProject } from '@/lib/backend/projects'
@@ -52,6 +53,7 @@ import {
   capProjectRoots,
   countConversations,
   groupConversationRoots,
+  isFiledAway,
   isProjectGroupKey,
   NO_PROJECT_GROUP_KEY,
   PINNED_GROUP_KEY,
@@ -411,7 +413,8 @@ export function ConversationSidebar({
       : DEFAULT_CONVERSATION_LIST_VIEW.grouping
   /* Group by Harness needs an engine that runs chats on harnesses; on
  another, a saved choice falls back to the default. */
-  const harnessesAvailable = useKnownChatCapabilities().harnesses
+  const { harnesses: harnessesAvailable, needsYou: knowsWhoWaits } =
+    useKnownChatCapabilities()
   const harnessCatalog = useHarnessCatalog(harnessesAvailable)
   const chosenGrouping =
     view.grouping === 'harness' && !harnessesAvailable
@@ -729,6 +732,22 @@ export function ConversationSidebar({
     () => asleepRows(roots, asleepChats(held, wakeTime), byId),
     [roots, held, wakeTime, byId],
   )
+  /* The chats at work, off the list's own order until they are done. */
+  const workingOn = view.workingSection && knowsWhoWaits
+  const working = useWorkingChats(
+    started,
+    workingOn,
+    useMemo(() => {
+      const filedAway = isFiledAway(
+        filed,
+        projectsMode ? chatProjects : undefined,
+      )
+      return (node: ConvNode) =>
+        pinned.has(node.conversation.id) ||
+        asleep.has(node.conversation.id) ||
+        filedAway(node)
+    }, [filed, projectsMode, chatProjects, pinned, asleep]),
+  )
   const waitsForApproval = useMemo(
     () => approvalHolds(canSnooze ? held : NO_CHATS),
     [canSnooze, held],
@@ -824,7 +843,7 @@ export function ConversationSidebar({
           pinned,
           projectsMode ? chatProjects : undefined,
           shownArrangement,
-          { asleep },
+          { asleep, working },
         ),
         archiveFailed,
       )
@@ -857,7 +876,7 @@ export function ConversationSidebar({
             hidden: folded ? 0 : capped.hidden,
             rows: folded
               ? // The open chat stays in sight, wherever the person put it.
-                canSnooze && startsFolded(group)
+                (canSnooze || workingOn) && startsFolded(group)
                 ? openRows(group.roots, activeId)
                 : []
               : flattenConversationTree(
@@ -879,7 +898,9 @@ export function ConversationSidebar({
       archivedCount,
       archiveFailed,
       asleep,
+      working,
       canSnooze,
+      workingOn,
       collapsedNodes,
       inactiveShown,
       activeId,
@@ -1204,7 +1225,7 @@ export function ConversationSidebar({
   /** The chats a person goes on to from one that they put aside. */
   const awakeOrder = () =>
     sections
-      .filter(({ group }) => !startsFolded(group))
+      .filter(({ group }) => !group.archived && group.shelf !== 'snoozed')
       .flatMap(({ group }) => group.roots.map((n) => n.conversation.id))
 
   const rowActions = useStableActions<ConversationRowActions>({
@@ -1636,6 +1657,7 @@ export function ConversationSidebar({
             narrow={narrow}
             defaults={viewDefaults}
             harnesses={harnessesAvailable}
+            working={knowsWhoWaits}
           />
         </div>
       </div>

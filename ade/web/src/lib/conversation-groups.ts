@@ -72,7 +72,7 @@ export interface ConversationGroup {
   /** Filed under Archived: the Archived section itself, or a project in it. */
   archived?: boolean
   /** What stands aside below the others, folded at first (`list-sections`). */
-  shelf?: 'snoozed'
+  shelf?: 'working' | 'snoozed'
   /** A harness's section (Group by Harness): the harness that runs its chats. */
   harnessId?: string
 }
