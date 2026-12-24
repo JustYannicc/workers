@@ -17,6 +17,7 @@ pub mod function_call;
 pub mod function_resolve;
 pub mod harnesses;
 pub mod link_card;
+pub mod mentions;
 pub mod metrics;
 pub mod observe;
 pub mod observer_deliver;
@@ -648,6 +649,40 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         projects::UPSERT_ID,
         projects::UPSERT_DESC,
         |d, r| async move { projects::upsert_shim(&d, r).await },
+    );
+
+    // The `@model` and `@project` chat mentions: plumbing for the menus and
+    // pills of the console and the apps, so off the agent catalog. Each get
+    // function carries its provider's descriptor.
+    register_trace_hidden(
+        iii,
+        deps,
+        mentions::MODEL_SEARCH_ID,
+        mentions::MODEL_SEARCH_DESC,
+        |d, r| async move { mentions::model_search(&d, r).await },
+    );
+    register_meta(
+        iii,
+        deps,
+        mentions::MODEL_GET_ID,
+        mentions::MODEL_GET_DESC,
+        Some(mentions::model_provider().metadata()),
+        |d, r| async move { mentions::model_get(&d, r).await },
+    );
+    register_trace_hidden(
+        iii,
+        deps,
+        mentions::PROJECT_SEARCH_ID,
+        mentions::PROJECT_SEARCH_DESC,
+        |d, r| async move { mentions::project_search(&d, r).await },
+    );
+    register_meta(
+        iii,
+        deps,
+        mentions::PROJECT_GET_ID,
+        mentions::PROJECT_GET_DESC,
+        Some(mentions::project_provider().metadata()),
+        |d, r| async move { mentions::project_get(&d, r).await },
     );
 
     // The context pane and the Chat settings — console and app control-plane.

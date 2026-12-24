@@ -1660,6 +1660,15 @@ read. A change:
 The ledger takes the new `mtime`, so each change is told once. The ide reports
 `mtime` in whole seconds: a second write within the same second goes unseen.
 
+### Naming a model or a project
+
+`harness::mention::model::*` and `harness::mention::project::*` let a person
+write `@model(id="anthropic::claude-opus-5-6")` or `@project(id="prj_…")` in a
+chat (`crates/mention-contract`). It only tells the agent what is meant: the
+chat keeps its model, and a project's folders become no more readable than they
+were. Models of providers that are not available are not offered. A project
+shows its name and folders, never its accounts.
+
 ## Side chats
 
 A side chat is a side conversation forked from a point of a conversation. It
