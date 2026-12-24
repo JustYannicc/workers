@@ -249,6 +249,44 @@ async fn a_failed_ask_open_declines_with_a_notice() {
     );
 }
 
+// Prevents: the next message going out right after the person said no to a card and the
+// agent ended its turn for it, and the queue standing still when nobody said no.
+#[tokio::test]
+async fn an_agent_that_stops_after_a_no_was_stopped_by_the_person() {
+    let no = json!({"answers": [{"header": "Permission", "choice": "Reject"}]});
+    let dismissed = json!({"dismissed": true, "answers": []});
+    let yes = json!({});
+    for (said, by) in [(no, "person"), (dismissed, "person"), (yes, "agent")] {
+        let step = json!({"permission": permission(allow_reject()), "then": "end",
+            "stop_reason": "cancelled"});
+        let s = boot(json!({"prompts": [step]}), json!({}), fast_run()).await;
+        ask_open_echo(&s.host);
+        s.turn("s1", "t1", json!({})).await.unwrap();
+        carded(&s).await;
+
+        assert_eq!(answer(&s, said.clone()).await, json!({"delivered": true}));
+
+        let completed = s.completed("s1", "t1").await;
+        assert_eq!(completed["status"], "cancelled");
+        assert_eq!(completed["stopped_by"], by, "{said}");
+    }
+}
+
+// Prevents: a card that nobody saw counting as the person's no.
+#[tokio::test]
+async fn an_agent_that_stops_after_a_card_that_did_not_open_stopped_by_itself() {
+    let step = json!({"permission": permission(allow_reject()), "then": "end",
+        "stop_reason": "cancelled"});
+    let s = boot(json!({"prompts": [step]}), json!({}), fast_run()).await;
+    s.host
+        .answer_with(OPEN, |_| Err("stale_turn: not the running turn".into()));
+    s.turn("s1", "t1", json!({})).await.unwrap();
+
+    let completed = s.completed("s1", "t1").await;
+    assert_eq!(completed["status"], "cancelled");
+    assert_eq!(completed["stopped_by"], "agent");
+}
+
 #[tokio::test]
 async fn with_auto_allow_on_a_request_is_allowed_without_a_card() {
     let on = json!({"auto_allow": true});

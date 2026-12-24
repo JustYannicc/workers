@@ -201,6 +201,8 @@ struct Turn {
     /// The turn was stopped, or its agent exited: a permission request is
     /// answered `cancelled` and a question `cancel`, never shown.
     cancelling: bool,
+    /// The last card the person answered in this turn was refused or dismissed.
+    said_no: bool,
     /// The "new agent session" notice, written once the turn knows whether
     /// the agent gets the earlier messages.
     held_notice: Option<NoResume>,
@@ -282,6 +284,7 @@ pub(crate) async fn run(
         waiting: VecDeque::new(),
         mode_rule: None,
         cancelling: false,
+        said_no: false,
         held_notice: None,
         early_stop: None,
         said_before_prompt: 0,
@@ -2253,15 +2256,22 @@ impl Turn {
         let Some(q) = self.question.take_if(|q| q.question_id == req.question_id) else {
             return false;
         };
-        let outcome = match &q.asked {
+        let (outcome, said_no) = match &q.asked {
             Asked::Permission { card, reject } => {
-                permission::outcome_for(card, reject.as_deref(), req)
+                let outcome = permission::outcome_for(card, reject.as_deref(), req);
+                let said_no = card.is_no(&outcome);
+                (outcome, said_no)
             }
             Asked::Form(form) => match elicitation::mistyped(form, req) {
-                None => elicitation::outcome(form, req),
+                None => {
+                    let outcome = elicitation::outcome(form, req);
+                    let said_no = outcome["action"] != "accept";
+                    (outcome, said_no)
+                }
                 Some(slip) => return self.ask_again(q, slip).await,
             },
         };
+        self.said_no = said_no;
         let delivered = q.rpc.respond(q.id, Ok(outcome)).is_ok();
         self.row.question_id = None;
         self.save().await;
@@ -2421,6 +2431,10 @@ impl Turn {
         // Set only when the agent ended its prompt with no stop sent to it,
         // and never with `empty`: an early stop is not `StopReason::End`.
         let early_stop = self.early_stop.take();
+        // Codex ends its turn for a no as for a cancel, and its adapter names both the
+        // same: after a no the person decides how to go on.
+        let by = if self.said_no { "person" } else { "agent" };
+        let by = (status == Cancelled && early_stop.is_some()).then_some(by);
         if status == Cancelled {
             // A turn the agent stopped itself was not stopped by the person.
             // Both notices go under one id: the harness writes "stopped by
@@ -2452,6 +2466,7 @@ impl Turn {
             self.context,
         )
         .failing(failure)
+        .stopped_by(by)
         .ran_on(self.ran_on())
     }
 

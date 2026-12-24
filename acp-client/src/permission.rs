@@ -29,6 +29,16 @@ pub struct Card {
     pub request: Value,
     /// `(label, optionId)`, in the card's order.
     pub labels: Vec<(String, String)>,
+    /// The options that refuse (`reject_once`, `reject_always`).
+    pub refusals: Vec<String>,
+}
+
+impl Card {
+    /// Whether `outcome` ([`outcome_for`]) refuses the request.
+    pub fn is_no(&self, outcome: &Value) -> bool {
+        let chosen = outcome["outcome"]["optionId"].as_str();
+        chosen.is_none_or(|id| self.refusals.iter().any(|no| no == id))
+    }
 }
 
 /// The person's answer, as the harness hands it to `<ns>::harness::answer`.
@@ -127,7 +137,21 @@ pub fn card(params: &Value, name: &str) -> Option<Card> {
     if let Some(why) = why.filter(|w| !w.is_empty()) {
         request["about"]["why"] = json!(why);
     }
-    Some(Card { request, labels })
+    let refuses = |option: &Value| {
+        let kind = option["kind"].as_str();
+        kind.is_some_and(|kind| kind.starts_with("reject"))
+    };
+    let refusals = options
+        .iter()
+        .zip(&ids)
+        .filter(|(option, _)| refuses(option))
+        .map(|(_, id)| id.to_string())
+        .collect();
+    Some(Card {
+        request,
+        labels,
+        refusals,
+    })
 }
 
 /// The title of the tool call the agent asks about, when it has one.
