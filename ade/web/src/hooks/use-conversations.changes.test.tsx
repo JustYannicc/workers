@@ -3,6 +3,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { getIiiClient, type IIIConnectionState } from '@/lib/iii-client'
+import type { SessionDirectoryHandlers } from '@/lib/sessions/events'
 import type { SessionMeta } from '@/lib/sessions/types'
 import {
   type ConversationsApi,
@@ -11,8 +12,14 @@ import {
 } from './use-conversations'
 
 vi.mock('@/lib/iii-client', () => ({ getIiiClient: vi.fn() }))
+const events = vi.hoisted(() => ({
+  handlers: undefined as SessionDirectoryHandlers | undefined,
+}))
 vi.mock('@/lib/sessions/events', () => ({
-  subscribeSessionDirectory: () => () => {},
+  subscribeSessionDirectory: (_: unknown, handlers: never) => {
+    events.handlers = handlers
+    return () => {}
+  },
   subscribeSessionTranscript: () => () => {},
 }))
 
@@ -190,6 +197,33 @@ describe('back after a lost connection', () => {
     await away(() => change('c2', { metadata: {} }))
     expect(shown()).toContain('c2')
   })
+
+  // A pin and a move to a project leave the chat's own date alone.
+  it.each(['with numbers', 'without'])(
+    'takes a change that did not move the date, %s',
+    async (kind) => {
+      if (kind === 'without') {
+        await act(async () => root.unmount())
+        older = true
+        await open()
+      }
+      const project = (id: string) => ({ project_id: id })
+      change('c1', { metadata: project('one') })
+      await act(async () =>
+        events.handlers?.onMetaUpdated?.({
+          session_id: 'c1',
+          title: 'c1',
+          description: '',
+          metadata: project('one'),
+          timestamp: 5_000,
+        }),
+      )
+      const c1 = () => api.conversations.find((c) => c.id === 'c1')
+      expect(c1()?.sessionMetadata).toMatchObject(project('one'))
+      await away(() => change('c1', { metadata: project('two') }))
+      expect(c1()?.sessionMetadata).toMatchObject(project('two'))
+    },
+  )
 
   it('reads the parent of a sub-agent when neither side has it', async () => {
     await away(() =>

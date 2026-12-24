@@ -3057,6 +3057,20 @@ export function useConversations(
             ),
           )
         }
+        // What is read from here on is newer than any event of the lost
+        // connection. By its date alone a pin or a move would look older:
+        // they leave the session's `updated_at` as it is.
+        setConversations((current) =>
+          current.map((conversation) =>
+            conversation.draft
+              ? conversation
+              : {
+                  ...conversation,
+                  serverMetadataUpdatedAt: undefined,
+                  serverStatusUpdatedAt: undefined,
+                },
+          ),
+        )
         const since = changesCursorRef.current
         // Transcripts already read wait for word on whether they changed.
         const read = new Set(
