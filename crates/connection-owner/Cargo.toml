@@ -1,0 +1,16 @@
+[workspace]
+
+[package]
+name = "iii-connection-owner"
+version = "0.1.0"
+edition = "2024"
+description = "Which process has the other end of a loopback TCP connection, on Linux and macOS"
+license = "Apache-2.0"
+repository = "https://github.com/iii-hq/workers"
+# Deliberately unpublished: workers in this repo link it by path
+# (iii-connection-owner = { path = "../crates/connection-owner" }), the same
+# way they link crates/config-client.
+publish = false
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
