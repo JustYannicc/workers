@@ -89,6 +89,15 @@ bug.
   observers, created before the producer starts, with `expires_in_ms` or
   `max_fires` when they should not outlive their purpose. A handler that
   sleeps or loops on a read is a handler that drops the bus.
+- **A watch ends by itself.** When a person follows one thing the worker
+  reads (an issue, a channel, a page), it has `<worker>::<thing>::watch`,
+  `unwatch` and `watch-status` beside a private `<worker>::<thing>::on-event`.
+  The caller observes with its own `watch_id` first, then calls `watch`. It
+  notifies only for something to act on and never for the account's own
+  changes, and it ends when the thing is done, at `expires_at`, when nobody
+  observes, or after repeated read failures.
+- **Every event has an `event_id`** that depends only on the change, so a
+  change delivered twice is acted on once.
 - **Never block on long work.** Anything slow or externally bounded goes
   through the durable queue or a spawned session and publishes its outcome.
 - **Idempotency is not optional.** Anything an observer, a retry or a
