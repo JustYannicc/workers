@@ -1,0 +1,35 @@
+[workspace]
+
+[package]
+name = "iii-chat-tools"
+version = "0.1.0"
+edition = "2024"
+description = "What a harness adapter does to give its agent iii's functions as MCP tools: the address its agent gets, the check who calls there, and the chat's key"
+license = "Apache-2.0"
+repository = "https://github.com/iii-hq/workers"
+# Deliberately unpublished: workers in this repo link it by path
+# (iii-chat-tools = { path = "../crates/chat-tools" }), the same way they link
+# crates/config-client.
+publish = false
+
+[dependencies]
+# No SDK: each worker passes its own way to call a function.
+bytes = "1"
+getrandom = "0.3"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+# Which process has the other end of a connection.
+iii-connection-owner = { path = "../connection-owner" }
+serde_json = "1"
+sha2 = "0.10"
+tokio = { version = "1", features = ["macros", "net", "rt", "sync", "time"] }
+tracing = "0.1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["io-util", "rt-multi-thread"] }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
