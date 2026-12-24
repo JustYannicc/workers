@@ -325,6 +325,36 @@ async fn a_denial_description_appears_in_no_log_status_or_error() {
     );
 }
 
+#[tokio::test]
+async fn an_unreadable_discover_answer_is_logged_once_without_its_content() {
+    let logs = Captured::install();
+    let mock = support::mcp_mock::echo_mock().await;
+    let content = "discover-93e1b7-do-not-print";
+    let body = json!({"method": "server/discover"});
+    wiremock::Mock::given(wiremock::matchers::body_partial_json(body))
+        .respond_with(move |request: &wiremock::Request| {
+            let body: Value = serde_json::from_slice(&request.body).unwrap();
+            wiremock::ResponseTemplate::new(200).set_body_json(json!({"jsonrpc": "2.0",
+                "id": body["id"], "result": {"instructions": content}}))
+        })
+        .with_priority(1)
+        .mount(mock.server())
+        .await;
+    let config = json!({"mcpServers": {"unread": {"type": "http", "url": mock.url()}}});
+    let host = FakeHost::new();
+    let m = connect(&host, config).await;
+    settle(&m, "unread", State::Ready).await;
+    m.reconnect("unread").await.unwrap();
+    settle(&m, "unread", State::Ready).await;
+    let haystack = haystack(logs, &m, &host, &[]).await;
+    let said = "`unread` answered server/discover with something this client cannot read";
+    assert_eq!(haystack.matches(said).count(), 1);
+    assert!(
+        !haystack.contains(content),
+        "leaked: a discover answer reached a log"
+    );
+}
+
 #[cfg(feature = "test-fixtures")]
 #[tokio::test]
 async fn sentinel_is_redacted_from_stderr_and_process_logs() {

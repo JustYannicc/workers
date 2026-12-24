@@ -44,6 +44,35 @@ struct Settings {
     token: Option<String>,
     /// The only `Authorization: Bearer` value the server takes.
     bearer: Option<String>,
+    /// Speaks MCP 2026-07-28 only, without sessions (`McpMock::stateless`).
+    stateless: bool,
+}
+
+const META: &str = "io.modelcontextprotocol/";
+
+impl Settings {
+    /// A stateless server's own answer; `None` leaves the call to `calls`.
+    fn modern(&self, method: &str, params: &Value) -> Option<Value> {
+        let meta = |key: &str| &params["_meta"][format!("{META}{key}")];
+        match method {
+            "server/discover" => {
+                let info = json!({"name": "mock", "version": "1.0.0"});
+                Some(json!({"result": {
+                    "resultType": "complete",
+                    "supportedVersions": ["2026-07-28"],
+                    "capabilities": {"tools": {}},
+                    "ttlMs": 0,
+                    "cacheScope": "public",
+                    "_meta": {(format!("{META}serverInfo")): info}
+                }}))
+            }
+            "initialize" => Some(rpc_error(-32601, "method not found")),
+            _ if meta("protocolVersion") != "2026-07-28" => {
+                Some(rpc_error(-32602, "no protocol version in _meta"))
+            }
+            _ => None,
+        }
+    }
 }
 
 struct Responder(Arc<Mutex<Settings>>);
@@ -71,7 +100,12 @@ impl Respond for Responder {
                 })
         } else if let Some(id) = body.get("id") {
             let tool = body["params"]["name"].as_str().unwrap_or("");
+            let own = match s.stateless {
+                true => s.modern(method, &body["params"]),
+                false => None,
+            };
             let mut reply = match method {
+                _ if own.is_some() => own.unwrap_or_default(),
                 "initialize" => {
                     let mut result = json!({
                         "protocolVersion": "2025-11-25",
@@ -161,6 +195,12 @@ impl McpMock {
 
     pub async fn tools(&self, tools: Value) {
         self.settings().tools = Some(tools);
+    }
+
+    /// Speaks MCP 2026-07-28 from now on: `server/discover` instead of
+    /// `initialize`, no session, and every request says who asks in `_meta`.
+    pub async fn stateless(&self) {
+        self.settings().stateless = true;
     }
 
     pub async fn on_read(&self, uri: &str, result: Value) {

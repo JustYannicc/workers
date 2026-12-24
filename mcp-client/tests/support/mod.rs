@@ -60,6 +60,7 @@ pub fn fast_timings() -> Timings {
     let ms = Duration::from_millis;
     Timings {
         http_handshake: ms(3_000),
+        discover: ms(1_000),
         stdio_start: ms(6_000),
         list: ms(3_000),
         call: ms(1_000),

@@ -98,6 +98,8 @@ An entry with `command` instead of `url` runs a local process: see stdio servers
 
 A server that leaves `ready` keeps its functions registered. Until it is back, a call answers `` `<server>` MCP unavailable (`<state>`) `` with how long it has been so.
 
+**Protocol version.** An http server is asked with `server/discover` whether it speaks MCP 2026-07-28, and is spoken to in it when it does. Any other server gets the `initialize` it always got. So does one that has not answered within 3 s: once it took the `initialize` it is not asked again until Reconnect or a change of its entry, and if it refused it, the next try waits longer for its answer. A stdio server always gets the `initialize`.
+
 **Fixed limits**, none configurable: 120 s per call, after which the outcome is unknown; 120 KiB per result's `content`, longer text is cut and ends with a hint to narrow the query (a tool with a view or an `outputSchema` may add `structuredContent` and `_meta`, see [Views and typed results](#views-and-typed-results)); reconnect backoff from 1 s, doubling to 60 s.
 
 ## Selecting a console account

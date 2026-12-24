@@ -134,6 +134,9 @@ impl ServerError {
 #[derive(Debug, Clone, Copy)]
 pub struct Timings {
     pub http_handshake: Duration,
+    /// How long an http server may take over `server/discover` before it
+    /// gets an `initialize`.
+    pub discover: Duration,
     pub stdio_start: Duration,
     pub list: Duration,
     pub call: Duration,
@@ -155,6 +158,7 @@ impl Default for Timings {
         let s = Duration::from_secs;
         Timings {
             http_handshake: s(30),
+            discover: s(3),
             stdio_start: s(60),
             list: s(30),
             call: s(120),
@@ -463,6 +467,8 @@ fn client_config() -> ClientConfig {
 }
 
 mod bound;
+mod discover;
+use discover::Discovers;
 
 type Session = RunningService<RoleClient, Notifier>;
 
@@ -497,6 +503,14 @@ impl Drop for Conn {
 type Recover = (Arc<Conn>, oneshot::Sender<Result<Arc<Conn>, CallFailure>>);
 
 type HttpError = StreamableHttpError<reqwest::Error>;
+
+/// A session with rmcp's response cache off: no answer is served again
+/// without a request, nor in place of an error.
+async fn uncached(session: Session) -> Session {
+    let off = ClientCacheConfig::disabled();
+    session.peer().set_response_cache_config(off).await;
+    session
+}
 
 /// The list a server said changed.
 #[derive(Clone, Copy, PartialEq)]
@@ -884,6 +898,9 @@ struct Server {
     handoff: Mutex<Option<Handoff>>,
     // Written only by the server task as it selects an OAuth manager.
     generation: Mutex<Option<String>>,
+    discovers: Mutex<Discovers>,
+    /// The tools the probe of the session being made has listed.
+    listed: Mutex<Option<Vec<rmcp::model::Tool>>>,
     peer: RwLock<Option<Arc<Conn>>>,
     /// Each session's `Notifier` holds a clone; the server task reads them.
     notes: mpsc::UnboundedSender<ListChanged>,
@@ -968,6 +985,8 @@ impl Server {
             store: Mutex::default(),
             handoff: Mutex::default(),
             generation: Mutex::default(),
+            discovers: Mutex::default(),
+            listed: Mutex::default(),
             peer: RwLock::default(),
             notes,
             notes_rx: tokio::sync::Mutex::new(notes_rx),
@@ -1049,7 +1068,15 @@ impl Server {
         self.facts.lock().unwrap().policy.reset();
         if let Some(spec) = spec {
             *self.challenge.lock().unwrap() = None;
+            *self.discovers.lock().unwrap() = Discovers::default();
             *self.spec.write().unwrap() = Arc::new(spec);
+        }
+        // A server that let the probe time out is asked again.
+        {
+            let mut discovers = self.discovers.lock().unwrap();
+            if *discovers == Discovers::Silent {
+                *discovers = Discovers::default();
+            }
         }
         let (state, stage, error) = first_status(&self.spec().checked);
         if state == State::Disabled {
@@ -1641,6 +1668,8 @@ impl Server {
             }
             self.set(State::Connecting, Some(Stage::Secret), None);
         }
+        // A reconnect after a 401 may have left one.
+        *self.listed.lock().unwrap() = None;
         // Resolved again on every attempt.
         self.progress(Stage::Secret);
         let Some(resolved) = self.resolve(entry).await else {
@@ -1719,7 +1748,12 @@ impl Server {
 
         self.progress(Stage::Tools);
         let limit = self.timings.list;
-        let listed = match timeout(limit, peer.list_all_tools()).await {
+        let probed = self.listed.lock().unwrap().take();
+        let listed = match probed {
+            Some(tools) => Ok(Ok(tools)),
+            None => timeout(limit, peer.list_all_tools()).await,
+        };
+        let listed = match listed {
             Ok(Ok(tools)) => listing::<ToolInfo>(tools),
             Ok(Err(e)) => {
                 // The next attempt mints a token instead of reusing the refused one.
@@ -2026,17 +2060,14 @@ impl Server {
         })
     }
 
-    /// Every session's handshake. rmcp's response cache goes off at once:
-    /// no answer is served again without a request, nor in place of an error.
+    /// The `initialize` handshake: every stdio session's, and an http one's
+    /// where the server does not answer `server/discover`.
     async fn handshake<T, E, A>(&self, transport: T) -> Result<Session, ClientInitializeError>
     where
         T: IntoTransport<RoleClient, E, A>,
         E: Error + Send + Sync + 'static,
     {
-        let session = self.notifier().serve(transport).await?;
-        let off = ClientCacheConfig::disabled();
-        session.peer().set_response_cache_config(off).await;
-        Ok(session)
+        Ok(uncached(self.notifier().serve(transport).await?).await)
     }
 
     fn notifier(&self) -> Notifier {
@@ -2099,12 +2130,13 @@ impl Server {
         let served = match signed {
             Some(manager) => {
                 let client = AuthClient::new(auth::http_client(), manager);
-                let transport = StreamableHttpClientTransport::with_client(client, config);
-                timeout(limit, self.handshake(transport)).await
+                let open =
+                    || StreamableHttpClientTransport::with_client(client.clone(), config.clone());
+                self.start_http(open, limit).await
             }
             None => {
-                let transport = StreamableHttpClientTransport::from_config(config);
-                timeout(limit, self.handshake(transport)).await
+                let open = || StreamableHttpClientTransport::from_config(config.clone());
+                self.start_http(open, limit).await
             }
         };
         match served {
