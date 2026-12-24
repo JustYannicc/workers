@@ -7,6 +7,13 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 ### Added
 
+- **The harness hears when an agent has read the earlier messages of a chat.** A
+  turn's reports say `earlier: taken`, `refused` or `owed`, so a chat that was
+  handed over is shown as handed over only once its new agent has it, and
+  `model { id, name? }`, the model the turn runs on. An error on the prompt that
+  carried them no longer counts as read, also when the agent wrote its reason as
+  a message first, as Codex does at its usage limit: they come again with the
+  next message. Only when the prompt is too long for the agent do they not.
 - **Files in a reply open on a click.** The note on iii asks for each file a
   reply names as a link to its absolute path, with the line, as
   `[retry.ts:47](/abs/path/retry.ts:47)`. The console opens that without

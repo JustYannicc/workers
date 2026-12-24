@@ -28,7 +28,7 @@ use crate::permission::{
     self, ASK_OPEN_FN, ASK_OPEN_TIMEOUT_MS, ASK_WITHDRAW_FN, AnswerRequest, Card, single_line,
 };
 use crate::process::{self, AgentProcess, SpawnError, SpawnSpec};
-use crate::report::{self, Context, Delivery, ErrorKind, Report, TurnOutcome};
+use crate::report::{self, Context, Delivery, Earlier, ErrorKind, Report, TurnOutcome};
 use crate::rpc::{Inbound, RpcClient, RpcError};
 use crate::runtime::{
     Conversation, Live, Phase, RunTimings, SessionRow, TurnEvent, TurnRequest, clear_turn, lock,
@@ -213,6 +213,10 @@ struct Turn {
     /// The failure the turn's report carries, when its words alone don't
     /// say it may be tried again.
     failure: Option<crate::report::Failure>,
+    /// The model the turn runs on, for its reports.
+    model: Option<crate::report::Model>,
+    /// What became of the earlier messages, once this turn sent them.
+    earlier: Option<Earlier>,
 }
 
 /// The two wordings of the "new agent session" notice.
@@ -272,6 +276,8 @@ pub(crate) async fn run(
         placed: Default::default(),
         fallback_notice: None,
         failure: None,
+        model: None,
+        earlier: None,
         manager,
         entry,
         req,
@@ -409,7 +415,9 @@ impl Turn {
             }
             return Err(failure);
         }
-        let model = live.values.model().and_then(|m| m.current);
+        let model = live.values.model();
+        self.model = model.as_ref().and_then(crate::report::Model::picked);
+        let model = model.and_then(|m| m.current);
         self.writer.set_model(model.as_deref().unwrap_or_default());
         live.set_model(model.as_deref().unwrap_or_default());
         self.prompt(slot, events).await
@@ -1319,6 +1327,7 @@ impl Turn {
             Some(Handoff::Context(r)) => (Some(r), None),
             Some(Handoff::Nothing) => {
                 self.row.context_paid();
+                self.earlier = Some(Earlier::Taken);
                 self.save().await;
                 (None, None)
             }
@@ -1412,6 +1421,9 @@ impl Turn {
         // The own prompt's error answer, kept for a turn that ends at its idle.
         let mut failed = None;
         let ended = loop {
+            if sent_context {
+                self.note_taken();
+            }
             // Each pass, so other traffic cannot starve it: output a quiet
             // command still owes its card comes as the next inbound.
             if v2 {
@@ -1646,11 +1658,10 @@ impl Turn {
                 return Err(Failure::Other(why));
             }
         };
-        // The agent got the prompt, also when it refused it: a block too long
-        // for it must not come back on every turn. A sign-in error came
-        // before the agent read anything, so the context stays owed. On v2 a
-        // stop can end the turn before Codex took its own prompt in: still
-        // unanswered, or answered "request cancelled" (-32800).
+        // The agent got the prompt, also when it refused it. A sign-in error
+        // came before the agent read anything. On v2 a stop can end the turn
+        // before Codex took its own prompt in: still unanswered, or answered
+        // "request cancelled" (-32800).
         let read = match &answer {
             _ if prompts.iter().any(|p| p.own) => false,
             Err(RpcError::Remote { code: -32800, .. }) if v2 => false,
@@ -1658,11 +1669,22 @@ impl Turn {
             Err(error @ RpcError::Remote { .. }) => !error.is_auth_required(),
             Err(RpcError::Closed) => false,
         };
+        // An error says nothing about the earlier messages, unless the agent
+        // had begun to work: they stay owed, as reading them twice beats
+        // never. Only ones too long for it must not come back on every turn.
+        if sent_context && read && self.earlier.is_none() {
+            self.earlier = match &answer {
+                Ok(_) => Some(Earlier::Taken),
+                Err(error) if error.is_too_long() => Some(Earlier::Refused),
+                Err(_) => None,
+            };
+        }
+        let settled_context = sent_context && self.earlier.is_some();
         // An adopted session is settled once a prompt from here reached it
         // with nothing left to tell it; a slash command keeps the note owed.
         let settled = self.row.adopted && !live.note_owed;
-        if read && (sent_context || settled) {
-            if sent_context {
+        if read && (settled_context || settled) {
+            if settled_context {
                 self.row.context_paid();
             }
             if settled {
@@ -2176,9 +2198,25 @@ impl Turn {
             return;
         }
         self.last_progress = Some(Instant::now());
+        self.progress();
+    }
+
+    /// The agent thinks or calls a tool after the prompt that carried the
+    /// earlier messages, so it has read them: said at once, as its turn may
+    /// run for long. The row owes them until the prompt is answered all the
+    /// same, for an agent that exits before.
+    fn note_taken(&mut self) {
+        if self.earlier.is_none() && self.mapper.worked() {
+            self.earlier = Some(Earlier::Taken);
+            self.progress();
+        }
+    }
+
+    fn progress(&self) {
         let host = self.manager.host().clone();
-        let report = Report::progress(&self.req.session_id, &self.req.turn_id, context)
-            .ran_on(self.ran_on());
+        let report = Report::progress(&self.req.session_id, &self.req.turn_id, self.context)
+            .ran_on(self.ran_on())
+            .telling(self.model.clone(), self.earlier);
         let events = self.events.clone();
         tokio::spawn(async move {
             match report::send_once(host.as_ref(), &report).await {
@@ -2282,6 +2320,11 @@ impl Turn {
         )
         .failing(failure)
         .ran_on(self.ran_on())
+        .telling(
+            self.model.clone(),
+            self.earlier
+                .or(self.row.context_owed.then_some(Earlier::Owed)),
+        )
     }
 
     /// The pictures parked this turn that no write holds go, in the

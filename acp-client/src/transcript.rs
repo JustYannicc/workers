@@ -152,6 +152,8 @@ pub struct Mapper {
     images: HashMap<String, String>,
     /// The attachment ids of the pictures written in a message or a result.
     written: HashSet<String>,
+    /// The agent thought, called a tool or made a plan this turn.
+    worked: bool,
     /// The agent's notices so far, only to keep their entry ids unique.
     notices: u32,
     /// The agent's compactions by id: the error it gave, and whether the
@@ -172,6 +174,7 @@ impl Mapper {
             last_text: String::new(),
             images: HashMap::new(),
             written: HashSet::new(),
+            worked: false,
             notices: 0,
             compactions: HashMap::new(),
         }
@@ -291,7 +294,12 @@ impl Mapper {
     }
 
     fn apply(&mut self, update: &Value, prepared: bool) -> Vec<Write> {
-        match update.get("sessionUpdate").and_then(Value::as_str) {
+        let kind = update.get("sessionUpdate").and_then(Value::as_str);
+        self.worked |= matches!(
+            kind,
+            Some("agent_thought_chunk" | "tool_call" | "tool_call_update" | "plan")
+        );
+        match kind {
             Some("agent_message_chunk") if !prepared && update["content"]["type"] != "text" => {
                 match unresolved(&update["content"]) {
                     Some(line) => self.chunk(&json!({"content": {"text": line}}), "text"),
@@ -321,6 +329,13 @@ impl Mapper {
     /// No text, thought, call or card was written this turn.
     pub fn wrote_nothing(&self) -> bool {
         self.n == 0
+    }
+
+    /// The agent has begun to work on the prompt. Text alone does not say so:
+    /// an agent may write why it cannot take the prompt (Codex at its usage
+    /// limit does) before it answers with the error.
+    pub fn worked(&self) -> bool {
+        self.worked
     }
 
     /// How many notice lines the agent's own notices and compactions wrote

@@ -592,7 +592,8 @@ async fn a_v2_turn_streams_and_ends_on_idle_not_on_the_prompt_answer() {
     assert_eq!(
         completed,
         json!({"session_id": "s1", "turn_id": "t1", "kind": "completed", "status": "completed",
-               "context": {"used": 1200, "size": 200000}})
+               "context": {"used": 1200, "size": 200000},
+               "model": {"id": "fake-smart", "name": "Smart"}, "earlier": "owed"})
     );
     assert_eq!(logged(&s, "initialize"), [v2()]);
     assert_eq!(
