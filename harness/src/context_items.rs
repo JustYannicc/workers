@@ -225,6 +225,10 @@ pub struct ContextItemsResponse {
     pub message_count: u64,
     pub generated_at_ms: i64,
     pub subagents: Vec<SubagentItem>,
+    /// The last turn of each subagent, at any depth, of the 200 most
+    /// recently active. One that never ran a turn, or whose record can't be
+    /// read in time, is left out.
+    pub subagent_turns: Vec<turns::SubagentTurn>,
     pub pull_requests: Vec<PullRequestItem>,
     pub links: Vec<LinkItem>,
     pub attachments: Vec<AttachmentItem>,
@@ -888,6 +892,7 @@ impl SessionIndex {
 #[derive(Clone, Default)]
 pub struct ContextIndex {
     inner: Arc<Mutex<IndexCache>>,
+    resting: turns::RestingTurns,
 }
 
 #[derive(Default)]
@@ -1011,6 +1016,7 @@ impl ContextIndex {
 
     /// Drop a deleted session's index.
     pub fn forget(&self, session_id: &str) {
+        self.resting.forget(session_id);
         let mut cache = self.lock();
         cache.remove(session_id);
         cache.inputs.remove(session_id);
@@ -1921,8 +1927,11 @@ pub async fn handle(
         tracing::warn!(session_id = id, %error, "could not list the subagents");
         (Vec::new(), Vec::new())
     });
-    let (files, files_left, child_links) =
-        files_of(deps, &session, &summary, &index, descendants).await;
+    let agents = turns::recent(descendants.iter().map(|d| &d.summary));
+    let ((files, files_left, child_links), subagent_turns) = tokio::join!(
+        files_of(deps, &session, &summary, &index, descendants),
+        turns::read(deps, &deps.context_items.resting, agents),
+    );
     truncated.files = files_left;
     if !child_links.is_empty() {
         (links, truncated.links) = links_with(&index, &child_links);
@@ -1938,6 +1947,7 @@ pub async fn handle(
         message_count: summary.message_count,
         generated_at_ms: crate::types::message::AgentMessage::now_ms(),
         subagents,
+        subagent_turns,
         pull_requests,
         links,
         attachments,
@@ -1949,6 +1959,7 @@ pub async fn handle(
 }
 
 pub mod files;
+pub mod turns;
 
 #[cfg(test)]
 mod bench;

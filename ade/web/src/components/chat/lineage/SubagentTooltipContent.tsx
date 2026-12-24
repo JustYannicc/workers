@@ -30,6 +30,7 @@ import {
   modelNameFromId,
 } from '../model-picker-presentation'
 import { speedLabel } from '../SpeedControl'
+import { AgentElapsed } from './AgentElapsed'
 import { useLastWords } from './last-words'
 import {
   type LineageHarness,
@@ -108,6 +109,9 @@ export function SubagentTooltipContent({
           <StatusIcon aria-hidden className={ICON} />
           {threadRelationshipStatusLabel(status)}
         </span>
+        {thread?.lineage.relationshipToParent === 'subagent' ? (
+          <AgentElapsed agent={thread} />
+        ) : null}
       </div>
       {elsewhere ? (
         <div className={ROW}>

@@ -1585,7 +1585,10 @@ reads.
 **Context pane.** `harness::context-items { session_id }` answers what a
 conversation gathered, newest first: `subagents` (direct children, with
 `status` running / done / failed, the `display` label and a `descendants`
-count), `pull_requests` (GitHub PR URLs in user and assistant text and in
+count), `subagent_turns` (the last turn of each subagent at any depth, in any
+harness: `{ session_id, started_at_ms, ended_at_ms? }`, without an end while it
+runs; the 200 most recently active, each record read once and all within 3 s:
+an agent whose record can't be read is left out), `pull_requests` (GitHub PR URLs in user and assistant text and in
 function results, `source: created` for `github::pr::create`; `state` and
 `checks` read through `github::exec` when the github worker is present,
 cached 120 s, at most 3 s per call; `context_dismissed_prs` left out), `links`
