@@ -115,6 +115,30 @@ pub fn superseded_generation_entry_prefix(turn_id: &str, step: u64) -> String {
     format!("e_{turn_id}_{step}_superseded_")
 }
 
+/// The `router::chat` request id of a step, `<turn_id>:<step>`, and the
+/// request of the same step it replaces, if there was one.
+///
+/// `previous` is the turn's last request id. When it is this step's, the step
+/// runs again, and its next request is `<turn_id>:<step>:<n>`: the router may
+/// still run the one before, and refuses an id until that has ended.
+pub fn generation_request_id<'a>(
+    turn_id: &str,
+    step: u64,
+    previous: Option<&'a str>,
+) -> (String, Option<&'a str>) {
+    let first = format!("{turn_id}:{step}");
+    let count = previous
+        .and_then(|id| id.strip_prefix(first.as_str()))
+        .and_then(|rest| match rest {
+            "" => Some(1),
+            rest => rest.strip_prefix(':')?.parse::<u64>().ok(),
+        });
+    match count {
+        Some(count) => (format!("{first}:{}", count.saturating_add(1)), previous),
+        None => (first, None),
+    }
+}
+
 /// A message-order decision: `e_<turn_id>_<step>_order`.
 pub fn order_entry_id(turn_id: &str, step: u64) -> String {
     format!("e_{turn_id}_{step}_order")
@@ -242,6 +266,16 @@ mod tests {
             transient_recovery_entry_id("t_1", 2, "recovered"),
             "e_t_1_transient_recovery_2_recovered"
         );
+    }
+
+    #[test]
+    fn a_step_that_runs_again_asks_under_a_new_request_id() {
+        let next = |previous| generation_request_id("t_1", 1, previous);
+        for other in [None, Some("t_1:0"), Some("t_1:10"), Some("t_0:1")] {
+            assert_eq!(next(other), ("t_1:1".into(), None), "{other:?}");
+        }
+        assert_eq!(next(Some("t_1:1")), ("t_1:1:2".into(), Some("t_1:1")));
+        assert_eq!(next(Some("t_1:1:2")), ("t_1:1:3".into(), Some("t_1:1:2")));
     }
 
     #[test]
