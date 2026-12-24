@@ -551,3 +551,38 @@ it('a message that comes back does not take the caret from somebody writing else
   expect(document.activeElement).toBe(elsewhere)
   elsewhere.remove()
 })
+
+it('an unsent chat keeps its text and its other files when one cannot be read back', async () => {
+  const order: string[] = []
+  const stream = vi.fn(async function* () {})
+  const ctx = mocks.ctx as Record<string, unknown>
+  mocks.ctx = {
+    ...ctx,
+    beginFirstSend: () => order.push('begins'),
+    endFirstSend: () => order.push('ended'),
+    setDraftText: (_id: string, text: string) => {
+      order.push(text ? 'filled' : 'emptied')
+      draft.text = text
+    },
+  }
+  const file = new File(['x'], 'here.txt')
+  // Back from a restart: the browser has the name of one, and nothing more.
+  draft = {
+    text: 'compare these',
+    attachments: [
+      { id: 'here', name: 'here.txt', type: 'text/plain', size: 1, file },
+      { id: 'gone', name: 'gone.txt', type: 'text/plain', size: 1 },
+    ],
+  }
+  await open({ ...chat, draft: true, started: false, messages: [] }, { stream })
+  await send()
+  expect(stream).not.toHaveBeenCalled()
+  expect(notices().join()).toContain('gone.txt could not be read back')
+  expect(editor().textContent).toContain('compare these')
+  expect(files()?.sort()).toEqual(['gone.txt', 'here.txt'])
+  expect(draft.attachments?.find((a) => a.id === 'here')?.file).toBe(file)
+  // Emptied by the send: told before it happens, and over before the refill.
+  expect(order.slice(0, 2)).toEqual(['begins', 'emptied'])
+  expect(order.indexOf('ended')).toBeGreaterThan(order.lastIndexOf('emptied'))
+  expect(order.indexOf('ended')).toBeLessThan(order.lastIndexOf('filled'))
+})

@@ -319,6 +319,30 @@ describe('unsent chats', () => {
     expect(api.getDraftText(id)).toBe('send me')
   })
 
+  it('lets a chat with only a file go once a send failed and the file is removed', async () => {
+    await boot()
+    const { id } = newChat()
+    const chip = chipOf('only')
+    await act(async () => api.setDraftAttachments(id, [chip]))
+    expect(record(id)?.files).toHaveLength(1)
+    await act(async () => {
+      api.beginFirstSend?.(id)
+      api.setDraftText(id, '')
+      api.setDraftAttachments(id, [])
+    })
+    // The send may still go through: nothing of it is let go.
+    expect(files.get(id)?.size).toBe(1)
+    await act(async () => {
+      api.endFirstSend?.(id)
+      api.setDraftText(id, '')
+      api.setDraftAttachments(id, [chip])
+    })
+    expect(record(id)?.files).toHaveLength(1)
+    await act(async () => api.setDraftAttachments(id, []))
+    expect(record(id)).toBeNull()
+    expect(files.get(id)?.size ?? 0).toBe(0)
+  })
+
   it('gives words left behind to the session that came all the same', async () => {
     await boot()
     const { id } = newChat()
