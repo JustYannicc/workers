@@ -3,13 +3,14 @@
  * 72387102edd). Copyright (c) 2026 T3 Tools Inc., MIT: see ade/NOTICE.
  *
  * Changed for iii: a harness for a provider, the chat's folder, what the chat
- * does in a full sentence, and its agent. The lines iii has no data for yet
+ * does in a full sentence, when a used-up limit resets, and its agent. The lines iii has no data for yet
  * (machine, host pressure, another branch checked out) are left out.
  */
 import {
   ArrowLeftRight,
   Bot,
   CircleAlert,
+  Clock,
   FolderGit2,
   GitBranch,
   type IconComponent,
@@ -18,7 +19,9 @@ import {
 import type { ReactNode } from 'react'
 import { ProjectDot } from '@/components/projects/ProjectDot'
 import { MiddleTruncatePath } from '@/components/ui/MiddleTruncatePath'
+import { useClockValue } from '@/hooks/use-clock-value'
 import { tildePath } from '@/lib/backend/projects'
+import { LIMIT_HAS_RESET, limitResetLine } from '@/lib/claude-accounts-words'
 import { textDirection } from '@/lib/text-direction'
 import { cn } from '@/lib/utils'
 import {
@@ -59,6 +62,16 @@ function Line({
         {children}
       </div>
     </div>
+  )
+}
+
+/** "Resets 16:40", in the reader's time format, until it has. */
+function LimitReset({ at }: { at: string }) {
+  const resetsAtMs = Date.parse(at)
+  return useClockValue((now) =>
+    resetsAtMs <= now
+      ? LIMIT_HAS_RESET
+      : (limitResetLine(resetsAtMs, { now }) ?? ''),
   )
 }
 
@@ -145,6 +158,11 @@ export function SidebarThreadTooltip({
           }
         >
           {statusDetail}
+        </Line>
+      ) : null}
+      {thread.runtime?.limitResetsAt ? (
+        <Line icon={Clock}>
+          <LimitReset at={thread.runtime.limitResetsAt} />
         </Line>
       ) : null}
     </ThreadHoverCard>

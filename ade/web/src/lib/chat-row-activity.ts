@@ -3,6 +3,7 @@ import {
   isWaitingOnObserver,
   waitingOnObserverText,
 } from '@/lib/chat-activity'
+import { isLimited } from '@/lib/status-failure'
 import type { Conversation } from '@/types/chat'
 
 /**
@@ -30,6 +31,8 @@ export type RowActivity =
   | 'question'
   /** Done: a live observer will notify it. */
   | 'observer'
+  /** The last turn ended on a used-up usage limit: it can go on later. */
+  | 'limited'
   /** The last turn failed. */
   | 'error'
   /** Done: finished while the reader was elsewhere, not opened since. */
@@ -70,7 +73,12 @@ function workingActivity(reason: string | undefined): RowActivity {
 export function rowActivity(
   conversation: Pick<
     Conversation,
-    'status' | 'statusReason' | 'waitingOn' | 'needsYou' | 'parentId'
+    | 'status'
+    | 'statusReason'
+    | 'statusFailure'
+    | 'waitingOn'
+    | 'needsYou'
+    | 'parentId'
   >,
   options: { depth?: number; finishedUnseen?: boolean } = {},
 ): RowActivity {
@@ -83,7 +91,7 @@ export function rowActivity(
       (needsYou === 'question' && activity === 'pending')
     return holds ? 'question' : activity
   }
-  if (status === 'error') return 'error'
+  if (status === 'error') return isLimited(conversation) ? 'limited' : 'error'
   if (needsYou || isAwaitingAnswer(conversation)) return 'question'
   if (isWaitingOnObserver(conversation)) return 'observer'
   if (status === 'done' && statusReason === 'stopped') return 'stopped'
@@ -122,6 +130,10 @@ export function rowActivityLabel(
         ? `${head}: ${waitingOn.labels.join(', ')}`
         : head
     }
+    case 'limited':
+      return conversation.statusReason
+        ? `Limited: ${conversation.statusReason}`
+        : 'Limited: the usage limit is reached'
     case 'error':
       return conversation.statusReason
         ? `Failed: ${conversation.statusReason}`

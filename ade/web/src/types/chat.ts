@@ -349,6 +349,13 @@ export interface ObserverWaiting {
  */
 export type ChatNeed = 'approval' | 'input' | 'question'
 
+/** Why a chat's last turn failed (`SessionMeta.status_failure`). */
+export interface StatusFailure {
+  code: string
+  /** When a used-up limit resets (epoch ms), when the provider said it. */
+  resetsAtMs?: number
+}
+
 /** Since when a session has had its status and its phase, as this tab heard. */
 export interface StatusSince {
   /** The status `since` belongs to. */
@@ -825,6 +832,8 @@ export interface Conversation {
   /** Driver-owned session status (spinner + sidebar indicator). */
   status?: ConversationStatus
   statusReason?: string
+  /** Why the last turn failed, as a code; read it while `status` is `error`. */
+  statusFailure?: StatusFailure
   /**
    * Live observers that will notify this session (`harness::observers::waiting`):
    * a finished chat that has them is waiting on an observation, not idle.

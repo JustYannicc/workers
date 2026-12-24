@@ -27,6 +27,10 @@ const chat = (extra: Partial<Conversation> = {}): Conversation => ({
 const statusOf = (extra: Partial<Conversation>) =>
   resolveThreadListRowStatus(conversationThread(chat(extra)))
 const iso = (ms: number) => new Date(ms).toISOString()
+const atLimit = {
+  status: 'error',
+  statusFailure: { code: 'llm.usage_limit', resetsAtMs: 9_000 },
+} as const
 
 describe('conversationThread', () => {
   it('gives every state of a chat the status T3’s row reads from it', () => {
@@ -46,6 +50,7 @@ describe('conversationThread', () => {
     expect(statusOf({ status: 'error', statusReason: 'no model' })).toBe(
       'failed',
     )
+    expect(statusOf(atLimit)).toBe('limited')
     expect(statusOf({ status: 'done', statusReason: 'stopped' })).toBe('ready')
     expect(statusOf({ status: 'idle' })).toBe('ready')
   })
@@ -72,6 +77,12 @@ describe('conversationThread', () => {
         ?.activityStartedAt,
     ).toBeNull()
   })
+})
+
+it('keeps a used-up limit on the row after a look, with its reset', () => {
+  const seen = conversationThread(chat(atLimit), { failureSeen: true })
+  expect(resolveThreadListRowStatus(seen)).toBe('limited')
+  expect(seen.runtime?.limitResetsAt).toBe(iso(9_000))
 })
 
 it('lets a failure rest once it was looked at, and not before', () => {

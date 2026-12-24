@@ -56,7 +56,6 @@ function runOf(
     providerInstanceId: conversationHarnessId(conversation),
     activityStartedAt: null,
     lastError: null,
-    // The session's status has the error's text, not its code.
     lastErrorClass: null,
   })
   const rest = {
@@ -88,6 +87,17 @@ function runOf(
         ...rest,
         runtime: runtime('idle'),
         latestRun: { status: 'completed', completedAt: since },
+      }
+    // It stays until the chat goes on: opening it doesn't give the plan back.
+    case 'limited':
+      return {
+        ...rest,
+        runtime: {
+          ...runtime('failed'),
+          lastError: conversation.statusReason ?? 'Error',
+          lastErrorClass: 'usage_limit',
+          limitResetsAt: isoOrNull(conversation.statusFailure?.resetsAtMs),
+        },
       }
     case 'error':
       return {

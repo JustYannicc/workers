@@ -784,6 +784,38 @@ describe('unordered directory events', () => {
     expect(completed.updatedAt).toBe(4_000)
   })
 
+  it('takes the failure of a turn at its limit, and drops it with the next status', () => {
+    const limited = applyConversationStatusEvent(conversation({}), {
+      ...statusEvent(4_000, 'error'),
+      status_reason: 'limit reached',
+      status_failure: { code: 'llm.usage_limit', resets_at_ms: 9 },
+    })
+    expect(limited.statusFailure).toEqual({
+      code: 'llm.usage_limit',
+      resetsAtMs: 9,
+    })
+    expect(
+      applyConversationStatusEvent(limited, statusEvent(5_000, 'working'))
+        .statusFailure,
+    ).toBeUndefined()
+    // A list row older than the event does not bring back "Failed".
+    expect(
+      mergeConversationMeta(
+        limited,
+        sessionMeta({ status: 'error', updated_at: 3_000 }),
+      ).statusFailure,
+    ).toEqual(limited.statusFailure)
+    expect(
+      mergeConversationMeta(
+        undefined,
+        sessionMeta({
+          status: 'error',
+          status_failure: { code: 'llm.usage_limit' },
+        }),
+      ).statusFailure,
+    ).toEqual({ code: 'llm.usage_limit' })
+  })
+
   it("keeps the conversation's time on a metadata event (D50)", () => {
     const before = conversation({ serverMetadataUpdatedAt: 2_000 })
     const moved = applyConversationMetadataEvent(

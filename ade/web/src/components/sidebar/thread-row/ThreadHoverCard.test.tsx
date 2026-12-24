@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { SidebarDraftRow } from './SidebarDraftRow'
 import { SidebarThreadRow } from './SidebarThreadRow'
-import { base, NOW, runtime, sample } from './thread-row-samples'
+import { base, iso, MIN, NOW, runtime, sample } from './thread-row-samples'
 import type { SidebarThreadRowProps } from './types'
 
 let root: Root
@@ -98,6 +98,22 @@ describe('the hover card', () => {
     )
     expect(card()?.textContent).toContain('in this region')
     expect(reason).toBeDefined()
+  })
+
+  it('says when a used-up limit resets, and then that it has', async () => {
+    const limited = (at: number) =>
+      sample({
+        runtime: {
+          ...runtime('failed'),
+          lastErrorClass: 'usage_limit',
+          limitResetsAt: iso(at),
+        },
+      })
+    draw({ thread: limited(NOW + 90 * MIN) })
+    await open(row())
+    expect(card()?.textContent).toMatch(/Resets .*\d+:\d\d/)
+    draw({ thread: limited(NOW - MIN) })
+    expect(card()?.textContent).toContain('The limit has reset')
   })
 
   it('has none as a preview', async () => {
