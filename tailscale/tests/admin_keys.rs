@@ -33,6 +33,24 @@ async fn a_new_key_for_another_reader_takes_the_secrets_workers_token() {
     new_key_is_stored(true).await;
 }
 
+#[tokio::test]
+async fn no_key_is_made_for_another_reader_when_the_token_cannot_be_read() {
+    let w = world(hook_token(), |_| {}).await;
+    let dir = std::env::temp_dir().join(format!("tailscale-unread-{}", std::process::id()));
+    stand_in::with_manager_token(&w.engine, &dir);
+    std::fs::remove_dir_all(&dir).unwrap();
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(0)
+        .mount(&w.server)
+        .await;
+    let error = keys::create(&w.api, create_input("HUB_AUTH_KEY"))
+        .await
+        .unwrap_err();
+    assert!(error.contains("nothing was created"), "{error}");
+    assert!(w.engine.lock().unwrap().secrets.is_empty());
+}
+
 async fn new_key_is_stored(takes_token: bool) {
     let w = world(hook_token(), |_| {}).await;
     let dir = std::env::temp_dir().join(format!("tailscale-keys-{}", std::process::id()));

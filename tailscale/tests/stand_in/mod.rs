@@ -22,6 +22,8 @@ pub struct Engine {
     pub secrets: HashMap<String, (String, Vec<String>)>,
     /// The manager token of a secrets worker that has one (0.2.7 on), and the file it is in.
     pub manager: Option<(std::path::PathBuf, String)>,
+    /// `secrets::status` fails, the rest of the secrets worker answers.
+    pub fail_status: bool,
     /// Secrets that worker recorded as a worker's own: created without the token.
     pub worker_created: Vec<String>,
     /// `state`: (scope, key) -> value.
@@ -88,6 +90,9 @@ fn answer(shared: &Shared, function_id: &str, payload: Value) -> Result<Value, S
         }
     };
     match function_id {
+        "secrets::status" if engine.fail_status => {
+            Err("remote error (TIMEOUT): secrets did not answer".to_string())
+        }
         "secrets::status" => Ok(match &engine.manager {
             Some((file, _)) => {
                 json!({ "count": 0, "manager": { "token_source": "file", "token_file": file } })

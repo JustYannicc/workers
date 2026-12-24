@@ -248,7 +248,7 @@ pub async fn create(api: &Api, input: CreateInput) -> Result<CreateOutput, Strin
         body["expirySeconds"] = json!(seconds);
     }
     // Before the key exists, so a key is never minted only to be lost.
-    secrets::ensure_free(api.engine(), &input.store_as).await?;
+    secrets::ensure_free(api.engine(), &input.store_as, &input.consumers).await?;
     let (key, value) = mint(api, body).await?;
     let secret = secrets::store(
         api.engine(),

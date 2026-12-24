@@ -329,7 +329,31 @@ async fn a_tag_the_credential_does_not_own_says_so() {
 
 #[tokio::test]
 async fn attempts_are_rate_limited_and_a_reset_node_gets_a_new_key() {
+    a_reset_node_gets_a_new_key(connected(|_| {}).await).await;
+}
+
+/// The same with a secrets worker that takes a manager token: the first key is stored for the
+/// person, not recorded as this worker's own, and the next replaces it.
+#[tokio::test]
+async fn a_reset_node_gets_a_new_key_from_a_secrets_worker_with_a_manager_token() {
     let rig = connected(|_| {}).await;
+    let dir = std::env::temp_dir().join(format!("tailscale-mint-{}", std::process::id()));
+    stand_in::with_manager_token(&rig.engine, &dir);
+    let engine = rig.engine.clone();
+    a_reset_node_gets_a_new_key(rig).await;
+    assert!(engine.lock().unwrap().worker_created.is_empty());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A route still makes its own key when the token cannot be asked for.
+#[tokio::test]
+async fn a_route_makes_its_key_while_secrets_status_does_not_answer() {
+    let rig = connected(|_| {}).await;
+    rig.engine.lock().unwrap().fail_status = true;
+    a_reset_node_gets_a_new_key(rig).await;
+}
+
+async fn a_reset_node_gets_a_new_key(rig: Rig) {
     the_routes_key()
         .respond_with(created("kMint1CNTRL", MINTED))
         .up_to_n_times(1)

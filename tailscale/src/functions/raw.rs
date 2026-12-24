@@ -259,7 +259,7 @@ pub async fn call(api: &Api, input: CallInput) -> Result<RawOutput, String> {
         }
     };
     if let Some(name) = &store_as {
-        secrets::ensure_free(api.engine(), name).await?;
+        secrets::ensure_free(api.engine(), name, &input.consumers).await?;
     }
     // An error that echoes a secret the worker put in must not carry it back
     // out; the API layer withholds it before the error's detail is shortened.

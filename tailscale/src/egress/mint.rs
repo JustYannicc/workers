@@ -512,7 +512,7 @@ impl Egress {
             return Err(self.mint_refusal(&api, name, &error, tag).await);
         }
         if replacing.is_none()
-            && let Err(error) = crate::api::secrets::ensure_free(&self.engine, secret).await
+            && let Err(error) = crate::api::secrets::ensure_free(&self.engine, secret, &[]).await
         {
             return Err(self.mint_refusal(&api, name, &error, tag).await);
         }
