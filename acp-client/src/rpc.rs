@@ -192,7 +192,11 @@ impl Shared {
 
     /// Routes one complete line.
     fn dispatch(&self, line: &[u8], inbound: &UnboundedSender<Inbound>) {
-        let Ok(Value::Object(mut frame)) = serde_json::from_slice::<Value>(line) else {
+        // An agent may repeat the MCP servers it was given, the chat's key with them.
+        let line = std::str::from_utf8(line).map(iii_chat_tools::redact);
+        let Ok(Value::Object(mut frame)) =
+            serde_json::from_str::<Value>(line.as_deref().unwrap_or_default())
+        else {
             return self.drop_frame();
         };
         let params = frame.remove("params").unwrap_or(Value::Null);

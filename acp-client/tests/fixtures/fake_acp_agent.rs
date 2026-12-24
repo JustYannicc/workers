@@ -53,6 +53,8 @@
 //!   answer advertises `sessionCapabilities.additionalDirectories`.
 //! - `system_prompt` (default false): the default `initialize` answer
 //!   advertises `sessionCapabilities.systemPrompt`.
+//! - `mcp_http` (default false): the default `initialize` answer says that
+//!   the agent takes MCP servers over HTTP.
 //! - `delete` (default false): the default `initialize` answer advertises
 //!   `sessionCapabilities.delete` (v2: `capabilities.session.delete`), and
 //!   `session/delete` is answered `{}`; without it, it is not found.
@@ -452,6 +454,9 @@ impl Agent {
                 if self.script["logout"] == json!(true) {
                     answer["agentCapabilities"]["auth"] = json!({"logout": {}});
                 }
+                if self.script["mcp_http"] == json!(true) {
+                    answer["agentCapabilities"]["mcpCapabilities"] = json!({"http": true});
+                }
                 if let Some(key) = self.script["auth_methods_key"].as_str() {
                     answer[key] = answer
                         .as_object_mut()
@@ -508,6 +513,9 @@ impl Agent {
         }
         if self.script["delete"] == json!(true) {
             session["delete"] = json!({});
+        }
+        if self.script["mcp_http"] == json!(true) {
+            session["mcp"] = json!({"http": {}});
         }
         let mut auth = json!({});
         if self.script["auth_status"] == json!(true) {

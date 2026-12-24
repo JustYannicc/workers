@@ -446,6 +446,10 @@ pub(crate) struct Live {
     /// The note's conditions held when the process started: a prompt that
     /// carries the earlier messages carries the note too.
     pub(crate) iii_note: bool,
+    /// The agent session has iii's functions as tools.
+    pub(crate) tools: bool,
+    /// With the tools: the agent's shell reaches this engine with `iii` too.
+    pub(crate) shell: bool,
     /// The agent's own sub-agents.
     pub(crate) subagents: Subagents,
     /// What the agent says with no prompt open.

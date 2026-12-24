@@ -872,6 +872,11 @@ impl Manager {
         self.options.engine_url.clone().filter(|_| on)
     }
 
+    /// Whether agents get iii at all.
+    pub(crate) fn iii_cli(&self) -> bool {
+        self.lock().settings.iii_cli
+    }
+
     /// What an agent's command is looked up on and its `PATH`, unless its
     /// entry's `env` sets one. Built when used, so a CLI installed into a
     /// usual folder since boot is found.

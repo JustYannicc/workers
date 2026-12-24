@@ -31,6 +31,8 @@ iii-config-client = { path = "../crates/config-client" }
 iii-console-ui = { path = "../crates/console-ui" }
 # The `@attachment(id="…")` token a person's message may carry.
 mention-contract = { path = "../crates/mention-contract" }
+# The chat's key and MCP endpoint, shared with provider-claude-code.
+iii-chat-tools = { path = "../crates/chat-tools" }
 # Pictures and attached files travel as base64.
 base64 = "0.22"
 process-wrap = { version = "10", features = ["tokio1"] }

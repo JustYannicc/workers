@@ -7,6 +7,17 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 ### Added
 
+- **iii's functions as MCP tools.** An agent that takes MCP servers over HTTP
+  (v1 `mcpCapabilities.http`, v2 `session.mcp.http`), as Codex does, opens each
+  session with the server `iii-chat`: `iii_search`, `iii_describe`, `iii_call` and
+  `iii_result`, tied to its chat, under the chat's function policy and approval
+  gate. Each time the agent session is opened or reopened it gets a new key,
+  whose SHA-256 goes to the harness. Such an agent gets a note half as long,
+  which names the tools. One that refuses a session with the server is asked
+  once more without it, and keeps its session. Needs `mcp-server`
+  and `harness` with the chats' endpoint and keys. With an older one, with an
+  agent that takes no HTTP servers, or with `iii_cli: false`, nothing changes;
+  the log says why.
 - **The conversation takes the name the agent gives it.** The title of a
   `session_info_update` goes to the harness (`harness::agent-named`),
   during a turn, between turns and on a resume. An agent that advertises

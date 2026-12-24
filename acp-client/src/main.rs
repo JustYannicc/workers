@@ -59,7 +59,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     if engine_url.is_none() {
         // The URL itself stays out of the log: its secret part is why.
         tracing::warn!(
-            "the engine URL has a user name, a password, a path, a query string or a fragment, or is not a URL; agents get no III_URL and no note on calling iii functions"
+            "the engine URL has a user name, a password, a path, a query string or a fragment, or is not a URL; agents get no III_URL and are not told to call iii functions from their shell"
         );
     }
     let options = ManagerOptions {

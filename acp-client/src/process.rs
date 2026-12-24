@@ -479,9 +479,11 @@ struct StderrRing {
 impl StderrRing {
     /// Redacts first: a cut can leave the head of a secret that no longer matches.
     fn push(&mut self, line: &str, secrets: &[String]) {
-        let mut text = secrets.iter().fold(line.to_string(), |text, secret| {
-            text.replace(secret, REDACTED)
-        });
+        // The chat's key came after the start, so it is known by its form.
+        let line = iii_chat_tools::redact(line).into_owned();
+        let mut text = secrets
+            .iter()
+            .fold(line, |text, secret| text.replace(secret, REDACTED));
         text.truncate(text.floor_char_boundary(LINE_BYTES));
         if self.lines.len() == RING_LINES {
             self.lines.pop_front();
