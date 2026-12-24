@@ -147,6 +147,7 @@ async fn unstored(
     answer: serde_json::Value,
     delete_status: u16,
 ) -> (String, Vec<String>) {
+    let kind = answer["keyType"].clone();
     let w = world(hook_token(), |_| {}).await;
     Mock::given(method("POST"))
         .respond_with(ResponseTemplate::new(200).set_body_json(answer))
@@ -157,7 +158,9 @@ async fn unstored(
         .mount(&w.server)
         .await;
     w.engine.lock().unwrap().fail_store = true;
-    let mut input = call_input(HttpMethod::Post, at, Some(json!({})));
+    // As a caller asks for the kind it gets.
+    let body = json!({ "keyType": kind });
+    let mut input = call_input(HttpMethod::Post, at, Some(body));
     input.store_secret_as = Some("NEW_ONE".into());
     let error = raw::call(&w.api, input).await.unwrap_err();
     assert!(!error.contains("VALUE"), "{error}");
@@ -194,6 +197,19 @@ async fn what_a_call_created_and_could_not_store_is_deleted_or_named() {
             "/api/v2/tailnet/-/oauth-apps/a1",
             "OAuth app a1",
         ),
+        // Answered without its value, and with more than one.
+        (
+            "/tailnet/-/keys",
+            json!({"id": "k3", "keyType": "auth"}),
+            "/api/v2/tailnet/-/keys/k3",
+            "key k3",
+        ),
+        (
+            "/tailnet/-/oauth-apps",
+            json!({"id": "a2", "clientSecret": "VALUE", "token": "VALUE2"}),
+            "/api/v2/tailnet/-/oauth-apps/a2",
+            "OAuth app a2",
+        ),
     ] {
         let (error, deleted) = unstored(at, answer.clone(), 200).await;
         assert_eq!(deleted, [path], "{at}");
@@ -220,10 +236,21 @@ async fn what_a_call_did_not_make_or_has_no_credential_is_named_and_never_delete
             json!({"id": "T1", "alreadyExists": true, "oauthClient": {"id": "c", "secret": "VALUE"}}),
             "tailnet T1 stays",
         ),
+        // The same without a credential in the answer: neither was made by the call.
+        (
+            "/webhooks/e1/rotate",
+            json!({"endpointId": "e1"}),
+            "webhook e1 stays",
+        ),
+        (
+            "/organizations/o1/tailnets",
+            json!({"id": "T1", "alreadyExists": true}),
+            "tailnet T1 stays",
+        ),
         (
             "/tailnet/-/keys",
             json!({"id": "k2", "keyType": "federated"}),
-            "key k2 was made and stays",
+            "key k2 stays at Tailscale: it has no credential",
         ),
     ] {
         let (error, deleted) = unstored(at, answer, 200).await;

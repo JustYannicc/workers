@@ -233,6 +233,11 @@ pub async fn call(api: &Api, input: CallInput) -> Result<RawOutput, String> {
         ));
     }
     let path = input.path.clone();
+    // The one kind of key made without a credential.
+    let federated = input
+        .body
+        .as_ref()
+        .is_some_and(|body| body["keyType"] == "federated");
     let mut request = Request::new(method, input.path);
     request.query = query_pairs(&input.query)?;
     let mut sent_values: Vec<String> = Vec::new();
@@ -278,11 +283,11 @@ pub async fn call(api: &Api, input: CallInput) -> Result<RawOutput, String> {
             let minted = Minted::from_answer(&path, &body);
             Some(match taken.as_slice() {
                 [one] => minted.keep(api, name, &one.value, &input.consumers).await?,
-                // Not undone: a federated identity, for one, never has a credential to store.
                 [] => {
+                    let minted = if federated { minted.leave() } else { minted };
                     return Err(format!(
-                        "api_error: the call succeeded but its answer carried no credential to store as secret://{name}; {} was made and stays at Tailscale",
-                        minted.what()
+                        "api_error: the call succeeded but its answer carried no credential to store as secret://{name}; {}",
+                        minted.undo(api).await
                     ));
                 }
                 many => {

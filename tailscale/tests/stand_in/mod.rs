@@ -43,6 +43,8 @@ pub struct Engine {
     pub connect_services: Option<Result<Value, String>>,
     /// `secrets::compare-and-set` fails, as a secrets worker that is away does.
     pub fail_store: bool,
+    /// `secrets::resolve` fails: the secrets worker went away.
+    pub fail_resolve: bool,
     /// `secrets::compare-and-set` stores the value and then fails, as a call whose answer is
     /// lost after the write landed does.
     pub store_lands_then_fails: bool,
@@ -159,6 +161,9 @@ fn answer(shared: &Shared, function_id: &str, payload: Value) -> Result<Value, S
                 None if !engine.token_hooks.is_empty() => Ok(Value::Null),
                 None => Err("remote error (function_not_found): auth::get_token".to_string()),
             }
+        }
+        "secrets::resolve" if engine.fail_resolve => {
+            Err("remote error (TIMEOUT): secrets did not answer".to_string())
         }
         "secrets::resolve" => {
             let reference = text("ref");

@@ -137,7 +137,7 @@ async fn a_key_neither_stored_nor_deleted_is_named() {
         .unwrap_err();
     assert!(error.starts_with("secret_unavailable:"), "{error}");
     assert!(error.contains("key k123 could not be deleted"), "{error}");
-    assert!(error.contains("stays valid there"), "{error}");
+    assert!(error.contains("may still be valid there"), "{error}");
     assert!(!error.contains("VALUE"), "{error}");
 }
 
@@ -150,6 +150,38 @@ async fn a_key_whose_store_landed_but_answered_an_error_is_kept() {
         .await
         .unwrap();
     assert_eq!(created.secret, "secret://HUB_AUTH_KEY");
+}
+
+/// The secrets worker goes away before it can say whether it stored the key: the key is deleted all
+/// the same, and the error says what the name may hold.
+#[tokio::test]
+async fn a_key_that_may_have_been_stored_is_deleted_and_its_name_pointed_at() {
+    for landed in [true, false] {
+        let w = world(hook_token(), |_| {}).await;
+        makes_one_key(&w, 1, 200).await;
+        {
+            let mut engine = w.engine.lock().unwrap();
+            engine.store_lands_then_fails = landed;
+            engine.fail_store = !landed;
+            engine.fail_resolve = true;
+        }
+        let error = keys::create(&w.api, create_input("HUB_AUTH_KEY"))
+            .await
+            .unwrap_err();
+        assert!(error.contains("key k123 was deleted"), "{error}");
+        assert!(
+            error.contains("Whether secret://HUB_AUTH_KEY was stored could not be asked"),
+            "{error}"
+        );
+        assert!(!error.contains("VALUE"), "{error}");
+        let stored = w
+            .engine
+            .lock()
+            .unwrap()
+            .secrets
+            .contains_key("HUB_AUTH_KEY");
+        assert_eq!(stored, landed);
+    }
 }
 
 #[tokio::test]

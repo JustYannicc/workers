@@ -74,9 +74,12 @@ impl Minted {
         }
     }
 
-    /// How an error names it.
-    pub fn what(&self) -> &str {
-        &self.what
+    /// It is as it should be without a credential: leave it, and name it.
+    pub fn leave(self) -> Self {
+        Self {
+            after: After::Stays("it has no credential to store"),
+            ..self
+        }
     }
 
     /// Deletes it where it can be, and says what is left at Tailscale.
@@ -89,7 +92,7 @@ impl Minted {
                     Err(error) => {
                         tracing::warn!(%what, %error, "created at Tailscale, not stored, and not deleted");
                         format!(
-                            "{what} could not be deleted at Tailscale ({error}) and stays valid there: delete it by hand"
+                            "{what} could not be deleted at Tailscale ({error}) and may still be valid there: delete it by hand"
                         )
                     }
                 }
@@ -115,14 +118,26 @@ impl Minted {
             Err(error) => error.replace(value, secrets::WITHHELD),
         };
         let reference = format!("secret://{name}");
-        if secrets::resolve(api.engine(), &reference)
-            .await
-            .is_ok_and(|now| now == value)
-        {
-            tracing::warn!(what = %self.what, "storing its credential answered an error, but it was kept");
-            return Ok(reference);
-        }
-        Err(format!("{error}; {}", self.undo(api).await))
+        let unsure = match secrets::resolve(api.engine(), &reference).await {
+            Ok(now) if now == value => {
+                tracing::warn!(what = %self.what, "storing its credential answered an error, but it was kept");
+                return Ok(reference);
+            }
+            // Someone else's value, or none: this one was not stored.
+            Ok(_) => false,
+            Err(why) => !["NOT_FOUND", "FORBIDDEN"]
+                .iter()
+                .any(|code| why.contains(code)),
+        };
+        let undone = self.undo(api).await;
+        // Undone all the same: a credential that may be nobody's is worse than one to make again.
+        Err(if unsure {
+            format!(
+                "{error}; {undone}. Whether {reference} was stored could not be asked: if it is there, it holds this credential, so delete it before you use the name again"
+            )
+        } else {
+            format!("{error}; {undone}")
+        })
     }
 }
 

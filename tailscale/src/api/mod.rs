@@ -36,16 +36,27 @@ pub type EngineCall = Arc<
         + Sync,
 >;
 
+/// How long an engine call may take. The secrets worker gives a write up to 9 s when another worker
+/// keeps its values, after finding out who calls: giving up before it does would call a value lost
+/// that is stored a moment later.
+fn engine_timeout_ms(function_id: &str) -> u64 {
+    match function_id {
+        "secrets::compare-and-set" | "secrets::set" | "secrets::delete" => 20_000,
+        _ => 5_000,
+    }
+}
+
 /// An [`EngineCall`] over the worker's engine connection.
 pub fn engine(iii: IIIClient) -> EngineCall {
     Arc::new(move |function_id: String, payload: Value| {
         let iii = iii.clone();
+        let timeout_ms = engine_timeout_ms(&function_id);
         Box::pin(async move {
             iii.call(CallRequest {
                 function_id,
                 payload,
                 action: None,
-                timeout_ms: Some(5_000),
+                timeout_ms: Some(timeout_ms),
             })
             .await
             .map_err(|error| error.to_string())
@@ -409,6 +420,16 @@ pub fn segment(what: &str, value: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_write_to_secrets_is_waited_for_longer_than_it_can_take() {
+        // Its longest budget for a value another worker keeps, and its caller lookup.
+        let longest = 9_000 + 5_000;
+        for write in ["compare-and-set", "set", "delete"] {
+            assert!(engine_timeout_ms(&format!("secrets::{write}")) > longest);
+        }
+        assert_eq!(engine_timeout_ms("secrets::get"), 5_000);
+    }
 
     #[test]
     fn endpoint_stays_on_the_api_origin() {
