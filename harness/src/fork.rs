@@ -383,7 +383,7 @@ async fn end_of(session: &SessionClient, id: &str, reply: &str) -> Result<String
         .await?;
     let results = after["messages"].as_array().into_iter().flatten();
     let last = results
-        // `usage` adds records that are no messages.
+        // A session-manager that predates it may list records too.
         .filter(|entry| !entry["message"].is_null())
         .take_while(|entry| entry["message"]["role"] == "function_result")
         .last()
