@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest'
 import { traitsSelection } from '../traits'
-import { splitOptionChange } from './iii-options'
+import { modelOptionsForSend, splitOptionChange } from './iii-options'
 import type { ProviderOptionDescriptor } from './types'
 
 const mode = {
@@ -57,4 +57,22 @@ it('leaves the mode alone when another option changes', () => {
     modelOptions: [{ id: 'effort', value: 'low' }],
     modes: [],
   })
+})
+
+it('sends only what the model lists, after a switch from one with Ultracode', () => {
+  const chosen = [
+    { id: 'effort', value: 'max' },
+    { id: 'ultracode', value: true },
+    { id: 'contextWindow', value: '1m' },
+    { id: 'mode', value: 'plan' },
+  ]
+  // `max` is no level of this model either: its default goes out.
+  expect(modelOptionsForSend(optionDescriptors, chosen)).toEqual([
+    { id: 'effort', value: 'high' },
+  ])
+  expect(modelOptionsForSend([], chosen)).toEqual([])
+})
+
+it('sends nothing for a chat where nothing was chosen', () => {
+  expect(modelOptionsForSend(optionDescriptors, undefined)).toBeUndefined()
 })

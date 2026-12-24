@@ -82,6 +82,7 @@ while #2640 keeps rows in place; favorites are listed by harness, not in an orde
 - [ ] Harness catalogue and each harness's models → `ProviderInstanceEntry` and `modelOptionsByInstance`
 - [ ] `option_descriptors` of a model row → descriptors; picks → `options.model_options` (iii-hq/workers#2686); `legacy` → `isLegacy`
 - [ ] An agent's mode (`role: "mode"`) goes to the agent through `options::set`, never into `model_options`: that fails the turn (`lib/iii-options.ts` takes it out, not wired yet)
+- [ ] A send carries only options the current model lists: iii refuses any other (`modelOptionsForSend`, not wired yet)
 - [ ] In a side chat the options are its conversation's, or the send is refused
 - [ ] Rows without `option_descriptors` (older router): effort and speeds from the old fields
 - [ ] Favorites with harness and model from `lib/pinned-models` (#2640)
