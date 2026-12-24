@@ -795,4 +795,56 @@ describe('useAgentOptions', () => {
     await render({ running: false })
     expect(fake.called(GET)).toHaveLength(2)
   })
+
+  it('repeats a read that failed after a model was picked', async () => {
+    let up = true
+    const fake = fakeClient({
+      [GET]: (payload) => {
+        if (!up) throw new Error('restarting')
+        const { model } = payload as { model?: string }
+        return wire(1, 'plan', model ? { model } : {})
+      },
+    })
+    // Nothing so far said that the worker knows of models.
+    const render = await mount(fake.client)
+    up = false
+    await render({ model: 'sol', running: true })
+    await settle()
+    expect(handle?.view).not.toHaveProperty('model')
+    up = true
+    await render({ model: 'sol', running: false })
+    await settle()
+    expect(handle?.view.model).toBe('sol')
+    // The same after it was away.
+    up = false
+    await render({ model: 'luna', ready: false })
+    await settle()
+    up = true
+    await render({ model: 'luna', ready: true })
+    await settle()
+    expect(handle?.view.model).toBe('luna')
+  })
+
+  it('drops a refusal of an option the picked model does not have', async () => {
+    const fake = fakeClient({
+      [GET]: (payload) => {
+        const { model } = payload as { model: string }
+        const view = wire(1, 'plan', { model })
+        const fast = { id: 'fast', name: 'Fast', type: 'boolean', value: false }
+        return model === 'sol'
+          ? { ...view, options: [...view.options, fast] }
+          : view
+      },
+      [SET]: () => {
+        throw { code: 'invocation_failed', message: 'needs a paid plan' }
+      },
+    })
+    const render = await mount(fake.client, { model: 'sol' })
+    await act(async () => handle?.pick('fast', true))
+    await settle()
+    expect(handle?.error).toBe('needs a paid plan')
+    await render({ model: 'luna' })
+    await settle()
+    expect(handle?.error).toBeNull()
+  })
 })

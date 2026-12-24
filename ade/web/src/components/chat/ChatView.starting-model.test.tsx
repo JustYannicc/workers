@@ -26,10 +26,17 @@ const mocks = vi.hoisted(() => ({
     onSubmit: (payload: ComposerSubmitPayload) => Promise<void>
     modelOptions: { id: string }[]
     catalogLoading?: boolean
+    onModelOptionsChange?: unknown
   },
 }))
 vi.mock('@/lib/iii-client', () => ({
-  getIiiClient: async () => ({ call: mocks.call }),
+  getIiiClient: async () => ({
+    call: mocks.call,
+    browserId: 'tab',
+    on: () => () => {},
+    observe: () => () => {},
+    addConnectionStateListener: () => () => {},
+  }),
 }))
 vi.mock('@/lib/conversations-context', async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -435,4 +442,27 @@ it('does not wait for the model’s options with /compact, which takes none', as
   )
   // Claude Code has the command itself: it is a message there.
   expect(mocks.stream).toHaveBeenCalledTimes(1)
+})
+
+it('takes no option into the chat while the agent that keeps them restarts', async () => {
+  const has = (optionHarnesses: string[]) =>
+    act(async () =>
+      setChatCapabilitiesForTests({
+        harnesses: true,
+        harnessModels: true,
+        optionHarnesses,
+      }),
+    )
+  const chat = { ...switched, model: 'claude-code::one' }
+  await has([])
+  await open(chat)
+  // An agent without options of its own: the chat keeps them.
+  expect(mocks.composer?.onModelOptionsChange).toBeTypeOf('function')
+  await has(['claude-code'])
+  await open(chat)
+  expect(mocks.composer?.onModelOptionsChange).toBeUndefined()
+  // Its functions are gone for the moment; it still is the one that keeps them.
+  await has([])
+  await open(chat)
+  expect(mocks.composer?.onModelOptionsChange).toBeUndefined()
 })

@@ -1152,14 +1152,19 @@ export function ChatView({
 
   // The ACP agent's mode and other options in this chat, kept by acp-client.
   // `harnessUi` is never true in a side chat, which runs on its parent's.
+  const agentAnswers = chatCaps.optionHarnesses.includes(harnessId)
+  // It still keeps them while its worker restarts and its functions are gone:
+  // a click then may not land in the chat, where nobody would read it.
+  const [keeper, setKeeper] = useState<string | null>(null)
+  if (agentAnswers && keeper !== harnessId) setKeeper(harnessId)
   const agentKeepsOptions =
-    realBackend && harnessUi && chatCaps.optionHarnesses.includes(harnessId)
+    realBackend && harnessUi && (agentAnswers || keeper === harnessId)
   const agentModel = effectiveModel
     ? (parseCatalogModelKey(effectiveModel)?.id ?? effectiveModel)
     : null
   const agentOptions = useAgentOptions({
     sessionId: conversation.id,
-    harness: agentKeepsOptions ? harnessId : null,
+    harness: agentKeepsOptions && agentAnswers ? harnessId : null,
     model: agentModel,
     running: streamingIndicator,
     ready: harness.state === 'ready',
@@ -3649,7 +3654,6 @@ export function ChatView({
       conversation.skills,
       conversation.workingDir,
       effectiveModel,
-      thinkingLevel,
       sendSpeed,
       sendThinkingLevel,
       sendModelOptions,

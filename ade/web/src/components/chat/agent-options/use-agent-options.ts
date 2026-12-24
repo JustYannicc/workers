@@ -149,6 +149,16 @@ export function useAgentOptions({
     if (link.floor !== null && next.rev < link.floor) return
     link.floor = next.rev
     link.confirmed = next
+    // What was refused of an option this model does not have can't be tried
+    // again, and would stay.
+    if (next.model !== undefined)
+      setErrors((shown) => {
+        const left = shown.filter(
+          ({ id }) =>
+            id === undefined || next.options.some((one) => one.id === id),
+        )
+        return left.length === shown.length ? shown : left
+      })
     if (link.out === 0) setView(next)
   }, [])
 
@@ -234,9 +244,10 @@ export function useAgentOptions({
             ?.input
           // The handler is shared by every chat this tab observes.
           if (input?.session_id !== sessionId) return
-          // It brings the last list seen of the agent, not this model's.
-          if (current.answersForModel) read(current)
-          else take(current, input)
+          // It brings the last list seen of the agent. For a worker that
+          // knows of models that is only a sign to ask for this one's.
+          if (!current.answersForModel) take(current, input)
+          if (current.model) read(current)
         }),
       )
       const offObserver = c.observe(
@@ -346,9 +357,10 @@ export function useAgentOptions({
     const ended = was.current.running && !running
     const gotReady = !was.current.ready && ready
     was.current = { running, ready }
-    // An agent may learn a model's options only in its first turn with it.
-    const behind = ended && linkRef.current?.answersForModel
-    if (behind || ((ended || gotReady) && !view?.options.length)) refresh()
+    // An agent may learn a model's options only in its first turn with it, and
+    // a read of them may have failed while it was away.
+    const asks = linkRef.current?.model || !view?.options.length
+    if ((ended || gotReady) && asks) refresh()
   }, [running, ready, view, refresh])
 
   return useMemo(
