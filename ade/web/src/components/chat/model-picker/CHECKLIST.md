@@ -77,6 +77,8 @@ to be held against the console's design lint.
 ## iii's side
 - [ ] Harness catalogue and each harness's models → `ProviderInstanceEntry` and `modelOptionsByInstance`
 - [ ] `option_descriptors` of a model row → descriptors; picks → `options.model_options` (iii-hq/workers#2686); `legacy` → `isLegacy`
+- [ ] An agent's mode (`role: "mode"`) goes to the agent through `options::set`, never into `model_options`: that fails the turn (`lib/iii-options.ts` takes it out, not wired yet)
+- [ ] In a side chat the options are its conversation's, or the send is refused
 - [ ] Rows without `option_descriptors` (older router): effort and speeds from the old fields
 - [ ] Favorites with harness and model from `lib/pinned-models` (#2640)
 - [ ] Picking another harness runs the handover, said before the click; picked model and options go along
