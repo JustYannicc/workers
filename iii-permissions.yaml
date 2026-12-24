@@ -527,6 +527,9 @@ rules:
   # token secret), never agent-callable.
   - '!github::on-config-change'
   - '!github::on-secret-change'
+  # The @pull chat mention: plumbing for the console and the apps; agents
+  # read a named pull request through github::pr::view.
+  - '!github::mention::*'
   # Webhook ingress, queue consumers, and tunnel lifecycle callbacks are
   # trusted engine plumbing, never direct agent calls. Starting/stopping a
   # watch or acquiring/releasing a public tunnel stays approval-gated.

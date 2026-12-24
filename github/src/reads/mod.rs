@@ -13,6 +13,7 @@ pub mod gh;
 pub mod item;
 mod kept;
 pub mod media;
+pub mod mention;
 pub mod overview;
 pub mod pending;
 mod who;
@@ -39,6 +40,7 @@ pub(crate) fn forget() {
     overview::CHOICES.forget();
     item::KEPT.forget();
     files::KEPT.forget();
+    mention::KEPT.forget();
 }
 
 fn register<Req, Resp, F, Fut>(

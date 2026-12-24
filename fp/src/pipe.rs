@@ -695,6 +695,7 @@ fn forbidden_unprefixed_step(
     }
     if function_id.starts_with("shell::scm::")
         || function_id.starts_with("github::webhooks::")
+        || function_id.starts_with("github::mention::")
         || function_id.starts_with("ade::conversations::")
         || matches!(
             function_id,
@@ -1885,6 +1886,7 @@ mod tests {
             ("github::repo::options", "console UI"),
             ("shell::scm::commit-message", "policy denies"),
             ("github::webhooks::receive", "policy denies"),
+            ("github::mention::search", "policy denies"),
             ("ade::conversations::import", "policy denies"),
             ("kanban::ticket::delete", "policy denies"),
             ("kanban::release::delete", "policy denies"),

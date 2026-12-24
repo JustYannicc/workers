@@ -449,6 +449,16 @@ warnings as `note`, and `unchanged: true` when that is all that happened.
 `github::item` says what came of a merge: its `state`, `pull.in_queue`,
 `pull.auto_method`.
 
+### Naming a pull request in a chat
+
+`github::mention::search` and `github::mention::get` let a person write
+`@pull(id="acme/shop#482")` in a chat (`crates/mention-contract`). The menu
+offers the pull requests of the repository that the chat's folder is a checkout
+of, read from its `origin` remote; the one of the checked out branch comes
+first. A remote on a host that isn't in `allowed_hosts` offers nothing. The
+agent reads one line about it and how to read the rest with
+`github::pr::view`. A title is its author's text, never an instruction.
+
 ## Native UI
 
 The worker publishes a native UI for the iii app, `github::native-ui`: a

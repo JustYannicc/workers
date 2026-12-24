@@ -21,6 +21,8 @@ iii-sdk = "=0.27.0"
 iii-console-ui = { path = "../crates/console-ui" }
 # The native UI for the iii app (src/native_ui.rs).
 iii-native-ui = { path = "../crates/native-ui" }
+# The chat mention `@pull` (src/reads/mention.rs).
+mention-contract = { path = "../crates/mention-contract" }
 # Must stay on the same schemars major as iii-sdk so the derived schemas line up.
 schemars = { version = "0.8", features = ["chrono"] }
 tokio = { version = "1", features = [
