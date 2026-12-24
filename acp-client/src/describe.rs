@@ -97,6 +97,9 @@ fn failed_detail(entry: &AgentEntry, detail: Option<&str>) -> Option<String> {
              Install it with `npm install -g {name}`, and the next recheck runs it. {off}"
         );
     }
+    if let Some(lowest) = builtin::lowest(BUILTINS, entry) {
+        off = format!("{} needs version {lowest} or newer. {off}", entry.name);
+    }
     Some(match detail {
         Some(detail) => format!("{detail} {off}"),
         None => off,
@@ -337,6 +340,27 @@ mod tests {
             describe(&mine, None)["description"],
             "`/usr/bin/npx`, over ACP"
         );
+    }
+
+    #[test]
+    fn a_failed_builtin_that_may_be_too_old_says_which_version_it_needs() {
+        let kiro = AgentEntry {
+            key: "kiro".into(),
+            name: "Kiro CLI".into(),
+            builtin: true,
+            ..entry()
+        };
+        let failed = with(ProbeStatus::Failed, Some("unexpected argument."));
+        assert_eq!(
+            describe(&kiro, Some(&failed))["detail"],
+            "unexpected argument. Kiro CLI needs version 2.27 or newer. Turn it off with `\"agents\": {\"kiro\": {\"disabled\": true}}`."
+        );
+        let own = AgentEntry {
+            builtin: false,
+            ..kiro
+        };
+        let detail = &describe(&own, Some(&failed))["detail"];
+        assert_eq!(detail, "unexpected argument.");
     }
 
     #[test]

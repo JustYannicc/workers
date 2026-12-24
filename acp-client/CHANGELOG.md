@@ -5,8 +5,18 @@
 acp-client no longer runs Claude Code. Claude Code is now the `claude-code`
 Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tree/main/provider-claude-code) worker.
 
+### Added
+
+- **Thirteen more agents are found when they are installed:** Amp, Bob, Cortex Code, DeepAgents,
+  fast-agent, fx, GitLab Duo, Minion Code, Muse Code, Nova, Poolside, siGit Code and VT Code. Those
+  whose command's name other programs have too (`fx` is also a JSON viewer) show only once the
+  program has answered as an ACP agent.
+
 ### Changed
 
+- **Kiro CLI runs on its version 3 engine,** which needs Kiro CLI 2.27 or newer; an older one
+  shows as `soon` and says so. A Kiro chat from before starts a new agent session with its next
+  message, which gets the earlier messages as text.
 - **Agents ask by default: a permission request follows the chat's permission
   mode.** With no `auto_allow` in the entry, an agent's permission request
   was allowed with no card in every chat. It is now allowed only in a chat on

@@ -716,13 +716,16 @@ impl AgentCache {
         }
     }
 
-    /// The option of `category`, else the one whose id is `category`.
+    /// The option of `category`, else the one whose id is `category`. Of
+    /// several in the category the one with that id: fx lists the service its
+    /// models come from as a `model` option too, and first.
     fn option_index(&self, category: &str) -> Option<usize> {
-        let by = |key: &str| {
-            self.config_options
-                .iter()
-                .position(|o| o.get(key).and_then(Value::as_str) == Some(category))
-        };
+        let is = |o: &Value, key: &str| o.get(key).and_then(Value::as_str) == Some(category);
+        let both = |o: &Value| is(o, "category") && is(o, "id");
+        if let Some(index) = self.config_options.iter().position(both) {
+            return Some(index);
+        }
+        let by = |key: &str| self.config_options.iter().position(|o| is(o, key));
         by("category").or_else(|| by("id"))
     }
 
@@ -1615,6 +1618,30 @@ mod tests {
                 "{method}"
             );
         }
+    }
+
+    #[test]
+    fn of_two_model_options_the_one_called_model_is_the_model() {
+        let select = |id: &str, values: &[&str]| {
+            let options: Vec<Value> = values
+                .iter()
+                .map(|v| json!({"value": v, "name": v}))
+                .collect();
+            json!({"id": id, "name": id, "category": "model", "type": "select",
+                "currentValue": values[0], "options": options})
+        };
+        let mut cache = AgentCache::new("x");
+        let options = [
+            select("provider", &["gateway", "codex"]),
+            select("model", &["small", "large"]),
+        ];
+        cache.absorb_update(
+            &json!({"sessionUpdate": "config_option_update", "configOptions": options}),
+        );
+        assert_eq!(cache.model().unwrap().current.as_deref(), Some("small"));
+        // The other one is an option of the chat's.
+        let ids: Vec<String> = cache.chat_options().into_iter().map(|o| o.id).collect();
+        assert_eq!(ids, ["provider"]);
     }
 
     #[test]
