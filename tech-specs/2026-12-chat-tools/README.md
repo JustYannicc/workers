@@ -1,6 +1,6 @@
 # iii's tools in every harness
 
-Status: contract, draft 6. Nothing here is built yet.
+Status: contract, draft 7. Nothing here is built yet.
 
 An agent that iii starts (Claude Code, Codex, any ACP agent) gets iii's
 functions as MCP tools, tied to its chat. Its calls pass the same function
@@ -107,7 +107,10 @@ a key, and it records no payloads.
    the agent would use theirs, without the chat's key.
 4. Keep the key only in memory or in a file only its user can read. An agent that
    outlives the adapter keeps its key.
-5. Revoke it when the agent's session ends for good.
+5. Revoke it when the agent's session ends for good. Not in
+   `<namespace>::harness::release`: the harness holds the chat's lock while it
+   waits for that answer, and ends the key itself when a chat moves or is
+   deleted.
 
 ## The listener for a shell
 
