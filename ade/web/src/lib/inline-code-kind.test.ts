@@ -46,7 +46,13 @@ describe('inlineCodeKind', () => {
   })
 
   it('leaves code that only looks like a file name alone', () => {
-    expect(inlineFileIcon('editor.doc')).toBeNull()
+    for (const text of ['editor.doc', 'view.state.doc', 'rows[0].doc'])
+      expect(inlineFileIcon(text)).toBeNull()
+    expect(inlineFileIcon('plans/orchard.doc')).toBe('word')
+    for (const text of ['.csv', '.txt', '.ipynb', '.ts'])
+      expect(inlineFileIcon(text)).toBeNull()
+    for (const text of ['.gitignore', '.eslintrc.json', 'data/.csv'])
+      expect(inlineFileIcon(text)).not.toBeNull()
     expect(inlineFileIcon('console.log')).toBeNull()
     expect(inlineFileIcon('res.json')).toBeNull()
     expect(inlineFileIcon('event.key')).toBeNull()
