@@ -53,6 +53,7 @@ import {
 } from '@/hooks/use-media-query'
 import { useModelPickerSource } from '@/hooks/use-model-picker-source'
 import { useProviderAccountsValue } from '@/hooks/use-provider-accounts-value'
+import { useScriptHolds } from '@/hooks/use-script-runs'
 import { useSideChatParent } from '@/hooks/use-side-chat-parent'
 import { useTurnAutocompact } from '@/hooks/use-turn-autocompact'
 import { useWorktreeBinding } from '@/hooks/use-worktree-binding'
@@ -186,6 +187,7 @@ import { ProviderAccountsProvider } from '@/lib/provider-accounts'
 import { withScreenWakeLock } from '@/lib/screen-wake-lock'
 import { newMessageId } from '@/lib/session-id'
 import { belongsToEntry, isCallSettled } from '@/lib/sessions/entry-mapper'
+import { setUpWorktree } from '@/lib/setup-script'
 import {
   expandSlashInvocations,
   loadedSkillIds,
@@ -317,6 +319,7 @@ import type { OffscreenQuestions, QuestionJumps } from './question-jump'
 import { isPersonQueuedRow } from './queued-strip'
 import { RegisteredObserverStatusProvider } from './RegisteredObserverStatus'
 import { type ReplyHarness, ReplyHarnessContext } from './reply-harness'
+import { ScriptRuns } from './ScriptRuns'
 import { effectiveSpeed, speedOptionsFor } from './SpeedControl'
 import {
   draftWithPulledBack,
@@ -1045,6 +1048,7 @@ export function ChatView({
   const chatStarting = useChatStarting(conversation.id)
   const conversationNowRef = useRef(conversation)
   conversationNowRef.current = conversation
+  const scriptHolds = useScriptHolds(conversation.id)
   const harnessBlocked = conversationsCtx
     ? isChatBlockedByHarness(conversationsCtx.harnessStatus)
     : false
@@ -1061,7 +1065,8 @@ export function ChatView({
     harnessBlocked ||
     sessionHydrating ||
     workingDirResolving ||
-    chatStarting
+    chatStarting ||
+    scriptHolds
   const submitBlocked =
     executionBlocked || checkingImportedTurn || importNeedsSetup
   const submitBlockedRef = useRef(executionBlocked)
@@ -2841,6 +2846,9 @@ export function ChatView({
       }
 
       const worktree = start?.worktree
+      if (worktree)
+        await setUpWorktree(conversationId, worktree, payload.text)
+
       let workingDirForSend = start?.folder ?? conversation.workingDir
       if (worktree) {
         // Just made, so nothing to check; and the check answers with the
@@ -5169,6 +5177,14 @@ export function ChatView({
                 store={backgroundStore}
                 onShowInTranscript={showBackgroundCall}
               />
+              {workingDirEnabled ? (
+                <ScriptRuns
+                  chatId={conversation.id}
+                  onHeldMessage={(text) =>
+                    restoreDraft({ text, attachments: [] })
+                  }
+                />
+              ) : null}
               <ChecklistStatus key={conversation.id} lists={checklists} />
               {checklistShown(checklists.list) ? (
                 <ChecklistDock
