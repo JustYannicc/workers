@@ -63,6 +63,23 @@ describe('listNeedsYou', () => {
     })
   })
 
+  it('says since when a chat waits, by the newest of what it waits for', async () => {
+    const items = [
+      { session_id: 'a', kind: 'question', since_ms: 20 },
+      { session_id: 'a', kind: 'question', since_ms: 10 },
+      {
+        session_id: 'sub',
+        root_session_id: 'b',
+        kind: 'approval',
+        since_ms: 5,
+      },
+      { session_id: 'older harness', kind: 'question' },
+    ]
+    const call = async () => ({ items })
+    const { since } = await listNeedsYou({ call } as unknown as ListClient)
+    expect(Object.fromEntries(since ?? [])).toEqual({ a: 20, sub: 5, b: 5 })
+  })
+
   it('puts an approval before a question, in either order', async () => {
     const items = [
       { session_id: 'a', kind: 'question' },
