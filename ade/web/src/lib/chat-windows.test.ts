@@ -485,26 +485,52 @@ describe('words nobody may lose', () => {
     ])
   })
 
-  it('a window that answers too late adds to what the main one wrote', async () => {
-    const { main, own, popup } = await pair()
-    own.type('from the stalled window')
-    // Its events wait, as in a window the browser has stopped.
-    const channel = [...channels].at(-1) as FakeChannel
-    const { onmessage } = channel
-    const waiting: { data: unknown }[] = []
-    channel.onmessage = (event) => waiting.push(event)
+  it.each([
+    ['at once', 0],
+    ['before it hears that nobody waits any more', 1_000],
+  ])(
+    'a window that answers too late adds to what the main one wrote (%s)',
+    async (_when, gap) => {
+      const { main, own, popup } = await pair()
+      own.type('from the stalled window')
+      // Its events wait, as in a window the browser has stopped.
+      const channel = [...channels].at(-1) as FakeChannel
+      const { onmessage } = channel
+      const waiting: { data: unknown }[] = []
+      channel.onmessage = (event) => waiting.push(event)
+      main.windows.bringBack(ID)
+      await settle(2_010)
+      expect(main.windows.place(ID)).toBe('here')
+      main.type('from the main one')
+      main.saved()
+      channel.onmessage = onmessage
+      for (const event of waiting) {
+        onmessage?.(event)
+        if (gap > 0) await settle(gap)
+      }
+      await settle(1_000)
+      expect(popup.closed).toBe(true)
+      expect(main.draft.text).toContain('from the stalled window')
+      expect(main.draft.text).toContain('from the main one')
+      expect(server).toBe(main.draft.text)
+    },
+  )
+
+  it('a window overtaken while it gives the chat back saves nothing over it', async () => {
+    const { main, own } = await pair()
+    own.type('from the slow window')
+    const settled = beginChatSend(ID)
     main.windows.bringBack(ID)
-    await settle(2_010)
+    await settle()
+    new FakeChannel().postMessage({ type: 'taken', id: ID })
+    await settle()
     expect(main.windows.place(ID)).toBe('here')
     main.type('from the main one')
     main.saved()
-    channel.onmessage = onmessage
-    for (const event of waiting) onmessage?.(event)
+    settled()
     await settle(1_000)
-    expect(popup.closed).toBe(true)
-    expect(main.draft.text).toContain('from the stalled window')
+    expect(main.draft.text).toContain('from the slow window')
     expect(main.draft.text).toContain('from the main one')
-    expect(server).toBe(main.draft.text)
   })
 
   it('a window that hears so late, and finds nobody, stays', async () => {

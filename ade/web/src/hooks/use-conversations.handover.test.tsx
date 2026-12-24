@@ -382,6 +382,23 @@ describe('when the server is slow or gone', () => {
     expect(main.api.unsavedDraft(ID)?.text).toBe('last words')
   })
 
+  it('keeps them for a chat its list does not have either', async () => {
+    vi.mocked(listSessions).mockResolvedValue([])
+    const main = await openWindow()
+    vi.mocked(setSessionDraft).mockRejectedValue(new Error('disk full'))
+    vi.useFakeTimers()
+    try {
+      await act(async () => {
+        const done = main.api.takeBackDraft(ID, { text: 'last words' })
+        await vi.advanceTimersByTimeAsync(5_100)
+        await done
+      })
+    } finally {
+      vi.useRealTimers()
+    }
+    expect(main.api.getDraftText(ID)).toBe('last words')
+  })
+
   it('waits for a file that is being stored', async () => {
     const main = await openWindow()
     let store = () => {}
