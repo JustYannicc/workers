@@ -1850,6 +1850,42 @@ async fn a_picked_collaboration_mode_leaves_the_mode_to_the_chat() {
     assert_eq!(given(&s), ["workspace-write"]);
 }
 
+// Prevents: a model's view that shows the mode the agent starts in while the
+// chat's decides, before the first turn, after one or after a reset.
+#[tokio::test]
+async fn a_models_view_shows_the_mode_the_chat_sets() {
+    let mut script = codex("agent-full-access");
+    let options = &mut script["answers"]["session/new"]["result"]["configOptions"];
+    let models = select("model", "big", &["big", "small"]);
+    options.as_array_mut().unwrap().push(models);
+    let s = following(script, json!({}), "manual").await;
+    let ask = |id: &'static str, model: &str, mut payload: Value| {
+        payload["session_id"] = json!("s1");
+        payload["model"] = json!(model);
+        s.host.invoke(id, payload)
+    };
+    let shown = |view: &Value| (value(view, "mode"), view["mode_follows"].clone());
+    let by_chat = (json!("workspace-write"), json!(true));
+    let picked = (json!("agent-full-access"), json!(false));
+    for turn in [None, Some("t1")] {
+        if let Some(turn) = turn {
+            assert_eq!(run(&s, "s1", turn).await["status"], "completed");
+        }
+        // The agent is in `big`; what it has in `small` it never said.
+        for model in ["big", "small"] {
+            let view = ask(GET, model, json!({})).await.unwrap();
+            assert_eq!(shown(&view), by_chat, "{model}, {turn:?}");
+            let pick = json!({"id": "mode", "value": "agent-full-access"});
+            let view = ask(SET, model, pick).await.unwrap();
+            assert_eq!(shown(&view), picked, "{model}, {turn:?}");
+            let view = ask(RESET, model, json!({})).await.unwrap();
+            assert_eq!(shown(&view), by_chat, "{model}, {turn:?}");
+            assert_eq!(view["model"], model);
+        }
+    }
+    assert_eq!(given(&s), ["workspace-write"]);
+}
+
 #[tokio::test]
 async fn a_new_agent_session_with_the_gate_gone_is_still_set() {
     let s = following(codex("agent"), json!({}), "manual").await;
