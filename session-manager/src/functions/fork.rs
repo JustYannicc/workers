@@ -16,6 +16,9 @@ pub struct ForkRequest {
     pub entry_id: String,
     /// Title for the new session (default: the source's title).
     pub title: Option<String>,
+    /// Unsent composer text the new session starts with (default: none; the
+    /// source's own draft never travels).
+    pub draft: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]

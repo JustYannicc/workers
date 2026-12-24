@@ -2309,8 +2309,9 @@ impl SessionService {
                 source_entry_id: req.entry_id.clone(),
                 entry_id: new_leaf,
             }),
-            // The draft is the SOURCE session's unsent input, not history.
-            draft: None,
+            // The source's draft is ITS unsent input, not history: the fork
+            // starts with the one it is given, there from its first read.
+            draft: req.draft.filter(|draft| !draft.trim().is_empty()),
             draft_attachments: None,
             created_at: now,
             updated_at: now,
@@ -4651,11 +4652,44 @@ mod tests {
                 session_id: id.clone(),
                 entry_id,
                 title: None,
+                draft: None,
             })
             .await
             .expect("fork");
         assert_eq!(archive::archived_at(&forked.meta), None);
         assert_eq!(forked.meta.metadata.as_ref().unwrap()["owner"], "u_1");
+    }
+
+    #[tokio::test]
+    async fn a_fork_has_the_draft_it_is_given_and_never_the_sources() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        let id = session_with(&service, "c", serde_json::json!({}), &["hi"]).await;
+        let entry_id = service.store.get_active_leaf(&id).await.unwrap().unwrap();
+        let parked = SetDraftRequest {
+            session_id: id.clone(),
+            draft: Some("the source's own".into()),
+            attachment_ids: None,
+        };
+        service.set_draft(parked).await.expect("set-draft");
+        for (given, kept) in [
+            (Some("try it"), Some("try it")),
+            (Some(" "), None),
+            (None, None),
+        ] {
+            let (forked, _) = service
+                .fork(ForkRequest {
+                    session_id: id.clone(),
+                    entry_id: entry_id.clone(),
+                    title: None,
+                    draft: given.map(str::to_string),
+                })
+                .await
+                .expect("fork");
+            assert_eq!(forked.meta.draft.as_deref(), kept);
+            let stored = service.store.get_meta(&forked.session_id).await.unwrap();
+            assert_eq!(stored.expect("stored").draft.as_deref(), kept);
+        }
     }
 
     /// Entry ids are renewed by a fork, so what the fork added can only be
@@ -4671,6 +4705,7 @@ mod tests {
                 session_id: id.clone(),
                 entry_id: source_leaf.clone(),
                 title: None,
+                draft: None,
             })
             .await
             .expect("fork");
@@ -4720,6 +4755,7 @@ mod tests {
                 session_id: id,
                 entry_id: record.entry_id,
                 title: None,
+                draft: None,
             })
             .await
             .expect("fork");

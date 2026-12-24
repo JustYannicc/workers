@@ -235,10 +235,31 @@ async fn a_side_chat_forks_into_an_ordinary_chat() {
     assert_eq!(forked.meta["forked_from"], json!(side));
 }
 
+// Prevents: a copy that is there before its words are, so that what is typed
+// into it meanwhile and the words replace each other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_copy_is_created_with_its_words() {
+    let fake = Fake::with_conversation().await;
+    let request = json!({ "session_id": MAIN, "draft": "With Postgres" });
+    let forked = fake.fork(request).await.unwrap();
+    assert_eq!(forked.meta["draft"], "With Postgres");
+    fake.fork(json!({ "session_id": MAIN, "draft": " " }))
+        .await
+        .unwrap();
+    let drafts: Vec<Value> = fake
+        .calls_to("session::fork")
+        .iter()
+        .map(|call| call["draft"].clone())
+        .collect();
+    assert_eq!(drafts, [json!("With Postgres"), Value::Null]);
+    assert!(fake.calls_to("session::set-draft").is_empty());
+}
+
 // Prevents: a copy without the words that were meant for it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_words_are_in_the_copy_or_there_is_no_copy() {
+async fn an_older_store_gets_the_words_too_or_there_is_no_copy() {
     let fake = Fake::with_conversation().await;
+    fake.data.lock().unwrap().old_store = true;
     let with = |draft: &str| json!({ "session_id": MAIN, "draft": draft });
     let copy = fake.fork(with("With Postgres")).await.unwrap().session_id;
     assert_eq!(

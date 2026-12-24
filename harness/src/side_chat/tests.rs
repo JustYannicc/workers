@@ -28,6 +28,8 @@ struct Data {
     codex: Value,
     /// What `acp-codex::harness::fork` answers.
     codex_fork: Value,
+    /// A session-manager whose `session::fork` takes no draft.
+    old_store: bool,
     /// What changes right after the next `session::messages-tail`: a turn
     /// that ran while it was read.
     after_tail: Option<Box<dyn FnOnce(&mut Data) + Send>>,
@@ -163,6 +165,9 @@ impl Data {
                 meta["session_id"] = json!(new_id);
                 meta["title"] = p.get("title").cloned().unwrap_or(meta["title"].clone());
                 meta["forked_from"] = json!(sid);
+                if let Some(draft) = p.get("draft").filter(|_| !self.old_store) {
+                    meta["draft"] = draft.clone();
+                }
                 meta["status"] = json!("idle");
                 meta["created_at"] = json!(now);
                 meta["updated_at"] = json!(now);
