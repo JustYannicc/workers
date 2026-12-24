@@ -209,14 +209,19 @@ pub struct Expect {
 /// Permissions warning before it gives up on a warning that stays.
 pub const ACCEPTS: u32 = 2;
 
-/// The managed settings files Claude Code reads on this system: the
-/// organization's policy, which no other file overrides.
-pub fn managed_files() -> Vec<PathBuf> {
-    let base = Path::new(if cfg!(target_os = "macos") {
+/// Where an organization puts Claude Code's managed files on this system.
+pub fn managed_folder() -> &'static Path {
+    Path::new(if cfg!(target_os = "macos") {
         "/Library/Application Support/ClaudeCode"
     } else {
         "/etc/claude-code"
-    });
+    })
+}
+
+/// The managed settings files Claude Code reads on this system: the
+/// organization's policy, which no other file overrides.
+pub fn managed_files() -> Vec<PathBuf> {
+    let base = managed_folder();
     let mut files = vec![base.join("managed-settings.json")];
     if let Ok(entries) = std::fs::read_dir(base.join("managed-settings.d")) {
         let mut more: Vec<PathBuf> = entries
@@ -407,6 +412,7 @@ mod tests {
             mode_reset: false,
             waits_ms: None,
             own_settings: true,
+            tools: None,
         }
     }
 
@@ -571,6 +577,7 @@ mod tests {
             debug: false,
             others_content: Vec::new(),
             engine_url: None,
+            chat_tools: false,
         }
     }
 
@@ -952,6 +959,7 @@ esac
             debug: false,
             others_content: Vec::new(),
             engine_url: None,
+            chat_tools: false,
         };
         let w =
             crate::cli::worker::Worker::new(iii_sdk::IIIClient::new("ws://127.0.0.1:9"), config);

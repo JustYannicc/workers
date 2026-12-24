@@ -984,6 +984,7 @@ mod tests {
     use hyper::header::HeaderValue;
 
     mod moves;
+    mod tools;
 
     #[test]
     fn a_turn_names_its_account_and_whether_it_is_the_global_one() {
@@ -1554,6 +1555,7 @@ mod tests {
                     mode_reset: false,
                     waits_ms: None,
                     own_settings: true,
+                    tools: None,
                 });
             });
             record_calls(&w);

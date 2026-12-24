@@ -335,6 +335,85 @@ tool. The worker gives it three things:
 A conversation that started before the note existed may go on without it:
 Claude Code keeps the system prompt a conversation began with.
 
+#### As tools
+
+With `chat_tools: true` in the `harness` block, on Linux, a session also gets
+iii's functions as the MCP server `iii-chat`, with the tools `iii_search`,
+`iii_describe`, `iii_call` and `iii_result`, when the `mcp-server` and `harness`
+workers offer them to chats
+([contract](../tech-specs/2026-12-chat-tools/README.md)). It is off by default.
+Switching it on means that Claude Code calls iii's functions as its
+conversation, that Claude Code is asked a short question before each start, and
+that a stop ends the background session (all below). The calls pass the
+conversation's function policy and the approval gate, as those of iii's own
+agent. Your own MCP servers stay; one of yours with the same name gives way to
+this one.
+
+- **Claude Code gets no key.** The file `--mcp-config` names,
+  `<state_dir>/claude-mcp/<session id>.json`, has an address of this worker on
+  127.0.0.1, one for each conversation. For each connection the worker looks up
+  which process has the other end. It lets in only the conversation's own
+  session, adds the conversation's key to what it sends and passes it on to
+  `mcp-server`. The key is in the worker's memory only, and the harness gets its
+  SHA-256.
+- **Who gets in.** The one process that Claude Code's background service notes
+  for the session (`daemon/roster.json` in the account's folder), by its number
+  and its start time. A command, a hook or a project's own MCP server is another
+  process and is refused. Claude Code doesn't document that file: if a version
+  writes it differently, nobody gets in.
+- **Calls that are not the model's.** A project's hooks can also have the
+  session's own process send something. The worker passes on only messages of
+  MCP, and only tool calls that carry the id Claude Code gives to those of its
+  model. That id is a sign and no proof, since code inside Claude Code could
+  forge it. The approval gate therefore decides about each call as if nobody had
+  been asked.
+- **Who asks.** Claude Code asks before each MCP tool. Where the harness says
+  that the approval gate decides about the conversation's calls, the session's
+  settings allow these tools (`mcp__iii-chat`), so you are asked once. Without that
+  word, in an agent's sub-agent, or with an `--mcp-config` of your own in
+  `claude_args`, Claude Code goes on asking. Your own `deny` and `ask` rules
+  hold either way.
+- **A stop ends the session.** Stop has to mean stop: a command or a sub-agent
+  that outlives it would have the tools again in the next turn. The background
+  session ends with the stopped turn, and its background commands and sub-agents
+  with it. A line in the chat says which. The next message starts Claude Code
+  again on the same conversation. A function that is already running can't be
+  called back.
+- **The port** is remembered in `<state_dir>/chat-tools-port`, since sessions
+  outlive the worker. If another program has it after a restart, sessions that
+  run have no tools until their next start. A program that starts the worker can
+  hand it a listening socket on 127.0.0.1 instead, as an open file with its
+  number in `III_CHAT_TOOLS_LISTEN_FD`. The settings of these sessions keep this
+  computer's own addresses past any proxy that a project's settings name.
+- **The note** names the tools in place of the shell commands they replace.
+- **Where an organization manages MCP servers** (`managed-mcp.json`, or
+  `disableSideloadFlags` in its managed settings), Claude Code would not start
+  with this one. So the worker asks it before each start with the tools, with a
+  short `claude -p` that may take up to 10 s and usually takes less than one. It
+  sends no message to a model and runs none of your own hooks; your
+  organization's hooks may run. After a no, sessions of that account start
+  without the tools until the worker restarts.
+- **Without them** (another system than Linux, no endpoint, a harness that takes
+  no key) Claude Code starts as described above, and the log says why in one
+  line. With `iii_cli: false` there are no tools either. An engine address that
+  may hold a credential does not turn them off: the session is not told it, and
+  its note then says nothing about the shell.
+- **In the log:** one line when a conversation's session first gets in, and one
+  for a refused connection, at most one a second, with the session id and the
+  reason.
+
+What this doesn't do:
+
+- **It doesn't prove which conversation a call comes from.** All conversations
+  of one account folder share one background service of Claude Code, and any
+  program of your user can steer it. So a command in one conversation can pass as
+  another. iii can't take "this call came from conversation X" as proof for a
+  right that only X has. The approval gate decides about each call.
+- Conversations that share a home folder can change the settings the next one's
+  Claude Code loads.
+- Keep `kernel.yama.ptrace_scope` at 1 or higher. At 0, any program of your user
+  can act as Claude Code.
+
 The session's `III_URL` replaces one from your shell or your Claude Code
 settings: the worker's settings file takes precedence over the user, project
 and local ones. To reach another engine for one call, use
@@ -1269,6 +1348,7 @@ harness:
   proxy_port: 47392
   compact: true            # false: the harness refuses the Chat's /compact (/claude-compact still works)
   iii_cli: true            # false: sessions get no III_URL and no note on calling iii functions (iii functions, above)
+  chat_tools: false        # true: sessions get iii's functions as MCP tools too, on Linux (iii functions, As tools)
   permissions:
     others_content_patterns: [comment, message, mail, inbox, chat, issue, ticket, thread, channel, review]
                            # MCP tool name parts that read other people's words (others_content)

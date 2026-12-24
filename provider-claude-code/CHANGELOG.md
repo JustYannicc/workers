@@ -4,6 +4,24 @@
 
 ### Added
 
+- **iii's functions as MCP tools in Claude Code** (`harness.chat_tools`, off by
+  default, on Linux). A session starts with the server `iii-chat` (`iii_search`,
+  `iii_describe`, `iii_call`, `iii_result`), tied to its conversation, under its
+  function policy and approval gate, beside your own MCP servers. Claude Code
+  gets an address on 127.0.0.1 and no key: the worker lets in only the process of
+  the conversation's session, and adds the conversation's key itself. Where the
+  harness says that the approval gate decides about the conversation's calls,
+  Claude Code does not ask about these tools as well; it does in an agent's
+  sub-agent, and with an `--mcp-config` in `claude_args`. With the tools, a stop
+  ends the background session, and a line in the chat names the commands that
+  ended with it; the next message goes on with the conversation. The note such a
+  session gets names the tools and is shorter. A session that runs when you
+  switch them on goes on without them and gets them the next time Claude Code
+  starts for it, under the same Claude session id; one in a git worktree of its
+  own at its next change of model, effort or account. Needs `mcp-server` and
+  `harness` with the chats' endpoint and keys. Without them, or where an
+  organization keeps other MCP servers out of Claude Code, nothing changes, and
+  the log says why. The README says what this protects and what it doesn't.
 - **Files in a reply open on a click.** The note sessions get about iii asks
   for each file a reply names as a link to its absolute path, with the line,
   as `[retry.ts:47](/abs/path/retry.ts:47)`. The console opens that without

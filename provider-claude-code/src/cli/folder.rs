@@ -1167,6 +1167,7 @@ mod tests {
             debug: false,
             others_content: Vec::new(),
             engine_url: None,
+            chat_tools: false,
         };
         std::fs::create_dir_all(&config.state_dir).unwrap();
         let engine = crate::accounts::testing::FakeEngine::new(|id, _| match id {
@@ -1460,6 +1461,7 @@ mod tests {
                 mode_reset: false,
                 waits_ms: None,
                 own_settings: true,
+                tools: None,
             })
         });
         // Another model, while Claude Code works: typed into as it is.

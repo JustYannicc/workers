@@ -587,6 +587,45 @@ impl Worker {
     /// `ends_commands`: Claude Code is stopped next, and its background
     /// commands end with it (their end is the stop's too).
     async fn stop_holding(self: &Arc<Self>, id: &str, bg: &str, ends_commands: bool) -> Held {
+        let (mut held, agent_ids) = self.claim_tasks(id, ends_commands);
+        // The answer under way (a permission prompt or a dialog with it), as
+        // the person's Stop ends it: Escape in its terminal.
+        if let Some(turn_id) = self.with(id, |s| s.turn_id()).flatten() {
+            held.answer = true;
+            match self.attach(id, bg).await {
+                // Escape goes into it next: what Claude Code writes now is
+                // the stop's.
+                Ok(_) => self.with(id, |s| s.stop_output = true).unwrap_or(()),
+                Err(error) => {
+                    tracing::warn!(session = %id, %error, "Claude Code's terminal could not be opened to stop its answer");
+                }
+            }
+            self.cancel_turn(&json!({ "session_id": id, "turn_id": turn_id }))
+                .await;
+            let until = now_ms() + ANSWER_END_MS;
+            while now_ms() < until && self.turn_is(id, &turn_id) {
+                sleep_ms(100).await;
+            }
+            if self.turn_is(id, &turn_id) {
+                self.end_turn_of(id, Some(&turn_id), "cancelled", json!({}), false)
+                    .await;
+            }
+        }
+        self.stop_sub_agents(id, bg, &mut held, &agent_ids).await;
+        held
+    }
+
+    /// [`Self::stop_holding`] for a session that is stopped next, without its
+    /// answer: a turn there may be the next one, which waits for the stop.
+    pub(crate) async fn stop_background(self: &Arc<Self>, id: &str, bg: &str) -> Held {
+        let (mut held, agent_ids) = self.claim_tasks(id, true);
+        self.stop_sub_agents(id, bg, &mut held, &agent_ids).await;
+        held
+    }
+
+    /// What a stop is about to end, and its sub-agents (Claude Code's id, the
+    /// Chat's).
+    fn claim_tasks(&self, id: &str, ends_commands: bool) -> (Held, Vec<(String, String)>) {
         let mut held = Held::default();
         // Counted before the answer stops: one it ran in the foreground
         // ends with it.
@@ -612,6 +651,7 @@ impl Worker {
                 None => Default::default(),
             }
         };
+        held.sub_agents = agents as u32;
         held.commands = command_ids.clone();
         let ids: Vec<String> = agent_ids
             .iter()
@@ -622,33 +662,19 @@ impl Worker {
         self.with(id, |s| {
             s.stop_tasks.extend(ids.into_iter().map(|t| (t, until)))
         });
-        // The answer under way (a permission prompt or a dialog with it), as
-        // the person's Stop ends it: Escape in its terminal.
-        if let Some(turn_id) = self.with(id, |s| s.turn_id()).flatten() {
-            held.answer = true;
-            match self.attach(id, bg).await {
-                // Escape goes into it next: what Claude Code writes now is
-                // the stop's.
-                Ok(_) => self.with(id, |s| s.stop_output = true).unwrap_or(()),
-                Err(error) => {
-                    tracing::warn!(session = %id, %error, "Claude Code's terminal could not be opened to stop its answer");
-                }
-            }
-            self.on_cancel(json!({ "session_id": id, "turn_id": turn_id }))
-                .await;
-            let until = now_ms() + ANSWER_END_MS;
-            while now_ms() < until && self.turn_is(id, &turn_id) {
-                sleep_ms(100).await;
-            }
-            if self.turn_is(id, &turn_id) {
-                self.end_turn_of(id, Some(&turn_id), "cancelled", json!({}), false)
-                    .await;
-            }
-        }
+        (held, agent_ids)
+    }
+
+    async fn stop_sub_agents(
+        self: &Arc<Self>,
+        id: &str,
+        bg: &str,
+        held: &mut Held,
+        agent_ids: &[(String, String)],
+    ) {
         // Its background sub-agents, with Claude Code's own stop, which
         // writes their end (a stop of Claude Code alone would have them
         // start again at the resume).
-        held.sub_agents = agents as u32;
         if self.running_subagents(id) > 0 {
             match self.attach(id, bg).await {
                 Ok(pane) => {
@@ -694,7 +720,6 @@ impl Worker {
                 self.unclaim(id, &going_on);
             }
         }
-        held
     }
 
     /// Takes `tasks` out of the conversation `id`'s [`crate::cli::sess::Sess::stop_tasks`]:
@@ -713,7 +738,7 @@ impl Worker {
     /// The wakes that came meanwhile (not what the stop caused) open one
     /// turn then, with every reason. The tasks it stopped stay its own
     /// until their end is told ([`STOP_TASKS_MS`]).
-    fn end_switching_soon(self: &Arc<Self>, id: &str) {
+    pub(crate) fn end_switching_soon(self: &Arc<Self>, id: &str) {
         let (me, id) = (self.clone(), id.to_string());
         tokio::spawn(async move {
             sleep_ms(SWITCHING_TAIL_MS).await;
@@ -881,12 +906,12 @@ impl Worker {
 
 /// What [`Worker::stop_holding`] stopped.
 #[derive(Debug, Default, Clone)]
-struct Held {
+pub(crate) struct Held {
     answer: bool,
-    sub_agents: u32,
+    pub(crate) sub_agents: u32,
     /// Of `sub_agents`, those that did not say they stopped (all of them
     /// when the keys could not be typed).
-    left: u32,
+    pub(crate) left: u32,
     /// The background commands taken as ending with this stop (Claude
     /// Code's stop ends them).
     commands: Vec<String>,

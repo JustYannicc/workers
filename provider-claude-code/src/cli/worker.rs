@@ -22,13 +22,14 @@
 //!
 //! Contract: tech-specs/2026-12-chat-harnesses (sections 6 to 9, H24).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use anyhow::Result;
+use iii_chat_tools::door::{Door, Listen};
 use iii_sdk::{Capture, Error, IIIClient, RegisterFunction, Source};
 use serde_json::{Value, json};
 
@@ -76,6 +77,15 @@ pub struct Worker {
     /// What Claude Code starts with (`hooks::settings`), for each
     /// conversation's own file. Made at the boot.
     pub(crate) settings: std::sync::OnceLock<Value>,
+    /// The account folders in which Claude Code takes no MCP server from the
+    /// worker (`chat_tools.rs`): no start there brings one until the worker
+    /// starts again.
+    pub(crate) mcp_refused: Mutex<HashSet<PathBuf>>,
+    /// The listener for iii's tools the worker was started with, until it is used.
+    pub(crate) listen: Mutex<Option<Listen>>,
+    /// Where sessions reach iii's tools, and each conversation's address there.
+    pub(crate) door: std::sync::OnceLock<Option<Door>>,
+    pub(crate) chat_tools: Mutex<HashMap<String, crate::cli::chat_tools::Entry>>,
     /// A save is due, and one writer (a delayed or retrying save) owns it.
     save_pending: AtomicBool,
     /// Held from the snapshot through the rename: one writer of
@@ -632,10 +642,11 @@ pub fn slug_for(cwd: &str) -> String {
 /// functions that came later could be left out of it until some other
 /// change. Hooks, the stream proxy and the conversations it follows come up
 /// in the background; the handlers wait for them.
-pub fn start(iii: IIIClient, config: Config) -> Result<Arc<Worker>> {
+pub fn start(iii: IIIClient, config: Config, listen: Listen) -> Result<Arc<Worker>> {
     std::fs::create_dir_all(&config.state_dir)?;
     std::fs::create_dir_all(config.attach_dir())?;
     let worker = Worker::new(iii, config);
+    *worker.listen.lock().unwrap_or_else(|p| p.into_inner()) = Some(listen);
     register(&worker);
     if let Ok(binary) = std::fs::canonicalize(&worker.config.claude_bin) {
         worker.spawn_check(binary.to_string_lossy().into_owned());
@@ -679,6 +690,10 @@ impl Worker {
             resumed,
             boot_error: std::sync::OnceLock::new(),
             settings: std::sync::OnceLock::new(),
+            mcp_refused: Mutex::default(),
+            listen: Mutex::new(None),
+            door: std::sync::OnceLock::new(),
+            chat_tools: Mutex::default(),
             save_pending: AtomicBool::new(false),
             saving: Mutex::new(()),
             grants: Default::default(),
@@ -1298,6 +1313,7 @@ pub(crate) mod tests_support {
             debug: false,
             others_content: Vec::new(),
             engine_url: None,
+            chat_tools: false,
         };
         Worker::new(IIIClient::new("ws://127.0.0.1:9"), config)
     }
@@ -1818,6 +1834,7 @@ mod tests {
                 mode_reset: false,
                 waits_ms: None,
                 own_settings: true,
+                tools: None,
             });
         });
         w.save_state();

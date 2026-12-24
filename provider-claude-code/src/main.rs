@@ -102,7 +102,7 @@ fn harness_config(path: &str, url: &str) -> Option<cli::config::Config> {
                 if config.engine_url.is_none() {
                     // This warning does not print the URL: it may hold a credential.
                     tracing::warn!(
-                        "the engine URL has a user name, a password, a path, a query string or a fragment, or is not a URL; Claude Code sessions get no III_URL and no note on calling iii functions"
+                        "the engine URL has a user name, a password, a path, a query string or a fragment, or is not a URL; Claude Code sessions get no III_URL and are not told to call iii functions from their shell"
                     );
                 }
             }
@@ -135,8 +135,22 @@ fn agent_engine_url(url: &str) -> Option<String> {
     plain.then(|| url.to_string())
 }
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // SAFETY: no other thread runs yet.
+    #[cfg(unix)]
+    let listen = unsafe { iii_chat_tools::door::Listen::from_environment() };
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?
+        .block_on(run(
+            #[cfg(unix)]
+            listen,
+        ))
+}
+
+async fn run(
+    #[cfg(unix)] listen: iii_chat_tools::door::Listen,
+) -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
     if let Some(Command::Hook { socket, gate }) = &cli.command {
         // Nothing on stderr either: Claude Code shows a hook's stderr to the person.
@@ -194,7 +208,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // (see cli::worker::start).
     #[cfg(unix)]
     let harness = match harness {
-        Some(config) => match cli::worker::start(iii.clone(), config) {
+        Some(config) => match cli::worker::start(iii.clone(), config, listen) {
             Ok(worker) => Some(worker),
             Err(error) => {
                 tracing::warn!(%error, "the Claude Code harness could not start");

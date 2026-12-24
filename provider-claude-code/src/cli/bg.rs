@@ -137,7 +137,7 @@ pub enum Started {
     NotTrusted,
 }
 
-async fn claude(
+pub(crate) async fn claude(
     config: &Config,
     cwd: Option<&Path>,
     args: &[String],
@@ -608,11 +608,14 @@ pub fn transcript_worktree(transcript: &Path) -> Result<Option<String>, String> 
 
 /// Starts a background session in `cwd`: a new one, or `resume` (a session
 /// UUID) again. `flags` (model, effort, settings…) on a resume start a copy.
+/// `tell` gets the session's id as soon as Claude Code says it: its process is on
+/// its way then.
 pub async fn start(
     config: &Config,
     cwd: &Path,
     resume: Option<&str>,
     flags: &[String],
+    tell: impl FnOnce(&str),
 ) -> Result<Started> {
     let mut args = vec!["--bg".to_string()];
     if let Some(uuid) = resume {
@@ -630,6 +633,7 @@ pub async fn start(
             out.trim()
         )
     })?;
+    tell(&id);
     match listed(config, &id, &LISTED_DELAYS_MS, LISTED_BUDGET).await {
         Ok(session_id) => Ok(Started::Ok { id, session_id }),
         // Without its UUID the worker cannot follow the session, nor stop it
@@ -1446,6 +1450,7 @@ case "$1" in agents) cat "$OUT/rows" ;; rm) echo "removed $2" ;; esac"#,
             debug: false,
             others_content: Vec::new(),
             engine_url: None,
+            chat_tools: false,
         };
         (dir, config)
     }

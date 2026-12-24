@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 
 use crate::cli::accounts::SessAccount;
 use crate::cli::bg::{self, Started};
+use crate::cli::chat_tools;
 use crate::cli::config::{Config, NS, PROVIDER};
 use crate::cli::folder::{Start, attach_command, start_step};
 use crate::cli::pane::{self, Pane};
@@ -19,7 +20,7 @@ use crate::cli::worker::Worker;
 
 /// What a session is told about iii, in its system prompt: adapted from
 /// acp-client's note to its agents.
-const III_NOTE: &str = r#"[Note from iii, the workspace this conversation runs in. The person did not write this note.]
+pub(crate) const III_NOTE: &str = r#"[Note from iii, the workspace this conversation runs in. The person did not write this note.]
 The `iii` command line tool is on your PATH, and `III_URL` in your shell points it at this workspace's engine.
 - Call a function: `iii call <function::id> key=value`, or `--json '{"key": "value"}'`.
 - Find functions: `iii call engine::functions::list search=<words>` (or `prefix=<worker>::`). List workers: `iii call engine::workers::list`.
@@ -208,31 +209,41 @@ fn claude_path(config: &Config) -> String {
         .unwrap_or_default()
 }
 
-/// `flags` with [`III_NOTE`] in the system prompt, for a session that has the
-/// engine's address. The person's own `--append-system-prompt` keeps its text
-/// and gets the note after it, so the flag is passed once; their
-/// `--append-system-prompt-file` stays alone.
-fn with_iii_note(mut flags: Vec<String>, engine_url: Option<&str>) -> Vec<String> {
+/// `flags` with `note` in the system prompt. The person's own
+/// `--append-system-prompt` keeps its text and gets the note after it, so the
+/// flag is passed once; their `--append-system-prompt-file` stays alone.
+fn with_iii_note(mut flags: Vec<String>, note: Option<&str>) -> Vec<String> {
     const TEXT: &str = "--append-system-prompt";
     const FILE: &str = "--append-system-prompt-file";
     let is = |arg: &str, flag: &str| {
         arg.strip_prefix(flag)
             .is_some_and(|rest| rest.is_empty() || rest.starts_with('='))
     };
-    if engine_url.is_none() || flags.iter().any(|f| is(f, FILE)) {
+    let Some(note) = note.filter(|_| !flags.iter().any(|f| is(f, FILE))) else {
         return flags;
-    }
+    };
     match flags.iter().rposition(|f| is(f, TEXT)) {
         Some(at) => {
             // The text is the next argument, unless the flag holds it (`=`).
             let at = if flags[at] == TEXT { at + 1 } else { at };
             if let Some(text) = flags.get_mut(at) {
-                text.push_str(&format!("\n\n{III_NOTE}"));
+                text.push_str(&format!("\n\n{note}"));
             }
         }
-        None => flags.extend([TEXT.to_string(), III_NOTE.to_string()]),
+        None => flags.extend([TEXT.to_string(), note.to_string()]),
     }
     flags
+}
+
+/// What the flags of a start say, beside where it starts.
+#[derive(Clone, Copy, Default)]
+struct LaunchWith<'a> {
+    model: Option<&'a str>,
+    effort: Option<&'a str>,
+    /// Without permission questions (`skip.rs`).
+    skip: bool,
+    /// With iii's functions as tools (`chat_tools.rs`).
+    tools: bool,
 }
 
 impl Worker {
@@ -244,14 +255,25 @@ impl Worker {
         id: &str,
         target: &crate::cli::config::Config,
         cwd: &Path,
-        model: Option<&str>,
-        effort: Option<&str>,
-        skip: bool,
+        with: LaunchWith<'_>,
     ) -> Vec<String> {
+        let LaunchWith {
+            model,
+            effort,
+            skip,
+            tools,
+        } = with;
         // `--settings <file>` first, `harness.claude_args` and the skip flag
         // last (`delegated.rs`).
         let mut permission = self.permission_flags(id, target, cwd, skip);
         let mut flags: Vec<String> = permission.drain(..2).collect();
+        if tools {
+            let file = self.config.conversation_mcp_file(id);
+            flags.extend([
+                chat_tools::FLAG.to_string(),
+                file.to_string_lossy().into_owned(),
+            ]);
+        }
         if let Some(model) = model {
             flags.extend(["--model".to_string(), model.to_string()]);
         }
@@ -261,10 +283,13 @@ impl Worker {
         flags.extend(permission);
         let mut engine_url = self.config.engine_url.as_deref();
         if engine_url.is_some() && !iii_on_path(&claude_path(target), cwd) {
-            tracing::warn!(session = %id, "iii is not on Claude Code's PATH, so the session is not told how to call iii functions");
+            tracing::warn!(session = %id, "iii is not on Claude Code's PATH, so the session is not told how to call iii functions from its shell");
             engine_url = None;
         }
-        with_iii_note(flags, engine_url)
+        if tools {
+            return with_iii_note(flags, Some(&chat_tools::note(id, engine_url.is_some())));
+        }
+        with_iii_note(flags, engine_url.map(|_| III_NOTE))
     }
 
     /// The attach client of a running session, attaching one when needed
@@ -977,13 +1002,36 @@ impl Worker {
         let target = self.config.on(wanted.as_deref());
         let has_transcript = started && claude.is_some() && self.jsonl_path(id).is_some();
         let cwd_path = Path::new(&cwd);
+        // iii's functions as tools: nothing of the session runs any more. A
+        // restart on its sign-in has only so long to start, and keeps what it
+        // has.
+        let had_tools = launch.as_ref().and_then(|l| l.tools.clone());
+        let given = if restart.is_some() && !self.mcp_is_managed(&target) {
+            had_tools
+                .clone()
+                .and_then(|had| self.keep_chat_tools(id, &target, had))
+        } else {
+            let give = self.give_chat_tools(id, &target);
+            let (given, ended) = self.watching_stop(id, asking.as_deref(), give).await;
+            if ended {
+                self.leave_door(id);
+                return Err(EnsureError::Stopped);
+            }
+            given
+        };
+        // One started with them can't start again as it was where Claude Code
+        // takes no MCP servers from the worker.
+        let drop_tools = had_tools.is_some() && self.mcp_is_managed(&target);
         let mut flags = self.launch_flags(
             id,
             &target,
             cwd_path,
-            model.as_deref(),
-            effort.as_deref(),
-            skipping,
+            LaunchWith {
+                model: model.as_deref(),
+                effort: effort.as_deref(),
+                skip: skipping,
+                tools: given.is_some(),
+            },
         );
         // The mode the remaining rules give, after a removed mode rule:
         // never beside a mode the flags name already, nor beside the skip
@@ -1014,20 +1062,46 @@ impl Worker {
         // conversation it is: its daemon forgets it, and the same session
         // starts with every flag. One that must not be forgotten goes on as
         // it was: a copy, for this alone, would cost more than it gives. So
-        // does a restart on its sign-in, which has only so long to start.
+        // does a restart on its sign-in, which has only so long to start. The
+        // same for one started without iii's tools, when there are some now;
+        // one that must drop them starts with every flag in any case.
         let own_settings = launch.as_ref().is_some_and(|l| l.own_settings);
         if resume_as_it_was
-            && restart.is_none()
+            && (restart.is_none() || drop_tools)
             && has_transcript
-            && !own_settings
+            && (!own_settings || drop_tools || (given.is_some() && had_tools.is_none()))
             && let Some(bg_id) = &bg_id
             && self.ended_in(&config, bg_id).await.is_ok()
             && self.forget_bg(id, &config, bg_id, ran_in.as_deref()).await
         {
             resume_as_it_was = false;
         }
+        resume_as_it_was &= !drop_tools;
         let plain_resume = has_transcript && resume_as_it_was;
         let own_settings = own_settings || !plain_resume;
+        let tools = if plain_resume {
+            // With none to have, its file names no server.
+            had_tools.map(|had| {
+                let none = chat_tools::Given {
+                    gated: false,
+                    ..had
+                };
+                given.clone().unwrap_or(none)
+            })
+        } else {
+            given.clone()
+        };
+        let allow_tools = tools.as_ref().is_some_and(|given| given.gated)
+            && !delegated
+            && !chat_tools::brings_servers(claude_args);
+        let tools = tools.map(|given| chat_tools::Given {
+            gated: allow_tools,
+            ..given
+        });
+        if given.is_some() && tools.is_none() {
+            // It goes on as it was, and nothing reads its file.
+            self.end_chat_tools(id);
+        }
         // Whether the session that starts skips permission questions: as it
         // did, resumed with its saved options (what its start recorded, else
         // nothing recorded now either), else as its flags say.
@@ -1089,25 +1163,29 @@ impl Worker {
             }
             None => self.launch_still_wanted(id, owner, asking.as_deref())?,
         }
-        if own_settings && let Err(error) = self.write_conversation_settings(id, waits_ms) {
+        if own_settings
+            && let Err(error) = self.write_conversation_settings(id, waits_ms, allow_tools)
+        {
             return Err(EnsureError::Failed(format!(
                 "the harness could not write the conversation's Claude Code settings ({error:#})"
             )));
         }
+        self.leaves_question(id, allow_tools);
         // Sub-agents last written before this start ran in the process that
         // is gone (stopped above, or ended by itself).
         let launched_at = std::time::SystemTime::now();
-        let result = match (&claude, has_transcript) {
+        let (resumed, start_flags) = match (&claude, has_transcript) {
             // The same session again (it reads its settings file anew).
-            (Some(uuid), true) if resume_as_it_was => {
-                bg::start(&target, cwd_path, Some(uuid), &[]).await
-            }
+            (Some(uuid), true) if resume_as_it_was => (Some(uuid.as_str()), &[][..]),
             // A copy with the new model or effort; in a folder whose daemon
             // never ran it (or forgot it), the same session with every flag
             // again.
-            (Some(uuid), true) => bg::start(&target, cwd_path, Some(uuid), &flags).await,
-            _ => bg::start(&target, cwd_path, None, &flags).await,
+            (Some(uuid), true) => (Some(uuid.as_str()), &flags[..]),
+            _ => (None, &flags[..]),
         };
+        let tell = |bg: &str| self.session_starts(id, &target, bg);
+        let result = bg::start(&target, cwd_path, resumed, start_flags, tell).await;
+        self.session_started(id);
         let (new_bg, new_claude) = match result {
             Ok(Started::Ok { id: b, session_id }) => (b, session_id),
             Ok(Started::NotTrusted) => return Err(EnsureError::NotTrusted),
@@ -1148,6 +1226,7 @@ impl Worker {
                 mode_reset: false,
                 waits_ms,
                 own_settings,
+                tools,
             });
             s.restart_held_told = false;
             s.move_held_told = None;
@@ -1572,6 +1651,7 @@ impl Worker {
             }
             None => return json!({ "accepted": false }),
         }
+        self.turn_has_tools(&session_id);
         json!({ "accepted": true })
     }
 
@@ -2726,6 +2806,16 @@ impl Worker {
     /// `<ns>::harness::cancel`: Escape in the session, then the turn ends
     /// (as cancelled) when Claude Code does not say so first.
     pub async fn on_cancel(self: &Arc<Self>, payload: Value) -> Value {
+        let answer = self.cancel_turn(&payload).await;
+        if answer["cancelling"] == true {
+            let text = |key: &str| payload[key].as_str().unwrap_or_default().to_string();
+            self.stop_chat_tools(&text("session_id"), &text("turn_id"));
+        }
+        answer
+    }
+
+    /// The stop of a turn alone: its session goes on.
+    pub(crate) async fn cancel_turn(self: &Arc<Self>, payload: &Value) -> Value {
         let id = payload["session_id"]
             .as_str()
             .unwrap_or_default()
@@ -3319,6 +3409,7 @@ impl Worker {
             }
             Some((running, config, cwd, launching)) => {
                 self.set_pane(id, None);
+                self.end_chat_tools(id);
                 if let Some(session) = running {
                     let b = &session.bg;
                     let _ = bg::stop(&config, b).await;
@@ -3821,7 +3912,10 @@ mod tests {
     const URL: Option<&str> = Some("ws://127.0.0.1:49134");
 
     fn noted(flags: &[&str], engine_url: Option<&str>) -> Vec<String> {
-        with_iii_note(flags.iter().map(|f| f.to_string()).collect(), engine_url)
+        with_iii_note(
+            flags.iter().map(|f| f.to_string()).collect(),
+            engine_url.map(|_| III_NOTE),
+        )
     }
 
     #[test]
@@ -3932,7 +4026,7 @@ mod tests {
                 let mut sess = crate::cli::sess::Sess::new(&id, "/w");
                 sess.delegated = delegated;
                 w.world().sessions.insert(id.clone(), sess);
-                let flags = w.launch_flags(&id, &w.config, root.path(), None, None, false);
+                let flags = w.launch_flags(&id, &w.config, root.path(), LaunchWith::default());
                 assert_eq!(flags[0], "--settings");
                 assert_eq!(
                     flags.iter().any(|f| f == III_NOTE),

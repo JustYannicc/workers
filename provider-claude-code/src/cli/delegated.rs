@@ -339,6 +339,7 @@ mod tests {
             debug: false,
             others_content: Vec::new(),
             engine_url: None,
+            chat_tools: false,
         };
         assert_eq!(settings_mode(&config, &cwd), None);
         std::fs::write(
@@ -382,6 +383,7 @@ mod tests {
             debug: false,
             others_content: Vec::new(),
             engine_url: None,
+            chat_tools: false,
         };
         Worker::new(iii_sdk::IIIClient::new("ws://127.0.0.1:9"), config)
     }
@@ -439,7 +441,7 @@ mod tests {
         let settings = w.config.conversation_settings_file("c1");
         assert_eq!(person[1], settings.to_string_lossy());
         let on_file = |w: &Worker| -> Value {
-            w.write_conversation_settings("c1", None).unwrap();
+            w.write_conversation_settings("c1", None, false).unwrap();
             serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap()
         };
         assert!(on_file(&w).get("permissions").is_none());

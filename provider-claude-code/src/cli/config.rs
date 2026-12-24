@@ -49,6 +49,8 @@ pub struct HarnessFile {
     /// Whether sessions get the engine's address (`III_URL`) and a note on
     /// calling iii functions with `iii call` (on unless `false`).
     pub iii_cli: Option<bool>,
+    /// Whether sessions get iii's functions as MCP tools (off unless `true`).
+    pub chat_tools: Option<bool>,
     /// How permission cards read requests.
     pub permissions: Option<PermissionsFile>,
 }
@@ -113,6 +115,10 @@ pub struct Config {
     /// The engine address sessions get as `III_URL`, with the note on
     /// calling iii functions; none, neither (`harness_config` in `main.rs`).
     pub engine_url: Option<String>,
+    /// Whether sessions get iii's functions as MCP tools (`chat_tools.rs`): by
+    /// the setting, and not where they get no iii at all. They need no
+    /// `engine_url`, which they never show.
+    pub chat_tools: bool,
 }
 
 /// `~/…` against `home`; anything else as it is.
@@ -158,6 +164,7 @@ impl Config {
                 .and_then(|p| p.others_content_patterns.clone())
                 .unwrap_or_else(|| OTHERS_CONTENT.iter().map(|p| p.to_string()).collect()),
             engine_url: None,
+            chat_tools: file.chat_tools == Some(true) && file.iii_cli != Some(false),
         }))
     }
 
@@ -178,10 +185,17 @@ impl Config {
     pub fn delegated_settings_file(&self) -> PathBuf {
         self.state_dir.join("claude-settings-delegated.json")
     }
-    /// The settings the conversation `id` starts with. Its name is the id's
-    /// own, or its hash when the id could name another file, or another
-    /// conversation's.
+    /// The settings the conversation `id` starts with.
     pub fn conversation_settings_file(&self, id: &str) -> PathBuf {
+        self.conversation_file("claude-settings", id)
+    }
+    /// The MCP server of iii's tools it starts with (`chat_tools.rs`).
+    pub fn conversation_mcp_file(&self, id: &str) -> PathBuf {
+        self.conversation_file("claude-mcp", id)
+    }
+    /// Its name is the id's own, or its hash when the id could name another
+    /// file, or another conversation's.
+    fn conversation_file(&self, folder: &str, id: &str) -> PathBuf {
         let plain = !id.is_empty()
             && id.len() <= 100
             && id
@@ -193,9 +207,11 @@ impl Config {
             use sha2::{Digest, Sha256};
             format!("~{:x}", Sha256::digest(id.as_bytes()))
         };
-        self.state_dir
-            .join("claude-settings")
-            .join(format!("{name}.json"))
+        self.state_dir.join(folder).join(format!("{name}.json"))
+    }
+    /// The port sessions reach those tools at, for after a restart.
+    pub fn chat_tools_port_file(&self) -> PathBuf {
+        self.state_dir.join("chat-tools-port")
     }
     pub fn attach_dir(&self) -> PathBuf {
         self.state_dir.join("attachments")
@@ -372,6 +388,25 @@ mod tests {
             config_dir_var(&config.on(Some(work))).as_deref(),
             Some(work.to_str().unwrap())
         );
+    }
+
+    #[test]
+    fn chat_tools_are_off_unless_they_are_true() {
+        let on = |text: &str| {
+            let file = FileConfig::parse(text).unwrap().harness.unwrap_or_default();
+            Config::from_file(&file).unwrap().unwrap().chat_tools
+        };
+        for off in [
+            "",
+            "harness:\n  chat_tools:\n",
+            "harness:\n  chat_tools: null\n",
+            "harness:\n  chat_tools: false\n",
+            "harness:\n  chat_tools: true\n  iii_cli: false\n",
+        ] {
+            assert!(!on(off), "{off}");
+        }
+        assert!(on("harness:\n  chat_tools: true\n"));
+        assert!(FileConfig::parse("harness:\n  chat_tools: \"yes\"\n").is_err());
     }
 
     #[test]
