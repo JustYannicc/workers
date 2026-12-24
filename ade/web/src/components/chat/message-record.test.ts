@@ -66,6 +66,7 @@ function chat() {
     notSent: (id: string, sure = true) =>
       c.does({ kind: 'not-sent', id, sure }),
     arrives: (...which: string[]) => c.does({ kind: 'received', ids: which }),
+    draftSaved: () => c.does({ kind: 'draft-saved' }),
     inChat: (...which: string[]) => c.does({ kind: 'in-chat', ids: which }),
     allTakenBack: (text: string, ...which: string[]) =>
       c.does({
@@ -92,7 +93,7 @@ describe('a send', () => {
     expect(ids(messagesOnTheirWay(c.records))).toEqual(['1'])
     c.arrives('1')
     expect(messagesOnTheirWay(c.records)).toEqual([])
-    expect(c.inChat('1').records).toEqual([])
+    expect(c.inChat('1').draftSaved().records).toEqual([])
     expect(c.text).toBe('')
     // The call's own answer is lost, and the harness asked late.
     c.notSent('1')
@@ -144,7 +145,7 @@ describe('late arrivals', () => {
     const c = chat().sends('1', 'the plums').notSent('1').arrives('1')
     expect(c.last.arrivedAfterAll).toEqual([{ id: '1', is: 'copy' }])
     expect(c.inChat('1').last.arrivedAfterAll).toEqual([])
-    expect(c.records).toEqual([])
+    expect(c.draftSaved().records).toEqual([])
   })
 
   it('are not said when the person has deleted the copy', () => {
@@ -220,6 +221,64 @@ describe('sent again', () => {
     expect(c.text).toBe('the plums')
   })
 
+  /** 1 may have arrived, was sent again as 2, that was refused, and as 3. */
+  const chain = () =>
+    chat()
+      .sends('1', 'the plums')
+      .notSent('1', false)
+      .sendsIt('2')
+      .notSent('2')
+      .sendsIt('3')
+
+  it('three times, the last one removed: the first still comes back', () => {
+    const c = chain().arrives('1', '3').does({ kind: 'removed', id: '3' })
+    c.takenBack('1', 'the plums')
+    expect(c.text).toBe('the plums')
+    expect(ids(c.last.returned)).toEqual(['1'])
+  })
+
+  it('three times, the middle one removed: the last one has the words', () => {
+    const c = chain().inChat('3').arrives('2')
+    c.does({ kind: 'removed', id: '2' }).notSent('1')
+    expect(c.text).toBe('')
+    expect(c.takenBack('1', 'the plums').text).toBe('')
+  })
+
+  it('arrived after its own copy came back: it has the words all the same', () => {
+    const c = chat().sends('1', 'the plums').notSent('1', false).sendsIt('2')
+    c.notSent('2', false).inChat('2')
+    c.text = ''
+    expect(c.takenBack('1', 'the plums').text).toBe('')
+  })
+
+  it('and that one refused: the first arriving late is no second time yet', () => {
+    const c = chat().sends('1', 'the plums').notSent('1').sendsIt('2')
+    expect(c.notSent('2').arrives('1').last.arrivedAfterAll).toEqual([
+      { id: '1', is: 'copy' },
+    ])
+  })
+
+  it('a file that came back alone comes back once', () => {
+    const c = chat()
+      .sends('1', 'the plums', [file('a')])
+      .notSent('1', false)
+    c.files = []
+    c.sendsIt('2').arrives('1', '2')
+    c.takenBack('1', 'the plums', false).takenBack('1', 'the plums')
+    expect(c.text).toBe('')
+    expect(names(c.files)).toEqual(['plan.txt'])
+  })
+
+  it('a file two earlier messages had comes back once', () => {
+    const c = chat()
+      .sends('1', 'the plums', [file('a')])
+      .notSent('1', false)
+    c.sendsIt('2').notSent('2')
+    c.files = []
+    c.sendsIt('3').inChat('3').allTakenBack('the plums', '1', '2')
+    expect(names(c.files)).toEqual(['plan.txt'])
+  })
+
   it('past the composer, such as an answer: its copy stays its own', () => {
     const c = chat().sends('1', 'ok').notSent('1', false)
     c.does({
@@ -277,6 +336,22 @@ describe('taken back out of the queue', () => {
 
   it('without a record, as the queue has it: another device sent it', () => {
     expect(chat().takenBack('9', 'the pears').text).toBe('the pears')
+  })
+
+  it('a short message does not take its words out of a longer one', () => {
+    const c = chat().sends('1', 'yes').sends('2', 'yes, and the docs')
+    c.notSent('1', false).notSent('2', false)
+    const before = c.text
+    c.arrives('1', '2')
+    c.does({
+      kind: 'taken-back',
+      messages: [
+        { id: '1', text: 'yes', attachments: [], sure: true },
+        { id: '2', text: 'yes, and the docs', attachments: [], sure: true },
+      ],
+    })
+    expect(c.text).toBe(before)
+    expect(ids(c.last.returned)).toEqual(['1', '2'])
   })
 
   it('two equal messages, one copy deleted: both are there', () => {
@@ -350,6 +425,17 @@ it('keeps the last few that are settled, and all that are open', () => {
   expect(c.records).toHaveLength(SETTLED_KEPT + 1)
   expect(c.state('open')).toBe('out')
   expect(c.state('4')).toBeUndefined()
+})
+
+it('keeps what waits in the queue, however much is settled after it', () => {
+  const c = chat()
+    .sends('waits', 'the plums', [file('a')])
+    .arrives('waits')
+  for (let i = 0; i < SETTLED_KEPT + 5; i += 1) {
+    c.sends(`${i}`, `message ${i}`).notSent(`${i}`)
+  }
+  c.files = []
+  expect(names(c.takenBack('waits', 'the plums').files)).toEqual(['plan.txt'])
 })
 
 it.each([

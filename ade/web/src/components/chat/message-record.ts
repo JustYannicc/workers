@@ -20,7 +20,8 @@ import { draftWithPulledBack, filesWithPulledBack } from './stop-queued'
  * - `unsure`: nobody can tell whether it arrived; ask (`messagesToAsk`).
  * - `refused`: it did not arrive. It still can, late.
  * - `received`: the harness has it, in its queue or on its way to the chat.
- * - `in-chat`: it stands in the chat. Kept only for a message sent with it.
+ * - `in-chat`: it stands in the chat. Kept only for a message sent with it,
+ *   and until the saved draft is without its words.
  * - `withdrawn`: taken out of the queue. It cannot arrive any more.
  */
 export type SentState =
@@ -38,11 +39,13 @@ export interface MessageRecord {
   attachments: Attachment[]
   state: SentState
   /**
-   * Its words were put into the composer, and are the person's since. `new`:
-   * the draft that holds them is not saved yet. `check`: the page was loaded
-   * anew before it was, so they may be missing.
+   * Its words were put into the composer, and are the person's since. `check`:
+   * the page was loaded anew, and they may be there or not.
    */
-  copy?: 'new' | 'saved' | 'check'
+  copy?: 'composer' | 'check'
+  /** The saved draft does not know yet that its words left the composer, or
+   *  came back into it: a reload now would show the composer from before. */
+  draftBehind?: boolean
   /** The later message its copy was sent with: that one has its words now. */
   sentWith?: string
   /** Names of files that did not outlive a reload. */
@@ -53,13 +56,14 @@ export type SentMessage = Pick<MessageRecord, 'id' | 'text' | 'attachments'>
 
 export type MessageChange =
   /** Before the call. `fromComposer`: Enter, and the composer is empty now;
-   *  false for what is sent past it, such as a question card's answer. */
+   *  false for what is sent past it, such as a question card's answer. A
+   *  queued message that was edited is `sent` anew under its id. */
   | { kind: 'sent'; message: SentMessage; fromComposer: boolean }
   /** Its files are stored now, by their chip's id. */
   | { kind: 'files-stored'; id: string; stored: ReadonlyMap<string, string> }
   /** The harness has these: the call's answer, or a reading of its queue. That
-   *  a queue does NOT have a message says nothing, nor that nothing was found
-   *  to take out of it: it may be on its way. */
+   *  a queue does not have a message says nothing, nor does a Stop that found
+   *  nothing to take out (`kept`): it may still be on its way. */
   | { kind: 'received'; ids: readonly string[]; composer: ComposerContent }
   /** These stand in the chat. Entries the harness confirmed, never the row the
    *  console shows ahead of the answer: that has the same id. */
@@ -94,6 +98,7 @@ export interface MessageStep {
 
 /** How many settled messages are kept, for what still arrives late. */
 export const SETTLED_KEPT = 20
+const RECEIVED_KEPT = 200
 
 export function changeMessages(
   records: readonly MessageRecord[],
@@ -109,7 +114,14 @@ export function changeMessages(
             ? { ...r, sentWith: message.id }
             : r,
         )
-      return step([...next, { ...message, state: 'out' }])
+      return step([
+        ...next,
+        {
+          ...message,
+          state: 'out',
+          ...(fromComposer && { draftBehind: true }),
+        },
+      ])
     }
     case 'files-stored':
       return step(
@@ -139,7 +151,7 @@ export function changeMessages(
           ),
         ),
         arrivedAfterAll: late.flatMap((r) => {
-          if (r.sentWith) return [{ id: r.id, is: 'twice' as const }]
+          if (holderOf(r, records)) return [{ id: r.id, is: 'twice' as const }]
           return leftWith(r, composer)
             ? [{ id: r.id, is: 'copy' as const }]
             : []
@@ -154,7 +166,7 @@ export function changeMessages(
       }
       const state = sure ? 'refused' : 'unsure'
       // Its words came back already, whatever the person did with them since.
-      if (record.sentWith || (record.copy && record.copy !== 'check')) {
+      if (record.sentWith || record.copy === 'composer') {
         return step(update(records, [id], (r) => ({ ...r, state })))
       }
       return comeBack(records, [{ ...record, state }], composer)
@@ -170,21 +182,24 @@ export function changeMessages(
         })),
         change.composer,
       )
-    case 'removed':
+    case 'removed': {
+      // Whatever was sent with it follows it to where its own words went.
+      const next = records.find((r) => r.id === change.id)?.sentWith
       return step(
         records
           .filter((r) => r.id !== change.id)
-          // Whose words it had is left with nothing: they come back whole.
-          .map(({ sentWith, copy, ...r }) =>
-            sentWith === change.id
-              ? r
-              : { ...r, ...(copy && { copy }), ...(sentWith && { sentWith }) },
-          ),
+          .map(({ sentWith, ...r }) => {
+            const now = sentWith === change.id ? next : sentWith
+            return now ? { ...r, sentWith: now } : r
+          }),
       )
+    }
     case 'draft-saved':
-      return step(
-        records.map((r) => (r.copy === 'new' ? { ...r, copy: 'saved' } : r)),
-      )
+      // After every pause in typing: nothing new, nobody to tell.
+      if (!records.some((r) => r.draftBehind)) {
+        return { records, returned: [], arrivedAfterAll: [] }
+      }
+      return step(records.map(({ draftBehind, ...r }) => r))
   }
 }
 
@@ -212,9 +227,29 @@ function leftWith(r: MessageRecord, content: ComposerContent): boolean {
 }
 
 /**
+ * The later message that has the words of `r` now, sent with its copy: one
+ * that is on its way, or arrived, or comes back itself if it did not. One
+ * that came back already does not count: its words are in the composer, or
+ * went on with yet another message.
+ */
+function holderOf(
+  r: MessageRecord,
+  records: readonly MessageRecord[],
+  comingToo?: ReadonlySet<string>,
+): MessageRecord | undefined {
+  const later = records.find((other) => other.id === r.sentWith)
+  if (!later) return undefined
+  const has =
+    comingToo?.has(later.id) ||
+    ['out', 'received', 'in-chat'].includes(later.state) ||
+    (later.state === 'unsure' && later.copy !== 'composer')
+  return has ? later : holderOf(later, records, comingToo)
+}
+
+/**
  * Put these into the composer, ahead of what is there, in the order they were
- * sent, each with only what is not somewhere else already: in its copy, or in
- * the later message that copy was sent with.
+ * sent, each with only what is not somewhere else already: with the later
+ * message its copy was sent with, or still in the composer.
  */
 function comeBack(
   records: readonly MessageRecord[],
@@ -222,61 +257,85 @@ function comeBack(
   composer: ComposerContent,
 ): MessageStep {
   const now = new Set(coming.map((r) => r.id))
-  const known = new Map([...records, ...coming].map((r) => [r.id, r]))
-  const lastWith = (r: MessageRecord): MessageRecord | undefined => {
-    const later = r.sentWith ? known.get(r.sentWith) : undefined
-    return later && (lastWith(later) ?? later)
-  }
-  let there: ComposerContent = composer
-  const returned: MessageStep['returned'][number][] = []
-  const rows: SentMessage[] = []
-  const back = coming.map((message): MessageRecord => {
-    const { id, state } = message
-    const later = lastWith(message)
-    // The later one still has them: on its way, in the queue or in the chat,
-    // or coming back right now itself.
-    const held = later && (!later.copy || now.has(later.id))
-    let missing: Pick<SentMessage, 'text' | 'attachments'> = message
-    if (held) missing = lacks(message, later).missing
-    else if (message.copy || later) {
-      const found = lacks(message, there)
-      missing = found.missing
-      there = found.rest
-    }
-    // What the person took out of a draft was deleted from the store too.
-    const files = missing === message ? message.attachments : renew(missing)
-    const gone = missing.attachments.filter(
-      (a) => !files.some((b) => b.id === a.id),
-    )
-    const empty = missing.text === '' && missing.attachments.length === 0
-    rows.push({ id, text: missing.text, attachments: files })
-    if (!(held && empty)) {
-      returned.push({
-        id,
-        sure: state !== 'unsure',
-        lostFiles: [...(message.lostFiles ?? []), ...gone.map((a) => a.name)],
+  const all = [...records.filter((r) => !now.has(r.id)), ...coming]
+  // What of the composer no message has claimed yet: two equal ones need
+  // their words twice. And what goes into it now.
+  let unclaimed: ComposerContent = composer
+  const added: Attachment[] = []
+  const parts = new Map<string, SentMessage & { lostFiles: string[] }>()
+  // The longest first, or a short one claims its words inside a longer one.
+  for (const message of [...coming].sort(
+    (a, b) => b.text.length - a.text.length,
+  )) {
+    const holder = holderOf(message, all, now)
+    let part: Pick<SentMessage, 'text' | 'attachments'> = message
+    if (holder) part = lacks(message, holder).missing
+    if (message.copy) {
+      const { missing, rest } = lacks(part, {
+        text: unclaimed.text,
+        attachments: [...unclaimed.attachments, ...(holder ? added : [])],
       })
+      part = missing
+      if (!holder) unclaimed = rest
     }
-    const { sentWith, ...rest } = message
-    return held ? message : { ...rest, copy: 'new' }
-  })
-  const adds = rows.some((r) => r.text !== '' || r.attachments.length > 0)
+    const files = part.attachments.filter((a) => !isGone(a, message))
+    added.push(...files)
+    parts.set(message.id, {
+      id: message.id,
+      text: part.text,
+      attachments: files.map((a) =>
+        message.copy === 'composer' ? withoutOldId(a) : a,
+      ),
+      lostFiles: [
+        ...(message.lostFiles ?? []),
+        ...part.attachments
+          .filter((a) => isGone(a, message))
+          .map((a) => a.name),
+      ],
+    })
+  }
+  const rows = coming.flatMap((r) => parts.get(r.id) ?? [])
+  const isEmpty = (r: SentMessage) =>
+    r.text === '' && r.attachments.length === 0
   return {
-    ...step([...records.filter((r) => !now.has(r.id)), ...back]),
-    ...(adds && {
+    ...step([
+      ...records.filter((r) => !now.has(r.id)),
+      ...coming.map(
+        (r): MessageRecord => ({
+          ...r,
+          copy: 'composer',
+          draftBehind: true,
+        }),
+      ),
+    ]),
+    ...(rows.some((r) => !isEmpty(r)) && {
       composer: {
         text: draftWithPulledBack(composer.text, rows),
         attachments: filesWithPulledBack(composer.attachments, rows),
       },
     }),
-    returned,
+    returned: coming.flatMap((r) => {
+      const part = parts.get(r.id)
+      // A later message has all of it: nothing to say.
+      if (!part || (isEmpty(part) && holderOf(r, all, now))) return []
+      return [
+        { id: r.id, sure: r.state !== 'unsure', lostFiles: part.lostFiles },
+      ]
+    }),
   }
 }
 
-function renew({ attachments }: Pick<SentMessage, 'attachments'>) {
-  return attachments
-    .filter((a) => a.file)
-    .map(({ attachmentId, ...a }): Attachment => a)
+/**
+ * A file the person took out of a draft was deleted from the store with it:
+ * only its bytes bring it back. Not so after a reload, when nobody can say
+ * whether the draft ever had it (`check`).
+ */
+const isGone = (file: Attachment, { copy }: MessageRecord) =>
+  copy === 'composer' && !file.file
+
+function withoutOldId(file: Attachment): Attachment {
+  const { attachmentId, ...anew } = file
+  return anew
 }
 
 function update(
@@ -291,16 +350,23 @@ function step(records: readonly MessageRecord[]): MessageStep {
   return { records: tidy(records), returned: [], arrivedAfterAll: [] }
 }
 
-/** What is in the chat goes, unless an earlier message was sent with it; of
- *  what else is settled the last few stay. */
+/**
+ * What is in the chat goes, unless an earlier message was sent with it, or
+ * the saved draft still has its words. Of what is settled the last few stay.
+ * One the harness has can still be taken back, so many more of those do.
+ */
 function tidy(records: readonly MessageRecord[]): readonly MessageRecord[] {
   const needed = new Set(records.map((r) => r.sentWith))
-  const kept = records.filter((r) => r.state !== 'in-chat' || needed.has(r.id))
-  const settled = kept.filter(
-    (r) =>
-      ['refused', 'received', 'withdrawn'].includes(r.state) &&
-      !needed.has(r.id),
+  const kept = records.filter(
+    (r) => r.state !== 'in-chat' || r.draftBehind || needed.has(r.id),
   )
-  const old = new Set(settled.slice(0, -SETTLED_KEPT))
-  return kept.filter((r) => !old.has(r))
+  const oldest = (states: SentState[], stay: number) =>
+    kept
+      .filter((r) => states.includes(r.state) && !needed.has(r.id))
+      .slice(0, -stay)
+  const old = new Set([
+    ...oldest(['refused', 'withdrawn'], SETTLED_KEPT),
+    ...oldest(['received', 'in-chat'], RECEIVED_KEPT),
+  ])
+  return old.size === 0 ? kept : kept.filter((r) => !old.has(r))
 }

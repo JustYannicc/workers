@@ -31,6 +31,7 @@ export function messageRecordsOf(conversationId: string): MessageRecords {
     get: () => records,
     change(change) {
       const step = changeMessages(records, change)
+      if (step.records === records) return step
       records = step.records
       save(conversationId, records)
       for (const listener of [...listeners]) listener()
@@ -99,14 +100,15 @@ function toStored(records: readonly MessageRecord[]): Stored[] {
 
 function fromStored(raw: unknown): MessageRecord[] {
   if (!Array.isArray(raw)) return []
-  return raw.filter(isStored).map(({ files, ...record }) => {
+  return raw.filter(isStored).map(({ files, draftBehind, ...record }) => {
     const lostFiles = [
       ...(record.lostFiles ?? []),
       ...files.filter((file) => !file.attachmentId).map((file) => file.name),
     ]
-    // A copy whose draft was not saved may be gone: asked about anew, it
-    // brings back what the composer lacks.
-    const doubtful = record.copy === 'new' || record.copy === 'check'
+    // The composer shows the draft from before: words that came back may be
+    // missing from it, and words that were sent may still be in it.
+    const doubtful =
+      !record.sentWith && (draftBehind || record.copy === 'check')
     return {
       ...record,
       ...(doubtful && { copy: 'check' as const }),

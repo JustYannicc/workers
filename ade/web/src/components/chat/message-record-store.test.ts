@@ -80,6 +80,63 @@ describe('after a reload', () => {
     expect(step.composer?.text).toBe(after)
   })
 
+  const inChat = (text: string) =>
+    ({
+      kind: 'in-chat',
+      ids: ['1'],
+      composer: { text, attachments: [] },
+    }) as const
+
+  it('words that are in the chat and still in the old draft are said', () => {
+    send()
+    messageRecordsOf('s').change(inChat(''))
+    const chat = reload()
+    expect(messagesToAsk(chat.get())).toHaveLength(1)
+    expect(chat.change(inChat('the plums')).arrivedAfterAll).toEqual([
+      { id: '1', is: 'copy' },
+    ])
+    expect(chat.get()).toEqual([])
+  })
+
+  it('nothing is asked once the draft was saved without them', () => {
+    send()
+    messageRecordsOf('s').change({ kind: 'draft-saved' })
+    messageRecordsOf('s').change(inChat(''))
+    expect(reload().get()).toEqual([])
+  })
+
+  it('the first one arrives while nobody knows about the second: said', () => {
+    send()
+    messageRecordsOf('s').change({ ...refused, sure: true })
+    send('2')
+    const { arrivedAfterAll } = reload().change({
+      kind: 'received',
+      ids: ['1'],
+      composer: empty,
+    })
+    expect(arrivedAfterAll).toEqual([{ id: '1', is: 'twice' }])
+  })
+
+  it('a saved draft with nothing new to it tells nobody', () => {
+    send()
+    messageRecordsOf('s').change({ kind: 'draft-saved' })
+    const heard = vi.fn()
+    const off = messageRecordsOf('s').subscribe(heard)
+    messageRecordsOf('s').change({ kind: 'draft-saved' })
+    off()
+    expect(heard).not.toHaveBeenCalled()
+  })
+
+  it('a stored file of such a copy comes back with it', () => {
+    send('1', [{ ...file, attachmentId: 'srv-1' }])
+    messageRecordsOf('s').change({ ...refused, sure: true })
+    const step = reload().change({ ...refused, sure: true })
+    expect(step.composer?.attachments[0]).toMatchObject({
+      attachmentId: 'srv-1',
+    })
+    expect(step.returned[0].lostFiles).toEqual([])
+  })
+
   it('a stored file is there without its bytes, another one is named', () => {
     send('1', [file, { ...file, id: 'b', name: 'lost.txt' }])
     messageRecordsOf('s').change({
@@ -116,6 +173,7 @@ it('every view of a chat has the same records, and hears of a change', () => {
   expect(messageRecordsOf('another').get()).toEqual([])
   off()
   messageRecordsOf('s').change({ kind: 'in-chat', ids: ['1'], composer: empty })
+  messageRecordsOf('s').change({ kind: 'draft-saved' })
   expect(heard).toHaveBeenCalledOnce()
   expect(window.sessionStorage).toHaveLength(0)
 })
