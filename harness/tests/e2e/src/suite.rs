@@ -401,6 +401,7 @@ async fn execute(
                     metadata: filesystem_metadata,
                     ..SendOptions::default()
                 }),
+                written: None,
             },
         )
         .await

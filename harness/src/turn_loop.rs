@@ -9002,6 +9002,8 @@ mod tests {
             queued_at: 0,
             hold_on_restart: false,
             held: false,
+            written: None,
+            withdrawn: None,
         }
     }
 

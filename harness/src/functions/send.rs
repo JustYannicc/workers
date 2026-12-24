@@ -195,6 +195,10 @@ pub struct SendRequest {
     /// turn_id}` and appends nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idempotency_key: Option<String>,
+    /// The message as the person wrote it, when `message` has files, mentions
+    /// or skills read into it: `harness::withdraw` gives it back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub written: Option<super::withdraw::Written>,
     /// Applied when this send creates/ensures the session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<SessionInit>,
@@ -685,6 +689,9 @@ async fn start_compaction(
             crate::state::get_idem(&deps.iii, key, cfg.session_timeout_ms).await?
     {
         validate_idempotency_session(&existing, req.session_id.as_deref())?;
+        if existing.withdrawn.is_some() {
+            return Err(super::withdraw::refused(&existing.entry_id));
+        }
         return Ok(SendResponse {
             session_id: existing.session_id,
             turn_id: existing.turn_id,
@@ -833,6 +840,7 @@ async fn remember_compact_send(
         entry_id: entry_id.to_string(),
         ts: AgentMessage::now_ms(),
         person: false,
+        withdrawn: None,
     };
     let timeout = deps.cfg().await.session_timeout_ms;
     if let Err(error) = crate::state::put_idem(&deps.iii, key, &record, timeout).await {
@@ -920,7 +928,7 @@ async fn start_with_delivery_lock(
     };
     // After the turn: one that replaced another in between noted its keys first.
     let idempotent = match &req.idempotency_key {
-        Some(key) => known_send(deps, key, prev.as_ref(), cfg.session_timeout_ms).await?,
+        Some(key) => known_send(deps, key, req.session_id.as_deref(), prev.as_ref()).await?,
         None => None,
     };
     if let Some(outcome) = resolve_send_gate(
@@ -1366,6 +1374,7 @@ async fn start_with_delivery_lock(
                     .and_then(|options| options.budget_ledger.as_ref())
                     .map(|ledger| ledger.id.as_str()),
                 voice: voice.as_ref(),
+                written: req.written.as_ref(),
             },
         )
         .await,
@@ -1486,6 +1495,7 @@ pub async fn inject(
             budget_ledger: None,
             voice: None,
             hold_on_restart: false,
+            written: None,
         },
     )
     .await
@@ -1655,6 +1665,7 @@ pub async fn edit_queued(
         return Ok(EditQueuedResponse { updated: false });
     };
     let original = std::mem::replace(&mut row.message, normalize_message(req.message)?);
+    row.written = None;
     crate::state::enqueue_message(&deps.iii, &row, timeout).await?;
     crate::hooks::recall::edit_direct(
         deps,
@@ -1856,6 +1867,8 @@ async fn try_enqueue(
         hold_on_restart: d.hold_on_restart,
         held: arrives_held,
         queued_at: AgentMessage::now_ms(),
+        written: d.written.cloned(),
+        withdrawn: None,
     };
     let topology = deps.topology.lock().await;
     super::delete_session_tree::ensure_live(deps, session_id).await?;
@@ -1863,6 +1876,9 @@ async fn try_enqueue(
         return Err(HarnessError::InvalidRequest(
             "cannot queue a message into a deleted session".into(),
         ));
+    }
+    if d.keyed {
+        super::withdraw::refuse_withdrawn(deps, session_id, &entry_id).await?;
     }
     let after_stop = |at| deps.cancels.later_than(at, existing.stopped_at);
     row.written_at = d.written_at.map(after_stop);
@@ -2119,6 +2135,8 @@ pub(crate) struct Delivery<'a> {
     pub keyed: bool,
     /// See [`SendOptions::hold_on_restart`].
     pub hold_on_restart: bool,
+    /// See [`SendRequest::written`].
+    pub written: Option<&'a super::withdraw::Written>,
     /// The options carry the prior turn's prompt identity (the send named no
     /// prompt field): a seed re-takes it from the record it seeds over.
     pub inherits_prompt: bool,
@@ -2252,6 +2270,9 @@ pub(crate) async fn deliver(
                     refuse_other_ledger(previous, d.budget_ledger)?;
                     check_hold(previous, &options)?;
                 }
+                if let Some(id) = d.entry_id.filter(|_| d.keyed) {
+                    super::withdraw::refuse_withdrawn(deps, session_id, id).await?;
+                }
                 if let Some(at) = held_first {
                     crate::held_queue::deliver_first(deps, session_id, at).await?;
                 }
@@ -2274,6 +2295,9 @@ pub(crate) async fn deliver(
     }
     let topology = deps.topology.lock().await;
     super::delete_session_tree::ensure_live(deps, session_id).await?;
+    if d.keyed {
+        super::withdraw::refuse_withdrawn(deps, session_id, &entry_id).await?;
+    }
     if let Some(at) = held_first {
         crate::held_queue::deliver_first(deps, session_id, at).await?;
     }
@@ -2501,6 +2525,7 @@ pub(crate) async fn next_turn_options(
         session: None,
         options: None,
         harness: None,
+        written: None,
     };
     let functions = send_functions(cfg, &req, prev.options.functions.as_ref()).cloned();
     let (model, provider) = resolve_model_route(None, &req, Some(&prev.options), None)?;
@@ -2747,6 +2772,9 @@ fn resolve_send_gate(
 ) -> Result<Option<StartOutcome>, HarnessError> {
     if let Some(existing) = idempotent {
         validate_idempotency_session(&existing, requested_session_id)?;
+        if existing.withdrawn.is_some() {
+            return Err(super::withdraw::refused(&existing.entry_id));
+        }
         return Ok(Some(StartOutcome::deduplicated(&existing)));
     }
     validate_active_skill_request(active, skills_explicit)?;
@@ -2758,9 +2786,10 @@ fn resolve_send_gate(
 async fn known_send(
     deps: &Deps,
     key: &str,
+    session_id: Option<&str>,
     turn: Option<&TurnRecord>,
-    timeout_ms: u64,
 ) -> Result<Option<IdemRecord>, HarnessError> {
+    let timeout_ms = deps.cfg().await.session_timeout_ms;
     if let Some(noted) = crate::state::get_idem(&deps.iii, key, timeout_ms).await? {
         return Ok(Some(noted));
     }
@@ -2768,8 +2797,13 @@ async fn known_send(
     let taken = turn.and_then(|turn| turn.took(&entry_id));
     if let Some(send) = taken {
         crate::state::note_sends(&deps.iii, std::slice::from_ref(send), timeout_ms).await;
+        return Ok(taken.cloned());
     }
-    Ok(taken.cloned())
+    let Some(session_id) = session_id else {
+        return Ok(None);
+    };
+    let turn_id = turn.map_or("", |turn| turn.turn_id.as_str());
+    super::withdraw::waiting_send(deps, session_id, &entry_id, turn_id).await
 }
 
 pub(crate) fn validate_idempotency_session(
@@ -4358,6 +4392,8 @@ mod tests {
                 queued_at: 0,
                 hold_on_restart: false,
                 held: false,
+                written: None,
+                withdrawn: None,
             }
         }
         let rows = [row("q_aaa", "e_idem_msg-1"), row("q_bbb", "e_idem_msg-2")];
@@ -4382,6 +4418,8 @@ mod tests {
                 queued_at: at,
                 hold_on_restart: false,
                 held: false,
+                written: None,
+                withdrawn: None,
             }
         }
         let order = |rows: &[crate::state::QueuedMessage]| {
@@ -4427,6 +4465,8 @@ mod tests {
             queued_at: 4242,
             hold_on_restart: false,
             held: false,
+            written: None,
+            withdrawn: None,
         };
         let before = (
             row.id.clone(),
@@ -4454,6 +4494,7 @@ mod tests {
             session: None,
             options: Some(SendOptions::default()),
             harness: None,
+            written: None,
         };
         let opts = build_options(
             &cfg,
@@ -4484,6 +4525,7 @@ mod tests {
                 ..Default::default()
             }),
             harness: None,
+            written: None,
         };
         let opts = build_options(
             &cfg,
@@ -5135,6 +5177,7 @@ mod tests {
             entry_id: "e_original".into(),
             ts: 1,
             person: false,
+            withdrawn: None,
         };
 
         let outcome = resolve_send_gate(Some(existing), Some("s_original"), true, true)
@@ -5217,6 +5260,7 @@ mod tests {
                 ..Default::default()
             }),
             harness: None,
+            written: None,
         };
         let build = |req: &SendRequest| {
             build_options(
@@ -5264,6 +5308,7 @@ mod tests {
                 ..Default::default()
             }),
             harness: None,
+            written: None,
         };
         let opts = build_options(
             &cfg,
@@ -5290,6 +5335,7 @@ mod tests {
                 session: None,
                 options: None,
                 harness: None,
+                written: None,
             },
             "m".into(),
             None,
@@ -5528,6 +5574,7 @@ mod tests {
             session: None,
             options: Some(options),
             harness: None,
+            written: None,
         }
     }
 
@@ -5621,6 +5668,7 @@ mod tests {
             session: None,
             options: None,
             harness: None,
+            written: None,
         }
     }
 

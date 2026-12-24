@@ -205,6 +205,7 @@ async fn imported_session_start_requires_explicit_runtime_options() {
             session: None,
             options: None,
             harness: None,
+            written: None,
         },
     )
     .await
@@ -258,6 +259,7 @@ async fn imported_session_start_requires_explicit_runtime_options() {
             session: None,
             options: None,
             harness: None,
+            written: None,
         },
     )
     .await
@@ -292,6 +294,7 @@ async fn imported_session_start_requires_explicit_runtime_options() {
                 session: None,
                 options,
                 harness: None,
+                written: None,
             },
         )
         .await

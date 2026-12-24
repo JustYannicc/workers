@@ -52,6 +52,9 @@ pub async fn handle(deps: &Deps, _event: SweepEvent) -> Result<SweepResponse, Ha
             0
         }
     };
+    if let Err(error) = super::withdraw::forget_words(deps, AgentMessage::now_ms()).await {
+        tracing::warn!(%error, "could not drop the words of messages taken back");
+    }
     let compacted = crate::turn_compaction::compact(deps, &listing, AgentMessage::now_ms()).await;
     Ok(SweepResponse {
         ok: true,

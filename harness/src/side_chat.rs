@@ -1222,6 +1222,7 @@ pub async fn summarize(
                 ..SendOptions::default()
             }),
             harness: None,
+            written: None,
         },
     )
     .await?;

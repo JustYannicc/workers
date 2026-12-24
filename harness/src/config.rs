@@ -94,7 +94,9 @@ pub struct WorkerConfig {
     #[serde(default)]
     pub call_reconciliation: CallReconciliation,
 
-    /// TTL for `harness_idem` webhook-dedupe rows. Seconds.
+    /// How long the words of a message that was taken back
+    /// (`harness::withdraw`) are kept for the client that took it. That it was
+    /// taken back is kept as long as the chat. Seconds.
     #[serde(default = "default_idem_ttl_secs")]
     pub idem_ttl_secs: u64,
 

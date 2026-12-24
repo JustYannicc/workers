@@ -34,6 +34,7 @@ pub mod switch;
 pub mod system_prompt;
 pub mod teardown;
 pub mod turn;
+pub mod withdraw;
 
 use std::future::Future;
 use std::sync::Arc;
@@ -551,6 +552,20 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         STOP_AND_HOLD_ID,
         STOP_AND_HOLD_DESC,
         |d, r| async move { stop_and_hold::handle(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        withdraw::WITHDRAW_ID,
+        withdraw::WITHDRAW_DESC,
+        |d, r| async move { withdraw::handle(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        withdraw::STATES_ID,
+        withdraw::STATES_DESC,
+        |d, r| async move { withdraw::states(&d, r).await },
     );
     // The console's ask card records (and reads back) what became of each card.
     register_internal(

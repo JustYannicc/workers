@@ -470,6 +470,7 @@ impl Stack {
                 session: None,
                 options,
                 harness: None,
+                written: None,
             },
         )
         .await

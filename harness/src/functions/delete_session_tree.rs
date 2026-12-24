@@ -726,9 +726,10 @@ async fn cleanup(deps: &Deps, id: &str) -> Result<(), HarnessError> {
     .map_or(Ok(()), |_| {
         Err(failure("binding owner index changed during deletion"))
     })?;
-    for row in state::list_queued(&deps.iii, id, timeout).await? {
+    for row in state::list_stored(&deps.iii, id, timeout).await? {
         state::delete_queued(&deps.iii, id, &row.id, timeout).await?;
     }
+    super::withdraw::purge(deps, id).await?;
     crate::hooks::recall::purge(deps, id).await;
     crate::filesystem_grants::purge(&deps.iii, id, timeout).await?;
     crate::budget::purge(deps, id, timeout).await?;
@@ -923,6 +924,8 @@ async fn notify_parent(deps: &Deps, parent: &str, op: &Operation) -> Result<(), 
         queued_at: AgentMessage::now_ms(),
         hold_on_restart: false,
         held: false,
+        written: None,
+        withdrawn: None,
     };
     state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms).await?;
     drop(topology);

@@ -875,6 +875,9 @@ pub struct IdemRecord {
     /// text, as the answer to the iii model's card it follows.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub person: bool,
+    /// The message was taken back ([`crate::functions::withdraw`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub withdrawn: Option<crate::functions::withdraw::Withdrawal>,
 }
 
 impl IdemRecord {
@@ -895,6 +898,7 @@ impl IdemRecord {
             entry_id: entry_id.to_string(),
             ts: AgentMessage::now_ms(),
             person: person && has_text,
+            withdrawn: None,
         }
     }
 }

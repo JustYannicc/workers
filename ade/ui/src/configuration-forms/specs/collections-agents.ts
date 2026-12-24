@@ -325,7 +325,7 @@ export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
           number('max_children', 'Sub-agents per turn', undefined, { min: 0 }),
           number('max_validation_retries', 'Validation retries', undefined, { min: 0 }),
           number('max_transient_resumes', 'Transient resumes', undefined, { min: 0 }),
-          number('idem_ttl_secs', 'Duplicate check window (seconds)', undefined, { min: 1 }),
+          number('idem_ttl_secs', 'Keep the words of messages taken back (seconds)', undefined, { min: 1 }),
           number('stream_coalesce_ms', 'Stream batching (ms)', 'Zero sends every update right away.', { min: 0 }),
         ],
       },

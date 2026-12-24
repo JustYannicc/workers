@@ -84,7 +84,7 @@ pub async fn handle(
     let _topology = deps.topology.lock().await;
     crate::todo::delete(&deps.iii, &event.session_id, cfg.session_timeout_ms).await?;
     for row in
-        crate::state::list_queued(&deps.iii, &event.session_id, cfg.session_timeout_ms).await?
+        crate::state::list_stored(&deps.iii, &event.session_id, cfg.session_timeout_ms).await?
     {
         crate::state::delete_queued(
             &deps.iii,
@@ -94,6 +94,7 @@ pub async fn handle(
         )
         .await?;
     }
+    super::withdraw::purge(deps, &event.session_id).await?;
     crate::ask_store::purge(deps, &event.session_id).await?;
     super::ext_turn::forget(deps, &event.session_id).await?;
     crate::state::delete_turn(&deps.iii, &event.session_id, cfg.session_timeout_ms).await?;

@@ -198,6 +198,7 @@ impl ExtTurnRecord {
             entry_id: self.user_entry_id.clone()?,
             ts: self.started_at,
             person: false,
+            withdrawn: None,
         })
     }
 
@@ -468,6 +469,10 @@ pub async fn send(
         && let Some(first) = known_send(deps, key, req.session_id.as_deref()).await?
     {
         super::send::validate_idempotency_session(&first, req.session_id.as_deref())?;
+        // The session lock is held from here on: no withdraw comes between.
+        if first.withdrawn.is_some() {
+            return Err(super::withdraw::refused(&first.entry_id));
+        }
         let mut response = accepted(first.session_id, first.turn_id);
         response.deduplicated = Some(true);
         return Ok(response);
@@ -666,6 +671,8 @@ pub async fn send(
                 hold_on_restart: options.hold_on_restart,
                 held: arrives_held,
                 queued_at: AgentMessage::now_ms(),
+                written: req.written,
+                withdrawn: None,
             };
             crate::state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms).await?;
             // The Stop may have come while the row was written.
@@ -703,6 +710,7 @@ pub async fn send(
             entry_id,
             ts: AgentMessage::now_ms(),
             person: false,
+            withdrawn: None,
         };
         let _ = crate::state::put_idem(&deps.iii, key, &first, cfg.session_timeout_ms).await;
     }
@@ -864,6 +872,8 @@ pub(crate) async fn delegate(
             queued_at: AgentMessage::now_ms(),
             hold_on_restart: false,
             held: false,
+            written: None,
+            withdrawn: None,
         };
         crate::state::enqueue_message(&deps.iii, &row, timeout).await?;
         deps.events
@@ -912,6 +922,8 @@ async fn queue_notification(
         queued_at: AgentMessage::now_ms(),
         hold_on_restart: false,
         held: false,
+        written: None,
+        withdrawn: None,
     };
     crate::state::enqueue_message(&deps.iii, &row, timeout).await?;
     deps.events
@@ -934,6 +946,11 @@ async fn known_send(
     };
     let entry_id = ids::idem_user_entry_id(key);
     let turn = get_record(deps, session_id).await?;
+    let turn_id = turn.as_ref().map_or("", |turn| turn.turn_id.as_str());
+    let waiting = super::withdraw::waiting_send(deps, session_id, &entry_id, turn_id).await?;
+    if waiting.is_some() {
+        return Ok(waiting);
+    }
     let taken = turn.and_then(|turn| turn.taken());
     Ok(taken.filter(|send| send.entry_id == entry_id))
 }
@@ -952,6 +969,7 @@ async fn mark_launched(deps: &Deps, session_id: &str, entry_id: &str, turn_id: &
         entry_id: entry_id.to_string(),
         ts: AgentMessage::now_ms(),
         person: false,
+        withdrawn: None,
     };
     let key = launched_key(session_id, entry_id);
     let timeout = deps.cfg().await.session_timeout_ms;

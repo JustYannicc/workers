@@ -461,6 +461,31 @@ unchanged. Send the option only from a client that shows held
 messages and can release them; without it a message goes on after a restart by
 itself, as before.
 
+**A message by its id.** The id is the transcript entry id, `e_idem_<key>` for a
+send with an `idempotency_key`, so a client knows it before it sends. Both
+functions are internal and refused to agents.
+`harness::withdraw { session_id, entry_id, taker?, discard? }` takes a message
+back for good and answers `{ state, written?, text? }`:
+
+- `withdrawn`: it waited in the queue. `written` is the message as the person
+  wrote it (`harness::send { written? }`: `{ text, attachments: [{ id?, name,
+  offset? }] }`); when the send brought none, or the message was edited since,
+  `text` is what the queue had.
+- `never_seen`: it had not arrived.
+- `in_chat`: the agent has it or gets it. Nothing changed.
+- `taken_by_another`: another client took it back, or nobody said who asks.
+
+After `withdrawn` and `never_seen` a send with that key is refused with
+`message_withdrawn`, for as long as the chat exists; the same words go out under
+a new key. The same `taker` asking again gets the same answer, with the words
+for `idem_ttl_secs` (24 hours). `discard: true` keeps no words. An error means
+that nobody can tell yet: ask again, and never take it for "not sent".
+`harness::message_states { session_id, entry_ids }` (at most 50) answers
+`{ messages: [{ entry_id, state, text? }] }` in the order asked: `never_seen`,
+`queued`, `held`, `withdrawn` or `in_chat`, with the text it has now. A repeated
+send of a message that waits answers `deduplicated: true` and changes nothing:
+not its place, not an edit, not that it is held.
+
 `options.voice: { heard?, returnable? }` says that the message was said aloud
 and that its reply will be read aloud (the voice worker's calls send it). In a
 side chat a `side-chat-voice` notice, told once while it stays in the window,

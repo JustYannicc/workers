@@ -1147,6 +1147,15 @@ pub struct QueuedMessage {
     /// `harness::resume_queued` or the person's next message.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub held: bool,
+    /// The message as the person wrote it, when its send said so; gone once it
+    /// is edited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub written: Option<crate::functions::withdraw::Written>,
+    /// Taken back: nobody reads the row any more, and it is about to go. Never
+    /// listed ([`list_queued`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub withdrawn: Option<crate::functions::withdraw::Withdrawal>,
     pub queued_at: i64,
 }
 
@@ -1171,13 +1180,33 @@ pub async fn list_queued(
     session_id: &str,
     timeout_ms: u64,
 ) -> Result<Vec<QueuedMessage>, HarnessError> {
-    let mut rows = list_all_queued(iii, timeout_ms).await?;
+    let mut rows = list_stored(iii, session_id, timeout_ms).await?;
+    rows.retain(|row| row.withdrawn.is_none());
+    Ok(rows)
+}
+
+/// The session's rows as they are stored, those taken back included.
+pub(crate) async fn list_stored(
+    iii: &IIIClient,
+    session_id: &str,
+    timeout_ms: u64,
+) -> Result<Vec<QueuedMessage>, HarnessError> {
+    let mut rows = list_all_stored(iii, timeout_ms).await?;
     rows.retain(|row| row.session_id == session_id);
     Ok(rows)
 }
 
 /// The queued messages of every session, in arrival order.
 pub async fn list_all_queued(
+    iii: &IIIClient,
+    timeout_ms: u64,
+) -> Result<Vec<QueuedMessage>, HarnessError> {
+    let mut rows = list_all_stored(iii, timeout_ms).await?;
+    rows.retain(|row| row.withdrawn.is_none());
+    Ok(rows)
+}
+
+pub(crate) async fn list_all_stored(
     iii: &IIIClient,
     timeout_ms: u64,
 ) -> Result<Vec<QueuedMessage>, HarnessError> {
@@ -1277,9 +1306,57 @@ pub async fn put_idem(
     record: &IdemRecord,
     timeout_ms: u64,
 ) -> Result<(), HarnessError> {
-    let value = serde_json::to_value(record)
-        .map_err(|e| HarnessError::State(format!("idem record serialize: {e}")))?;
-    state_set(iii, IDEM_SCOPE, key, value, timeout_ms).await
+    // A message taken back while its send returned stays taken back.
+    update_idem(iii, key, timeout_ms, |current| {
+        let is_withdrawn = current.is_some_and(|c| c.withdrawn.is_some());
+        (!is_withdrawn).then(|| record.clone())
+    })
+    .await
+}
+
+/// Write what `next` makes of the key's record, as nobody else changed it in
+/// between; `None` leaves it.
+pub(crate) async fn update_idem(
+    iii: &IIIClient,
+    key: &str,
+    timeout_ms: u64,
+    next: impl Fn(Option<IdemRecord>) -> Option<IdemRecord>,
+) -> Result<(), HarnessError> {
+    for _ in 0..8 {
+        let stored = state_get(iii, IDEM_SCOPE, key, timeout_ms).await?;
+        let current = serde_json::from_value(stored.clone())
+            .map_err(|e| HarnessError::State(format!("idem record parse: {e}")))?;
+        let Some(record) = next(current) else {
+            return Ok(());
+        };
+        let value = serde_json::to_value(record)
+            .map_err(|e| HarnessError::State(format!("idem record serialize: {e}")))?;
+        let expected = (!stored.is_null()).then_some(stored);
+        if cas_value(iii, IDEM_SCOPE, key, expected, value, timeout_ms)
+            .await?
+            .is_none()
+        {
+            return Ok(());
+        }
+    }
+    Err(HarnessError::State(format!(
+        "the idem record {key} kept changing"
+    )))
+}
+
+pub(crate) async fn list_idem(
+    iii: &IIIClient,
+    timeout_ms: u64,
+) -> Result<Vec<IdemRecord>, HarnessError> {
+    Ok(parse_list(&state_list(iii, IDEM_SCOPE, timeout_ms).await?))
+}
+
+pub(crate) async fn delete_idem(
+    iii: &IIIClient,
+    key: &str,
+    timeout_ms: u64,
+) -> Result<(), HarnessError> {
+    state_delete(iii, IDEM_SCOPE, key, timeout_ms).await
 }
 
 /// Note the keys of `sends` before what holds them goes: a turn record that
@@ -1879,6 +1956,8 @@ mod tests {
                 queued_at: at,
                 hold_on_restart: false,
                 held: false,
+                written: None,
+                withdrawn: None,
             }
         }
         let mut rows = vec![row("q_b", 2), row("q_c", 1), row("q_a", 2)];

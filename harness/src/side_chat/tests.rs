@@ -253,6 +253,7 @@ pub(super) fn main_record() -> TurnRecord {
         entry_id: "e_idem_main".into(),
         ts: 1,
         person: true,
+        withdrawn: None,
     }];
     record.options.model = "claude-opus-5-5".into();
     record.options.provider = Some("anthropic".into());
@@ -1572,6 +1573,7 @@ async fn words_written_down_as_an_approval_opens_come_back_too() {
             voice: Some(&voice),
             keyed: false,
             hold_on_restart: false,
+            written: None,
         },
     )
     .await

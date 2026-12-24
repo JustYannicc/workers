@@ -9,6 +9,13 @@
   harness starts again is held (`harness::status` → `queued[].held`): no turn
   reads it until `harness::resume_queued { session_id }`, new and internal, or
   the person's next message. Without the option nothing changes.
+- **A message can be taken back for good, by its id.** `harness::withdraw`
+  answers what became of it, and a send of it that arrives later is refused
+  (`message_withdrawn`). `harness::message_states` says where a message is and
+  what it says now, and `harness::send` takes `written`, the message as the
+  person wrote it. All internal. A repeated send of a message that waits changes
+  nothing any more. `idem_ttl_secs` was read nowhere; it now says how long the
+  words of a message taken back are kept.
 - **A Stop can leave the queue where it is.** `harness::stop_and_hold
   {session_id, on_their_way?}`, internal, holds those messages the same way and
   then stops the turn. `harness::stop` is unchanged.
