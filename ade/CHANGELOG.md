@@ -33,6 +33,13 @@
 - **A call nobody worded shows the function's title.** Where a row had only the function id, it shows
   the `metadata.title` the worker published, such as "Skip only the next run"; the id is on hover and
   in the opened row.
+- **A chat's row says in words what the chat does.** Where its age stood: "Working 3m",
+  "Waiting 1m", "Approval", "Input", "Failed", or "Done" for a reply not read yet; at rest the age
+  stays. Approvals and questions come from the harness's Needs-you index
+  (`harness::needs-you::list`), one read for the whole list. Colour is for status only, so a chat
+  that merely waits on an observer or a sub-agent is grey, not amber, and compacting is blue like
+  other work. The minutes count from a start the page heard: after a reload a running chat says
+  "Working" until its next turn.
 - **The Console proves it changes secrets for the person.** The `/ws` proxy adds the `secrets`
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before
