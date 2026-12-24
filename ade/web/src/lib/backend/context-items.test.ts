@@ -104,6 +104,21 @@ describe('harness::context-items parsing (§1.2.4)', () => {
     expect(items.links[1]).not.toHaveProperty('session_id')
   })
 
+  it('reads the last turns, and none from an older harness', () => {
+    const { subagent_turns } = parseContextItems({
+      subagent_turns: [
+        { session_id: 'a', started_at_ms: 5, ended_at_ms: 9 },
+        { session_id: 'b', started_at_ms: 6 },
+        { session_id: 'c' },
+      ],
+    })
+    expect(subagent_turns).toEqual([
+      { session_id: 'a', started_at_ms: 5, ended_at_ms: 9 },
+      { session_id: 'b', started_at_ms: 6, ended_at_ms: undefined },
+    ])
+    expect(parseContextItems(wire).subagent_turns).toEqual([])
+  })
+
   it('survives an empty or malformed answer', () => {
     expect(parseContextItems(null)).toMatchObject({ links: [], images: [] })
   })

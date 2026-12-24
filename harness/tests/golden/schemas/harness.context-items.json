@@ -432,6 +432,31 @@
         ],
         "type": "object"
       },
+      "SubagentTurn": {
+        "description": "The last turn of a subagent at any depth: how long it works, or worked.",
+        "properties": {
+          "ended_at_ms": {
+            "description": "Absent while the turn runs, or while another continues it.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "started_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "session_id",
+          "started_at_ms"
+        ],
+        "type": "object"
+      },
       "Truncated": {
         "properties": {
           "attachments": {
@@ -515,6 +540,13 @@
         },
         "type": "array"
       },
+      "subagent_turns": {
+        "description": "The last turn of each subagent, at any depth, of the 200 most recently active. One that never ran a turn, or whose record can't be read in time, is left out.",
+        "items": {
+          "$ref": "#/definitions/SubagentTurn"
+        },
+        "type": "array"
+      },
       "subagents": {
         "items": {
           "$ref": "#/definitions/SubagentItem"
@@ -535,6 +567,7 @@
       "pull_requests",
       "session_id",
       "side_chats",
+      "subagent_turns",
       "subagents",
       "truncated"
     ],

@@ -34,6 +34,7 @@ import { IconButton } from '@/components/ui/IconButton'
 import { Pressable } from '@/components/ui/Pressable'
 import { cn } from '@/lib/utils'
 import type { ItemMenuEntry } from '../context-items-rows'
+import { AgentElapsed, deriveSubagentElapsedMs } from './AgentElapsed'
 import type { LineageRowKind } from './lineage-tree'
 import { SubagentTooltipContent } from './SubagentTooltipContent'
 import {
@@ -176,7 +177,17 @@ export function ThreadRelationshipRow({
           menuOpen && 'pointer-fine:opacity-0',
         )}
       >
-        {statusLabel}
+        {/* T3 Code's rule: one that failed or waits says so, any other its time. */}
+        {kind === 'subagent' &&
+        thread &&
+        !gone &&
+        !failed &&
+        status !== 'waiting' &&
+        deriveSubagentElapsedMs(thread, 0) !== null ? (
+          <AgentElapsed agent={thread} compact />
+        ) : (
+          statusLabel
+        )}
       </span>
     </Pressable>
   )

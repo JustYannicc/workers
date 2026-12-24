@@ -151,6 +151,7 @@ const items = (rows: ContextItems['side_chats']): ContextItems => ({
   message_count: 2,
   generated_at_ms: 0,
   subagents: [],
+  subagent_turns: [],
   pull_requests: [],
   links: [],
   attachments: [],

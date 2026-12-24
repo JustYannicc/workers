@@ -380,6 +380,7 @@ fn warm_call(
         message_count: built.root.message_count,
         generated_at_ms: 0,
         subagents: Vec::new(),
+        subagent_turns: Vec::new(),
         pull_requests,
         links,
         attachments,

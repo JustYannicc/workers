@@ -11,6 +11,7 @@ import {
 } from './ThreadRelationshipRow'
 import type { ThreadShell } from './threadRelationships'
 
+const NOW = Date.now()
 type Row = Pick<ThreadRelationshipRowProps, 'kind' | 'status'> &
   Pick<ThreadRelationshipRowProps, 'stopping' | 'onStop'> &
   Partial<ThreadShell> & { title: string }
@@ -26,6 +27,7 @@ const ROWS: readonly Row[] = [
     title: 'Read the session code',
     name: 'Explore',
     onStop: () => {},
+    startedAt: NOW - 75_000,
   },
   {
     kind: 'subagent',
@@ -34,12 +36,15 @@ const ROWS: readonly Row[] = [
     onStop: () => {},
     stopping: true,
   },
+  { kind: 'subagent', status: 'running', title: 'Its turn was not read yet' },
   { kind: 'subagent', status: 'pending', title: 'About to start' },
   { kind: 'subagent', status: 'waiting', title: 'Asked a question' },
   {
     kind: 'subagent',
     status: 'completed',
     title: 'Write a failing test',
+    startedAt: NOW - 14_000,
+    completedAt: NOW,
   },
   { kind: 'subagent', status: 'failed', title: 'Compare with the old release' },
   { kind: 'subagent', status: 'interrupted', title: 'Stopped by somebody' },
@@ -82,6 +87,8 @@ export const EveryState: StoryObj<typeof ThreadRelationshipRow> = {
             status: status ?? 'idle',
             createdAt: null,
             updatedAt: null,
+            startedAt: null,
+            completedAt: null,
             lineage: {
               parentThreadId: 'main',
               relationshipToParent: kind === 'subagent' ? 'subagent' : 'fork',

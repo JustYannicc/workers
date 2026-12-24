@@ -19,6 +19,9 @@ export interface ThreadShell {
   readonly createdAt: number | null
   /** When it last changed, where that is known. */
   readonly updatedAt: number | null
+  /** Its last turn's start and end; null where the engine names none. */
+  readonly startedAt: number | null
+  readonly completedAt: number | null
   readonly lineage: {
     readonly parentThreadId: string | null
     readonly relationshipToParent: ThreadRelationshipKind | null
