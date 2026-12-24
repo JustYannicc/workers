@@ -28,6 +28,11 @@ describe('slashTriggerFn', () => {
     expect(slashTriggerFn('either/or', editor)).toBeNull()
   })
 
+  it('takes letters of every language', () => {
+    expect(slashTriggerFn('/résu', editor)?.matchingString).toBe('résu')
+    expect(agentSlashTriggerFn('/日本', editor)?.matchingString).toBe('日本')
+  })
+
   it('stays out of a typed path and closes once the slug is done', () => {
     expect(slashTriggerFn('/home/x', editor)).toBeNull()
     expect(slashTriggerFn('/compact ', editor)).toBeNull()

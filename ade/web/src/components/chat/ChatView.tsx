@@ -149,9 +149,12 @@ import { createWorkspaceFileSearch } from '@/lib/file-search'
 import { formatStopReason } from '@/lib/format-stop-reason'
 import {
   armFreshSession,
-  disarmFreshSession,
-  freshSessionArmed,
+  freshSessionBack,
+  freshSessionOnItsWay,
+  freshSessionSent,
   saidSinceFresh,
+  settleFreshSessions,
+  takeFreshSession,
   useFreshSessionArmed,
 } from '@/lib/fresh-session'
 import {
@@ -1342,9 +1345,22 @@ export function ChatView({
     },
     [conversationsCtx, putBack, onAppendMessage],
   )
+  // Every way out of the queue goes through here: a message that was to
+  // start a fresh session leaves that to the next one.
+  const unqueue = backend.removeQueued
+  const removeQueued = useMemo(
+    () =>
+      unqueue &&
+      (async (conversationId: string, id: string) => {
+        const removed = await unqueue(conversationId, id)
+        if (removed) freshSessionBack(conversationId, id)
+        return removed
+      }),
+    [unqueue],
+  )
   const queuedEdits = useQueuedEdits({
     conversationId: conversation.id,
-    removeQueued: backend.removeQueued,
+    removeQueued,
     listQueued: backend.listQueued,
     queuedDraftsRef,
     setQueuedDrafts,
@@ -1617,7 +1633,6 @@ export function ChatView({
   // A message that already reached the agent stays where it is, and says so.
   const removeQueuedRow = useCallback(
     async (id: string) => {
-      const removeQueued = backend.removeQueued
       if (!removeQueued) return
       const conversationId = conversation.id
       const settle = () =>
@@ -1653,7 +1668,7 @@ export function ChatView({
       }
       settle()
     },
-    [backend.removeQueued, conversation.id, onAppendMessage],
+    [removeQueued, conversation.id, onAppendMessage],
   )
 
   // What a Stop takes back out of the queue (`stop-queued`): the person's
@@ -2688,35 +2703,67 @@ export function ChatView({
     [conversationsCtx, putBack, conversation.id],
   )
   const startsFreshNext = useFreshSessionArmed(conversation.id)
-  const armThisChat = useCallback(
-    () => armFreshSession(conversation.id),
-    [conversation.id],
+  const armThisChat = useCallback(() => {
+    armFreshSession(conversation.id)
+    announcer.announce('Your next message starts a fresh session.')
+  }, [conversation.id, announcer])
+  useEffect(() => {
+    settleFreshSessions(conversation.id, conversation.messages)
+  }, [conversation.id, conversation.messages])
+  // A side chat runs on its conversation's harness, whose controls it hides.
+  const clearCatalog = useHarnessCatalog(
+    chatCaps.harnesses && conversationsCtx !== null,
   )
+  const clearHarness = harnessEntry(
+    clearCatalog,
+    side ? (conversation.harness ?? DEFAULT_HARNESS_ID) : harnessId,
+  )
+  const cannotClear = clearHarness.capabilities.clear
+    ? null
+    : clearHarness.id === DEFAULT_HARNESS_ID
+      ? 'Needs a newer harness worker.'
+      : `${clearHarness.name} can't start a fresh session in this chat.`
+  const cannotClearRef = useRef(cannotClear)
+  cannotClearRef.current = cannotClear
+  // Whether this view is still there when something it started answers.
+  const onScreenRef = useRef(false)
+  useEffect(() => {
+    onScreenRef.current = true
+    return () => {
+      onScreenRef.current = false
+    }
+  }, [])
   const chatCommands = useChatCommands({
     conversationId: conversation.id,
     enabled: backend.id === 'real' && !readOnly,
+    loading: !chatCaps.loaded,
     inSideChat: Boolean(side),
     sideChats: chatCaps.sideChats,
     hasReply: conversation.messages.some((m) => m.role === 'assistant'),
     modelFixed: side
       ? "A side chat keeps its conversation's model."
-      : modelLocked
-        ? "This chat's agent sets its model."
-        : streamingIndicator
-          ? 'The model can be changed once this reply has ended.'
-          : null,
+      : !harnessControls.model
+        ? `${harness.name} chooses its model itself.`
+        : modelLocked
+          ? "This chat's agent sets its model."
+          : streamingIndicator
+            ? 'The model can be changed once this reply has ended.'
+            : modelSwitch.pending || harnessSwitch.pending
+              ? 'This chat is changing its model or harness right now.'
+              : null,
     openModelPicker: handleOpenModelPicker,
-    clearFixed: !harnessControls.clear
-      ? harnessId === DEFAULT_HARNESS_ID
-        ? 'Needs a newer harness worker.'
-        : `${harness.name} can't start a fresh session in this chat.`
-      : conversation.parentId
+    clearFixed:
+      cannotClear ??
+      (conversation.parentId && !side
         ? 'This chat belongs to a sub-agent. Clear the chat that started it.'
         : saidSinceFresh(conversation.messages)
           ? null
-          : 'This session is fresh already.',
+          : 'This session is fresh already.'),
     armFreshSession: armThisChat,
-    showSideChat: openSideChat,
+    showSideChat: (id) => {
+      if (onScreenRef.current) openSideChat(id)
+      return onScreenRef.current
+    },
     addToDraft: (id, typed) => {
       putBack(id, [{ id: 'side-chat', ...typed }])
       return conversationsCtx?.getDraftText(id)
@@ -2734,8 +2781,12 @@ export function ChatView({
   // its lock (chat-projects §2.2), and refuses a different value.
   const sideLocked = Boolean(side?.locked)
   const sideLockedModel = side?.locked?.model ?? null
-  const submit = useCallback(
-    async (payload: ComposerSubmitPayload) => {
+  const sendMessage = useCallback(
+    async (
+      payload: ComposerSubmitPayload,
+      /** Whether it starts a fresh session, and whether it went out. */
+      fresh: { starts: boolean; sent: boolean },
+    ) => {
       if (submitBlockedRef.current) {
         await composerCleared()
         restoreDraft(payload)
@@ -2748,8 +2799,6 @@ export function ChatView({
         )
         return
       }
-      const command = runChatCommandRef.current(payload)
-      if (command) return command
       const conversationId = conversation.id
       // A message never runs in a mode other than the one just picked.
       const harnessBefore = harnessSendRef.current.harness
@@ -2938,14 +2987,16 @@ export function ChatView({
       // (`notice`), unless the harness has it after all (`false`): offered
       // again, it would go out twice. One a Stop took back meanwhile is
       // there already.
-      let startsFresh = false
+      const goesOut = () => {
+        fresh.sent = true
+        if (fresh.starts) freshSessionSent(conversationId, userMsg.id)
+      }
       const notSent = async (notice: string) => {
         const arrived = await backend.hasMessage?.(sessionId, userMsg.id)
         if (arrived) return false
-        // Sent again, it starts the fresh session it was meant to.
-        if (startsFresh) armFreshSession(conversationId)
-        if (backInComposer.has(userMsg.id)) return true
         const unsure = Boolean(backend.hasMessage) && arrived === undefined
+        freshSessionBack(conversationId, userMsg.id, unsure)
+        if (backInComposer.has(userMsg.id)) return true
         conversationsCtx?.settleUnsentMessage(conversationId, userMsg.id, {
           keepRow: unsure,
         })
@@ -3245,7 +3296,7 @@ export function ChatView({
           ? await expandSlashInvocations(
               trimmed,
               // A fresh session has not read any yet.
-              freshSessionArmed(conversationId)
+              fresh.starts || freshSessionOnItsWay(conversationId)
                 ? undefined
                 : loadedSkillIds(messagesRef.current),
             )
@@ -3281,7 +3332,7 @@ export function ChatView({
       if (willQueue && backend.queueMessage) {
         // Also a Stop pressed while this send was prepared.
         if (stopped()) return
-        startsFresh = disarmFreshSession(conversationId)
+        goesOut()
         setQueuedDrafts((drafts) => [...drafts, userMsg])
         setPendingQueueIds((ids) => new Set(ids).add(userMsg.id))
         try {
@@ -3302,7 +3353,7 @@ export function ChatView({
               workingDir: workingDirForSend,
               approvalGateAvailable: approvalEnabled,
               ...(sideLocked ? { sideChatLocked: true } : {}),
-              ...(startsFresh ? { freshSession: true } : {}),
+              ...(fresh.starts ? { freshSession: true } : {}),
               ...(attachedBlocks && attachedBlocks.length > 0
                 ? { attachedBlocks }
                 : {}),
@@ -3341,7 +3392,7 @@ export function ChatView({
         return
       }
 
-      startsFresh = disarmFreshSession(conversationId)
+      goesOut()
       const controller = new AbortController()
       abortRef.current = controller
       setIsStreaming(true)
@@ -3376,7 +3427,7 @@ export function ChatView({
             workingDir: workingDirForSend,
             approvalGateAvailable: approvalEnabled,
             ...(sideLocked ? { sideChatLocked: true } : {}),
-            ...(startsFresh ? { freshSession: true } : {}),
+            ...(fresh.starts ? { freshSession: true } : {}),
             approvalSessionMatcher,
             approvalEventsExternallyManaged: true,
             onSendFailed: (error) =>
@@ -3594,7 +3645,7 @@ export function ChatView({
               if (event.code === 'harness_mismatch') {
                 // Nothing was stored: the text goes back so it can be sent again.
                 restoreDraft(payload)
-                if (startsFresh) armFreshSession(conversationId)
+                freshSessionBack(conversationId, userMsg.id)
                 void harnessSwitch.followMove(event.message ?? '')
                 break
               }
@@ -3749,6 +3800,35 @@ export function ChatView({
     ],
   )
 
+  // The fresh session is taken as the message is sent, not once its files are
+  // up: `/clear` typed meanwhile is for the next one. A message turned away
+  // on its way leaves it to the next.
+  const submit = useCallback(
+    async (payload: ComposerSubmitPayload) => {
+      const conversationId = conversation.id
+      const fresh = { starts: takeFreshSession(conversationId), sent: false }
+      if (fresh.starts && cannotClearRef.current) {
+        // The chat moved to a harness that can't since.
+        await composerCleared()
+        restoreDraft(payload)
+        onAppendMessage(
+          conversationId,
+          makeSystemNotice(
+            `Nothing was sent, because it was to start a fresh session. ${cannotClearRef.current} Send it again to go on in this one.`,
+            'warn',
+          ),
+        )
+        return
+      }
+      try {
+        await sendMessage(payload, fresh)
+      } finally {
+        if (fresh.starts && !fresh.sent) armFreshSession(conversationId)
+      }
+    },
+    [sendMessage, conversation.id, restoreDraft, onAppendMessage],
+  )
+
   // Includes session creation, attachment preparation/uploads, queue sends
   // and /compact, before any server working/streaming event can arrive.
   // A side chat's pending quote goes out ahead of the question, in the
@@ -3757,6 +3837,8 @@ export function ChatView({
   const onQuoteSent = side?.onQuoteSent
   const submitWithQuote = useCallback(
     async (payload: ComposerSubmitPayload) => {
+      const command = runChatCommandRef.current(payload)
+      if (command) return command
       if (!sideQuote) return submit(payload)
       const prefix = sideChatQuote(sideQuote.text, sideQuote.full)
       sendingQuoteRef.current = {
@@ -3834,7 +3916,6 @@ export function ChatView({
     // it, so it comes back to the composer (`stop-queued`). It has to leave
     // the queue BEFORE the stop lands, or the cancelled turn drains it into
     // the chat as a message nothing will answer.
-    const removeQueued = backend.removeQueued
     const queued = stopPullBackRef.current
     if (!removeQueued || !conversationsCtx || queued.length === 0) {
       stopServer()
@@ -3898,6 +3979,7 @@ export function ChatView({
     conversation.id,
     onAppendMessage,
     queuedEdits.stopped,
+    removeQueued,
   ])
 
   // Rescue a parked stream loop: the session hit a terminal error server-side
@@ -5522,7 +5604,7 @@ export function ChatView({
                     />
                   ) : startsFreshNext ? (
                     <FreshSessionBanner
-                      onUndo={() => disarmFreshSession(conversation.id)}
+                      onUndo={() => void takeFreshSession(conversation.id)}
                     />
                   ) : undefined
                 }

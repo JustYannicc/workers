@@ -34,7 +34,7 @@ beforeEach(() => {
   host = {
     openModelPicker: vi.fn(),
     armFreshSession: vi.fn(),
-    showSideChat: vi.fn(),
+    showSideChat: vi.fn(() => true),
     addToDraft: vi.fn((_id, typed) => typed.text),
     giveBack: vi.fn(async () => {}),
     warn: vi.fn(),
@@ -53,6 +53,7 @@ async function chat(over: Partial<Host> = {}) {
     current = useChatCommands({
       conversationId: 'main',
       enabled: true,
+      loading: false,
       inSideChat: false,
       sideChats: true,
       hasReply: true,
@@ -136,16 +137,33 @@ describe('/side', () => {
     expect(host.warn).toHaveBeenCalledWith(expect.stringContaining('plan.pdf'))
   })
 
-  it('says why not before the first reply and in a side chat', async () => {
-    for (const over of [{ hasReply: false }, { inSideChat: true }]) {
+  it('says why not, and never leaves it to the agent', async () => {
+    const cases = [
+      { hasReply: false },
+      { inSideChat: true },
+      { sideChats: false },
+      { loading: true },
+    ]
+    for (const over of cases) {
       await chat(over)
       const entry = current.commands.find((c) => c.command === '/side')
       expect(entry?.disabled).toBeTruthy()
       expect(await run('/side why?')).toBe(true)
       expect(host.warn).toHaveBeenLastCalledWith(entry?.disabled)
     }
-    expect(host.giveBack).toHaveBeenCalledTimes(2)
+    expect(host.giveBack).toHaveBeenCalledTimes(cases.length)
     expect(call).not.toHaveBeenCalled()
+  })
+
+  // Prevents: a question that waits where nobody knows of it.
+  it('says where the question is when the person left the chat meanwhile', async () => {
+    host.showSideChat.mockReturnValue(false)
+    await chat()
+    await run('/side why?')
+    expect(claimDraftSend('side-1')).toBe('why?')
+    expect(host.warn).toHaveBeenCalledWith(
+      expect.stringContaining('waits in its side chat'),
+    )
   })
 })
 
@@ -206,7 +224,4 @@ it('leaves every other message alone', async () => {
   }
   await chat({ enabled: false })
   expect(await run('/side why?')).toBe(false)
-  await chat({ sideChats: false })
-  expect(await run('/side why?')).toBe(false)
-  expect(current.commands.map((c) => c.command)).toEqual(['/model', '/clear'])
 })

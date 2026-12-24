@@ -7,7 +7,8 @@
 - **The `/` menu lists everything at once, best match first.** In a chat with Claude Code, Codex or
   another agent it has the agent's own commands and your skills; before, it had only the first. The
   exact name comes first, then names that start with what you typed, a word inside a name, a part of
-  one, a close spelling, and descriptions last; accents don't matter. Behind other words it offers
+  one, a close spelling, and descriptions last; accents don't matter, and what can't run now is at
+  the end. Behind other words it offers
   only skills, the one thing that works there. It opens with what it already knows, says when nothing
   matches or a list could not be loaded, and a list that lands late no longer moves the highlighted
   row. A skill in a draft from before a reload is attached again instead of going out as bare words.

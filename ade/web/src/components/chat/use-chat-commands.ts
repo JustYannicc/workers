@@ -18,9 +18,11 @@ interface ChatCommandsHost {
   conversationId: string
   /** The commands are the console's own: none in a story or a read-only chat. */
   enabled: boolean
+  /** The page doesn't know yet what this harness can. */
+  loading: boolean
   /** This chat is a side chat itself. */
   inSideChat: boolean
-  /** The engine keeps side chats; without them there is no `/side`. */
+  /** The engine keeps side chats; without them `/side` says so. */
   sideChats: boolean
   hasReply: boolean
   /** Why the model can't be changed now. */
@@ -30,7 +32,8 @@ interface ChatCommandsHost {
   clearFixed: string | null
   /** The next message starts a fresh session. */
   armFreshSession: () => void
-  showSideChat: (id: string) => void
+  /** False when this chat is not on screen any more. */
+  showSideChat: (id: string) => boolean
   /** Puts a message into the draft of a chat, and answers its text there. */
   addToDraft: (conversationId: string, typed: Typed) => string | undefined
   /** Back into this chat's composer, once that has cleared itself. */
@@ -48,15 +51,20 @@ export function useChatCommands(host: ChatCommandsHost): {
   /** Carries `typed` out when it is one of them; null when it is a message. */
   run: (typed: Typed) => Promise<void> | null
 } {
-  const { enabled, inSideChat, sideChats, hasReply, modelFixed } = host
+  const { enabled, loading, inSideChat, sideChats, hasReply, modelFixed } = host
   const { openModelPicker, clearFixed, armFreshSession } = host
   const commands = useMemo((): SlashCommand[] => {
     if (!enabled) return []
+    const notYet = loading
+      ? 'This page is still loading. Try again in a moment.'
+      : undefined
     const sideFixed = inSideChat
       ? 'This is already a side chat. Ask in it directly.'
-      : hasReply
-        ? undefined
-        : 'A side chat starts from a reply, and this chat has none yet.'
+      : !sideChats
+        ? 'Needs a newer harness worker.'
+        : hasReply
+          ? undefined
+          : 'A side chat starts from a reply, and this chat has none yet.'
     return [
       {
         command: '/model',
@@ -65,33 +73,30 @@ export function useChatCommands(host: ChatCommandsHost): {
         disabled: modelFixed ?? undefined,
         run: openModelPicker,
       },
-      ...(sideChats || inSideChat
-        ? [
-            {
-              command: '/side',
-              description:
-                'Ask a question in a new side chat; add it after the command',
-              disabled: sideFixed,
-              text: true,
-            },
-            {
-              command: '/btw',
-              description: 'Same as /side',
-              disabled: sideFixed,
-              text: true,
-            },
-          ]
-        : []),
+      {
+        command: '/side',
+        description:
+          'Ask a question in a new side chat; add it after the command',
+        disabled: notYet ?? sideFixed,
+        text: true,
+      },
+      {
+        command: '/btw',
+        description: 'Same as /side',
+        disabled: notYet ?? sideFixed,
+        text: true,
+      },
       {
         command: '/clear',
         description: 'Start a fresh session; earlier messages stay visible',
-        disabled: clearFixed ?? undefined,
+        disabled: notYet ?? clearFixed ?? undefined,
         alone: true,
         run: armFreshSession,
       },
     ]
   }, [
     enabled,
+    loading,
     inSideChat,
     sideChats,
     hasReply,
@@ -134,7 +139,11 @@ export function useChatCommands(host: ChatCommandsHost): {
         ),
       })
       if (rest.text && text) sendDraftWhenReady(side.session_id, text)
-      host.showSideChat(side.session_id)
+      if (!host.showSideChat(side.session_id) && text) {
+        host.warn(
+          'Your question waits in its side chat, because you left this chat before it opened. It goes out when you open that side chat.',
+        )
+      }
     } catch (error) {
       return refuse(`Side chat not started. ${describeSideChatError(error)}`)
     }

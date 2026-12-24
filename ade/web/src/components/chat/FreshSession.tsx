@@ -7,7 +7,6 @@ import { TranscriptDivider } from './TranscriptDivider'
 export function FreshSessionBanner({ onUndo }: { onUndo: () => void }) {
   return (
     <div
-      role="status"
       data-fresh-session=""
       className="flex items-start gap-2 border-b border-border py-1.5 pr-1.5 pl-3 font-inter text-sm text-ink"
     >

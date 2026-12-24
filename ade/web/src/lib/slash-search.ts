@@ -9,19 +9,20 @@ import type { SlashCommand } from '@/lib/slash-commands'
  * The tiers are T3 Code's (composerSlashCommandSearch.ts, commit 04013154f47),
  * MIT License, Copyright (c) 2026 T3 Tools Inc.; see ade/NOTICE. Here a tier
  * always comes before the next, however long the name; the shorter name goes
- * first within one.
+ * first within one, and what can't run now goes last.
  */
 
 /** What a skill's entry starts with. */
 export const SKILL_PREFIX = '/skill:'
 
-/** Scores from here on are not of the name. */
-const IN_DESCRIPTION = 20
+/** Scores from here on are not of the name; every spelling of one is below. */
+const IN_DESCRIPTION = 100_000
 
 /** Lower case, accents off Latin letters: `/resume` finds `/résumé`. */
 function fold(text: string): string {
-  return text
-    .toLowerCase()
+  const lower = text.toLowerCase()
+  if (!/[\u0080-\uffff]/.test(lower)) return lower
+  return lower
     .normalize('NFC')
     .replace(/\p{Script=Latin}\p{M}*/gu, (letter) =>
       letter.normalize('NFD').replace(/\p{M}/gu, ''),
@@ -70,7 +71,18 @@ export function searchSlash(
   entries: readonly SlashCommand[],
 ): SlashCommand[] {
   const typed = query.trim().normalize('NFC').toLowerCase()
-  if (!typed) return [...entries]
+  const found = typed ? ranked(typed, entries) : entries
+  // One that can't run now never takes the Enter of one that can.
+  return [
+    ...found.filter((entry) => !entry.disabled),
+    ...found.filter((entry) => entry.disabled),
+  ]
+}
+
+function ranked(
+  typed: string,
+  entries: readonly SlashCommand[],
+): SlashCommand[] {
   return entries
     .flatMap((entry) => {
       const found = score(entry, typed)

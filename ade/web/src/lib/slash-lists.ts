@@ -1,11 +1,11 @@
 import { useCallback, useMemo, useSyncExternalStore } from 'react'
+import { isFunctionNotFound } from '@/lib/errors'
 import { DEFAULT_HARNESS_ID } from '@/lib/harnesses'
 import {
   COMPACT_COMMAND,
   fetchHarnessCommands,
   fetchSkillEntries,
   mergeSlashEntries,
-  SKILL_PREFIX,
   SLASH_COMMANDS,
   type SlashCommand,
 } from '@/lib/slash-commands'
@@ -64,8 +64,10 @@ async function refresh(source: string, read: () => Promise<SlashCommand[]>) {
       loading: false,
       readAt: Date.now(),
     })
-  } catch {
-    put(source, { failed: true, loading: false })
+  } catch (error) {
+    // An engine that never had this list has nothing to say about it.
+    const never = !list.entries && isFunctionNotFound(error)
+    put(source, { failed: !never, loading: false })
   }
 }
 
@@ -113,13 +115,8 @@ export function useSlashEntries({
       ]
     }
     const commands = other ? (own.entries ?? []) : []
-    // A skill the harness has itself comes as its own command.
-    const known = new Set(commands.map((entry) => entry.command))
-    const skillEntries = (skills.entries ?? []).filter(
-      (entry) => !known.has(`/${entry.command.slice(SKILL_PREFIX.length)}`),
-    )
     return mergeSlashEntries(
-      [...commands, ...skillEntries],
+      [...commands, ...(skills.entries ?? [])],
       [
         ...page,
         ...SLASH_COMMANDS.filter(
