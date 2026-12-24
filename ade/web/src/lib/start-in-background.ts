@@ -18,6 +18,7 @@ import {
 } from '@/components/chat/system-prompt-selection'
 import {
   type ConversationsApi,
+  deriveTitle,
   emptyConversation,
 } from '@/hooks/use-conversations'
 import { expandAttachments } from '@/lib/attachments'
@@ -79,8 +80,9 @@ export interface BackgroundDeps {
   models: readonly ModelOption[]
   /** The harness a send names; undefined on an engine without the catalogue. */
   harnessOf: (chat: Conversation) => string | undefined
-  /** The mode the person sees; null without an approval gate. */
-  permissionMode: PermissionMode | null
+  /** The mode the person sees; `stored` while it is still being read, which
+      keeps the chat's own, else the engine's default. Null without a gate. */
+  permissionMode: PermissionMode | 'stored' | null
 }
 
 /**
@@ -144,7 +146,10 @@ async function startOne(
 ): Promise<BackgroundStart> {
   const { id } = draft
   const notices: string[] = []
-  deps.chats.addDraft(draft)
+  deps.chats.addDraft({
+    ...draft,
+    ...(draft.titleManual ? {} : { title: deriveTitle(message.text) }),
+  })
   const begun = beginChatStart(id)
   // Its first message is on the way already; this one must not replace it.
   if (!begun) {
@@ -240,14 +245,18 @@ function offeredModel(
  * opened, and this one may never have been. Throws when they can't be set: no
  * message runs in a mode other than the one the person sees.
  */
-async function permit(id: string, mode: PermissionMode): Promise<void> {
+async function permit(
+  id: string,
+  seen: PermissionMode | 'stored',
+): Promise<void> {
   const settings = await getApprovalSettings(id)
   if (settings.mode_set_at === 0) {
-    const { allowlist } = await loadApprovalGateDefaults()
+    const { allowlist, defaultMode } = await loadApprovalGateDefaults()
     for (const functionId of allowlist) await addAlwaysAllow(id, functionId)
+    await setApprovalMode(id, seen === 'stored' ? defaultMode : seen)
+  } else if (seen !== 'stored' && seen !== settings.mode) {
+    await setApprovalMode(id, seen)
   }
-  if (settings.mode_set_at === 0 || settings.mode !== mode)
-    await setApprovalMode(id, mode)
 }
 
 function choicesForSend(

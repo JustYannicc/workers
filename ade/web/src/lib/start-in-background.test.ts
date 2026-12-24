@@ -244,6 +244,13 @@ describe('one chat', () => {
     )
   })
 
+  it("takes the engine's default while the mode is still being read", async () => {
+    deps.permissionMode = 'stored'
+    const draft = chat()
+    await startInBackground(message, [draft], deps)
+    expect(mocks.setApprovalMode).toHaveBeenCalledWith(draft.id, 'full')
+  })
+
   it('leaves a mode that is set already, with what was allowed since', async () => {
     mocks.getApprovalSettings.mockResolvedValue({
       mode: 'manual',

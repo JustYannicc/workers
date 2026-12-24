@@ -110,6 +110,7 @@ import type {
   ContextUsageReport,
   QueuedMessagePreview,
 } from '@/lib/backend/types'
+import { noticeBackgroundStart } from '@/lib/background-notices'
 import { isWaitingOnAnswer, WAITING_ON_ANSWER_LABEL } from '@/lib/chat-activity'
 import {
   AskInSideChatContext,
@@ -196,6 +197,7 @@ import {
   parseCompactCommand,
   slashChip,
 } from '@/lib/slash-commands'
+import { startInBackground } from '@/lib/start-in-background'
 import { loadLastModel, saveNewChatNoProject } from '@/lib/storage'
 import { onThinkingLevelChangeRequest } from '@/lib/thinking-level-request'
 import {
@@ -447,6 +449,8 @@ interface ChatViewProps {
   onStartNewChat?: (draft: NewChatDraft) => void
   /** The same, left in the new chat's composer for the person to send. */
   onOpenNewChat?: (draft: NewChatDraft) => void
+  /** Go on in another new chat with this one's choices, its message sent. */
+  onOpenNextChat?: (from: Conversation) => void
   onAppendMessage: (id: string, message: Message) => void
   onPatchMessage: (id: string, messageId: string, patch: MessagePatch) => void
   onCompactConversation: (id: string, marker: Message) => void
@@ -535,6 +539,7 @@ export function ChatView({
   onUpdateWorkingDir,
   onStartNewChat,
   onOpenNewChat,
+  onOpenNextChat,
   onAppendMessage,
   onPatchMessage,
   onCompactConversation,
@@ -3705,6 +3710,61 @@ export function ChatView({
     [submitWithQuote],
   )
 
+  const permissionMode = !approvalEnabled
+    ? null
+    : approvalSettings.loaded
+      ? approvalSettings.settings.mode
+      : 'stored'
+  const submitInBackground = useCallback(
+    (payload: ComposerSubmitPayload) => {
+      const from = conversationNowRef.current
+      const command =
+        harnessSendRef.current.compact && parseCompactCommand(payload.text)
+      const send = backend.queueMessage
+      // The box is empty by now, so whatever can't start in the background is
+      // sent as always: a chat that has started, a command.
+      if (!from.draft || command || !conversationsCtx || !send) {
+        void handleSubmit(payload)
+        if (!command) onOpenNextChat?.(from)
+        return
+      }
+      const chat = { ...from, model: effectiveModel ?? from.model }
+      const { harness } = harnessSendRef.current
+      // Goes on without this view, which the next chat takes the place of.
+      void startInBackground(payload, [chat], {
+        chats: conversationsCtx,
+        send,
+        models: modelOptions,
+        harnessOf: () => harness,
+        permissionMode,
+      }).then(([start]) => {
+        for (const text of start.notices)
+          onAppendMessage(chat.id, makeSystemNotice(text, 'warn'))
+        if (start.reason !== undefined)
+          onAppendMessage(
+            chat.id,
+            makeSystemNotice(`nothing was sent: ${start.reason}`, 'error'),
+          )
+        noticeBackgroundStart({
+          chatId: chat.id,
+          title: payload.text,
+          reason: start.reason,
+        })
+      })
+      onOpenNextChat?.(chat)
+    },
+    [
+      handleSubmit,
+      onOpenNextChat,
+      conversationsCtx,
+      backend,
+      effectiveModel,
+      modelOptions,
+      permissionMode,
+      onAppendMessage,
+    ],
+  )
+
   // An untouched original going back to the queue is not a new ask: a side
   // chat's pending quote stays for the next deliberate send.
   const resendOriginal = useMemo(() => withScreenWakeLock(submit), [submit])
@@ -5440,6 +5500,12 @@ export function ChatView({
                 composerControls={composerControls?.footer}
                 projectControls={composerControls?.project}
                 onSubmit={handleSubmit}
+                onSubmitInBackground={
+                  onOpenNextChat && !side && !readOnly && !conversation.parentId
+                    ? submitInBackground
+                    : undefined
+                }
+                newChat={conversation.draft === true}
                 onStop={handleStop}
                 stopping={stopping}
                 queuedForEdit={backend.removeQueued ? queuedForEdit : undefined}
