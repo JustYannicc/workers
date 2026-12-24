@@ -519,7 +519,11 @@ async fn a_foreign_send_appends_records_and_calls_the_worker() {
         request(json!({
             "session_id": "s1", "message": "hello", "model": "m", "provider": "acp-fake",
             "idempotency_key": "k1",
-            "options": { "thinking_level": "high", "metadata": { "fs_scope": { "root": "/work" } } }
+            "options": {
+                "thinking_level": "high",
+                "provider_options": { "acp-fake": { "reasoning_effort": "max" } },
+                "metadata": { "fs_scope": { "root": "/work" } }
+            }
         })),
     )
     .await
@@ -546,7 +550,8 @@ async fn a_foreign_send_appends_records_and_calls_the_worker() {
         vec![json!({
             "session_id": "s1", "turn_id": record.turn_id, "harness": "acp-fake",
             "message": appended[0]["message"], "user_entry_id": "e_idem_k1",
-            "model": "m", "provider": "acp-fake", "thinking_level": "high", "cwd": "/work"
+            "model": "m", "provider": "acp-fake", "thinking_level": "high",
+            "reasoning_effort": "max", "cwd": "/work"
         })]
     );
     assert_eq!(
@@ -1018,6 +1023,7 @@ async fn a_send_to_a_session_whose_worker_is_gone_is_unavailable() {
         model: None,
         provider: None,
         thinking_level: None,
+        reasoning_effort: None,
         cwd: None,
         reason: None,
         result_error: None,
@@ -1133,6 +1139,29 @@ async fn a_finished_turn_starts_each_queued_message_until_one_runs() {
 }
 
 #[test]
+fn the_native_effort_is_the_one_named_for_the_turns_provider() {
+    let named = |options: Value, provider: Option<&str>| {
+        let options: BTreeMap<String, Value> = serde_json::from_value(options).unwrap();
+        named_effort(Some(&options), provider)
+    };
+    let max = json!({ "claude-code": { "reasoning_effort": " max " } });
+    assert_eq!(
+        named(max.clone(), Some("claude-code")).as_deref(),
+        Some("max")
+    );
+    assert_eq!(named(max.clone(), None).as_deref(), Some("max"));
+    assert_eq!(named(max, Some("acp-fake")), None);
+    let two = json!({ "a": { "reasoning_effort": "low" }, "b": { "reasoning_effort": "max" } });
+    assert_eq!(named(two, None), None, "it is not said for which");
+    for effort in [json!(null), json!(3), json!("")] {
+        let options = json!({ "a": { "reasoning_effort": effort } });
+        assert_eq!(named(options, Some("a")), None);
+    }
+    assert_eq!(named(json!({}), None), None);
+    assert_eq!(named_effort(None, Some("a")), None);
+}
+
+#[test]
 fn the_foreign_context_meter_never_goes_below_zero() {
     let record = ExtTurnRecord {
         session_id: "s1".into(),
@@ -1152,6 +1181,7 @@ fn the_foreign_context_meter_never_goes_below_zero() {
         model: None,
         provider: None,
         thinking_level: None,
+        reasoning_effort: None,
         cwd: None,
         reason: None,
         result_error: None,
@@ -1977,6 +2007,7 @@ fn running(turn_id: &str) -> ExtTurnRecord {
         model: None,
         provider: None,
         thinking_level: None,
+        reasoning_effort: None,
         cwd: None,
         reason: None,
         result_error: None,

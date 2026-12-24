@@ -414,6 +414,7 @@ pub(crate) async fn spawn(
         model,
         provider,
         thinking_level: options.thinking_level,
+        reasoning_effort: None,
         cwd: Some(cwd),
         parent_session_id: Some(link.session_id.clone()),
     };

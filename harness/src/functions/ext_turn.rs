@@ -9,7 +9,7 @@
 //! its worker took into it ([`STEER_SUFFIX`], chat-harnesses H24), which
 //! session-manager chains after the worker's own entries.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -78,6 +78,12 @@ pub struct TurnOpts {
     pub provider: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thinking_level: Option<ThinkingLevel>,
+    /// The effort by the model's own name (`max`), as the send's
+    /// `provider_options.<provider>.reasoning_effort` had it; `thinking_level`
+    /// has no word for every one. It wins over `thinking_level` in a worker
+    /// that reads it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
     /// The session's working folder (`options.metadata.fs_scope.root`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
@@ -122,6 +128,8 @@ pub struct ExtTurnRecord {
     pub provider: Option<String>,
     #[serde(default)]
     pub thinking_level: Option<ThinkingLevel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
     #[serde(default)]
     pub cwd: Option<String>,
     #[serde(default)]
@@ -206,6 +214,7 @@ impl ExtTurnRecord {
             model: self.model.clone(),
             provider: self.provider.clone(),
             thinking_level: self.thinking_level,
+            reasoning_effort: self.reasoning_effort.clone(),
             cwd: self.cwd.clone(),
             parent_session_id: self.parent_session_id.clone(),
         }
@@ -439,9 +448,25 @@ pub(crate) async fn swap_record(
     Ok(swapped?.is_none())
 }
 
+/// The native effort a send names for `provider`, or for the only provider it
+/// has options for when it names none. Text only: the worker knows its efforts.
+fn named_effort(
+    provider_options: Option<&BTreeMap<String, Value>>,
+    provider: Option<&str>,
+) -> Option<String> {
+    let options = provider_options?;
+    let own = match provider {
+        Some(provider) => options.get(provider),
+        None => options.values().next().filter(|_| options.len() == 1),
+    };
+    let effort = own?.get("reasoning_effort")?.as_str()?.trim();
+    (!effort.is_empty()).then(|| effort.to_string())
+}
+
 /// `harness::send` for a harness another worker runs (6.3 steps 1 to 5).
-/// Of the send's options only `thinking_level`, `require_existing_session`
-/// and `metadata.fs_scope.root` apply; the rest belong to iii's loop.
+/// Of the send's options only `thinking_level`, the native `reasoning_effort`
+/// of `provider_options`, `require_existing_session` and
+/// `metadata.fs_scope.root` apply; the rest belong to iii's loop.
 pub async fn send(
     deps: &Deps,
     req: SendRequest,
@@ -509,10 +534,12 @@ pub async fn send(
         .or(init_root)
         .or_else(stored_root)
         .or_else(|| cfg.resolved_default_filesystem_root());
+    let reasoning_effort = named_effort(options.provider_options.as_ref(), req.provider.as_deref());
     let opts = TurnOpts {
         model: req.model,
         provider: req.provider,
         thinking_level: options.thinking_level,
+        reasoning_effort,
         cwd: cwd.clone(),
         parent_session_id: None,
     };
@@ -1100,6 +1127,7 @@ async fn launch(
         model: opts.model.clone(),
         provider: opts.provider.clone(),
         thinking_level: opts.thinking_level,
+        reasoning_effort: opts.reasoning_effort.clone(),
         cwd: opts.cwd.clone(),
         reason: None,
         result_error: None,

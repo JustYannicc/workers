@@ -1552,6 +1552,13 @@
               "null"
             ]
           },
+          "reasoning_effort": {
+            "description": "The effort by the model's own name (`max`), as the send's `provider_options.<provider>.reasoning_effort` had it; `thinking_level` has no word for every one. It wins over `thinking_level` in a worker that reads it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "thinking_level": {
             "anyOf": [
               {

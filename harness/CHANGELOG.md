@@ -4,6 +4,11 @@
 
 ### Added
 
+- **The exact effort reaches another harness.** `<ns>::harness::turn` gets
+  `reasoning_effort`, the effort by the model's own name from the send's
+  `provider_options.<provider>.reasoning_effort`, beside `thinking_level`,
+  which has no word for `max`. A worker that does not know the field ignores
+  it.
 - **A held message is a card** (held-messages §1). `harness::ask::open` takes
   a fourth object, `held_message`: a message another session sent that an
   agent holds until the person delivers or declines it. The Needs-you index
