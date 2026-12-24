@@ -116,6 +116,23 @@ export function turnTimes(
   return { worked, lastTurn: turn?.id ?? null }
 }
 
+/**
+ * `Worked for 48s`, for the row that holds these messages. Turns that
+ * observers started can share one: their times add up, once all are known.
+ */
+export function workedLabel(
+  messageIds: readonly string[],
+  worked: TurnTimes['worked'],
+): string | null {
+  let total = 0
+  for (const id of messageIds) {
+    const ms = worked.get(id)
+    if (ms === null) return null
+    total += ms ?? 0
+  }
+  return total > 0 ? `Worked for ${formatTurnDuration(total)}` : null
+}
+
 /** `1.2s`, `48s`, `23m 37s`, `1h 05m`. */
 export function formatTurnDuration(ms: number): string {
   if (ms < 1000) return `${Math.max(1, Math.round(ms / 100)) / 10}s`

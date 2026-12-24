@@ -56,6 +56,13 @@
 
 ### Added
 
+- **How much of the agent's work a chat shows.** Settings › Chat › "Detail in chats": Show all (as
+  before), Hide successful, Hide all, or Zen, which leaves your messages and the final reply.
+  Approvals, questions and failures show at every level. One line per turn says how many steps are
+  hidden and shows them, a jump to a hidden message opens its turn, and the waiting line says when
+  the agent works on something hidden. The choice is kept per browser.
+- **A batch counts every failure.** "1 failed" now includes a command that exited nonzero, was
+  killed or timed out, and a failed call whose result the page left out.
 - **A star on every model.** A click on it adds the model to the favorites or takes it out, in the
   model menu, its search, the phone's list and Manage models. There is no limit of five any more, and
   the phone's list shows the favorites first. No row moves while you star: the favorites are up to
