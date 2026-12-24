@@ -43,6 +43,7 @@ impl Told {
         let event = PrEvent {
             event_id: format!("event-{}", self.count),
             watch_id: "w".into(),
+            topic: Default::default(),
             repo: "owner/repo".into(),
             number: 1,
             category: Category::Comments,
@@ -59,6 +60,7 @@ impl Told {
         };
         let sub = Subscriber {
             id: "s".into(),
+            topic: Default::default(),
             filter: EventFilter::default(),
         };
         route(&mut self.data, &event, &sub, &self.policy, 0);

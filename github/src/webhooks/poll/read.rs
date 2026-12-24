@@ -1,4 +1,4 @@
-//! One look at many pull requests, in the shape of webhook deliveries.
+//! One look at many pull requests and issues, in the shape of webhook deliveries.
 //!
 //! A look asks GitHub once for all of them. What changed since the look before
 //! becomes the deliveries a webhook would have sent, so that
@@ -7,9 +7,12 @@
 
 use serde_json::{Map, Value, json};
 
+use super::Thing;
+use super::issue::{ISSUE, IssueLook};
+use super::remarks::{Remark, remarks, remember};
 use crate::config::Config;
 use crate::reads::gh::{Problem, Rate, graphql};
-use crate::webhooks::types::{Inbox, Watch};
+use crate::webhooks::types::{Inbox, Topic, Watch};
 use crate::webhooks::{Failure, Result};
 
 /// Pull requests in one request. GitHub gives a query ten seconds.
@@ -38,8 +41,8 @@ fragment Contexts on StatusCheckRollupContextConnection {
     }
     ... on StatusContext { context state targetUrl createdAt updatedAt }
   }
-}
-fragment By on Actor { __typename login }";
+}";
+const BY: &str = "fragment By on Actor { __typename login }";
 
 /// The replies in a thread are reviews too, so the latest reviews hold every
 /// new comment on the code.
@@ -55,21 +58,39 @@ const REMARKS: &str = "fragment Remarks on PullRequest {
   } }
 }";
 
-/// The request for `count` pull requests; without `remarks`, only their state
-/// and their checks.
-pub(crate) fn query(count: usize, remarks: bool) -> String {
+/// The request for these things; without `remarks`, only the state of the pull
+/// requests and their checks.
+pub(crate) fn query(topics: &[Topic], remarks: bool) -> String {
     let (mut vars, mut fields) = (Vec::new(), String::new());
     let also = if remarks { " ...Remarks" } else { "" };
-    for i in 0..count {
+    for (i, topic) in topics.iter().enumerate() {
         vars.push(format!("$o{i}: String!, $n{i}: String!, $p{i}: Int!"));
+        let thing = match topic {
+            Topic::PullRequest => format!("pullRequest(number: $p{i}) {{ ...Watched{also} }}"),
+            Topic::Issue => format!("issue(number: $p{i}) {{ ...WatchedIssue }}"),
+        };
         fields.push_str(&format!(
-            "  r{i}: repository(owner: $o{i}, name: $n{i}) {{ pullRequest(number: $p{i}) {{ ...Watched{also} }} }}\n"
+            "  r{i}: repository(owner: $o{i}, name: $n{i}) {{ {thing} }}\n"
         ));
     }
-    let remarks = if remarks { REMARKS } else { "" };
+    // GitHub refuses a fragment that nothing uses.
+    let mut parts = Vec::new();
+    if topics.contains(&Topic::PullRequest) {
+        parts.push(WATCHED);
+        if remarks {
+            parts.push(REMARKS);
+        }
+    }
+    let mut viewer = "";
+    if topics.contains(&Topic::Issue) {
+        parts.push(ISSUE);
+        viewer = " viewer { login }";
+    }
+    parts.push(BY);
     format!(
-        "query({}) {{\n  rateLimit {{ limit remaining resetAt }}\n{fields}}}\n{WATCHED}\n{remarks}",
-        vars.join(", ")
+        "query({}) {{\n  rateLimit {{ limit remaining resetAt }}{viewer}\n{fields}}}\n{}",
+        vars.join(", "),
+        parts.join("\n")
     )
 }
 
@@ -78,7 +99,6 @@ pub(crate) fn more_checks_query() -> String {
     let contexts = WATCHED
         .split_once("fragment Contexts")
         .map_or("", |(_, rest)| rest);
-    let contexts = contexts.split_once("\nfragment By").map_or("", |(c, _)| c);
     format!(
         "query($owner: String!, $name: String!, $oid: GitObjectID!, $after: String!) {{
   repository(owner: $owner, name: $name) {{ object(oid: $oid) {{ ... on Commit {{
@@ -87,25 +107,6 @@ pub(crate) fn more_checks_query() -> String {
 }}
 fragment Contexts{contexts}"
     )
-}
-
-/// Something a person or a bot wrote.
-struct Remark {
-    /// The webhook event it comes as, and the field of its body.
-    event: &'static str,
-    field: &'static str,
-    id: u64,
-    /// When others could first read it, and when it last changed.
-    first: String,
-    at: String,
-    item: Value,
-}
-
-impl Remark {
-    /// Comments and reviews count their ids apart.
-    fn key(&self) -> String {
-        format!("{}:{}", self.event, self.id)
-    }
 }
 
 /// One pull request, as this look found it.
@@ -120,44 +121,54 @@ pub(crate) struct Look {
     remarks: Option<Vec<Remark>>,
 }
 
-/// The answer for each pull request asked for, in order.
+pub(crate) enum Found {
+    PullRequest(Look),
+    Issue(IssueLook),
+}
+
+/// The answer for each thing asked for, in order.
 pub(crate) struct Looks {
-    pub found: Vec<std::result::Result<Look, Problem>>,
+    pub found: Vec<std::result::Result<Found, Problem>>,
     pub rate: Option<Rate>,
 }
 
-pub(super) async fn look(cfg: &Config, things: &[(String, u64)], remarks: bool) -> Result<Looks> {
+pub(super) async fn look(cfg: &Config, things: &[Thing], remarks: bool) -> Result<Looks> {
     let mut vars = Map::new();
-    for (i, (repo, number)) in things.iter().enumerate() {
+    for (i, (_, repo, number)) in things.iter().enumerate() {
         let (owner, name) = repo.split_once('/').unwrap_or((repo, ""));
         vars.insert(format!("o{i}"), json!(owner));
         vars.insert(format!("n{i}"), json!(name));
         vars.insert(format!("p{i}"), json!(number));
     }
-    let answer = graphql(
-        cfg,
-        None,
-        &query(things.len(), remarks),
-        Value::Object(vars),
-    )
-    .await
-    .map_err(Failure::read)?;
+    let topics: Vec<_> = things.iter().map(|(topic, ..)| *topic).collect();
+    let answer = graphql(cfg, None, &query(&topics, remarks), Value::Object(vars))
+        .await
+        .map_err(Failure::read)?;
     let mut found = Vec::new();
-    for (i, (repo, _)) in things.iter().enumerate() {
-        let node = &answer.data[format!("r{i}")]["pullRequest"];
+    for (i, (topic, repo, _)) in things.iter().enumerate() {
+        let field = match topic {
+            Topic::PullRequest => "pullRequest",
+            Topic::Issue => "issue",
+        };
+        let node = &answer.data[format!("r{i}")][field];
         if node.is_null() {
             let problem = answer.missing.iter().find(|(n, _)| *n == i);
             found.push(Err(problem.map_or_else(
                 || Problem {
                     code: "not_found".into(),
-                    message: "GitHub shows no such pull request".into(),
+                    message: "GitHub shows no such pull request or issue".into(),
                 },
                 |(_, problem)| problem.clone(),
             )));
             continue;
         }
-        let rest = later_checks(cfg, repo, node).await?;
-        found.push(Ok(Look::read(node, rest)));
+        found.push(Ok(match topic {
+            Topic::PullRequest => {
+                let rest = later_checks(cfg, repo, node).await?;
+                Found::PullRequest(Look::read(node, rest))
+            }
+            Topic::Issue => Found::Issue(IssueLook::read(node, &answer.data["viewer"]["login"])),
+        }));
     }
     Ok(Looks {
         found,
@@ -186,21 +197,21 @@ async fn later_checks(cfg: &Config, repo: &str, node: &Value) -> Result<Option<V
     Ok((page["hasNextPage"] != true).then_some(rest))
 }
 
-fn nodes(connection: &Value) -> impl Iterator<Item = &Value> {
+pub(super) fn nodes(connection: &Value) -> impl Iterator<Item = &Value> {
     connection["nodes"].as_array().into_iter().flatten()
 }
-fn lower(value: &Value) -> Option<String> {
+pub(super) fn lower(value: &Value) -> Option<String> {
     value.as_str().map(str::to_ascii_lowercase)
 }
-fn string(value: &Value) -> String {
+pub(super) fn string(value: &Value) -> String {
     value.as_str().unwrap_or_default().to_owned()
 }
 /// GraphQL writes a large id as text.
-fn id(value: &Value) -> Option<u64> {
+pub(super) fn id(value: &Value) -> Option<u64> {
     value.as_u64().or_else(|| value.as_str()?.parse().ok())
 }
 /// The login as webhooks write it: GraphQL leaves out a bot's `[bot]`.
-fn user(author: &Value) -> Value {
+pub(super) fn user(author: &Value) -> Value {
     let login = author["login"].as_str().unwrap_or("ghost");
     if author["__typename"] == "Bot" && !login.ends_with("[bot]") {
         json!({ "login": format!("{login}[bot]") })
@@ -264,9 +275,9 @@ impl Look {
     /// the checks, for the snapshot: what was there before is not news.
     pub(super) fn deliveries(&self, w: &Watch) -> Vec<Inbox> {
         let repo = &w.spec.repo;
-        let Some(through) = &w.progress.remarks_through else {
+        if w.progress.remarks_through.is_none() {
             return self.check_deliveries(repo);
-        };
+        }
         let mut news = Vec::new();
         let (was, updated) = (&w.snapshot, string(&self.pr["updated_at"]));
         let mut changed = |action: &str| {
@@ -296,27 +307,9 @@ impl Look {
         }
         news.extend(self.check_deliveries(repo));
         for r in self.remarks.iter().flatten() {
-            // GitHub's times are whole seconds: at the boundary the ids tell.
-            let new = |at: &String| {
-                at > through || (at == through && !w.progress.remark_ids.contains(&r.key()))
-            };
-            if !new(&r.at) {
-                continue;
+            if let Some(action) = r.news(&w.progress) {
+                news.push(delivery(repo, r.event, &r.source(), r.body(action)));
             }
-            let action = match (r.field, new(&r.first)) {
-                ("review", _) if r.item["state"] == "dismissed" => "dismissed",
-                ("review", true) => "submitted",
-                (_, true) => "created",
-                (_, false) => "edited",
-            };
-            let mut body = json!({
-                "action": action,
-                "number": w.spec.number,
-                "issue": { "number": w.spec.number, "pull_request": {} },
-            });
-            body[r.field] = r.item.clone();
-            let source = format!("{}:{}:{}", r.event, r.id, r.at);
-            news.push(delivery(repo, r.event, &source, body));
         }
         news
     }
@@ -333,23 +326,13 @@ impl Look {
                 .ci
                 .retain(|key, _| checks.iter().any(|(now, _, _)| now == key));
         }
-        let Some(remarks) = &self.remarks else {
-            return;
-        };
-        let through = w.progress.remarks_through.get_or_insert_default();
-        for r in remarks {
-            if r.at > *through {
-                through.clone_from(&r.at);
-                w.progress.remark_ids.clear();
-            }
-            if r.at == *through {
-                w.progress.remark_ids.insert(r.key());
-            }
+        if let Some(remarks) = &self.remarks {
+            remember(&mut w.progress, remarks);
         }
     }
 }
 
-fn delivery(repo: &str, event: &str, source: &str, body: Value) -> Inbox {
+pub(super) fn delivery(repo: &str, event: &str, source: &str, body: Value) -> Inbox {
     Inbox {
         repo: repo.into(),
         event: event.into(),
@@ -413,76 +396,4 @@ fn workflow_run(suite: &Value, head: &Value) -> Option<(String, &'static str, Va
         "html_url": run["url"], "updated_at": at,
     } });
     Some((format!("workflow_run:{id}"), "workflow_run", body))
-}
-
-/// What was written on the pull request, the oldest first.
-fn remarks(node: &Value) -> Vec<Remark> {
-    let mut all = Vec::new();
-    let mut push = |event, field, first: String, at: String, node: &Value, more: Value| {
-        let Some(id) = id(&node["fullDatabaseId"]) else {
-            return;
-        };
-        let mut item = json!({
-            "id": id, "html_url": node["url"], "body": node["body"], "user": user(&node["author"]),
-        });
-        for (key, value) in more.as_object().into_iter().flatten() {
-            item[key] = value.clone();
-        }
-        all.push(Remark {
-            event,
-            field,
-            id,
-            at: at.max(first.clone()),
-            first,
-            item,
-        });
-    };
-    for c in nodes(&node["comments"]) {
-        let (first, edited) = (string(&c["createdAt"]), string(&c["lastEditedAt"]));
-        push("issue_comment", "comment", first, edited, c, json!({}));
-    }
-    for r in nodes(&node["reviews"]) {
-        // One that is still being written is nobody else's to read.
-        if r["state"] == "PENDING" {
-            continue;
-        }
-        let first = string(if r["submittedAt"].is_string() {
-            &r["submittedAt"]
-        } else {
-            &r["createdAt"]
-        });
-        // Taking a review back is no edit of its text.
-        let changed = if r["state"] == "DISMISSED" {
-            &r["updatedAt"]
-        } else {
-            &r["lastEditedAt"]
-        };
-        let state = json!({ "state": lower(&r["state"]) });
-        push(
-            "pull_request_review",
-            "review",
-            first.clone(),
-            string(changed),
-            r,
-            state,
-        );
-        for c in nodes(&r["comments"]) {
-            // Written while the review was, and readable since it was sent.
-            let shown = string(&c["createdAt"]).max(first.clone());
-            let place = json!({
-                "path": c["path"], "line": c["line"], "original_line": c["originalLine"],
-            });
-            let edited = string(&c["lastEditedAt"]);
-            push(
-                "pull_request_review_comment",
-                "comment",
-                shown,
-                edited,
-                c,
-                place,
-            );
-        }
-    }
-    all.sort_by(|a, b| a.at.cmp(&b.at));
-    all
 }

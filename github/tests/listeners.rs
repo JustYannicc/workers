@@ -20,6 +20,7 @@ fn watch(id: &str, number: u64) -> Watch {
         error: None,
         seen: BTreeSet::new(),
         orphaned_at: None,
+        issue: None,
         progress: Default::default(),
         standing: Default::default(),
         stopped_because: None,
@@ -36,6 +37,7 @@ fn by_watch(id: &str) -> EventFilter {
 fn subscriber(id: &str, filter: EventFilter) -> Subscriber {
     Subscriber {
         id: id.into(),
+        topic: Default::default(),
         filter,
     }
 }

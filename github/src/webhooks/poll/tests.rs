@@ -3,8 +3,8 @@ use super::*;
 use std::path::PathBuf;
 
 /// A worker without webhooks, a fake GitHub, and one observer of `w1`.
-struct Fake {
-    s: Service,
+pub(super) struct Fake {
+    pub s: Service,
     state: PathBuf,
     _dir: tempfile::TempDir,
 }
@@ -19,7 +19,7 @@ fn pr(number: u64) -> Value {
         "comments": { "nodes": [] }, "reviews": { "nodes": [] },
     })
 }
-fn comment(id: u64, at: &str, body: &str) -> Value {
+pub(super) fn comment(id: u64, at: &str, body: &str) -> Value {
     json!({ "fullDatabaseId": id.to_string(), "url": format!("https://github.com/owner/repo/pull/1#issuecomment-{id}"),
         "body": body, "createdAt": at, "lastEditedAt": null, "author": { "__typename": "User", "login": "reviewer" } })
 }
@@ -36,7 +36,7 @@ fn set_checks(pr: &mut Value, checks: Value) {
 }
 
 impl Fake {
-    async fn new() -> Self {
+    pub(super) async fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let mut s = crate::webhooks::tests::service(dir.path()).await;
         let state = dir.path().join("github.json");
@@ -66,15 +66,24 @@ impl Fake {
         fake.observe("w1");
         fake
     }
-    fn observe(&self, watch: &str) {
+    pub(super) fn observe(&self, watch: &str) {
         let id = format!("observer-of-{watch}");
         let filter = EventFilter {
             watch_id: Some(watch.into()),
             ..Default::default()
         };
-        self.change(|d| d.subscribers.insert(id.clone(), Subscriber { id, filter }));
+        self.change(|d| {
+            d.subscribers.insert(
+                id.clone(),
+                Subscriber {
+                    id,
+                    topic: Default::default(),
+                    filter,
+                },
+            )
+        });
     }
-    fn change(&self, f: impl FnOnce(&mut Data)) {
+    pub(super) fn change(&self, f: impl FnOnce(&mut Data)) {
         let change = |d: &mut Data| {
             f(d);
             Ok(())
@@ -84,7 +93,7 @@ impl Fake {
     fn github(&self) -> Value {
         serde_json::from_slice(&std::fs::read(&self.state).unwrap()).unwrap()
     }
-    fn edit(&self, f: impl FnOnce(&mut Value)) {
+    pub(super) fn edit(&self, f: impl FnOnce(&mut Value)) {
         let mut state = self.github();
         f(&mut state);
         std::fs::write(&self.state, state.to_string()).unwrap();
@@ -92,19 +101,19 @@ impl Fake {
     fn pr(&self, f: impl FnOnce(&mut Value)) {
         self.edit(|state| f(&mut state["nodes"]["owner/repo#1"]));
     }
-    fn calls(&self) -> Vec<Value> {
+    pub(super) fn calls(&self) -> Vec<Value> {
         self.github()["calls"]
             .as_array()
             .cloned()
             .unwrap_or_default()
     }
-    async fn watch(&self, id: &str, number: u64) -> Result<WatchResponse> {
+    pub(super) async fn watch(&self, id: &str, number: u64) -> Result<WatchResponse> {
         let request = json!({ "watch_id": id, "repo": "Owner/Repo", "number": number,
             "expires_at": Utc::now() + chrono::Duration::days(1) });
         self.s.watch(serde_json::from_value(request).unwrap()).await
     }
     /// What there is to tell since the last call, acknowledged.
-    fn told(&self) -> Vec<PrEvent> {
+    pub(super) fn told(&self) -> Vec<PrEvent> {
         let jobs = self.s.store().unwrap().read().unwrap().jobs;
         let events = jobs.values().filter_map(|job| match job {
             Job::Notify { event, .. } => Some((**event).clone()),
@@ -114,7 +123,7 @@ impl Fake {
         self.change(|d| d.jobs.clear());
         events
     }
-    fn kinds(&self) -> Vec<String> {
+    pub(super) fn kinds(&self) -> Vec<String> {
         let mut kinds: Vec<_> = self.told().into_iter().map(|e| e.kind).collect();
         kinds.sort();
         kinds

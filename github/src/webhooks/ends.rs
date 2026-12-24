@@ -7,7 +7,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::Failure;
-use super::listeners::listens;
+use super::listeners::hears;
 use super::normalize::{make_event, persist_event_with_policy};
 use super::notifications::{CompactEvent, NotificationPolicy, NotificationProfile, effective};
 use super::types::{Category, Data, Watch, WatchState};
@@ -134,7 +134,7 @@ pub(crate) fn exhausted(
     let Some(w) = d.watches.get(id).filter(|w| w.exhausted_by(digest)) else {
         return false;
     };
-    let mut listening = d.subscribers.values().filter(|s| listens(&s.filter, id, w));
+    let mut listening = d.subscribers.values().filter(|s| hears(s, id, w));
     listening.all(|s| effective(s, policy).profile == NotificationProfile::AgentActionable)
 }
 
@@ -151,7 +151,7 @@ pub(crate) fn end(d: &mut Data, id: &str, because: StoppedBecause, policy: &Noti
         return;
     };
     w.end(because);
-    let event = make_event(w, Category::Pr, kind, "lifecycle", 0, true);
+    let event = make_event(w, w.spec.topic.category(), kind, "lifecycle", 0, true);
     // One that goes on can end the same way again.
     let source = format!("{kind}:{}", Utc::now().timestamp());
     persist_event_with_policy(d, event, &source, policy);

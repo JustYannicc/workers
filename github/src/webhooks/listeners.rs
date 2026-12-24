@@ -7,7 +7,7 @@
 //! with its last lease.
 
 use super::ends::StoppedBecause;
-use super::types::{Data, EventFilter, Watch};
+use super::types::{Data, EventFilter, Subscriber, Watch};
 use chrono::{DateTime, Duration, Utc};
 use std::collections::BTreeSet;
 
@@ -22,11 +22,15 @@ pub fn listens(filter: &EventFilter, watch_id: &str, watch: &Watch) -> bool {
         && filter.number.is_none_or(|v| v == watch.spec.number)
 }
 
+/// Whether this observer receives events of this watch: it observes the
+/// function of its kind, and its args match.
+pub fn hears(sub: &Subscriber, watch_id: &str, watch: &Watch) -> bool {
+    sub.topic == watch.spec.topic && listens(&sub.filter, watch_id, watch)
+}
+
 /// Whether any observer listens to this watch now.
 pub fn observed(data: &Data, watch_id: &str, watch: &Watch) -> bool {
-    data.subscribers
-        .values()
-        .any(|s| listens(&s.filter, watch_id, watch))
+    data.subscribers.values().any(|s| hears(s, watch_id, watch))
 }
 
 /// Live watches that a removed observer listened to and that no remaining

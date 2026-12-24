@@ -17,6 +17,7 @@ async fn watched(dir: &Path) -> (Service, NotificationPolicy) {
     tests::seed(&s);
     let sub = Subscriber {
         id: "s".into(),
+        topic: Default::default(),
         filter: EventFilter {
             watch_id: Some("w1".into()),
             ..Default::default()
@@ -91,6 +92,7 @@ async fn ten_rounds_of_comments_end_it_with_the_tenth() {
     // Somebody who asked for every event keeps the watch going.
     let everything = Subscriber {
         id: "all".into(),
+        topic: Default::default(),
         filter: EventFilter {
             notifications: Some(NotificationPolicy::default()),
             ..Default::default()

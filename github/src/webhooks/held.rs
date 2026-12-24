@@ -6,7 +6,7 @@
 //! observer that left had not been told yet.
 
 use super::actionable::{forget_told, state_key};
-use super::listeners::{listens, observed};
+use super::listeners::{hears, observed};
 use super::notifications::{self, NotificationPolicy, NotificationProfile, StoredEvent};
 use super::types::{Data, Job, Subscriber, Watch};
 
@@ -84,11 +84,11 @@ pub(crate) fn leave(d: &mut Data, gone: &[String], default: &NotificationPolicy)
     let watches: Vec<String> = d
         .watches
         .iter()
-        .filter(|(id, w)| left.iter().any(|s| listens(&s.filter, id, w)))
+        .filter(|(id, w)| left.iter().any(|s| hears(s, id, w)))
         // The next observer can be here before the last one has left. One with
         // a digest knows what it was told; the full stream would hear it twice.
         .filter(|(id, w)| {
-            let mut staying = d.subscribers.values().filter(|s| listens(&s.filter, id, w));
+            let mut staying = d.subscribers.values().filter(|s| hears(s, id, w));
             staying.all(|s| {
                 notifications::effective(s, default).profile == NotificationProfile::AgentActionable
             })
@@ -157,7 +157,7 @@ pub(crate) fn tell(d: &mut Data, default: &NotificationPolicy, now: i64) {
         let listening: Vec<Subscriber> = d
             .subscribers
             .values()
-            .filter(|s| listens(&s.filter, &watch_id, &w))
+            .filter(|s| hears(s, &watch_id, &w))
             .cloned()
             .collect();
         for sub in listening {

@@ -100,6 +100,10 @@ an address: another host is refused unless a person listed it in
 - Change a few files without a checkout: `github::branch::create`, then
   `github::commit::create`, then `github::pr::create`.
 - Open or shepherd a PR: `github::pr::create` / `review` / `merge`.
+- Follow an issue until it is closed: observe `github::issue::on-event` with
+  `{ watch_id }`, then `github::issue::watch` with `issue_url` and `expires_at`.
+  Tells comments by others, assignment to the signed-in account, a merged linked
+  pull request and closing. The rules for watching a pull request hold.
 - File and triage issues: `github::issue::create` / `list` / `comment` /
   `close`.
 - Watch or poke CI: `github::run::list` / `view` / `rerun` / `cancel`;

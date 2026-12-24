@@ -75,7 +75,7 @@ pub fn number(body: &Value) -> Option<u64> {
         .and_then(Value::as_u64)
 }
 pub fn relevant(watch: &Watch, inbox: &Inbox) -> bool {
-    if !watch.live() || watch.spec.repo != inbox.repo {
+    if !watch.hooked() || watch.spec.repo != inbox.repo {
         return false;
     }
     match inbox.event.as_str() {
@@ -110,7 +110,7 @@ pub fn state_event(w: &mut Watch) -> PrEvent {
     } else {
         "snapshot"
     };
-    make_event(w, Category::Pr, kind, "snapshot", 0, final_event)
+    make_event(w, w.spec.topic.category(), kind, "snapshot", 0, final_event)
 }
 
 pub fn normalize(w: &mut Watch, inbox: &Inbox, current: Snapshot) -> Option<PrEvent> {
@@ -256,6 +256,7 @@ pub fn make_event(
     PrEvent {
         event_id: hex::encode(Sha256::digest(&key)),
         watch_id: w.spec.watch_id.clone(),
+        topic: w.spec.topic,
         repo: w.spec.repo.clone(),
         number: w.spec.number,
         category,

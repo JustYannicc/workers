@@ -528,6 +528,9 @@ rules:
   # trusted engine plumbing, never direct agent calls. Starting/stopping a
   # watch or acquiring/releasing a public tunnel stays approval-gated.
   - '!github::webhooks::*'
+  # Only the worker calls these; agents observe them.
+  - '!github::pr::on-event'
+  - '!github::issue::on-event'
   # The iii app's plumbing: the bundle of the native UI, and the names a
   # widget's form offers.
   - '!github::native-ui'
@@ -887,6 +890,7 @@ rules:
   - github::pr::checks
   - github::pr::attention
   - github::pr::watch-status
+  - github::issue::watch-status
   # Read-only webhook prerequisite checklist; enable-http-listener and
   # enable-webhooks change configuration and keep needs_approval.
   - github::setup::webhooks-status

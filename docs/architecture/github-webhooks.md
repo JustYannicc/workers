@@ -43,6 +43,10 @@ admin rights on the repositories they contribute to. So with
   that one heavy pull request does not stop the others.
 - **What is news.** Comments and reviews by their time and, within one second,
   their id; checks by their identity and state. The first look is the baseline.
+- **Issues** (`github::issue::watch`, `issues.rs`, `poll/issue.rs`) are always
+  looked at, also with webhooks: the hooks bring pull requests only, and more
+  events would change every hook already installed. Watches, digests, held news
+  and ends are shared; an issue watch holds no hook and no tunnel lease.
 - **Storage** opens with the first `github::pr::watch`, or at startup when a
   previous process left watches behind. A plain start opens nothing, and no
   route, hook or tunnel lease is ever made.

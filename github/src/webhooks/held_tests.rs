@@ -11,7 +11,14 @@ fn observe(s: &Service, observer: &str) {
     s.store()
         .unwrap()
         .change(|d| {
-            d.subscribers.insert(id.clone(), Subscriber { id, filter });
+            d.subscribers.insert(
+                id.clone(),
+                Subscriber {
+                    id,
+                    topic: Default::default(),
+                    filter,
+                },
+            );
             Ok(())
         })
         .unwrap();

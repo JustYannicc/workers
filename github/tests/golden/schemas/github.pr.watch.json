@@ -6,13 +6,24 @@
     "additionalProperties": false,
     "definitions": {
       "Category": {
-        "enum": [
-          "ci",
-          "comments",
-          "reviews",
-          "pr"
-        ],
-        "type": "string"
+        "oneOf": [
+          {
+            "enum": [
+              "ci",
+              "comments",
+              "reviews",
+              "pr"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "What happened to a watched issue, except its comments.",
+            "enum": [
+              "issue"
+            ],
+            "type": "string"
+          }
+        ]
       },
       "StopOn": {
         "enum": [
