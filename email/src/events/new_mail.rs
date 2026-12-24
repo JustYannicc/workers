@@ -1,5 +1,5 @@
 //! `email::on-new-mail`: a private function whose handler returns the new-mail
-//! event it is called with. The IDLE supervisor of each configured
+//! event it is called with. The listener of each configured
 //! `(account, folder)` calls it for each new message; observers select
 //! messages with filters on `input.account` and `input.folder`.
 
@@ -15,7 +15,8 @@ pub const ON_NEW_MAIL_FN: &str = "email::on-new-mail";
 pub const ON_NEW_MAIL_DESCRIPTION: &str = "Called for each new message in a configured (account, folder), including \
      mail that arrived while its listener was away; oldest first; may repeat with the \
      same event_id (unique while the account reads the same server and login). Observe with filters on input.account and input.folder. Only the \
-     email worker calls it. An account whose IMAP server lacks IDLE fails at startup (E610).";
+     email worker calls it. A server without IDLE is looked at every limits.poll_interval_ms \
+     while this is observed.";
 
 /// One new message in a watched `(account, folder)`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

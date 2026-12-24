@@ -1,5 +1,6 @@
 //! Real-time IDLE listener. Server pushes `EXISTS` → we fetch the new UIDs and
-//! dispatch via [`crate::events::dispatcher`]. NO polling: the timers are the
+//! dispatch via [`crate::events::dispatcher`]. No polling here ([`super::poll`]
+//! serves a server without IDLE): the timers are the
 //! RFC 2177 IDLE refresh (29 minutes, after which the listener searches above
 //! its mark once, as after any wake), the backoff between reads of a mark
 //! store that does not answer at a start, and a start's short wait for the
@@ -101,7 +102,7 @@ where
 
 /// Announces every UID above the mark, searching again after each batch until
 /// none is left or none of a batch could be announced.
-async fn announce_new<T>(
+pub(super) async fn announce_new<T>(
     session: &mut async_imap::Session<T>,
     feed: &Feed,
     high_water: &mut HighWater,
@@ -129,27 +130,57 @@ where
     }
 }
 
-/// The listener's high-water mark once it has caught up: the stored mark when
-/// it still applies, with everything above it announced (capped at
-/// `max_catch_up`), else `UIDNEXT - 1`.
-async fn resume_point<T>(session: &mut async_imap::Session<T>, feed: &Feed) -> Result<HighWater>
+/// `UIDNEXT - 1` of the folder as it is now.
+async fn newest<T>(session: &mut async_imap::Session<T>, folder: &str) -> Result<HighWater>
 where
     T: AsyncRead + AsyncWrite + Unpin + Debug + Send,
 {
-    let (account, folder) = (&feed.place.account, &feed.place.folder);
     let mailbox = session
         .select(folder)
         .await
         .map_err(|e| anyhow!("imap SELECT for uidnext failed: {e}"))?;
-    let uid_next = match mailbox.uid_next {
-        Some(uid_next) => uid_next,
+    let uid = match mailbox.uid_next {
+        Some(uid_next) => uid_next.saturating_sub(1),
         // An empty folder has nothing to search.
-        None if mailbox.exists == 0 => 1,
-        None => fetch::highest_uid(session).await?.saturating_add(1),
+        None if mailbox.exists == 0 => 0,
+        None => fetch::highest_uid(session).await?,
     };
+    Ok(HighWater {
+        uid_validity: mailbox.uid_validity,
+        uid,
+    })
+}
+
+/// The folder's newest message as the high-water mark, stored: what is there
+/// already is passed over.
+pub(super) async fn newest_point<T>(
+    session: &mut async_imap::Session<T>,
+    feed: &Feed,
+) -> Result<HighWater>
+where
+    T: AsyncRead + AsyncWrite + Unpin + Debug + Send,
+{
+    let high_water = newest(session, &feed.place.folder).await?;
+    high_water.save(feed).await;
+    Ok(high_water)
+}
+
+/// The listener's high-water mark once it has caught up: the stored mark when
+/// it still applies, with everything above it announced (capped at
+/// `max_catch_up`), else `UIDNEXT - 1`.
+pub(super) async fn resume_point<T>(
+    session: &mut async_imap::Session<T>,
+    feed: &Feed,
+) -> Result<HighWater>
+where
+    T: AsyncRead + AsyncWrite + Unpin + Debug + Send,
+{
+    let (account, folder) = (&feed.place.account, &feed.place.folder);
+    let mut high_water = newest(session, folder).await?;
+    let uid_next = high_water.uid.saturating_add(1);
     // Without UIDVALIDITY no stored mark applies: start from UIDNEXT - 1.
     let mut stored = Stored::Nothing;
-    if mailbox.uid_validity.is_some() {
+    if high_water.uid_validity.is_some() {
         stored = feed.marks.load(&feed.place).await;
         for backoff_ms in LOAD_RETRY_BACKOFF_MS {
             if stored != Stored::Unreadable {
@@ -159,12 +190,8 @@ where
             stored = feed.marks.load(&feed.place).await;
         }
     }
-    let mut high_water = HighWater {
-        uid_validity: mailbox.uid_validity,
-        uid: 0,
-    };
 
-    match resume::start(stored, mailbox.uid_validity, uid_next) {
+    match resume::start(stored, high_water.uid_validity, uid_next) {
         Start::Prime(uid, reason) => {
             tracing::info!(
                 account = %account,
@@ -245,7 +272,7 @@ async fn capped(feed: &Feed, high_water: &mut HighWater, uids: Vec<u32>) -> Vec<
 }
 
 /// The highest UID announced, and the `UIDVALIDITY` it belongs to.
-struct HighWater {
+pub(super) struct HighWater {
     uid_validity: Option<u32>,
     uid: u32,
 }

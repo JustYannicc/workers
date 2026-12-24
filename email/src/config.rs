@@ -75,7 +75,17 @@ pub struct Limits {
     /// never capped. `0` turns catch-up off.
     #[serde(default = "default_max_catch_up_messages")]
     pub max_catch_up_messages: usize,
+    /// How often the worker looks for new mail on an IMAP server without
+    /// `IDLE`, in milliseconds, at least 10000. Only while something
+    /// observes `email::on-new-mail`. A server with `IDLE` is never polled.
+    #[serde(default = "default_poll_interval")]
+    #[schemars(range(min = 10_000))]
+    pub poll_interval_ms: u64,
 }
+
+/// The shortest `limits.poll_interval_ms`: providers lock out an account that
+/// asks much more often.
+const MIN_POLL_INTERVAL_MS: u64 = 10_000;
 
 impl Default for Limits {
     fn default() -> Self {
@@ -85,6 +95,7 @@ impl Default for Limits {
             send_timeout_ms: default_send_timeout(),
             imap_connect_timeout_ms: default_imap_connect_timeout(),
             max_catch_up_messages: default_max_catch_up_messages(),
+            poll_interval_ms: default_poll_interval(),
         }
     }
 }
@@ -115,6 +126,10 @@ fn default_imap_connect_timeout() -> u64 {
 
 fn default_max_catch_up_messages() -> usize {
     100
+}
+
+fn default_poll_interval() -> u64 {
+    60_000
 }
 
 fn configured_credential(username: &Option<String>, password: &Option<String>) -> Option<Value> {
@@ -201,6 +216,11 @@ impl WorkerConfig {
         }
         if self.limits.max_recipients == 0 {
             return Err("limits.max_recipients must be at least 1".to_string());
+        }
+        if self.limits.poll_interval_ms < MIN_POLL_INTERVAL_MS {
+            return Err(format!(
+                "limits.poll_interval_ms must be at least {MIN_POLL_INTERVAL_MS}"
+            ));
         }
         Ok(())
     }
@@ -331,6 +351,10 @@ accounts:
         let err = cfg.validate().unwrap_err();
         assert!(err.contains("needs an `imap` block"), "{err}");
         assert!(WorkerConfig::default().validate().is_ok());
+        let mut hasty = WorkerConfig::default();
+        hasty.limits.poll_interval_ms = 9_999;
+        let err = hasty.validate().unwrap_err();
+        assert!(err.contains("poll_interval_ms"), "{err}");
     }
 
     #[test]

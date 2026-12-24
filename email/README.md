@@ -1,11 +1,11 @@
 # email
 
 Email worker for the iii engine. SMTP send + real-time IMAP read with
-`IDLE` push. The worker refuses to fall back to polling: an IMAP server
-without `IDLE` fails fast at startup with `E610`. Each inbound message is a
-call of `email::on-new-mail`, made the moment the server pushes `EXISTS`
-(or, for mail that landed while the listener was away, when it is back);
-observe that function to react to new mail.
+`IDLE` push. Each inbound message is a call of `email::on-new-mail`, made the
+moment the server pushes `EXISTS` (or, for mail that landed while the
+listener was away, when it is back); observe that function to react to new
+mail. A server without `IDLE` is asked on an interval instead, only while
+something observes.
 
 Accounts, limits, and logins live in the worker's `configuration` entry
 (hot-reloaded; see Configuration below), so a compose file is the whole
@@ -152,6 +152,7 @@ containers:
         send_timeout_ms: 30000
         imap_connect_timeout_ms: 15000
         max_catch_up_messages: 100            # most messages one catch-up announces
+        poll_interval_ms: 60000               # how often a server without IDLE is asked, 10000 or more
 ```
 
 `${NAME}` placeholders are expanded by the configuration worker against the
@@ -206,7 +207,7 @@ https://myaccount.google.com/apppasswords — the worker accepts both spaced
 
 | Function | Args | Delivery | Called when |
 |---|---|---|---|
-| `email::on-new-mail` | none; filter on `input.account`, `input.folder` | iii delivers each call to every observer whose filters match | IMAP `IDLE` pushes a new message to a configured `(account, folder)`, or the listener reconnects and finds mail that arrived while it was away |
+| `email::on-new-mail` | none; filter on `input.account`, `input.folder` | iii delivers each call to every observer whose filters match | IMAP `IDLE` pushes a new message to a configured `(account, folder)`, the listener reconnects and finds mail that arrived while it was away, or a look at a server without `IDLE` finds one |
 
 `email::on-new-mail` is private: only this worker calls it, and any worker
 may observe it. Its handler returns the event it is called with, so an
@@ -259,7 +260,11 @@ The event (`NewMailEvent`), for each inbound message:
 ```
 
 The call is event-driven off the server's `EXISTS` push, within
-milliseconds of a new message landing in the watched folder. The worker
+milliseconds of a new message landing in the watched folder. On a server
+without `IDLE` the worker looks every `limits.poll_interval_ms` (default one
+minute) while something observes the function. While nothing does, it asks
+that server nothing, and passes over the mail of that time once something
+observes again; after a restart in between, that mail may be announced. The worker
 watches every folder listed in an account's `imap.folders`; an observer of a
 folder no account lists receives nothing. While nothing observes the
 function, the worker builds no event.
@@ -345,7 +350,7 @@ cargo run --release -- --url ws://127.0.0.1:49134 --config ./docs/examples/confi
 ```
 
 The worker registers 8 functions plus `email::on-new-mail`, then spawns one
-persistent IMAP+IDLE supervisor per `(account, folder)` configured with
+persistent IMAP listener per `(account, folder)` configured with
 `provider: imap`. Reads (`list`/`get`/`search`/`flag`/`move`/`attachment::get`)
 borrow an on-demand session from a separate pool so the half-duplex IMAP
 socket is never shared with the supervisor.
@@ -411,7 +416,6 @@ cargo test --all-features
 | `E607` | Account has no configured login and no credential is stored for it |
 | `E608` | Credential payload missing `username` / `password`, or `username` / `access_token` for an OAuth credential |
 | `E609` | Address parse / MIME build failure |
-| `E610` | IMAP server lacks IDLE — refusing to fall back to polling |
 | `E612` | IMAP `UID SEARCH` failed |
 | `E613` | Folder not in account's `imap.folders` config |
 | `E614` | IMAP connect / TLS handshake / greeting failed |
