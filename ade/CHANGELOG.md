@@ -20,6 +20,10 @@
 
 ### Added
 
+- **A fork goes back into the chat it came from.** "Merge into ‹source›" in a forked chat's menu
+  puts what was added there into the source, whose agent reads it with your next message. The
+  source shows "Merged from ‹fork›", with a link to it and the text the agent gets. Needs a harness
+  with `harness::merge-fork`.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
