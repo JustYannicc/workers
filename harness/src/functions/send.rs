@@ -8,6 +8,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::calling_chat::Sender;
 use crate::clients::session::MetaPatch;
 use crate::config::WorkerConfig;
 use crate::deps::Deps;
@@ -357,7 +358,7 @@ impl StartOutcome {
 }
 
 pub async fn handle(deps: &Deps, req: SendRequest) -> Result<SendResponse, HarnessError> {
-    handle_with_delivery_lock(deps, req, false, DeliveryChannel::Direct, false, None).await
+    handle_with_delivery_lock(deps, req, false, DeliveryChannel::Direct, false, None, None).await
 }
 
 /// The registered `harness::send`: [`handle`], then a person's message
@@ -382,6 +383,7 @@ pub(crate) async fn send_and_settle(
     // long the send takes to start its turn.
     let written_at = person.then(|| deps.cancels.tick(None));
     let answer = person_text(person, &req);
+    let sender = crate::calling_chat::current(deps).await;
     // Boxed: a send's future is deep, and this one wraps it.
     let response = Box::pin(handle_with_delivery_lock(
         deps,
@@ -390,6 +392,7 @@ pub(crate) async fn send_and_settle(
         DeliveryChannel::Direct,
         false,
         written_at,
+        sender,
     ))
     .await?;
     let settle = answer.map(|text| {
@@ -509,6 +512,7 @@ pub(crate) async fn handle_ask(
         DeliveryChannel::Direct,
         true,
         None,
+        None,
     ))
     .await
 }
@@ -520,6 +524,7 @@ pub(crate) async fn handle_from_invoke(
     req: SendRequest,
     caller_session_id: &str,
     caller_holds_session_lock: bool,
+    sender: Option<Sender>,
 ) -> Result<SendResponse, HarnessError> {
     let caller_holds_target_session_lock = caller_holds_target_session_lock(
         caller_session_id,
@@ -533,6 +538,7 @@ pub(crate) async fn handle_from_invoke(
         DeliveryChannel::InvokedAgent,
         false,
         None,
+        sender,
     )
     .await
 }
@@ -544,6 +550,7 @@ async fn handle_with_delivery_lock(
     channel: DeliveryChannel,
     allow_reserved_idempotency_key: bool,
     written_at: Option<i64>,
+    sender: Option<Sender>,
 ) -> Result<SendResponse, HarnessError> {
     if !allow_reserved_idempotency_key
         && req
@@ -580,7 +587,7 @@ async fn handle_with_delivery_lock(
                 serde_json::json!({ "harness": target.harness, "what": "compact" }),
             ));
         }
-        return super::ext_turn::send(deps, req, target, stored).await;
+        return super::ext_turn::send(deps, req, target, stored, sender).await;
     }
     if let Some(command) = command_of(&req) {
         return start_compaction(deps, req, command).await;
@@ -591,6 +598,7 @@ async fn handle_with_delivery_lock(
         caller_holds_target_session_lock,
         channel,
         written_at,
+        sender.as_ref(),
     )
     .await?;
     Ok(SendResponse {
@@ -816,7 +824,7 @@ async fn remember_compact_send(
 
 /// Ensure the session, persist the message, and seed/merge the turn.
 pub async fn start(deps: &Deps, req: SendRequest) -> Result<StartOutcome, HarnessError> {
-    start_with_delivery_lock(deps, req, false, DeliveryChannel::Direct, None).await
+    start_with_delivery_lock(deps, req, false, DeliveryChannel::Direct, None, None).await
 }
 
 async fn start_with_delivery_lock(
@@ -825,6 +833,7 @@ async fn start_with_delivery_lock(
     caller_holds_target_session_lock: bool,
     channel: DeliveryChannel,
     written_at: Option<i64>,
+    sender: Option<&Sender>,
 ) -> Result<StartOutcome, HarnessError> {
     // Only the workflow worker's own direct send joins a run ledger: an
     // agent's send is dispatched by the harness, so it cannot escape its cap.
@@ -1321,6 +1330,7 @@ async fn start_with_delivery_lock(
                 message: &message,
                 entry_id: entry_id.as_deref(),
                 origin: None,
+                sender,
                 lineage: &TurnLineage::default(),
                 caller_holds_session_lock: caller_holds_target_session_lock,
                 skills_explicit: req
@@ -1447,6 +1457,7 @@ pub async fn inject(
             message: &message,
             entry_id,
             origin,
+            sender: None,
             lineage: &TurnLineage::default(),
             caller_holds_session_lock: false,
             skills_explicit: false,
@@ -1602,7 +1613,8 @@ pub struct EditQueuedResponse {
 
 /// Edit a still-parked queued message IN PLACE — the console's "edit queued
 /// message" preserving its delivery position. Replaces the row's `message`
-/// while keeping the same internal id, `entry_id`, `queued_at`, and `origin`,
+/// while keeping the same internal id, `entry_id`, `queued_at`, and `origin`
+/// (not `sender`: agents cannot edit, so the words are now the person's),
 /// so re-writing the same state key leaves the message where it was in the
 /// queue order (unlike remove + re-queue, which moves it to the tail). Emits
 /// `harness::on-message-queued` so other clients refetch the new content.
@@ -1624,6 +1636,7 @@ pub async fn edit_queued(
         return Ok(EditQueuedResponse { updated: false });
     };
     let original = std::mem::replace(&mut row.message, normalize_message(req.message)?);
+    row.sender = None;
     crate::state::enqueue_message(&deps.iii, &row, timeout).await?;
     crate::hooks::recall::edit_direct(
         deps,
@@ -1810,6 +1823,7 @@ async fn try_enqueue(
         message: d.message.clone(),
         entry_id: entry_id.clone(),
         origin: d.origin.cloned(),
+        sender: d.sender.cloned(),
         channel: Some(d.channel),
         written_at: None,
         turn_opts: None,
@@ -2036,6 +2050,8 @@ pub(crate) struct Delivery<'a> {
     pub message: &'a AgentMessage,
     pub entry_id: Option<&'a str>,
     pub origin: Option<&'a Value>,
+    /// The chat whose agent sent it ([`crate::calling_chat`]).
+    pub sender: Option<&'a Sender>,
     pub lineage: &'a TurnLineage,
     pub caller_holds_session_lock: bool,
     pub skills_explicit: bool,
@@ -2169,7 +2185,9 @@ pub(crate) async fn deliver(
                     check_hold(previous, &options)?;
                 }
                 let session = deps.session().await;
-                let append = || session.append(session_id, d.message, d.entry_id, None, d.origin);
+                let append = || {
+                    session.append_from(session_id, d.message, d.entry_id, None, d.origin, d.sender)
+                };
                 let appended = if d.skills_explicit {
                     append_explicit_after_terminal_rebase(&mut options, previous.as_ref(), append)
                         .await?
@@ -2190,7 +2208,7 @@ pub(crate) async fn deliver(
     let appended = deps
         .session()
         .await
-        .append(session_id, d.message, d.entry_id, None, d.origin)
+        .append_from(session_id, d.message, d.entry_id, None, d.origin, d.sender)
         .await?;
     drop(topology);
     // Every whole-record seed/merge writer uses the turn loop's session lock.
@@ -4261,6 +4279,7 @@ mod tests {
                 message: AgentMessage::user_text("hi"),
                 entry_id: entry.into(),
                 origin: None,
+                sender: None,
                 channel: None,
                 written_at: None,
                 turn_opts: None,
@@ -4283,6 +4302,7 @@ mod tests {
                 message: AgentMessage::user_text(entry),
                 entry_id: entry.into(),
                 origin: None,
+                sender: None,
                 channel: None,
                 written_at: None,
                 turn_opts: None,
@@ -4326,6 +4346,7 @@ mod tests {
             message: AgentMessage::user_text("old text"),
             entry_id: "e_idem_msg-1".into(),
             origin: Some(serde_json::json!({ "reaction": true })),
+            sender: None,
             channel: Some(DeliveryChannel::Direct),
             written_at: None,
             turn_opts: None,

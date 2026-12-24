@@ -1103,6 +1103,7 @@ async fn seed_child(
             message: &task,
             entry_id: entry_id.as_deref(),
             origin: origin.as_ref(),
+            sender: None,
             lineage: &lineage,
             caller_holds_session_lock: false,
             skills_explicit: requested_skills.is_some(),
