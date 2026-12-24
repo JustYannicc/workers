@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use iii_sdk::errors::Error;
-use iii_sdk::{CallRequest, Capture, IIIClient, RegisterFunction, Source};
+use iii_sdk::{CallRequest, IIIClient, RegisterFunction, Source};
 use serde_json::{Value, json};
 use tokio::sync::RwLock;
 use tracing::Instrument;
@@ -2696,9 +2696,10 @@ fn observe_catalog_changes(iii: &IIIClient) {
     iii.observe(catalog_changes_source(), "directory::on-functions-change");
 }
 
-/// Every `engine::on-functions-changed` call.
+/// Every `engine::on-functions-changed` call, without its output: that is the
+/// list of all functions, and a refresh reads its own.
 fn catalog_changes_source() -> Source {
-    Source::function(FUNCTIONS_ON_CHANGED_FN).capture([Capture::Output])
+    Source::function(FUNCTIONS_ON_CHANGED_FN).capture([])
 }
 
 /// Serve the search and load its catalog, in the background: an engine that
@@ -2793,11 +2794,11 @@ mod tests {
     use super::*;
 
     /// `directory::on-functions-change` ignores the event: an Observed
-    /// envelope (captured output) is accepted, and the observer captures the
-    /// output rather than setting `deliver`.
+    /// envelope is accepted with a captured output and without, and the observer
+    /// captures nothing: the output is the list of all functions.
     #[test]
     fn catalog_changes_arrive_as_an_observed_envelope() {
-        let envelope = json!({
+        let mut envelope = json!({
             "observer_id": "obs-1",
             "activation_id": "act-1",
             "function_id": FUNCTIONS_ON_CHANGED_FN,
@@ -2807,10 +2808,13 @@ mod tests {
             "duration_ms": 0.5,
             "output": { "event": "functions_changed", "functions": [] },
         });
-        serde_json::from_value::<OnFunctionsChangeEvent>(envelope).expect("envelope accepted");
+        let accepted = serde_json::from_value::<OnFunctionsChangeEvent>;
+        accepted(envelope.clone()).expect("envelope accepted");
+        envelope.as_object_mut().unwrap().remove("output");
+        accepted(envelope).expect("envelope without output accepted");
         assert_eq!(
             catalog_changes_source(),
-            Source::function(FUNCTIONS_ON_CHANGED_FN).capture([Capture::Output])
+            Source::function(FUNCTIONS_ON_CHANGED_FN).capture([])
         );
     }
 
