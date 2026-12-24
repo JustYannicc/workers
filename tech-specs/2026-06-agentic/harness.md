@@ -129,7 +129,8 @@ One `harness::turn` step does:
    If it exceeds the assembly's `usable` budget, the turn fails with
    `harness.context_overflow` and `router::chat` is not called.
 4. Generate: open a channel, call `router::chat` with `request_id = <turn_id>:<step>` (recorded on
-   the turn record as `stream_request_id` for [`harness::stop`](#harnessstop)) and — when the
+   the turn record as `stream_request_id` for [`harness::stop`](#harnessstop); a step that runs
+   again ends that request and asks as `<turn_id>:<step>:<n>`) and — when the
    [output contract](#output-contract) rides provider-native structured output —
    `response_format`; `session::append` an
    assistant message, then `session::update-message` as deltas arrive (each fires

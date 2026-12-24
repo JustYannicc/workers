@@ -796,6 +796,50 @@ async fn a_redelivered_text_only_step_keeps_the_billed_generation_it_regenerates
     assert_eq!(totals.turns, 1);
 }
 
+/// The harness can restart while the router still runs the step's request. The
+/// router refuses a second one with that id, which failed the turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_redelivered_step_ends_its_cut_request_and_asks_under_a_new_id() {
+    let requests = |cut: Option<&'static str>| async move {
+        let (result, calls, _) = run_on_fake_engine(
+            json!({}),
+            json!([]),
+            Some(text_reply(0.25)["message"].clone()),
+            json!({}),
+            |deps| async move {
+                let mut record = crate::state::get_turn_unhydrated(&deps.iii, "s", 2_000)
+                    .await
+                    .unwrap()
+                    .expect("a stored turn");
+                record.stream_request_id = cut.map(str::to_string);
+                crate::state::put_turn(&deps.iii, &record, 2_000)
+                    .await
+                    .unwrap();
+                step_one(deps).await
+            },
+        )
+        .await;
+        assert_eq!(result.unwrap().status, TurnStatus::Completed);
+        let ids_of = |function: &str| -> Vec<Value> {
+            calls
+                .iter()
+                .filter(|(f, _)| f == function)
+                .map(|(_, data)| data["request_id"].clone())
+                .collect()
+        };
+        (ids_of("router::chat"), ids_of("router::abort"))
+    };
+    assert_eq!(
+        requests(Some("t1:1")).await,
+        (vec![json!("t1:1:2")], vec![json!("t1:1")])
+    );
+    // The step before ended with its request: nothing to end.
+    assert_eq!(
+        requests(Some("t1:0")).await,
+        (vec![json!("t1:1")], Vec::new())
+    );
+}
+
 /// A third delivery whose second generation billed exactly what the first
 /// did is still kept: the kept entry is named by the reply's revision, which
 /// every generation's writes move, and the reply's usage is cleared once kept

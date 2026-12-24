@@ -60,6 +60,11 @@
   there for the directory worker, to find a stored default prompt, and waited for
   the answer: a second on a busy engine. The harness's own copy of the registry
   is enough now when it lists the worker.
+- **A turn goes on when only the harness restarts while the model answers.** The
+  step runs again after such a restart, and asked `llm-router` under the request
+  id it had before. The router still ran that request and refused the second one
+  (`router/request_in_progress`), so the turn failed. The step now ends the cut
+  request and asks under a new id.
 - **A worker's card opens while another of its cards waits.** `harness::ask::open`
   took only the session's running turn, and a card ends the turn it opens in, so
   an agent whose sub-agents asked for two permissions at once had the second one
