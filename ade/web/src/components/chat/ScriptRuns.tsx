@@ -1,17 +1,21 @@
 import { LoaderCircle, Square, X } from '@iii-workers/icons'
 import { useEffect, useRef } from 'react'
+import { Button } from '@/components/shadcn/button'
 import { AnsiText } from '@/components/ui/AnsiText'
 import { IconButton } from '@/components/ui/IconButton'
 import { StatusDot } from '@/components/ui/StatusDot'
 import { Tray } from '@/components/ui/TrayButton'
 import { useRestoredScriptRuns } from '@/hooks/use-script-runs'
+import { takeHeldMessage } from '@/lib/held-message'
 import {
+  allowScript,
   dismissScript,
   isRunning,
+  refuseScript,
   type ScriptRun,
   stopScript,
 } from '@/lib/script-runs'
-import { takeHeldMessage } from '@/lib/setup-script'
+import type { Attachment } from '@/types/chat'
 import {
   formatClock,
   formatSpan,
@@ -24,6 +28,8 @@ export function scriptRunText(run: ScriptRun): string {
   const took =
     run.durationMs === undefined ? '' : ` after ${formatSpan(run.durationMs)}`
   switch (run.state) {
+    case 'asking':
+      return `${run.name} runs a command you haven't allowed yet`
     case 'running':
       return `${run.name} is running`
     case 'stopping':
@@ -54,16 +60,18 @@ export function ScriptRuns({
 }: {
   chatId: string
   /** A reload kept the chat's first message from going out: here it is. */
-  onHeldMessage?: (text: string) => void
+  onHeldMessage?: (message: { text: string; attachments: Attachment[] }) => void
 }) {
   const runs = useRestoredScriptRuns(chatId)
   const giveBack = useRef(onHeldMessage)
   giveBack.current = onHeldMessage
   useEffect(() => {
     // A turn later: the chat around it takes text back once it is mounted.
-    queueMicrotask(() => {
-      const text = giveBack.current && takeHeldMessage(chatId)
-      if (text) giveBack.current?.(text)
+    queueMicrotask(async () => {
+      // This chat's: another one may be open once the files are read.
+      const give = giveBack.current
+      const held = give && (await takeHeldMessage(chatId))
+      if (held) give(held)
     })
   }, [chatId])
   const now = useClock(
@@ -94,9 +102,18 @@ export function ScriptRuns({
 function ScriptRunRow({ run, now }: { run: ScriptRun; now: number }) {
   const running = isRunning(run)
   const stopping = run.state === 'stopping'
-  const tone = run.state === 'failed' ? 'alert' : running ? 'ok' : 'ghost'
+  const asking = run.state === 'asking'
+  const tone =
+    run.state === 'failed'
+      ? 'alert'
+      : asking
+        ? 'warn'
+        : running
+          ? 'ok'
+          : 'ghost'
   const notes = [
     run.holds && running ? 'Your message goes out when it ends.' : null,
+    run.holds && asking ? 'Your message waits for your answer.' : null,
     run.error ? (running ? `Couldn't stop it: ${run.error}` : run.error) : null,
     run.cut
       ? 'The IDE worker kept only the start of its output, so its last lines are missing.'
@@ -134,7 +151,7 @@ function ScriptRunRow({ run, now }: { run: ScriptRun; now: number }) {
               )}
             </IconButton>
           </>
-        ) : (
+        ) : asking ? null : (
           <IconButton
             label={`Dismiss ${run.name}`}
             tooltip="Dismiss"
@@ -149,6 +166,28 @@ function ScriptRunRow({ run, now }: { run: ScriptRun; now: number }) {
           {note}
         </p>
       ))}
+      {asking ? (
+        <div className="flex flex-col gap-2 pb-2 pl-6">
+          <pre
+            data-script-command=""
+            className="m-0 max-h-48 overflow-auto font-mono text-xs break-words whitespace-pre-wrap text-ink"
+          >
+            {run.command}
+          </pre>
+          <div className="flex gap-2">
+            <Button size="sm" onClick={() => void allowScript(run.jobId)}>
+              Run
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => refuseScript(run.jobId)}
+            >
+              Don't run
+            </Button>
+          </div>
+        </div>
+      ) : null}
       {run.output ? (
         <pre
           data-script-output=""

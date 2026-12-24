@@ -12,7 +12,7 @@ import {
   parseProjectScripts,
   projectOfChat,
 } from '@/lib/project-scripts'
-import { isRunning, startScript } from '@/lib/script-runs'
+import { isOpen, isRunning, startScript } from '@/lib/script-runs'
 import type { Conversation } from '@/types/chat'
 
 /**
@@ -29,22 +29,22 @@ export function ScriptMenuItems({
   const project = projectOfChat(conversation, projects)
   const scripts = parseProjectScripts(project?.scripts)
   const dir = conversation.workingDir
-  if (!dir || scripts.length === 0) return null
+  if (!dir || !project || scripts.length === 0) return null
   return (
     <>
       <DropdownMenuGroup>
         <DropdownMenuLabel>Run in this folder</DropdownMenuLabel>
         {scripts.map((script) => {
-          const running = runs.some(
-            (run) => run.scriptId === script.id && isRunning(run),
-          )
+          const run = runs.find((run) => run.scriptId === script.id)
+          const running = run !== undefined && isRunning(run)
           return (
             <DropdownMenuItem
               key={script.id}
-              disabled={running}
+              disabled={run !== undefined && isOpen(run)}
               onSelect={() =>
                 startScript({
                   chatId: conversation.id,
+                  projectId: project.id,
                   script,
                   place: () => chatScriptPlace(dir, project),
                 })

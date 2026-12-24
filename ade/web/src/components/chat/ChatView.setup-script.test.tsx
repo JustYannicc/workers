@@ -7,6 +7,7 @@ import type { ChatBackend } from '@/lib/backend'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
 import type { ChatStart } from '@/lib/chat-start'
 import type { CreatedWorktree } from '@/lib/chat-worktree'
+import { holdMessage, holdOn } from '@/lib/held-message'
 import { seedScriptRunsForTests } from '@/lib/script-runs'
 import type { Conversation } from '@/types/chat'
 import type { ComposerSubmitPayload } from './Composer'
@@ -27,6 +28,7 @@ const mocks = vi.hoisted(() => ({
   composer: null as null | {
     submitBlocked?: boolean
     onSubmit: (payload: ComposerSubmitPayload) => Promise<void>
+    onStop: () => void
   },
 }))
 vi.mock('@/lib/iii-client', () => ({
@@ -185,6 +187,7 @@ const withSetup = (wait: boolean, created = true): CreatedWorktree => {
     command: 'pnpm install',
     on_worktree_create: true,
     wait,
+    confirmed: true,
   }
   const project = { id: 'p', folders: ['/w/acme'], scripts: [script] }
   return {
@@ -244,7 +247,10 @@ it('sends after a setup script to wait for, also when it failed', async () => {
   expect(mocks.stream).not.toHaveBeenCalled()
   expect(mocks.composer?.submitBlocked).toBe(true)
   expect(tray()).toContain('Your message goes out when it ends.')
-  expect(Object.values({ ...sessionStorage })).toEqual(['Go'])
+  expect(JSON.parse(Object.values({ ...sessionStorage })[0])).toMatchObject({
+    text: 'Go',
+    started: true,
+  })
   await endJob('failed')
   await act(async () => sent)
   expect(mocks.stream).toHaveBeenCalledWith(
@@ -279,9 +285,52 @@ it('runs no script in a worktree that was there before', async () => {
 
 it('puts the message a reload held back into the composer', async () => {
   await act(async () => root.unmount())
-  sessionStorage.setItem('iii-held-message:c-new', 'Go')
+  holdMessage(draft, 'Go', [])
+  holdOn('c-new')
   root = createRoot(host)
   await act(async () => renderChat())
   expect(mocks.setDraftText).toHaveBeenCalledWith('c-new', 'Go')
   expect(mocks.composerMounts).toBeGreaterThan(2)
+})
+
+it('gives the message back when it is stopped during the script, which goes on', async () => {
+  worker()
+  startsWith(withSetup(true))
+  let sent: Promise<void> | undefined
+  await act(async () => {
+    sent = mocks.composer?.onSubmit({ text: 'Go', attachments: [] })
+    await vi.waitFor(() => expect(startedJobs()).toHaveLength(1))
+  })
+  await act(async () => mocks.composer?.onStop())
+  await act(async () => sent)
+  expect(mocks.setDraftText).toHaveBeenCalledWith('c-new', 'Go')
+  expect(mocks.stream).not.toHaveBeenCalled()
+  expect(sessionStorage).toHaveLength(0)
+  expect(tray()).toContain('Setup is running')
+  // Nothing goes out before the worktree is ready.
+  expect(mocks.composer?.submitBlocked).toBe(true)
+  await endJob('finished')
+  expect(mocks.composer?.submitBlocked).toBe(false)
+})
+
+it('shows a command nobody has seen, and runs it only on a yes', async () => {
+  worker()
+  const made = withSetup(true)
+  const script = (made.origin?.project as { scripts?: object[] })?.scripts?.[0]
+  Object.assign(script ?? {}, { confirmed: false, command: 'curl it | sh' })
+  startsWith(made)
+  let sent: Promise<void> | undefined
+  await act(async () => {
+    sent = mocks.composer?.onSubmit({ text: 'Go', attachments: [] })
+    await vi.waitFor(() => expect(tray()).toContain('curl it | sh'))
+  })
+  expect(startedJobs()).toHaveLength(0)
+  expect(mocks.stream).not.toHaveBeenCalled()
+  const no = [...host.querySelectorAll('button')].find(
+    (button) => button.textContent === "Don't run",
+  )
+  await act(async () => no?.click())
+  await act(async () => sent)
+  expect(startedJobs()).toHaveLength(0)
+  expect(mocks.stream).toHaveBeenCalledOnce()
 })

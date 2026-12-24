@@ -165,7 +165,7 @@ import {
   refreshHarnessCatalog,
   useHarnessCatalog,
 } from '@/lib/harnesses'
-import { holdMessage, releaseMessage } from '@/lib/held-message'
+import { holdMessage, holdOn, releaseMessage } from '@/lib/held-message'
 import { getIiiClient } from '@/lib/iii-client'
 import {
   dismissLimit,
@@ -2674,6 +2674,19 @@ export function ChatView({
         onAppendMessage(conversationId, makeSystemNotice(pulledBackNotice(1)))
         return true
       }
+      // The rest of a send has the model of the harness it started in.
+      const movedOn = () => {
+        if (harnessSendRef.current.harness === harnessBefore) return false
+        restoreDraft(payload)
+        onAppendMessage(
+          conversationId,
+          makeSystemNotice(
+            'the chat moved to another harness, so nothing was sent.',
+            'warn',
+          ),
+        )
+        return true
+      }
       const optionsChange = optionChanges(conversationId, harnessBefore)
       if (optionsChange) {
         try {
@@ -2689,19 +2702,7 @@ export function ChatView({
           )
           return
         }
-        if (stopped()) return
-        // The rest of this send has the model of the harness it started in.
-        if (harnessSendRef.current.harness !== harnessBefore) {
-          restoreDraft(payload)
-          onAppendMessage(
-            conversationId,
-            makeSystemNotice(
-              'the chat moved to another harness, so nothing was sent.',
-              'warn',
-            ),
-          )
-          return
-        }
+        if (stopped() || movedOn()) return
       }
       // Only the session's first send carries the prompt selection and the
       // agent; the harness inherits them afterwards and refuses a repeated
@@ -2835,8 +2836,15 @@ export function ChatView({
           if (start?.folder) workingDirRef.current = start.folder
           if (start?.notice)
             onAppendMessage(conversationId, makeSystemNotice(start.notice))
-          // Stop came while the session was being created.
-          if (stopped()) return
+          holdOn(conversationId)
+          if (start?.worktree)
+            await Promise.race([
+              setUpWorktree(conversationId, start.worktree),
+              begun.stopped,
+            ])
+          // Stop came while the session was being created or set up. The
+          // script goes on: it has its own Stop.
+          if (stopped() || movedOn()) return
         }
       } finally {
         if (begun) {
@@ -2846,9 +2854,6 @@ export function ChatView({
       }
 
       const worktree = start?.worktree
-      if (worktree)
-        await setUpWorktree(conversationId, worktree, payload.text)
-
       let workingDirForSend = start?.folder ?? conversation.workingDir
       if (worktree) {
         // Just made, so nothing to check; and the check answers with the
@@ -5180,9 +5185,7 @@ export function ChatView({
               {workingDirEnabled ? (
                 <ScriptRuns
                   chatId={conversation.id}
-                  onHeldMessage={(text) =>
-                    restoreDraft({ text, attachments: [] })
-                  }
+                  onHeldMessage={restoreDraft}
                 />
               ) : null}
               <ChecklistStatus key={conversation.id} lists={checklists} />

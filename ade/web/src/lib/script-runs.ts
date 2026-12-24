@@ -12,7 +12,12 @@
 import { errText, isFunctionNotFound } from '@/lib/errors'
 import { getIiiClient } from '@/lib/iii-client'
 import { subscribeObserved } from '@/lib/observe-events'
-import type { ProjectScript, ScriptPlace } from '@/lib/project-scripts'
+import {
+  confirmScripts,
+  isConfirmed,
+  type ProjectScript,
+  type ScriptPlace,
+} from '@/lib/project-scripts'
 import {
   dismissedJobs,
   isForgotten,
@@ -30,6 +35,8 @@ const HANDLER = 'iii::console::project-script'
 const CHECK_AFTER_MS = 300
 
 export type ScriptRunState =
+  /** Nobody has said yes to its command, as it is now. Nothing runs. */
+  | 'asking'
   | 'running'
   | 'stopping'
   | 'finished'
@@ -44,6 +51,8 @@ export interface ScriptRun {
   scriptId: string
   name: string
   state: ScriptRunState
+  /** What it would run, while it asks. */
+  command?: string
   startedAtMs: number
   endedAtMs?: number
   durationMs?: number
@@ -66,6 +75,8 @@ interface Entry {
   known: boolean
   /** Its end was heard, and its output is being read. */
   settling: boolean
+  /** Starts the job of one that asks. */
+  allow?: () => void
   unfollow?: () => void
   ended: Promise<void>
   end: () => void
@@ -81,6 +92,11 @@ let checkTimer: ReturnType<typeof setTimeout> | null = null
 
 export function isRunning(run: ScriptRun): boolean {
   return run.state === 'running' || run.state === 'stopping'
+}
+
+/** It asks, or it runs: a message can wait for it. */
+export function isOpen(run: ScriptRun): boolean {
+  return run.state === 'asking' || isRunning(run)
 }
 
 export function subscribeScriptRuns(listener: () => void): () => void {
@@ -288,18 +304,20 @@ export interface StartedScript {
 }
 
 /**
- * Run a script for a chat. Never rejects: what goes wrong is the run's
- * `error`, on screen. Null when the script already runs for this chat.
+ * Run a script for a chat, or ask first when nobody has said yes to its
+ * command. Never rejects: what goes wrong is the run's `error`, on screen.
+ * Null when the script already runs or asks for this chat.
  */
 export function startScript(input: {
   chatId: string
+  projectId: string
   script: ProjectScript
   place: () => Promise<ScriptPlace>
   holds?: boolean
 }): StartedScript | null {
   const { chatId, script } = input
   const before = scriptRunsOf(chatId).filter((r) => r.scriptId === script.id)
-  if (before.some(isRunning)) return null
+  if (before.some(isOpen)) return null
   for (const { jobId } of before) {
     entries.get(jobId)?.unfollow?.()
     entries.delete(jobId)
@@ -313,8 +331,23 @@ export function startScript(input: {
     startedAtMs: Date.now(),
     holds: input.holds,
   })
+  const run = () => {
+    entry.started = start(entry, script.command, input.place)
+  }
+  if (isConfirmed(input.projectId, script)) run()
+  else {
+    entry.run = { ...entry.run, state: 'asking', command: script.command }
+    entry.allow = () => {
+      void confirmScripts(input.projectId, [script])
+      patch(entry, {
+        state: 'running',
+        command: undefined,
+        startedAtMs: Date.now(),
+      })
+      run()
+    }
+  }
   emit()
-  entry.started = start(entry, script.command, input.place)
   return { jobId: entry.run.jobId, ended: entry.ended }
 }
 
@@ -352,6 +385,18 @@ async function start(
   }
 }
 
+/** The person has seen the command and said yes. */
+export function allowScript(jobId: string): void {
+  const entry = entries.get(jobId)
+  if (entry?.run.state === 'asking') entry.allow?.()
+}
+
+/** The person said no: nothing ran, and nothing waits for it. */
+export function refuseScript(jobId: string): void {
+  const entry = entries.get(jobId)
+  if (entry?.run.state === 'asking') dropRun(entry)
+}
+
 export async function stopScript(jobId: string): Promise<void> {
   const entry = entries.get(jobId)
   if (entry?.run.state !== 'running') return
@@ -377,7 +422,7 @@ export async function stopScript(jobId: string): Promise<void> {
 /** Take an ended run off the screen, for good. */
 export function dismissScript(jobId: string): void {
   const entry = entries.get(jobId)
-  if (!entry || isRunning(entry.run)) return
+  if (!entry || isOpen(entry.run)) return
   entry.unfollow?.()
   entries.delete(jobId)
   emit()

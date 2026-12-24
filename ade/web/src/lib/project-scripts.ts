@@ -6,10 +6,10 @@
  * runs with the IDE worker's rights; it gets the project's folder and the
  * worktree's as environment variables, never as text inside the command.
  *
- * Only the record is ever run, and only a person can write it (agents are
- * denied `harness::projects::update`). A script found in a repository's file
- * is an offer: it is shown with its command and copied here on a yes. A
- * command that changes in the file is a new offer; the accepted one stays.
+ * Only the record is ever run, never a file in a repository, and only after a
+ * person has seen the command and said yes: by typing it into the dialog, or
+ * when the script is about to run. The harness keeps that answer for the
+ * command as it is (`confirmed` on each script); a changed one asks again.
  */
 import {
   type ChatProject,
@@ -17,11 +17,14 @@ import {
   normalizeFolder,
   projectOf,
 } from '@/lib/backend/projects'
+import { isFunctionNotFound } from '@/lib/errors'
 import { getIiiClient } from '@/lib/iii-client'
 import type { Conversation } from '@/types/chat'
 
 /** The harness's limits (`project_worktrees.rs`). */
 export const PROJECT_SCRIPTS_MAX = 50
+const CONFIRM_AGAIN_MS = 3_000
+const CONFIRM_SCRIPTS_FUNCTION_ID = 'harness::projects::confirm-scripts'
 export const SCRIPT_NAME_MAX = 60
 export const SCRIPT_COMMAND_MAX = 4096
 
@@ -44,6 +47,8 @@ export interface ProjectScript {
   on_worktree_create?: boolean
   /** With it: the new chat's first message goes out after the script. */
   wait?: boolean
+  /** A person said yes to this command: the harness's word, never sent. */
+  confirmed?: boolean
   /** What the dialog doesn't show (`icon`, `on_done`, later ones) is kept. */
   [field: string]: unknown
 }
@@ -58,6 +63,80 @@ export function parseProjectScripts(raw: unknown): ProjectScript[] {
       typeof script.name === 'string' &&
       typeof script.command === 'string',
   )
+}
+
+/** Said yes to on this page, for a list that was read before. */
+const confirmed = new Set<string>()
+const keyOf = (projectId: string, script: ScriptCommand) =>
+  JSON.stringify([projectId, script.id, ...termsOf(script)])
+
+type ScriptCommand = Pick<
+  ProjectScript,
+  'id' | 'command' | 'on_worktree_create' | 'on_done'
+>
+
+/** What a yes is about: the command, and when it runs by itself. */
+const termsOf = (script: ScriptCommand) => [
+  script.command,
+  script.on_worktree_create === true,
+  script.on_done === true,
+]
+
+export function isConfirmed(projectId: string, script: ProjectScript): boolean {
+  return script.confirmed === true || confirmed.has(keyOf(projectId, script))
+}
+
+/**
+ * The person said yes to these commands. A harness that cannot keep that is
+ * asked for nothing else: the next page asks the person again.
+ */
+export async function confirmScripts(
+  projectId: string,
+  scripts: readonly ScriptCommand[],
+): Promise<void> {
+  if (scripts.length === 0) return
+  for (const script of scripts) confirmed.add(keyOf(projectId, script))
+  const payload = {
+    project_id: projectId,
+    scripts: scripts.map(({ id, command, on_worktree_create, on_done }) => ({
+      id,
+      command,
+      ...(on_worktree_create ? { on_worktree_create } : {}),
+      ...(on_done ? { on_done } : {}),
+    })),
+  }
+  const send = async () => {
+    const client = await getIiiClient()
+    await client.call(CONFIRM_SCRIPTS_FUNCTION_ID, payload)
+  }
+  try {
+    await send()
+  } catch (err) {
+    if (isFunctionNotFound(err)) return
+    // Right after a reconnect the engine may not know yet that this is a page.
+    await new Promise((resolve) => setTimeout(resolve, CONFIRM_AGAIN_MS))
+    // Known here until the page goes, whatever comes of it.
+    await send().catch(() => undefined)
+  }
+}
+
+/**
+ * What the person said yes to by setting it in the dialog: a command they
+ * typed, and a time to run by itself they turned on. One that lost its time,
+ * also to another script, only keeps a yes it had.
+ */
+export function typedScripts(
+  before: readonly ProjectScript[],
+  sent: readonly ProjectScript[],
+): ProjectScript[] {
+  return sent.filter((script) => {
+    const was = before.find(({ id }) => id === script.id)
+    if (was?.command !== script.command) return true
+    const [, ...times] = termsOf(script)
+    const [, ...timesBefore] = termsOf(was)
+    const changed = times.filter((time, at) => time !== timesBefore[at])
+    return changed.includes(true) || (changed.length > 0 && was.confirmed)
+  })
 }
 
 export function newProjectScript(): ProjectScript {

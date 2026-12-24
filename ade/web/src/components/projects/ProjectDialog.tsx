@@ -45,10 +45,12 @@ import {
   sentProjectWorktree,
 } from '@/lib/chat-worktree'
 import {
+  confirmScripts,
   type ProjectScript,
   parseProjectScripts,
   projectScriptsError,
   sentProjectScripts,
+  typedScripts,
 } from '@/lib/project-scripts'
 import {
   type ProjectSkipPermissions,
@@ -439,6 +441,12 @@ export function ProjectDialog({
             }
           : undefined,
       })
+      // Typed here, so seen here: they run without another question.
+      if (worktrees)
+        void confirmScripts(
+          result.project.id,
+          typedScripts(parseProjectScripts(project?.scripts), sentScripts),
+        )
       onSaved?.(result.project, result.moved)
       onOpenChange(false)
     } catch (err) {

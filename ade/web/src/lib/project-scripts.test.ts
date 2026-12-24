@@ -2,10 +2,12 @@ import { beforeEach, expect, it, vi } from 'vitest'
 
 const git = vi.hoisted(() => ({ exit_code: 0, stdout: '' }))
 const calls = vi.hoisted(() => [] as unknown[])
+const refusals = vi.hoisted(() => [] as unknown[])
 vi.mock('@/lib/iii-client', () => ({
   getIiiClient: async () => ({
     call: async (id: string, payload: unknown) => {
       calls.push([id, payload])
+      if (refusals.length > 0) throw refusals.shift()
       return git
     },
   }),
@@ -13,10 +15,13 @@ vi.mock('@/lib/iii-client', () => ({
 
 import {
   chatScriptPlace,
+  confirmScripts,
+  isConfirmed,
   parseProjectScripts,
   projectOfChat,
   projectScriptsError,
   sentProjectScripts,
+  typedScripts,
   withSetupScript,
   worktreeScriptPlace,
 } from './project-scripts'
@@ -134,4 +139,53 @@ it('finds the project behind a linked folder', async () => {
     cwd: '/wt/web',
     env: { III_PROJECT_DIR: '/w/acme/web', III_WORKTREE_DIR: '/wt' },
   })
+})
+
+it('takes for typed what is new, or changed in its command or its time', () => {
+  const renamed = { ...check, name: 'Checks' }
+  const edited = { ...setup, command: 'pnpm install --offline' }
+  const added = { id: 'new', name: 'New', command: 'make' }
+  expect(typedScripts([setup, check], [edited, renamed, added])).toEqual([
+    edited,
+    added,
+  ])
+  const { on_done: _, ...button } = check
+  expect(typedScripts([button], [check])).toEqual([check])
+  // Nobody said yes to it by taking its time away.
+  expect(typedScripts([check], [button])).toEqual([])
+  expect(typedScripts([{ ...check, confirmed: true }], [button])).toEqual([
+    button,
+  ])
+})
+
+it('says yes to a command and to when it runs, for this page and the harness', async () => {
+  expect(isConfirmed('p', setup)).toBe(false)
+  await confirmScripts('p', [setup])
+  expect(isConfirmed('p', setup)).toBe(true)
+  expect(isConfirmed('p', { ...setup, name: 'Other' })).toBe(true)
+  expect(isConfirmed('p', { ...setup, command: 'x' })).toBe(false)
+  expect(isConfirmed('p', { ...setup, on_done: true })).toBe(false)
+  expect(isConfirmed('other', setup)).toBe(false)
+  expect(calls.at(-1)).toEqual([
+    'harness::projects::confirm-scripts',
+    {
+      project_id: 'p',
+      scripts: [
+        { id: 'setup', command: 'pnpm install', on_worktree_create: true },
+      ],
+    },
+  ])
+})
+
+it('sends a yes once more when it was refused, but not to an old harness', async () => {
+  vi.useFakeTimers()
+  refusals.push({ code: 'person_only', message: 'not yet' })
+  const sent = confirmScripts('again', [check])
+  await vi.advanceTimersByTimeAsync(5_000)
+  await sent
+  expect(calls).toHaveLength(2)
+  refusals.push({ code: 'function_not_found', message: 'not found' })
+  await confirmScripts('old', [check])
+  expect(calls).toHaveLength(3)
+  vi.useRealTimers()
 })

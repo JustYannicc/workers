@@ -8,6 +8,7 @@
  * Everything here is best effort: without storage only a reload in the middle
  * of the wait loses the message.
  */
+import { isChatStarting } from '@/lib/chat-start'
 import type { Attachment, Conversation } from '@/types/chat'
 
 const KEY = 'iii-starting-chat:'
@@ -56,6 +57,41 @@ export function holdMessage(
     ).catch(() => undefined)
 }
 
+/** The chat has its session now, which only waits for the setup script. */
+export function holdOn(chatId: string): void {
+  try {
+    const held = sessionStorage.getItem(KEY + chatId)
+    if (held)
+      sessionStorage.setItem(
+        KEY + chatId,
+        JSON.stringify({ ...JSON.parse(held), started: true }),
+      )
+  } catch {
+    // Without it only a reload in the middle of the wait loses the message.
+  }
+}
+
+/**
+ * The message a reload kept from going out, once, for a chat that has its
+ * session already; null when there is none.
+ */
+export async function takeHeldMessage(
+  chatId: string,
+): Promise<{ text: string; attachments: Attachment[] } | null> {
+  if (isChatStarting(chatId)) return null
+  let text: unknown
+  try {
+    const held = JSON.parse(sessionStorage.getItem(KEY + chatId) ?? 'null')
+    if (!held?.started) return null
+    text = held.text
+  } catch {
+    return null
+  }
+  const attachments = await heldFiles(chatId)
+  releaseMessage(chatId)
+  return typeof text === 'string' ? { text, attachments } : null
+}
+
 /** The message is sent, or back in the composer. */
 export function releaseMessage(chatId: string): void {
   try {
@@ -69,7 +105,8 @@ export function releaseMessage(chatId: string): void {
   )
 }
 
-/** What a reload interrupted, oldest first; empty in the ordinary case. */
+/** What a reload interrupted before it had a session, oldest first; empty in
+    the ordinary case. */
 export function heldMessages(): HeldMessage[] {
   try {
     return Object.keys(sessionStorage)
@@ -78,7 +115,7 @@ export function heldMessages(): HeldMessage[] {
         ...JSON.parse(sessionStorage.getItem(key) ?? '{}'),
         chatId: key.slice(KEY.length),
       }))
-      .filter((held) => typeof held.text === 'string')
+      .filter((held) => typeof held.text === 'string' && !held.started)
       .sort((a, b) => a.at - b.at)
       .map(({ chatId, text, choices }) => ({ chatId, text, choices }))
   } catch {

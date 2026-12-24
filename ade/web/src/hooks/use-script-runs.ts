@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useSyncExternalStore } from 'react'
 import {
-  isRunning,
+  isOpen,
   restoreScriptRuns,
   type ScriptRun,
   scriptRunsOf,
@@ -21,7 +21,5 @@ export function useRestoredScriptRuns(chatId: string): readonly ScriptRun[] {
 
 /** The chat's first message waits for a script: nothing overtakes it. */
 export function useScriptHolds(chatId: string): boolean {
-  return useScriptRuns(chatId).some(
-    (run) => run.holds === true && isRunning(run),
-  )
+  return useScriptRuns(chatId).some((run) => run.holds === true && isOpen(run))
 }

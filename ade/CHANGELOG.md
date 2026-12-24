@@ -27,7 +27,9 @@
 - **A project has scripts.** Its dialog edits them: a name, a command, and for one of them "Run in
   each new worktree". That one starts when a new chat gets its worktree. The agent starts right
   away, or after the script with "Wait for it before the agent starts"; a script that fails or
-  cannot start never keeps the message. Any script runs from the menu of the folder row in a chat's
+  cannot start never keeps the message. No command runs before you have seen it: one you typed in the
+  dialog is allowed, any other is shown above the composer with Run and Don't run, again when it
+  changes. Any script runs from the menu of the folder row in a chat's
   side panel, in the chat's folder. Above the composer the chat shows what runs, with Stop, how long
   it took, or the last lines of one that failed; after a reload the IDE worker is asked again. A
   command finds the project's own folder in `III_PROJECT_DIR` and the worktree's in

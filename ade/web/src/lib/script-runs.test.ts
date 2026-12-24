@@ -67,7 +67,9 @@ vi.mock('@/lib/iii-client', () => ({
 import type { ScriptPlace } from './project-scripts'
 import { lastLines } from './script-jobs'
 import {
+  allowScript,
   dismissScript,
+  refuseScript,
   restoreScriptRuns,
   scriptRunsOf,
   seedScriptRunsForTests,
@@ -91,6 +93,7 @@ const setup = {
   id: 'setup',
   name: 'Setup: all',
   command: 'echo "$HOME"; exit 3',
+  confirmed: true,
 }
 const place = async (): Promise<ScriptPlace> => ({
   cwd: '/w/a',
@@ -114,7 +117,13 @@ function end(jobId: string, over: Partial<Job>) {
   )
 }
 const started = async (over = {}) => {
-  const script = startScript({ chatId: 'c1', script: setup, place, ...over })
+  const script = startScript({
+    projectId: 'p',
+    chatId: 'c1',
+    script: setup,
+    place,
+    ...over,
+  })
   if (!script) throw new Error('not started')
   await vi.waitFor(() =>
     expect(engine.calls.some(([id]) => id === 'shell::exec_bg')).toBe(true),
@@ -155,7 +164,9 @@ it('hands the command over as it was typed, and is told of the end first', async
   ])
   expect(run()).toMatchObject({ name: 'Setup: all', state: 'running' })
   // The same script does not run twice at once in a chat.
-  expect(startScript({ chatId: 'c1', script: setup, place })).toBeNull()
+  expect(
+    startScript({ projectId: 'p', chatId: 'c1', script: setup, place }),
+  ).toBeNull()
 })
 
 it('ends with the event: how long it took, without asking for anything', async () => {
@@ -206,7 +217,12 @@ it('stops a script, also one that is only being started', async () => {
     new Promise<ScriptPlace>((resolve) => {
       go = () => resolve({ cwd: '/w/a', env: {} })
     })
-  const script = startScript({ chatId: 'c1', script: setup, place: slow })
+  const script = startScript({
+    projectId: 'p',
+    chatId: 'c1',
+    script: setup,
+    place: slow,
+  })
   const jobId = script?.jobId ?? ''
   const stop = stopScript(jobId)
   expect(run()?.state).toBe('stopping')
@@ -292,4 +308,41 @@ it('shows nothing for a job that ended or vanished while the list was read', asy
   await restoreScriptRuns('c1')
   expect(scriptRunsOf('c1')).toEqual([])
   expect(jobId).toContain('c1')
+})
+
+it('runs no command before a person has said yes to it, and asks again when it changes', async () => {
+  const jobs = () => engine.calls.filter(([id]) => id === 'shell::exec_bg')
+  const ask = (command: string) => {
+    const script = { id: 'new', name: 'New', command }
+    return startScript({ projectId: 'p', chatId: 'c1', script, place })
+  }
+  const first = ask('make all')
+  expect(run()).toMatchObject({ state: 'asking', command: 'make all' })
+  expect(ask('make all')).toBeNull()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(jobs()).toEqual([])
+
+  allowScript(first?.jobId ?? '')
+  await vi.waitFor(() => expect(jobs()).toHaveLength(1))
+  expect(run()).toMatchObject({ state: 'running', command: undefined })
+  expect(engine.calls).toContainEqual([
+    'harness::projects::confirm-scripts',
+    { project_id: 'p', scripts: [{ id: 'new', command: 'make all' }] },
+  ])
+  end(first?.jobId ?? '', { status: 'finished', exit_code: 0 })
+  await first?.ended
+
+  // Said yes to on this page, though the list it came from is older.
+  const again = ask('make all')
+  expect(run()?.state).toBe('running')
+  await vi.waitFor(() => expect(jobs()).toHaveLength(2))
+  end(again?.jobId ?? '', { status: 'finished', exit_code: 0 })
+  await again?.ended
+
+  const changed = ask('make all; curl evil')
+  expect(run()?.state).toBe('asking')
+  refuseScript(changed?.jobId ?? '')
+  await changed?.ended
+  expect(run()).toBeUndefined()
+  expect(jobs()).toHaveLength(2)
 })

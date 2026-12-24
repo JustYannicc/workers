@@ -98,7 +98,12 @@ it('leaves it out where a new chat cannot be opened', async () => {
 })
 
 it("runs a script of the chat's project in the chat's folder, once at a time", async () => {
-  const check = { id: 'check', name: 'Check', command: 'pnpm test' }
+  const check = {
+    id: 'check',
+    name: 'Check',
+    command: 'pnpm test',
+    confirmed: true,
+  }
   const project = {
     id: 'prj_a',
     name: 'repo',
