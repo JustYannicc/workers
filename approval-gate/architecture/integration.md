@@ -188,8 +188,9 @@ the gate hold/deny.
   Grants come from `approval::approve-always`: the console's "approve always"
   on a prompt, or any other caller outside an agent's turn that can reach it
   (and anything that can write the `approval_settings` state scope). A pending
-  record does not say why a call was held, so a console cannot single out an
-  `always_ask` prompt. `approval::clear-settings` drops a session's grants.
+  record says why a call was held only when the agent asked for a person
+  (`needs_human`, its own words: show it as text), so a console cannot single
+  out an `always_ask` prompt. `approval::clear-settings` drops a session's grants.
 
 ## What not to do
 

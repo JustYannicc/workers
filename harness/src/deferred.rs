@@ -128,6 +128,15 @@ pub async fn resolve(
             let Some(held_by) = checkpoint.held_by.clone() else {
                 return Ok(not_resolved());
             };
+            // The gate's release is the person's yes to this call: the hooks
+            // after it, and a later hold of the same call, need not ask again.
+            let needs_human = checkpoint
+                .needs_human
+                .clone()
+                .filter(|_| held_by != crate::hooks::APPROVAL_GATE_ID);
+            if let Some(cp) = record.calls.get_mut(&req.function_call_id) {
+                cp.needs_human.clone_from(&needs_human);
+            }
             let function_id = checkpoint.function_id.clone().unwrap_or_default();
             let namespace = crate::clients::engine::resolve_namespace(
                 &function_id,
@@ -201,7 +210,10 @@ pub async fn resolve(
                     &function_id,
                     &namespace,
                     &arguments,
-                    description.as_deref(),
+                    crate::hooks::runner::CallNotes {
+                        description: description.as_deref(),
+                        needs_human: needs_human.as_deref(),
+                    },
                     Some(&held_by),
                 )
                 .await
@@ -982,6 +994,7 @@ mod tests {
             held_by: held_by.map(str::to_string),
             held_arguments: None,
             reconciled: None,
+            needs_human: None,
             pending_timeout_ms: timeout_ms,
             pending_at: Some(pending_at),
             namespace: None,

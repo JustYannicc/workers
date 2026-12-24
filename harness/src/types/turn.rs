@@ -466,6 +466,11 @@ pub struct CallCheckpoint {
     /// still notes them on the result and its origin.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reconciled: Option<Vec<crate::reconcile::Change>>,
+    /// Why the agent wants a person to allow this call, until approval-gate
+    /// releases it: a hold of another hook is nobody's yes, so the hooks
+    /// after it still see it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub needs_human: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pending_timeout_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1174,6 +1179,7 @@ pub(crate) mod tests {
             held_by: None,
             held_arguments: None,
             reconciled: None,
+            needs_human: None,
             pending_timeout_ms: None,
             pending_at: None,
             namespace: None,
