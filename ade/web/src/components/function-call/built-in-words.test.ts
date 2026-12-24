@@ -163,6 +163,21 @@ describe('web::fetch, beyond a page', () => {
     ).toEqual({ title: 'Send a DELETE to api.example.com/users/5' })
   })
 
+  it.each([
+    ['waits for approval', { pendingApproval: true, output: undefined }],
+    [
+      'was refused',
+      {
+        output: { error: { details: { status: 'denied', denied_by: 'user' } } },
+      },
+    ],
+    ['failed', { output: { error: 'no' } }],
+    ['still runs', { running: true, output: undefined }],
+  ])('links no address of a call that %s', (_, extra) => {
+    const url = 'https://example.com/a?confirm=1'
+    expect(fetched({ url }, {}, extra)?.link).toBeUndefined()
+  })
+
   it("a server's error is one", () => {
     expect(
       fetched(

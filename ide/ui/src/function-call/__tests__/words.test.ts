@@ -157,6 +157,47 @@ describe('background commands', () => {
     })
   })
 
+  it.each([
+    [
+      'the engine call failed',
+      { status: 'failed', stderr: 'engine error: no such sandbox' },
+      { subtitle: 'It failed: engine error: no such sandbox', failed: true },
+    ],
+    [
+      'a signal ended it',
+      { status: 'failed', stderr: '' },
+      { subtitle: 'It failed: killed', failed: true },
+    ],
+    [
+      'it ran into the time limit',
+      {
+        status: 'killed',
+        stderr:
+          'step 1\nbackground job exceeded the host hard cap of 500ms and was killed',
+      },
+      {
+        subtitle:
+          'background job exceeded the host hard cap of 500ms and was killed',
+        failed: true,
+      },
+    ],
+    [
+      'a sandbox ran out of time',
+      { status: 'killed', stderr: 'engine error: Handler { code: "S200" }' },
+      { subtitle: 'It ran out of time', failed: true },
+    ],
+    [
+      'somebody ended it',
+      { status: 'killed', stderr: 'listening on 3000' },
+      { subtitle: 'It was ended before it was done' },
+    ],
+  ])('says how a job without an exit code ended: %s', (_, more, end) => {
+    const job = { exit_code: null, stdout: '', ...more }
+    expect(
+      words('shell::status', { job_id: 'j' }, { output: ok({ job }) }),
+    ).toEqual({ title: 'Checked a background command', ...end })
+  })
+
   it('does not claim to have ended what was not running', () => {
     expect(
       words(
@@ -168,6 +209,44 @@ describe('background commands', () => {
       title: 'Found no background command to end',
       subtitle: 'already finished',
     })
+  })
+})
+
+describe('a command with its arguments apart', () => {
+  it.each<[string, string[], string]>([
+    ['sh', ['-c', "API_KEY='hunter2' make"], "sh -c 'API_KEY=••• make'"],
+    ['bash', ['-lc', 'API_KEY="hunter2 x" make'], "bash -lc 'API_KEY=••• make'"],
+    [
+      'sh',
+      ['-c', "curl -u 'me:hunter2' x.dev"],
+      "sh -c 'curl -u '\\''me:•••'\\'' x.dev'",
+    ],
+    ['deploy', ['--token', 'hunter2 x', 'now'], 'deploy --token ••• now'],
+    ['deploy', ["--token=hunter2 x'y"], "deploy '--token=•••'"],
+    ['env', ["API_KEY=hunter2 x'y", 'make'], "env 'API_KEY=•••' make"],
+    ['curl', ['-u', "me:hunter2 x'y", 'x.dev'], "curl -u 'me:•••' x.dev"],
+    ['sudo', ['curl', '--user=me:hunter2'], "sudo curl '--user=me:•••'"],
+    [
+      '/usr/bin/curl',
+      ['-H', "Authorization: Bearer hunter2 x'y"],
+      "/usr/bin/curl -H 'Authorization: •••'",
+    ],
+    ['git', ['clone', 'https://me:hunter2@x.dev/a'], "git clone 'https://•••@x.dev/a'"],
+    ['git', ['clone', "https://me:hunter2x'y@x.dev/a"], "git clone 'https://•••@x.dev/a'"],
+    ['docker', ['run', '-u', '1000:1000', 'site'], 'docker run -u 1000:1000 site'],
+    ['pull', ['--no-token', 'main'], 'pull --no-token main'],
+    ['deploy', ['--token', '--dry-run'], 'deploy --token --dry-run'],
+  ])('%s %j', (command, args, shown) => {
+    const title = words('shell::exec', { command, args }, { output: ended(0) })?.title
+    expect(title).not.toMatch(/hunter2|x'y/)
+    expect(title).toBe(`Ran ${shown}`)
+  })
+
+  it('shows no start of a secret where a long command is cut', () => {
+    const args = ['-c', `${'a'.repeat(980)} API_KEY='hunter2${'x'.repeat(40)}'`]
+    expect(
+      words('shell::exec', { command: 'sh', args }, { output: ended(0) })?.title,
+    ).not.toContain('hunter')
   })
 })
 
