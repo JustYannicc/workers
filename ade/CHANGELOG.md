@@ -28,6 +28,9 @@
   state. One opens its page; several open their list. Resting on the row names the pull requests,
   and Customize in Settings moves or hides both badges. One-line rows show the issues only. An
   engine that keeps no links shows none.
+- **A chat's row can show the branch it works on.** Resting on the row names it, and Customize in
+  Settings puts it on the row itself, where it is hidden at first. It is the branch of the chat's
+  folder as the harness keeps it (`git` in the session's metadata); an older harness shows none.
 - **The Console proves it changes secrets for the person.** The `/ws` proxy adds the `secrets`
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before
@@ -98,6 +101,8 @@
 
 ### Fixed
 
+- **A chat let go right after it was dragged stays where it was dropped.** Without a last move of the
+  pointer it went back to its old place.
 - **A pinned chat stays in the list, however old it is.** Pinned was built from the sessions the list
   had read, so a pinned chat left it once 200 newer ones were there.
 - **The chat list goes on past the newest 200 sessions.** It ended there, sub-agents and side chats
