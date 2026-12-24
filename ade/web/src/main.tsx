@@ -16,10 +16,9 @@ import { ConsoleDateTime } from '@/hooks/use-console-date-time'
 import {
   normalizeLegacyControlPlaneHash,
   replaceHash,
-  shellForHash,
 } from '@/hooks/use-hash-route'
+import { bootShell, leavesShell } from '@/lib/app-shell'
 import { sideChatsLeftByClosedTabs } from '@/lib/chat-aside'
-import { chatWindowSession } from '@/lib/chat-window-identity'
 import { buildConsoleApi } from '@/lib/console-api'
 import { installRandomUUIDPolyfill } from '@/lib/crypto-polyfill'
 import { getIiiClient } from '@/lib/iii-client'
@@ -28,7 +27,6 @@ import { registerServiceWorker } from '@/lib/register-service-worker'
 import { reloadOnStaleChunk } from '@/lib/reload-on-stale-chunk'
 import { initTelemetry } from '@/lib/telemetry'
 import { setUiAssetsStatus } from '@/lib/ui-slots'
-import { deepLinkScreen } from '@/lib/workspace-tabs'
 import { App } from './App'
 import './index.css'
 import { Standalone } from './Standalone'
@@ -106,11 +104,7 @@ if (!root) throw new Error('missing #root container')
 // the overlay in place).
 const migratedHash = normalizeLegacyControlPlaneHash(window.location.hash)
 if (migratedHash) replaceHash(migratedHash)
-const chatWindow = chatWindowSession()
-const shell =
-  chatWindow === null
-    ? (shellForHash(window.location.hash) ?? 'app')
-    : `chat:${chatWindow}`
+const shell = bootShell(window.location.hash)
 window.addEventListener('hashchange', () => {
   let hash = window.location.hash
   const migrated = normalizeLegacyControlPlaneHash(hash)
@@ -118,11 +112,7 @@ window.addEventListener('hashchange', () => {
     replaceHash(migrated)
     hash = migrated
   }
-  // A deep link in a chat's window is a command, not a new address: App opens
-  // the screen, in the main window if there is one.
-  if (chatWindow !== null && deepLinkScreen(hash) !== null) return
-  const now = shellForHash(hash)
-  if (now !== null && now !== shell) window.location.reload()
+  if (leavesShell(shell, hash)) window.location.reload()
 })
 const Root = shell === 'standalone' ? Standalone : App
 
