@@ -1,6 +1,6 @@
 # iii's tools in every harness
 
-Status: contract, draft 7. Nothing here is built yet.
+Status: contract, draft 8. Nothing here is built yet.
 
 An agent that iii starts (Claude Code, Codex, any ACP agent) gets iii's
 functions as MCP tools, tied to its chat. Its calls pass the same function
@@ -44,13 +44,19 @@ lowercase hex.
 
 | Function | Input | Answer |
 |---|---|---|
-| `harness::chat-key::register` | `session_id`, `digest` | `{ ok }`. Only for the connection that registers `<namespace>::harness::turn` of that chat's harness, checked by the engine's caller id as in `harness::ask::relay` |
+| `harness::chat-key::register` | `session_id`, `digest` | `{ ok, gated }`. `gated` says that the approval gate is bound; see below. Only for the connection that registers `<namespace>::harness::turn` of that chat's harness, checked by the engine's caller id as in `harness::ask::relay` |
 | `harness::chat-key::revoke` | `session_id` | `{ ok }`. The same caller |
 | `harness::chat-key::check` | `digest` | `{ session_id, harness, turn_id }`, `turn_id` null between turns. An unknown, replaced or revoked digest is always the same `chat_key.refused` |
 | `harness::tools::search` | proof, `query`, `limit?` | ids and descriptions this chat may call. An empty `query` answers the names of the MCP servers in `mcp-client` that this chat may use, for the endpoint's instructions |
 | `harness::tools::describe` | proof, `function_ids` | their contracts |
 | `harness::tools::call` | proof, `function_id`, `namespace?`, `arguments`, `description`, `call_id`, `wait_ms?` | see below |
 | `harness::tools::result` | proof, `call_id`, `wait_ms?` | the same answer, for a call that was still waiting |
+
+**`gated`** lets an adapter spare the person a second question: when it is true,
+the agent's own permission prompt for these tools may be switched off. The
+harness remembers it with the key, and refuses every call of such a key while no
+gate is bound. A key registered without a gate says `gated: false`, and then the
+agent goes on asking.
 
 **The proof** is one of two. A call that has both is refused, and so is one that
 has neither.
@@ -91,6 +97,9 @@ a key, and it records no payloads.
 
 - `mcp-server::chat::endpoint {}` answers `{ url }`. Not registered, or an error:
   start the agent without the tools, as before.
+- **The address stays the same over a restart,** because a running agent keeps the
+  one it was started with. A port that is taken is an error in the log, not a
+  reason to move silently.
 - It turns iii's content blocks into MCP's. Images differ: iii says `mime`, MCP
   `mimeType`.
 - The client sends `Authorization: Bearer <key>` on every request. Every request
