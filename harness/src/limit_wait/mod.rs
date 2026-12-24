@@ -187,6 +187,8 @@ struct Ended {
     model: Option<String>,
     account: Option<String>,
     can_carry_on: bool,
+    /// It got real work done before it ended ([`decide::WORKED_MS`]).
+    worked: bool,
     how: How,
 }
 

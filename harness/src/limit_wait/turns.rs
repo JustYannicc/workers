@@ -68,6 +68,7 @@ pub(crate) async fn turn_ended(deps: &Deps, record: &TurnRecord) {
             model: Some(record.options.model.clone()),
             account: record.account.as_ref().map(|account| account.id.clone()),
             can_carry_on: true,
+            worked: false,
             how: how(record.status, stopped, record.failure.as_ref(), false),
         },
         record.created_at,
@@ -121,6 +122,7 @@ pub(crate) async fn foreign_turn_ended(deps: &Deps, record: &ExtTurnRecord, noti
             model: record.model.clone(),
             account: record.account.as_ref().map(|account| account.id.clone()),
             can_carry_on: record.retry,
+            worked: false,
             how,
         },
         record.started_at,
@@ -210,12 +212,19 @@ async fn settle(deps: &Deps, mut ended: Ended, since: i64) {
     if !matches!(ended.how, How::Limit(_)) && !deps.limit_waits.has(&session_id) {
         return;
     }
+    let now = AgentMessage::now_ms();
     let passing = matches!(ended.how, How::Unreached | How::Unclear);
-    if passing && wrote(deps, &ended, since).await {
-        ended.how = How::Over;
+    let known = deps.limit_waits.has(&session_id);
+    let long = known && now - since >= decide::WORKED_MS;
+    let met_again = matches!(ended.how, How::Limit(_)) && long;
+    if (passing || met_again) && wrote(deps, &ended, since).await {
+        if passing {
+            ended.how = How::Over;
+        } else {
+            ended.worked = true;
+        }
     }
     let carry_on = deps.cfg().await.limits.carry_on;
-    let now = AgentMessage::now_ms();
     let settled = store::update(deps, &session_id, |wait| {
         Ok(decide::next(wait, &ended, carry_on, now))
     })

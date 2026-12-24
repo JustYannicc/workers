@@ -185,6 +185,16 @@ async fn a_worker_that_is_away_is_no_try() {
     assert_eq!(stack.record("s1").await.status, TurnStatus::Running);
 }
 
+/// The agent wrote something in `turn`.
+fn reply(stack: &Stack, turn: &str) {
+    let reply = json!({ "entry_id": "e_reply", "origin": { "turn_id": turn },
+        "message": { "role": "assistant", "stop_reason": "end", "model": "m",
+            "provider": "p", "timestamp": AgentMessage::now_ms(),
+            "content": [{ "type": "text", "text": "Half of it" }] } });
+    let mut data = stack.data.lock().unwrap();
+    data.messages.entry("s1".into()).or_default().push(reply);
+}
+
 // Prevents: an answer that works for an hour, breaks, and is run again every
 // minute for a day.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -198,12 +208,7 @@ async fn a_try_that_wrote_something_and_broke_is_not_run_again() {
         round(&stack).await;
         let turn = stack.record("s1").await.turn_id;
         if wrote {
-            let reply = json!({ "entry_id": "e_reply", "origin": { "turn_id": turn },
-                "message": { "role": "assistant", "stop_reason": "end", "model": "m",
-                    "provider": "p", "timestamp": AgentMessage::now_ms(),
-                    "content": [{ "type": "text", "text": "Half of it" }] } });
-            let mut data = stack.data.lock().unwrap();
-            data.messages.entry("s1".into()).or_default().push(reply);
+            reply(&stack, &turn);
         }
         end(&stack, "s1", &turn, broke.clone()).await;
         // Without a word of it, nobody can say whether it got through: a try.
@@ -211,6 +216,31 @@ async fn a_try_that_wrote_something_and_broke_is_not_run_again() {
         let step = wait.map(|wait| (wait.state, wait.step));
         let expected = (!wrote).then_some((WaitState::Waiting, Some(0)));
         assert_eq!(step, expected, "wrote: {wrote}");
+    }
+}
+
+// Prevents: a chat that works for days from limit to limit given up on as if
+// every one of them had been a refused try.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn work_between_two_limits_starts_the_count_over() {
+    for (minutes, wrote, refused) in [(16, true, 0), (16, false, 1), (1, true, 1)] {
+        let stack = agent().await;
+        hit(&stack).await;
+        came(&stack, "s1", 0).await;
+        round(&stack).await;
+        let running = stack.record("s1").await;
+        let mut long = running.clone();
+        long.started_at -= minutes * 60_000;
+        let swapped = swap_record(&stack.deps, Some(&running), Some(&long)).await;
+        assert!(swapped.unwrap());
+        if wrote {
+            reply(&stack, &running.turn_id);
+        }
+        let resets = AgentMessage::now_ms() + HOUR;
+        end(&stack, "s1", &running.turn_id, at_limit(resets)).await;
+        let wait = stored(&stack, "s1").await.unwrap();
+        assert_eq!(wait.shown.state, WaitState::Waiting);
+        assert_eq!(wait.refused, refused, "{minutes} minutes, wrote: {wrote}");
     }
 }
 

@@ -1989,18 +1989,21 @@ can_carry_on }`; `harness::limits::on-changed` carries it on every change.
 A time the provider names (`resets_at_ms`) counts from two minutes ahead. With
 none, or refused at it, the chat tries after 2, 5 and 15 minutes (`step` 0, 1,
 2) and then gives up; a new time named meanwhile counts instead, up to 20
-refusals in a row. A person's own try (`harness::retry`, a message) starts at
-once and uses up none of these: refused, a waiting chat waits on, and one that
-did not wait does not start to. A turn the harness started that wrote nothing
-and failed for a passing reason (no connection, a worker that is away) is no
-try: it looks again every minute. One that wrote something and then failed is a
-failure of its own, and ends the wait. When another harness's agent took the
-turn, wrote nothing and calls the failure passing, nobody can say whether it got
-through (an expired sign-in looks the same): that uses up a `step`, and after the
-last one the failure stands. It also looks again, and does not start, while the chat is
-archived or a question, a permission or a held call is open. It stops waiting
-when the chat would go on with another account by then, picked for the chat, its
-project or as the default.
+refusals in a row. A turn that wrote something and ran 15 minutes or more
+before it met the limit is no refusal: that limit is a new one, and the setting
+decides again whether the chat waits for it. A person's own try
+(`harness::retry`, a message) starts at once and uses up none of these:
+refused, a waiting chat waits on, and one that did not wait does not start to.
+A turn the harness started that wrote nothing and failed for a passing reason
+(no connection, a worker that is away) is no try: it looks again every minute.
+One that wrote something and then failed is a failure of its own, and ends the
+wait. When another harness's agent took the turn, wrote nothing and calls the
+failure passing, nobody can say whether it got through (an expired sign-in
+looks the same): that uses up a `step`, and after the last one the failure
+stands. It also looks again, and does not start, while the chat is archived or
+a question, a permission or a held call is open. It stops waiting when the chat
+would go on with another account by then, picked for the chat, its project or
+as the default.
 
 The clock on the wall counts, at least once a minute, so a time that passed
 while the computer slept or the harness was down is noticed. Several chats due

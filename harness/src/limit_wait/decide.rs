@@ -16,6 +16,10 @@ const MAX_LATE_MS: i64 = 24 * 60 * MINUTE_MS;
 /// Tries refused in a row before the chat gives up, whatever times the
 /// provider goes on naming.
 const MAX_REFUSED: u32 = 20;
+/// A turn that ran this long and wrote something was no refused try: the limit
+/// it ends at is a new one. As long as the last step: were it shorter, a chat
+/// that gets a line out each time would go round without ever giving up.
+pub(super) const WORKED_MS: i64 = STEPS_MS[2];
 /// How soon it looks again at what could not start, and how often at the clock.
 pub(super) const LOOK_AGAIN_MS: i64 = MINUTE_MS;
 
@@ -29,8 +33,8 @@ pub(super) fn next(
 ) -> Option<Wait> {
     match &ended.how {
         How::Limit(limit) => Some(match previous {
-            Some(wait) => refused(wait.clone(), ended, limit, now),
-            None => first_hit(ended, limit, carry_on, now),
+            Some(wait) if !ended.worked => refused(wait.clone(), ended, limit, now),
+            _ => first_hit(ended, limit, carry_on, now),
         }),
         How::Unreached => unreached(previous?.clone(), ended, now),
         How::Unclear => unclear(previous?.clone(), ended, now),

@@ -21,6 +21,7 @@ fn ended(how: How) -> Ended {
         model: Some("m".into()),
         account: Some("work".into()),
         can_carry_on: true,
+        worked: false,
         how,
     }
 }
@@ -128,6 +129,26 @@ fn it_gives_up_after_twenty_refusals_whatever_times_are_named() {
     }
     wait = again(&tried_by(wait, Trier::Harness), at, NOW);
     assert_eq!(wait.shown.state, WaitState::GaveUp);
+}
+
+/// Work between two limits is what waiting is for: nothing counts on.
+#[test]
+fn a_limit_after_real_work_is_a_new_one() {
+    let mut wait = tried_by(waiting(None), Trier::Harness);
+    wait.refused = MAX_REFUSED;
+    wait.shown.step = Some(2);
+    wait.shown.by = AskedBy::Person;
+    let mut turn = ended(at_limit(None));
+    turn.worked = true;
+    let anew = next(Some(&wait), &turn, true, NOW).unwrap();
+    let first = (WaitState::Waiting, Some(NOW + STEPS_MS[0]), Some(0));
+    assert_eq!(stands(&anew), first);
+    assert_eq!((anew.refused, anew.shown.since_ms), (0, NOW));
+    assert_eq!(anew.shown.by, AskedBy::Setting);
+    // What the person asked for was the limit before: this one is up to the
+    // setting again.
+    let off = next(Some(&wait), &turn, false, NOW).unwrap();
+    assert_eq!(off.shown.state, WaitState::Off);
 }
 
 #[test]
