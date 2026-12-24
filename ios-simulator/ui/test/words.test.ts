@@ -90,6 +90,15 @@ describe('ios-simulator rows', () => {
     )
   })
 
+  it('a page links only once the simulator opened it', () => {
+    const input = { udid, url: 'https://example.com/a' }
+    const declined = { output: { error: { details: { status: 'denied', denied_by: 'user' } } } }
+    const running = { running: true, output: undefined }
+    for (const extra of [waiting, declined, running, failed('no')]) {
+      assert.equal(words('open-url', input, 0, extra)?.link, undefined)
+    }
+  })
+
   it('a failure does not repeat an address or a key', () => {
     const url = 'https://example.com/a?t=SECRET'
     assert.deepEqual(words('open-url', { udid, url }, 0, failed(`simctl openurl ${url} failed`)), {
