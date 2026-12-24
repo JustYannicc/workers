@@ -8,6 +8,7 @@ fn agent(name: &str, model: Option<(&str, Option<&str>)>, account: Option<&str>)
             name: name.map(str::to_string),
         }),
         account: account.map(str::to_string),
+        profile: None,
     }
 }
 
@@ -115,6 +116,31 @@ fn ended_approvals_are_said_in_every_state() {
             format!("{plain} What you had always allowed Codex in this chat has ended.")
         );
     }
+}
+
+// Prevents: a person who expects the new agent to follow what only iii's does.
+#[test]
+fn what_stays_behind_is_named_until_the_end() {
+    let mut old = agent("iii", None, None);
+    old.profile = Some("Reviewer".into());
+    let mut details = planned("iii", "acp-two", old, "Two");
+    let kinds = |kinds: &[&str]| kinds.iter().map(|kind| kind.to_string()).collect();
+    details.left_behind = kinds(&["profile", "instructions", "hooks", "some_new_kind"]);
+    let staying = "Not taken along from iii: the profile Reviewer, the instructions and the hooks.";
+    assert_eq!(
+        sentence(&details, Next::Again),
+        format!("Handing over from iii to Two. {staying}")
+    );
+    details.state = State::Done;
+    assert_eq!(
+        sentence(&details, Next::Never),
+        format!("Handed over from iii to Two. {staying}")
+    );
+    details.left_behind = kinds(&["hooks"]);
+    assert!(sentence(&details, Next::Never).ends_with(" Not taken along from iii: the hooks."));
+    details.state = State::Failed;
+    details.reason = Some("Two is signed out.".into());
+    assert!(!sentence(&details, Next::Never).contains("Not taken along"));
 }
 
 #[test]

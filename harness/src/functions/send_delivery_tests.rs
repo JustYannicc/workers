@@ -5947,6 +5947,24 @@ async fn a_send_on_its_way_leaves_a_moved_chats_metadata_alone() {
     assert!(!data.calls.iter().any(wrote), "{:?}", data.calls);
 }
 
+/// Prevents: a `/compact` on its way that starts iii's compaction, and writes
+/// its rows, in a chat that went to another agent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_compaction_on_its_way_starts_nothing_in_a_chat_that_has_moved() {
+    let stack = Stack::new().await;
+    stack.reset("s", TurnStatus::Completed).await;
+    // The last call before it starts: whether the command is there already.
+    let moves = |data: &mut Data| data.harness = json!("acp-two");
+    stack.data.lock().unwrap().meanwhile = Some(("session::get-message", Box::new(moves)));
+    let error = handle(&stack.deps, request("s", "/compact", Some("k"), None))
+        .await
+        .unwrap_err();
+    assert!(stack.data.lock().unwrap().meanwhile.is_none());
+    assert_eq!(error.rejected_code().as_deref(), Some("harness_mismatch"));
+    assert!(stack.appended_nothing("s"));
+    assert!(!stack.deps.compactions.is_running("s"));
+}
+
 /// Prevents: a message that joined the queue of iii's turn and stays there for
 /// good, or runs as an iii turn, once the chat went to another agent.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

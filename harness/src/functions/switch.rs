@@ -18,16 +18,17 @@ use crate::deps::Deps;
 use crate::discovery::FunctionsSnapshot;
 use crate::error::HarnessError;
 use crate::functions::harnesses::{
-    HarnessEntry, HarnessState, III, RELEASE_SUFFIX, describe_all, find_described, namespace_of,
-    registered, session_harness, turn_registered,
+    HarnessEntry, HarnessState, III, RELEASE_SUFFIX, describe_all, find_described, iii_entry,
+    namespace_of, registered, session_harness, turn_registered,
 };
+use crate::functions::switch_iii;
 use crate::handover;
 use crate::standing_approvals::{self, Standing};
 use crate::types::message::AgentMessage;
 use crate::types::turn::TurnStatus;
 
 pub const SWITCH_ID: &str = "harness::switch";
-pub const SWITCH_DESC: &str = "Internal control-plane: move a started chat to another harness between turns, { session_id, harness, anyway? } -> { session_id, from, to }. Only between agent-worker harnesses that advertise switch_from / switch_to. The old agent's worker releases the chat (<namespace>::harness::release, 15 s), its turn record is dropped, session::set-harness stores the new harness and clears model, thinking_level, speed and account_in_use, and a harness_switch entry in the transcript says from whom to whom, and once the new agent has read the earlier part, that it is done and how much it got. Refused with target_unavailable, target_cannot_switch, or switch_refused and a reason; every refusal but release_failed comes before anything changes, and after release_failed the chat is still on the old harness. A release_failed with worker_gone: true can be repeated with anyway: true, which moves the chat without its old worker.";
+pub const SWITCH_DESC: &str = "Internal control-plane: move a started chat to another harness between turns, { session_id, harness, anyway? } -> { session_id, from, to }. Only from a harness that advertises switch_from (iii's own loop too) to an agent worker's that advertises switch_to. The old agent's worker releases the chat (<namespace>::harness::release, 15 s), its turn record is dropped, session::set-harness stores the new harness and clears model, thinking_level, speed and account_in_use, and a harness_switch entry in the transcript says from whom to whom, and once the new agent has read the earlier part, that it is done and how much it got. Refused with target_unavailable, target_cannot_switch, or switch_refused and a reason; every refusal but release_failed comes before anything changes, and after release_failed the chat is still on the old harness. A release_failed with worker_gone: true can be repeated with anyway: true, which moves the chat without its old worker.";
 
 const RELEASE_TIMEOUT_MS: u64 = 15_000;
 /// The per-chat model settings the ADE writes, and the account the old
@@ -75,18 +76,26 @@ fn target_error(code: &str, message: String, session_id: &str, to: &str) -> Harn
     HarnessError::rejected(code, message, json!({ "session_id": session_id, "to": to }))
 }
 
+/// The chat, the harness it runs in and the one it goes to.
+pub(super) type Ids<'a> = (&'a str, &'a str, &'a str);
+
 /// `more` names what `reason` alone does not say, one key and its value.
-fn refused(
+pub(super) fn refused(
     reason: &str,
     message: String,
     more: Option<(&str, Value)>,
-    (session_id, from, to): (&str, &str, &str),
+    (session_id, from, to): Ids<'_>,
 ) -> HarnessError {
     let mut extra = json!({ "reason": reason, "session_id": session_id, "from": from, "to": to });
     if let Some((key, value)) = more {
         extra[key] = value;
     }
     HarnessError::rejected("switch_refused", message, extra)
+}
+
+/// A chat no switch moves; `why` says what it is.
+pub(super) fn not_switchable(why: &str, message: String, ids: Ids<'_>) -> HarnessError {
+    refused("not_switchable", message, Some(("why", json!(why))), ids)
 }
 
 /// Whether the call failed because nobody registers the function any more.
@@ -253,7 +262,12 @@ pub async fn handle(deps: &Deps, req: SwitchRequest) -> Result<SwitchResponse, H
         .ok_or_else(|| HarnessError::InvalidRequest(format!("session `{id}` does not exist")))?;
     let raw = stored.harness.as_deref().filter(|h| !h.is_empty());
     let from = session_harness(raw, Some(&stored.metadata));
-    let source = own_entry(&from, &described);
+    let iii = from == III;
+    let source = if iii {
+        Some(iii_entry())
+    } else {
+        own_entry(&from, &described)
+    };
     let last_turn = super::ext_turn::get_record(deps, id).await?;
     // An agent nobody describes any more still has the name its last turn ran
     // under.
@@ -264,9 +278,7 @@ pub async fn handle(deps: &Deps, req: SwitchRequest) -> Result<SwitchResponse, H
     };
     let ids = (id, from.as_str(), to);
     let refuse = |reason: &str, message: String| refused(reason, message, None, ids);
-    let not_switchable = |why: &str, message: String| {
-        refused("not_switchable", message, Some(("why", json!(why))), ids)
-    };
+    let not_switchable = |why: &str, message: String| not_switchable(why, message, ids);
 
     if raw == Some(to) {
         return Err(refuse(
@@ -274,15 +286,7 @@ pub async fn handle(deps: &Deps, req: SwitchRequest) -> Result<SwitchResponse, H
             format!("This chat already runs in {to_name}."),
         ));
     }
-    if matches!(raw, None | Some(III)) && from == III {
-        return Err(not_switchable(
-            "iii",
-            format!(
-                "This chat runs in iii, which can't switch harness yet. Start a new chat in {to_name} instead."
-            ),
-        ));
-    }
-    if raw.is_none() {
+    if raw.is_none() && !iii {
         return Err(not_switchable(
             "old_version",
             format!(
@@ -351,6 +355,13 @@ pub async fn handle(deps: &Deps, req: SwitchRequest) -> Result<SwitchResponse, H
             ids,
         ));
     }
+    // The claim is held to the end: no compaction of iii's starts in between.
+    let (last_iii_turn, _claim) = if iii {
+        let (turn, claim) = switch_iii::last_turn(deps, &stored.metadata, to_name, ids).await?;
+        (turn, Some(claim))
+    } else {
+        (None, None)
+    };
     let running = last_turn
         .as_ref()
         .is_some_and(|record| record.status == TurnStatus::Running);
@@ -443,6 +454,15 @@ pub async fn handle(deps: &Deps, req: SwitchRequest) -> Result<SwitchResponse, H
             "session-manager does not register session::set-harness; update it to switch a chat's harness".into(),
         ));
     }
+    // A step of iii's loop holds it to its very end, past the turn's last
+    // record. Kept until the chat has moved, so no step writes in between.
+    let activity = deps.turn_activity.try_guard(id);
+    if activity.is_none() {
+        return Err(refuse(
+            "agent_busy",
+            format!("{from_name} is still finishing its last turn. Try again in a moment."),
+        ));
+    }
     // Asked before anything is let go: a chat whose approvals cannot end stays.
     if let Err(standing) = standing_approvals::check(deps, id).await {
         let (reason, message) = match standing {
@@ -470,8 +490,14 @@ pub async fn handle(deps: &Deps, req: SwitchRequest) -> Result<SwitchResponse, H
         };
         return Err(refuse(reason, message));
     }
-    let old_agent = handover::old_agent(deps, from_name, last_turn.as_ref(), &stored.metadata);
+    let mut old_agent = handover::old_agent(deps, from_name, last_turn.as_ref(), &stored.metadata);
+    if iii {
+        old_agent = switch_iii::old_agent(old_agent, last_iii_turn.as_ref());
+    }
     let mut planned = handover::planned(&from, to, old_agent, to_name);
+    if iii {
+        planned.left_behind = switch_iii::left_behind(deps, id, last_iii_turn.as_ref()).await;
+    }
     let release = format!("{from}{RELEASE_SUFFIX}");
     let worker_gone = || {
         let message = format!(
@@ -481,7 +507,13 @@ pub async fn handle(deps: &Deps, req: SwitchRequest) -> Result<SwitchResponse, H
         refused("release_failed", message, more, ids)
     };
     let worker = last_turn.as_ref().map(|turn| turn.worker.as_str());
-    let releases = match old_worker(&snapshot, &from, worker) {
+    let old_worker = if iii {
+        // This one: the chat's turn was looked at above.
+        OldWorker::Left
+    } else {
+        old_worker(&snapshot, &from, worker)
+    };
+    let releases = match old_worker {
         OldWorker::Asked => match call_release(deps, &release, id).await {
             Ok(Released::Released) => true,
             Ok(Released::Busy(reason)) if reason == "subagent" => {
@@ -601,6 +633,7 @@ pub async fn handle(deps: &Deps, req: SwitchRequest) -> Result<SwitchResponse, H
             )));
         }
     }
+    switch_iii::forget(deps, id, last_iii_turn.as_ref()).await;
     handover::moved(deps, id, replaced, ended.any).await;
 
     Ok(SwitchResponse {

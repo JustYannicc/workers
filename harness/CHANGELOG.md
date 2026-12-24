@@ -4,6 +4,14 @@
 
 ### Added
 
+- **A chat of iii's own agent can go on with another agent.** `harness::switch`
+  moves it to a harness that takes chats over, under the same conditions as
+  between two other agents. Its messages, calls with their results and answered
+  cards go along; the chat's line says what stays with iii: its profile,
+  own instructions, chosen skills and its own hooks. A chat with a limit of its
+  own on what it may call, or on its tokens or cost, stays, as that limit holds
+  in iii alone. A message that was still on its way when the chat moved is
+  refused as a whole (`harness_mismatch`), and can be sent again.
 - **A chat that moves to another agent says how that went.** The
   `harness_switch` entry of `harness::switch` names both agents with their
   model, and the account where there are several. It says "handing over" until

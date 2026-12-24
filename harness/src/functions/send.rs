@@ -755,7 +755,7 @@ async fn start_compaction(
     // The command row is written only for a compaction that starts. One
     // already running answers `busy` under the command's id instead, so the
     // sender's optimistic row becomes that notice.
-    match deps.compactions.begin(&session_id, &compaction_id) {
+    match crate::compaction::claim(deps, &session_id, &compaction_id).await? {
         Some(running) => {
             let written = session
                 .append_custom(
@@ -2253,7 +2253,7 @@ pub(crate) async fn deliver(
 /// lock, and `harness::switch` may have moved the chat meanwhile. Asked again
 /// under that lock, which a move holds to its end: iii starts no turn, and
 /// writes no message, in a chat another harness runs.
-async fn refuse_moved(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
+pub(crate) async fn refuse_moved(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
     let stored = deps.session().await.stored(session_id).await?;
     let harness = stored.as_ref().and_then(|stored| stored.harness.as_deref());
     super::harnesses::refuse_iii_turn(session_id, harness)
@@ -3033,6 +3033,22 @@ fn apply_default_filesystem_root(
 /// was held. `session::fork` copies it with the rest, so a copy stays held
 /// whatever becomes of the conversation it was made from.
 const HELD_TO_FOLDER: &str = "held_to_folder";
+
+/// Whether the session is held to its folder, by its last turn (`turn`) or, with
+/// none yet, as a copy of one that was.
+pub(crate) async fn is_held(
+    deps: &Deps,
+    session_id: &str,
+    turn: Option<&TurnRecord>,
+) -> Result<bool, HarnessError> {
+    match turn {
+        Some(turn) => Ok(turn.options.keeps_to_folder()),
+        None => {
+            let cfg = deps.cfg().await;
+            Ok(hold_of_a_copy(deps, &cfg, session_id).await?.is_some())
+        }
+    }
+}
 
 /// What holds a session with no turn yet, which is what a copy is: it has the
 /// words of a conversation and would otherwise start with whatever its message
