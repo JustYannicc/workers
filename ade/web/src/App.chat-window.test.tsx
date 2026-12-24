@@ -1,0 +1,201 @@
+// @vitest-environment jsdom
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { App } from '@/App'
+import { TooltipProvider } from '@/components/shadcn/tooltip'
+import {
+  chatWindowSession,
+  setChatWindowSessionForTests,
+} from '@/lib/chat-window-identity'
+import { ChatWindows } from '@/lib/chat-windows'
+import { useConversationsCtx } from '@/lib/conversations-context'
+import { getIiiClient } from '@/lib/iii-client'
+import { requestScreenOpen } from '@/lib/panel-context'
+
+// The app around one chat, with the pages and the engine left out.
+vi.mock('@/lib/iii-client', async (original) => ({
+  ...(await original<typeof import('@/lib/iii-client')>()),
+  getIiiClient: vi.fn(),
+}))
+vi.mock('@/hooks/use-tab-limit', () => ({ useTabLimit: () => 5 }))
+vi.mock('@/lib/telemetry', () => ({ trackScreens: vi.fn() }))
+vi.mock('@/components/chat/ChatPanel', () => ({
+  ChatPanel: ({
+    conversationId,
+    onRequestClose,
+  }: {
+    conversationId?: string
+    onRequestClose?: () => void
+  }) => {
+    const { openConversation, openConversationInPanel } = useConversationsCtx()
+    return (
+      <div data-chat={conversationId ?? 'list'} data-closes={!!onRequestClose}>
+        <button type="button" onClick={() => openConversation('other')}>
+          link
+        </button>
+        <button type="button" onClick={() => openConversationInPanel('side')}>
+          side chat
+        </button>
+      </div>
+    )
+  },
+}))
+vi.mock('@/components/EmailPrompt', () => ({
+  EmailPrompt: () => <div data-email-prompt="" />,
+}))
+vi.mock('@/components/onboarding/OnboardingWizard', () => ({
+  OnboardingWizardHost: () => <div data-onboarding="" />,
+}))
+vi.mock('@/components/PaletteHost', () => ({ PaletteHost: () => null }))
+vi.mock('@/components/engine/EngineHost', async (original) => ({
+  ...(await original<typeof import('@/components/engine/EngineHost')>()),
+  EngineHost: () => null,
+}))
+vi.mock('@/components/EngineDisconnectOverlay', () => ({
+  EngineDisconnectOverlay: () => null,
+}))
+vi.mock('@/components/ConnectionNotice', () => ({
+  ConnectionNotice: () => null,
+}))
+vi.mock('@/pages/Configuration', () => ({ Configuration: () => null }))
+vi.mock('@/pages/TracesV2', () => ({
+  TracesV2: () => <div data-traces="" />,
+}))
+vi.mock('@/pages/Workers', () => ({
+  Workers: () => <div data-workers="" />,
+}))
+
+const call = vi.fn()
+let host: HTMLElement
+let root: Root
+
+async function boot(hash: string) {
+  window.history.replaceState(null, '', `/${hash}`)
+  setChatWindowSessionForTests(undefined)
+  await act(async () =>
+    root.render(
+      <QueryClientProvider client={new QueryClient()}>
+        <TooltipProvider>
+          <App />
+        </TooltipProvider>
+      </QueryClientProvider>,
+    ),
+  )
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 20)))
+}
+const chats = () =>
+  [...host.querySelectorAll<HTMLElement>('[data-chat]')].map(
+    (node) => node.dataset.chat,
+  )
+const layoutCalls = () =>
+  call.mock.calls.filter(([fn]) => String(fn).startsWith('ade::workspace::'))
+const press = (label: string) =>
+  act(async () => {
+    const found = [...host.querySelectorAll('button')].find(
+      (candidate) => candidate.textContent === label,
+    )
+    found?.click()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  })
+
+beforeEach(() => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.stubGlobal('matchMedia', (query: string) =>
+    Object.assign(new EventTarget(), {
+      matches: query.includes('prefers-reduced-motion'),
+    }),
+  )
+  HTMLElement.prototype.scrollTo = vi.fn()
+  localStorage.clear()
+  sessionStorage.clear()
+  call.mockReset().mockImplementation(async (fn: string) =>
+    fn === 'ade::workspace::get'
+      ? {
+          value: {
+            tabs: [{ id: 't', columns: 2, screens: ['chat', 'traces'] }],
+            activeTabId: 't',
+          },
+        }
+      : {},
+  )
+  vi.mocked(getIiiClient).mockResolvedValue({
+    call,
+    on: () => () => {},
+    observe: () => () => {},
+    addConnectionStateListener: () => () => {},
+    browserId: 'b',
+  } as never)
+  host = document.body.appendChild(document.createElement('div'))
+  root = createRoot(host)
+})
+afterEach(async () => {
+  await act(async () => root.unmount())
+  host.remove()
+  setChatWindowSessionForTests(null)
+  window.history.replaceState(null, '', '/')
+  window.name = ''
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+})
+
+describe("the app in a chat's own window", () => {
+  it('is the chat alone, and leaves the shared layout alone', async () => {
+    await boot('#/chat/s%2F1')
+    expect(chatWindowSession()).toBe('s/1')
+    expect(chats()).toEqual(['s/1'])
+    // Nothing else to close it by than the window itself.
+    expect(host.querySelector<HTMLElement>('[data-chat]')?.dataset.closes).toBe(
+      'false',
+    )
+    for (const gone of [
+      'header',
+      '[data-traces]',
+      '[data-email-prompt]',
+      '[data-onboarding]',
+    ])
+      expect(host.querySelector(gone)).toBeNull()
+    expect(layoutCalls()).toEqual([])
+  })
+
+  it('opens a side chat and a page beside it, still in this window', async () => {
+    await boot('#/chat/s_1')
+    await press('side chat')
+    expect(chats()).toEqual(['s_1', 'side'])
+    await act(async () => {
+      requestScreenOpen({ screen: 'traces' } as never)
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    })
+    expect(host.querySelector('[data-traces]')).not.toBeNull()
+    expect(chats()).toContain('s_1')
+    expect(layoutCalls()).toEqual([])
+  })
+
+  it('sends a link to another chat, a deep link and a page to the main window', async () => {
+    const goTo = vi.spyOn(ChatWindows.prototype, 'goTo').mockResolvedValue()
+    await boot('#/chat/s_1')
+    await press('link')
+    expect(goTo).toHaveBeenLastCalledWith({ kind: 'chat', id: 'other' })
+    expect(chats()).toEqual(['s_1'])
+    await act(async () => {
+      window.location.hash = '#/workers'
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    })
+    expect(goTo).toHaveBeenLastCalledWith({
+      kind: 'screen',
+      screen: 'workers',
+      search: undefined,
+    })
+    expect(window.location.hash).toBe('#/chat/s_1')
+  })
+})
+
+it('a main window has its header and the shared layout, as before', async () => {
+  await boot('')
+  expect(chats()).toEqual(['list'])
+  expect(host.querySelector('[data-traces]')).not.toBeNull()
+  expect(host.querySelector('header')).not.toBeNull()
+  expect(host.querySelector('[data-onboarding]')).not.toBeNull()
+  expect(layoutCalls().map(([fn]) => fn)).toContain('ade::workspace::get')
+})

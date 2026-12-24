@@ -1,4 +1,5 @@
 import {
+  AppWindow,
   Info,
   PanelRight,
   PanelRightClose,
@@ -128,6 +129,7 @@ import {
 } from '@/lib/chat-aside'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
 import { handoffMessage, summarizeForHandoff } from '@/lib/chat-handoff'
+import { useChatWindowEntry } from '@/lib/chat-windows-context'
 import { ACCOUNT_ROW_LABEL, globalRefusal } from '@/lib/claude-accounts-words'
 import { claimDraftSend, requestComposerFocus } from '@/lib/composer-insert'
 import {
@@ -546,6 +548,7 @@ export function ChatView({
   asideSide = 'right',
 }: ChatViewProps) {
   const readOnly = conversation.sessionMetadata?.read_only === true
+  const windowEntry = useChatWindowEntry(side ? null : conversation)
   // Beside the title in the header: read-only, or a non-default agent.
   const headerAside = readOnly
     ? 'Read-only'
@@ -4752,6 +4755,21 @@ export function ChatView({
  neutral-900 edge on its bottom and sides. */
           className={cn(headerPad, 'dark:bg-panel dark:border-x dark:border-b')}
           onClose={onRequestClose}
+          menu={
+            windowEntry
+              ? [
+                  {
+                    id: 'chat-window',
+                    label: windowEntry.label,
+                    icon: <AppWindow aria-hidden />,
+                    disabled: windowEntry.disabled,
+                    // The row's end, where a key would be, says why it is off.
+                    shortcut: windowEntry.hint,
+                    onSelect: windowEntry.run,
+                  },
+                ]
+              : undefined
+          }
           actions={
             readOnly ? undefined : (
               <div className="flex items-center gap-1.5 font-sans text-sm">

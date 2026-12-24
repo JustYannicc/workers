@@ -20,6 +20,14 @@
 
 ### Added
 
+- **A chat in its own browser window.** "Open in its own window" is in a chat row's menu, the chat's
+  header menu and the command palette. The window has the chat without the chat list, at an address
+  of its own (`#/chat/<session id>`) that survives a reload and works as a bookmark; files,
+  terminals and side chats open beside the chat there and never touch the shared workspace layout.
+  Meanwhile the main window shows "This chat is in its own window" with **Bring back here** and
+  **Show window**. What was typed and attached but not sent goes along in both directions. Links to
+  other chats, a new chat and pages open in the main window, or in this one when there is no main
+  window. It opens at 1080 × 800 or the last size used. Not offered on a phone.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
