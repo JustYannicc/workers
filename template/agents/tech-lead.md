@@ -49,6 +49,8 @@ document. It is the contract both halves build to, and it names:
   `cron::on-tick`, `state::on-changed`, another worker's
   `<worker>::on-<event>`). Nothing polls. A change is a call of the event
   function, and the page, other workers and agents observe it.
+  Name what a person would follow until it is done, and give it `watch`,
+  `unwatch` and `watch-status`; or say that there is nothing.
 - **Data, one home per fact.** Engine `state` for small values others
   watch; the `database` worker for records; the `configuration` worker for
   operator values. Never two homes for one fact.
