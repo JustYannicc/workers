@@ -5,18 +5,26 @@ use super::*;
 use std::{collections::VecDeque, sync::Mutex as StdMutex};
 
 #[derive(Clone, Debug)]
-struct Call {
-    function: String,
-    payload: Value,
+pub(super) struct Call {
+    pub function: String,
+    pub payload: Value,
     namespace: Option<String>,
-    metadata: Option<Value>,
+    pub metadata: Option<Value>,
 }
 #[derive(Default)]
 pub(super) struct MockBus {
     calls: StdMutex<Vec<Call>>,
     replies: StdMutex<VecDeque<(&'static str, Result<Value>)>>,
+    /// Every call is answered with null instead of the next reply.
+    agrees: bool,
 }
 impl MockBus {
+    pub(super) fn agreeing() -> Self {
+        Self {
+            agrees: true,
+            ..Default::default()
+        }
+    }
     fn reply(&self, function: &'static str, reply: Result<Value>) {
         self.replies.lock().unwrap().push_back((function, reply));
     }
@@ -33,6 +41,9 @@ impl MockBus {
             namespace: namespace.map(str::to_owned),
             metadata,
         });
+        if self.agrees {
+            return Ok(Value::Null);
+        }
         let (expected, reply) = self
             .replies
             .lock()
@@ -42,7 +53,7 @@ impl MockBus {
         assert_eq!(function, expected);
         reply
     }
-    fn calls(&self) -> Vec<Call> {
+    pub(super) fn calls(&self) -> Vec<Call> {
         self.calls.lock().unwrap().clone()
     }
 }

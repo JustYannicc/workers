@@ -88,6 +88,19 @@ pub fn finish_if_needed(w: &mut Watch) -> bool {
     done
 }
 
+/// The state of the pull request as an event: the last one when it is over.
+pub fn state_event(w: &mut Watch) -> PrEvent {
+    let final_event = finish_if_needed(w);
+    let kind = if w.snapshot.merged {
+        "merged"
+    } else if final_event {
+        "closed"
+    } else {
+        "snapshot"
+    };
+    make_event(w, Category::Pr, kind, "snapshot", 0, final_event)
+}
+
 pub fn normalize(w: &mut Watch, inbox: &Inbox, current: Snapshot) -> Option<PrEvent> {
     let cat = category(&inbox.event)?;
     w.snapshot = current;
@@ -286,12 +299,13 @@ pub fn persist_event(data: &mut Data, event: PrEvent, source: &str) {
     );
 }
 
+/// Answers the event's final id.
 pub fn persist_event_with_policy(
     data: &mut Data,
     mut event: PrEvent,
     source: &str,
     policy: &super::notifications::NotificationPolicy,
-) {
+) -> String {
     event.event_id = hex::encode(Sha256::digest(format!("{}:{source}", event.event_id)));
     let now = chrono::Utc::now().timestamp_millis();
     data.event_history
@@ -310,4 +324,5 @@ pub fn persist_event_with_policy(
             now,
         );
     }
+    event.event_id
 }

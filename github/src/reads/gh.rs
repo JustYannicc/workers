@@ -74,7 +74,8 @@ pub(crate) struct Answer {
     /// What was kept from it: `data` has a null in that place.
     pub problems: Vec<Problem>,
     /// The same for one of several repositories asked for by name (the fields
-    /// `r0`, `r1`…), by its place: one of them may not be there at all.
+    /// `r0`, `r1`…), by its place: one of them, or what was asked of it, may
+    /// not be there at all.
     pub missing: Vec<(usize, Problem)>,
 }
 
@@ -137,7 +138,7 @@ pub(crate) fn read_answer(mut body: Value) -> Result<Answer, Error> {
             matches!(code, "not_found" | "missing_scope" | "saml" | "forbidden")
                 && body["data"]
                     .get(format!("r{n}"))
-                    .is_some_and(Value::is_null)
+                    .is_some_and(|field| field.is_null() || code == "not_found")
         }) {
             missing.push((n, problem()));
             continue;
@@ -466,6 +467,21 @@ mod tests {
         assert_eq!(answer.data["viewer"]["login"], "ana");
         let codes: Vec<_> = answer.problems.iter().map(|p| p.code.as_str()).collect();
         assert_eq!(codes, ["missing_scope", "saml"]);
+    }
+
+    #[test]
+    fn one_thing_that_is_gone_does_not_take_the_others_along() {
+        let answer = read_answer(json!({
+            "data": { "r0": { "pullRequest": null }, "r1": { "pullRequest": { "number": 2 } } },
+            "errors": [{ "type": "NOT_FOUND", "path": ["r0", "pullRequest"], "message": "Could not resolve to a PullRequest" }]
+        }))
+        .unwrap();
+        assert_eq!(answer.missing.len(), 1);
+        assert_eq!(
+            (answer.missing[0].0, answer.missing[0].1.code.as_str()),
+            (0, "not_found")
+        );
+        assert_eq!(answer.data["r1"]["pullRequest"]["number"], 2);
     }
 
     #[test]

@@ -52,9 +52,11 @@ impl Service {
         let _guard = self.operations.lock().await;
         let spec = req.validate()?;
         let max_days = self.cell.read().await.webhooks.max_watch_days;
-        self.store()?.change(|d| {
+        let polls = self.polls();
+        let new = self.store()?.change(|d| {
             if let Some(w) = d.watches.get_mut(&spec.watch_id) {
-                if w.spec != spec {
+                // The same thing again is the watch that runs, as it was started.
+                if (&w.spec.repo, w.spec.number) != (&spec.repo, spec.number) {
                     return Err(Failure::Conflict);
                 }
                 // Re-watching resumes a stopped watch (for example one stopped
@@ -63,9 +65,11 @@ impl Service {
                     w.status = WatchState::Preparing;
                     w.error = None;
                     w.orphaned_at = None;
-                    ensure_repo(d, &spec.repo);
+                    if !polls {
+                        ensure_repo(d, &spec.repo);
+                    }
                 }
-                return Ok(());
+                return Ok(false);
             }
             let now = Utc::now();
             if spec.expires_at <= now
@@ -75,7 +79,9 @@ impl Service {
                     "expires_at must be in the future and at most {max_days} days away (webhooks.max_watch_days; never above 30, the tunnel lease limit)"
                 )));
             }
-            ensure_repo(d, &spec.repo);
+            if !polls {
+                ensure_repo(d, &spec.repo);
+            }
             d.watches.insert(
                 spec.watch_id.clone(),
                 Watch {
@@ -86,10 +92,14 @@ impl Service {
                     error: None,
                     seen: Default::default(),
                     orphaned_at: None,
+                    progress: Default::default(),
                 },
             );
-            Ok(())
+            Ok(true)
         })?;
+        if polls {
+            return self.start_polling(&spec.watch_id, new).await;
+        }
         if self
             .store()?
             .read()?
@@ -573,17 +583,8 @@ impl Service {
                 WatchState::Preparing
             };
             w.error = None;
-            let final_event = normalize::finish_if_needed(w);
-            if changed || final_event {
-                let kind = if w.snapshot.merged {
-                    "merged"
-                } else if final_event {
-                    "closed"
-                } else {
-                    "snapshot"
-                };
-                let event =
-                    normalize::make_event(w, Category::Pr, kind, "snapshot", 0, final_event);
+            let event = normalize::state_event(w);
+            if changed || event.final_event {
                 normalize::persist_event_with_policy(d, event, source, &policy);
             }
             Ok(())
@@ -646,6 +647,11 @@ impl Service {
         self.status(id)
     }
     pub(super) async fn cleanup(&self) -> Result<()> {
+        // Hooks and leases from before webhooks were turned off wait until they
+        // are on again: without them there may be no tunnel to ask.
+        if self.polls() {
+            return Ok(());
+        }
         let data = self.store()?.read()?;
         let mut first_error = None;
         for (repo, hook) in &data.repos {
@@ -829,7 +835,8 @@ impl Service {
         self.drop_subscribers(&stale).await
     }
     /// Maintenance only expires deadlines and drains/retries pending local work.
-    /// It NEVER reads a PR or lists GitHub deliveries on an interval.
+    /// It NEVER reads a PR or lists GitHub deliveries on an interval: without
+    /// webhooks, `Service::poll` does the looking.
     pub(super) async fn maintain(&self) -> Result<OperationResponse> {
         let _guard = self.operations.lock().await;
         self.maintain_locked().await
@@ -885,13 +892,26 @@ impl Service {
         repo: Option<&str>,
         retry_blocked: bool,
     ) -> Result<OperationResponse> {
-        let _guard = self.operations.lock().await;
         if let Some(repo) = repo {
             validate_repo(repo)?;
         }
+        if self.polls() {
+            return self.recover_polling(retry_blocked).await;
+        }
+        let _guard = self.operations.lock().await;
         self.store()?.change(|d| {
             d.publications.clear();
             d.last_error = None;
+            // A watch from before webhooks were enabled has no hook yet.
+            let hookless: Vec<_> = d
+                .watches
+                .values()
+                .filter(|w| w.live() && !d.repos.contains_key(&w.spec.repo))
+                .map(|w| w.spec.repo.clone())
+                .collect();
+            for name in hookless {
+                ensure_repo(d, &name);
+            }
             for (name, h) in &mut d.repos {
                 if repo.is_some_and(|r| !r.eq_ignore_ascii_case(name))
                     || (!retry_blocked && h.cleanup_blocked_http_status.is_some())
