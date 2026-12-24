@@ -168,6 +168,19 @@ pub struct AccessRequest {
     pub too_wide: bool,
 }
 
+impl AccessRequest {
+    /// Whether both ask for the same. The record of an older gate does not say
+    /// whether the folder is too wide.
+    pub fn same_ask(&self, other: &Self) -> bool {
+        (&self.requested_root, &self.attempted_path, &self.error_code)
+            == (
+                &other.requested_root,
+                &other.attempted_path,
+                &other.error_code,
+            )
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Pending inbox
 // ---------------------------------------------------------------------------

@@ -272,6 +272,11 @@
 
 ### Fixed
 
+- **A granted folder no longer closes the others where there is no limit.**
+  With an empty `fs.host_roots` and the boundary `configured_roots` (no
+  approval-gate, or the harness's `filesystem_boundary` set so), one folder a
+  person had allowed became the only one `shell::fs::*` and an explicit
+  `shell::exec` `cwd` could use.
 - **A folder that is slow to open no longer takes the worker down.**
   `shell::workspace::roots`, `shell::workspace::validate` and
   `shell::workspace::list` read the disk on the thread that keeps the engine

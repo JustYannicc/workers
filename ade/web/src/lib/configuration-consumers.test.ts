@@ -65,6 +65,13 @@ describe('namespace-scoped configuration consumers', () => {
     })
   })
 
+  it('tells IDE settings it cannot read from a list that is empty', async () => {
+    call.mockRejectedValue(new Error('function_not_found'))
+    expect(await getShellHostRoots()).toBeNull()
+    call.mockResolvedValue({ id: 'custom-ide', value: { fs: {} } })
+    expect(await getShellHostRoots()).toEqual([])
+  })
+
   it('permission edits preserve sibling settings and use a single resolved ID', async () => {
     const existing = {
       default_mode: 'manual',

@@ -885,9 +885,9 @@ mod tests {
     fn a_grant_does_not_close_the_other_folders_to_a_command_without_a_limit() {
         let dirs: Vec<_> = (0..3).map(|_| tempfile::tempdir().unwrap()).collect();
         let path = |n: usize| dirs[n].path().to_str().unwrap();
-        for cwd in 0..3 {
+        for dir in &dirs {
             let out = build_overrides(
-                Some(path(cwd)),
+                dir.path().to_str(),
                 None,
                 Some(path(0)),
                 Some(&[path(1).to_owned()]),
@@ -895,7 +895,7 @@ mod tests {
                 &ShellConfig::seed_default(),
             )
             .unwrap();
-            assert_eq!(out.cwd, Some(dirs[cwd].path().canonicalize().unwrap()));
+            assert_eq!(out.cwd, Some(dir.path().canonicalize().unwrap()));
         }
     }
 

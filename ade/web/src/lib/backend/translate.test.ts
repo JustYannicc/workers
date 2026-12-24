@@ -74,6 +74,27 @@ describe('translateTurnSource — approvals', () => {
     ])
   })
 
+  it('says when a folder is too wide to allow in every chat', () => {
+    for (const too_wide of [true, undefined]) {
+      const [call] = translateTurnSource({
+        kind: 'approval-created',
+        record: pendingRecord({
+          kind: 'filesystem_access',
+          access_request: {
+            requested_root: '/Users/ada',
+            attempted_path: '/Users/ada/a.txt',
+            error_code: 'S215',
+            too_wide,
+          },
+        }),
+      })
+      const { filesystemAccess } = call as {
+        filesystemAccess: { tooWide?: boolean }
+      }
+      expect(filesystemAccess.tooWide).toBe(too_wide)
+    }
+  })
+
   it('maps a filesystem_access record to fcall-start carrying filesystemAccess', () => {
     const event: TurnSourceEvent = {
       kind: 'approval-created',

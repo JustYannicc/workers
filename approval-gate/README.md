@@ -409,7 +409,8 @@ called it `grant_scope` for a while, which works too). A field
 | `session` | `harness::filesystem::grant` first (durable for the rest of the session), THEN release with no `extra_roots` — the harness stamps the grant on every subsequent call itself. Falls back to `once`-style `extra_roots` if the grant call fails, so the user's click still works. |
 | `always` | Same as `session`, but for every session: `harness::filesystem::grant` with `every_session: true`. The harness keeps the folder until the person takes it back in the chat's folder access dialog. A harness that does not know `every_session` keeps it for this session only, with a warning in the log. |
 
-A disk's root, the home folder and what lies above it are never allowed
+A disk's root, a home folder and what lies above it (`/`, `/Users/<name>`,
+`/home/<name>`, `/Volumes/<disk>`, `/mnt/<disk>` and the like) are never allowed
 always: the record says `access_request.too_wide`, a surface does not offer it,
 and `always` holds for the session only.
 

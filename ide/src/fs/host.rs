@@ -502,12 +502,23 @@ fn path_is_non_accessible(
     false
 }
 
+/// The folders the protected globs are matched from: the scope's own, or the
+/// host roots, and every granted one.
 fn access_roots(
     host_roots_canon: &[PathBuf],
     scope_root_canon: Option<&Path>,
     scope_grants_canon: &[PathBuf],
 ) -> Vec<PathBuf> {
-    effective_roots(host_roots_canon, scope_root_canon, scope_grants_canon)
+    let mut roots = match scope_root_canon {
+        Some(base) => vec![base.to_path_buf()],
+        None => host_roots_canon.to_vec(),
+    };
+    for extra in scope_grants_canon {
+        if !roots.contains(extra) {
+            roots.push(extra.clone());
+        }
+    }
+    roots
 }
 
 /// The folders a call may use. Empty means no limit, so a grant is left out
@@ -520,22 +531,7 @@ fn effective_roots(
     if scope_root_canon.is_none() && host_roots_canon.is_empty() {
         return Vec::new();
     }
-    let mut roots = if let Some(base) = scope_root_canon {
-        vec![base.to_path_buf()]
-    } else {
-        host_roots_canon.to_vec()
-    };
-    if let Some(base) = scope_root_canon
-        && !roots.iter().any(|r| r == base)
-    {
-        roots.push(base.to_path_buf());
-    }
-    for extra in scope_grants_canon {
-        if !roots.iter().any(|r| r == extra) {
-            roots.push(extra.clone());
-        }
-    }
-    roots
+    access_roots(host_roots_canon, scope_root_canon, scope_grants_canon)
 }
 
 /// Comma-separated display of the jail roots, for S215 messages.

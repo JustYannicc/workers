@@ -127,7 +127,10 @@ async fn evaluate(deps: &Deps, input: &HookInput, hint: AccessRequest) -> HookOu
     // at the re-ask cap the watch stands down with the record gone.
     match held {
         Ok(Some(existing))
-            if existing.access_request.as_ref() == Some(&hint)
+            if existing
+                .access_request
+                .as_ref()
+                .is_some_and(|held| held.same_ask(&hint))
                 && (call.namespace.is_none() || existing.namespace == call.namespace)
                 && (call.implicit_namespace.is_none()
                     || existing.implicit_namespace == call.implicit_namespace) =>

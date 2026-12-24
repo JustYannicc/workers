@@ -30,24 +30,39 @@ struct RawFilesystemAccessRequest {
     error_code: Option<String>,
 }
 
-/// Where a system puts its disks, and how far below their roots lie.
-const DISKS: [(&str, usize); 4] = [
+/// Where a system keeps disks and home folders, and how far below they lie.
+/// Home folders by name as well: the gate can run as another user than `ide`,
+/// in a container or on another machine.
+const WIDE: [(&str, usize); 9] = [
     ("/Volumes", 1),
     ("/mnt", 1),
     ("/media", 2),
     ("/run/media", 2),
+    ("/Users", 1),
+    ("/home", 1),
+    ("/var/home", 1),
+    ("/mnt/c/Users", 1),
+    ("/root", 0),
 ];
 
-/// Whether `folder` holds nearly everything: a disk's root, `home` or a folder
-/// above it.
+/// Whether `folder` holds nearly everything: a disk's root, a home folder or a
+/// folder above one.
 fn too_wide(folder: &Path, home: Option<&Path>) -> bool {
+    // macOS shows its data disk here a second time.
+    let again = folder.strip_prefix("/System/Volumes/Data");
+    let folder = &again.map_or_else(|_| folder.to_path_buf(), |rest| Path::new("/").join(rest));
     folder.parent().is_none()
         || home.is_some_and(|home| home.starts_with(folder))
-        || DISKS.iter().any(|(disks, depth)| {
+        || WIDE.iter().any(|(place, depth)| {
             folder
-                .strip_prefix(disks)
+                .strip_prefix(place)
                 .is_ok_and(|below| below.components().count() <= *depth)
         })
+}
+
+/// Whether `folder` is too much to allow in every session.
+pub fn is_too_wide(folder: &str) -> bool {
+    too_wide(Path::new(folder), home())
 }
 
 /// This user's home folder, resolved as `ide` resolves the folder it names.
@@ -81,7 +96,7 @@ fn parse_tail(message: &str, error_code: Option<&str>) -> Option<AccessRequest> 
     }
     Some(AccessRequest {
         // Before the folder moves into the record.
-        too_wide: too_wide(Path::new(&raw.requested_root), home()),
+        too_wide: is_too_wide(&raw.requested_root),
         requested_root: raw.requested_root,
         attempted_path: raw.attempted_path,
         error_code: error_code.to_string(),
@@ -183,6 +198,11 @@ mod tests {
             "/mnt/data",
             "/media/ada/stick",
             "/run/media/ada/stick",
+            "/home/ada",
+            "/root",
+            "/mnt/c/Users/ada",
+            "/System/Volumes/Data",
+            "/System/Volumes/Data/Users/ada",
         ] {
             assert!(too_wide(Path::new(wide), home), "{wide}");
         }
@@ -193,10 +213,18 @@ mod tests {
             "/mnt/data/code",
             "/media/ada/stick/code",
             "/srv/app",
+            "/root/app",
+            "/System/Volumes/Data/Users/ada/code",
         ] {
             assert!(!too_wide(Path::new(fine), home), "{fine}");
         }
-        assert!(!too_wide(Path::new("/Users/ada"), None));
+        // A gate with another home folder, or none, knows the usual places.
+        assert!(too_wide(Path::new("/home/ada"), Some(Path::new("/root"))));
+        assert!(too_wide(Path::new("/Users/ada"), None));
+        assert!(too_wide(
+            Path::new("/data/ada"),
+            Some(Path::new("/data/ada"))
+        ));
     }
     use crate::types::HookCall;
     use serde_json::{Value, json};
@@ -242,6 +270,17 @@ mod tests {
             base["metadata"] = metadata;
         }
         serde_json::from_value(base).unwrap()
+    }
+
+    #[test]
+    fn the_request_says_when_the_folder_is_too_wide() {
+        for (root, wide) in [("/", true), ("/a/b", false)] {
+            let request = parse_tail(&hint_message(root), None).expect(root);
+            assert_eq!(
+                (request.requested_root.as_str(), request.too_wide),
+                (root, wide)
+            );
+        }
     }
 
     // --- rung 1: not an error ---

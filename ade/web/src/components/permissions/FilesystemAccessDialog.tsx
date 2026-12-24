@@ -76,8 +76,8 @@ export function FilesystemAccessDialog({
 
         {!workspaceScoped ? (
           <p className="mt-3 font-mono text-meta leading-5 text-ink-faint">
-            filesystem approvals are off. access uses the IDE defaults shown
-            below.
+            filesystem approvals are off, so nothing is asked. folders allowed
+            earlier and the IDE's own list below still count.
           </p>
         ) : null}
 
@@ -108,7 +108,7 @@ export function FilesystemAccessDialog({
             )}
           </FolderGroup>
 
-          {workspaceScoped && grantsSupported ? (
+          {grantsSupported ? (
             <FolderGroup title="allowed this session">
               {sessionBusy ? (
                 <p className="px-2 pb-1.5 font-mono text-meta text-ink-faint">
@@ -125,7 +125,7 @@ export function FilesystemAccessDialog({
             </FolderGroup>
           ) : null}
 
-          {workspaceScoped && grantsSupported ? (
+          {grantsSupported ? (
             <FolderGroup title="always allowed (all sessions)">
               <GrantedFolders
                 dirs={grants.everySession}

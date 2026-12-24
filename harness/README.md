@@ -2879,7 +2879,9 @@ that a send held to its folder (`metadata.fs_scope.boundary: "workspace"`), a
 send that names a root outside that folder is refused.
 
 A folder granted with `every_session: true` (the person's "always allow") holds
-in every session, sub-agents' too, until it is revoked the same way. The list
+in every session, sub-agents' too, until it is revoked the same way. Like a
+session's own grants it goes only with calls of a session that has a folder, in
+the namespace a call without `namespace` runs in. The list
 is the harness's own: it does not change which folders `ide` opens for calls
 that belong to no session. `harness::filesystem::grants` names those folders
 in `every_session`, and all the session may use in `roots`.

@@ -42,6 +42,7 @@ use crate::denial::{
     user_deny_envelope,
 };
 use crate::error::ApprovalError;
+use crate::filesystem_access::is_too_wide;
 use crate::filesystem_access_state;
 use crate::harness;
 use crate::ladder::{self, CallView, Denial};
@@ -544,7 +545,9 @@ fn folder_grant_duration(
     if record.namespace.is_some() && record.namespace != record.implicit_namespace {
         return AccessDuration::Once;
     }
-    let too_wide = record.access_request.as_ref().is_some_and(|r| r.too_wide);
+    // Asked again here: the record of an older gate does not say it.
+    let request = record.access_request.as_ref();
+    let too_wide = request.is_some_and(|r| r.too_wide || is_too_wide(&r.requested_root));
     match requested.unwrap_or(AccessDuration::Once) {
         AccessDuration::Always if too_wide => AccessDuration::Session,
         duration => duration,
@@ -736,6 +739,17 @@ mod tests {
         assert_eq!(folder_grant_duration(&record, Some(Always)), Session);
         assert_eq!(folder_grant_duration(&record, Some(Session)), Session);
         assert_eq!(folder_grant_duration(&record, None), Once);
+
+        // Held by an older gate, which did not write the field.
+        let mut old = serde_json::to_value(&record).unwrap();
+        let request = old["access_request"].as_object_mut().unwrap();
+        request.remove("too_wide");
+        request.insert("requested_root".into(), json!("/"));
+        let old: PendingApprovalRecord = serde_json::from_value(old).unwrap();
+        assert_eq!(folder_grant_duration(&old, Some(Always)), Session);
+        let mut now = old.access_request.clone().unwrap();
+        now.too_wide = true;
+        assert!(old.access_request.as_ref().unwrap().same_ask(&now));
     }
 
     #[test]
