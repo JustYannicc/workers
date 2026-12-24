@@ -86,7 +86,7 @@ page's settings action. Every field applies to the next operation.
 | `require_tenant` | `false` | Refuse calls without `tenant` |
 | `max_booted` | `3` | Booted simulators at once, whole Mac |
 | `max_booted_per_tenant` | `2` | Booted simulators at once, per tenant |
-| `max_devices_per_tenant` | `10` | Simulators a tenant may own |
+| `max_devices_per_tenant` | `10` | Simulators a tenant may create through the worker; the Mac's own Xcode simulators don't count |
 | `stream_fps` / `stream_max_dimension` / `stream_quality` | `30` / `1000` / `70` | Live view: frame rate cap, longest edge, JPEG quality |
 | `max_recording_seconds` | `600` | Recordings stop by themselves after this |
 
