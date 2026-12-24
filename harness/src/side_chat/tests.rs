@@ -180,12 +180,7 @@ impl Data {
                     .take_while(|e| e["entry_id"] != p["before_entry_id"])
                     .cloned()
                     .collect();
-                let mut skip = spoken.len().saturating_sub(limit);
-                if let Some(until) = p["until_entry_id"].as_str() {
-                    let at = spoken.iter().position(|e| e["entry_id"] == until);
-                    let gone = || ("session/invalid_cursor".to_string(), until.to_string());
-                    skip = skip.min(at.ok_or_else(gone)?);
-                }
+                let skip = spoken.len().saturating_sub(limit);
                 json!({ "messages": spoken[skip..] })
             }
             "session::messages" => {

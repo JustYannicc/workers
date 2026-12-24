@@ -736,6 +736,14 @@ impl Base {
         }
     }
 
+    /// The conversation's last turn, running or not.
+    pub(crate) fn last_turn(&self) -> Option<&str> {
+        match self {
+            Self::Iii(last) => Some(&last.turn_id),
+            Self::Foreign { last, .. } => last.as_ref().map(|last| last.turn_id.as_str()),
+        }
+    }
+
     /// The turn running now, in either harness, unless its reply is final.
     pub(crate) fn running(&self) -> Option<&str> {
         match self {

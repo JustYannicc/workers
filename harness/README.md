@@ -2690,7 +2690,7 @@ copy that could not be made ready is deleted. The same `idempotency_key` for the
 same chat answers the copy made the first time.
 
 Refusals: `nothing_to_fork` (no finished reply), `still_answering` (the reply
-belongs to the running turn, or a question before it still waits),
+belongs to the running turn), `question_waits` (a question before it does),
 `cannot_fork` (a read-only transcript, a side chat about one decision, or an
 entry that is no reply), `unsupported_by_harness`, `harness_unavailable`,
 `not_found`.

@@ -31,7 +31,14 @@ async fn a_fork_is_a_chat_of_its_own_that_goes_on_where_the_original_was() {
         fake.set_metadata(key, json!("x"));
     }
     fake.set_metadata(SIDE_CHAT_QUOTES, json!([]));
-    fake.set_metadata("context_autofix", json!(["acme/shop#7"]));
+    for key in [
+        "context_autofix",
+        "kanban_ticket",
+        "agent_title",
+        "subagent_display",
+    ] {
+        fake.set_metadata(key, json!("x"));
+    }
     fake.set_metadata("linked", json!(["acme/shop#7"]));
     let mut below = main_record();
     below.depth = 2;
@@ -157,11 +164,33 @@ async fn a_question_that_waits_stays_in_its_chat() {
         for entry in ["e_t_ask_0_assistant", "e_a4"] {
             let after = json!({ "session_id": MAIN, "entry_id": entry });
             let after = fake.fork(after).await.unwrap_err();
-            assert_eq!(code(&after).as_deref(), Some("still_answering"));
+            assert_eq!(code(&after).as_deref(), Some("question_waits"));
         }
     }
+    // However much was said since: the card is several pages up.
+    {
+        let mut data = fake.data.lock().unwrap();
+        let entries = data.entries.get_mut(MAIN).unwrap();
+        for n in 0..120 {
+            entries.push(json!({ "entry_id": format!("e_b{n}"), "message": assistant("More.") }));
+        }
+    }
+    fake.fork(main.clone()).await.unwrap();
+    assert_eq!(fake.cut_at(), "e_a2");
+    // A card of a turn that isn't in the chat any more holds nothing back.
+    let gone = |entry: &Value| !entry["entry_id"].as_str().unwrap().starts_with("e_t_ask");
+    fake.data
+        .lock()
+        .unwrap()
+        .entries
+        .get_mut(MAIN)
+        .unwrap()
+        .retain(gone);
+    fake.fork(main.clone()).await.unwrap();
+    assert_eq!(fake.cut_at(), "e_b119");
     store("answered");
-    fake.fork(main).await.unwrap();
+    let early = json!({ "session_id": MAIN, "entry_id": "e_a4" });
+    fake.fork(early).await.unwrap();
     assert_eq!(fake.cut_at(), "e_a4");
 }
 
@@ -269,6 +298,20 @@ async fn a_fork_leaves_out_what_another_harness_is_writing() {
     let half = json!({ "session_id": MAIN, "entry_id": "e_t_codex_0" });
     let half = fake.fork(half).await.unwrap_err();
     assert_eq!(code(&half).as_deref(), Some("still_answering"));
+    fake.fork(json!({ "session_id": MAIN })).await.unwrap();
+    assert_eq!(fake.cut_at(), "e_a1");
+}
+
+// A worker that names its entries otherwise says on them whose they are.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reply_being_written_is_known_by_its_origin_too() {
+    let fake = Fake::with_codex(TurnStatus::Running).await;
+    {
+        let mut data = fake.data.lock().unwrap();
+        let half = &mut data.entries.get_mut(MAIN).unwrap()[4];
+        half["entry_id"] = json!("cc_1");
+        half["origin"] = json!({ "turn_id": "t_codex" });
+    }
     fake.fork(json!({ "session_id": MAIN })).await.unwrap();
     assert_eq!(fake.cut_at(), "e_a1");
 }
