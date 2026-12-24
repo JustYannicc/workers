@@ -39,6 +39,9 @@ export function useOlderConversations(
 ): {
   older: OlderConversations
   restart: () => void
+  /** After a reconnect that left the list as it was: a chat whose own read
+   *  had failed is asked for again. */
+  readAgain: () => void
 } {
   const [state, setState] = useState(NONE)
   /** The list the state is about, and the one a page is being read for. */
@@ -51,6 +54,12 @@ export function useOlderConversations(
     listRef.current = sessionListRead()
     askedRef.current.clear()
     setState({ ...NONE, hasMore: sessionListHasMore() })
+  }, [])
+
+  const readAgain = useCallback(() => {
+    askedRef.current.clear()
+    // A new object: whoever asks for chats looks at it.
+    setState((current) => ({ ...current }))
   }, [])
 
   const load = useCallback(() => {
@@ -112,5 +121,5 @@ export function useOlderConversations(
   )
 
   const older = useMemo(() => ({ ...state, load, read }), [state, load, read])
-  return { older, restart }
+  return { older, restart, readAgain }
 }
