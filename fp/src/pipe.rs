@@ -712,6 +712,7 @@ fn forbidden_unprefixed_step(
                 | "slack::events"
                 | "openwiki::cron::refresh-due"
                 // Asks a model through the router, which a step can't do either.
+                | "writing::check"
                 | "writing::draft"
                 // Reads the person's Claude Code transcripts (chat-projects phase 4).
                 | "tmux::usage::claude_outside"
