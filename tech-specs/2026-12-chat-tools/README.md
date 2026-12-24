@@ -1,6 +1,6 @@
 # iii's tools in every harness
 
-Status: contract, draft 5. Nothing here is built yet.
+Status: contract, draft 6. Nothing here is built yet.
 
 An agent that iii starts (Claude Code, Codex, any ACP agent) gets iii's
 functions as MCP tools, tied to its chat. Its calls pass the same function
@@ -148,6 +148,13 @@ When it is set:
 - **`ide` makes the key,** one per chat, at the chat's first command, and registers
   its digest. It gives the key to that command as `III_TOKEN` and keeps it in
   memory only. The key never crosses the engine.
+- **A command gets an address of its own,** `ide`'s start option `--command-url`
+  (`III_COMMAND_URL`), as `III_URL`. It is never the address of `ide`'s own
+  connection, which may lead through a way that signs in as `ide`. Without the
+  option `ide` makes no keys, so that a key is never sent to whatever engine a
+  command happens to find.
+- **`ide`'s own `III_TOKEN` never reaches a command,** whatever its settings say
+  about the environment.
 - **`register` takes the connection that registers `shell::exec` in exactly this
   namespace,** for chats of the harness `iii` only. The function's name alone is
   not enough.
