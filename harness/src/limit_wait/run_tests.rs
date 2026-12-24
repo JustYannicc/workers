@@ -1,0 +1,288 @@
+//! The loop, over the stand-ins of the parent's `tests.rs`.
+use super::*;
+use crate::functions::ext_turn::swap_record;
+use crate::functions::ext_turn::tests::{Stack, request};
+use crate::limit_wait::tests::{
+    HOUR, TURN, agent, at_limit, came, end, failed_at_limit, hit, limit_failure, put_turn,
+    set_carry_on, state, stored,
+};
+use crate::limit_wait::turn_ended;
+use serde_json::json;
+
+/// One round of the loop that has held nothing back so far.
+async fn round(stack: &Stack) -> Option<i64> {
+    pass(&stack.deps, &mut HashMap::new()).await
+}
+
+// Prevents: a chat that waits for ever, starts twice, or appends a message the
+// person never sent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_carries_on_once_when_its_limit_is_back() {
+    let stack = agent().await;
+    let failed = hit(&stack).await;
+    let wait = stored(&stack, "s1").await.unwrap().shown;
+    assert_eq!(
+        (wait.state, wait.turn_id.as_str()),
+        (WaitState::Waiting, failed.as_str())
+    );
+    assert_eq!(wait.harness.as_deref(), Some("agent"));
+
+    assert_eq!(round(&stack).await, wait.due_at_ms, "not before its time");
+    assert_eq!(stack.calls(TURN).len(), 1);
+
+    came(&stack, "s1", 0).await;
+    let appended = stack.appended("s1").len();
+    round(&stack).await;
+    let turns = stack.calls(TURN);
+    assert_eq!(turns.len(), 2);
+    assert_eq!(turns[1]["retry"], true);
+    assert_eq!(stack.appended("s1").len(), appended, "nothing appended");
+    let trying = stored(&stack, "s1").await.unwrap().shown.trying;
+    assert_eq!(trying, Some(Trier::Harness));
+
+    round(&stack).await;
+    assert_eq!(stack.calls(TURN).len(), 2, "it runs already");
+    let turn = stack.record("s1").await.turn_id;
+    end(&stack, "s1", &turn, json!({})).await;
+    assert_eq!(state(&stack).await, None);
+    assert_eq!(round(&stack).await, None);
+    assert_eq!(stack.calls(TURN).len(), 2);
+}
+
+// Prevents: a second start after the harness went down between starting the
+// turn, or its end, and noting it; or none at all when it went down before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_harness_that_goes_down_meanwhile_starts_it_once() {
+    let stack = agent().await;
+    hit(&stack).await;
+    // Down before the start: only the mark was written.
+    store::update(&stack.deps, "s1", |wait| {
+        let mut wait = wait.cloned().unwrap();
+        wait.shown.trying = Some(Trier::Harness);
+        Ok(Some(wait))
+    })
+    .await
+    .unwrap();
+    came(&stack, "s1", 0).await;
+    round(&stack).await;
+    assert_eq!(stack.calls(TURN).len(), 2);
+
+    // Down after it: the turn runs, whatever the record says.
+    came(&stack, "s1", 0).await;
+    assert!(round(&stack).await.is_some());
+    assert_eq!(stack.calls(TURN).len(), 2);
+
+    // Down between that turn's end and noting it.
+    let running = stack.record("s1").await;
+    let mut ended = running.clone();
+    ended.status = TurnStatus::Failed;
+    ended.ended_at = Some(AgentMessage::now_ms());
+    ended.failure = Some(limit_failure(None));
+    assert!(
+        swap_record(&stack.deps, Some(&running), Some(&ended))
+            .await
+            .unwrap()
+    );
+    round(&stack).await;
+    let wait = stored(&stack, "s1").await.unwrap();
+    assert_eq!(wait.shown.turn_id, ended.turn_id);
+    assert_eq!((wait.shown.step, wait.refused), (Some(0), 1));
+    assert_eq!(stack.calls(TURN).len(), 2);
+}
+
+// Prevents: a chat that starts while it is archived or asks the person
+// something, and one that never starts again after that.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_archived_chat_or_one_with_an_open_card_starts_after_that() {
+    let stack = agent().await;
+    let turn = hit(&stack).await;
+    came(&stack, "s1", 0).await;
+    stack.data.lock().unwrap().metadata = json!({ "archived_at": 1 });
+    let next = round(&stack).await.unwrap();
+    assert!(next > AgentMessage::now_ms(), "it looks again later");
+
+    stack.data.lock().unwrap().metadata = json!({});
+    let ask = json!({ "questions": [{ "header": "Builds", "question": "How?",
+        "options": [{ "label": "Isolate" }, { "label": "Allow-list" }] }] });
+    let ask = serde_json::from_value(ask).unwrap();
+    crate::ask_store::accept(&stack.deps, "s1", &turn, "q1", &ask)
+        .await
+        .unwrap();
+    round(&stack).await;
+    assert_eq!(stack.calls(TURN).len(), 1);
+    assert_eq!(state(&stack).await, Some(WaitState::Waiting));
+
+    crate::ask_store::purge(&stack.deps, "s1").await.unwrap();
+    round(&stack).await;
+    assert_eq!(stack.calls(TURN).len(), 2);
+}
+
+// Prevents: a chat that starts days later out of nowhere, on an account the
+// person only just picked, or although the setting is off.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_late_chat_and_one_set_otherwise_do_not_start_by_themselves() {
+    let stack = agent().await;
+    hit(&stack).await;
+    came(&stack, "s1", 25 * HOUR).await;
+    assert_eq!(round(&stack).await, None);
+    assert_eq!(state(&stack).await, Some(WaitState::Late));
+
+    let stack = agent().await;
+    hit(&stack).await;
+    came(&stack, "s1", 0).await;
+    stack.data.lock().unwrap().metadata = json!({ "accounts": { "codex": "other" } });
+    round(&stack).await;
+    assert_eq!(state(&stack).await, Some(WaitState::Off));
+
+    let stack = agent().await;
+    hit(&stack).await;
+    came(&stack, "s1", 0).await;
+    set_carry_on(&stack.deps, false).await;
+    round(&stack).await;
+    assert_eq!(state(&stack).await, Some(WaitState::Off));
+    assert_eq!(stack.calls(TURN).len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_read_only_or_deleted_chat_leaves_nothing_that_could_start() {
+    let stack = agent().await;
+    hit(&stack).await;
+    came(&stack, "s1", 0).await;
+    stack.data.lock().unwrap().metadata = json!({ "read_only": true });
+    round(&stack).await;
+    assert_eq!(state(&stack).await, None);
+
+    let stack = agent().await;
+    hit(&stack).await;
+    crate::functions::ext_turn::forget(&stack.deps, "s1")
+        .await
+        .unwrap();
+    assert_eq!(state(&stack).await, None);
+
+    let stack = agent().await;
+    hit(&stack).await;
+    came(&stack, "s1", 0).await;
+    stack.data.lock().unwrap().gone = true;
+    round(&stack).await;
+    assert_eq!(state(&stack).await, None);
+    assert_eq!(stack.calls(TURN).len(), 1);
+}
+
+// Prevents: a worker that is not there yet taken for a limit that still holds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_worker_that_is_away_is_no_try() {
+    let stack = agent().await;
+    hit(&stack).await;
+    came(&stack, "s1", 0).await;
+    stack.data.lock().unwrap().fail_turn = true;
+    round(&stack).await;
+    let wait = stored(&stack, "s1").await.unwrap();
+    assert_eq!(wait.shown.state, WaitState::Waiting);
+    assert_eq!((wait.shown.step, wait.refused), (None, 0));
+
+    stack.data.lock().unwrap().fail_turn = false;
+    came(&stack, "s1", 0).await;
+    round(&stack).await;
+    assert_eq!(stack.record("s1").await.status, TurnStatus::Running);
+}
+
+// Prevents: every chat started into a limit that is only just back at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_chat_that_has_waited_longest_goes_first_and_the_next_after_a_pause() {
+    let stack = agent().await;
+    let resets = AgentMessage::now_ms() + HOUR;
+    for (session_id, since) in [("s1", 2), ("s2", 1)] {
+        let sent = json!({ "session_id": session_id, "message": "hello" });
+        let sent = crate::functions::send::handle(&stack.deps, request(sent))
+            .await
+            .unwrap();
+        end(&stack, session_id, &sent.turn_id, at_limit(resets)).await;
+        store::update(&stack.deps, session_id, |wait| {
+            let mut wait = wait.cloned().unwrap();
+            wait.shown.since_ms = since;
+            Ok(Some(wait))
+        })
+        .await
+        .unwrap();
+        came(&stack, session_id, 0).await;
+    }
+    let began = Instant::now();
+    round(&stack).await;
+    assert!(began.elapsed() >= SPACING);
+    let turns = stack.calls(TURN);
+    let started: Vec<&Value> = turns[2..].iter().map(|turn| &turn["session_id"]).collect();
+    assert_eq!(started, ["s2", "s1"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_in_iiis_own_loop_carries_on_too() {
+    let stack = Stack::new().await;
+    set_carry_on(&stack.deps, true).await;
+    let failed = failed_at_limit("s1", "t1");
+    put_turn(&stack, &failed).await;
+    turn_ended(&stack.deps, &failed).await;
+    let wait = stored(&stack, "s1").await.unwrap().shown;
+    assert_eq!((wait.state, wait.harness), (WaitState::Waiting, None));
+
+    came(&stack, "s1", 0).await;
+    round(&stack).await;
+    let running = crate::state::get_turn(&stack.deps.iii, "s1", 1000)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(running.turn_id, "t1");
+    assert_eq!(running.status, TurnStatus::Running);
+    assert_eq!(stack.calls("harness::turn").len(), 1);
+
+    // It gets through: nothing is left to wait for.
+    let mut done = running;
+    done.status = TurnStatus::Completed;
+    turn_ended(&stack.deps, &done).await;
+    assert_eq!(state(&stack).await, None);
+
+    // A turn the person had asked to stop makes no wait, whatever ended it.
+    let mut stopped = failed_at_limit("s1", "t2");
+    stopped.stopped_at = Some(1);
+    turn_ended(&stack.deps, &stopped).await;
+    assert_eq!(state(&stack).await, None);
+}
+
+// Prevents: a loop that looks at the clock, or at the store, with no chat waiting.
+#[tokio::test(start_paused = true)]
+async fn with_nothing_to_wait_for_it_sleeps_until_a_record_changes() {
+    let changed = Notify::new();
+    let clock = || -> i64 { panic!("nobody waits: there is no time to look for") };
+    let week = Duration::from_secs(7 * 24 * 3600);
+    let asleep = sleep_until(&changed, None, clock);
+    assert!(tokio::time::timeout(week, asleep).await.is_err());
+    changed.notify_one();
+    sleep_until(&changed, None, clock).await;
+}
+
+// Prevents: a computer that slept through the time, or whose clock was set,
+// carrying on hours late.
+#[tokio::test(start_paused = true)]
+async fn it_looks_at_the_clock_on_the_wall_at_least_once_a_minute() {
+    let changed = Notify::new();
+    let began = Instant::now();
+    let passed = || began.elapsed().as_millis() as i64;
+    let minutes = |n: u64| Duration::from_secs(n * 60);
+    sleep_until(&changed, Some(10 * 60_000), passed).await;
+    let slept = began.elapsed();
+    assert!(slept >= minutes(10) && slept < minutes(11), "{slept:?}");
+
+    // The clock jumps ahead by five hours while it sleeps.
+    let began = Instant::now();
+    let jumped = || match began.elapsed().is_zero() {
+        true => 0,
+        false => 5 * HOUR,
+    };
+    sleep_until(&changed, Some(4 * HOUR), jumped).await;
+    assert!(began.elapsed() <= minutes(1) + Duration::from_secs(1));
+
+    // A change wakes it at once.
+    let began = Instant::now();
+    changed.notify_one();
+    sleep_until(&changed, Some(HOUR), || 0).await;
+    assert!(began.elapsed().is_zero());
+}

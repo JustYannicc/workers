@@ -33,6 +33,9 @@ pub struct StopResponse {
 pub async fn handle(deps: &Deps, req: StopRequest) -> Result<StopResponse, HarnessError> {
     // What a person sends from here on is not what they stopped.
     let asked_at = deps.cancels.tick(None);
+    // A chat that waits for its usage limit has no turn to stop.
+    let turn_id = req.turn_id.as_deref();
+    Box::pin(crate::limit_wait::stopped(deps, &req.session_id, turn_id)).await;
     // First: a foreign session has no `TurnRecord`, so the checks below
     // would answer `stopping: false` and start the repair.
     if let Some(answer) = super::ext_turn::stop(deps, &req).await? {
@@ -72,6 +75,7 @@ pub async fn handle(deps: &Deps, req: StopRequest) -> Result<StopResponse, Harne
     for node in &tree.sessions {
         let mut asked_at = asked_at;
         deps.cancels.note_stop(&node.session_id, asked_at);
+        Box::pin(crate::limit_wait::stopped(deps, &node.session_id, None)).await;
         let read =
             crate::state::get_turn_unhydrated(&deps.iii, &node.session_id, cfg.session_timeout_ms)
                 .await;

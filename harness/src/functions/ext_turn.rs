@@ -28,6 +28,7 @@ use crate::context_snapshot::ContextSnapshotV1;
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::ids;
+use crate::limit_wait::Trier;
 use crate::state::QueuedMessage;
 use crate::types::message::AgentMessage;
 use crate::types::model::ThinkingLevel;
@@ -1021,8 +1022,8 @@ pub(crate) async fn start_turn_locked(
     origin: Option<&Value>,
 ) -> Result<String, HarnessError> {
     append_user(deps, session_id, &message, &entry_id, origin).await?;
-    let (turn_id, failed) =
-        launch(deps, target, session_id, Some((&message, &entry_id)), opts).await?;
+    let message = Some((&message, entry_id.as_str()));
+    let (turn_id, failed) = launch(deps, target, session_id, message, opts, Trier::Person).await?;
     if let Some(end) = failed {
         finalize_locked(deps, session_id, &turn_id, end).await?;
     }
@@ -1058,6 +1059,7 @@ async fn launch(
     session_id: &str,
     message: Option<(&AgentMessage, &str)>,
     opts: TurnOpts,
+    by: Trier,
 ) -> Result<(String, Option<TurnEnd>), HarnessError> {
     let turn_id = ids::new_turn_id();
     let given = conversations::giving(&deps.iii);
@@ -1119,6 +1121,7 @@ async fn launch(
         user_entry_id,
         ended_at: None,
     };
+    Box::pin(crate::limit_wait::starting(deps, session_id, by)).await?;
     if let Some(send) = previous.as_ref().and_then(ExtTurnRecord::taken) {
         let timeout = deps.cfg().await.session_timeout_ms;
         crate::state::note_sends(&deps.iii, &[send], timeout).await;
@@ -1615,6 +1618,7 @@ pub(crate) async fn finalize_locked(
             session_id,
             Some((&row.message, &row.entry_id)),
             opts,
+            Trier::Person,
         )
         .await?;
         if row.channel == Some(DeliveryChannel::Notification) {
@@ -1734,6 +1738,12 @@ async fn settle(
         TurnStatus::Cancelled => "cancelled",
         _ => "failed",
     };
+    // Before the event, so whoever hears of the failure finds what the chat
+    // does about it. A queued message that starts now decides at its own end.
+    if queued.is_empty() || done.status != TurnStatus::Failed {
+        let notice = end.error_notice.as_deref();
+        Box::pin(crate::limit_wait::foreign_turn_ended(deps, &done, notice)).await;
+    }
     // Nothing continues it: no queued message starts now, and its own
     // message is not held for a retry ([`holds_queue`]).
     let terminal = !holds_queue(&done) && queued.is_empty();
@@ -1806,7 +1816,15 @@ async fn wait_behind(
     let Some(message) = undelivered_message(deps, session_id, &record).await? else {
         return Ok(None);
     };
-    relaunch_locked(deps, target, session_id, &record, Some(&message)).await?;
+    relaunch_locked(
+        deps,
+        target,
+        session_id,
+        &record,
+        Some(&message),
+        Trier::Person,
+    )
+    .await?;
     *last = get_record(deps, session_id).await?;
     Ok(last
         .as_ref()
@@ -1854,9 +1872,10 @@ async fn relaunch_locked(
     session_id: &str,
     failed: &ExtTurnRecord,
     message: Option<&(AgentMessage, String)>,
+    by: Trier,
 ) -> Result<String, HarnessError> {
     let message = message.map(|(message, entry_id)| (message, entry_id.as_str()));
-    let (turn_id, refused) = launch(deps, target, session_id, message, failed.opts()).await?;
+    let (turn_id, refused) = launch(deps, target, session_id, message, failed.opts(), by).await?;
     if let Some(end) = refused {
         finalize_locked(deps, session_id, &turn_id, end).await?;
     }
@@ -2250,8 +2269,10 @@ pub async fn run_liveness(deps: Arc<Deps>) {
 
 /// Drop a deleted session's record, and tell a running turn's worker to
 /// cancel so the agent stops. A later report then answers stale. The caller
-/// holds the session lock.
+/// holds the session lock. A wait for a usage limit goes first: it has no
+/// failed turn left to carry on.
 pub async fn forget(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
+    crate::limit_wait::forget(deps, session_id).await;
     for _ in 0..3 {
         let Some(record) = get_record(deps, session_id).await? else {
             return Ok(());
@@ -2372,6 +2393,16 @@ fn unsupported(harness: &str, what: &str) -> HarnessError {
 /// transcript, since the worker continues the conversation itself. Any
 /// other harness refuses it with `unsupported_by_harness`.
 pub async fn retry(deps: &Deps, session_id: &str) -> Result<Option<String>, HarnessError> {
+    let _guard = deps.locks.guard(session_id).await;
+    retry_locked(deps, session_id, Trier::Person).await
+}
+
+/// [`retry`] under the session lock its caller holds, for whoever starts it.
+pub(crate) async fn retry_locked(
+    deps: &Deps,
+    session_id: &str,
+    by: Trier,
+) -> Result<Option<String>, HarnessError> {
     let stored = deps.session().await.stored(session_id).await?;
     let Some(harness) = stored
         .and_then(|s| s.harness)
@@ -2391,7 +2422,6 @@ pub async fn retry(deps: &Deps, session_id: &str) -> Result<Option<String>, Harn
     if let Some(stored) = stored.as_ref() {
         super::send::ensure_writable(&stored.metadata, session_id)?;
     }
-    let _guard = deps.locks.guard(session_id).await;
     let failed = match get_record(deps, session_id).await? {
         Some(record) if record.status == TurnStatus::Running => {
             return Err(crate::accounts::busy(session_id));
@@ -2403,7 +2433,8 @@ pub async fn retry(deps: &Deps, session_id: &str) -> Result<Option<String>, Harn
     // message: the retry hands it over now. Gone from the transcript, the
     // worker continues as for any other failure.
     let undelivered = undelivered_message(deps, session_id, &failed).await?;
-    let turn_id = relaunch_locked(deps, &target, session_id, &failed, undelivered.as_ref()).await?;
+    let message = undelivered.as_ref();
+    let turn_id = relaunch_locked(deps, &target, session_id, &failed, message, by).await?;
     Ok(Some(turn_id))
 }
 
