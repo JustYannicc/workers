@@ -749,9 +749,50 @@ describe('useAgentOptions', () => {
     const fake = fakeClient({ [GET]: () => wire(1, 'plan') })
     const render = await mount(fake.client, { model: 'sol' })
     expect(handle?.view).not.toHaveProperty('model')
+    // Asked for the new one too: only the answer says that it makes no
+    // difference, and what is shown stays.
     await render({ model: 'luna' })
-    expect(fake.called(GET)).toHaveLength(1)
+    await settle()
+    expect(modeOf()).toBe('plan')
     act(() => fake.notice({ session_id: 's1', ...wire(2, 'auto') }))
     expect(modeOf()).toBe('auto')
+  })
+
+  it('asks for a model that is known, or picked, only after the first question', async () => {
+    const answers: Array<() => void> = []
+    const fake = fakeClient({
+      [GET]: (payload) => {
+        const { model } = payload as { model?: string }
+        const answer = deferred<unknown>()
+        answers.push(() =>
+          answer.resolve(wire(1, 'plan', model ? { model } : {})),
+        )
+        return answer.promise
+      },
+    })
+    // The chat's model comes from its transcript, after the page opened it.
+    const render = await mount(fake.client)
+    await act(async () => answers[0]())
+    expect(handle?.view).not.toHaveProperty('model')
+    await render({ model: 'sol' })
+    await act(async () => answers[1]())
+    expect(handle?.view.model).toBe('sol')
+    // Another one is picked before that answer: it still gets its own.
+    await render({ model: 'luna' })
+    await render({ model: 'astra' })
+    await act(async () => answers[2]())
+    await act(async () => answers[3]())
+    expect(handle?.view.model).toBe('astra')
+    expect(fake.called(GET)).toHaveLength(4)
+  })
+
+  it('asks again after each turn, in which an agent may learn a model', async () => {
+    const fake = fakeClient({
+      [GET]: () => wire(1, 'plan', { model: 'sol' }),
+    })
+    const render = await mount(fake.client, { model: 'sol', running: true })
+    expect(fake.called(GET)).toHaveLength(1)
+    await render({ running: false })
+    expect(fake.called(GET)).toHaveLength(2)
   })
 })

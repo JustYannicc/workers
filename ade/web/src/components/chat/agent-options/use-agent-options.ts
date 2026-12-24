@@ -175,15 +175,15 @@ export function useAgentOptions({
     [take],
   )
 
-  // Another model has other options; the same view goes on where the worker
-  // knows of none.
+  // Another model has other options. Asked each time: whether the worker knows
+  // of models shows only in an answer to one that names a model.
   const picked = useRef(model)
   useEffect(() => {
     picked.current = model
     const link = linkRef.current
     if (!link || link.model === model) return
     link.model = model
-    if (link.answersForModel) read(link)
+    read(link)
   }, [model, read])
 
   useEffect(() => {
@@ -346,7 +346,9 @@ export function useAgentOptions({
     const ended = was.current.running && !running
     const gotReady = !was.current.ready && ready
     was.current = { running, ready }
-    if ((ended || gotReady) && !view?.options.length) refresh()
+    // An agent may learn a model's options only in its first turn with it.
+    const behind = ended && linkRef.current?.answersForModel
+    if (behind || ((ended || gotReady) && !view?.options.length)) refresh()
   }, [running, ready, view, refresh])
 
   return useMemo(
