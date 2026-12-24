@@ -8,6 +8,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::base::{self, Start};
+use super::fast_checkout::{CheckoutCache, Filled};
 use super::git::{QUICK, git, hold};
 use crate::config::ShellConfig;
 use crate::fs::error::FsError;
@@ -151,7 +152,13 @@ fn allowed(folder: &Path, cfg: &ShellConfig) -> Result<(), FsError> {
     crate::fs::host::confine_path(&folder.to_string_lossy(), &roots, &denied).map(|_| ())
 }
 
-pub async fn create(req: CreateRequest, cfg: Arc<ShellConfig>) -> Result<CreateResponse, FsError> {
+/// With `cache`, the files of the new worktree share their disk space with a
+/// checkout kept for that, where the disk can do it.
+pub async fn create(
+    req: CreateRequest,
+    cfg: Arc<ShellConfig>,
+    cache: Option<Arc<CheckoutCache>>,
+) -> Result<CreateResponse, FsError> {
     let path = req.path.clone();
     let cwd = handle_validate(WorkspaceValidateRequest { path }, cfg.clone()).await?;
     let cwd = PathBuf::from(cwd.path);
@@ -207,7 +214,12 @@ pub async fn create(req: CreateRequest, cfg: Arc<ShellConfig>) -> Result<CreateR
     } else {
         Some(base::resolve(repo, req.base.as_deref(), req.from_remote).await?)
     };
-    let hook_note = add(repo, &folder, &branch, start.as_ref()).await?;
+    let hook_note = add(repo, &folder, &branch, start.as_ref(), cache.as_deref()).await?;
+    if let Some(cache) = cache {
+        // Writes a whole checkout the first time: nobody waits for it.
+        let folder = folder.clone();
+        tokio::spawn(async move { cache.remember(&folder).await });
+    }
     let (base, commit, base_note) = match start {
         Some(start) => (Some(start.name), Some(start.commit), start.note),
         None => (None, None, None),
@@ -224,6 +236,26 @@ pub async fn create(req: CreateRequest, cfg: Arc<ShellConfig>) -> Result<CreateR
     })
 }
 
+const HOOK_FAILED: &str = "The repository's post-checkout hook failed.";
+
+/// `git worktree add --no-checkout` skips the hook a plain one runs.
+async fn post_checkout(folder: &Path) -> Result<Option<String>, FsError> {
+    let head = git(folder, &["rev-parse", "HEAD"], QUICK).await?;
+    let none = "0".repeat(40);
+    let args = [
+        "hook",
+        "run",
+        "--ignore-missing",
+        "post-checkout",
+        "--",
+        &none,
+        head.line().unwrap_or(&none),
+        "1",
+    ];
+    let hook = git(folder, &args, CHECKOUT_LIMIT).await?;
+    Ok((!hook.ok()).then(|| HOOK_FAILED.into()))
+}
+
 async fn registered(repo: &Path, branch: &str) -> Result<bool, FsError> {
     let has = |wt: &Listed| wt.branch.as_deref() == Some(branch);
     Ok(listed(repo).await?.iter().any(has))
@@ -237,14 +269,28 @@ async fn add(
     folder: &Path,
     branch: &str,
     start: Option<&Start>,
+    cache: Option<&CheckoutCache>,
 ) -> Result<Option<String>, FsError> {
     let path = folder.to_string_lossy();
-    let mut args = vec!["worktree", "add"];
-    match start {
-        Some(start) => args.extend(["-b", branch, "--", &path, &start.rev]),
-        None => args.extend(["--", &path, branch]),
+    let what = match start {
+        Some(start) => vec!["-b", branch, "--", &path, &start.rev],
+        None => vec!["--", &path, branch],
+    };
+    let mut plain = [&["worktree", "add"], &what[..]].concat();
+    if let Some(cache) = cache {
+        let empty = [&["worktree", "add", "--no-checkout"], &what[..]].concat();
+        if git(repo, &empty, QUICK).await?.ok() {
+            if cache.fill(folder).await == Filled::Yes {
+                return post_checkout(folder).await;
+            }
+            // The branch stays, so the plain checkout below only opens it.
+            let args = ["worktree", "remove", "--force", "--force", "--", &path];
+            git(repo, &args, CHECKOUT_LIMIT).await?;
+            plain = vec!["worktree", "add", "--", &path, branch];
+        }
+        // Refused: the plain one says why.
     }
-    let out = git(repo, &args, CHECKOUT_LIMIT).await?;
+    let out = git(repo, &plain, CHECKOUT_LIMIT).await?;
     if out.ok() {
         return Ok(None);
     }
@@ -261,7 +307,7 @@ async fn add(
     } else if !taken && registered(repo, branch).await? {
         // Git takes a worktree back itself when its checkout fails. One it
         // still lists is whole: only the hook after the checkout failed.
-        return Ok(Some("The repository's post-checkout hook failed.".into()));
+        return Ok(Some(HOOK_FAILED.into()));
     }
     // `-b` makes the branch before the folder. It goes only while nothing
     // has it checked out and it still is where it was made.
