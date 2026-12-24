@@ -82,6 +82,13 @@ export type AgentMessage =
 /** `SessionMeta.kind`: who the session is for. Fixed at creation. */
 export type SessionKind = 'user' | 'automation' | 'e2e'
 
+/** One harness of `SessionMeta.earlier_harnesses`. */
+export type EarlierHarness = {
+  harness: string
+  /** The session's `message_count` when it last left this harness. */
+  message_count: number
+}
+
 export type SessionMeta = {
   session_id: string
   title: string
@@ -100,6 +107,13 @@ export type SessionMeta = {
    * `metadata.agent`, else `iii` (`sessionHarnessId`).
    */
   harness?: string
+  /**
+   * The harnesses that ran the session before a `harness::switch`, each once,
+   * the one that ran last at the end. The current one is in it too after a
+   * chat came back to it. Absent when there are none and from an older
+   * session-manager.
+   */
+  earlier_harnesses?: EarlierHarness[]
   /** App-defined; console keys coexist with harness linkage/presentation. */
   metadata?: Record<string, unknown>
   forked_from?: string
@@ -205,6 +219,11 @@ export type MetaUpdatedEvent = {
    * is present and differs from the harness you hold.
    */
   harness?: string
+  /**
+   * `SessionMeta.earlier_harnesses` after this write. When it is absent, keep
+   * the ones you hold: a switch never empties them.
+   */
+  earlier_harnesses?: EarlierHarness[]
 }
 
 export type SessionDeletedEvent = {

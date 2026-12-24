@@ -399,6 +399,36 @@ describe('mergeConversationMeta', () => {
     ).toBeUndefined()
   })
 
+  it('reads the harnesses that ran a session before', () => {
+    const next = mergeConversationMeta(
+      undefined,
+      sessionMeta({
+        harness: 'claude-code',
+        earlier_harnesses: [{ harness: 'codex', message_count: 2 }],
+      }),
+    )
+    expect(next.earlierHarnesses).toEqual(['codex'])
+    // A session-manager without the field.
+    expect(
+      mergeConversationMeta(undefined, sessionMeta({ harness: 'codex' }))
+        .earlierHarnesses,
+    ).toBeUndefined()
+  })
+
+  it('keeps the earlier harnesses of a newer event over an older list row', () => {
+    const existing = conversation({
+      harness: 'claude-code',
+      earlierHarnesses: ['codex'],
+      serverMetadataUpdatedAt: 5_000,
+    })
+    expect(
+      mergeConversationMeta(
+        existing,
+        sessionMeta({ harness: 'codex', updated_at: 3_000 }),
+      ),
+    ).toMatchObject({ harness: 'claude-code', earlierHarnesses: ['codex'] })
+  })
+
   it('restores the parked composer draft from SessionMeta.draft', () => {
     const next = mergeConversationMeta(
       undefined,
@@ -872,6 +902,22 @@ describe('a harness switch made in another tab', () => {
     expect(
       applyConversationMetadataEvent(iii, metaEvent(3_000, 'iii')).model,
     ).toBe('provider::m')
+  })
+
+  it('takes the earlier harnesses with it, and keeps them when an event has none', () => {
+    const before = conversation({
+      harness: 'codex',
+      serverMetadataUpdatedAt: 2_000,
+    })
+    const switched = applyConversationMetadataEvent(before, {
+      ...metaEvent(3_000, 'claude-code'),
+      earlier_harnesses: [{ harness: 'codex', message_count: 2 }],
+    })
+    expect(switched.earlierHarnesses).toEqual(['codex'])
+    expect(
+      applyConversationMetadataEvent(switched, metaEvent(4_000, 'claude-code'))
+        .earlierHarnesses,
+    ).toEqual(['codex'])
   })
 
   it('ignores an older switch', () => {

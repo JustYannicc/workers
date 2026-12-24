@@ -763,6 +763,12 @@ export interface Conversation {
    * `metadata.agent`. Such a chat cannot be switched.
    */
   legacyHarness?: true
+  /**
+   * The harnesses that ran this conversation before a `harness::switch`, by
+   * id, the one that ran last at the end (`SessionMeta.earlier_harnesses`).
+   * May name the current one: read it through `earlierHarnessIds`.
+   */
+  earlierHarnesses?: string[]
   /** Undefined/empty means all model-invocable skills; otherwise exact IDs. */
   skills?: string[]
   /**

@@ -82,6 +82,7 @@ import {
   conversationHarnessId,
   DEFAULT_HARNESS_ID,
   getHarnessCatalog,
+  sessionEarlierHarnesses,
   sessionHarnessId,
 } from '@/lib/harnesses'
 import { getIiiClient, type IIIConnectionState } from '@/lib/iii-client'
@@ -1336,6 +1337,7 @@ function conversationFromMeta(
     ...(!meta.harness?.trim() && sessionHarnessId(meta)
       ? { legacyHarness: true as const }
       : {}),
+    earlierHarnesses: sessionEarlierHarnesses(meta.earlier_harnesses),
     skills,
     legacySkillMigration,
     started,
@@ -1422,6 +1424,9 @@ export function applyConversationMetadataEvent(
     titleManual: md.title_manual === true || conversation.titleManual,
     ...conversationProjectFields(event.description, md),
     harness: moved ? event.harness : conversation.harness,
+    earlierHarnesses:
+      sessionEarlierHarnesses(event.earlier_harnesses) ??
+      conversation.earlierHarnesses,
     model:
       typeof md.model === 'string' && md.model.length > 0
         ? md.model
@@ -1734,6 +1739,7 @@ export function mergeConversationMeta(
       systemPrompt: existing.systemPrompt,
       agentProfile: existing.agentProfile,
       harness: existing.harness,
+      earlierHarnesses: existing.earlierHarnesses,
       skills: existing.skills,
       legacySkillMigration: existing.legacySkillMigration,
       sessionMetadata: existing.sessionMetadata,
