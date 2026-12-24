@@ -94,6 +94,10 @@ pub struct Server {
     /// wherever the chat is withheld: a script's job names its chat.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job_id: Option<String>,
+    /// Names its process group, to find it in another worker's list of commands
+    /// that has the same key. Absent when the group's first process has ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
     /// Whether it can be stopped on its own.
     pub can_stop: bool,
     /// The ports of the other servers that end with it, because they run in one

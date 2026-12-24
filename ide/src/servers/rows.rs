@@ -24,8 +24,8 @@ use std::net::IpAddr;
 use std::path::Path;
 
 use iii_processes::{
-    ProcInfo, ProcTable, Scanner, SocketListener, daemon_namespace, environ_vars, is_engine,
-    leads_terminal, process_group, same_user, session, start_token,
+    ProcInfo, ProcTable, Scanner, SocketListener, daemon_namespace, environ_vars, group_key,
+    is_engine, leads_terminal, process_group, same_user, session, start_token,
 };
 
 use super::{Server, StartedBy};
@@ -62,6 +62,7 @@ pub(super) trait Machine {
     /// `None`: it can't be read, which is not "without the variables".
     fn env(&self, pid: u32) -> Option<Env>;
     fn group(&self, pid: u32) -> Option<u32>;
+    fn group_key(&self, group: u32) -> Option<String>;
     fn session(&self, pid: u32) -> Option<u32>;
     fn leads_terminal(&self, pid: u32) -> bool;
     fn start_token(&self, pid: u32) -> Option<u64>;
@@ -105,6 +106,10 @@ impl Machine for Live<'_> {
 
     fn group(&self, pid: u32) -> Option<u32> {
         process_group(pid)
+    }
+
+    fn group_key(&self, group: u32) -> Option<String> {
+        group_key(group)
     }
 
     fn session(&self, pid: u32) -> Option<u32> {
@@ -279,6 +284,7 @@ impl<'a> Look<'a> {
             session_id,
             from,
             job_id: job.map(|job| job.id.clone()),
+            group: group.and_then(|group| self.machine.group_key(group)),
             can_stop: why_not.is_none(),
             why_not: why_not.map(str::to_string),
         };

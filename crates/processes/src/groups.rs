@@ -18,6 +18,14 @@ pub fn process_group(pid: u32) -> Option<u32> {
     }
 }
 
+/// Names group `group` for as long as its first process is there: its number and
+/// when that process started. A later group with the number has another key.
+/// Two workers that see the same machine get the same one. Only good for
+/// comparing. Blocking.
+pub fn group_key(group: u32) -> Option<String> {
+    crate::start_token(group).map(|start| format!("{group}-{start}"))
+}
+
 /// The session of `pid`: the pid of the process that leads it.
 pub fn session(pid: u32) -> Option<u32> {
     #[cfg(unix)]
@@ -92,6 +100,9 @@ mod tests {
         assert_eq!(session(pid), session(std::process::id()));
         assert!(!leads_terminal(pid), "it leads a group, not a session");
         assert_eq!(group_members(pid), vec![pid]);
+        let key = group_key(pid).expect("its first process runs");
+        assert_eq!(group_key(pid), Some(key.clone()));
+        assert_ne!(group_key(std::process::id()), Some(key));
 
         child.kill().unwrap();
         // Ended, and not waited for: the system still has it in its group.
@@ -102,5 +113,6 @@ mod tests {
         child.wait().unwrap();
         assert!(ended, "an ended process is not a member");
         assert_eq!(process_group(pid), None);
+        assert_eq!(group_key(pid), None);
     }
 }

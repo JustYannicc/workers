@@ -660,6 +660,7 @@ fn the_answer_on_the_wire() {
         session_id: None,
         from: None,
         job_id: None,
+        group: None,
         can_stop: true,
         also_ends: Vec::new(),
         ask_first: false,

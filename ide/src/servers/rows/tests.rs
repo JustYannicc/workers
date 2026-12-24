@@ -26,6 +26,10 @@ impl Machine for Made {
     fn group(&self, pid: u32) -> Option<u32> {
         self.group.get(&pid).copied()
     }
+    fn group_key(&self, group: u32) -> Option<String> {
+        let first = self.procs.iter().any(|proc| proc.pid == group);
+        first.then(|| format!("{group}-1"))
+    }
     fn session(&self, pid: u32) -> Option<u32> {
         self.group(pid)
     }
@@ -165,6 +169,20 @@ fn a_server_of_either_kind_of_agent_is_its_chats() {
             assert!(server.can_stop);
         }
     }
+}
+
+/// Claude Code's own list of commands knows the group, not the server.
+#[test]
+fn a_server_names_the_group_of_the_command_that_started_it() {
+    let made = under(Some(agent_session("chat")), |made| {
+        made.runs(100, 1, 100, "claude", Some(Env::default()));
+    });
+    assert_eq!(made.server(5173).unwrap().group.as_deref(), Some("200-1"));
+    // Left behind: the number alone could be somebody else's by now.
+    let mut made = Made::new();
+    made.runs(300, 1, 200, "node", Some(agent_session("chat")));
+    made.listens(300, "127.0.0.1", 5173);
+    assert_eq!(made.server(5173).unwrap().group, None);
 }
 
 /// The command that started it has ended (`nohup … &`): the first process, or

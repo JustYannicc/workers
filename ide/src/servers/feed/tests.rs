@@ -14,6 +14,7 @@ fn server(id: &str, port: u16, session: Option<&str>) -> Server {
         session_id: session.map(str::to_string),
         from: None,
         job_id: None,
+        group: None,
         can_stop: true,
         also_ends: Vec::new(),
         ask_first: session.is_none(),

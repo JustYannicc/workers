@@ -19,7 +19,7 @@ mod linux;
 mod macos;
 mod parse;
 
-pub use groups::{group_members, leads_terminal, process_group, session};
+pub use groups::{group_key, group_members, leads_terminal, process_group, session};
 pub use iii::{daemon_namespace, engine_namespace, is_engine};
 pub use parse::{NetEntry, parse_lsof, parse_proc_net_tcp, procargs2_env};
 
