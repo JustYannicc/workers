@@ -4,6 +4,12 @@
 
 ### Added
 
+- **What a chat waits for, in one list.** `harness::waiting::list { session_id }`,
+  internal, names a chat's sub-agents, observers, timers and the cards that need
+  a person, and says whether the agent goes on by itself afterwards (`waiting`)
+  or the thing only runs along (`running`), so that every client shows the same.
+  `harness::waiting::stop { session_id, id }` ends one of them, and
+  `harness::on-waiting-changed` says when to read the list again.
 - **A held message is a card** (held-messages §1). `harness::ask::open` takes
   a fourth object, `held_message`: a message another session sent that an
   agent holds until the person delivers or declines it. The Needs-you index
