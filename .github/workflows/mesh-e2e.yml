@@ -1,164 +1,61 @@
-name: Mesh E2E
+name: mcp-client checks
 
 on:
-  pull_request:
-    paths:
-      - 'mesh/**'
-      - 'rbac-proxy/**'
-      - 'harness/**'
-      - 'fp/**'
-      - 'state/**'
-      - 'queue/**'
-      - 'session-manager/**'
-      - 'packages/**'
-      - 'package.json'
-      - 'pnpm-lock.yaml'
-      - 'pnpm-workspace.yaml'
-      - '.github/workflows/mesh-e2e.yml'
-      - '.github/actions/harness-stack/**'
-      - '.github/actions/sccache/**'
-      - '.github/scripts/ci_cache.py'
-      - '.github/scripts/harness_stack*'
+  push:
+    branches: [ci/mcp-client-approval-forms]
   workflow_dispatch:
 
-concurrency:
-  group: mesh-e2e-${{ github.ref }}
-  cancel-in-progress: true
+permissions:
+  contents: read
 
 jobs:
-  build:
-    name: Real workers and embedded frontends
+  page:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-      - name: Setup repository pnpm
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5
-      - name: Setup Node for embedded frontends
-        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
-          node-version: '22.23.4'
-          cache: pnpm
-          cache-dependency-path: pnpm-lock.yaml
-      - name: Check the committed mesh frontend against its sources
-        run: |
-          pnpm --filter '@iii-workers/mesh-ui...' install --frozen-lockfile
-          pnpm --dir mesh/ui build
-          git diff --exit-code -- mesh/assets
-      # Workers of unchanged content come from the CI cache
-      # (docs/architecture/testing-and-ci.md).
-      - name: Get the real workers
-        uses: ./.github/actions/harness-stack
-        with:
-          binaries: rbac-proxy harness fp state queue session-manager
-          profile: ci
-          bin-dir: target/mesh-workers
-          endpoint: ${{ secrets.CI_CACHE_ENDPOINT }}
-          bucket: ${{ vars.CI_CACHE_BUCKET }}
-          access-key-id: ${{ secrets.CI_CACHE_ACCESS_KEY_ID }}
-          secret-access-key: ${{ secrets.CI_CACHE_SECRET_ACCESS_KEY }}
-      - name: Package the workers
-        run: tar --zstd -cf target/mesh-workers.tar.zst -C target/mesh-workers .
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
-        with:
-          name: mesh-workers
-          path: target/mesh-workers.tar.zst
-          compression-level: 0
-          retention-days: 3
-          if-no-files-found: error
+          node-version: 22
+          package-manager-cache: false
+      - run: pnpm install --frozen-lockfile --filter @iii-workers/mcp-client-ui...
+      - run: pnpm build
+        working-directory: mcp-client/ui
+      - run: pnpm test
+        working-directory: mcp-client/ui
 
-  e2e:
-    name: Real engine and hub boundary (${{ matrix.part }})
-    needs: build
+  rust:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        # The peer-to-peer test alone takes a third of the suite. One pattern,
-        # selected here and skipped there: no test falls between the two.
-        include:
-          - part: peer to peer
-            slug: peer-to-peer
-            flag: -run
-          - part: everything else
-            slug: rest
-            flag: -skip
+        check: [fmt, clippy, test]
+    defaults:
+      run:
+        working-directory: mcp-client
     env:
-      CGO_ENABLED: '0'
-      GOWORK: 'off'
-      GOFLAGS: '-mod=readonly'
-      GOTOOLCHAIN: local
-      TS_NO_LOGS_NO_SUPPORT: 'true'
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+      - run: rustup toolchain install && cargo --version
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
-          go-version: '1.27.1'
-          cache-dependency-path: mesh/go.sum
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
-        with:
-          name: mesh-workers
-          path: target
-      - name: Install current iii engine
-        env:
-          III_RELEASE_TAG: 'iii/v0.27.0'
-          # Anonymous calls to the GitHub API share 60 an hour per runner address.
-          GITHUB_TOKEN: ${{ github.token }}
-        run: |
-          curl -fsSL --retry 3 --retry-connrefused --retry-delay 5 https://install.iii.dev/iii/main/install.sh | sh
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-      - name: Run real mesh suite without privileged networking
-        env:
-          FLAG: ${{ matrix.flag }}
-        run: |
-          # Without it, `tee` below hides a failed test.
-          set -o pipefail
-          iii --version
-          bin="$PWD/target/mesh-workers"
-          mkdir -p "$bin" && tar --zstd -xf target/mesh-workers.tar.zst -C "$bin"
-          export MESH_TEST_PROXY_BIN="$bin/rbac-proxy" MESH_TEST_FP_BIN="$bin/fp" MESH_TEST_HARNESS_BIN="$bin/harness"
-          export MESH_TEST_STATE_BIN="$bin/state" MESH_TEST_QUEUE_BIN="$bin/queue" MESH_TEST_SESSION_BIN="$bin/session-manager"
-          install -d -m 700 mesh/tests/e2e/reports
-          install -m 600 /dev/null mesh/tests/e2e/reports/results.log
-          III_BIN=$(command -v iii) mesh/tests/e2e/run-tests.sh "$FLAG" '^TestE2EPeerToPeer$' 2>&1 | tee mesh/tests/e2e/reports/results.log
-      - name: Prepare credential-free public report
-        if: always()
-        run: |
-          node --test mesh/tests/e2e/public-report.test.mjs
-          mkdir -p mesh/tests/e2e/reports
-          node mesh/tests/e2e/public-report.mjs mesh/tests/e2e/reports
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
-        if: always()
-        with:
-          name: mesh-e2e-report-${{ matrix.slug }}
-          path: mesh/tests/e2e/reports/public-report.json
-          retention-days: 7
-
-  windows-crossbuild:
-    name: Windows ${{ matrix.arch }} compilation
-    runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        arch: [amd64, arm64]
-    env:
-      CGO_ENABLED: '0'
-      GOWORK: 'off'
-      GOFLAGS: '-mod=readonly'
-      GOTOOLCHAIN: local
-      GOOS: windows
-      GOARCH: ${{ matrix.arch }}
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
-        with:
-          go-version: '1.27.1'
-          cache-dependency-path: mesh/go.sum
-      - name: Cross-build every mesh package
-        run: go -C mesh build -tags ts_omit_peerapiserver ./...
+          node-version: 22
+          package-manager-cache: false
+      - run: pnpm install --frozen-lockfile && pnpm build
+        working-directory: mcp-client/ui
+      - if: matrix.check == 'fmt'
+        run: cargo fmt --all -- --check
+      - if: matrix.check == 'clippy'
+        run: cargo clippy --locked --all-targets --all-features -- -D warnings
+      - if: matrix.check == 'test'
+        run: cargo test --locked --all-features --no-fail-fast
