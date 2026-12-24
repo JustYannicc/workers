@@ -116,8 +116,15 @@ pub async fn pre_generate(
     let Some(generate) = input.generate else {
         return HookResponse::pass();
     };
-    let providers = registry.providers(iii).await;
-    let plan = plan(&generate.messages, &providers);
+    let mut providers = registry.providers(iii).await;
+    let mut wanted = plan(&generate.messages, &providers);
+    let knows = |name: &str| providers.iter().any(|p| p.descriptor.name == name);
+    if !wanted.pending.iter().all(|mention| knows(&mention.name)) {
+        // It may be newer than the last list, and is told about only once.
+        providers = registry.current(iii).await;
+        wanted = plan(&generate.messages, &providers);
+    }
+    let plan = wanted;
     if !plan.advertise && plan.pending.is_empty() {
         return HookResponse::pass();
     }
