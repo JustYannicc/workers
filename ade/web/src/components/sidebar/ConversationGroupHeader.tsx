@@ -198,7 +198,7 @@ function ChatProjectHeader({
   reorder?: ReorderHandlers
   archived?: boolean
   project: ChatProject
-  count: number
+  count: number | string
   collapsed: boolean
   onToggle: () => void
   narrow: boolean

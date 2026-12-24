@@ -45,6 +45,7 @@ import { moveBeside, useChatListArrangement } from '@/lib/chat-list-arrangement'
 import type { ConversationDetailsDraft } from '@/lib/conversation-details'
 import {
   ARCHIVED_GROUP_KEY,
+  type ConversationGroup,
   type ConversationGrouping,
   capProjectRoots,
   countConversations,
@@ -95,6 +96,7 @@ import {
   sidebarProviderEntries,
   usedHarnessIds,
 } from './conversation-thread'
+import { FiledHereLine } from './FiledHereLine'
 import {
   type ConversationRowActions,
   ListedConversationRow,
@@ -105,6 +107,7 @@ import { SidebarDraftRow } from './thread-row/SidebarDraftRow'
 import { draftCardHeight } from './thread-row/sidebarRowLines'
 import { refuseStrayFiles } from './thread-row/workspaceFileDrop'
 import { UndoNotice } from './UndoNotice'
+import { useFiledHere, useForgetArchivedElsewhere } from './use-filed-here'
 import { useUndoableList } from './use-undoable-list'
 import './conversation-tree.css'
 
@@ -719,6 +722,32 @@ export function ConversationSidebar({
       setAskArchive({ id, title: byId.get(id)?.title ?? '' })
     else undoable.archive(id)
   }
+  /* Filed in this browser before the engine's archive was used here. */
+  useForgetArchivedElsewhere(archive, archivedChats, filing.archiveChat)
+  const filedOnlyHere = useMemo(() => {
+    const engineHas = new Set(inArchive.map((c) => c.id))
+    return [...archivedChats].filter((id) => {
+      const c = byId.get(id)
+      return c && !engineHas.has(id) && !isChildSession(c)
+    })
+  }, [archivedChats, inArchive, byId])
+  const filedHere = useFiledHere({
+    engine: archive,
+    filed: filedOnlyHere,
+    held: useCallback((id: string) => holds.get(id) !== undefined, [holds]),
+    file: filing.archiveChat,
+  })
+  /* Those past the end of the list are read by themselves, once the section is
+     open: what is gone, or archived in the engine by now, isn't found. */
+  const archiveOpen =
+    canArchiveInEngine && !isFolded({ key: ARCHIVED_GROUP_KEY, archived: true })
+  useEffect(() => {
+    if (archiveOpen && older?.hasMore)
+      older.read([...archivedChats].filter((id) => !byId.has(id)))
+  }, [archiveOpen, older, archivedChats, byId])
+
+  const filedShown = filedHere.shown
+
   /* The folded section says it when one of its chats needs the person. */
   const asksInArchive = inArchive.filter(
     (c) => holds.get(c.id) === 'asks',
@@ -898,6 +927,16 @@ export function ConversationSidebar({
                 },
               ]
             : []),
+          ...(group.key === ARCHIVED_GROUP_KEY && !folded && filedShown
+            ? [
+                {
+                  kind: 'filed-here' as const,
+                  key: 'filed-here',
+                  group,
+                  project,
+                },
+              ]
+            : []),
           ...rows.map((row, position) => ({
             kind: 'row' as const,
             // Not by section: a chat changing bucket keeps its menu or dialog.
@@ -974,6 +1013,7 @@ export function ConversationSidebar({
       rowViewOf,
       runningSubagents,
       archive,
+      filedShown,
     ],
   )
   /* Once a one-line row ends in a sub-agent caret, all of them keep that column
@@ -1389,6 +1429,8 @@ export function ConversationSidebar({
             {item.expanded ? 'Show less' : `${item.hidden} more`}
           </span>
         </Pressable>
+      ) : item.kind === 'filed-here' ? (
+        <FiledHereLine filed={filedHere} />
       ) : item.kind === 'archive-end' ? (
         archive && <ArchiveEnd archive={archive} />
       ) : item.kind === 'header' ? (

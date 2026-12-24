@@ -31,6 +31,13 @@
 - **A chat's row can show the branch it works on.** Resting on the row names it, and Customize in
   Settings puts it on the row itself, where it is hidden at first. It is the branch of the chat's
   folder as the harness keeps it (`git` in the session's metadata); an older harness shows none.
+- **Archive in the chat list archives the chat, on every device.** It only filed the chat in that
+  browser. Archive, Unarchive and Undo now go through `session::archive` and `session::unarchive`, and
+  the Archived section shows what any device archived, the last one first. A chat that works, or whose
+  sub-agent does, can't be archived; one that waits for you asks first, and the folded section says
+  when a chat in it waits. Writing in an archived chat brings it back. What a browser had filed by
+  itself stays there: a line in the section counts it and offers to archive it everywhere. Archived
+  projects are still per browser. A session-manager without the two functions: as before.
 - **The Console proves it changes secrets for the person.** The `/ws` proxy adds the `secrets`
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before

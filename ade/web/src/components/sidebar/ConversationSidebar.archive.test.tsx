@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { ArchivedConversations } from '@/hooks/use-archived-conversations'
 import { CHAT_LIST_ARRANGEMENT_KEY } from '@/lib/chat-list-arrangement'
+import { tellListFailure } from '@/lib/list-failure'
 import type { Conversation } from '@/types/chat'
 import { ConversationSidebar } from './ConversationSidebar'
 
@@ -79,7 +80,10 @@ beforeEach(() => {
   root = createRoot(host)
 })
 afterEach(() => {
-  act(() => root.unmount())
+  act(() => {
+    root.unmount()
+    tellListFailure(null)
+  })
   host.remove()
   localStorage.clear()
   vi.unstubAllGlobals()
@@ -176,5 +180,156 @@ describe('archiving from the list', () => {
     await click(button('archive main'))
     expect(header()?.textContent).toBe('Archived1')
     expect(localStorage.getItem(CHAT_LIST_ARRANGEMENT_KEY)).toContain('main')
+  })
+})
+
+describe('chats archived only in this browser', () => {
+  /** An engine that keeps what it is told, and a list that follows it. */
+  function engine(chats: Conversation[], archivedThere: string[] = []) {
+    const there = new Map(archivedThere.map((id) => [id, 1]))
+    const calls: string[] = []
+    const refuses = new Set<string>()
+    const show = () =>
+      render(
+        chats.filter((c) => !there.has(c.id)),
+        {
+          ...archive,
+          chats: chats
+            .filter((c) => there.has(c.id))
+            .map((c) => ({ ...c, sessionMetadata: { archived_at: 1 } })),
+          set,
+        },
+      )
+    const set = async (id: string, archived: boolean) => {
+      calls.push(`${archived ? 'archive' : 'unarchive'} ${id}`)
+      if (refuses.has(calls.at(-1) as string))
+        return { archived: !archived, error: new Error('offline') }
+      if (archived) there.set(id, 1)
+      else there.delete(id)
+      show()
+      return { archived }
+    }
+    return { calls, refuses, show, there }
+  }
+  const file = (...ids: string[]) =>
+    localStorage.setItem(
+      CHAT_LIST_ARRANGEMENT_KEY,
+      JSON.stringify({ archivedChats: ids }),
+    )
+  const filed = () =>
+    JSON.parse(localStorage.getItem(CHAT_LIST_ARRANGEMENT_KEY) ?? '{}')
+      .archivedChats
+  const line = () =>
+    [...host.querySelectorAll('p')].find((p) =>
+      p.textContent?.includes('only in this browser'),
+    )?.textContent
+  const everywhere = async () => {
+    await click(button('Archive everywhere'))
+    const dialog = document.querySelector('[role="alertdialog"]')
+    if (!dialog) throw new Error('nothing was asked')
+    return dialog
+  }
+  const settle = () =>
+    act(async () => new Promise((resolve) => setTimeout(resolve, 10)))
+
+  it('counts what is there, once, and moves nothing by itself', async () => {
+    file('a', 'gone', 'b', 'there', 'child')
+    const { calls, show } = engine(
+      [
+        chat('open'),
+        chat('a'),
+        chat('b'),
+        chat('there'),
+        chat('child', { parentId: 'further down' }),
+      ],
+      ['there'],
+    )
+    show()
+    await click(header())
+    expect(line()).toBe('2 chats are archived only in this browser.')
+    expect(
+      host.querySelectorAll('[data-conversation-id="there"]'),
+    ).toHaveLength(1)
+    // The engine has that one: its entry here is done with.
+    expect(filed()).toEqual(['a', 'gone', 'b', 'child'])
+    expect(calls).toEqual([])
+  })
+
+  it('asks, then archives them one after the other, and undo takes it back', async () => {
+    file('a', 'busy', 'b')
+    const { calls, show, there } = engine([
+      chat('open'),
+      chat('a'),
+      chat('b'),
+      chat('busy', { status: 'working' }),
+    ])
+    show()
+    await click(header())
+    const dialog = await everywhere()
+    expect(calls).toEqual([])
+    expect(dialog.textContent).toContain('Archive 2 chats everywhere?')
+    expect(dialog.textContent).toContain('ends after a minute')
+    expect(dialog.textContent).toContain('1 chat works or waits for you')
+    await click(button('Archive 2 chats', dialog))
+    await settle()
+    expect(calls).toEqual(['archive a', 'archive b'])
+    expect(filed()).toEqual(['busy'])
+    expect(line()).toBe('1 chat is archived only in this browser.')
+    await click(button('Undo'))
+    await settle()
+    expect([...there.keys()]).toEqual([])
+    expect(filed()).toEqual(['a', 'b', 'busy'])
+    expect(line()).toBe('3 chats are archived only in this browser.')
+  })
+
+  it('leaves here what the engine refuses, and says how many', async () => {
+    file('a', 'b')
+    const { refuses, show } = engine([chat('open'), chat('a'), chat('b')])
+    refuses.add('archive a')
+    show()
+    await click(header())
+    await click(button('Archive 2 chats', await everywhere()))
+    await settle()
+    expect(filed()).toEqual(['a'])
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe(
+      '1 chat could not be archived everywhere, and is still archived in this browser: offline',
+    )
+  })
+
+  it('says how many an undo could not bring back, and keeps them archived', async () => {
+    file('a', 'b')
+    const { refuses, show, there } = engine([
+      chat('open'),
+      chat('a'),
+      chat('b'),
+    ])
+    refuses.add('unarchive b')
+    show()
+    await click(header())
+    await click(button('Archive 2 chats', await everywhere()))
+    await settle()
+    await click(button('Undo'))
+    await settle()
+    expect([...there.keys()]).toEqual(['b'])
+    expect(filed()).toEqual(['a'])
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe(
+      '1 chat could not be brought back, and is still archived everywhere.',
+    )
+  })
+
+  it('can be put away, and stays away', async () => {
+    file('a')
+    const { calls, show } = engine([chat('open'), chat('a')])
+    show()
+    await click(header())
+    await click(button('Not now'))
+    expect(line()).toBeUndefined()
+    act(() => root.unmount())
+    root = createRoot(host)
+    show()
+    if (!row('a')) await click(header())
+    expect(row('a')).not.toBeNull()
+    expect(line()).toBeUndefined()
+    expect([calls, filed()]).toEqual([[], ['a']])
   })
 })
