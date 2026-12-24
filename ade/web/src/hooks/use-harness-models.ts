@@ -43,9 +43,13 @@ export function resetHarnessModelsForTests(): void {
   lists = new Map()
 }
 
+/** A person waits for it with their message sent. */
+const SEND_READ_MS = 10_000
+
 /**
  * One model of a harness, for a send that can't wait for the page to have read
- * the list. Undefined when the harness doesn't list it, or doesn't answer.
+ * the list. Undefined when the harness doesn't list it; rejects when it doesn't
+ * answer.
  */
 export async function readHarnessModel(
   harness: string,
@@ -53,10 +57,8 @@ export async function readHarnessModel(
 ): Promise<ModelOption | undefined> {
   const known = lists.get(harness)?.options.find((option) => option.id === id)
   if (known) return known
-  const list = await fetchHarnessModels(harness).catch(() => null)
-  return catalogRowsToModelOptions(list?.rows ?? []).find(
-    (option) => option.id === id,
-  )
+  const { rows } = await fetchHarnessModels(harness, SEND_READ_MS)
+  return catalogRowsToModelOptions(rows).find((option) => option.id === id)
 }
 
 /**

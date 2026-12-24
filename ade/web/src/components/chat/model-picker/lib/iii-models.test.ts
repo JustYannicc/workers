@@ -9,6 +9,7 @@ import {
   pickerModels,
   toggledFast,
 } from './iii-models'
+import type { ProviderOptionDescriptor } from './types'
 
 const read = (row: object) =>
   catalogRowsToModelOptions(
@@ -236,6 +237,24 @@ describe('what a chat chose, as choices of the model', () => {
     expect(
       toggledFast(tiers, { speed: 'standard', modelOptions: priority }),
     ).toEqual({ modelOptions: [{ id: 'serviceTier', value: 'default' }] })
+    // Fast by itself, and a cheaper tier listed first.
+    const [list] = tiers.optionDescriptors as [ProviderOptionDescriptor]
+    const mixed = {
+      ...tiers,
+      optionDescriptors: [
+        {
+          ...list,
+          options: [
+            { id: 'flex', label: 'Flex' },
+            { id: 'default', label: 'Standard' },
+            { id: 'priority', label: 'Fast', isDefault: true },
+          ],
+        } as ProviderOptionDescriptor,
+      ],
+    }
+    expect(toggledFast(mixed, { speed: 'standard' })).toEqual({
+      modelOptions: [{ id: 'serviceTier', value: 'default' }],
+    })
     expect(toggledFast(undefined, { speed: 'standard' })).toBeNull()
   })
 })

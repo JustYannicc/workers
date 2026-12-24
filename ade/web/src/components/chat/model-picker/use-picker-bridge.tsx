@@ -422,10 +422,17 @@ export function usePickerBridge(
       choice?.entries.some(({ id }) => id === DEFAULT_HARNESS_ID)
         ? { onAddProvider: addProvider }
         : {}),
-      listFooter:
-        lockedReason || note ? (
-          <PickerNote locked={lockedReason}>{note}</PickerNote>
-        ) : null,
+      listFooter: (
+        <>
+          {/* Always there, so that a reader hears what comes into it. */}
+          <span role="status" className="sr-only">
+            {switching ? CHECKING : ''}
+          </span>
+          {lockedReason || note ? (
+            <PickerNote locked={lockedReason}>{note}</PickerNote>
+          ) : null}
+        </>
+      ),
       optionsDisabled: fixed,
       ...(showReasoningEffort
         ? {

@@ -2,7 +2,10 @@
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { expect, it, vi } from 'vitest'
-import { loadHiddenModels } from '@/lib/hidden-models'
+import {
+  loadHiddenModels,
+  resetHiddenModelsForTests,
+} from '@/lib/hidden-models'
 import { ShownModels } from './ShownModels'
 
 vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
@@ -38,6 +41,46 @@ it('hides one model or all of a provider, and leaves the others alone', async ()
   expect(all()?.textContent).toBe('Show all')
   await act(async () => all()?.click())
   expect(hidden().iii).toEqual(['b::1'])
+  await act(async () => root.unmount())
+  host.remove()
+})
+
+it('hides what the filter leaves, and Escape clears the filter first', async () => {
+  localStorage.clear()
+  resetHiddenModelsForTests()
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  const options = Array.from({ length: 10 }, (_, n) => ({
+    id: `a::${n}`,
+    label: n < 2 ? `mini ${n}` : `large ${n}`,
+  }))
+  await act(async () =>
+    root.render(<ShownModels harness="iii" options={options} />),
+  )
+  const input = host.querySelector('input') as HTMLInputElement
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'value',
+    )?.set?.call(input, 'mini')
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await act(async () => host.querySelector('button')?.click())
+  expect(loadHiddenModels()).toEqual({ iii: ['a::0', 'a::1'] })
+  const outside = vi.fn()
+  document.addEventListener('keydown', outside)
+  const escape = () =>
+    act(async () => {
+      input.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+      )
+    })
+  await escape()
+  expect(input.value).toBe('')
+  expect(outside).not.toHaveBeenCalled()
+  await escape()
+  expect(outside).toHaveBeenCalledTimes(1)
+  document.removeEventListener('keydown', outside)
   await act(async () => root.unmount())
   host.remove()
 })

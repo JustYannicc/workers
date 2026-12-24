@@ -334,7 +334,7 @@ export function ModelPickerContent(props: ModelPickerContentProps) {
       className={cn(
         'relative flex w-screen max-w-90 flex-row overflow-hidden',
         props.docked
-          ? 'max-sm:h-auto max-sm:min-h-0 max-sm:grow max-sm:basis-56 max-sm:w-full max-sm:max-w-none'
+          ? 'max-sm:h-auto max-sm:min-h-64 max-sm:shrink-0 max-sm:grow max-sm:basis-64 max-sm:w-full max-sm:max-w-none'
           : 'max-h-86.5',
         !props.docked &&
           (isSearching ? 'h-(--picker-h)' : 'min-h-(--picker-min-h)'),

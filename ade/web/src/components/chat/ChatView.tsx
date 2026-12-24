@@ -257,7 +257,7 @@ import { ActiveSubagentChips } from './ActiveSubagentChips'
 import { AgentProfilePicker } from './AgentProfilePicker'
 import { subagentName } from './active-subagents'
 import { DEFAULT_AGENT_ID, idleComposerPlaceholder } from './agent-defaults'
-import { pillOptions } from './agent-options/pill-options'
+import { pillOptions, withAgentValues } from './agent-options/pill-options'
 import {
   optionChanges,
   useAgentOptions,
@@ -1154,6 +1154,11 @@ export function ChatView({
     ready: harness.state === 'ready',
   })
 
+  const pickerOptions = useMemo(
+    () => withAgentValues(modelOptions, effectiveModel, agentOptions),
+    [modelOptions, effectiveModel, agentOptions],
+  )
+
   // Stop requested but not yet finalized server-side. Disables the stop button
   // until status-changed flips the indicator off. The ref is the dedupe guard:
   // synchronous (two clicks in one frame can't both pass, unlike closure
@@ -1946,7 +1951,9 @@ export function ChatView({
         chosenOptions(match, { thinkingLevel, speed, modelOptions: chosen }),
       )
     const match = modelOptions.find((o) => o.id === effectiveModel)
-    return match || !chatCaps.harnessModels
+    // Read, and the model isn't in it: nothing more will come.
+    const read = !catalogLoading && modelOptions.length > 0
+    return match || read || !chatCaps.harnessModels
       ? of(match)
       : readHarnessModel(harnessId, effectiveModel).then(of)
   }, [
@@ -1957,6 +1964,7 @@ export function ChatView({
     speed,
     chatCaps.harnessModels,
     harnessId,
+    catalogLoading,
   ])
 
   /* What the send path may do with an attached picture. `undefined` when the
@@ -2697,19 +2705,31 @@ export function ChatView({
         return true
       }
       const optionsChange = optionChanges(conversationId, harnessBefore)
-      if (optionsChange) {
-        try {
-          await optionsChange
-        } catch (err) {
+      // As they are now: what is changed while this waits is for the next one.
+      const picked = sideLocked ? undefined : sendModelOptions()
+      let turnOptions = picked instanceof Promise ? undefined : picked
+      if (optionsChange || picked instanceof Promise) {
+        const notSent = (why: string, err: unknown) => {
           restoreDraft(payload)
           onAppendMessage(
             conversationId,
             makeSystemNotice(
-              `the agent's option was not changed, so nothing was sent — ${errText(err)}`,
+              `${why}, so nothing was sent — ${errText(err)}`,
               'error',
             ),
           )
-          return
+        }
+        // Handled below; one that fails first may not go unheard meanwhile.
+        if (picked instanceof Promise) picked.catch(() => {})
+        try {
+          await optionsChange
+        } catch (err) {
+          return notSent("the agent's option was not changed", err)
+        }
+        try {
+          turnOptions = await picked
+        } catch (err) {
+          return notSent("the model's options could not be read", err)
         }
         if (stopped()) return
         // The rest of this send has the model of the harness it started in.
@@ -3151,8 +3171,6 @@ export function ChatView({
           )
         }
       }
-      const picked = sendModelOptions()
-      const turnOptions = picked instanceof Promise ? await picked : picked
       // The bodies travel as blocks, never as visible text — show the same
       // chips the hydrated transcript will collapse the blocks into.
       if (slashChips.length > 0 && !willQueue) {
@@ -4715,7 +4733,7 @@ export function ChatView({
     },
     models: {
       selected: effectiveModel ?? side?.locked?.model ?? null,
-      options: modelOptions,
+      options: pickerOptions,
       loading: catalogLoading,
       providers: ownModelList ? ownModels.presentProviders : undefined,
       openRequest: modelPickerOpenRequest,

@@ -379,3 +379,25 @@ it('looks the model up when a send comes before the page has read the list', asy
   await send()
   expect(mocks.stream.mock.calls[0]?.[2]?.modelOptions).toEqual(modelOptions)
 })
+
+it('gives the message back when the harness does not say what the model takes', async () => {
+  mocks.unread = true
+  mocks.models = []
+  mocks.call.mockRejectedValue(new Error('timed out'))
+  await open({
+    ...switched,
+    model: 'claude-code::one',
+    modelOptions: [{ id: 'ultracode', value: true }],
+  })
+  mocks.append.mockClear()
+  await send()
+  expect(mocks.stream).not.toHaveBeenCalled()
+  // Only the notice: no bubble of a message that never went out.
+  expect(mocks.append.mock.calls.map(([, message]) => message)).toEqual([
+    expect.objectContaining({
+      content: expect.stringContaining(
+        "the model's options could not be read, so nothing was sent",
+      ),
+    }),
+  ])
+})

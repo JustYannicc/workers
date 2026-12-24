@@ -311,8 +311,12 @@ export function toggledFast(
   const tier = descriptors.find(({ id }) => id === SERVICE_TIER)
   if (tier?.type !== 'select') return null
   const faster = tier.options.find((one) => serviceTierSpeed(one) === 'fast')
-  const normal = tier.options.find((one) => serviceTierSpeed(one) === null)
+  const own = tier.options.find((one) => one.isDefault)
+  const normal =
+    tier.options.find((one) => one.id === DEFAULT) ??
+    (own !== faster ? own : undefined) ??
+    tier.options.find((one) => serviceTierSpeed(one) === null)
   if (!faster || !normal) return null
-  const on = (now(SERVICE_TIER) ?? tier.currentValue) === faster.id
+  const on = (now(SERVICE_TIER) ?? tier.currentValue ?? own?.id) === faster.id
   return flip(SERVICE_TIER, on ? normal.id : faster.id)
 }

@@ -97,16 +97,19 @@ export function DockedModelPicker({
         onKeyDownCapture={() => {
           picked.current = null
         }}
-        className={cn('flex min-h-0 flex-col', className)}
+        className={cn(
+          'flex min-h-0 flex-col max-sm:overflow-y-auto',
+          className,
+        )}
       >
         {/* One fixed height, so a model with more options never resizes the popup. Short
             windows shrink it and keep the footer. */}
-        <div className="flex h-86.5 min-h-0 max-sm:h-auto max-sm:grow max-sm:flex-col">
+        <div className="flex h-86.5 min-h-0 max-sm:h-auto max-sm:shrink-0 max-sm:grow max-sm:flex-col">
           {content}
           {/* biome-ignore lint/a11y/noStaticElementInteractions: Left goes back from the radios and switches inside it */}
           <div
             data-model-picker-effort
-            className="flex min-h-0 w-48 flex-col border-l border-border/70 bg-muted/40 max-sm:h-64 max-sm:w-full max-sm:border-t max-sm:border-l-0 sm:shrink-0"
+            className="flex min-h-0 w-48 flex-col border-l border-border/70 bg-muted/40 max-sm:h-64 max-sm:shrink-0 max-sm:w-full max-sm:border-t max-sm:border-l-0 sm:shrink-0"
             onKeyDown={(event) => {
               if (
                 event.key !== 'ArrowLeft' ||

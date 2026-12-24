@@ -450,7 +450,7 @@ export function ChatSettingsSheet({
                 setConfigurationProvider(null)
               })
             }
-            backLabel="Back to models"
+            backLabel="Back to providers"
             contentClassName="flex overflow-hidden"
           >
             <ProviderConfigurationPanel

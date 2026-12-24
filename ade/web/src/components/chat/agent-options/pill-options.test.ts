@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import type { ModelOption } from '@/types/chat'
-import { pillOptions } from './pill-options'
+import { pillOptions, withAgentValues } from './pill-options'
 import type { AgentOptionsHandle } from './use-agent-options'
 
 const option = (id: string) => ({
@@ -46,6 +46,17 @@ it('leaves to the picker what the picker shows, and keeps the mode', () => {
 it('goes when nothing is left, but not while there is a pick to reset', () => {
   expect(pillOptions(handle(['fastMode']), model)).toBeNull()
   expect(ids(pillOptions(handle(['fastMode'], true), model))).toEqual([])
+})
+
+it('hands the picker what the agent has in this chat', () => {
+  const on = handle(['fastMode', 'web'])
+  on.view.options[0].value = true
+  const other = { ...model, id: 'one::sol' }
+  const [luna, sol] = withAgentValues([model, other], model.id, on)
+  expect(luna.optionDescriptors?.[1]).toMatchObject({ currentValue: true })
+  expect(sol).toBe(other)
+  const all = [model]
+  expect(withAgentValues(all, model.id, null)).toBe(all)
 })
 
 it('stays as it was for a worker that lists no options with its models', () => {

@@ -1,3 +1,4 @@
+import { useRef } from 'react'
 import {
   Dialog,
   DialogContent,
@@ -17,10 +18,16 @@ export function HarnessModelsDialog({
   harness: HarnessEntry
   onClose: () => void
 }) {
+  const popup = useRef<HTMLDivElement>(null)
   const { options, state } = useHarnessModels([harness.id])(harness.id)
   return (
     <Dialog open onOpenChange={(open) => (open ? undefined : onClose())}>
-      <DialogContent>
+      {/* Opens on itself: the first control hides every model. */}
+      <DialogContent
+        ref={popup}
+        initialFocus={popup}
+        className="flex max-h-11/12 flex-col"
+      >
         <DialogHeader>
           <DialogTitle>{harness.name}</DialogTitle>
           <DialogDescription>
@@ -28,7 +35,7 @@ export function HarnessModelsDialog({
           </DialogDescription>
         </DialogHeader>
         {options.length > 0 ? (
-          <div className="max-h-96 overflow-y-auto">
+          <div className="min-h-0 overflow-y-auto">
             <ShownModels harness={harness.id} options={options} />
           </div>
         ) : (

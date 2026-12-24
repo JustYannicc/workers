@@ -1563,7 +1563,12 @@ export function Composer({
  thumb lands. */}
               <div
                 className="composer-mobile-toolbar flex min-w-0 flex-nowrap items-center gap-2 px-2 pb-2 sm:hidden"
-                onPointerDown={(event) => event.preventDefault()}
+                onPointerDown={(event) => {
+                  // Not for what a popup of these buttons sends up here: its
+                  // search could never be tapped.
+                  if (event.currentTarget.contains(event.target as Node))
+                    event.preventDefault()
+                }}
               >
                 {/* The desktop's outlined +, as big as send beside it. */}
                 <Button

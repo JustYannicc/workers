@@ -1,4 +1,4 @@
-import type { ModelOption } from '@/types/chat'
+import type { ModelId, ModelOption } from '@/types/chat'
 import { optionDescriptorsOf } from '../model-picker/lib/iii-models'
 import type { AgentOptionsHandle } from './use-agent-options'
 
@@ -23,4 +23,37 @@ export function pillOptions(
   return options.length > 0 || handle.view.chosen
     ? { ...handle, view: { ...handle.view, options } }
     : null
+}
+
+/**
+ * The models with the values the agent has in this chat, for the picker to show
+ * until something is chosen there: one set in the pill, before the picker had
+ * the option, goes on counting.
+ */
+export function withAgentValues(
+  models: ModelOption[],
+  current: ModelId | null,
+  handle: AgentOptionsHandle | null,
+): ModelOption[] {
+  const values = new Map(
+    handle?.view.options.map(({ id, value }) => [id, value]),
+  )
+  if (values.size === 0) return models
+  return models.map((model) =>
+    model.id !== current || !model.optionDescriptors
+      ? model
+      : {
+          ...model,
+          optionDescriptors: model.optionDescriptors.map((descriptor) => {
+            const value = values.get(descriptor.id)
+            if (descriptor.type === 'boolean')
+              return typeof value === 'boolean'
+                ? { ...descriptor, currentValue: value }
+                : descriptor
+            return typeof value === 'string'
+              ? { ...descriptor, currentValue: value }
+              : descriptor
+          }),
+        },
+  )
 }

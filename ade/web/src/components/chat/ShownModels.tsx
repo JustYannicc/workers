@@ -31,6 +31,9 @@ export function ShownModels({
         `${row.name} ${row.id}`.toLowerCase().includes(word),
       ),
     )
+  // The button does what is in sight, not what a filter leaves out.
+  const inSight = rows.map((row) => row.id)
+  const hides = inSight.some((one) => !hidden.has(one))
   return (
     <section aria-labelledby={`${id}-title`} data-shown-models={harness}>
       <div className="flex items-center gap-2">
@@ -44,9 +47,10 @@ export function ShownModels({
           type="button"
           variant="quiet"
           size="xs"
-          onClick={() => setModelsHidden(harness, ids, shown > 0)}
+          disabled={rows.length === 0}
+          onClick={() => setModelsHidden(harness, inSight, hides)}
         >
-          {shown > 0 ? 'Hide all' : 'Show all'}
+          {hides ? 'Hide all' : 'Show all'}
         </Button>
       </div>
       {options.length >= FILTER_FROM ? (
@@ -54,6 +58,13 @@ export function ShownModels({
           type="search"
           value={filter}
           onChange={(event) => setFilter(event.target.value)}
+          onKeyDown={(event) => {
+            // The first Escape clears the filter, the next one closes.
+            if (event.key !== 'Escape' || filter === '') return
+            event.preventDefault()
+            event.stopPropagation()
+            setFilter('')
+          }}
           placeholder="Filter models"
           aria-label="Filter models"
           className="mt-2"

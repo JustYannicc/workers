@@ -314,11 +314,13 @@ export interface HarnessModelList {
  */
 export async function fetchHarnessModels(
   harness: string,
+  timeoutMs?: number,
 ): Promise<HarnessModelList> {
   const client = await getIiiClient()
   const res = await client.call<{ providers?: unknown; models?: unknown }>(
     HARNESS_MODELS_FN,
     { harness },
+    ...(timeoutMs === undefined ? [] : ([{ timeoutMs }] as const)),
   )
   const providers = parseProviderList(res?.providers)
   if (harness === 'iii') rememberProviderList(providers)
