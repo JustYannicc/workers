@@ -135,7 +135,7 @@ pub fn register(iii: &Arc<IIIClient>) {
                 let mut seen = HashSet::new();
                 mentions.retain(|mention| seen.insert(mention.key()));
                 mentions.truncate(MAX_MENTIONS * 5);
-                let providers = cache.providers(&client).await;
+                let providers = cache.current(&client).await;
                 Ok::<ResolveResponse, Error>(ResolveResponse {
                     mentions: resolve(&client, &providers, &mentions, None).await,
                 })

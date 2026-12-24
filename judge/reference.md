@@ -455,6 +455,10 @@ with the hook input on each generation, and it may append:
   </mentions>
   ```
 
+A turn doesn't wait for the list of providers: the hook goes on with the last
+one and renews it in the background when it is older than 15 seconds. It waits
+only the first time, and when a message names a provider the last list lacks.
+
 The harness persists both blocks and replays them in place, so the hook reads
 its own earlier blocks and never repeats one; a block is capped at about 600
 tokens. Each get call has 1.5 s.
