@@ -10,6 +10,7 @@
  * | `folders`        | `harness::folders::list`    | the old `harness::projects::*` folder catalogue |
  * | `projects`       | `harness::projects::create` | no projects UI; the list groups by folder     |
  * | `contextItems`   | `harness::context-items`    | the pane parses the loaded transcript         |
+ * | `links`          | `harness::link`             | no "Link" button; links are shown, not written |
  * | `chatSettings`   | `harness::chat-settings::get` | no Auto-compact or Claude Code settings     |
  * | `sideChats`      | `harness::side-chat::open`  | the ADE's own client-side fork, one per chat  |
  * | `harnessRetry`   | `harness::retry`            | today's Claude Code screens (phase 4)         |
@@ -53,6 +54,8 @@ export interface ChatCapabilities {
   folders: boolean
   projects: boolean
   contextItems: boolean
+  /** `harness::link`: pull requests and issues linked to a chat by hand. */
+  links: boolean
   chatSettings: boolean
   sideChats: boolean
   /** `harness::retry`: phase 4's harness (the limit card's re-run). */
@@ -113,6 +116,7 @@ export const CAPABILITY_FUNCTIONS = {
   folders: 'harness::folders::list',
   projects: 'harness::projects::create',
   contextItems: 'harness::context-items',
+  links: 'harness::link',
   chatSettings: 'harness::chat-settings::get',
   sideChats: 'harness::side-chat::open',
   harnessRetry: 'harness::retry',
@@ -131,6 +135,7 @@ export const NO_CHAT_CAPABILITIES: ChatCapabilities = {
   folders: false,
   projects: false,
   contextItems: false,
+  links: false,
   chatSettings: false,
   sideChats: false,
   harnessRetry: false,
@@ -220,6 +225,7 @@ export function capabilitiesFromCatalog(response: unknown): ChatCapabilities {
     folders: ids.has(CAPABILITY_FUNCTIONS.folders),
     projects: ids.has(CAPABILITY_FUNCTIONS.projects),
     contextItems: ids.has(CAPABILITY_FUNCTIONS.contextItems),
+    links: ids.has(CAPABILITY_FUNCTIONS.links),
     chatSettings: ids.has(CAPABILITY_FUNCTIONS.chatSettings),
     sideChats: ids.has(CAPABILITY_FUNCTIONS.sideChats),
     harnessRetry: ids.has(CAPABILITY_FUNCTIONS.harnessRetry),
