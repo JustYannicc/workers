@@ -2622,6 +2622,7 @@ export function ChatView({
   const restoreDraft = useCallback(
     (payload: ComposerSubmitPayload) => {
       if (!conversationsCtx) return
+      conversationsCtx.endFirstSend?.(conversation.id)
       const prefix = sendingQuoteRef.current?.prefix
       const text =
         prefix && payload.text.startsWith(prefix)

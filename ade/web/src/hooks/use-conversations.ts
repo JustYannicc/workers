@@ -1914,6 +1914,8 @@ export interface ConversationsApi {
   } | null
   /** A chat's first message is on its way: its words stay kept until then. */
   beginFirstSend?: (id: string) => void
+  /** It didn't go out. Call it once the composer is empty, before it is filled again. */
+  endFirstSend?: (id: string) => void
   /**
    * Bring back an unsent draft under its own id (a column of the shared layout shows it, but this browser never
    * had it, or lost it in a reload): local only, materialised on its first send like any draft. Not selected.
@@ -3964,6 +3966,7 @@ export function useConversations(
     takeAway: takeUnsentAway,
     letGo: letUnsentGo,
     beginSend: beginFirstSend,
+    endSend: endFirstSend,
   } = useUnsentChats({
     conversations,
     conversationsRef,
@@ -5264,6 +5267,7 @@ export function useConversations(
     createNew,
     discardDraft: discardUnsent,
     beginFirstSend,
+    endFirstSend,
     restoreDraft,
     select,
     watchConversation,
