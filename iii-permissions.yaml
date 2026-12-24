@@ -279,6 +279,9 @@ rules:
   - '!harness::on-config-change'
   - '!harness::sweep-pending'
   - '!harness::on-session-deleted'
+  - '!harness::on-session-archived'
+  # The console asks it for an open card for a secret.
+  - '!harness::ask::secret-card'
   # The target of every agent-created observer: iii delivers to it, agents
   # never call it. Agents name their real target in harness::observe's
   # `target`, which is checked against their own policy when they observe.

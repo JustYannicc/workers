@@ -422,6 +422,64 @@ async fn a_redelivered_step_that_was_asking_asks_the_same_question() {
     assert_eq!(turn["calls"]["call_ask"]["state"], "done");
 }
 
+/// A request for a secret opens a card that holds no value, and the model reads
+/// what the card is for. Without a `secrets` worker, or with an argument it
+/// does not know, it is refused: nothing is stored, the argument is not
+/// repeated, and nobody is asked to repair the call.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_request_for_a_secret_opens_its_card_or_is_refused() {
+    const MARKER: &str = "Zebra-marker-word";
+    let shell = json!({"functions": [{"function_id": "shell::exec", "worker_name": "ide",
+        "request_schema": {"properties": {"secret_env": {}}}}]});
+    let no_secrets = json!({ "engine::functions::info": shell });
+    let mut running = no_secrets.clone();
+    running["secrets::once::status"] = json!({"state": "unknown"});
+    for (secrets, value, accepted) in [
+        (running.clone(), None, true),
+        (no_secrets, None, false),
+        (running, Some(MARKER), false),
+    ] {
+        let mut ask = json!({"label": "npm token", "reason": "To publish the package.",
+            "command": {"command": "npm", "args": ["publish"], "cwd": "/w"},
+            "fields": [{"name": "NPM_TOKEN", "label": "Token"}], "keep_working": true});
+        if let Some(value) = value {
+            ask["value"] = json!(value);
+        }
+        let mut reply = hold_reply();
+        reply["message"]["content"][0]["id"] = json!("call_ask");
+        reply["message"]["content"][0]["arguments"] =
+            json!({"function": crate::ask_secret::ID, "payload": ask});
+        let checkpoint = json!({"state": "dispatched", "function_id": crate::ask_secret::ID});
+        let (result, calls, _) = run_on_fake_engine(
+            json!({ "call_ask": checkpoint }),
+            json!([reply]),
+            None,
+            secrets,
+            step_one,
+        )
+        .await;
+        assert_eq!(result.unwrap().next_step, Some(2));
+        let stored = calls.iter().find(|(f, data)| {
+            f == "harness::state::compare-and-set" && data["key"] == "s/call_ask"
+        });
+        assert_eq!(stored.is_some(), accepted, "{calls:?}");
+        let shown = calls
+            .iter()
+            .find(|(f, data)| f == "session::append" && data["entry_id"] == "e_t1_call_ask")
+            .map(|(_, data)| &data["message"])
+            .expect("the call's result");
+        assert_eq!(shown["is_error"], !accepted, "{shown}");
+        assert!(!shown.to_string().contains(MARKER), "{shown}");
+        if let Some((_, stored)) = stored {
+            let entry = &stored["value"];
+            assert_eq!(shown["details"]["status"], "awaiting_answer");
+            assert_eq!(shown["details"]["secret"], json!({"label": "npm token"}));
+            assert_eq!(entry["secret"]["reader"], "ide");
+            assert_eq!(entry["secret"]["expires_at"], entry["expires_at"]);
+        }
+    }
+}
+
 /// With no dispatched call (none checkpointed yet, or all done) the
 /// redelivered step regenerates as before.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

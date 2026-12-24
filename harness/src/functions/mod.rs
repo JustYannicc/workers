@@ -21,6 +21,7 @@ pub mod metrics;
 pub mod observe;
 pub mod observer_deliver;
 pub mod observers_list;
+pub mod on_session_archived;
 pub mod on_session_deleted;
 pub mod projects;
 pub mod send;
@@ -44,6 +45,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
+use crate::ask_secret::Quiet;
 use crate::deps::Deps;
 use crate::error::HarnessError;
 
@@ -331,6 +333,13 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     register(iii, deps, ASK_ID, ASK_DESC, |_d, r| async move {
         crate::ask::direct_handle(r).await
     });
+    register(
+        iii,
+        deps,
+        crate::ask_secret::ID,
+        crate::ask_secret::DESC,
+        |_d, Quiet(r)| async move { crate::ask_secret::direct_handle(r).await },
+    );
     // Same pattern: the turn loop answers it with the turn's own session.
     register(
         iii,
@@ -360,7 +369,8 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         deps,
         crate::ask_store::ANSWER_ID,
         "Answer a durable ask; only human console/operator calls may answer.",
-        |d, r| async move { crate::ask_store::answer(&d, r).await },
+        // It may hold what a person typed into the wrong place.
+        |d, Quiet(r)| async move { crate::ask_store::answer(&d, r).await },
     );
     register_internal(
         iii,
@@ -374,7 +384,7 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         deps,
         crate::ask_store::WITHDRAW_ID,
         "Withdraw a question that no longer needs an answer. Agent calls always target their own session.",
-        |d, r| async move { crate::ask_store::withdraw(&d, r).await },
+        |d, r| async move { crate::ask_store::withdraw_called(&d, r).await },
     );
     register(
         iii,
@@ -382,6 +392,23 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         crate::ask_store::LIST_ID,
         "List durable asks, including closed entries, with optional session and state filters.",
         |d, r| async move { crate::ask_store::list(&d, r).await },
+    );
+    let card_deps = deps.clone();
+    iii.register_function(
+        crate::ask_store::SECRET_CARD_ID,
+        RegisterFunction::new_async(move |req: crate::ask_secret::SecretCardRequest| {
+            let deps = card_deps.clone();
+            async move {
+                let card = crate::ask_store::secret::card(&deps, req).await;
+                card.map_err(Error::from)
+            }
+        })
+        .description(
+            "What the console saves the value of an open card for a secret with: the request id, \
+             the one command, the worker that runs it now, and when the card closes.",
+        )
+        .metadata(serde_json::json!({ "internal": true }))
+        .observable(false),
     );
     // The worker an answer went to reports its relay; the caller is checked
     // in the handler, from the invocation the engine stamped.
@@ -858,6 +885,14 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         crate::subscriptions::ON_SESSION_DELETED_DESC,
         |d, r| async move { on_session_deleted::handle_delivered(&d, r).await },
     );
+    // Internal session::on-meta-updated observer, for archived sessions.
+    register_internal(
+        iii,
+        deps,
+        crate::subscriptions::ON_SESSION_ARCHIVED_ID,
+        crate::subscriptions::ON_SESSION_ARCHIVED_DESC,
+        |d, r| async move { on_session_archived::handle_delivered(&d, r).await },
+    );
 
     tracing::info!("all harness::* functions registered");
 }
@@ -1000,6 +1035,7 @@ mod tests {
             "harness::ask::open",
             "harness::agent-named",
             "harness::ask::relay",
+            "harness::ask::secret-card",
             "harness::needs-you::list",
             "harness::handoff::render",
             "harness::switch",
@@ -1038,6 +1074,7 @@ mod tests {
                 "harness::agent::extend",
                 "harness::ask",
                 "harness::ask::list",
+                "harness::ask::secret",
                 "harness::ask::withdraw",
                 "harness::link-card",
                 "harness::metrics",

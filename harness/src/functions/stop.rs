@@ -151,6 +151,11 @@ pub async fn handle(deps: &Deps, req: StopRequest) -> Result<StopResponse, Harne
     for (session_id, reports) in &dropped {
         crate::child_report::close_parked(deps, session_id, reports).await;
     }
+    // Nobody waits for a secret any more. An ordinary question stays open.
+    let stopped = crate::ask_store::secret::Closing::Stopped { asked_at: noted_at };
+    for session_id in &session_ids {
+        crate::ask_store::secret::close_later(deps, session_id, stopped);
+    }
     kill_session_jobs(deps, session_ids).await;
     if !errors.is_empty() {
         return Err(HarnessError::Dependency(errors.join("; ")));

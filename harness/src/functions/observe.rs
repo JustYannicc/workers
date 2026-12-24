@@ -543,6 +543,7 @@ pub fn is_harness_control(function_id: &str) -> bool {
         crate::functions::SEND_ID
             | crate::functions::SPAWN_ID
             | crate::functions::ASK_ID
+            | crate::ask_secret::ID
             | crate::description::SET_DESCRIPTION_ID
             | crate::agent_extend::EXTEND_ID
             | crate::todo::TODO_ID
@@ -628,6 +629,9 @@ fn agent_call_forbidden(function_id: &str) -> bool {
             crate::handoff::HANDOFF_PREFIX,
             // An import with `continue_in`, and an attach, make the ADE call `<ns>::harness::adopt` one hop later.
             "ade::conversations::",
+            // For the console and the harness.
+            "secrets::once::",
+            crate::ask_store::SECRET_CARD_ID,
         ]
         .iter()
         .any(|prefix| function_id.starts_with(prefix))
@@ -3226,6 +3230,10 @@ pub(crate) mod tests {
     }
 
     const AGENT_FORBIDDEN_CALLS: &[&str] = &[
+        crate::ask_store::SECRET_CARD_ID,
+        "secrets::once::set",
+        "secrets::once::status",
+        "secrets::once::forget",
         "harness::ask::answer",
         "kanban::question::answer",
         "harness::state::get",

@@ -59,6 +59,7 @@ const FORBIDDEN: &[&str] = &[
     "harness::turn::report",
     "harness::ask::open",
     "harness::ask::answer",
+    "harness::ask::secret-card",
     "kanban::question::answer",
     "iii-cloud::handoff",
     "iii-cloud::handoff::reach",

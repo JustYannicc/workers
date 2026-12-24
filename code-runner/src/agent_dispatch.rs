@@ -96,6 +96,7 @@ fn validate_function(function_id: &str) -> Result<(), String> {
         || function_id == "harness::ask::open"
         // A card answer reaches `<ns>::harness::answer` one hop later.
         || function_id == "harness::ask::answer"
+        || function_id == "harness::ask::secret-card"
         || function_id == "harness::switch"
         || function_id == "session::set-harness"
         || function_id == "kanban::question::answer"

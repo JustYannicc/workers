@@ -4,6 +4,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 use tokio_tungstenite::tungstenite::Message;
 
+mod secret;
+
 #[derive(Default)]
 struct Store {
     rows: BTreeMap<String, Value>,
@@ -69,6 +71,18 @@ struct Store {
     ask_cas_conflicts: usize,
     /// Compare-and-sets of an ask entry.
     ask_cas_calls: usize,
+    /// Every frame this worker sent.
+    frames: Vec<String>,
+    /// What `secrets::once::status` answers by `request_id`; `unknown` for
+    /// any other id.
+    once: BTreeMap<String, Value>,
+    /// What `engine::functions::info` answers for `shell::exec`; null when no
+    /// worker has it.
+    shell: Value,
+    /// The `secrets` worker answers every call with an error.
+    secrets_down: bool,
+    /// The ids it was told to forget.
+    forgotten: Vec<String>,
 }
 
 async fn fixture() -> (Deps, Arc<Mutex<Store>>, tokio::task::JoinHandle<()>) {
@@ -84,6 +98,10 @@ async fn fixture() -> (Deps, Arc<Mutex<Store>>, tokio::task::JoinHandle<()>) {
             let Ok(msg) = serde_json::from_str::<Value>(frame.to_text().unwrap_or("")) else {
                 continue;
             };
+            db.lock()
+                .unwrap()
+                .frames
+                .push(frame.to_text().unwrap().to_owned());
             if msg["type"] == "registerfunction"
                 && [
                     crate::events::ON_ASK_FN,
@@ -358,6 +376,30 @@ async fn fixture() -> (Deps, Arc<Mutex<Store>>, tokio::task::JoinHandle<()>) {
                     crate::events::ON_ASK_FN => {
                         db.ask_events.push(data.clone());
                         data.clone()
+                    }
+                    "engine::functions::info" => {
+                        assert_eq!(data["function_ids"], json!(["shell::exec"]));
+                        let missing = json!({"function_id": "shell::exec", "error": "not_found"});
+                        let row = if db.shell.is_null() {
+                            missing
+                        } else {
+                            db.shell.clone()
+                        };
+                        json!({ "functions": [row] })
+                    }
+                    f if f.starts_with("secrets::") && db.secrets_down => {
+                        rejected = true;
+                        Value::Null
+                    }
+                    "secrets::once::status" => {
+                        let id = data["request_id"].as_str().unwrap();
+                        let unknown = || json!({"state": "unknown"});
+                        db.once.get(id).cloned().unwrap_or_else(unknown)
+                    }
+                    "secrets::once::forget" => {
+                        let id = data["request_id"].as_str().unwrap().to_owned();
+                        db.forgotten.push(id);
+                        json!({"forgotten": true})
                     }
                     other => panic!("unexpected function {other}"),
                 }

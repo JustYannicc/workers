@@ -506,12 +506,18 @@ pub const NO_HUMAN_MESSAGE: &str = "harness::ask needs a human to answer and non
 pub const ONE_PER_STEP_MESSAGE: &str =
     "only one harness::ask per step; put all your questions (up to 4) in one call";
 
+/// Whether `function_id` shows the person a card: `harness::ask` or
+/// `harness::ask::secret`.
+pub(crate) fn shows_card(function_id: &str) -> bool {
+    function_id == crate::functions::ASK_ID || function_id == crate::ask_secret::ID
+}
+
 /// Whether a call to `function_id` in `namespace` is this harness's own
-/// `harness::ask`, which the turn loop answers itself and which has no effect
+/// ([`shows_card`]), which the turn loop answers itself and which has no effect
 /// outside the harness, not a function of that name somewhere else.
 pub(crate) fn is_own_ask(function_id: &str, namespace: Option<&str>) -> bool {
     use crate::clients::engine::resolve_namespace;
-    function_id == crate::functions::ASK_ID
+    shows_card(function_id)
         && resolve_namespace(function_id, namespace) == resolve_namespace(function_id, None)
 }
 

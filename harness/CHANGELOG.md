@@ -4,6 +4,19 @@
 
 ### Added
 
+- **An agent can ask for a secret that one command needs.**
+  `harness::ask::secret {label, reason, command, fields, url?, timeout_min?,
+  keep_working?}` opens a card; what the user types goes to the `secrets` worker
+  and the agent gets a `secret://` reference for that exact `shell::exec` call.
+  The agent isn't given the value; the command can still show it.
+  `harness::ask::answer` takes `secret: {saved: true}`, which the harness checks
+  with the `secrets` worker, and refuses any other answer to such a card without
+  keeping it. The entry carries the card as `secret`, without its command and
+  the id to save under: the console asks for those with
+  `harness::ask::secret-card {session_id, question_id}` while the card is open.
+  The card closes when its chat is stopped, archived or deleted, or after
+  `timeout_min`. Needs a `secrets` worker with `secrets::once::*` and a
+  `shell::exec` with `secret_env`.
 - **An answer can carry files.** A row of `harness::ask::answer`'s `answers`
   takes `attachments`, the `image` and `file` blocks of a user message; they
   arrive as blocks of the message the answer becomes. A harness worker says

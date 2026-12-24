@@ -4965,6 +4965,45 @@ mod after_a_stop {
             .collect()
     }
 
+    /// A stop closes the card on which the turn asked for a secret, and leaves
+    /// an ordinary question to its answer.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stop_closes_the_card_for_a_secret() {
+        let stack = running().await;
+        let ask = json!({"questions": [{"header": "Builds", "question": "How?",
+            "options": [{"label": "Isolate"}, {"label": "Allow-list"}]}]});
+        let ask = serde_json::from_value(ask).unwrap();
+        let key = |question: &str| {
+            let scope = crate::ask_store::SCOPE.to_string();
+            (scope, format!("s/{question}"))
+        };
+        for question in ["plain", "secret"] {
+            crate::ask_store::accept(&stack.deps, "s", FIRST, question, &ask)
+                .await
+                .unwrap();
+        }
+        let card = json!({"label": "npm token",
+            "reason": "To publish the package.", "reader": "ide", "expires_at": 1,
+            "fields": [{"name": "NPM_TOKEN", "label": "npm token"}],
+            "call": {"request_id": "0".repeat(32),
+                "command": {"command": "npm", "args": ["publish"], "cwd": "/w"}}});
+        {
+            let mut data = stack.data.lock().unwrap();
+            data.state.get_mut(&key("secret")).unwrap()["secret"] = card;
+        }
+        assert!(stop(&stack).await);
+        let state = |question: &str| {
+            let data = stack.data.lock().unwrap();
+            data.state[&key(question)]["state"].clone()
+        };
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(8);
+        while state("secret") != "withdrawn" {
+            assert!(tokio::time::Instant::now() < deadline, "still open");
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert_eq!(state("plain"), "open");
+    }
+
     /// The last turn ended as stopped before it asked the model anything.
     async fn assert_stopped(stack: &Stack, turn_id: &str) {
         step(stack, turn_id).await;

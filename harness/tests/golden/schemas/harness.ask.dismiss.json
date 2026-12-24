@@ -421,6 +421,91 @@
           }
         ]
       },
+      "SecretCard": {
+        "description": "The card as its entry carries it.",
+        "properties": {
+          "expires_at": {
+            "description": "When the card closes unanswered (epoch ms).",
+            "format": "int64",
+            "type": "integer"
+          },
+          "fields": {
+            "items": {
+              "$ref": "#/definitions/SecretField"
+            },
+            "type": "array"
+          },
+          "label": {
+            "type": "string"
+          },
+          "reader": {
+            "description": "The worker that may fetch it, as the engine names its connection: the one that ran `shell::exec` when the card was opened.",
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "refs": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "The reference of each saved field, only until the agent is told.",
+            "type": "object"
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "expires_at",
+          "fields",
+          "label",
+          "reader",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "SecretField": {
+        "additionalProperties": false,
+        "description": "One value the card asks for.",
+        "properties": {
+          "label": {
+            "description": "What the user reads above it, 1-80 characters.",
+            "maxLength": 80,
+            "minLength": 1,
+            "type": "string"
+          },
+          "name": {
+            "description": "The variable of the command the value goes into, such as `NPM_TOKEN`: a capital or `_`, then capitals, digits or `_`, at most 32 characters.",
+            "type": "string"
+          },
+          "optional": {
+            "default": false,
+            "description": "The user may leave it empty.",
+            "type": "boolean"
+          },
+          "placeholder": {
+            "description": "An example shown while it is empty. Never a real value.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "secret": {
+            "default": true,
+            "description": "Hide what is typed. `false` for a user name or an address.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "label",
+          "name"
+        ],
+        "type": "object"
+      },
       "WithdrawReason": {
         "description": "Why a worker withdrew its card (permission-requests §6.2).",
         "oneOf": [
@@ -608,6 +693,17 @@
           }
         ],
         "description": "How the answer is reaching the worker's agent (`harness::ask::relay`)."
+      },
+      "secret": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/SecretCard"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "The card of `harness::ask::secret`: what is asked for, never a value."
       },
       "session_id": {
         "type": "string"

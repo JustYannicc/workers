@@ -12,6 +12,7 @@ pub mod accounts_facade;
 pub mod agent_extend;
 pub mod agents;
 pub mod ask;
+pub mod ask_secret;
 pub mod ask_settlement;
 pub mod ask_store;
 pub mod autocompact;

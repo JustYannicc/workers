@@ -2249,7 +2249,7 @@ fn restore_checkpoints(
             done.child_turn_id = child["child_turn_id"].as_str().map(str::to_string);
             done.child_session_reused = child["reused"].as_bool() == Some(true);
         }
-        if result.function_id == crate::functions::ASK_ID
+        if crate::ask::shows_card(&result.function_id)
             && result.details["status"] == "awaiting_answer"
         {
             if result.details["keep_working"] != true {
@@ -2701,15 +2701,22 @@ async fn finish_step(
             // model's arguments unchanged. The breaker above keys on the
             // model's original arguments, so a repaired call that still fails
             // the same way is still counted.
-            let reconciled = crate::reconcile::reconcile(
-                deps,
-                &cfg,
-                &namespace,
-                &call.function_id,
-                &call.arguments,
-                call_description(&outcome.message.content, &call.id),
-            )
-            .await;
+            // Not a request for a secret: an argument it does not know is
+            // refused, and shown to no judge.
+            let asks_secret = own_ask && call.function_id == crate::ask_secret::ID;
+            let reconciled = if asks_secret {
+                None
+            } else {
+                crate::reconcile::reconcile(
+                    deps,
+                    &cfg,
+                    &namespace,
+                    &call.function_id,
+                    &call.arguments,
+                    call_description(&outcome.message.content, &call.id),
+                )
+                .await
+            };
             let call_args = reconciled
                 .as_ref()
                 .map_or(&call.arguments, |r| &r.arguments);
@@ -2740,38 +2747,55 @@ async fn finish_step(
                 .await?;
                 // One ask per step, persisted on the record so a redelivered
                 // step still refuses a second ask and still ends on the first.
-                let mut data = match gate_ask(&mut record, strategy.is_json(), call_args) {
-                    Ok(req) => {
-                        crate::ask_store::accept(
-                            deps,
-                            &record.session_id,
-                            &record.turn_id,
-                            &call.id,
-                            &req,
-                        )
-                        .await?;
-                        crate::ask::awaiting_result(
-                            &record.session_id,
-                            &record.turn_id,
-                            &call.id,
-                            &req,
-                        )
-                    }
-                    Err(msg) => crate::ask::refused(&msg),
-                };
                 let mut ask_annotations = serde_json::Map::new();
-                crate::reconcile::settle_result(
-                    deps,
-                    &cfg,
-                    &mut data,
-                    &mut ask_annotations,
-                    reconciled.as_ref().map(|r| r.changes.as_slice()),
-                    &namespace,
-                    &call.function_id,
-                    call_args,
-                    crate::reconcile::contract_in_context(&record, &namespace, &call.function_id),
-                )
-                .await;
+                let data = if asks_secret {
+                    Box::pin(secret_result(
+                        deps,
+                        &mut record,
+                        strategy.is_json(),
+                        &call.id,
+                        call_args,
+                    ))
+                    .await?
+                } else {
+                    let mut data = match gate_ask(&mut record, strategy.is_json(), call_args) {
+                        Ok(req) => {
+                            crate::ask_store::accept(
+                                deps,
+                                &record.session_id,
+                                &record.turn_id,
+                                &call.id,
+                                &req,
+                            )
+                            .await?;
+                            crate::ask::awaiting_result(
+                                &record.session_id,
+                                &record.turn_id,
+                                &call.id,
+                                &req,
+                            )
+                        }
+                        Err(msg) => crate::ask::refused(&msg),
+                    };
+                    let known = crate::reconcile::contract_in_context(
+                        &record,
+                        &namespace,
+                        &call.function_id,
+                    );
+                    crate::reconcile::settle_result(
+                        deps,
+                        &cfg,
+                        &mut data,
+                        &mut ask_annotations,
+                        reconciled.as_ref().map(|r| r.changes.as_slice()),
+                        &namespace,
+                        &call.function_id,
+                        call_args,
+                        known,
+                    )
+                    .await;
+                    data
+                };
                 append_function_result(
                     &session,
                     &record,
@@ -3587,6 +3611,37 @@ fn gate_ask(
         record.ask_step = Some(record.step);
     }
     decision
+}
+
+/// Answer one in-turn `harness::ask::secret`: open its card, or refuse it. It
+/// uses up the step's one ask like [`gate_ask`]'s, and marks the turn as ended
+/// on the card only once that is open.
+async fn secret_result(
+    deps: &Deps,
+    record: &mut TurnRecord,
+    has_output_contract: bool,
+    call_id: &str,
+    args: &Value,
+) -> Result<call::ResultData, HarnessError> {
+    let already_asked = record.ask_seen_step == Some(record.step);
+    record.ask_seen_step = Some(record.step);
+    let decision =
+        crate::ask_secret::decide(record.depth, has_output_contract, already_asked, args);
+    let opened = match decision {
+        Ok(req) => crate::ask_store::secret::open(deps, record, call_id, req).await?,
+        Err(why) => Err(why),
+    };
+    let details = match opened {
+        Ok(entry) => crate::ask_store::secret::details(entry),
+        Err(why) => return Ok(crate::ask::refused(&why)),
+    };
+    let Some(details) = details else {
+        return Ok(crate::ask::refused("this call's question is another card"));
+    };
+    if !details.keep_working {
+        record.ask_step = Some(record.step);
+    }
+    Ok(crate::ask_secret::awaiting_result(&details))
 }
 
 fn dispatched_checkpoint(call: &policy::PlannedCall) -> CallCheckpoint {

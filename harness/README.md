@@ -1294,6 +1294,81 @@ agent a message that it must not decide for the person, using idempotency key
 delivered as if the expiry channel answered it, with `(no answer within <n>
 min; default applied)` appended.
 
+**A secret (`harness::ask::secret`).** For a password, a key or a token that one
+command needs. The agent isn't given the value, only a reference to it; the
+command can still show it. Answered by the turn loop like `harness::ask`: the
+card is stored, the turn ends on it (or goes on with `keep_working`), and the
+agent is told how it ended.
+
+```json
+{
+  "label": "npm token",
+  "reason": "To publish the package.",
+  "url": "https://www.npmjs.com/settings",
+  "command": { "command": "npm", "args": ["publish"], "cwd": "/work/app" },
+  "fields": [{ "name": "NPM_TOKEN", "label": "Token" }]
+}
+```
+
+`command` is the one `shell::exec` call the value is for: the program, every
+argument on its own and an absolute `cwd`, all three required. The harness sets
+the card's `reader`, the worker that may fetch the value, to the one that runs
+`shell::exec` at that moment, and refuses the card when there is none or it
+takes no `secret_env`.
+
+`fields` asks for 1-8 values at once (`name`, `label`, `placeholder?`,
+`secret?`, `optional?`). Each `name` is the variable its value goes into
+(`^[A-Z_][A-Z0-9_]{0,31}$`; `shell::exec` itself refuses some, such as `PATH`,
+before it reads the secret). `timeout_min` (1-60, default 10) is how long the
+card stays open. No argument is for a value: an unknown one is refused without
+being repeated, and so is a text or a link that looks like it holds a key.
+
+The client gives the value to the `secrets` worker, not to the harness. The
+entry carries the card as `secret`, with `expires_at` (epoch ms). The command
+and the id to save under are in no copy of the entry: not in
+`harness::ask::list`, an event or a result. The console asks for them with
+`harness::ask::secret-card { session_id, question_id }`, which answers
+`{ request_id, command, reader, expires_at }` for an open card. `reader` is the
+worker that runs `shell::exec` at that moment, or `null` when none does or it
+takes no `secret_env`: then nothing can be saved, but the client can still ask
+`secrets::once::status` whether something is. The function is internal and can't
+be observed. It is refused to iii's own agents and to `code-runner`'s guests.
+iii's own agents are refused `secrets::once::*` too.
+
+The client saves with exactly these (`secrets::once::set`) and then answers with
+`harness::ask::answer { session_id, question_id, by, secret }`:
+
+- `secret: { "saved": true }`: saved for one use. The harness takes the
+  references from `secrets::once::status { request_id }`.
+- `dismissed: true` instead of `secret`: the user declined.
+
+Any other answer is refused with `ask.secret_only`, whoever sends it, and none
+of it is kept or repeated. `ask.secret_not_saved` and `ask.secret_timed_out`
+name the other refusals. A message in the chat never answers the card. The entry
+of an answered card holds no reference. The agent reads the whole call to make,
+`shell::exec { command, args, cwd, secret_env }`, since one that differs by a
+letter does not get the value.
+
+The card closes without a value when it is declined or times out (the agent is
+told), and when it is withdrawn, dismissed with `harness::ask::dismiss`, or its
+chat is stopped, archived or deleted. Then the harness calls
+`secrets::once::forget { request_id }`, whether or not anything was saved, so
+that a client still saving is refused, and again in the background until the
+`secrets` worker answers, for a few minutes at most. It does the same for an
+answered card when the chat is archived or deleted. The deadline runs on over a
+restart.
+
+Only a turn of the chat itself withdraws the card (`harness::ask::withdraw`).
+Any other caller is refused with `ask.secret_not_withdrawn`: the card closes by
+itself when its time is up.
+
+A chat has one such card open at a time. It is refused in a sub-agent, a side
+chat, a structured-output or an automated turn, and where the `secrets` worker
+is missing or has no `secrets::once::status`. To a client that does not know the
+card, the entry is a question without options or free text whose words say to
+open the chat in the console; in the Needs-you index it reads `Needs a secret
+from you: <label>`.
+
 **Agent rules.** Ask from a depth-0/root session; a sub-agent reports its
 blocked question to its parent, which consolidates and asks. When work is on
 a card, set `about` and explain `about.why`, and mark the option you recommend.
@@ -2505,6 +2580,7 @@ that agent has), `<namespace>::background::list`, `::read`, `::stop` or
 `<namespace>::harness::options::get`, `::set`, `::reset` or `::on-changed`
 (the agent options the person picked for a chat),
 `harness::turn::report`, `harness::ask::open`, `harness::agent-named`, `harness::ask::relay`,
+`harness::ask::secret-card`,
 `harness::needs-you::list`,
 `harness::switch`, `session::set-harness`, `harness::handoff::*` or
 `ade::conversations::*` (an import that continues a session, and an attach,
