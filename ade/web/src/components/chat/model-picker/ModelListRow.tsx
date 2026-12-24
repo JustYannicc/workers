@@ -113,7 +113,10 @@ export function ModelListRow(props: {
             <StarIcon
               className={cn(
                 'size-3.5 sm:size-3',
-                props.isFavorite && 'fill-current text-warn',
+                // The console's star is a solid one: only a favorite's stays so.
+                props.isFavorite
+                  ? 'text-warn'
+                  : '[&_path]:fill-none [&_path]:stroke-current [&_path]:stroke-2',
                 (!props.isFavorite || props.favoriteStarOnHover) &&
                   'opacity-0 group-hover:opacity-100 group-data-highlighted:opacity-100 in-focus-visible:opacity-100 pointer-coarse:opacity-100',
               )}

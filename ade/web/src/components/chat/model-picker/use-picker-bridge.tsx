@@ -78,6 +78,8 @@ export interface PickerBridgeInput {
   modelOptions?: ReadonlyArray<ProviderOptionSelection>
   /** Absent hides those options. */
   onModelOptionsChange?: (next: ProviderOptionSelection[]) => void
+  /** Why the agent did not take an option that was clicked. */
+  optionsError?: string | null
   /** False for a field that stores only a model: no options at all. */
   showReasoningEffort?: boolean
   /** False for a harness that takes no effort: its other options still show. */
@@ -428,8 +430,10 @@ export function usePickerBridge(
           <span role="status" className="sr-only">
             {switching ? CHECKING : ''}
           </span>
-          {lockedReason || note ? (
-            <PickerNote locked={lockedReason}>{note}</PickerNote>
+          {lockedReason || note || input.optionsError ? (
+            <PickerNote locked={lockedReason} error={input.optionsError}>
+              {note}
+            </PickerNote>
           ) : null}
         </>
       ),

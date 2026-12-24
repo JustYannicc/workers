@@ -91,6 +91,7 @@ interface ChatSettingsSheetProps {
   /** See `ComposerModelsHost.modelOptions`; `modelOptions` here is the catalog. */
   modelOptionChoices?: ProviderOptionSelection[]
   onModelOptionsChange?: (next: ProviderOptionSelection[]) => void
+  modelOptionsError?: string | null
   showWorkingDir?: boolean
   workingDir?: string | null
   showMemoryBank?: boolean
@@ -181,6 +182,7 @@ export function ChatSettingsSheet({
   onSpeedChange,
   modelOptionChoices,
   onModelOptionsChange,
+  modelOptionsError,
   showWorkingDir,
   workingDir,
   showMemoryBank,
@@ -388,6 +390,7 @@ export function ChatSettingsSheet({
               onSpeedChange={onSpeedChange}
               modelOptions={modelOptionChoices}
               onModelOptionsChange={onModelOptionsChange}
+              optionsError={modelOptionsError}
               takesEffort={showReasoningEffort}
               showProviderConfiguration={modelProviders === undefined}
               onAddProvider={() => navigation.push('add-provider')}

@@ -250,6 +250,7 @@ interface ComposerProps {
   /** See `ComposerModelsHost.modelOptions`; `modelOptions` here is the catalog. */
   modelOptionChoices?: ProviderOptionSelection[]
   onModelOptionsChange?: (next: ProviderOptionSelection[]) => void
+  modelOptionsError?: string | null
   /** Show the per-session working-directory picker (real backend only). */
   showWorkingDir?: boolean
   /** The working-directory picker's worker is still being probed: hold the
@@ -545,6 +546,7 @@ export function Composer({
   onSpeedChange,
   modelOptionChoices,
   onModelOptionsChange,
+  modelOptionsError,
   showWorkingDir,
   workingDirPending = false,
   workingDirNoProject,
@@ -1398,6 +1400,7 @@ export function Composer({
       onSpeedChange={onSpeedChange}
       modelOptions={modelOptionChoices}
       onModelOptionsChange={onModelOptionsChange}
+      optionsError={modelOptionsError}
     />
   )
 
@@ -1742,6 +1745,7 @@ export function Composer({
         onSpeedChange={onSpeedChange}
         modelOptionChoices={modelOptionChoices}
         onModelOptionsChange={onModelOptionsChange}
+        modelOptionsError={modelOptionsError}
         showWorkingDir={showWorkingDir}
         workingDir={workingDir}
         showMemoryBank={showMemoryBank}

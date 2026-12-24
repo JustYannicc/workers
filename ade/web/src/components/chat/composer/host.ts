@@ -129,6 +129,8 @@ export interface ComposerModelsHost {
   modelOptions?: ProviderOptionSelection[]
   /** Absent hides those options. */
   onModelOptionsChange?: (next: ProviderOptionSelection[]) => void
+  /** Why the agent did not take an option that was clicked. */
+  optionsError?: string | null
   /** Every harness, to pick from; absent without a harness catalogue. */
   harnesses?: HarnessChoice
   /** Why the model is set for this chat (its agent profile), in a sentence. */

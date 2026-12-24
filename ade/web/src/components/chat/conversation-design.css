@@ -907,6 +907,12 @@
     display: none;
   }
 
+  /* Then the harness's logo, which the chat's header has too: the name is what
+     the button is for. */
+  .composer-desktop-toolbar [data-model-picker-trigger-icon] {
+    display: none;
+  }
+
   .composer-fold[data-fold="agent"]
     :is(
       .composer-agent-label,

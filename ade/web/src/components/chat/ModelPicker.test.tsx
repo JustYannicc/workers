@@ -234,6 +234,13 @@ describe('a pick', () => {
     expect(onOptions).toHaveBeenCalledWith([{ id: 'thinking', value: true }])
   })
 
+  it('says why an agent did not take an option', async () => {
+    await panel({ optionsError: 'fast mode needs a paid plan' })
+    expect(get('[role="note"] [role="alert"]').textContent).toBe(
+      'fast mode needs a paid plan',
+    )
+  })
+
   it('is refused for a provider that is not set up, and only for that', async () => {
     await panel({
       providers: [PROVIDERS[0], provider('anthropic', { configured: false })],

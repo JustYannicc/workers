@@ -32,6 +32,7 @@ export function ComposerModelPicker({
   onSpeedChange,
   modelOptions,
   onModelOptionsChange,
+  optionsError,
   harnesses,
   lockedReason,
   switching,
@@ -76,6 +77,7 @@ export function ComposerModelPicker({
       onSpeedChange={onSpeedChange}
       modelOptions={modelOptions}
       onModelOptionsChange={onModelOptionsChange}
+      optionsError={optionsError}
       disabled={disabled || locked}
       loading={loading}
       showRefresh={false}

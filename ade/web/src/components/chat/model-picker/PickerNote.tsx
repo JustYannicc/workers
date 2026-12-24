@@ -7,9 +7,11 @@ import type { ReactNode } from 'react'
  */
 export function PickerNote({
   locked,
+  error,
   children,
 }: {
   locked: string | null
+  error?: string | null
   children: ReactNode
 }) {
   return (
@@ -21,6 +23,11 @@ export function PickerNote({
         <p data-model-locked className="flex items-start gap-2">
           <Lock aria-hidden className="size-4 shrink-0" />
           {locked}
+        </p>
+      ) : null}
+      {error ? (
+        <p role="alert" className="text-alert">
+          {error}
         </p>
       ) : null}
       {children ? <p data-harness-note>{children}</p> : null}

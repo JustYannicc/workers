@@ -376,7 +376,15 @@ describe("a send and the agent's options", () => {
       {
         id: 'acp-codex/gpt',
         label: 'GPT',
-        optionDescriptors: [{ id: 'web', label: 'Web', type: 'boolean' }],
+        optionDescriptors: [
+          { id: 'web', label: 'Web', type: 'boolean' },
+          {
+            id: 'effort',
+            label: 'Reasoning',
+            type: 'select',
+            options: [{ id: 'low', label: 'Low' }],
+          },
+        ],
       },
     ]
     hook.handle?.view.options.push({
@@ -390,11 +398,17 @@ describe("a send and the agent's options", () => {
     })
     const show = () =>
       render(
-        { ...chat, modelOptions: [{ id: 'web', value: false }] },
+        {
+          ...chat,
+          thinkingLevel: 'max',
+          modelOptions: [{ id: 'web', value: false }],
+        },
         { backendId: 'real' },
       )
     // An older worker doesn't say whose options they are: they stay in the pill.
-    expect(show().modelOptions[0].optionDescriptors).toEqual([])
+    expect(
+      show().modelOptions[0].optionDescriptors?.map(({ id }) => id),
+    ).toEqual(['effort'])
     expect(show().onModelOptionsChange).toBeUndefined()
     expect(show().agentOptions?.view.options).toHaveLength(1)
     if (hook.handle) hook.handle.view.model = hook.args.at(-1)?.model ?? ''
@@ -409,7 +423,11 @@ describe("a send and the agent's options", () => {
     expect(stream).toHaveBeenCalledWith(
       'Go',
       'acp-codex/gpt',
-      expect.objectContaining({ modelOptions: undefined }),
+      // Nor a level the model does not have: the agent would fail the turn.
+      expect.objectContaining({
+        modelOptions: undefined,
+        thinkingLevel: 'default',
+      }),
     )
   })
 

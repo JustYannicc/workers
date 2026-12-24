@@ -243,6 +243,7 @@ import {
   type ObserverFiredData,
   type SpeedLevel,
   type SystemMessage,
+  THINKING_LOWEST,
   type ThinkingLevel,
   type ThoughtMessage,
   type UserMessage,
@@ -307,6 +308,7 @@ import { LimitCard } from './LimitCard'
 import { MessageList, resolveEmptyState } from './MessageList'
 import {
   chosenOptions,
+  effortOn,
   isEffort,
   optionDescriptorsOf,
 } from './model-picker/lib/iii-models'
@@ -1949,6 +1951,17 @@ export function ChatView({
       : undefined
   }, [modelOptions, effectiveModel, speed])
 
+  /* The effort a send names: the one the picker shows. A level the model does
+     not list (a profile's, or one it had before) shows as its default, and an
+     agent would fail the turn over it. Rows with the older fields only keep
+     today's request. */
+  const sendThinkingLevel = useMemo(() => {
+    const match = modelOptions.find((o) => o.id === effectiveModel)
+    return match?.optionDescriptors && thinkingLevel !== THINKING_LOWEST
+      ? effortOn(match.optionDescriptors, thinkingLevel)
+      : thinkingLevel
+  }, [modelOptions, effectiveModel, thinkingLevel])
+
   /* All options of the model once this chat chose one; see
      `ChatStreamOptions.modelOptions`. A model without any gets `[]`, or the
      harness would carry the last one's over, and refuse them. A promise only
@@ -3228,7 +3241,7 @@ export function ChatView({
             {
               sessionId,
               messageId,
-              thinkingLevel,
+              thinkingLevel: sendThinkingLevel,
               speed: sendSpeed,
               modelOptions: turnOptions,
               systemPrompt,
@@ -3295,7 +3308,7 @@ export function ChatView({
             signal: controller.signal,
             sessionId,
             messageId,
-            thinkingLevel,
+            thinkingLevel: sendThinkingLevel,
             speed: sendSpeed,
             modelOptions: turnOptions,
             systemPrompt,
@@ -3638,6 +3651,7 @@ export function ChatView({
       effectiveModel,
       thinkingLevel,
       sendSpeed,
+      sendThinkingLevel,
       sendModelOptions,
       handleThinkingLevelChange,
       effectiveSystemPrompt,
@@ -4792,6 +4806,7 @@ export function ChatView({
           : conversationsCtx
             ? (next) => conversationsCtx.setModelOptions(conversation.id, next)
             : undefined,
+      optionsError: pickerAgent?.error ?? null,
       harnesses: harnessChoice,
       lockedReason: profileLock,
       switching: modelSwitch.checking,
