@@ -31,7 +31,7 @@ use crate::types::turn::TurnRecord;
 /// Bounds the harness's call of a hook function. Each target call inside the
 /// chain has its own `timeout_ms`; this only catches a chain that never
 /// answers.
-const CHAIN_TIMEOUT_MS: u64 = 600_000;
+pub(super) const CHAIN_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// Mutations a `continue` hook may return.
 #[derive(Default)]
@@ -285,11 +285,10 @@ impl HookRegistry {
         let chain = iii_helpers::observability::run_in_span(function_id, None, || {
             deliver_outcome(self.iii.clone(), point, call, observers, trusted)
         });
-        let failure =
-            match tokio::time::timeout(Duration::from_millis(CHAIN_TIMEOUT_MS), chain).await {
-                Ok(outcome) => return Some(outcome),
-                Err(_) => format!("{function_id} chain timed out"),
-            };
+        let failure = match tokio::time::timeout(self.chain_timeout, chain).await {
+            Ok(outcome) => return Some(outcome),
+            Err(_) => format!("{function_id} chain timed out"),
+        };
         if point.default_fail_closed() {
             tracing::warn!(point = point.input_name(), %failure, "hook chain failed closed (deny)");
             Some(HookChainOutcome::deny(failure))
@@ -327,7 +326,28 @@ impl HookRegistry {
                 .reason
                 .unwrap_or_else(|| "denied by hook".to_string())),
             Some(outcome) => Ok((outcome.append_messages, outcome.annotations)),
-            None => Ok(Default::default()),
+            // Out of time, or nobody observes. A check that has to judge these
+            // calls did not, so the turn must not go on as if it had passed.
+            None => {
+                let ran: Vec<(&str, &str)> = calls
+                    .iter()
+                    .map(|call| (call.namespace.as_str(), call.function_id.as_str()))
+                    .collect();
+                let unjudged = self.bindings(point).iter().any(|binding| {
+                    binding.fail_closed
+                        && sessions_match(binding, &record.session_id)
+                        && concerns(binding, &ran)
+                });
+                if !unjudged {
+                    return Ok(Default::default());
+                }
+                Err(format!(
+                    "the hooks after a batch of calls did not finish within {} minutes together, \
+                     and one of them has `on_error: fail_closed`. Make the check shorter, or set \
+                     `fail_open` to go on without it",
+                    CHAIN_TIMEOUT.as_secs() / 60
+                ))
+            }
         }
     }
 
@@ -1009,6 +1029,14 @@ async fn chain_gate(
     HookChainOutcome::default()
 }
 
+/// Whether `binding`'s `functions` globs select one of `calls`, each its
+/// namespace and function id.
+fn concerns(binding: &HookBinding, calls: &[(&str, &str)]) -> bool {
+    calls
+        .iter()
+        .any(|(namespace, function_id)| functions_match(binding, namespace, function_id))
+}
+
 async fn chain_post_call_batch(
     invoker: &dyn HookInvoker,
     bindings: &[HookBinding],
@@ -1022,10 +1050,7 @@ async fn chain_post_call_batch(
         .collect();
     let mut outcome = HookChainOutcome::default();
     for binding in bindings {
-        let concerned = calls
-            .iter()
-            .any(|(namespace, function_id)| functions_match(binding, namespace, function_id));
-        if !concerned {
+        if !concerns(binding, &calls) {
             continue;
         }
         match invoke(invoker, binding, input.clone()).await {
@@ -2198,6 +2223,12 @@ mod tests {
             "calls": [call("shell::exec"), call("coder::write"), call("coder::write")] });
         run_chain(HookPoint::PostCallBatch, &invoker, observers, input).await;
         assert_eq!(ids_of(&invoker.calls()), vec!["any", "lint"]);
+
+        // The same choice when they run out of time: `mail` did not have to
+        // judge these calls.
+        let ran = [("default", "shell::exec"), ("default", "coder::write")];
+        assert!(concerns(&on("lint", Some("coder::*")), &ran));
+        assert!(!concerns(&on("mail", Some("email::*")), &ran));
     }
 
     #[tokio::test]

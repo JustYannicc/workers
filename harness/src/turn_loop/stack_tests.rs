@@ -1633,6 +1633,42 @@ async fn a_batch_that_cannot_be_read_follows_on_error() {
     }
 }
 
+/// The hooks after a batch run out of their time together: one that must judge
+/// these calls (`on_error: fail_closed`) ends the turn and says how to fix it,
+/// any other one is skipped.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_batch_hook_out_of_time_follows_on_error() {
+    let hook = "harness::hook::on-post-call-batch";
+    for (on_error, status) in [("fail_closed", "failed"), ("fail_open", "running")] {
+        let (ended, calls, turn) = run_on_fake_engine(
+            json!({}),
+            json!([hold_reply(), logged_result("call_hold")]),
+            None,
+            json!({ hook: {"silent": true, "args": {"on_error": on_error}} }),
+            |mut deps| async move {
+                // Sooner than the observer's own `timeout_ms`.
+                deps.hooks.chain_timeout = std::time::Duration::from_millis(200);
+                let stored = crate::state::get_turn_unhydrated(&deps.iii, "s", 2_000).await;
+                let mut record = stored.unwrap().unwrap();
+                let session = deps.session().await;
+                go_on_after_calls(&deps, &session, &mut record).await
+            },
+        )
+        .await;
+        ended.unwrap();
+        assert!(
+            calls.iter().any(|(function, _)| function == hook),
+            "{calls:?}"
+        );
+        assert_eq!(turn["status"], status, "{on_error}: {turn}");
+        assert_eq!(
+            turn.to_string().contains("did not finish within"),
+            on_error == "fail_closed",
+            "{turn}"
+        );
+    }
+}
+
 /// The step cannot be queued after a person approved the last call: the call
 /// counts as resolved all the same, and the turn is stored as running with it
 /// done, so the step is delivered later. Parked on a call that ran, nothing

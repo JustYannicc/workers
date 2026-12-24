@@ -568,6 +568,8 @@ pub struct HookRegistry {
     owned: Arc<Mutex<HashMap<String, (String, ObserverHandle)>>>,
     /// Memory hook ownership the registry confirmed for a running turn.
     memory_owner: runner::MemoryOwnership,
+    /// How long all hooks of one point may take together.
+    pub(crate) chain_timeout: std::time::Duration,
 }
 
 impl HookRegistry {
@@ -608,6 +610,7 @@ impl HookRegistry {
             iii,
             owned: Arc::new(Mutex::new(HashMap::new())),
             memory_owner: runner::MemoryOwnership::default(),
+            chain_timeout: runner::CHAIN_TIMEOUT,
         }
     }
 
