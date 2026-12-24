@@ -8,6 +8,7 @@ import { Check as CheckIcon, Star as StarIcon } from '@iii-workers/icons'
 import { Badge } from '@/components/shadcn/badge'
 import { Button } from '@/components/shadcn/button'
 import { Kbd } from '@/components/ui/Kbd'
+import { matchesKeybinding } from '@/lib/keybindings/registry'
 import { cn } from '@/lib/utils'
 import { HarnessMark } from '../HarnessMark'
 import type { ModelPickerItem } from './lib/picker-rows'
@@ -96,7 +97,11 @@ export function ModelListRow(props: {
                   props.onToggleFavorite(model.instanceId, model.slug)
                 }}
                 onKeyDown={(event) => {
-                  if (event.key !== 'Escape') event.stopPropagation()
+                  if (
+                    event.key !== 'Escape' &&
+                    !matchesKeybinding('palette.toggle', event.nativeEvent)
+                  )
+                    event.stopPropagation()
                 }}
                 disabled={Boolean(props.disabledReason)}
                 data-model-star={props.isFavorite ? 'on' : 'off'}

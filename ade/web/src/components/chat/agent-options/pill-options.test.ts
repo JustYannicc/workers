@@ -1,110 +1,136 @@
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
+import type { AgentOption } from '@/lib/backend/acp-options'
 import type { ModelOption } from '@/types/chat'
-import { pillOptions, withAgentChoices, withAgentValues } from './pill-options'
+import { pickForAgent, pillOptions, withAgentValues } from './pill-options'
 import type { AgentOptionsHandle } from './use-agent-options'
 
-const option = (id: string) => ({
+const toggle = (id: string, value: boolean | null = false): AgentOption => ({
   id,
   name: id,
   description: null,
-  type: 'boolean' as const,
+  type: 'boolean',
   permission: false,
-  value: false,
+  value,
   values: [],
 })
-const handle = (ids: string[], chosen = false): AgentOptionsHandle => ({
-  view: {
-    rev: 1,
-    options: ids.map(option),
-    chosen,
-    asks: true,
-    autoAllow: false,
-  },
-  error: null,
-  refresh: () => {},
-  pick: () => {},
-  reset: () => {},
+const list = (id: string, value: string, ...values: string[]): AgentOption => ({
+  ...toggle(id),
+  type: 'select',
+  value,
+  values: values.map((one) => ({ value: one, name: one, description: null })),
 })
+const handle = (
+  options: AgentOption[],
+  over: { chosen?: boolean; error?: string } = {},
+) => {
+  const { chosen = false, error = null } = over
+  const pick = vi.fn()
+  return {
+    view: { rev: 1, options, chosen, asks: true, autoAllow: false as const },
+    error,
+    refresh: () => {},
+    pick,
+    reset: () => {},
+  }
+}
 const model: ModelOption = {
   id: 'one::luna',
   label: 'Luna',
   optionDescriptors: [
     { id: 'mode', label: 'Mode', type: 'select', role: 'mode', options: [] },
+    {
+      id: 'effort',
+      label: 'Reasoning',
+      type: 'select',
+      options: [{ id: 'high', label: 'High' }],
+    },
     { id: 'fastMode', label: 'Fast', type: 'boolean' },
-  ],
-}
-const ids = (of: AgentOptionsHandle | null) =>
-  of?.view.options.map(({ id }) => id)
-
-it('leaves to the picker what the picker shows, and keeps the mode', () => {
-  expect(ids(pillOptions(handle(['mode', 'fastMode', 'web']), model))).toEqual([
-    'mode',
-    'web',
-  ])
-})
-
-it('goes when nothing is left, but not while there is a pick to reset', () => {
-  expect(pillOptions(handle(['fastMode']), model)).toBeNull()
-  expect(ids(pillOptions(handle(['fastMode'], true), model))).toEqual([])
-})
-
-it('hands the picker what the agent has in this chat', () => {
-  const on = handle(['fastMode', 'web'])
-  on.view.options[0].value = true
-  const other = { ...model, id: 'one::sol' }
-  const [luna, sol] = withAgentValues([model, other], model.id, on)
-  expect(luna.optionDescriptors?.[1]).toMatchObject({ currentValue: true })
-  expect(sol).toBe(other)
-  const all = [model]
-  expect(withAgentValues(all, model.id, null)).toBe(all)
-})
-
-it('knows an option by the model’s name for it', () => {
-  const own = handle(['mode', 'fast-mode'])
-  const row = (value: boolean | null) => ({
-    ...option('fast-mode'),
-    type: 'select' as const,
-    value: 'on',
-    modelOption: { id: 'fastMode', value },
-  })
-  own.view.options[1] = row(true)
-  expect(ids(pillOptions(own, model))).toEqual(['mode'])
-  const shown = () =>
-    withAgentValues([model], model.id, own)[0].optionDescriptors?.[1]
-  expect(shown()).toMatchObject({ currentValue: true })
-  // Not known: its own word for it is no value of the model's switch.
-  own.view.options[1] = row(null)
-  expect(shown()).not.toHaveProperty('currentValue')
-})
-
-it('sends what was set in the pill along with a first pick in the picker', () => {
-  const offered = [
-    ...(model.optionDescriptors ?? []),
-    { id: 'web', label: 'Web', type: 'boolean' as const },
     {
       id: 'depth',
       label: 'Depth',
-      type: 'select' as const,
-      options: [{ id: 'deep', label: 'Deep' }],
+      type: 'select',
+      options: [
+        { id: 'flat', label: 'Flat', isDefault: true },
+        { id: 'deep', label: 'Deep' },
+      ],
     },
-  ]
-  const own = handle(['mode', 'fastMode', 'web', 'depth', 'gone'], true)
-  for (const row of own.view.options) row.value = true
-  // A value the model doesn't list, as a mode and an unknown option, is refused.
-  own.view.options[3].value = 'shallow'
-  const pick = [{ id: 'fastMode', value: false }]
-  expect(withAgentChoices(pick, offered, own)).toEqual([
-    ...pick,
-    { id: 'web', value: true },
+  ],
+}
+const mode = list('mode', 'plan', 'plan')
+/** As Codex has it: a list of two words for the model's switch. */
+const fast = (value: boolean | null = false): AgentOption => ({
+  ...list('fast-mode', value ? 'on' : 'off', 'on', 'off'),
+  modelOption: { id: 'fastMode', value },
+})
+const depth = (value: string) => list('depth', value, 'flat', 'deep', 'abyss')
+const pill = (of: AgentOptionsHandle | null) =>
+  of?.view.options.map(({ id }) => id)
+const shown = (of: AgentOptionsHandle | null) =>
+  withAgentValues([model], model.id, of)[0].optionDescriptors?.map((one) => [
+    one.id,
+    one.currentValue,
   ])
-  // Without a record of its own the chat has only the agent's defaults.
-  own.view.chosen = false
-  expect(withAgentChoices(pick, offered, own)).toEqual(pick)
-  expect(withAgentChoices(pick, offered, null)).toEqual(pick)
+
+it('has each option in one place: the mode in the pill, the model’s in the picker', () => {
+  const agent = handle([mode, fast(true), depth('deep'), toggle('web', true)])
+  expect(pill(pillOptions(agent, model))).toEqual(['mode', 'web'])
+  expect(shown(agent)).toEqual([
+    ['effort', undefined],
+    ['fastMode', true],
+    ['depth', 'deep'],
+  ])
 })
 
-it('stays as it was for a worker that lists no options with its models', () => {
-  const all = handle(['mode', 'fastMode'])
-  expect(pillOptions(all, { id: 'one::luna', label: 'Luna' })).toBe(all)
-  expect(pillOptions(all, undefined)).toBe(all)
+it('shows no option before the agent told of it', () => {
+  expect(shown(null)).toEqual([['effort', undefined]])
+  const other = { ...model, id: 'one::sol' }
+  expect(withAgentValues([other], model.id, null)[0]).toBe(other)
+})
+
+it('shows the model’s own for a value it does not have, or that is not known', () => {
+  expect(shown(handle([fast(null), depth('abyss')]))).toEqual([
+    ['effort', undefined],
+    ['fastMode', undefined],
+    ['depth', undefined],
+  ])
+})
+
+it('writes a click to the agent in its own words', () => {
+  const agent = handle([mode, fast(), depth('flat'), toggle('fast')])
+  pickForAgent(agent, [{ id: 'fastMode', value: true }])
+  pickForAgent(agent, [{ id: 'depth', value: 'deep' }])
+  pickForAgent(agent, [{ id: 'gone', value: true }])
+  expect(agent.pick.mock.calls).toEqual([
+    ['fast-mode', 'on', true],
+    ['depth', 'deep', 'deep'],
+  ])
+})
+
+it('leaves a switch in the pill when it can’t tell the agent’s words for it', () => {
+  const odd: AgentOption = {
+    ...list('speed', 'warp', 'warp', 'impulse'),
+    modelOption: { id: 'fastMode', value: true },
+  }
+  expect(pill(pillOptions(handle([odd]), model))).toEqual(['speed'])
+  expect(shown(handle([odd]))).toEqual([['effort', undefined]])
+})
+
+it('keeps an empty pill for a pick to reset or a refusal to say', () => {
+  const only = [fast()]
+  expect(pillOptions(handle(only), model)).toBeNull()
+  expect(pill(pillOptions(handle(only, { chosen: true }), model))).toEqual([])
+  const refused = handle(only, { error: 'not now' })
+  expect(pillOptions(refused, model)?.error).toBe('not now')
+})
+
+it('stays as it was where the model lists nothing, as behind an older harness', () => {
+  const agent = handle([mode, fast(), list('effort', 'high', 'high')])
+  const old: ModelOption = {
+    id: model.id,
+    label: 'Luna',
+    reasoningEfforts: [{ effort: 'high' }],
+  }
+  expect(pillOptions(agent, old)).toBe(agent)
+  expect(pillOptions(agent, undefined)).toBe(agent)
+  expect(withAgentValues([old], old.id, agent)[0]).toBe(old)
 })

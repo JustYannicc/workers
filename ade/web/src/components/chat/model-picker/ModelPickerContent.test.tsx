@@ -335,6 +335,11 @@ describe('search and keys', () => {
     const mac = shortcutPlatform() === 'mac'
     await press('k', { metaKey: mac, ctrlKey: !mac })
     expect(heard).toHaveBeenCalledTimes(1)
+    get('[data-model-star]').focus()
+    await press('k')
+    expect(heard).toHaveBeenCalledTimes(1)
+    await press('k', { metaKey: mac, ctrlKey: !mac })
+    expect(heard).toHaveBeenCalledTimes(2)
     document.removeEventListener('keydown', heard)
   })
 })

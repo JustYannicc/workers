@@ -426,7 +426,6 @@ it('does not wait for the model’s options with /compact, which takes none', as
   await open({
     ...switched,
     id: 'c-compact',
-    harness: undefined,
     model: 'claude-code::one',
     modelOptions: [{ id: 'ultracode', value: true }],
   })
@@ -434,7 +433,6 @@ it('does not wait for the model’s options with /compact, which takes none', as
   await act(async () =>
     mocks.composer?.onSubmit({ text: '/compact', attachments: [] }),
   )
-  expect(
-    mocks.append.mock.calls.map(([, { content }]) => content),
-  ).not.toContainEqual(expect.stringContaining('options could not be read'))
+  // Claude Code has the command itself: it is a message there.
+  expect(mocks.stream).toHaveBeenCalledTimes(1)
 })

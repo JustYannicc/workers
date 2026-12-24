@@ -258,8 +258,8 @@ import { AgentProfilePicker } from './AgentProfilePicker'
 import { subagentName } from './active-subagents'
 import { DEFAULT_AGENT_ID, idleComposerPlaceholder } from './agent-defaults'
 import {
+  pickForAgent,
   pillOptions,
-  withAgentChoices,
   withAgentValues,
 } from './agent-options/pill-options'
 import {
@@ -1149,19 +1149,21 @@ export function ChatView({
 
   // The ACP agent's mode and other options in this chat, kept by acp-client.
   // `harnessUi` is never true in a side chat, which runs on its parent's.
+  const agentKeepsOptions =
+    realBackend && harnessUi && chatCaps.optionHarnesses.includes(harnessId)
   const agentOptions = useAgentOptions({
     sessionId: conversation.id,
-    harness:
-      realBackend && harnessUi && chatCaps.optionHarnesses.includes(harnessId)
-        ? harnessId
-        : null,
+    harness: agentKeepsOptions ? harnessId : null,
     running: streamingIndicator,
     ready: harness.state === 'ready',
   })
 
   const pickerOptions = useMemo(
-    () => withAgentValues(modelOptions, effectiveModel, agentOptions),
-    [modelOptions, effectiveModel, agentOptions],
+    () =>
+      agentKeepsOptions
+        ? withAgentValues(modelOptions, effectiveModel, agentOptions)
+        : modelOptions,
+    [agentKeepsOptions, modelOptions, effectiveModel, agentOptions],
   )
 
   // Stop requested but not yet finalized server-side. Disables the stop button
@@ -1947,22 +1949,21 @@ export function ChatView({
     | ProviderOptionSelection[]
     | undefined
     | Promise<ProviderOptionSelection[] | undefined> => {
-    const chosen = conversation.modelOptions
+    // An agent that keeps its options has them already (pill-options.ts).
+    const chosen = agentKeepsOptions ? undefined : conversation.modelOptions
     if (!chosen || !effectiveModel) return undefined
     const of = (match: ModelOption | undefined) => {
       if (!match) return undefined
       const offered = optionDescriptorsOf(match)
-      const picked = modelOptionsForSend(
+      const list = modelOptionsForSend(
         offered,
         chosenOptions(match, { thinkingLevel, speed, modelOptions: chosen }),
       )
-      const list = picked && withAgentChoices(picked, offered, agentOptions)
       // Left out means the model's own, but not where the agent profile names
       // an effort: there the person's Default has to be said.
       const { reasoningEffort } = conversation.agentProfile ?? {}
       return list &&
         reasoningEffort &&
-        thinkingLevel === DEFAULT_THINKING_LEVEL &&
         offered.some(isEffort) &&
         !list.some(({ id }) => id === 'effort')
         ? [{ id: 'effort', value: 'default' }, ...list]
@@ -1977,9 +1978,9 @@ export function ChatView({
   }, [
     modelOptions,
     effectiveModel,
+    agentKeepsOptions,
     conversation.modelOptions,
     conversation.agentProfile,
-    agentOptions,
     thinkingLevel,
     speed,
     chatCaps.harnessModels,
@@ -2726,12 +2727,14 @@ export function ChatView({
       }
       const optionsChange = optionChanges(conversationId, harnessBefore)
       // As they are now: what is changed while this waits is for the next one.
-      // `/compact` starts no turn and takes none.
-      const compact = harnessSendRef.current.compact
-        ? parseCompactCommand(payload.text.trim())
-        : null
+      const now = sideLocked ? undefined : sendModelOptions()
+      const command = parseCompactCommand(payload.text.trim())
+      // `/compact` has no use for them, in iii or as an agent's own command, so
+      // it doesn't wait: a harness keeps the last ones when a send names none.
       const picked =
-        sideLocked || compact !== null ? undefined : sendModelOptions()
+        now instanceof Promise && command !== null ? undefined : now
+      if (now instanceof Promise) now.catch(() => {})
+      const compact = harnessSendRef.current.compact ? command : null
       let turnOptions = picked instanceof Promise ? undefined : picked
       if (optionsChange || picked instanceof Promise) {
         const notSent = (why: string, err: unknown) => {
@@ -2744,8 +2747,6 @@ export function ChatView({
             ),
           )
         }
-        // Handled below; one that fails first may not go unheard meanwhile.
-        if (picked instanceof Promise) picked.catch(() => {})
         try {
           await optionsChange
         } catch (err) {
@@ -4771,11 +4772,17 @@ export function ChatView({
       onThinkingLevelChange: handleThinkingLevelChange,
       speed,
       onSpeedChange: side ? undefined : handleSpeedChange,
-      modelOptions: conversation.modelOptions,
-      onModelOptionsChange:
-        side || !conversationsCtx
-          ? undefined
-          : (next) => conversationsCtx.setModelOptions(conversation.id, next),
+      // Kept by the agent: what comes back is the one option clicked.
+      modelOptions: agentKeepsOptions ? undefined : conversation.modelOptions,
+      onModelOptionsChange: side
+        ? undefined
+        : agentKeepsOptions
+          ? agentOptions
+            ? (picks) => pickForAgent(agentOptions, picks)
+            : undefined
+          : conversationsCtx
+            ? (next) => conversationsCtx.setModelOptions(conversation.id, next)
+            : undefined,
       harnesses: harnessChoice,
       lockedReason: profileLock,
       switching: modelSwitch.checking,

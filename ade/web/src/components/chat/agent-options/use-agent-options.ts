@@ -19,7 +19,8 @@ export interface AgentOptionsHandle {
   view: AgentOptionsView
   error: string | null
   refresh(): void
-  pick(id: string, value: string | boolean): void
+  /** `modelValue` is the value as the model's option has it (`modelOption`). */
+  pick(id: string, value: string | boolean, modelValue?: string | boolean): void
   reset(): void
 }
 
@@ -81,11 +82,20 @@ function withValue(
   view: AgentOptionsView,
   id: string,
   value: string | boolean,
+  modelValue: string | boolean | null,
 ): AgentOptionsView {
   return {
     ...view,
     options: view.options.map((option) =>
-      option.id === id ? { ...option, value } : option,
+      option.id !== id
+        ? option
+        : {
+            ...option,
+            value,
+            ...(option.modelOption
+              ? { modelOption: { ...option.modelOption, value: modelValue } }
+              : {}),
+          },
     ),
   }
 }
@@ -281,9 +291,11 @@ export function useAgentOptions({
   )
 
   const pick = useCallback(
-    (id: string, value: string | boolean) => {
+    (id: string, value: string | boolean, modelValue?: string | boolean) => {
       if (!linkRef.current) return
-      setView((shown) => shown && withValue(shown, id, value))
+      setView(
+        (shown) => shown && withValue(shown, id, value, modelValue ?? null),
+      )
       change(AGENT_OPTIONS_SUFFIXES.set, { id, value })
     },
     [change],

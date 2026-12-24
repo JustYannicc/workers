@@ -43,6 +43,11 @@ const composer = vi.hoisted(() => ({
     onSubmit: (payload: ComposerSubmitPayload) => Promise<void>
     onStop?: () => void
     agentOptions?: AgentOptionsHandle | null
+    modelOptions: ModelOption[]
+    modelOptionChoices?: unknown
+    onModelOptionsChange?: (
+      picks: Array<{ id: string; value: string | boolean }>,
+    ) => void
   },
 }))
 vi.mock('./Composer', async () => {
@@ -348,16 +353,29 @@ describe("a send and the agent's options", () => {
     expect(queueMessage).toHaveBeenCalledTimes(1)
   })
 
-  it('sends what the pill set along with a pick from the picker', async () => {
+  it('writes a pick from the picker to the agent, and a send names none', async () => {
+    setChatCapabilitiesForTests({
+      harnesses: true,
+      optionHarnesses: ['acp-codex'],
+    })
+    setHarnessCatalogForTests({
+      default: 'iii',
+      harnesses: [
+        BUILT_IN_HARNESS,
+        {
+          ...BUILT_IN_HARNESS,
+          id: 'acp-codex',
+          name: 'Codex',
+          capabilities: ALL_HARNESS_CAPABILITIES,
+        },
+      ],
+    })
     withPending(null)
     models = [
       {
         id: 'acp-codex/gpt',
         label: 'GPT',
-        optionDescriptors: [
-          { id: 'web', label: 'Web', type: 'boolean' },
-          { id: 'fastMode', label: 'Fast', type: 'boolean' },
-        ],
+        optionDescriptors: [{ id: 'web', label: 'Web', type: 'boolean' }],
       },
     ]
     hook.handle?.view.options.push({
@@ -369,17 +387,19 @@ describe("a send and the agent's options", () => {
       value: true,
       values: [],
     })
-    const fast = { id: 'fastMode', value: true }
-    await render({ ...chat, modelOptions: [fast] }).onSubmit({
-      text: 'Go',
-      attachments: [],
-    })
+    const props = render(
+      { ...chat, modelOptions: [{ id: 'web', value: false }] },
+      { backendId: 'real' },
+    )
+    expect(props.modelOptionChoices).toBeUndefined()
+    expect(props.modelOptions[0].optionDescriptors?.[0].currentValue).toBe(true)
+    props.onModelOptionsChange?.([{ id: 'web', value: false }])
+    expect(hook.handle?.pick).toHaveBeenCalledWith('web', false, false)
+    await props.onSubmit({ text: 'Go', attachments: [] })
     expect(stream).toHaveBeenCalledWith(
       'Go',
       'acp-codex/gpt',
-      expect.objectContaining({
-        modelOptions: [fast, { id: 'web', value: true }],
-      }),
+      expect.objectContaining({ modelOptions: undefined }),
     )
   })
 
