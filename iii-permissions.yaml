@@ -519,6 +519,8 @@ rules:
   - '!slack::on-pending-created'
   - '!slack::on-pending-resolved'
   - '!slack::on-secret-change'
+  # slack: called only by the worker; anyone observes it.
+  - '!slack::on-message'
   # github: internal hooks — the targets of its observers of
   # configuration::on-updated (reload) and secrets::on-changed (a rotated
   # token secret), never agent-callable.

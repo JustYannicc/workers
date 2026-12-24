@@ -8,6 +8,7 @@ pub mod httpio;
 pub mod ingress;
 pub mod kv;
 pub mod manifest;
+pub mod messages;
 pub mod response;
 pub mod secrets;
 pub mod signing;

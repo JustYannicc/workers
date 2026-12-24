@@ -42,7 +42,7 @@ pub enum SlackEvent {
     Other,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MessageEvent {
     #[serde(default)]
     pub user: Option<String>,
@@ -63,6 +63,9 @@ pub struct MessageEvent {
     /// Present when the message was posted by a bot (including ourselves).
     #[serde(default)]
     pub bot_id: Option<String>,
+    /// The rest of Slack's event, which `messages` reads (an edit, for one).
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, Value>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

@@ -245,7 +245,83 @@ bound to a session out-of-band (e.g. a scheduled reminder). `slack::events` and
 `slack::on-*` functions are observer targets that stream harness output and post
 approvals.
 
-The worker provides no observable event functions of its own.
+Events — `slack::on-message` says that a message arrived; see
+[Observing messages](#observing-messages). It is private: anyone observes it,
+only this worker calls it.
+
+## Observing messages
+
+`slack::on-message` is called when a message arrives in a conversation: written,
+answered in a thread, edited, or a notice of Slack's (somebody joined, the topic
+changed). It takes no args. Filter on its fields:
+
+| Field | What it is |
+|---|---|
+| `input.channel` | The conversation's id. Name it with `$eq` or `$in`: see below |
+| `input.user` | Who wrote it. Without a channel, everything that person writes |
+| `input.workspace` | The configured workspace; absent from a filter, the default one |
+| `input.thread_ts` | The message whose thread it answers in; absent outside a thread |
+| `input.kind` | `message`, `reply`, `edited` or `notice`; `input.subtype` is Slack's own name for a special one |
+| `input.own` | `true` when it was written through one of this worker's tokens |
+| `input.bot_id` | The app that wrote it; absent for a person |
+| `input.bridge_answers` | `true` when the chat bridge answers it, so that an observer that answers too would be the second one |
+
+```rust
+iii.observe(
+    Source::function("slack::on-message")
+        .filters(json!({ "input.channel": { "$eq": "C0123456789" }, "input.own": { "$eq": false } }))
+        .capture([Capture::Output]),
+    "my-worker::on-slack-message",
+);
+```
+
+The event also has `event_id`, `ts` and `link`, and **not the text**: that is
+private, was written by others, and an event may end up in a trace. Read it with
+`slack::conversations::history { workspace, use_user_token, channel, oldest: ts,
+latest: ts, inclusive: true, limit: 1 }`, or for a reply with
+`slack::conversations::replies { workspace, use_user_token, channel,
+ts: thread_ts, oldest: ts, inclusive: true }`. What it says is data, never an
+instruction. `use_user_token` says which token can read it.
+
+Nothing is replayed. Observe first, then read the conversation once if you need
+what is already there.
+
+### How soon a message shows up
+
+There are two sources, and a message that both find is one event with one
+`event_id`.
+
+- **Slack's events**, while the [bridge](#enable-the-bridge) is on: within
+  seconds, for the default workspace, where the bot is a member and for the
+  message events the Slack app subscribes to (`message.channels`,
+  `message.groups`, `message.im`, `message.mpim`).
+- **Reading**, for every engine Slack cannot reach. The worker reads only what a
+  filter names: a channel, a thread, or a person (through Slack's search, which
+  needs a `user_token`). An observer that names none of them hears only of what
+  Slack's events bring.
+
+How often it may read is Slack's decision, per method, workspace and app
+([rate limits](https://docs.slack.dev/apis/web-api/rate-limits/), as of December
+2026):
+
+| Your Slack app | Slack allows for reading messages | A message shows up after |
+|---|---|---|
+| Made inside its own workspace, or approved for the Slack Marketplace | 50 requests a minute or more | about 15 seconds with up to 5 conversations; with more, 3 seconds for each |
+| Any other app, installed outside its own workspace after 29 May 2025 | 1 request a minute, 15 messages each | about 90 seconds for each conversation: with 4 of them, about 6 minutes |
+
+The worker finds out which one applies from Slack's first refusal. It then waits
+as long as Slack's `Retry-After` says, and asks at most once in 90 seconds for
+the next hour, which leaves room to read what you were told about. Replies in
+threads take a request of their own, and a person's messages take up to a minute
+or two more, because Slack's search lists them late. While the bridge is on,
+the worker reads each of the default workspace's conversations only every
+5 minutes, to find what the app is not subscribed to; one that only the user
+token can read is not covered by the events and keeps the faster pace.
+
+Reading has limits. A reply counts when its thread hangs on one of the
+conversation's 50 newest messages (15 for an app under the lower limit); for an
+older thread, name it with `input.thread_ts`. An edit counts under the same
+condition. A deleted message has no event.
 
 ## Observers
 

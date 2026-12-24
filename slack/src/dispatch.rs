@@ -39,6 +39,9 @@ pub async fn process_event(deps: &Deps, cb: EventCallback) {
     if !first_time(deps, cb.event_id.as_deref()) {
         return;
     }
+    if let SlackEvent::AppMention(m) | SlackEvent::Message(m) = &cb.event {
+        crate::messages::from_bridge(deps, m);
+    }
     let team = cb.team_id.clone();
     match cb.event {
         SlackEvent::AppMention(m) => {

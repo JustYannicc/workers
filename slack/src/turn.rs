@@ -105,7 +105,7 @@ pub async fn handle_addressed(
     Ok(())
 }
 
-fn allowed(cfg: &WorkerConfig, channel: &str, team: Option<&str>) -> bool {
+pub(crate) fn allowed(cfg: &WorkerConfig, channel: &str, team: Option<&str>) -> bool {
     if !cfg.allowed_channels.is_empty() && !cfg.allowed_channels.iter().any(|c| c == channel) {
         return false;
     }
