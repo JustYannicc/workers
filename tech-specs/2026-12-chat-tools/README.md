@@ -1,6 +1,6 @@
 # iii's tools in every harness
 
-Status: contract, draft 4. Nothing here is built yet.
+Status: contract, draft 5. Nothing here is built yet.
 
 An agent that iii starts (Claude Code, Codex, any ACP agent) gets iii's
 functions as MCP tools, tied to its chat. Its calls pass the same function
@@ -124,22 +124,42 @@ that passes `caller_context` on.
   `harness::chat-key::check`. The prefix `iii_chat_` tells a chat's key from
   other keys.
 
-### iii's own agent (later step, not to be built yet)
+### iii's own agent (built last, on top of the harness part)
 
-iii's own agent has a shell too, in `ide`. A key for its chats is made by the
-worker that runs the shell, so that it never crosses the engine.
+iii's own agent has a shell too, in `ide`. An engine can have two of them: one
+behind a wall for agents, in a namespace of its own, and one outside it for the
+person.
 
-- **A chat has one shell namespace, kept by the harness:** the namespace whose
-  `shell::exec` serves it. Only the deployment's settings decide it, never an
-  agent or a function's argument.
-- **`register` takes the connection that registers `shell::exec` in exactly that
+**One setting decides,** `III_HARNESS_SHELL_NAMESPACE`: the namespace of the
+`ide` that serves the chats of iii's own agent, sub-agents included. The harness
+reads it at start from its environment, so no worker can change it while it runs.
+Not set: everything is as today, and these chats get no key.
+
+When it is set:
+
+- **The harness fills the namespace in** for `shell::*` and `coder::*`, before the
+  policy, the hooks and the approval gate see the call. They then judge the call
+  that really runs.
+- **A call that names another namespace is refused,** before the gate is asked.
+  The function an observer calls follows the same two rules.
+- **`fp::*` is refused.** It runs its steps outside the wall, with its own rights.
+- **The harness writes the chat's id on `shell::exec`,** over anything the agent
+  sent, as it already does on `shell::exec_bg`.
+- **`ide` makes the key,** one per chat, at the chat's first command, and registers
+  its digest. It gives the key to that command as `III_TOKEN` and keeps it in
+  memory only. The key never crosses the engine.
+- **`register` takes the connection that registers `shell::exec` in exactly this
   namespace,** for chats of the harness `iii` only. The function's name alone is
-  not enough: an engine may have two shells, one behind a wall and one not.
-- **Without a shell namespace a chat gets no key.** That is every chat today, so
-  a shell outside a wall makes none.
-- **Such a chat's shell and file calls run in that namespace only.** Today an
-  agent may name another namespace in a call; for these chats that is refused,
-  before the approval gate is asked.
+  not enough.
+
+The rules hold for every way a chat of iii's own agent makes a call,
+`harness::tools::call` included. Other functions that start programs, such as
+`compose::add`, stay a matter of the function policy.
+
+**What this key is worth:** it keeps chats from being mixed up. It is no wall
+between them. All their commands run in one box as one user, so a command of one
+chat can read another chat's key. A held call made with it shows its card in that
+other chat, and the person would decide it there. Only a box per chat ends that.
 
 This is a wall only where the agent cannot reach the engine's open port. Without
 that, an agent with a shell can go around it, and no text may claim otherwise.
