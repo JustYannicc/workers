@@ -1210,6 +1210,9 @@ async fn start_with_delivery_lock(
                 )
                 .await?;
             super::harnesses::check_session_harness(req.harness.as_deref(), id, &ensured.harness)?;
+            // It may have moved since the route was read: nothing of iii's is
+            // written into it.
+            super::harnesses::refuse_iii_turn(id, ensured.stored_harness.as_deref())?;
             // Console materialises its draft before calling harness::send, so
             // ensure cannot apply the authoritative Directory snapshot, nor a
             // response language pinned by this send, on creation. Merge them
@@ -1890,9 +1893,9 @@ async fn try_enqueue(
             merged(r.turn_id)
         }
         _ => match seed_or_merge_queued(deps, cfg, session_id, options, &d).await {
-            // A turn that holds the session began meanwhile: what it refuses
-            // doesn't wait for it to read either.
-            Err(refused @ HarnessError::InvalidRequest(_)) => {
+            // A turn that holds the session began meanwhile, or the chat moved
+            // to another harness: what is refused doesn't wait there either.
+            Err(refused @ (HarnessError::InvalidRequest(_) | HarnessError::Rejected(_))) => {
                 if crate::state::swap_queued(&deps.iii, &row, None, cfg.session_timeout_ms).await? {
                     return Err(refused);
                 }
@@ -1985,14 +1988,11 @@ async fn seed_or_merge_queued(
 ) -> Result<StartOutcome, HarnessError> {
     let mut outcome =
         with_delivery_guard(&deps.locks, session_id, d.caller_holds_session_lock, || {
-            Box::pin(seed_or_merge(
-                deps,
-                cfg,
-                session_id,
-                options.clone(),
-                d,
-                true,
-            ))
+            Box::pin(async move {
+                refuse_moved(deps, session_id).await?;
+                let options = options.clone();
+                seed_or_merge(deps, cfg, session_id, options, d, true).await
+            })
         })
         .await?;
     outcome.queued = true;
@@ -2197,6 +2197,7 @@ pub(crate) async fn deliver(
             session_id,
             d.caller_holds_session_lock,
             || async move {
+                refuse_moved(deps, session_id).await?;
                 let topology = deps.topology.lock().await;
                 super::delete_session_tree::ensure_live(deps, session_id).await?;
                 let mut options = options;
@@ -2226,22 +2227,36 @@ pub(crate) async fn deliver(
         )
         .await;
     }
-    let topology = deps.topology.lock().await;
-    super::delete_session_tree::ensure_live(deps, session_id).await?;
-    let appended = deps
-        .session()
-        .await
-        .append_from(session_id, d.message, d.entry_id, None, d.origin, d.sender)
-        .await?;
-    drop(topology);
     // Every whole-record seed/merge writer uses the turn loop's session lock.
     // An in-turn send targeting its own session already holds that
-    // non-reentrant lock; every other target acquires it here.
-    let outcome = with_delivery_guard(&deps.locks, session_id, d.caller_holds_session_lock, || {
-        Box::pin(seed_or_merge(deps, cfg, session_id, options, &d, false))
+    // non-reentrant lock; every other target acquires it here. Taken before the
+    // append, so a message to a chat that has moved is refused, not left there.
+    with_delivery_guard(&deps.locks, session_id, d.caller_holds_session_lock, || {
+        Box::pin(async move {
+            refuse_moved(deps, session_id).await?;
+            let topology = deps.topology.lock().await;
+            super::delete_session_tree::ensure_live(deps, session_id).await?;
+            let appended = deps
+                .session()
+                .await
+                .append_from(session_id, d.message, d.entry_id, None, d.origin, d.sender)
+                .await?;
+            drop(topology);
+            let seed = Box::pin(seed_or_merge(deps, cfg, session_id, options, &d, false));
+            Ok((seed.await?, appended))
+        })
     })
-    .await?;
-    Ok((outcome, appended))
+    .await
+}
+
+/// A send reads which harness runs the chat before it waits for the chat's
+/// lock, and `harness::switch` may have moved the chat meanwhile. Asked again
+/// under that lock, which a move holds to its end: iii starts no turn, and
+/// writes no message, in a chat another harness runs.
+async fn refuse_moved(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
+    let stored = deps.session().await.stored(session_id).await?;
+    let harness = stored.as_ref().and_then(|stored| stored.harness.as_deref());
+    super::harnesses::refuse_iii_turn(session_id, harness)
 }
 
 pub(crate) fn normalize_message(input: MessageInput) -> Result<AgentMessage, HarnessError> {
