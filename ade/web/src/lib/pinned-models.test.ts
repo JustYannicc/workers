@@ -5,7 +5,6 @@ import {
   arrangeModels,
   loadPinnedModels,
   mergePinnedModels,
-  movePinnedModel,
   type PinnedModel,
   pinModel,
   pinnedDefaultModel,
@@ -141,20 +140,6 @@ describe('star, unstar, move, effort', () => {
       { id: 'a::1', effort: 'high', harness: 'claude-code' },
       { id: 'a::1', effort: 'max', harness: 'iii' },
     ])
-  })
-
-  it('moves', () => {
-    expect(ids(movePinnedModel(list, 'b::1', 0))).toEqual([
-      'b::1',
-      'a::1',
-      'a::2',
-    ])
-    expect(ids(movePinnedModel(list, 'a::1', 99))).toEqual([
-      'a::2',
-      'b::1',
-      'a::1',
-    ])
-    expect(movePinnedModel(list, 'zz::9', 0)).toEqual(list)
   })
 
   it('remembers the effort a favorite was last used at', () => {

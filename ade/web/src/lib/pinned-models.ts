@@ -285,16 +285,6 @@ export function rememberEffort(
   return stored.map((entry) => (entry === its ? { ...entry, effort } : entry))
 }
 
-/** Move a favorite to `toIndex` (clamped); a model not starred is left alone. */
-export function movePinnedModel(
-  list: readonly PinnedModel[],
-  id: ModelId,
-  toIndex: number,
-): PinnedModel[] {
-  const entry = list.find((pinned) => pinned.id === id)
-  return entry ? pinModel(list, entry, toIndex) : [...list]
-}
-
 export function isPinned(list: readonly PinnedModel[], id: ModelId): boolean {
   return list.some((pinned) => pinned.id === id)
 }

@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { loadPinnedModels, savePinnedModels } from '@/lib/pinned-models'
 import { loadLastModel } from '@/lib/storage'
-import { ModelPicker, ModelPickerPanel } from './ModelPicker'
+import { ModelPicker } from './ModelPicker'
 
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -84,12 +84,8 @@ describe('the star on a model row', () => {
     expect(localStorage.getItem('iii-chat-last-model')).toBeNull()
     // Nothing was started yet: the first favorite is where a new chat begins.
     expect(loadLastModel()).toBe('openai::m1')
-    // The stars are lit; the favorites follow when the picker opens again.
-    // (The chat's model is listed twice, so count the models, not the rows.)
-    const lit = [...document.querySelectorAll('[data-model-star="on"]')].map(
-      (button) => button.getAttribute('aria-label'),
-    )
-    expect(new Set(lit).size).toBe(options.length)
+    const lit = document.querySelectorAll('[data-model-star="on"]')
+    expect(lit).toHaveLength(options.length)
   })
 
   it('takes the star away again, also from the favorites', async () => {
@@ -111,73 +107,28 @@ describe('the star on a model row', () => {
   })
 })
 
-describe("the chat's own model among the favorites", () => {
-  it('keeps the effort of the chat when it is clicked', async () => {
-    savePinnedModels([{ id: 'openai::m1', effort: 'low', harness: 'iii' }])
-    const thinking = options.map((option) => ({
-      ...option,
-      supportsThinking: true,
-      reasoningEfforts: [{ effort: 'low' }, { effort: 'high' }],
-    }))
-    const onChange = vi.fn()
-    const onEffort = vi.fn()
-    await act(async () =>
-      root.render(
-        <TooltipProvider>
-          <ModelPicker
-            value="openai::m1"
-            options={thinking}
-            providers={providers}
-            thinkingLevel="high"
-            onChange={onChange}
-            onThinkingLevelChange={onEffort}
-            showRefresh={false}
-          />
-        </TooltipProvider>,
-      ),
+describe('the favorites tab', () => {
+  it('keeps its rows while stars change in it, and follows after another tab', async () => {
+    savePinnedModels(
+      ['openai::m2', 'openai::m3'].map((id) => ({
+        id,
+        effort: 'default',
+        harness: 'iii',
+      })),
     )
-    await click(host.querySelector<HTMLElement>('button[aria-label^="model:"]'))
-    await click(
-      document.querySelector<HTMLElement>('[data-model-row="fav:openai::m1"]'),
-    )
-    expect(onChange).toHaveBeenCalledWith('openai::m1', 'high')
-    expect(onEffort).not.toHaveBeenCalled()
-  })
-})
-
-describe('the phone list', () => {
-  it('lists a starred model above the catalog the next time it opens', async () => {
-    const onChange = vi.fn()
-    const open = (visit: number) =>
-      act(async () =>
-        root.render(
-          <TooltipProvider>
-            <ModelPickerPanel
-              key={visit}
-              value="openai::m1"
-              options={options}
-              providers={providers}
-              thinkingLevel="default"
-              onChange={onChange}
-              onThinkingLevelChange={() => {}}
-            />
-          </TooltipProvider>,
-        ),
+    await openPicker()
+    const rows = () =>
+      [...document.querySelectorAll('[data-model-option]')].map((row) =>
+        row.getAttribute('data-model-option'),
       )
-    await open(1)
-    expect(host.querySelector('[data-model-favorites]')).toBeNull()
+    const tab = (id: string) =>
+      click(document.querySelector<HTMLElement>(`[data-rail-tab="${id}"]`))
+    await click(star('Remove model 2'))
+    expect(rows()).toEqual(['openai::m2', 'openai::m3'])
+    expect(star('Add model 2')).not.toBeNull()
+    await tab('iii')
     await click(star('Add model 5'))
-    expect(host.querySelector('[data-model-favorites]')).toBeNull()
-    await open(2)
-    const favorite = host.querySelector<HTMLElement>(
-      '[data-model-favorites] [data-model-option="openai::m5"]',
-    )
-    await click(favorite)
-    expect(onChange).toHaveBeenCalledWith('openai::m5', 'default')
-    // Two rows of one model are two elements with two ids.
-    const ids = [...host.querySelectorAll('[data-model-option]')].map(
-      (row) => row.id,
-    )
-    expect(new Set(ids).size).toBe(ids.length)
+    await tab(':favorites')
+    expect(rows()).toEqual(['openai::m3', 'openai::m5'])
   })
 })

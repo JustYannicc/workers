@@ -8,7 +8,7 @@ import {
   type ProviderListEntry,
   parseProviderList,
 } from '@/lib/models-catalog'
-import { ModelPickerPanel } from './ModelPicker'
+import { ConnectedModelPanel } from './model-picker/ConnectedModelPanel'
 
 const mocks = vi.hoisted(() => ({
   refresh: vi.fn(async (_id?: string) => {}),
@@ -61,7 +61,9 @@ async function render(providers: ProviderListEntry[], onChange = vi.fn()) {
   await act(async () =>
     root.render(
       <TooltipProvider>
-        <ModelPickerPanel
+        <ConnectedModelPanel
+          phone
+          onClose={() => {}}
           value="xai::grok-4"
           options={options}
           providers={providers}

@@ -5,6 +5,7 @@ import {
   catalogRowsToModelOptions,
   compareModelNames,
   type ProviderListEntry,
+  parseModelRows,
   parseProviderList,
   parseSpeeds,
   preferredStartingModel,
@@ -42,6 +43,34 @@ describe('parseProviderList', () => {
     expect(rememberedProvider('openai')).toBeUndefined()
     rememberProviderList([])
     expect(rememberedProvider('llamacpp')).toBeUndefined()
+  })
+})
+
+describe('a model row', () => {
+  const read = (row: object) =>
+    catalogRowsToModelOptions(
+      parseModelRows([{ id: 'm', provider: 'p', ...row }]),
+    )[0]
+
+  it('keeps which level is the default, and only a real one', () => {
+    const efforts = read({
+      reasoning_efforts: [
+        { effort: 'low', default: false },
+        { effort: 'medium', default: true },
+        { effort: 'high', default: 'yes' },
+      ],
+    }).reasoningEfforts
+    expect(efforts?.map((option) => option.default)).toEqual([
+      undefined,
+      true,
+      undefined,
+    ])
+  })
+
+  it('is an older model only when the catalog says so', () => {
+    expect(read({ legacy: true }).older).toBe(true)
+    for (const row of [{}, { legacy: false }, { legacy: 'yes' }])
+      expect(read(row).older).toBeUndefined()
   })
 })
 

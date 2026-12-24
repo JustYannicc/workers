@@ -181,29 +181,36 @@ the first message moves it to the bottom. Attached files are chips in the draft 
 (`lexical/AttachmentNode`, 32px: a glyph tile, a hairline, the name, remove), inserted at the
 caret, selectable and deletable like the mention pills; a picture's chip shows a 150px
 thumbnail card on hover. The desktop toolbar reads left to right as what the message goes out
-as, then what you do with it: the model trigger (the provider's mark, the model, then the
-provider's own `display_name` and the effort in `ink-faint`, so an API key and a subscription
-for the same family tell apart), the agent, memory and permission pickers; then injected
-actions, the `+` attach button and send on the right. The model menu (`PinnedModelMenu`) is a
-400px shadcn-canon popover of one height on every page (lists scroll inside it, so it never
-resizes or moves while open): a search over the whole catalog, the favorites
-(the starred models, as many as the person likes, each a harness plus a model,
-`lib/pinned-models`; motion `Reorder` on the grip, so the list
-slides as a row is dragged; the current one checked; each with the effort it was last used
-at), the reasoning-effort slider for the current
-model (`ReasoningEffortSlider`, stacked: label and value above a full-width track, the
-model's own levels named under it, the current one in ink — a model with one level shows
-"Fixed for this model"), and a footer with Manage models and Add provider. Manage models opens the
+as, then what you do with it: the model trigger (the harness's mark, the model and the
+effort in `ink-faint`: who runs the chat, on what and how hard is one choice in one place; without
+a harness catalogue the mark is the model's), the agent, memory and permission pickers; then injected
+actions, the `+` attach button and send on the right. The model menu (`ModelPicker`,
+its parts in `model-picker/`) is a 560px popover of one height on every page and tab: lists scroll
+inside it, so it never resizes or moves while open. Three columns under one search. Left, the
+harnesses by their marks, the favorites above them (`HarnessRail`); a tab only shows a harness, picking
+one of its models moves the chat there. Middle, that harness's models under their providers
+(`ModelRow`), with older ones folded into one last row, and the favorites of every harness on their
+tab, in the person's order (motion `Reorder` on the grip), each with the effort it was last used
+at. Right, the chosen model's levels as rows (`EffortColumn`), "Default (Medium)" where the catalog
+says what Default is, and the speed switch; a model with one level says "Fixed for this model".
+The search covers every harness, forgives one slip and marks each result with its harness. The caret
+stays in it: Up and Down walk the rows, Left and Right go to the columns beside, `⌘1` to `⌘9`
+pick a row, Enter picks and goes on to the effort. What can't be picked says why before the
+click: a line under the list, where it moves no row, for a harness that needs signing in, a started
+chat that would be handed over, a running turn, or an agent profile that sets the model.
+Nothing but the chat's own model is marked until the arrows or a search start, so Enter
+never takes a model nobody chose. On a phone (`phone`)
+the harnesses are a row above the list and the effort is `ReasoningEffortSlider` below it.
+Manage models opens the
 library dialog (`ModelLibraryDialog`): the favorites across the top (iii's first one is badged
 Default: a new chat starts on it until there was one to follow; the row is sticky, so it stays in view while the long
 catalog columns scroll under it and a drag always ends on screen), the providers' catalogs in
 columns below with drag-and-drop or click to pin, and a dashed Configure card for a provider that still needs
-setup. Typing a filter turns the list into one flat list of matching models, each naming its
-provider, with a Configure row for a provider that needs setup. Every row carries a star
+setup. Every row carries a star
 (`FavoriteStar`, `text-warn` for a favorite, `ink-ghost` and revealed on hover otherwise,
 always shown on touch) as its own button beside the select button, so starring never selects
 and selecting never stars. While the picker is open a star changes only itself: the favorites
-take their new shape the next time it opens, so no row moves under the pointer. There is no
+take their new shape once another tab was shown or it opens again, so no row moves under the pointer. There is no
 limit. Add provider and Configure push the picker's provider pages into the same popover
 (the sheet does the same); the effort chord `⌘⇧/` still cycles levels from the composer. A harness's or a provider's logo comes from the one set in
 `lib/logos`, in its own colours for light and dark, through `HarnessMark`, `ModelMark` or `ProviderIcon`; the

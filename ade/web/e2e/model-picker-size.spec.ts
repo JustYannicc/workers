@@ -140,6 +140,9 @@ async function frameOf(page: Page) {
 
 const search = (page: Page, text: string) => () =>
   page.getByLabel('filter models').fill(text)
+/** A tab of the rail: `:favorites` or a harness. */
+const tab = (page: Page, id: string) => () =>
+  page.locator(`[data-rail-tab="${id}"]`).click()
 const back = (page: Page) => () =>
   page.getByRole('button', { name: /^back to models$/i }).click()
 
@@ -151,10 +154,12 @@ for (const [name, size, query] of [
   test(`the picker keeps its box on every page: ${name}`, async ({ page }) => {
     await page.setViewportSize(size)
     await openPicker(page, query)
-    const allModels = page.getByRole('button', { name: /^All models/ })
     await walk(page, DESKTOP_BOX, [
-      ['all models', () => allModels.click()],
-      ['all models folded', () => allModels.click()],
+      ["the chat's harness", tab(page, 'iii')],
+      ['another harness', tab(page, 'acp-codex')],
+      ['its older models', () => page.getByText('Older models').click()],
+      ['a harness that is signed out', tab(page, 'acp-grok')],
+      ['the favorites', tab(page, ':favorites')],
       ['a search with many matches', search(page, 'model')],
       ['a search with one match', search(page, 'cobalt model 3')],
       ['a search with none', search(page, 'nothing here')],
@@ -167,7 +172,7 @@ for (const [name, size, query] of [
       [
         "a provider's settings",
         async () => {
-          await allModels.click()
+          await tab(page, 'iii')()
           await page
             .locator('[data-provider-group="cobalt"]')
             .getByRole('button', { name: 'Configure' })
@@ -179,24 +184,73 @@ for (const [name, size, query] of [
   })
 }
 
-test('opening All models scrolls the list, not the picker', async ({
-  page,
-}) => {
+test('a tab scrolls its list, not the picker', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 })
   await openPicker(page)
   await boxOf(page, DESKTOP_BOX)
   const first = await frameOf(page)
-  const allModels = page.getByRole('button', { name: /^All models/ })
-  await allModels.click()
+  await tab(page, 'iii')()
   await boxOf(page, DESKTOP_BOX)
   expect(await frameOf(page)).toEqual(first)
-  // The arrows walk the whole catalog without moving it either.
-  await page.getByLabel('filter models').press('End')
+  // The arrows walk the whole list, up from the first row to the last one.
+  await page.getByLabel('filter models').press('ArrowUp')
   await boxOf(page, DESKTOP_BOX)
   expect(await frameOf(page)).toEqual(first)
   await expect(
-    page.locator('[data-model-row="all:cobalt::model-3"]'),
+    page.locator('[data-model-row="list/iii/cobalt::model-3"]'),
   ).toBeInViewport({ ratio: 1 })
+})
+
+test('a harness, its model and the effort by keyboard alone', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 900 })
+  await openPage(page, '?stars=none')
+  const trigger = page.locator('button[aria-label^="model"]')
+  await trigger.focus()
+  await page.keyboard.press('Enter')
+  await expect(page.getByLabel('filter models')).toBeFocused()
+  const box = await boxOf(page, DESKTOP_BOX)
+  await page.keyboard.press('ArrowLeft')
+  await expect(page.locator('[data-rail-tab="iii"]')).toBeFocused()
+  await page.keyboard.press('ArrowDown')
+  await expect(page.locator('[data-rail-tab="acp-codex"]')).toBeFocused()
+  await expect(
+    page.locator('[data-model-row="list/acp-codex/nova::model-3"]'),
+  ).toBeVisible()
+  await page.keyboard.press('ArrowRight')
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('Enter')
+  // The model is the chat's now, and the next choice is its effort.
+  await expect(page.locator('[data-effort-level="default"]')).toBeFocused()
+  await page.keyboard.press('End')
+  await expect(page.locator('[data-effort-level="xhigh"]')).toBeFocused()
+  expect(await boxOf(page, DESKTOP_BOX)).toEqual(box)
+  await page.keyboard.press('Enter')
+  await expect(page.locator(DESKTOP_BOX)).toHaveCount(0)
+  await expect(trigger).toBeFocused()
+  await expect(trigger).toHaveAttribute('aria-description', 'Harness: Codex')
+  await expect(trigger).toHaveAttribute(
+    'aria-label',
+    /Nova model 3.*reasoning effort: xhigh/i,
+  )
+})
+
+test('⌘2 picks the second row, and a typo still finds its model', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 900 })
+  await openPicker(page, '?stars=none')
+  const trigger = page.locator('button[aria-label^="model"]')
+  await page.keyboard.press('ControlOrMeta+2')
+  await expect(trigger).toHaveAttribute('aria-label', /Acme model 2/i)
+  await search(page, 'cobalr 3')()
+  await expect(page.locator('[data-model-row]')).toHaveCount(1)
+  await page.getByLabel('filter models').press('Enter')
+  // Its effort is fixed: nothing is left to choose.
+  await expect(page.locator(DESKTOP_BOX)).toHaveCount(0)
+  await expect(trigger).toHaveAttribute('aria-label', /Cobalt model 3/i)
 })
 
 /** Every model row on screen: which, where, and nothing else. */
@@ -210,24 +264,24 @@ const rowsOf = (page: Page) =>
 
 // A star changes no row's place, or the next click hits another model's star.
 for (const [name, viewport, query, row] of [
-  ['the first one', 'desktop', '?stars=none', 'all:acme::model-2'],
-  ['far down the list', 'desktop', '?stars=none', 'all:cobalt::model-2'],
-  ['the current model', 'desktop', '?stars=2,3,4', 'fav:acme::model-1'],
-  ['a favorite', 'desktop', '?stars=1,2,3', 'fav:acme::model-2'],
-  ['the only favorite', 'desktop', '?stars=1', 'fav:acme::model-1'],
+  ['the first one', 'desktop', '?stars=none', 'list/iii/acme::model-2'],
+  ['far down the list', 'desktop', '?stars=none', 'list/iii/cobalt::model-2'],
+  ['the current model', 'desktop', '?stars=2,3,4', 'list/iii/acme::model-1'],
+  ['a favorite', 'desktop', '?stars=1,2,3', 'favorite/iii/acme::model-2'],
+  ['the only favorite', 'desktop', '?stars=1', 'favorite/iii/acme::model-1'],
   [
     'in a list that cannot scroll',
     'desktop',
     '?stars=none&models=4',
-    'all:acme::model-2',
+    'list/iii/acme::model-2',
   ],
-  ['a catalog row', 'phone', '?stars=2,3,4', 'acme::model-2'],
-  ['the only favorite', 'phone', '?stars=2', 'acme::model-2'],
+  ["a harness's row", 'phone', '?stars=2,3,4', 'list/iii/acme::model-2'],
+  ['the only favorite', 'phone', '?stars=2', 'favorite/iii/acme::model-2'],
   [
     'in a list that cannot scroll',
     'phone',
     '?stars=none&models=4',
-    'acme::model-2',
+    'list/iii/acme::model-2',
   ],
 ] as const) {
   test(`starring moves no row: ${name}, ${viewport}`, async ({ page }) => {
@@ -237,6 +291,7 @@ for (const [name, viewport, query, row] of [
         : { width: 1280, height: 900 },
     )
     await openPicker(page, query)
+    if (row.startsWith('list/')) await tab(page, 'iii')()
     const picked = page.locator(`[data-model-row="${row}"]`)
     // Across the row to its star, as a hand does.
     await picked.scrollIntoViewIfNeeded()
@@ -269,28 +324,31 @@ test('the favorites are up to date when the picker opens again', async ({
   await openPicker(page, '?stars=1,2,3')
   const favorites = () =>
     page
-      .locator('[data-model-row^="fav:"]')
+      .locator('[data-model-tab=":favorites"] [data-model-row]')
       .evaluateAll((rows) => rows.map((r) => r.getAttribute('data-model-row')))
   const star = (row: string) =>
     page
       .locator(`[data-model-row="${row}"]`)
       .locator('xpath=..')
       .locator('[data-model-star]')
-  await page.getByRole('button', { name: /^All models/ }).click()
-  await star('all:borealis::model-3').click()
-  await star('fav:acme::model-2').click()
+  await tab(page, 'acp-codex')()
+  await star('list/acp-codex/nova::model-3').click()
+  await tab(page, ':favorites')()
+  await star('favorite/iii/acme::model-2').click()
   // Off and on again keeps the place it had.
-  await star('fav:acme::model-1').click()
-  await star('fav:acme::model-1').click()
+  await star('favorite/iii/acme::model-1').click()
+  await star('favorite/iii/acme::model-1').click()
   await page.keyboard.press('Escape')
   await expect(page.locator(DESKTOP_BOX)).toHaveCount(0)
   await page.locator('button[aria-label^="model"]').click()
   await expect(page.getByLabel('filter models')).toBeVisible()
-  expect(await favorites()).toEqual([
-    'fav:acme::model-1',
-    'fav:acme::model-3',
-    'fav:borealis::model-3',
-  ])
+  await expect
+    .poll(favorites)
+    .toEqual([
+      'favorite/iii/acme::model-1',
+      'favorite/iii/acme::model-3',
+      'favorite/acp-codex/nova::model-3',
+    ])
 })
 
 test('a picker opened again while it closes has the new favorites', async ({
@@ -299,7 +357,7 @@ test('a picker opened again while it closes has the new favorites', async ({
   await page.setViewportSize({ width: 1280, height: 900 })
   await openPicker(page, '?stars=1,2')
   await page.emulateMedia({ reducedMotion: 'no-preference' })
-  const favorite = page.locator('[data-model-row="fav:acme::model-2"]')
+  const favorite = page.locator('[data-model-row="favorite/iii/acme::model-2"]')
   await favorite.locator('xpath=..').locator('[data-model-star]').click()
   // Both in one task: the menu has no time to go.
   await page.evaluate(() => {
@@ -318,7 +376,7 @@ test('a picker opened again while it closes has the new favorites', async ({
   })
   await expect(page.locator(DESKTOP_BOX)).toBeVisible()
   await expect(
-    page.locator('[data-model-row="fav:acme::model-1"]'),
+    page.locator('[data-model-row="favorite/iii/acme::model-1"]'),
   ).toBeVisible()
   await expect(favorite).toHaveCount(0)
 })
@@ -383,11 +441,11 @@ for (const at of ['left', 'right']) {
     await openPicker(page, `?at=${at}`)
     const trigger = page.locator('button[aria-label^="model"]')
     const label = await trigger.boundingBox()
-    const effort = (name: string) => () =>
-      page.getByRole('button', { name: `${name} reasoning effort` }).click()
+    const effort = (level: string) => () =>
+      page.locator(`[data-effort-level="${level}"]`).click()
     await walk(page, DESKTOP_BOX, [
-      ['the default effort', effort('Default')],
-      ['the longest effort', effort('Xhigh')],
+      ['the default effort', effort('default')],
+      ['the longest effort', effort('xhigh')],
       ['fast', () => page.getByRole('switch').click()],
     ])
     // The label did change its size, or this would prove nothing.
@@ -422,7 +480,7 @@ test('the picker stays beside a trigger that gets narrower', async ({
   })
   await expect.poll(gap).toEqual([0, 6, 'open'])
   // An effort picked there still moves nothing, and neither does the way back.
-  await page.getByRole('button', { name: 'Xhigh reasoning effort' }).click()
+  await page.locator('[data-effort-level="xhigh"]').click()
   await expect.poll(gap).toEqual([0, 6, 'open'])
   await page.locator('main').evaluate((main) => {
     main.style.marginRight = '0'
@@ -453,6 +511,7 @@ test('a long provider form scrolls in the chat settings sheet', async ({
   await page.setViewportSize({ width: 390, height: 500 })
   await openPage(page, '?at=sheet')
   await page.getByRole('button', { name: /Acme model 1/i }).click()
+  await tab(page, 'iii')()
   await page
     .locator('[data-provider-group="acme"]')
     .getByRole('button', { name: 'Configure' })
@@ -488,6 +547,9 @@ test('the chat settings sheet keeps its box on the model pages', async ({
   await page.getByRole('button', { name: /Acme model 1/i }).click()
   await expect(page.getByLabel('filter models')).toBeVisible()
   await walk(page, PHONE_BOX, [
+    ['another harness', tab(page, 'acp-codex')],
+    ['a harness that is signed out', tab(page, 'acp-grok')],
+    ["the chat's harness", tab(page, 'iii')],
     ['a search with one match', search(page, 'cobalt model 3')],
     ['a search with none', search(page, 'nothing here')],
     ['the search cleared', search(page, '')],
@@ -511,6 +573,9 @@ test('the phone sheet keeps its box on every page', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   await openPicker(page)
   await walk(page, PHONE_BOX, [
+    ['another harness', tab(page, 'acp-codex')],
+    ['a harness that is signed out', tab(page, 'acp-grok')],
+    ["the chat's harness", tab(page, 'iii')],
     ['a search with one match', search(page, 'cobalt model 3')],
     ['a search with none', search(page, 'nothing here')],
     ['the search cleared', search(page, '')],
@@ -529,4 +594,25 @@ test('the phone sheet keeps its box on every page', async ({ page }) => {
     ],
     ['back from them', back(page)],
   ])
+})
+
+test('a harness, its model and the effort on a phone', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await openPicker(page)
+  const box = await boxOf(page, PHONE_BOX)
+  await tab(page, 'acp-codex')()
+  await page.locator('[data-model-option="nova::model-2"]').click()
+  await page.getByRole('button', { name: 'Xhigh reasoning effort' }).click()
+  expect(await boxOf(page, PHONE_BOX)).toEqual(box)
+  // Nothing in it is wider than the screen.
+  expect(
+    await page
+      .locator('[data-model-panel]')
+      .evaluate((panel) => panel.scrollWidth - panel.clientWidth),
+  ).toBe(0)
+  await page.getByRole('button', { name: 'Close model picker' }).click()
+  await expect(page.locator('button[aria-label^="model"]')).toHaveAttribute(
+    'aria-label',
+    /Nova model 2.*reasoning effort: xhigh/i,
+  )
 })

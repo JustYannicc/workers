@@ -1,9 +1,16 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { ChatSettingsSheet } from '../src/components/chat/ChatSettingsSheet'
 import { ModelPicker } from '../src/components/chat/ModelPicker'
+import type { HarnessChoice } from '../src/components/chat/model-picker/types'
 import { TooltipProvider } from '../src/components/shadcn/tooltip'
+import { BUILT_IN_HARNESS } from '../src/lib/harnesses'
+import { __setIiiClientDepsForTests } from '../src/lib/iii-client'
+import {
+  catalogRowsToModelOptions,
+  fetchHarnessModels,
+} from '../src/lib/models-catalog'
 import type { ModelOption, SpeedLevel, ThinkingLevel } from '../src/types/chat'
 import '../src/index.css'
 
@@ -46,6 +53,57 @@ const providers = [
   },
 ]
 
+/** Two more harnesses: one with models of its own, one that is signed out. */
+const harnesses = [
+  BUILT_IN_HARNESS,
+  { ...BUILT_IN_HARNESS, id: 'acp-codex', name: 'Codex' },
+  {
+    ...BUILT_IN_HARNESS,
+    id: 'acp-grok',
+    name: 'Grok',
+    state: 'sign_in' as const,
+    detail: 'Sign in to Grok first',
+  },
+]
+
+/** No engine: only that harness's list of models is answered. */
+const engine = {
+  call: async ({
+    function_id,
+    payload,
+  }: {
+    function_id: string
+    payload?: { harness?: string }
+  }) => {
+    if (
+      function_id !== 'harness::harnesses::models' ||
+      payload?.harness !== 'acp-codex'
+    )
+      throw new Error(`${function_id}: no engine`)
+    return {
+      providers: [{ id: 'nova', display_name: 'Nova', available: true }],
+      models: Array.from({ length: 6 }, (_, index) => ({
+        id: `model-${index + 1}`,
+        provider: 'nova',
+        display_name: `Nova model ${index + 1}`,
+        supports_thinking: true,
+        supports_thinking_off: false,
+        reasoning_efforts: EFFORTS,
+        legacy: index > 3,
+      })),
+    }
+  },
+}
+__setIiiClientDepsForTests({
+  resolveNamespace: async () => undefined,
+  savedEngine: () => undefined,
+  registerWorker: () =>
+    new Proxy(engine, {
+      get: (target, name) =>
+        name === 'call' ? target.call : () => ({ unregister: () => {} }),
+    }) as never,
+})
+
 /**
  * `?stars=2,3,4` stars those Acme models (saved the way they were before a
  * favorite had a harness), `?stars=none` none; `?models=4` offers only that
@@ -69,6 +127,34 @@ function Fixture() {
   const [value, setValue] = useState('acme::model-1')
   const [effort, setEffort] = useState<ThinkingLevel>('medium')
   const [speed, setSpeed] = useState<SpeedLevel>('standard')
+  const [harness, setHarness] = useState(BUILT_IN_HARNESS.id)
+  const choice: HarnessChoice = {
+    entries: harnesses,
+    reasonFor: ({ state, detail }) =>
+      state === 'ready' ? null : (detail ?? 'Not ready'),
+    noteFor: () => null,
+    onPick: (entry, model, level) => {
+      setHarness(entry.id)
+      setValue(model ?? '')
+      setEffort(level)
+      return { asks: false }
+    },
+    onOpen: () => {},
+  }
+  // Like the chat: another harness's models are not there at once.
+  const own = harness === BUILT_IN_HARNESS.id
+  const [others, setOthers] = useState<ModelOption[]>([])
+  useEffect(() => {
+    if (own) return
+    const read = async () => {
+      await new Promise((done) => setTimeout(done, 300))
+      const { rows } = await fetchHarnessModels(harness)
+      setOthers(catalogRowsToModelOptions(rows))
+    }
+    void read()
+  }, [own, harness])
+  const offered = own ? options : others
+  const loading = offered.length === 0
   // `?at=top` puts the trigger near the top, where the picker opens below it;
   // `?at=left` holds its left edge, so a longer label moves its right one;
   // `?at=wide` lets it fill the row, as a form field does.
@@ -79,7 +165,10 @@ function Fixture() {
         open
         onOpenChange={() => {}}
         model={value}
-        modelOptions={options}
+        modelOptions={offered}
+        catalogLoading={loading}
+        harness={harness}
+        harnessChoice={choice}
         permissionMode="manual"
         thinkingLevel={effort}
         onModelChange={setValue}
@@ -94,7 +183,10 @@ function Fixture() {
     >
       <ModelPicker
         value={value}
-        options={options}
+        options={offered}
+        loading={loading}
+        harness={harness}
+        choice={choice}
         providers={providers}
         thinkingLevel={effort}
         onChange={setValue}

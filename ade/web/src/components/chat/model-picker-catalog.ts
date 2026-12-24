@@ -1,10 +1,7 @@
 /**
  * The catalog as the pickers list it: models grouped under the provider
  * that serves them, in provider order, with the providers that have no
- * chat models yet kept in the list while they still need setup. Shared by
- * the composer's model menu (`PinnedModelMenu`, its "All models" view) and
- * the sheet page (`ModelPickerPanel`), so the two never disagree about
- * which providers show and why.
+ * chat models yet kept in the list while they still need setup.
  */
 
 import { useEffect, useState } from 'react'
@@ -14,11 +11,7 @@ import {
   type ProviderListEntry,
 } from '@/lib/models-catalog'
 import type { ModelOption } from '@/types/chat'
-import {
-  formatModelLabel,
-  providerForModel,
-  providerName,
-} from './model-picker-presentation'
+import { providerForModel, providerName } from './model-picker-presentation'
 
 export interface ProviderGroup {
   /** The provider id (`anthropic`, `openai-codex`); `—` for a model without one. */
@@ -48,18 +41,6 @@ export function providerDisplayName(
   return providerName(id, provider?.display_name) ?? id
 }
 
-/** Every word of the filter appears in the model's name, id or provider. */
-export function modelMatchesWords(
-  option: ModelOption,
-  providerLabel: string,
-  words: readonly string[],
-): boolean {
-  if (words.length === 0) return true
-  const hay =
-    `${formatModelLabel(option.label)} ${option.id} ${providerLabel}`.toLowerCase()
-  return words.every((word) => hay.includes(word))
-}
-
 export function filterWordsOf(filter: string): string[] {
   return filter.toLowerCase().split(/\s+/).filter(Boolean)
 }
@@ -83,59 +64,37 @@ export function automaticMatches(
 }
 
 /**
- * The groups a picker renders for `filter`: each provider's matching
- * models, plus the model-less providers that still need attention.
+ * The groups a picker renders: each provider's models, plus the model-less
+ * providers that still need attention.
  *
  * A provider with no chat models is listed only while it still needs
  * setup: a configured one without chat models usually serves another
  * modality (speech, embeddings) and has nothing to offer this picker. One
  * that lists no models at all (`modelless`), or whose credential failed,
  * is broken rather than elsewhere — it stays, so its key can be fixed from
- * here. With a filter typed, only groups with a match survive (xAI keeps
- * its discovery notice while the filter spells its name).
+ * here.
  */
 export function buildProviderGroups(args: {
   options: readonly ModelOption[]
   providers: readonly ProviderListEntry[]
   modelless: ReadonlySet<string>
-  words: readonly string[]
 }): ProviderGroup[] {
-  const { options, providers, modelless, words } = args
-  const providerById = new Map(providers.map((p) => [p.id, p]))
+  const { options, providers, modelless } = args
   const modelGroups = groupByProvider(options)
   const grouped = new Set(modelGroups.map((group) => group.label))
   return [
-    ...modelGroups.map((group) => ({
-      label: group.label,
-      options: group.options.filter((option) =>
-        modelMatchesWords(
-          option,
-          providerDisplayName(providerById.get(group.label), group.label),
-          words,
-        ),
-      ),
-    })),
+    ...modelGroups,
     ...providers
-      .map((provider) => provider.id)
-      .filter((id) => !grouped.has(id))
       .filter(
-        (id) =>
-          providerById.get(id)?.configured !== true ||
-          providerById.get(id)?.credential_error !== undefined ||
-          (id === 'xai' && providerById.get(id)?.discovery !== undefined) ||
-          modelless.has(id),
+        (provider) =>
+          !grouped.has(provider.id) &&
+          (provider.configured !== true ||
+            provider.credential_error !== undefined ||
+            (provider.id === 'xai' && provider.discovery !== undefined) ||
+            modelless.has(provider.id)),
       )
-      .map((id) => ({ label: id, options: [] })),
-  ]
-    .filter(
-      (group) =>
-        words.length === 0 ||
-        group.options.length > 0 ||
-        (group.label === 'xai' &&
-          providerById.get('xai')?.discovery !== undefined &&
-          words.every((word) => 'xai'.includes(word))),
-    )
-    .sort((a, b) => a.label.localeCompare(b.label))
+      .map(({ id }) => ({ label: id, options: [] })),
+  ].sort((a, b) => a.label.localeCompare(b.label))
 }
 
 export interface ProviderGroupState {
@@ -228,44 +187,4 @@ export function modellessCandidates(
     .filter((provider) => provider.configured === true)
     .map((provider) => provider.id)
     .filter((id) => !grouped.has(id))
-}
-
-/** One row of a search: a model, a provider to set up, or xAI's discovery notice. */
-export type SearchRow =
-  | { kind: 'model'; option: ModelOption }
-  | { kind: 'configure'; providerId: string }
-  | { kind: 'notice'; providerId: string }
-
-/**
- * Search results as one flat list, no provider headings: every row names
- * its provider itself. Models a provider can serve come as rows; a match
- * under a provider that still needs setup becomes one Configure row for it;
- * xAI's discovery notice keeps its place while its name is typed.
- */
-export function flattenSearchGroups(
-  groups: readonly ProviderGroup[],
-  providers: readonly ProviderListEntry[],
-): SearchRow[] {
-  const providerById = new Map(providers.map((p) => [p.id, p]))
-  return groups.flatMap((group): SearchRow[] => {
-    const provider = providerById.get(group.label)
-    const state = providerGroupState(group, provider)
-    const notice: SearchRow[] =
-      group.label === 'xai' && provider?.discovery
-        ? [{ kind: 'notice', providerId: group.label }]
-        : []
-    if (state.catalogIsUsable) {
-      return [
-        ...notice,
-        ...group.options.map(
-          (option): SearchRow => ({ kind: 'model', option }),
-        ),
-      ]
-    }
-    // The notice's own actions re-check and open xAI's console; setting the
-    // key up locally is still the Configure row's.
-    return group.options.length > 0
-      ? [...notice, { kind: 'configure', providerId: group.label }]
-      : notice
-  })
 }

@@ -5,7 +5,7 @@ import {
   SlidersHorizontal,
   Sparkles,
 } from '@iii-workers/icons'
-import { type ReactNode, useState } from 'react'
+import { type ReactNode, useRef, useState } from 'react'
 import { FullModeConfirmContent } from '@/components/permissions/FullModeConfirmDialog'
 import { PermissionModePickerPanel } from '@/components/permissions/PermissionModePicker'
 import { FolderGlyph } from '@/components/projects/ProjectDot'
@@ -35,7 +35,11 @@ import type { AgentOptionsHandle } from './agent-options/use-agent-options'
 import { BankPickerPanel } from './BankPicker'
 import { DirectoryPicker, type WorktreePickerOptions } from './DirectoryPicker'
 import { ModelIdentityMeta } from './ModelIdentity'
-import { ModelPickerPanel } from './ModelPicker'
+import {
+  ConnectedModelPanel,
+  type EffortMemory,
+} from './model-picker/ConnectedModelPanel'
+import type { HarnessChoice } from './model-picker/types'
 import {
   formatProviderLabel,
   getModelPresentation,
@@ -67,6 +71,15 @@ interface ChatSettingsSheetProps {
   modelOptions: ModelOption[]
   /** The chat's harness, whose favorites the model page shows. */
   harness?: string
+  /** Every harness, when this chat can choose one. */
+  harnessChoice?: HarnessChoice
+  /** Why the model can't be changed; its page still opens and says so. */
+  modelLockedReason?: string | null
+  /** See `ComposerModelsHost.switching`. */
+  modelSwitching?: boolean
+  /** The harness's own providers; absent for iii's, which are set up here. */
+  modelProviders?: ProviderListEntry[]
+  showReasoningEffort?: boolean
   catalogLoading?: boolean
   permissionMode: PermissionMode
   permissionModeLoading?: boolean
@@ -151,6 +164,11 @@ export function ChatSettingsSheet({
   model,
   modelOptions,
   harness,
+  harnessChoice,
+  modelLockedReason,
+  modelSwitching,
+  modelProviders,
+  showReasoningEffort,
   catalogLoading,
   permissionMode,
   permissionModeLoading,
@@ -184,10 +202,21 @@ export function ChatSettingsSheet({
   const [configurationProvider, setConfigurationProvider] = useState<
     string | null
   >(null)
+  // Adding a provider and coming back returns to the tab it began on.
+  const [modelTab, setModelTab] = useState<string>()
+  const effortMemory = useRef<EffortMemory>(new Map())
   const configurationGuard = useUnsavedGuard()
-  const providers = useConversationsCtxOptional()?.presentProviders ?? []
+  const ctxProviders = useConversationsCtxOptional()?.presentProviders ?? []
+  const providers = modelProviders ?? ctxProviders
+  const modelOff = (disabled && !modelLockedReason) || modelDisabled
   const accounts = useModelAccounts(providers)
   const modelPresentation = getModelPresentation(model, modelOptions, providers)
+  // A harness that chooses its own model lists none, so none is missing.
+  const modelMissing =
+    !catalogLoading &&
+    modelPresentation.unavailable === true &&
+    harnessChoice?.entries.find(({ id }) => id === harness)?.capabilities
+      .model !== false
   const modelProviderId = providerForModel(model ?? undefined)
   const openProviderConfiguration = (providerId: string) => {
     setConfigurationProvider(providerId)
@@ -248,15 +277,19 @@ export function ChatSettingsSheet({
                         )}
                         account={accountOf(accounts, modelProviderId)}
                       />
-                      {!catalogLoading && modelPresentation.unavailable ? (
+                      {modelMissing ? (
                         <span className="text-warn">Unavailable</span>
                       ) : null}
                     </span>
                   ) : undefined
                 }
                 icon={<Sparkles className="size-4.5" aria-hidden />}
-                disabled={disabled || modelDisabled || catalogLoading}
-                onClick={() => navigation.push('model')}
+                disabled={modelOff || (catalogLoading && !harnessChoice)}
+                onClick={() => {
+                  harnessChoice?.onOpen()
+                  setModelTab(undefined)
+                  navigation.push('model')
+                }}
               />
             </SettingsSection>
             {controls ? (
@@ -331,11 +364,17 @@ export function ChatSettingsSheet({
             backLabel="Back to chat settings"
             contentClassName="flex overflow-hidden"
           >
-            <ModelPickerPanel
+            <ConnectedModelPanel
+              phone
+              effortMemory={effortMemory.current}
+              startTab={modelTab}
+              onTabChange={setModelTab}
+              onClose={() => onOpenChange(false)}
+              choice={harnessChoice}
+              lockedReason={modelLockedReason}
+              switching={modelSwitching}
               value={model}
-              unavailableValue={
-                !catalogLoading && modelPresentation.unavailable ? model : null
-              }
+              unavailableValue={modelMissing ? model : null}
               options={modelOptions}
               harness={harness}
               thinkingLevel={thinkingLevel}
@@ -347,9 +386,17 @@ export function ChatSettingsSheet({
               onThinkingLevelChange={onThinkingLevelChange}
               speed={speed}
               onSpeedChange={onSpeedChange}
-              onConfigureProvider={openProviderConfiguration}
-              onAddProvider={() => navigation.push('add-provider')}
-              disabled={disabled || modelDisabled}
+              onConfigureProvider={
+                modelProviders ? undefined : openProviderConfiguration
+              }
+              onAddProvider={
+                modelProviders
+                  ? undefined
+                  : () => navigation.push('add-provider')
+              }
+              providers={modelProviders}
+              showReasoningEffort={showReasoningEffort}
+              disabled={modelOff}
               loading={catalogLoading}
             />
           </SheetPage>

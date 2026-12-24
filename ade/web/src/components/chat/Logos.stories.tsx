@@ -15,9 +15,10 @@ import { JUDGE_OPTIONS } from '@/lib/onboarding/catalog'
 import { HarnessesSection } from '@/pages/Configuration/tabs/HarnessesSection'
 import type { ModelOption } from '@/types/chat'
 import { HarnessMark } from './HarnessMark'
-import { HarnessPicker } from './HarnessPicker'
 import { Message } from './Message'
-import { ModelPicker, ModelPickerPanel } from './ModelPicker'
+import { ModelPicker } from './ModelPicker'
+import { ConnectedModelPanel } from './model-picker/ConnectedModelPanel'
+import type { HarnessChoice } from './model-picker/types'
 import { ProviderIcon } from './ProviderIcon'
 
 /*
@@ -163,6 +164,14 @@ export function pinHarnesses(): () => void {
   }
 }
 
+const choice: HarnessChoice = {
+  entries: [...HARNESSES],
+  reasonFor: () => null,
+  noteFor: () => null,
+  onPick: () => ({ asks: false }),
+  onOpen: noop,
+}
+
 /** Every logo in every spot, in the theme of the page. */
 export function LogoSheet() {
   return (
@@ -178,11 +187,14 @@ export function LogoSheet() {
             className="grid auto-cols-fr grid-flow-col items-center"
           >
             <div className="min-w-0 p-1">
-              <HarnessPicker
-                catalog={catalog}
-                value={entry.id}
-                locked={false}
+              <ModelPicker
+                value={null}
+                options={[]}
+                harness={entry.id}
+                choice={choice}
+                thinkingLevel="medium"
                 onChange={noop}
+                onThinkingLevelChange={noop}
               />
             </div>
             <div className="min-w-0 p-1">
@@ -288,7 +300,9 @@ export function LogoSheet() {
         </div>
       </Spots>
       <section data-logo-list="picker">
-        <ModelPickerPanel
+        <ConnectedModelPanel
+          choice={choice}
+          onClose={noop}
           value={null}
           options={PROVIDERS.map((entry) => optionOf(entry.id))}
           providers={[...PROVIDERS]}
@@ -296,7 +310,7 @@ export function LogoSheet() {
           onChange={noop}
           onThinkingLevelChange={noop}
           showReasoningEffort={false}
-          autoFocusFilter={false}
+          phone
         />
       </section>
       <section data-logo-list="settings">

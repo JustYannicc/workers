@@ -498,6 +498,8 @@ function QuickEditModelPicker({
 }) {
   const ctx = useConversationsCtxOptional()
   const options = ctx?.modelOptions ?? []
+  const chosen = React.useRef(model)
+  chosen.current = model
   const latest = React.useRef({ onChange, thinkingLevel })
   latest.current = { onChange, thinkingLevel }
   React.useEffect(() => {
@@ -526,12 +528,15 @@ function QuickEditModelPicker({
       thinkingLevel={thinkingLevel}
       onChange={(next, level) => {
         const effort = level ?? thinkingLevel
+        chosen.current = next
         saveQuickEditModel(next, effort)
         onChange(next, effort)
       }}
       onThinkingLevelChange={(level) => {
-        if (model) saveQuickEditModel(model, level)
-        if (model) onChange(model, level)
+        // The effort of a model just picked comes before it is rendered.
+        if (!chosen.current) return
+        saveQuickEditModel(chosen.current, level)
+        onChange(chosen.current, level)
       }}
       loading={ctx.catalogLoading}
       showRefresh={false}

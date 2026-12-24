@@ -1,7 +1,8 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
 import { useState } from 'react'
+import { BUILT_IN_HARNESS, DEFAULT_HARNESS_ID } from '@/lib/harnesses'
 import type { ProviderListEntry } from '@/lib/models-catalog'
-import { isPinned, type PinnedModel, pinModel } from '@/lib/pinned-models'
+import { savePinnedModels } from '@/lib/pinned-models'
 import {
   type ProviderAccounts,
   ProviderAccountsProvider,
@@ -9,8 +10,9 @@ import {
 import type { RegistryWorker } from '@/lib/workers-registry'
 import type { ModelId, ModelOption, ThinkingLevel } from '@/types/chat'
 import { AddProviderPanel } from './AddProviderPanel'
-import { ModelPicker, ModelPickerPanel } from './ModelPicker'
-import { PinnedModelMenu } from './PinnedModelMenu'
+import { ModelPicker } from './ModelPicker'
+import { ConnectedModelPanel } from './model-picker/ConnectedModelPanel'
+import type { HarnessChoice } from './model-picker/types'
 import { ReasoningEffortSlider } from './ReasoningEffortSlider'
 
 /* What the workers declare, as the router lists it. The console shows its own
@@ -217,25 +219,64 @@ function PanelFrame({
   )
 }
 
+/** Three harnesses to choose from; a story picks and nothing is saved. */
+const harnessChoice = (onPick: (id: string) => void): HarnessChoice => ({
+  entries: [
+    BUILT_IN_HARNESS,
+    { ...BUILT_IN_HARNESS, id: 'acp-codex', name: 'Codex' },
+    {
+      ...BUILT_IN_HARNESS,
+      id: 'claude-code',
+      name: 'Claude Code',
+      state: 'sign_in',
+      detail: 'Sign in to Claude Code first',
+    },
+  ],
+  reasonFor: (entry) =>
+    entry.state === 'ready' ? null : (entry.detail ?? 'Not ready'),
+  noteFor: () => null,
+  onPick: (entry) => {
+    onPick(entry.id)
+    return { asks: false }
+  },
+  onOpen: () => {},
+})
+
 function InteractivePanel({
-  width = 520,
+  width = 560,
   initialModel = 'openai::gpt-5',
   initialEffort = 'medium',
   showReasoningEffort = true,
   automaticLabel,
+  phone = false,
+  harnesses = false,
+  lockedReason,
+  unavailableValue,
 }: {
   width?: number
   initialModel?: ModelId | null
   initialEffort?: ThinkingLevel
   showReasoningEffort?: boolean
   automaticLabel?: string
+  phone?: boolean
+  harnesses?: boolean
+  lockedReason?: string
+  unavailableValue?: ModelId
 }) {
   const [model, setModel] = useState<ModelId | null>(initialModel)
   const [effort, setEffort] = useState<ThinkingLevel>(initialEffort)
+  const [harness, setHarness] = useState(DEFAULT_HARNESS_ID)
   return (
     <PanelFrame width={width}>
-      <ModelPickerPanel
+      <ConnectedModelPanel
         value={model}
+        harness={harness}
+        choice={harnesses ? harnessChoice(setHarness) : undefined}
+        lockedReason={lockedReason}
+        unavailableValue={unavailableValue}
+        phone={phone}
+        onClose={() => {}}
+        onManage={() => {}}
         options={OPTIONS}
         providers={PROVIDERS}
         thinkingLevel={effort}
@@ -292,9 +333,9 @@ const meta = {
 export default meta
 type Story = StoryObj
 
-/** The desktop dropdown body: provider rail, grouped list, effort slider. */
+/** The desktop menu: harnesses, that harness's models, the effort beside them. */
 export const Panel: Story = {
-  render: () => <InteractivePanel />,
+  render: () => <InteractivePanel harnesses />,
 }
 
 /** A model whose provider only advertises a thinking flag — the generic scale. */
@@ -317,16 +358,37 @@ export const WithoutReasoningEffort: Story = {
   render: () => <InteractivePanel showReasoningEffort={false} />,
 }
 
-/** The bottom-sheet width: 44px rail targets, taller rows. */
-export const Narrow: Story = {
-  render: () => <InteractivePanel width={360} />,
+/** The bottom sheet: the harnesses above, 44px rows, the effort below. */
+export const Phone: Story = {
+  render: () => <InteractivePanel width={360} phone harnesses />,
+}
+
+/** A profile sets the model: everything can be read, nothing changed. */
+export const Locked: Story = {
+  render: () => (
+    <InteractivePanel
+      harnesses
+      lockedReason="The agent profile “Gardener” sets the model and effort for this chat."
+    />
+  ),
+}
+
+/** The chat's model while its provider restarts. */
+export const Unavailable: Story = {
+  render: () => (
+    <InteractivePanel
+      initialModel={null}
+      unavailableValue="claude-code::claude-opus-4-7"
+    />
+  ),
 }
 
 /** Loading and empty catalogs still offer the add affordance. */
 export const Empty: Story = {
   render: () => (
     <PanelFrame width={520}>
-      <ModelPickerPanel
+      <ConnectedModelPanel
+        onClose={() => {}}
         value={null}
         options={[]}
         providers={[]}
@@ -409,60 +471,8 @@ export const EffortSlider: Story = {
   },
 }
 
-/** The composer's model menu: favorites, All models, effort and footer. A
-    search holds the list's height, so the menu never resizes as you type. */
-function InteractivePinnedMenu({
-  unavailableValue,
-}: {
-  unavailableValue?: ModelId
-} = {}) {
-  const [model, setModel] = useState<ModelId | null>(
-    unavailableValue ? null : (OPTIONS[0]?.id ?? null),
-  )
-  const [effort, setEffort] = useState<ThinkingLevel>('medium')
-  const [pinned, setPinned] = useState<PinnedModel[]>(
-    // The same GPT-5 under an API key and under the Codex subscription.
-    [
-      'anthropic::claude-opus-4-7',
-      'openai::gpt-5',
-      'openai-codex::gpt-5',
-      'claude-code::claude-opus-4-7',
-      'openai::gpt-5-mini',
-    ].map((id) => ({ id, effort: 'default' })),
-  )
-  return (
-    <div className="flex max-h-[560px] w-[400px] flex-col overflow-hidden rounded-xl border border-edge bg-popover text-ink shadow-floating">
-      <PinnedModelMenu
-        value={model}
-        options={OPTIONS}
-        providers={PROVIDERS}
-        pinned={pinned}
-        thinkingLevel={effort}
-        efforts={[]}
-        onSelect={(id) => setModel(id)}
-        onThinkingLevelChange={setEffort}
-        onPinnedChange={setPinned}
-        onToggleFavorite={(id) =>
-          setPinned((list) =>
-            isPinned(list, id)
-              ? list.filter((entry) => entry.id !== id)
-              : pinModel(list, { id, effort: 'default' }),
-          )
-        }
-        onAddProvider={() => {}}
-        onEdit={() => {}}
-        unavailableValue={unavailableValue}
-      />
-    </div>
-  )
-}
-
-export const PinnedMenu: Story = {
-  render: () => <InteractivePinnedMenu />,
-}
-
-/** Two Claude Code accounts: rows name the one this chat runs on. Codex and
-    the API keys name theirs in the row's tooltip. */
+/** Two Claude Code accounts: a row names the one this chat runs on where the
+    provider is named at all, else its tooltip does. */
 const ACCOUNTS: ProviderAccounts = new Map([
   [
     'claude-code',
@@ -497,19 +507,22 @@ const ACCOUNTS: ProviderAccounts = new Map([
   ],
 ])
 
-export const PinnedMenuAccounts: Story = {
+/** The same model under an API key, Codex and Claude Code, all favorites. */
+export const Favorites: Story = {
+  beforeEach: () => {
+    savePinnedModels(
+      [
+        'anthropic::claude-opus-4-7',
+        'openai::gpt-5',
+        'openai-codex::gpt-5',
+        'claude-code::claude-opus-4-7',
+      ].map((id) => ({ id, effort: 'default', harness: DEFAULT_HARNESS_ID })),
+    )
+    return () => savePinnedModels([])
+  },
   render: () => (
     <ProviderAccountsProvider value={ACCOUNTS}>
-      <InteractivePinnedMenu />
-    </ProviderAccountsProvider>
-  ),
-}
-
-/** The chat's provider is restarting: its model stays, marked unavailable. */
-export const PinnedMenuUnavailable: Story = {
-  render: () => (
-    <ProviderAccountsProvider value={ACCOUNTS}>
-      <InteractivePinnedMenu unavailableValue="openai-codex::gpt-5" />
+      <InteractivePanel harnesses />
     </ProviderAccountsProvider>
   ),
 }

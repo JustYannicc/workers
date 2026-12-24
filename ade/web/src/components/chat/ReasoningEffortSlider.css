@@ -61,26 +61,6 @@
   }
 }
 
-/* The menu's slider stays stacked at every width: label and value above,
-   the track across the full 360px, the stop names under it. */
-.reasoning-effort--stacked,
-.reasoning-effort--stacked.reasoning-effort--with-stops {
-  grid-template-columns: minmax(0, 1fr) auto;
-  grid-template-areas:
-    "label value"
-    "track track";
-  column-gap: 12px;
-  row-gap: 8px;
-}
-
-.reasoning-effort--stacked.reasoning-effort--with-stops {
-  grid-template-areas:
-    "label value"
-    "track track"
-    "stops stops";
-  row-gap: 6px;
-}
-
 .reasoning-effort__label {
   grid-area: label;
 }

@@ -51,6 +51,7 @@ import type {
 } from '@/types/chat'
 import type { AgentOptionsHandle } from '../agent-options/use-agent-options'
 import type { WorktreePickerOptions } from '../DirectoryPicker'
+import type { HarnessChoice } from '../model-picker/types'
 
 /**
  * One message as it leaves the composer: the text trimmed, and each chip's
@@ -102,8 +103,8 @@ export interface ComposerDraftHost {
 
 /**
  * Which model answers, how hard it thinks and how fast. A composer gives it to
- * `ComposerModelPicker` and only decides where that sits. `harnessPicker` is a
- * node of its own, which the composer places itself.
+ * `ComposerModelPicker` and only decides where that sits. The harness is part
+ * of the same choice: `harnesses` has all of them.
  */
 export interface ComposerModelsHost {
   selected: ModelId | null
@@ -123,8 +124,12 @@ export interface ComposerModelsHost {
   speed?: SpeedLevel
   /** Absent hides the speed switch. */
   onSpeedChange?: (next: SpeedLevel) => void
-  /** Who runs the conversation; absent without a harness catalogue. */
-  harnessPicker?: ReactNode
+  /** Every harness, to pick from; absent without a harness catalogue. */
+  harnesses?: HarnessChoice
+  /** Why the model is set for this chat (its agent profile), in a sentence. */
+  lockedReason?: string | null
+  /** A picked model is being checked: the picker stays open and takes nothing. */
+  switching?: boolean
 }
 
 /**

@@ -18,14 +18,27 @@
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
 
+- **One picker for the harness, the model and the effort.** The harnesses stand down the left, the
+  models of the one you look at beside them, and how hard the model thinks beside those. Looking
+  at a harness changes nothing; picking one of its models moves the chat there. In a started chat the
+  picker says before the click that it is handed over, and to whom. The harness no longer
+  has a control of its own next to the folder: its logo is on the model's button. On a phone the
+  harnesses are a row above the models and the effort is below them.
+- **A search over every harness's models**, also by the harness's name and with a typo in it. ⌘1 to
+  ⌘9 pick a row, the arrows go from the harnesses to the models to the effort.
+- **A model that an agent profile sets says so**, with the profile's name. The picker still opens to
+  look at the models.
+- **Older models are folded away** at the end of their harness, and "Default" names the effort it
+  stands for, where the model catalog says so.
+
 ### Added
 
 - **A star on every model.** A click on it adds the model to the favorites or takes it out, in the
   model menu, its search, the phone's list and Manage models. There is no limit of five any more, and
-  the phone's list shows the favorites first. No row moves while you star: the favorites are up to
+  the favorites of every harness have a tab of their own. No row moves while you star: they are up to
   date the next time the picker opens. A favorite belongs to the harness it was starred in; the ones
   you already have stay, and are shared by every harness that offers the model. Until you star
-  something the menu opens on all models instead of five it picked itself.
+  something the picker opens on the chat's harness instead of five models it picked itself.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it

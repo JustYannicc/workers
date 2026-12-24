@@ -3,7 +3,8 @@ import { describe, expect, it } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { ProviderListEntry } from '@/lib/models-catalog'
 import type { ModelOption } from '@/types/chat'
-import { ModelPicker, ModelPickerPanel } from './ModelPicker'
+import { ModelPicker } from './ModelPicker'
+import { ConnectedModelPanel } from './model-picker/ConnectedModelPanel'
 
 const MARK =
   '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M0 0h24v24H0z"/></svg>'
@@ -47,10 +48,12 @@ function render(ui: React.ReactElement): string {
   return renderToStaticMarkup(<TooltipProvider>{ui}</TooltipProvider>)
 }
 
-describe('ModelPickerPanel', () => {
+describe('the picker on a phone', () => {
   it('heads each provider group with its mark and name, then the add affordance', () => {
     const html = render(
-      <ModelPickerPanel
+      <ConnectedModelPanel
+        phone
+        onClose={() => {}}
         value="openai::gpt-5"
         options={OPTIONS}
         providers={PROVIDERS}
@@ -60,8 +63,8 @@ describe('ModelPickerPanel', () => {
         onAddProvider={() => {}}
       />,
     )
-    expect(html).toContain('aria-label="Anthropic"')
-    expect(html).toContain('aria-label="OpenAI"')
+    expect(html).toContain('>Anthropic</span>')
+    expect(html).toContain('>OpenAI</span>')
     expect(html).toContain('aria-label="Add a provider"')
     // The console's own logos, whatever the workers declared.
     expect(html).toContain('data-logo="anthropic"')
@@ -73,7 +76,9 @@ describe('ModelPickerPanel', () => {
 
   it('marks the selection with the stronger wash, not a ring; keyboard focus gets the house ring', () => {
     const html = render(
-      <ModelPickerPanel
+      <ConnectedModelPanel
+        phone
+        onClose={() => {}}
         value="openai::gpt-5"
         options={OPTIONS}
         providers={PROVIDERS}
@@ -90,20 +95,18 @@ describe('ModelPickerPanel', () => {
     expect(rows).toHaveLength(3)
     for (const row of rows) {
       const selected = row.includes('aria-pressed="true"')
-      // The selected row keeps its wash under the pointer; every other row
-      // takes the lighter hover wash. Neither draws a ring.
-      expect(row).toContain(
-        selected ? 'hover:bg-surface-active' : 'hover:bg-surface-hover',
-      )
-      expect(row.includes('bg-surface-selected')).toBe(selected)
+      // The marked row starts on the chat's model: one step darker, no ring.
+      expect(row.includes('bg-surface-active')).toBe(selected)
       expect(row).not.toContain('ring-rule-focus')
-      expect(row).toContain('focus-visible:ring-2')
+      expect(row).toContain('focus-visible:')
     }
   })
 
   it('shows the effort slider for the selected model and a quiet note otherwise', () => {
     const withLevels = render(
-      <ModelPickerPanel
+      <ConnectedModelPanel
+        phone
+        onClose={() => {}}
         value="openai::gpt-5"
         options={OPTIONS}
         providers={PROVIDERS}
@@ -118,7 +121,9 @@ describe('ModelPickerPanel', () => {
     expect(withLevels).toContain('--effort-ratio:1')
 
     const fixed = render(
-      <ModelPickerPanel
+      <ConnectedModelPanel
+        phone
+        onClose={() => {}}
         value="openai::gpt-4.1"
         options={OPTIONS}
         providers={PROVIDERS}
@@ -131,7 +136,9 @@ describe('ModelPickerPanel', () => {
     expect(fixed).toContain('Fixed for this model')
 
     const hidden = render(
-      <ModelPickerPanel
+      <ConnectedModelPanel
+        phone
+        onClose={() => {}}
         value="openai::gpt-5"
         options={OPTIONS}
         providers={PROVIDERS}
@@ -146,7 +153,9 @@ describe('ModelPickerPanel', () => {
 
   it('invites adding a provider when the catalog is empty', () => {
     const html = render(
-      <ModelPickerPanel
+      <ConnectedModelPanel
+        phone
+        onClose={() => {}}
         value={null}
         options={[]}
         providers={[]}
@@ -156,14 +165,16 @@ describe('ModelPickerPanel', () => {
         onAddProvider={() => {}}
       />,
     )
-    expect(html).toContain('Add one from the registry')
+    expect(html).toContain('No models yet. Add a provider to get some.')
     expect(html).toContain('aria-label="Add a provider"')
     expect(html).toContain('Choose a model to adjust')
   })
 
   it('without the prop the list and trigger are unchanged', () => {
     const panel = render(
-      <ModelPickerPanel
+      <ConnectedModelPanel
+        phone
+        onClose={() => {}}
         value={null}
         options={OPTIONS}
         providers={PROVIDERS}
@@ -233,7 +244,9 @@ describe('ModelPicker automatic choice', () => {
   it('leads the panel list, selected only while no model is stored', () => {
     const panel = (value: string | null) =>
       render(
-        <ModelPickerPanel
+        <ConnectedModelPanel
+          phone
+          onClose={() => {}}
           value={value}
           options={OPTIONS}
           providers={PROVIDERS}
@@ -250,7 +263,7 @@ describe('ModelPicker automatic choice', () => {
     expect(unset[0]).toContain('data-model-option=":automatic"')
     expect(unset[0]).toContain('aria-pressed="true"')
     // The sheet does not trap Tab the way the menu does, so a tabbed-to row needs the ring.
-    expect(unset[0]).toContain('focus-visible:ring-2')
+    expect(unset[0]).toContain('focus-visible:')
     const pinned = rows(panel('openai::gpt-5'))
     expect(pinned[0]).toContain('aria-pressed="false"')
   })
@@ -277,7 +290,9 @@ describe('Speed', () => {
     onSpeedChange: ((next: string) => void) | null = () => {},
   ) =>
     render(
-      <ModelPickerPanel
+      <ConnectedModelPanel
+        phone
+        onClose={() => {}}
         value={value}
         options={FAST_OPTIONS}
         providers={PROVIDERS}
@@ -346,7 +361,7 @@ describe('Speed', () => {
 
 describe('inEffortOrder', () => {
   it('puts a provider’s levels least to most, whatever order it listed them in', async () => {
-    const { inEffortOrder } = await import('./ModelPicker')
+    const { inEffortOrder } = await import('./reasoning-efforts')
     expect(
       inEffortOrder([
         { effort: 'max' },

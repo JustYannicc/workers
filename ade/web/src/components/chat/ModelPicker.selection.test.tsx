@@ -3,8 +3,8 @@ import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
-import { ModelPicker, ModelPickerPanel } from './ModelPicker'
-import { PinnedModelMenu } from './PinnedModelMenu'
+import { ModelPicker } from './ModelPicker'
+import { ConnectedModelPanel } from './model-picker/ConnectedModelPanel'
 
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -33,7 +33,9 @@ describe('asynchronous model selection', () => {
         await act(async () =>
           root.render(
             <TooltipProvider>
-              <ModelPickerPanel
+              <ConnectedModelPanel
+                phone
+                onClose={() => {}}
                 value="openai::large"
                 options={[
                   {
@@ -46,7 +48,6 @@ describe('asynchronous model selection', () => {
                 thinkingLevel="high"
                 onChange={onChange}
                 onThinkingLevelChange={onEffort}
-                autoFocusFilter={false}
               />
             </TooltipProvider>,
           ),
@@ -96,7 +97,7 @@ describe('an automatic choice', () => {
     { id: 'openai::gpt-4.1', label: 'gpt-4.1' },
   ]
 
-  it.each(['panel', 'menu'] as const)(
+  it.each(['phone', 'desktop'] as const)(
     'leads the %s list and reports its selection',
     async (surface) => {
       const onSelect = vi.fn()
@@ -108,32 +109,17 @@ describe('an automatic choice', () => {
         await act(async () =>
           root.render(
             <TooltipProvider>
-              {surface === 'panel' ? (
-                <ModelPickerPanel
-                  value={null}
-                  options={options}
-                  providers={[]}
-                  thinkingLevel="default"
-                  onChange={onChange}
-                  onThinkingLevelChange={() => {}}
-                  automatic={automatic}
-                />
-              ) : (
-                <PinnedModelMenu
-                  value={null}
-                  options={options}
-                  providers={[]}
-                  pinned={[]}
-                  thinkingLevel="default"
-                  efforts={[]}
-                  onSelect={onChange}
-                  onThinkingLevelChange={() => {}}
-                  onPinnedChange={() => {}}
-                  onToggleFavorite={() => {}}
-                  automatic={automatic}
-                  autoFocusSearch={false}
-                />
-              )}
+              <ConnectedModelPanel
+                phone={surface === 'phone'}
+                value={null}
+                options={options}
+                providers={[]}
+                thinkingLevel="default"
+                onChange={onChange}
+                onThinkingLevelChange={() => {}}
+                onClose={() => {}}
+                automatic={automatic}
+              />
             </TooltipProvider>,
           ),
         )
@@ -160,6 +146,7 @@ describe('an automatic choice', () => {
         expect(rows().map((row) => row.dataset.modelOption)).toEqual([
           ':automatic',
         ])
+        expect(container.textContent).not.toContain('No model matches')
         typeFilter(container, 'gpt-4')
         expect(rows().map((row) => row.dataset.modelOption)).not.toContain(
           ':automatic',

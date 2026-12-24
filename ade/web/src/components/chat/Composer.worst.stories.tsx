@@ -6,7 +6,11 @@ import type { AgentEntry } from '@/lib/backend/directory-prompts'
 import type { ProjectColor } from '@/lib/backend/projects'
 import type { FileHit } from '@/lib/file-search'
 import { STATIC_FUNCTIONS } from '@/lib/functions'
-import type { HarnessCatalog, HarnessEntry } from '@/lib/harnesses'
+import {
+  type HarnessCatalog,
+  type HarnessEntry,
+  harnessPickable,
+} from '@/lib/harnesses'
 import {
   DATA_ARG_TYPES,
   type DataCase,
@@ -20,11 +24,10 @@ import type {
 } from '@/types/chat'
 import { AgentProfilePicker } from './AgentProfilePicker'
 import { Composer } from './Composer'
-import { HarnessPicker } from './HarnessPicker'
 import type { SystemPromptState } from './system-prompt-selection'
 
 /* break-ui stress harness for the composer tray and toolbar chips (Storybook
-   only): the folder chip, the harness chip, the agent picker's label and the
+   only): the folder chip, the agent picker's label and the
    model picker's trigger. The branch chip is the IDE worker's and is not
    fed here. Every value goes in through the props ChatView passes. */
 
@@ -251,14 +254,17 @@ function ComposerCaseView({ c }: { c: ComposerCase }) {
       onSubmit={fn()}
       onStop={fn()}
       harness={harnessId}
-      harnessPicker={
-        <HarnessPicker
-          catalog={c.harnesses}
-          value={harnessId}
-          locked={false}
-          onChange={setHarnessId}
-        />
-      }
+      harnessChoice={{
+        entries: c.harnesses.harnesses,
+        reasonFor: (entry) =>
+          harnessPickable(entry) ? null : (entry.detail ?? 'Not ready'),
+        noteFor: () => null,
+        onPick: (entry) => {
+          setHarnessId(entry.id)
+          return { asks: false }
+        },
+        onOpen: () => {},
+      }}
       agentPicker={
         <AgentProfilePicker
           systemPrompt={PROMPT}

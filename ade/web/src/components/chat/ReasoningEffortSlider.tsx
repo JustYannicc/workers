@@ -97,12 +97,6 @@ interface ReasoningEffortSliderProps {
   onChange: (next: ThinkingLevel) => void
   disabled?: boolean
   className?: string
-  /**
-   * `auto` puts label, track and value on one row from 640px up (a wide
-   * sheet page); `stacked` keeps the track on its own full-width row at
-   * any width — the 360px menu, where the stop names need the room.
-   */
-  layout?: 'auto' | 'stacked'
   /** Name every stop under the track (click one to jump to it). Defaults on. */
   showStops?: boolean
 }
@@ -122,7 +116,6 @@ export function ReasoningEffortSlider({
   onChange,
   disabled,
   className,
-  layout = 'auto',
   showStops = true,
 }: ReasoningEffortSliderProps) {
   const id = useId()
@@ -130,7 +123,7 @@ export function ReasoningEffortSlider({
   const index = foundIndex >= 0 ? foundIndex : 0
   const current = options[index]
   const ratio = effortRatio(index, options.length)
-  const swap = useTextSwap(current?.effort ?? '')
+  const swap = useTextSwap(current?.label ?? current?.effort ?? '')
 
   if (!current) return null
 
@@ -138,7 +131,6 @@ export function ReasoningEffortSlider({
     <div
       className={cn(
         'reasoning-effort',
-        layout === 'stacked' && 'reasoning-effort--stacked',
         showStops && 'reasoning-effort--with-stops',
         disabled && 'pointer-events-none opacity-40',
         className,
@@ -181,7 +173,7 @@ export function ReasoningEffortSlider({
           max={Math.max(0, options.length - 1)}
           step={1}
           value={index}
-          aria-valuetext={current.effort}
+          aria-valuetext={current.label ?? current.effort}
           title={current.description}
           disabled={disabled}
           onChange={(event) => {
@@ -208,7 +200,7 @@ export function ReasoningEffortSlider({
             aria-hidden
             className="invisible col-start-1 row-start-1 text-right"
           >
-            {option.effort}
+            {option.label ?? option.effort}
           </span>
         ))}
         <span

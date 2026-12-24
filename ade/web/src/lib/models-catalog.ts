@@ -19,6 +19,8 @@ export interface CatalogModelRow {
   reasoning_efforts?: ReasoningEffortOption[]
   supports_thinking_off?: boolean
   speeds?: SpeedOption[]
+  /** The provider keeps it for those who still use it; absent means current. */
+  legacy?: boolean
 }
 
 /** `speeds` rows other than `standard` (always implied), deduplicated. */
@@ -57,7 +59,11 @@ function parseReasoningEfforts(
       typeof row.description === 'string' && row.description.trim()
         ? row.description.trim()
         : undefined
-    efforts.push({ effort, description })
+    efforts.push({
+      effort,
+      description,
+      ...(row.default === true ? { default: true } : {}),
+    })
   }
   return efforts.length > 0 ? efforts : undefined
 }
@@ -111,6 +117,7 @@ export function parseModelRows(rows: unknown): CatalogModelRow[] {
       supports_thinking_off,
       reasoning_efforts,
       speeds,
+      ...(o.legacy === true ? { legacy: true } : {}),
     })
   }
   return out
@@ -171,6 +178,7 @@ export function catalogRowsToModelOptions(
     supportsThinkingOff: m.supports_thinking_off,
     reasoningEfforts: m.reasoning_efforts,
     speeds: m.speeds,
+    ...(m.legacy ? { older: true } : {}),
   }))
 }
 
