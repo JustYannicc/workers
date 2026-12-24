@@ -709,15 +709,25 @@ export function Composer({
 
   // Unmounting mid-edit (another chat, a remount): a reserved message lives
   // only in this editor, so it goes to the host rather than vanish.
+  // Where the chips stand in `textRef`, once it was changed in the editor.
+  const placesRef = useRef<DraftPlaces | undefined>(undefined)
   const onAbandonQueuedRef = useRef(onAbandonQueued)
   onAbandonQueuedRef.current = onAbandonQueued
   useEffect(
     () => () => {
       const id = browseIdRef.current
       if (id === null) return
+      const text = textRef.current
+      const lead = text.length - text.trimStart().length
+      const places = placesRef.current
       onAbandonQueuedRef.current?.(id, {
-        text: textRef.current.trim(),
-        attachments: attachmentsRef.current,
+        text: text.trim(),
+        attachments: places
+          ? attachmentsRef.current.map((a) => ({
+              ...a,
+              offset: Math.max((places.get(a.id) ?? 0) - lead, 0),
+            }))
+          : attachmentsRef.current,
       })
     },
     [],
@@ -737,6 +747,7 @@ export function Composer({
       const browseToken = browseTokenRef.current
       setAttachments(next.attachments)
       textRef.current = next.text
+      placesRef.current = undefined
       setHasText(next.text.trim().length > 0)
       // The shell loads the text when this returns; the chips go in after
       // it, each at its place, or at the head of a message without places.
@@ -749,6 +760,7 @@ export function Composer({
             } else {
               $insertAttachmentNodes(chips, 'start')
             }
+            $getRoot().getLastChild()?.selectEnd()
           })
         })
       }
@@ -1026,6 +1038,8 @@ export function Composer({
   const inputDisabledRef = useRef(inputDisabled)
   inputDisabledRef.current = inputDisabled
   const pasteAsText = usePasteAsText()
+  const onTextChangeRef = useRef(onTextChange)
+  onTextChangeRef.current = onTextChange
   const handleAttachRef = useRef(handleAttach)
   handleAttachRef.current = handleAttach
   useEffect(() => {
@@ -1157,6 +1171,11 @@ export function Composer({
       updateAttachmentsRef.current([...attachmentsRef.current, ...back], {
         reason: 'attach',
       })
+      // The words came before the files and said nothing of their places.
+      if (browseIdRef.current === null) {
+        placesRef.current = placesIn(editor)
+        onTextChangeRef.current?.(textRef.current, placesRef.current)
+      }
     }
     return mergeRegister(
       editor.registerCommand(COPY_COMMAND, onCopy, COMMAND_PRIORITY_CRITICAL),
@@ -1367,8 +1386,9 @@ export function Composer({
         onChange={(text) => {
           textRef.current = text
           setHasText(text.trim().length > 0)
+          placesRef.current = placesIn(lexicalEditorRef.current)
           if (browseIdRef.current === null) {
-            onTextChange?.(text, placesIn(lexicalEditorRef.current))
+            onTextChange?.(text, placesRef.current)
           }
           if (pendingSubmitRef.current !== text) pendingSubmitRef.current = null
         }}

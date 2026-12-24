@@ -198,9 +198,6 @@ export function useDraftState(
         waitsForFiles.current = null
         setNotice(null)
       }
-      if (browsedRef.current === null) {
-        hostRef.current.draft.onTextChange(text, places)
-      }
       const present = new Set(ids)
       const kept = filesRef.current.filter((file) => present.has(file.id))
       const gone = filesRef.current.filter((file) => !present.has(file.id))
@@ -214,6 +211,10 @@ export function useDraftState(
       })
       if (back.length > 0) {
         reportFiles([...kept, ...back], { reason: 'attach' })
+      }
+      // After the files: a place counts for one the draft has.
+      if (browsedRef.current === null) {
+        hostRef.current.draft.onTextChange(text, places)
       }
     },
     [reportFiles],
@@ -355,6 +356,10 @@ export function useDraftState(
         })
         if (back.length > 0) {
           reportFiles([...filesRef.current, ...back], { reason: 'attach' })
+          // The words came before the files and said nothing of their places.
+          if (browsedRef.current === null) {
+            hostRef.current.draft.onTextChange(textRef.current, editor.places())
+          }
         }
       })
       return true

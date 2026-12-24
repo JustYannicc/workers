@@ -29,6 +29,7 @@ import {
   keepingSelection,
   loadDraft,
   openWithChips,
+  placesInDraft,
   removeChips,
   type SentDraft,
   sentDraft,
@@ -50,6 +51,8 @@ export interface DraftEditorHandle {
   focus: () => void
   /** The draft as a message, with each chip's place. */
   read: () => SentDraft
+  /** Where each chip stands in the text last reported. */
+  places: () => DraftPlaces | undefined
   /** Open another draft; it starts its own undo history. */
   load: (text: string, chips?: readonly DraftChip[]) => void
   /** Text as if it were pasted, with files' chips at their places in it. */
@@ -128,6 +131,7 @@ export function DraftEditor(props: DraftEditorProps) {
   const known = useRef({
     text: props.initialText,
     ids: attachmentIds(initial.doc),
+    places: placesInDraft(initial.doc, props.initialText),
   })
 
   const attributes = useMemo(
@@ -151,13 +155,17 @@ export function DraftEditor(props: DraftEditorProps) {
     const { doc } = editor.state
     const ids = attachmentIds(doc)
     const text = draftText(doc, opened.current)
-    if (text === known.current.text && sameIds(ids, known.current.ids)) return
-    known.current = { text, ids }
+    const places = placesInDraft(doc, text)
+    const was = known.current
+    if (
+      text === was.text &&
+      sameIds(ids, was.ids) &&
+      ids.every((id) => places?.get(id) === was.places?.get(id))
+    ) {
+      return
+    }
+    known.current = { text, ids, places }
     setEmpty(text === '' && ids.length === 0)
-    const places =
-      ids.length > 0
-        ? new Map(sentDraft(doc).chips.map(({ id, offset }) => [id, offset]))
-        : undefined
     latest.current.onChange(text, ids, places)
   }
 
@@ -298,11 +306,17 @@ export function DraftEditor(props: DraftEditorProps) {
       focus: () => editor?.view.focus(),
       read: () =>
         editor ? sentDraft(editor.state.doc) : { text: '', chips: [] },
+      places: () => known.current.places,
       load: (text, placed = []) => {
         if (!editor) return
         opened.current = openWithChips(editor.schema, text, placed)
         loadDraft(editor, opened.current)
-        known.current = { text, ids: attachmentIds(opened.current.doc) }
+        const { doc } = opened.current
+        known.current = {
+          text,
+          ids: attachmentIds(doc),
+          places: placesInDraft(doc, text),
+        }
         showEnd(editor)
         setEmpty(text === '' && placed.length === 0)
       },

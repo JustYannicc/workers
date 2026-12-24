@@ -80,8 +80,11 @@ export function filesWithPulledBack(
     const at = start
     const length = row.text.trim().length
     if (length > 0) start += length + 2
-    const own = row.attachments ?? []
-    if (at === 0) return [...own]
+    // `/compact` gives back its files without its words.
+    const own = (row.attachments ?? []).map((a) =>
+      (a.offset ?? 0) > length ? { ...a, offset: length } : a,
+    )
+    if (at === 0) return own
     return shiftOffsets(
       own.map((a) => ({ ...a, offset: a.offset ?? 0 })),
       at,

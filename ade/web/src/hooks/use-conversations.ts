@@ -4798,6 +4798,25 @@ export function useConversations(
     chain.set(pending.id, tail)
   }, [])
 
+  /**
+   * The draft's chips where the server says they stand, while its text is the
+   * server's too: nobody wrote here yet, but another tab may have since.
+   */
+  const placedByServer = useCallback((id: string): Attachment[] | undefined => {
+    if (draftTextsRef.current.has(id)) return undefined
+    const parked = conversationsRef.current.find(
+      (c) => c.id === id,
+    )?.draftAttachments
+    const live = draftAttachmentsRef.current.get(id)
+    if (live === undefined) return parked
+    const places = new Map(parked?.map((a) => [a.attachmentId, a.offset]))
+    return live.map((a) =>
+      a.attachmentId && places.has(a.attachmentId)
+        ? { ...a, offset: places.get(a.attachmentId) }
+        : a,
+    )
+  }, [])
+
   /** Queue one debounced save for a server-backed session. Text and list
       changes for the same session fold into one pending write: a keystroke
       keeps a pending list, and a list change keeps the pending text — the
@@ -4820,24 +4839,24 @@ export function useConversations(
         text,
         ...(attachmentIds !== undefined ? { attachmentIds } : {}),
         offsets: draftAttachmentOffsets(
-          draftAttachmentsRef.current.get(id) ??
-            conversationsRef.current.find((c) => c.id === id)?.draftAttachments,
+          placedByServer(id) ?? draftAttachmentsRef.current.get(id),
         ),
       }
       if (draftTimerRef.current) clearTimeout(draftTimerRef.current)
       draftTimerRef.current = setTimeout(flushDraft, DRAFT_SAVE_DEBOUNCE_MS)
     },
-    [flushDraft],
+    [flushDraft, placedByServer],
   )
 
   const setDraftText = useCallback(
     (id: string, text: string, places?: DraftPlaces) => {
       const conv = conversationsRef.current.find((c) => c.id === id)
       const before = draftTextsRef.current.get(id) ?? conv?.draftText ?? ''
+      const known = placedByServer(id)
       draftTextsRef.current.set(id, text)
-      // A list only the server told of is not in the store yet.
-      if (!draftAttachmentsRef.current.get(id) && conv?.draftAttachments) {
-        draftAttachmentsRef.current.set(id, conv.draftAttachments)
+      if (known) {
+        draftAttachmentsRef.current.delete(id)
+        draftAttachmentsRef.current.set(id, known)
       }
       draftAttachmentsRef.current.place(id, before, text, places)
       // Local drafts have no session yet; their text lives in the ref map so
@@ -4851,7 +4870,7 @@ export function useConversations(
       if (!conv || conv.draft) return
       queueDraftSave(id, { text })
     },
-    [serverEnabled, queueDraftSave],
+    [serverEnabled, queueDraftSave, placedByServer],
   )
 
   const getDraftText = useCallback((id: string): string | undefined => {
@@ -4964,11 +4983,11 @@ export function useConversations(
     (id: string): Attachment[] | undefined => {
       // A recorded empty list is a real answer (the chips went out on a
       // send); only an unknown conversation falls back to the boot snapshot.
-      const live = draftAttachmentsRef.current.get(id)
-      if (live !== undefined) return live.length > 0 ? live : undefined
+      const list = placedByServer(id) ?? draftAttachmentsRef.current.get(id)
+      if (list !== undefined) return list.length > 0 ? list : undefined
       return conversationsRef.current.find((c) => c.id === id)?.draftAttachments
     },
-    [],
+    [placedByServer],
   )
 
   /* A hidden tab may be a refresh in progress — flush the pending save so

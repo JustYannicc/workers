@@ -87,6 +87,11 @@ describe('filesWithPulledBack', () => {
     ])
   })
 
+  it('puts a file that comes back without its words before what is typed', () => {
+    const rows = [{ id: '1', text: '', attachments: [file('a', 23)] }]
+    expect(filesWithPulledBack(undefined, rows, 'typed')[0].offset).toBe(0)
+  })
+
   it('keeps the places in what was being typed', () => {
     const typed = ' compare with that '
     const rows = [{ id: '1', text: 'one' }]

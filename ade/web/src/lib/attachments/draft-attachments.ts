@@ -63,7 +63,8 @@ export interface DraftAttachmentStore {
   /**
    * The text changed, and with it where the chips stand. Without `places`
    * (another surface wrote the draft) they are kept for text put after the
-   * old one, and dropped for any other. `undefined` when nothing moved.
+   * old one, trimmed or not, and dropped for any other. `undefined` when
+   * nothing moved.
    */
   place(
     id: string,
@@ -102,8 +103,13 @@ export function createDraftAttachmentStore(): DraftAttachmentStore {
     place: (id, before, text, places) => {
       const current = lists.get(id)
       if (!current || (!places && text.startsWith(before))) return undefined
+      const old = before.trim()
+      const lead = before.length - before.trimStart().length
       const next = current.map((a) => {
-        const offset = places?.get(a.id)
+        const offset =
+          places || !text.startsWith(old) || a.offset === undefined
+            ? places?.get(a.id)
+            : Math.min(Math.max(a.offset - lead, 0), old.length)
         return offset === a.offset ? a : { ...a, offset }
       })
       if (next.every((a, i) => a === current[i])) return undefined
@@ -155,7 +161,12 @@ export function reconcileDraftAttachments(
       .filter((a) => a.attachmentId)
       .map((a) => [a.attachmentId as string, a]),
   )
-  return fromMeta.map((a) => known.get(a.attachmentId as string) ?? a)
+  return fromMeta.map((a) => {
+    const chip = known.get(a.attachmentId as string)
+    // The text comes from the server too, and the place belongs to it.
+    if (!chip || chip.offset === a.offset) return chip ?? a
+    return { ...chip, offset: a.offset }
+  })
 }
 
 /** Where the stored chips stand, by server id: what a save carries. */
