@@ -209,6 +209,7 @@ import {
   observerTrigger,
 } from './ObserverDetailDialog'
 import { ReorderHandle, type ReorderTarget } from './ReorderHandle'
+import { ScriptMenuItems } from './ScriptMenuItems'
 
 /**
  * Coloured trailing text is a plain span: the tree recipe's `__meta` class
@@ -252,6 +253,8 @@ interface ChatContextPanelProps {
    * chat's composer for the person to send.
    */
   onAskAgent?: (text: string, send: boolean) => void
+  /** Open a new chat that works in this chat's folder, a worktree included. */
+  onNewChatHere?: () => void
   /** Stop listing a pull request in this chat's panel (`repo#number`). */
   onDismissPullRequest?: (key: string) => void
   /** Start (a baseline) or stop (null) auto-fix on a PR (`repo#number`). */
@@ -385,6 +388,7 @@ export function ChatContextPanel({
   landBlocked,
   active = true,
   onAskAgent,
+  onNewChatHere,
   onDismissPullRequest,
   onAutoFixChange,
   items = null,
@@ -1228,6 +1232,15 @@ export function ChatContextPanel({
                 />
               </DropdownMenuTrigger>
               <DropdownMenuContent align="start">
+                {onNewChatHere ? (
+                  <DropdownMenuItem onSelect={onNewChatHere}>
+                    <Plus aria-hidden className="size-4 text-ink-faint" />
+                    New chat in this folder
+                  </DropdownMenuItem>
+                ) : null}
+                {shellAvailable ? (
+                  <ScriptMenuItems conversation={conversation} />
+                ) : null}
                 <DropdownMenuItem
                   onSelect={() =>
                     requestPanelOpen({
