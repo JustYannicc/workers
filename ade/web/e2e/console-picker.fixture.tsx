@@ -3,7 +3,11 @@ import { ChatSettingsSheet } from '../src/components/chat/ChatSettingsSheet'
 import { ModelPicker } from '../src/components/chat/ModelPicker'
 import type { ModelOption, SpeedLevel, ThinkingLevel } from '../src/types/chat'
 
-const EFFORTS = ['low', 'medium', 'high', 'xhigh'].map((effort) => ({ effort }))
+const query = new URLSearchParams(window.location.search)
+// `levels` gives the models more, or others, than the usual four.
+const EFFORTS = (query.get('levels') ?? 'low,medium,high,xhigh')
+  .split(',')
+  .map((effort) => ({ effort, description: `What ${effort} does` }))
 
 const PROVIDERS = [
   ['acme', 'Acme', 14],
@@ -53,7 +57,7 @@ export function ConsolePicker({ at }: { at: string }) {
   const [effort, setEffort] = useState<ThinkingLevel>('medium')
   const [speed, setSpeed] = useState<SpeedLevel>('standard')
   // `ask` opens the picker on those words, as a command in the chat does.
-  const ask = new URLSearchParams(window.location.search).get('ask')
+  const ask = query.get('ask')
   const [openRequest, setOpenRequest] = useState(0)
   useEffect(() => {
     if (ask !== null) setOpenRequest(1)

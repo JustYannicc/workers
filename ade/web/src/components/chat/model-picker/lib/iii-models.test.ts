@@ -84,6 +84,45 @@ describe('what can be chosen for a model', () => {
   })
 })
 
+describe('the levels', () => {
+  const levels = (...efforts: string[]) => {
+    const [effort] = optionDescriptorsOf(
+      read({
+        supports_thinking: true,
+        supports_thinking_off: false,
+        reasoning_efforts: efforts.map((id) => ({
+          effort: id,
+          description: `About ${id}`,
+        })),
+      }),
+    )
+    return effort.type === 'select' ? effort.options.slice(1) : []
+  }
+
+  it('are all there in the model’s order, also ones nobody knows', () => {
+    const real = 'low medium high xhigh max ultra persistent'.split(' ')
+    expect(levels(...real).map(({ label }) => label)).toEqual([
+      'Low',
+      'Medium',
+      'High',
+      'Extra High',
+      'Max',
+      'Ultra',
+      'Persistent',
+    ])
+    expect(levels(...real).at(-1)?.description).toBe('About persistent')
+    expect(
+      levels('low', 'very_low-key', 'high').map(({ label }) => label),
+    ).toEqual(['Low', 'Very Low Key', 'High'])
+  })
+
+  it('are turned round where a provider lists the most first', () => {
+    expect(
+      levels('persistent', 'ultra', 'max', 'low').map(({ id }) => id),
+    ).toEqual(['low', 'max', 'ultra', 'persistent'])
+  })
+})
+
 describe('the picker’s models', () => {
   const providerName = (id: string) => id.toUpperCase()
   const options = catalogRowsToModelOptions(

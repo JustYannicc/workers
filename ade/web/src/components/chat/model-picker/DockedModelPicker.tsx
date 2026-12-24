@@ -102,9 +102,9 @@ export function DockedModelPicker({
           className,
         )}
       >
-        {/* One fixed height, so a model with more options never resizes the popup. Short
-            windows shrink it and keep the footer. */}
-        <div className="flex h-86.5 min-h-0 max-sm:h-auto max-sm:shrink-0 max-sm:grow max-sm:flex-col">
+        {/* One fixed height, so a model with more options never resizes the popup: eight
+            levels and an option under them fit. Short windows shrink it and keep the footer. */}
+        <div className="flex h-97 min-h-0 max-sm:h-auto max-sm:shrink-0 max-sm:grow max-sm:flex-col">
           {content}
           {/* biome-ignore lint/a11y/noStaticElementInteractions: Left goes back from the radios and switches inside it */}
           <div

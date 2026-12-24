@@ -311,6 +311,27 @@ test('opened on some words it marks the first match, and Enter takes it', async 
   )
 })
 
+test('seven levels and an option fit without scrolling, and the button names the last', async ({
+  page,
+}) => {
+  const levels = 'low,medium,high,xhigh,max,ultra,persistent'
+  await openPicker(page, `?at=right&levels=${levels}`)
+  const column = page.locator('[data-model-picker-effort]')
+  await expect(column.locator('[data-effort-level]')).toHaveCount(8)
+  expect(
+    await column.evaluate((root) =>
+      [root, ...root.querySelectorAll('*')].some(
+        (one) =>
+          getComputedStyle(one).overflowY === 'auto' &&
+          one.scrollHeight > one.clientHeight,
+      ),
+    ),
+  ).toBe(false)
+  await column.locator('[data-effort-level="Persistent"]').click()
+  await expect(page.locator(TRIGGER)).toContainText('Persistent')
+  await shot(page, 'seven-levels')
+})
+
 const SHEET = '[role="dialog"]'
 
 test('the phone sheet keeps its box, and adding a provider comes back', async ({

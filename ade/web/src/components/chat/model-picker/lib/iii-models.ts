@@ -32,7 +32,7 @@ const DEFAULT = 'default'
 const EFFORT = 'effort'
 const FAST_MODE = 'fastMode'
 const SERVICE_TIER = 'serviceTier'
-/** Least to most: providers list their levels in an order of their own. */
+/** The levels known by name, least to most. */
 const EFFORT_ORDER = [
   'none',
   'minimal',
@@ -41,11 +41,35 @@ const EFFORT_ORDER = [
   'high',
   'xhigh',
   'max',
+  'ultra',
 ]
 
-/** A level's name: `Default`, `High`, `Extra High`. */
+/** A level's name: `Default`, `High`, `Extra High`; a new one's from its id. */
 export const choiceLabel = (id: string) =>
-  id === 'xhigh' ? 'Extra High' : id.charAt(0).toUpperCase() + id.slice(1)
+  id === 'xhigh'
+    ? 'Extra High'
+    : id
+        .split(/[-_ ]+/)
+        .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+        .join(' ')
+
+/**
+ * The model's own order, whatever levels it has. Only a list whose known
+ * levels don't rise is sorted (OpenRouter sends `max, high, low`), with those
+ * nobody knows after them.
+ */
+function inEffortOrder<T extends { effort: string }>(levels: T[]): T[] {
+  const known = levels
+    .map(({ effort }) => EFFORT_ORDER.indexOf(effort))
+    .filter((rank) => rank >= 0)
+  if (known.every((rank, at) => at === 0 || known[at - 1] <= rank))
+    return levels
+  const rank = ({ effort }: T) => {
+    const at = EFFORT_ORDER.indexOf(effort)
+    return at < 0 ? EFFORT_ORDER.length : at
+  }
+  return [...levels].sort((a, b) => rank(a) - rank(b))
+}
 
 /** The effort of a row that only has the older fields. */
 function effortFromFields(option: ModelOption): ProviderOptionDescriptor[] {
@@ -54,19 +78,15 @@ function effortFromFields(option: ModelOption): ProviderOptionDescriptor[] {
     (option.supportsThinking
       ? THINKING_LEVELS.map((effort) => ({ effort, description: undefined }))
       : [])
-  const rank = (effort: string) => {
-    const at = EFFORT_ORDER.indexOf(effort)
-    return at < 0 ? EFFORT_ORDER.length : at
-  }
-  const levels = listed
-    .filter(
+  const levels = inEffortOrder(
+    listed.filter(
       ({ effort }) =>
         effort !== DEFAULT &&
         effort !== THINKING_OFF &&
         // Off says the same, in the words every provider understands.
         !(effort === 'none' && option.supportsThinkingOff),
-    )
-    .sort((a, b) => rank(a.effort) - rank(b.effort))
+    ),
+  )
   if (levels.length === 0) return []
   const own = levels.find((level) => 'default' in level && level.default)
   const options: ProviderOptionChoice[] = [
