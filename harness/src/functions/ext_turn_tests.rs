@@ -40,6 +40,13 @@ pub(crate) struct Data {
     /// A state row written when `session::messages` answers: what changed
     /// while the transcript was read.
     pub(crate) during_messages: Option<((String, String), Value)>,
+    /// A state row written while the function named here is answered, once:
+    /// what somebody else changed just then.
+    pub(crate) during: Option<(&'static str, (String, String), Value)>,
+    /// What `writing::check` answers, in order; none left, it is not there.
+    pub(crate) checks: Vec<Value>,
+    /// What `acp-fake::harness::commands` answers; unset, an error.
+    pub(crate) commands: Value,
     /// Listing the ask store answers an error.
     pub(crate) fail_ask_list: bool,
     /// Listing the queued messages answers an error.
@@ -95,6 +102,9 @@ impl Data {
         {
             cancels.fire(turn);
         }
+        if let Some((_, key, value)) = self.during.take_if(|(during, ..)| *during == function) {
+            self.state.insert(key, value);
+        }
         if action["type"] == "enqueue" {
             return Ok(json!({"message_receipt_id":"inert"}));
         }
@@ -133,6 +143,9 @@ impl Data {
                 "capabilities":{"switch_from":true,"switch_to":true}}),
             ),
             "acp-two::harness::turn" => Ok(json!({"accepted":true})),
+            "writing::check" if self.checks.is_empty() => Err("function_not_found".into()),
+            "writing::check" => Ok(self.checks.remove(0)),
+            "acp-fake::harness::commands" if !self.commands.is_null() => Ok(self.commands.clone()),
             "acp-two::harness::cancel" => Ok(json!({"cancelling":true})),
             "state::get" | "harness::state::get" => Ok(self.get(scope, key)),
             "state::set" => {
@@ -1936,6 +1949,7 @@ async fn retry_and_compact_are_refused_on_a_foreign_session() {
         crate::accounts::RetryRequest {
             session_id: "s1".into(),
             report_to_parent: None,
+            resume_goal: false,
         },
     )
     .await
@@ -3780,6 +3794,7 @@ async fn a_failed_turn_is_retried_by_its_worker_on_a_new_account() {
         crate::accounts::RetryRequest {
             session_id: "s1".into(),
             report_to_parent: None,
+            resume_goal: false,
         },
     )
     .await
@@ -3831,6 +3846,7 @@ async fn a_retry_hands_over_the_message_a_refused_turn_never_delivered() {
             crate::accounts::RetryRequest {
                 session_id: "s1".into(),
                 report_to_parent: None,
+                resume_goal: false,
             },
         )
     };
@@ -3904,6 +3920,7 @@ async fn a_turn_on_an_account_being_removed_is_refused_as_retryable() {
         crate::accounts::RetryRequest {
             session_id: "s1".into(),
             report_to_parent: None,
+            resume_goal: false,
         },
     )
     .await
@@ -3959,6 +3976,7 @@ async fn a_retry_hands_over_the_message_a_failed_start_never_delivered() {
         crate::accounts::RetryRequest {
             session_id: "s1".into(),
             report_to_parent: None,
+            resume_goal: false,
         },
     )
     .await
@@ -4034,6 +4052,7 @@ async fn a_refused_queued_message_holds_the_queue_until_its_retry() {
         crate::accounts::RetryRequest {
             session_id: "s1".into(),
             report_to_parent: None,
+            resume_goal: false,
         },
     )
     .await
@@ -4105,6 +4124,7 @@ async fn a_failure_the_worker_reports_undelivered_is_retried_with_its_message() 
         crate::accounts::RetryRequest {
             session_id: "s1".into(),
             report_to_parent: None,
+            resume_goal: false,
         },
     )
     .await
@@ -4125,6 +4145,7 @@ async fn a_foreign_retry_needs_a_failed_last_turn() {
             crate::accounts::RetryRequest {
                 session_id: "s1".into(),
                 report_to_parent: None,
+                resume_goal: false,
             },
         )
     };
@@ -4185,6 +4206,7 @@ async fn a_turn_from_before_a_fresh_session_is_not_run_again() {
             crate::accounts::RetryRequest {
                 session_id: "s1".into(),
                 report_to_parent: None,
+                resume_goal: false,
             },
         )
         .await;
@@ -4372,6 +4394,7 @@ async fn a_redelivery_refused_again_keeps_the_new_message_queued() {
         crate::accounts::RetryRequest {
             session_id: "s1".into(),
             report_to_parent: None,
+            resume_goal: false,
         },
     )
     .await

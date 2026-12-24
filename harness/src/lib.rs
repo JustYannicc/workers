@@ -44,6 +44,7 @@ pub mod filesystem_scope;
 pub mod folders;
 pub mod fresh;
 pub mod functions;
+pub mod goal;
 pub mod handoff;
 pub mod hooks;
 pub mod ids;

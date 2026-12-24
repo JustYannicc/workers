@@ -43,6 +43,9 @@ pub async fn handle(deps: &Deps, req: StopRequest) -> Result<StopResponse, Harne
         && crate::state::get_turn_unhydrated(&deps.iii, &req.session_id, cfg.session_timeout_ms)
             .await?
             .is_none_or(|r| &r.turn_id != want)
+        // The turn the person saw ended, and its goal went on: what they stop
+        // is what goes on.
+        && !crate::goal::stop(deps, &req.session_id, asked_at, Some(want)).await
     {
         return Ok(StopResponse { stopping: false });
     }
@@ -56,6 +59,9 @@ pub async fn handle(deps: &Deps, req: StopRequest) -> Result<StopResponse, Harne
             return Err(refused.err().unwrap_or_else(incomplete));
         }
     };
+    // Before a turn is looked for: a goal starts one of its own, and looks
+    // for its end after that (`crate::goal`). So one of the two sees the other.
+    crate::goal::stop(deps, &req.session_id, asked_at, None).await;
     // A stopped tree waits on no child report. Drop them before any child is signalled:
     // a child that completes during the stop must find none, and a parked node must not
     // wait on a child that is itself parked. Lock-free, as a running turn holds its lock.

@@ -585,6 +585,7 @@ async fn persist_and_maybe_resume(
         return Ok(false);
     }
     crate::turn_loop::advance(deps, record).await?;
+    crate::goal::goes_on(deps, &record.session_id);
     Ok(true)
 }
 

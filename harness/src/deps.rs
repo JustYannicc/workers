@@ -83,6 +83,8 @@ pub struct Deps {
     /// The state of `harness::accounts::*` (harness-hub W1): the sign-ins,
     /// the accounts made for them, and the event's coalescing.
     pub accounts_facade: crate::accounts_facade::Hub,
+    /// What this process knows about the chats' goals; see [`crate::goal`].
+    pub goals: crate::goal::Goals,
 }
 
 impl Deps {
@@ -127,6 +129,7 @@ impl Deps {
             ext_turns: crate::functions::ext_turn::ExtTurns::default(),
             needs_you: crate::needs_you::NeedsYou::default(),
             accounts_facade: crate::accounts_facade::Hub::default(),
+            goals: crate::goal::Goals::default(),
         }
     }
 

@@ -325,6 +325,10 @@ pub struct SendResponse {
     /// one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cleared: Option<bool>,
+    /// Set when the message was the `/goal` command: the chat's goal as it
+    /// stands now, `ended` when this message cleared it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<crate::goal::GoalView>,
 }
 
 /// What a `/compact` send started.
@@ -382,11 +386,19 @@ pub(crate) async fn send_and_settle(
     req: SendRequest,
 ) -> Result<(SendResponse, Option<tokio::task::JoinHandle<()>>), HarnessError> {
     let sent_at = AgentMessage::now_ms();
-    let person = is_person(iii_sdk::current_invocation().as_ref(), &req);
+    let caller = iii_sdk::current_invocation();
+    let person = is_person(caller.as_ref(), &req);
+    let is_goal = goal_of(&req).is_some();
+    let typed = if is_goal {
+        types_goal(caller.as_ref(), &req)
+    } else {
+        person
+    };
     // Before anything is awaited: a stop pressed after it comes later, however
     // long the send takes to start its turn.
-    let written_at = person.then(|| deps.cancels.tick(None));
-    let answer = person_text(person, &req);
+    let written_at = typed.then(|| deps.cancels.tick(None));
+    // A goal answers no card.
+    let answer = person_text(person && !is_goal, &req);
     // Boxed: a send's future is deep, and this one wraps it.
     let response = Box::pin(handle_with_delivery_lock(
         deps,
@@ -459,7 +471,22 @@ pub(crate) const AUTOMATED_SENDERS: [&str; 11] = [
 /// binding's notification), a send of an [`AUTOMATED_SENDERS`] worker, `/compact`,
 /// or a custom row.
 fn is_person(ctx: Option<&iii_sdk::InvocationCtx>, req: &SendRequest) -> bool {
-    let automated = ctx.is_some_and(|ctx| {
+    let written = match &req.message {
+        MessageInput::Text(_) => true,
+        MessageInput::Message(message) => matches!(message.as_ref(), AgentMessage::User(_)),
+    };
+    !is_automated(ctx)
+        && written
+        && req.session_id.is_some()
+        && req.idempotency_key.is_some()
+        && command_of(req).is_none()
+        && !is_clear(req)
+}
+
+/// An observer's activation, a call an agent made, or an [`AUTOMATED_SENDERS`]
+/// worker.
+fn is_automated(ctx: Option<&iii_sdk::InvocationCtx>) -> bool {
+    ctx.is_some_and(|ctx| {
         ctx.activation.is_some()
             || ctx
                 .metadata
@@ -471,17 +498,28 @@ fn is_person(ctx: Option<&iii_sdk::InvocationCtx>, req: &SendRequest) -> bool {
                 .as_ref()
                 .and_then(|caller| caller.worker_name.as_deref())
                 .is_some_and(|worker| AUTOMATED_SENDERS.contains(&worker))
-    });
-    let written = match &req.message {
-        MessageInput::Text(_) => true,
-        MessageInput::Message(message) => matches!(message.as_ref(), AgentMessage::User(_)),
-    };
-    !automated
-        && written
-        && req.session_id.is_some()
-        && req.idempotency_key.is_some()
-        && command_of(req).is_none()
-        && !is_clear(req)
+    })
+}
+
+/// Whether a call comes straight from a client a person uses: not automated,
+/// and made on its own, not while a function of the calling worker ran (a
+/// schedule, a hook, an agent's tool). Stricter than [`is_person`], which
+/// takes every worker it doesn't know for a person's. A call whose caller the
+/// engine doesn't name is nobody's.
+pub(crate) fn is_from_a_client(ctx: Option<&iii_sdk::InvocationCtx>) -> bool {
+    let caller = ctx.and_then(|ctx| ctx.caller.as_ref());
+    !is_automated(ctx)
+        && caller.is_some_and(|caller| {
+            caller.function_id.is_none()
+                && caller.worker_name.as_deref() != Some(crate::engine_worker_name().as_str())
+        })
+}
+
+/// Whether a person typed this `/goal`. Such a send makes the agent work on
+/// its own, so it takes more than [`is_person`] asks for. A new chat's first
+/// message may be one.
+fn types_goal(ctx: Option<&iii_sdk::InvocationCtx>, req: &SendRequest) -> bool {
+    req.idempotency_key.is_some() && is_from_a_client(ctx)
 }
 
 /// The text of a person's message that may answer a card, `None` when it has
@@ -584,6 +622,17 @@ async fn handle_with_delivery_lock(
         if is_clear(&req) {
             return clear(deps, req, Some(&target), caller_holds_target_session_lock).await;
         }
+        if goal_of(&req).is_some() && !has_own_goal(deps, &target).await {
+            let message = format!(
+                "{} has no /goal. Only a chat in iii can have one.",
+                target.name
+            );
+            return Err(crate::goal::refused(
+                req.session_id.as_deref(),
+                "not_supported",
+                message,
+            ));
+        }
         if !target.compact && compact_command(&req.message).is_some() {
             return Err(HarnessError::rejected(
                 "unsupported_by_harness",
@@ -598,6 +647,10 @@ async fn handle_with_delivery_lock(
     }
     if let Some(command) = command_of(&req) {
         return start_compaction(deps, req, command).await;
+    }
+    // An answer to a card is never a command, whatever it starts with.
+    if !allow_reserved_idempotency_key && let Some(command) = goal_of(&req) {
+        return Box::pin(crate::goal::handle(deps, req, command, stored, written_at)).await;
     }
     let out = start_with_delivery_lock(
         deps,
@@ -617,6 +670,7 @@ async fn handle_with_delivery_lock(
         reasoning: out.reasoning,
         compaction: None,
         cleared: None,
+        goal: None,
     })
 }
 
@@ -668,6 +722,44 @@ fn clear_command(message: &MessageInput) -> Option<bool> {
         },
     };
     crate::fresh::is_command(&message_text(message)).then_some(bare)
+}
+
+/// The `/goal` command a message is. With a file it is a message.
+fn goal_command(message: &MessageInput) -> Option<crate::goal::Command> {
+    let is_text = |block: &ContentBlock| matches!(block, ContentBlock::Text { .. });
+    let bare = match message {
+        MessageInput::Text(_) => true,
+        MessageInput::Message(message) => match message.as_ref() {
+            AgentMessage::User(user) => user.content.iter().all(is_text),
+            _ => false,
+        },
+    };
+    crate::goal::parse(&message_text(message)).filter(|_| bare)
+}
+
+/// The `/goal` command a send is. Words said aloud are none.
+fn goal_of(req: &SendRequest) -> Option<crate::goal::Command> {
+    goal_command(&req.message).filter(|_| !spoken(req))
+}
+
+/// Whether another harness's agent takes `/goal` itself, and so gets it as its
+/// turn's message. Claude Code does, though it doesn't list it. Any other says
+/// so in its list of commands; one that lists nothing, or can't be asked, gets
+/// the text as before.
+async fn has_own_goal(deps: &Deps, target: &super::harnesses::ForeignTarget) -> bool {
+    if target.harness == crate::accounts_facade::tmux::CLAUDE_CODE {
+        return true;
+    }
+    let request = super::harnesses::HarnessCommandsRequest {
+        harness: Some(target.harness.clone()),
+    };
+    match super::harnesses::commands(deps, request).await {
+        Ok(list) => {
+            let is_goal = |name: &str| name.trim_start_matches('/').eq_ignore_ascii_case("goal");
+            list.commands.is_empty() || list.commands.iter().any(|c| is_goal(&c.name))
+        }
+        Err(_) => true,
+    }
 }
 
 fn is_clear(req: &SendRequest) -> bool {
@@ -812,6 +904,7 @@ async fn start_compaction(
             reasoning: None,
             compaction: None,
             cleared: None,
+            goal: None,
         });
     }
     let (model, provider) = resolve_model_route(
@@ -860,6 +953,7 @@ async fn start_compaction(
             reasoning: None,
             compaction: None,
             cleared: None,
+            goal: None,
         });
     }
     let request = crate::compaction::Request {
@@ -932,12 +1026,13 @@ async fn start_compaction(
             entry_id,
         }),
         cleared: None,
+        goal: None,
     })
 }
 
 /// The idempotency record of a command's send, so a retry is answered as a
 /// duplicate. Best effort: a retry that misses it finds the row instead.
-async fn remember_command(
+pub(crate) async fn remember_command(
     deps: &Deps,
     req: &SendRequest,
     session_id: &str,
@@ -965,7 +1060,7 @@ pub async fn start(deps: &Deps, req: SendRequest) -> Result<StartOutcome, Harnes
     start_with_delivery_lock(deps, req, false, DeliveryChannel::Direct, None).await
 }
 
-async fn start_with_delivery_lock(
+pub(crate) async fn start_with_delivery_lock(
     deps: &Deps,
     req: SendRequest,
     caller_holds_target_session_lock: bool,
@@ -1767,6 +1862,17 @@ pub async fn edit_queued(
         return Err(HarnessError::InvalidRequest(
             "/clear cannot replace a queued message; send it on its own".into(),
         ));
+    }
+    // An agent with a `/goal` of its own reads the queued text as today.
+    if goal_command(&req.message).is_some() {
+        let stored = deps.session().await.stored(&req.session_id).await?;
+        let harness =
+            super::harnesses::wanted_harness(None, Some(&req.session_id), stored.as_ref())?;
+        if harness == super::harnesses::III {
+            return Err(HarnessError::InvalidRequest(
+                "/goal cannot replace a queued message; send it on its own".into(),
+            ));
+        }
     }
     let timeout = deps.cfg().await.session_timeout_ms;
     let Some((mut row, guard)) =
@@ -3598,6 +3704,64 @@ mod tests {
             "timestamp": 1, "content": [{"type": "text", "text": "hi"}]}),
         );
         assert!(!is_person(None, &note));
+    }
+
+    /// Prevents: an agent, a schedule, a hook or another worker that makes an
+    /// agent work on its own.
+    #[test]
+    fn only_a_client_of_a_person_types_a_goal() {
+        let ctx = |caller: Option<iii_sdk::protocol::Caller>| iii_sdk::InvocationCtx {
+            function_id: crate::functions::SEND_ID.into(),
+            invocation_id: "inv".into(),
+            caller,
+            activation: None,
+            observe_depth: 0,
+            metadata: None,
+            traceparent: None,
+            baggage: None,
+        };
+        let caller = |worker: Option<&str>, function: Option<&str>| iii_sdk::protocol::Caller {
+            worker_name: worker.map(str::to_string),
+            function_id: function.map(str::to_string),
+            ..Default::default()
+        };
+        let keyed: SendRequest = serde_json::from_value(serde_json::json!({
+            "message": "/goal All tests pass", "idempotency_key": "k" }))
+        .unwrap();
+        for client in [None, Some("some-client")] {
+            assert!(types_goal(Some(&ctx(Some(caller(client, None)))), &keyed));
+        }
+        let mut no_key = keyed.clone();
+        no_key.idempotency_key = None;
+        assert!(!types_goal(Some(&ctx(Some(caller(None, None)))), &no_key));
+
+        let refused = |ctx: Option<&iii_sdk::InvocationCtx>| assert!(!types_goal(ctx, &keyed));
+        // Nobody says who calls.
+        refused(None);
+        refused(Some(&ctx(None)));
+        // Any worker's function: a schedule, a hook, an agent's tool.
+        refused(Some(&ctx(Some(caller(
+            Some("some-worker"),
+            Some("some::run"),
+        )))));
+        refused(Some(&ctx(Some(caller(
+            Some(crate::engine_worker_name().as_str()),
+            None,
+        )))));
+        for worker in AUTOMATED_SENDERS {
+            refused(Some(&ctx(Some(caller(Some(worker), None)))));
+        }
+        refused(Some(&iii_sdk::InvocationCtx {
+            metadata: Some(crate::clients::engine::session_stamp("agent")),
+            ..ctx(Some(caller(None, None)))
+        }));
+        refused(Some(&iii_sdk::InvocationCtx {
+            activation: Some(iii_sdk::protocol::Activation {
+                observer_id: "obs".into(),
+                activation_id: None,
+            }),
+            ..ctx(Some(caller(None, None)))
+        }));
     }
 
     // Prevents: a send that is no person's message settling the cards of the

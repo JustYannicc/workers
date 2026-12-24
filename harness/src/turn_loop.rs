@@ -125,8 +125,11 @@ const UNKNOWN_MODEL_FAILURE: FailureInfo<'static> = FailureInfo {
     limit: None,
 };
 
+/// The code of a turn that failed on its session's budget.
+pub(crate) const BUDGET_EXCEEDED_CODE: &str = "harness.budget_exceeded";
+
 const BUDGET_EXCEEDED_FAILURE: FailureInfo<'static> = FailureInfo {
-    code: "harness.budget_exceeded",
+    code: BUDGET_EXCEEDED_CODE,
     phase: "budget_preflight",
     retryable: false,
     kind: None,
@@ -3346,6 +3349,7 @@ async fn finish_step(
         crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
         crate::session_status::write_phase(deps, &record, crate::session_status::PARKED_PHASE)
             .await;
+        crate::goal::parked(deps, &record);
         return Ok(TurnStepResult {
             session_id: record.session_id.clone(),
             status: TurnStatus::AwaitingFunctions,
@@ -3850,6 +3854,7 @@ async fn settle_unreseeded(
     // `continues`, which must not happen after a terminal completion.
     crate::state::put_turn(&deps.iii, record, timeout_ms).await?;
     crate::hooks::recall::finish_extraction(deps, record, terminal).await;
+    crate::goal::after_turn(deps, record, terminal);
     let error = record.result_error.as_deref().filter(|_| failed);
     deps.events
         .emit_completed(
@@ -4193,6 +4198,8 @@ async fn finalize_completed(
     crate::session_status::project(session, record).await;
     // Before the event: a failed ask read below must not strand the parent until the report's deadline.
     crate::child_report::on_completed(deps, record, terminal, "completed");
+    // Before the event for the same reason; its next turn waits for this lock.
+    crate::goal::after_turn(deps, record, terminal);
     deps.events
         .emit_completed(
             &record.session_id,
@@ -4577,6 +4584,7 @@ async fn finalize_failed(
     crate::session_status::project(session, record).await;
     // Before the event: a failed ask read below must not strand the parent until the report's deadline.
     crate::child_report::on_completed(deps, record, terminal, "failed");
+    crate::goal::after_turn(deps, record, terminal);
     deps.events
         .emit_completed(
             &record.session_id,
@@ -4983,6 +4991,7 @@ pub(crate) async fn finalize_cancelled(
     }
     crate::hooks::recall::finish_extraction(deps, record, terminal).await;
     crate::session_status::project(session, record).await;
+    crate::goal::after_turn(deps, record, terminal);
     deps.events
         .emit_completed(
             &record.session_id,
@@ -5187,6 +5196,8 @@ pub(crate) async fn end_stopped_exchange(
         )
         .await;
     crate::child_report::on_completed(deps, record, true, status);
+    // Nothing the chat waited for reports any more: a goal hears of it here.
+    crate::goal::after_turn(deps, record, true);
     record.exchange_finished = true;
     record.owes_completion = false;
     crate::state::put_turn(&deps.iii, record, cfg.session_timeout_ms).await?;
