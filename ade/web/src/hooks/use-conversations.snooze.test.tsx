@@ -189,9 +189,13 @@ describe('snoozes of other devices', () => {
   })
 
   it('are asked about by themselves when the read no longer has them', async () => {
+    // More chats than a reconnect goes through by itself, all before this one.
+    const many = Array.from({ length: 60 }, (_, i) => session(`c${i + 10}`))
+    vi.mocked(listSessions).mockResolvedValue(many)
     const far = session('far', { at: 1, until: LATER })
     vi.mocked(listSnoozedSessions).mockResolvedValue(page(far))
     await boot()
+    vi.mocked(listSessions).mockResolvedValue([session('a')])
     vi.mocked(listSnoozedSessions).mockResolvedValue(page())
     await reconnect()
     expect(vi.mocked(getSession).mock.calls.map(([id]) => id)).toContain('far')

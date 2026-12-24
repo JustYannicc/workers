@@ -299,6 +299,20 @@ describe('the open chat', () => {
     expect(left).toEqual(['c'])
   })
 
+  it('passes over one that fell asleep elsewhere meanwhile', async () => {
+    let done = () => {}
+    answer = new Promise((resolve) => {
+      done = resolve
+    })
+    render(three, { openId: 'a' })
+    await pick('a', 'In 1 hour')
+    act(() =>
+      show(shown.map((c) => (c.id === 'b' ? { ...c, snoozed: { at: 1 } } : c))),
+    )
+    await act(async () => done())
+    expect(left).toEqual(['c'])
+  })
+
   it('starts over at the top after the last one, and else opens a new one', async () => {
     render(three, { openId: 'c' })
     await pick('c', 'In 1 hour')
