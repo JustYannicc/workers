@@ -1,7 +1,10 @@
 /**
  * iii's chats in the shape the lineage from T3 Code expects: which chat each
- * came from and as what, and T3's words for its state.
+ * came from and as what, T3's words for its state, and the times of a
+ * sub-agent's last turn.
  */
+
+import type { SubagentTurn } from '@/lib/backend/context-items'
 import { isAwaitingAnswer, isWaitingOnObserver } from '@/lib/chat-activity'
 import {
   isSideChat,
@@ -38,6 +41,8 @@ export interface LineageThreadsInput {
    */
   sideChats?: readonly SideChatRow[]
   engineSubagents?: readonly EngineSubagent[]
+  /** The last turn of each sub-agent, as the engine read them. */
+  turns?: readonly SubagentTurn[]
 }
 
 /**
@@ -63,6 +68,7 @@ export function lineageThreads({
   connectionState,
   sideChats,
   engineSubagents = [],
+  turns = [],
 }: LineageThreadsInput): ThreadShell[] {
   const threads = [conversationThread(current, connectionState)]
   const held = new Map([[current.id, current]])
@@ -91,6 +97,8 @@ export function lineageThreads({
             id: row.id,
             status: row.running ? 'running' : 'idle',
             updatedAt: row.updatedAt,
+            startedAt: null,
+            completedAt: null,
           }),
       title: row.title,
       createdAt: row.createdAt,
@@ -122,7 +130,30 @@ export function lineageThreads({
         lineage: { parentThreadId: current.id, relationshipToParent },
       }
   }
-  return threads
+  const turnOf = new Map(turns.map((turn) => [turn.session_id, turn]))
+  return threads.map((thread) => ({
+    ...thread,
+    ...turnTimes(thread.status, turnOf.get(thread.id)),
+  }))
+}
+
+/**
+ * The times of an agent's last turn, or none: a turn read before the agent's
+ * state changed says nothing about the state it is in now.
+ */
+function turnTimes(
+  status: string,
+  turn: SubagentTurn | undefined,
+): Pick<ThreadShell, 'startedAt' | 'completedAt'> {
+  const ended = turn?.ended_at_ms ?? null
+  const says =
+    status === 'running' || status === 'waiting'
+      ? ended === null
+      : ['completed', 'failed', 'interrupted'].includes(status) &&
+        ended !== null
+  return turn && says
+    ? { startedAt: turn.started_at_ms, completedAt: ended }
+    : { startedAt: null, completedAt: null }
 }
 
 function conversationThread(
@@ -142,6 +173,8 @@ function conversationThread(
     status,
     createdAt: conversation.createdAt,
     updatedAt: conversation.updatedAt,
+    startedAt: null,
+    completedAt: null,
     lineage,
     ...(name && name !== title ? { name } : {}),
     conversation,
@@ -155,6 +188,8 @@ function engineThread(item: EngineSubagent, parentId: string): ThreadShell {
     status: engineStatus(item.status),
     createdAt: item.started_at_ms || null,
     updatedAt: item.ended_at_ms ?? null,
+    startedAt: null,
+    completedAt: null,
     lineage: { parentThreadId: parentId, relationshipToParent: 'subagent' },
     ...(item.display && item.display !== item.title
       ? { name: item.display }

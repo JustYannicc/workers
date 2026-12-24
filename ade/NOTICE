@@ -9,6 +9,9 @@ iii. They come from:
   ThreadRelationshipIcon.tsx, threadDetailsPanelStyles.ts
 - apps/web/src/components/chat/SubagentTooltipContent.tsx
 - apps/web/src/components/ThreadHoverCard.tsx
+- apps/web/src/components/chat/AgentElapsed.tsx
+- apps/web/src/lib/tickTextContent.ts
+- packages/shared/src/orchestrationTiming.ts
 - apps/web/src/hooks/useSideThreadTrigger.ts
 - packages/client-runtime/src/sideThread.ts
 - packages/client-runtime/src/state: threadRelationships.ts and

@@ -25,6 +25,8 @@ const thread = (extra: Partial<ThreadShell> = {}): ThreadShell => ({
   status: 'completed',
   createdAt: 1_000,
   updatedAt: null,
+  startedAt: 1_000,
+  completedAt: 15_000,
   lineage: { parentThreadId: 'main', relationshipToParent: 'subagent' },
   ...extra,
 })
@@ -95,11 +97,17 @@ describe('the title of a row', () => {
 describe('the end of a row', () => {
   const end = () => button().lastElementChild?.textContent
 
-  it('says the state of an agent', () => {
+  it('says how long an agent took, and that one failed', () => {
     draw()
-    expect(end()).toBe('Done')
-    draw({ status: 'failed' })
+    expect(end()).toBe('14s')
+    draw({ status: 'failed', thread: thread({ status: 'failed' }) })
     expect(end()).toBe('Failed')
+    draw({ status: 'waiting', thread: thread({ status: 'waiting' }) })
+    expect(end()).toBe('Waiting')
+    draw({ status: 'pending', thread: thread({ startedAt: null }) })
+    expect(end()).toBe('Queued')
+    draw({ thread: thread({ startedAt: null, completedAt: null }) })
+    expect(end()).toBe('Done')
   })
 
   it('says the state of a chat that is no agent', () => {
@@ -180,6 +188,7 @@ describe('the card of a chat', () => {
       'GPT-6.3 Astra · High',
       'Fast',
       'Done',
+      '14s',
       'other',
       'Done All fixed.',
       'Click opens it beside this chat, Ctrl click in the main one.',

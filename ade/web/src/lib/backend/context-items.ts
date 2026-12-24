@@ -29,6 +29,13 @@ export interface ContextSubagentItem {
   descendants: number
 }
 
+/** The last turn of a sub-agent at any depth; without an end while it runs. */
+export interface SubagentTurn {
+  session_id: string
+  started_at_ms: number
+  ended_at_ms?: number
+}
+
 export interface ContextPullRequestItem {
   repo: string
   number: number
@@ -91,6 +98,8 @@ export interface ContextItems {
   message_count: number
   generated_at_ms: number
   subagents: ContextSubagentItem[]
+  /** Empty from a harness that predates it. */
+  subagent_turns: SubagentTurn[]
   pull_requests: ContextPullRequestItem[]
   links: ContextLinkItem[]
   attachments: ContextAttachmentItem[]
@@ -144,6 +153,19 @@ export function parseContextItems(raw: unknown): ContextItems {
           descendants: num(s.descendants) ?? 0,
         },
       ]
+    }),
+    subagent_turns: list(r.subagent_turns).flatMap((t) => {
+      const id = str(t.session_id)
+      const started = num(t.started_at_ms)
+      return id && started
+        ? [
+            {
+              session_id: id,
+              started_at_ms: started,
+              ended_at_ms: num(t.ended_at_ms),
+            },
+          ]
+        : []
     }),
     pull_requests: list(r.pull_requests).flatMap((p) => {
       const repo = str(p.repo)

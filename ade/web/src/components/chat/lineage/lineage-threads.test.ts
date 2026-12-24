@@ -190,3 +190,47 @@ describe('the state of a chat, in the words of the lineage', () => {
     expect(fork('done')).toBe('completed')
   })
 })
+
+describe('the time an agent took', () => {
+  const START = 5_000
+  const taken = (
+    extra: Partial<Conversation>,
+    ended_at_ms?: number,
+    connectionState: 'connected' | 'disconnected' = 'connected',
+  ) => {
+    const [, agent] = lineageThreads(
+      input([chat('a', { parentId: 'main', ...extra })], {
+        connectionState,
+        turns: [
+          {
+            session_id: 'a',
+            started_at_ms: START,
+            ...(ended_at_ms ? { ended_at_ms } : {}),
+          },
+        ],
+      }),
+    )
+    return [agent?.startedAt, agent?.completedAt]
+  }
+
+  it('is its last turn, whenever it was made or renamed', () => {
+    const renamed = { createdAt: 1, updatedAt: 99_000 }
+    expect(taken(renamed, START + 14)).toEqual([START, START + 14])
+    expect(taken({ status: 'working' })).toEqual([START, null])
+  })
+
+  it('is not said from a turn read before the state changed', () => {
+    // Done here, still at work when the engine was asked, and the reverse.
+    expect(taken({ status: 'done' })).toEqual([null, null])
+    expect(taken({ status: 'working' }, START + 14)).toEqual([null, null])
+    expect(taken({ status: 'idle' })).toEqual([null, null])
+    expect(taken({ status: 'working' }, undefined, 'disconnected')).toEqual([
+      null,
+      null,
+    ])
+  })
+
+  it('is not guessed without a turn', () => {
+    expect(thread({})).toMatchObject({ startedAt: null, completedAt: null })
+  })
+})

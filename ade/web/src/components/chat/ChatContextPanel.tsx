@@ -827,6 +827,7 @@ export function ChatContextPanel({
         connectionState,
         sideChats: sideChatRows,
         engineSubagents: items?.subagents,
+        turns: items?.subagent_turns,
       }),
     [conversation, conversations, connectionState, sideChatRows, items],
   )

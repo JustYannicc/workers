@@ -40,6 +40,9 @@
 - **Stop a sub-agent from the list.** A sub-agent at work has a Stop button on its row and in its
   menu, on a touch screen in the menu alone. It stops the agents under it too. One that finished in
   the meantime is no error.
+- **How long a sub-agent took.** Its row and its card count while its turn runs and then show how
+  long that turn took. Needs a harness that sends the turn's times; without them the row says the
+  state.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it

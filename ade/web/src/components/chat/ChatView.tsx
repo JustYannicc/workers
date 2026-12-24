@@ -299,7 +299,10 @@ import { HarnessPicker } from './HarnessPicker'
 import { JUDGE_CONTROL_ID, JudgeSetupPill } from './JudgeSetupPill'
 import { LimitCard } from './LimitCard'
 import { MessageList, resolveEmptyState } from './MessageList'
-import { useRelatedChatCount } from './lineage/use-related-chat-count'
+import {
+  subagentTick,
+  useRelatedChatCount,
+} from './lineage/use-related-chat-count'
 import { formatModelLabel } from './model-picker-presentation'
 import type { NewChatDraft } from './NewChatDialog'
 import { QuestionNotice } from './QuestionNotice'
@@ -743,10 +746,18 @@ export function ChatView({
   const sideTick = sideChatsHere
     .map((c) => `${c.id}:${c.updatedAt}:${c.status ?? ''}:${c.title}`)
     .join('|')
+  // The state of its sub-agents: a turn that began or ended has new times.
+  const agentTick = useMemo(
+    () =>
+      asideEnabled && listedConversations
+        ? subagentTick(listedConversations, conversation.id)
+        : '',
+    [asideEnabled, listedConversations, conversation.id],
+  )
   const contextItems = useContextItems(conversation.id, {
     enabled: asideEnabled && chatCaps.contextItems,
     visible: asideVisible,
-    messageTick: `${conversation.messages.length}|${sideTick}`,
+    messageTick: `${conversation.messages.length}|${sideTick}|${agentTick}`,
   })
   // Side chats from the engine (`harness::side-chat::*`), several per
   // conversation; without them the pane keeps its own one-fork side chat.
