@@ -1951,7 +1951,9 @@ function ScreenBody({
         setDirty={setDirty}
       />
     )
-  return <TracesV2 onRequestClose={onClose} commands={commands} />
+  return (
+    <TracesV2 onRequestClose={onClose} commands={commands} visible={visible} />
+  )
 }
 
 interface PaneScreensProps {
