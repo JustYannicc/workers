@@ -2250,32 +2250,35 @@ async fn recovery_skips_malformed_rows_and_continues_after_an_enqueue_failure() 
 }
 
 /// MOT-5407: an agent's `shell::exec_bg` reaches the shell worker owned by the
-/// calling session, whatever owner the model put in the arguments.
+/// calling session, whatever owner the model put in the arguments. So does its
+/// `shell::exec`: a server the command leaves running is that chat's.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn agent_exec_bg_is_stamped_with_the_calling_session() {
+async fn agent_commands_are_stamped_with_the_calling_session() {
     let stack = Stack::new("completed").await;
     let engine = stack.deps.engine().await;
     let policy = harness::policy::CompiledPolicy::from(None);
-    harness::functions::observe::invoke(
-        &stack.deps,
-        &engine,
-        &policy,
-        "shell::exec_bg",
-        None,
-        &json!({"command": "sleep", "args": ["300"], "session_id": "parent"}),
-        "child1",
-        false,
-        None,
-    )
-    .await;
-    let store = stack.store.lock().unwrap();
-    let (_, sent) = store
-        .calls
-        .iter()
-        .find(|(id, _)| id == "shell::exec_bg")
-        .expect("exec_bg reached the target");
-    assert_eq!(sent["session_id"], "child1");
-    assert_eq!(sent["command"], "sleep");
+    for function in ["shell::exec_bg", "shell::exec"] {
+        harness::functions::observe::invoke(
+            &stack.deps,
+            &engine,
+            &policy,
+            function,
+            None,
+            &json!({"command": "sleep", "args": ["300"], "session_id": "parent"}),
+            "child1",
+            false,
+            None,
+        )
+        .await;
+        let store = stack.store.lock().unwrap();
+        let (_, sent) = store
+            .calls
+            .iter()
+            .find(|(id, _)| id == function)
+            .unwrap_or_else(|| panic!("{function} reached the target"));
+        assert_eq!(sent["session_id"], "child1", "{function}");
+        assert_eq!(sent["command"], "sleep", "{function}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

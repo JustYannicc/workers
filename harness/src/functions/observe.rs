@@ -483,9 +483,10 @@ pub async fn invoke(
                 let args = with_caller_session_id(arguments, session_id);
                 call::invoke_target_classified(engine, policy, function_id, namespace, &args).await
             }
-            // Tag the job with its owner so `harness::stop` can reap it
-            // (`shell::kill-session-jobs`); the stamp overwrites a forged one.
-            "shell::exec_bg" => {
+            // `shell::exec_bg`: its owner, so that `harness::stop` can reap the
+            // job (`shell::kill-session-jobs`). Both: what the command leaves
+            // running is shown with this chat. The stamp overwrites a forged one.
+            "shell::exec" | "shell::exec_bg" => {
                 let args = with_caller_session_id(arguments, session_id);
                 call::invoke_target_classified(engine, policy, function_id, namespace, &args).await
             }

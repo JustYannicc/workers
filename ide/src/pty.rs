@@ -19,8 +19,9 @@ use tokio::sync::{Mutex as AsyncMutex, OwnedSemaphorePermit, RwLock, Semaphore};
 use uuid::Uuid;
 
 use crate::code::state::ResolverCell;
+use crate::exec::policy::{STARTED_FROM_KEY, started_from_value, worker_env_refusal};
 
-mod chat;
+pub(crate) mod chat;
 mod output_buffer;
 mod places;
 mod presence;
@@ -195,6 +196,7 @@ impl PtyManager {
         let env = req.env.clone().unwrap_or_default();
         reject_dangerous_env(&env)?;
         let spawn_program = program.clone();
+        let started_from = conversation_id.clone();
         let spawned = tokio::task::spawn_blocking(move || {
             spawn_process(
                 &spawn_cwd,
@@ -203,6 +205,7 @@ impl PtyManager {
                 spawn_program.as_deref(),
                 &args,
                 &env,
+                started_from.as_deref(),
             )
         })
         .await
@@ -868,6 +871,7 @@ fn spawn_process(
     program: Option<&str>,
     args: &[String],
     env: &BTreeMap<String, String>,
+    started_from: Option<&str>,
 ) -> anyhow::Result<SpawnedPty> {
     let pair = native_pty_system().openpty(PtySize {
         rows,
@@ -891,6 +895,11 @@ fn spawn_process(
     // identity here too (see IDENTITY_ENV_KEYS).
     for key in crate::exec::policy::IDENTITY_ENV_KEYS {
         command.env_remove(key);
+    }
+    // The terminal's chat, not the one this worker was started from.
+    command.env_remove(STARTED_FROM_KEY);
+    if let Some(session) = started_from_value(started_from) {
+        command.env(STARTED_FROM_KEY, session);
     }
     // Per-call env last: a caller may override TERM* for its own program, and
     // the dangerous keys are already refused before the spawn.
@@ -931,6 +940,9 @@ fn reject_dangerous_env(env: &BTreeMap<String, String>) -> Result<(), String> {
                 "terminal env key '{key}' is not an environment variable name \
                  ([A-Za-z_][A-Za-z0-9_]*); remove it"
             ));
+        }
+        if let Some(refusal) = worker_env_refusal(key) {
+            return Err(format!("terminal {refusal}"));
         }
         if crate::exec::policy::is_dangerous_env_key(key) {
             return Err(format!(
@@ -2493,8 +2505,16 @@ mod tests {
     fn interactive_shell_preserves_cwd_and_round_trips_input() {
         let tmp = tempfile::tempdir().unwrap();
         let expected = tmp.path().canonicalize().unwrap();
-        let mut pty =
-            spawn_process(&expected, 80, 24, Some("/bin/sh"), &[], &BTreeMap::new()).unwrap();
+        let mut pty = spawn_process(
+            &expected,
+            80,
+            24,
+            Some("/bin/sh"),
+            &[],
+            &BTreeMap::new(),
+            None,
+        )
+        .unwrap();
         pty.master
             .resize(PtySize {
                 rows: 40,
@@ -2963,6 +2983,26 @@ mod tests {
         // SAFETY: test-only; nothing else reads or writes this variable while the test runs.
         unsafe { std::env::remove_var(KEY) };
         let _ = harness.manager.close_all().await;
+    }
+
+    #[tokio::test]
+    async fn a_terminals_programs_carry_its_chat() {
+        let harness = PtyTestHarness::new("/bin/sh").await;
+        let opened = harness.open_from(Some("chat-page")).await;
+        harness
+            .write(
+                &opened,
+                b"printf 'from=[%s]\\n' \"$III_STARTED_FROM_SESSION\"\n",
+            )
+            .await;
+        harness
+            .wait_for_output(&opened.session_id, "from=[chat-page]")
+            .await;
+        let _ = harness.manager.close_all().await;
+
+        let env = BTreeMap::from([(STARTED_FROM_KEY.to_string(), "another".to_string())]);
+        let error = reject_dangerous_env(&env).unwrap_err();
+        assert!(error.contains(STARTED_FROM_KEY), "{error}");
     }
 
     #[tokio::test]

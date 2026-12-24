@@ -88,6 +88,11 @@ pub async fn handle(
     .map_err(|e| format!("{}: {}", e.code, e.message))?;
     // stdin needs no gating (opaque input bytes); host-only via is_empty().
     overrides.stdin = req.stdin;
+    // The chat, for showing. The job's OWNER stays the harness's stamp alone:
+    // `harness::stop` ends what a session owns, and a script a person started
+    // is not the agent's.
+    overrides.started_from = crate::pty::chat::caller(req.session_id.as_deref())
+        .or_else(|| req.job_id.as_deref().and_then(jobs::script_chat));
 
     match req.target {
         Target::Host => spawn_host_job(req.session_id, req.job_id, cfg, argv, overrides).await,

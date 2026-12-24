@@ -27,8 +27,19 @@ pub(super) fn opened_from(input: Option<&str>) -> Option<String> {
 
 /// The chat this call comes from by the harness's word, `None` for a console
 /// page, a person or a shell. Nothing a caller claims counts here.
-pub(super) fn calling() -> Option<String> {
+pub(crate) fn calling() -> Option<String> {
     opened_from(None)
+}
+
+/// [`calling`], for a function the harness also puts the session on: `stamped`
+/// is its `session_id`, which the harness overwrites, so it goes first. A call
+/// that reaches this worker through another one (a pipe's step) has no stamp.
+pub(crate) fn caller(stamped: Option<&str>) -> Option<String> {
+    stamped
+        .map(str::trim)
+        .filter(|session| !session.is_empty())
+        .map(str::to_string)
+        .or_else(calling)
 }
 
 /// Why no more terminals open, and where the running ones are: they outlive

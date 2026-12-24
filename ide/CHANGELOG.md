@@ -4,6 +4,12 @@
 
 ### Added
 
+- **A command carries the chat it was started from.** `shell::exec`,
+  `shell::exec_bg` and terminals set `III_STARTED_FROM_SESSION` to the iii
+  session id of their chat, and everything they start inherits it: a server
+  that outlives the command can still be shown with its chat. The worker alone
+  sets it; a call's `env` that names it is refused (`S210`), and one the worker
+  inherited itself is taken out.
 - **Terminals belong to their chat.** A terminal remembers the chat it was
   opened from: the one the harness made the call for, else `conversation_id` on
   `shell::pty::open` (a page's own chat, `$III_SESSION_ID` in an agent's

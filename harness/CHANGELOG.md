@@ -4,6 +4,9 @@
 
 ### Added
 
+- **An agent's `shell::exec` names its session**, as its `shell::exec_bg` does:
+  the harness puts the calling session on it, over one the model wrote, so a
+  server the command leaves running can be shown with its chat.
 - **A held message is a card** (held-messages §1). `harness::ask::open` takes
   a fourth object, `held_message`: a message another session sent that an
   agent holds until the person delivers or declines it. The Needs-you index

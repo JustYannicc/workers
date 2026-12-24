@@ -167,6 +167,19 @@ pub static HOST_SWEEP_TEST_GUARD: Lazy<tokio::sync::Mutex<()>> =
 pub static GAUGE_TEST_GUARD: Lazy<tokio::sync::Mutex<()>> =
     Lazy::new(|| tokio::sync::Mutex::new(()));
 
+/// The chat of a project's script, which its job's ID names:
+/// `project-script:<chat>:<script>:<name>:<uuid>`, each part percent-encoded
+/// (the console builds it, `ade/web/src/lib/script-jobs.ts`). `None` for any
+/// other job.
+pub fn script_chat(job_id: &str) -> Option<String> {
+    let parts: Vec<&str> = job_id.split(':').collect();
+    let ["project-script", chat, _, _, _] = parts.as_slice() else {
+        return None;
+    };
+    let (chat, _) = url::form_urlencoded::parse(chat.as_bytes()).next()?;
+    Some(chat.into_owned()).filter(|chat| !chat.is_empty())
+}
+
 pub fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -393,6 +406,22 @@ pub async fn running_count() -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_scripts_job_names_its_chat() {
+        assert_eq!(
+            script_chat("project-script:chat%3A1:dev:Dev%20server:0b1c").as_deref(),
+            Some("chat:1")
+        );
+        for other in [
+            "job-0b1c",
+            "project-script:chat",
+            "project-script::dev:Dev:0b1c",
+            "my-project-script:chat:dev:Dev:0b1c",
+        ] {
+            assert_eq!(script_chat(other), None, "{other}");
+        }
+    }
 
     #[tokio::test]
     async fn test_insert_and_get() {
