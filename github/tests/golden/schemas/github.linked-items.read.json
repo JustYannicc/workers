@@ -1,5 +1,5 @@
 {
-  "description": "Read-only. The title, the state and the count of checks of up to 50 pull requests and issues at once, in any repositories of the host gh is signed in to. One that cannot be read is left out of the answer, or named in `unread` when GitHub failed on it this time. For everything about one of them, github::item.",
+  "description": "Read-only. The title, the state and the count of checks of up to 50 pull requests and issues at once, in any repositories of the host gh is signed in to. One that is gone or hidden is left out of the answer, one that GitHub failed on this time is named in `unread`, and one that cannot be asked for is in `refused` with the reason. For everything about one of them, github::item.",
   "function_id": "github::linked-items::read",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -20,7 +20,7 @@
             "type": "string"
           },
           "kind": {
-            "description": "`pull_request` or `issue`; any other is left out. GitHub numbers both together, so an issue that turns out to be a pull request is read as one.",
+            "description": "`pull_request` or `issue`; any other is refused. GitHub numbers both together, so an issue that turns out to be a pull request is read as one.",
             "type": "string"
           },
           "scope": {
@@ -135,6 +135,38 @@
         ],
         "type": "object"
       },
+      "LinkedReason": {
+        "description": "`other_host`: it is on another host than the one gh is signed in to.",
+        "enum": [
+          "invalid_kind",
+          "invalid_scope",
+          "invalid_key",
+          "other_host"
+        ],
+        "type": "string"
+      },
+      "LinkedRefusal": {
+        "description": "One that was not asked for.",
+        "properties": {
+          "id": {
+            "description": "The `id` it was asked with.",
+            "type": "string"
+          },
+          "message": {
+            "description": "What to send instead.",
+            "type": "string"
+          },
+          "reason": {
+            "$ref": "#/definitions/LinkedReason"
+          }
+        },
+        "required": [
+          "id",
+          "message",
+          "reason"
+        ],
+        "type": "object"
+      },
       "LinkedState": {
         "properties": {
           "category": {
@@ -163,8 +195,15 @@
         },
         "type": "array"
       },
+      "refused": {
+        "description": "The ones that GitHub was not asked for, in the order they came: asking again as they are changes nothing.",
+        "items": {
+          "$ref": "#/definitions/LinkedRefusal"
+        },
+        "type": "array"
+      },
       "unread": {
-        "description": "The `id` of each that GitHub failed on this time, wholly or in part. It may well be there: ask again later. One that is in neither list is gone, or the login may not see it.",
+        "description": "The `id` of each that GitHub failed on this time, wholly or in part. It may well be there: ask again later. One that is in none of the lists is gone, or the login may not see it.",
         "items": {
           "type": "string"
         },
@@ -173,6 +212,7 @@
     },
     "required": [
       "items",
+      "refused",
       "unread"
     ],
     "title": "LinkedResponse",

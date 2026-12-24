@@ -465,7 +465,7 @@ another worker with items of its own can answer the same as
 ```json
 { "items": [{ "id": "a", "title": "Wait for the stock", "state": { "category": "open" },
               "checks": { "total": 5, "passed": 4, "failed": 1, "running": 0 } }],
-  "unread": [] }
+  "unread": [], "refused": [] }
 ```
 
 - `kind` is `pull_request` or `issue`. GitHub numbers both together: an issue
@@ -477,12 +477,14 @@ another worker with items of its own can answer the same as
   a hundred they are GitHub's counts, which have every run of a check. An issue
   has no `checks`; a pull request has none when there are none, and also when
   they could not be read, since the login may lack the right to.
-- One that cannot be read is left out: it is gone, the login may not see it,
-  its number or its repository is none, or it is on another host than the one
-  gh is signed in to. When GitHub gives no answer to one of the queries, the
-  call fails.
+- One that is gone, or that the login may not see, is left out. When GitHub
+  gives no answer to one of the queries, the call fails.
 - `unread` has the `id` of each that GitHub failed on this time, wholly or in
   part ("Something went wrong…"): it may well be there, so ask again later.
+- `refused` has each that GitHub was not asked for, as `{ id, reason, message }`:
+  `invalid_kind`, `invalid_scope`, `invalid_key`, or `other_host` for one on
+  another host than the one gh is signed in to. `message` says what to send.
+  The others are answered all the same.
 - It keeps no answers, so it has no `late` and no `fresh`.
 
 ## Native UI

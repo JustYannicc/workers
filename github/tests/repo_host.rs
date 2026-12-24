@@ -692,7 +692,7 @@ async fn with_one_login_on_another_host_github_com_is_a_host_to_list() {
     assert_eq!(hosts(&internet.asked()), BTreeSet::from(["ghe.example"]));
     assert!(view("github.com/acme/shop").await.is_err());
     assert!(internet.asked().is_empty());
-    // Of a list, what is on github.com is left out, and nobody is asked for it.
+    // Of a list, what is on github.com is refused, and nobody is asked for it.
     let item = |host: &str| json!({ "id": host, "kind": "issue", "host": host, "scope": "acme/shop", "key": "1" });
     let list = json!({ "items": [item("github.com"), item("ghe.example")] });
     let got = worker
@@ -703,8 +703,13 @@ async fn with_one_login_on_another_host_github_com_is_a_host_to_list() {
     assert_eq!(got["items"][0]["id"], "ghe.example");
     let list = json!({ "items": [item("github.com")] });
     let got = worker.call("github::linked-items::read", list).await;
-    // Left out and not `unread`: asking again would not help.
-    assert_eq!(got.unwrap(), json!({ "items": [], "unread": [] }));
+    // Refused and not `unread`: asking again would not help.
+    let got = got.unwrap();
+    assert_eq!((&got["items"], &got["unread"]), (&json!([]), &json!([])));
+    assert_eq!(got["refused"][0]["id"], "github.com");
+    assert_eq!(got["refused"][0]["reason"], "other_host");
+    let message = got["refused"][0]["message"].as_str().unwrap();
+    assert!(message.contains("ghe.example"), "{message}");
     assert_eq!(hosts(&internet.asked()), BTreeSet::from(["ghe.example"]));
     worker.list_hosts(json!(["github.com"])).await;
     // Whatever it is told there: this gh has no login on github.com.

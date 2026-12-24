@@ -18,7 +18,7 @@ use crate::config::Config;
 use crate::repo::is_name;
 
 pub const LINKED_ID: &str = "github::linked-items::read";
-pub const LINKED_DESC: &str = "Read-only. The title, the state and the count of checks of up to 50 pull requests and issues at once, in any repositories of the host gh is signed in to. One that cannot be read is left out of the answer, or named in `unread` when GitHub failed on it this time. For everything about one of them, github::item.";
+pub const LINKED_DESC: &str = "Read-only. The title, the state and the count of checks of up to 50 pull requests and issues at once, in any repositories of the host gh is signed in to. One that is gone or hidden is left out of the answer, one that GitHub failed on this time is named in `unread`, and one that cannot be asked for is in `refused` with the reason. For everything about one of them, github::item.";
 
 const MOST: usize = 50;
 /// Read with one query. Fifty pull requests with fifty checks each take GitHub
@@ -38,7 +38,7 @@ pub struct LinkedRequest {
 pub struct LinkedItem {
     /// What the answer calls it: any text, sent back as it came.
     pub id: String,
-    /// `pull_request` or `issue`; any other is left out. GitHub numbers both
+    /// `pull_request` or `issue`; any other is refused. GitHub numbers both
     /// together, so an issue that turns out to be a pull request is read as one.
     pub kind: String,
     /// The host of its address, such as `github.com`.
@@ -55,9 +55,46 @@ pub struct LinkedResponse {
     /// The ones that could be read, in the order they were asked for.
     pub items: Vec<LinkedAnswer>,
     /// The `id` of each that GitHub failed on this time, wholly or in part. It
-    /// may well be there: ask again later. One that is in neither list is gone,
-    /// or the login may not see it.
+    /// may well be there: ask again later. One that is in none of the lists is
+    /// gone, or the login may not see it.
     pub unread: Vec<String>,
+    /// The ones that GitHub was not asked for, in the order they came: asking
+    /// again as they are changes nothing.
+    pub refused: Vec<LinkedRefusal>,
+}
+
+/// One that was not asked for.
+#[derive(Debug, PartialEq, Serialize, JsonSchema)]
+pub struct LinkedRefusal {
+    /// The `id` it was asked with.
+    pub id: String,
+    pub reason: LinkedReason,
+    /// What to send instead.
+    pub message: String,
+}
+
+/// `other_host`: it is on another host than the one gh is signed in to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LinkedReason {
+    InvalidKind,
+    InvalidScope,
+    InvalidKey,
+    OtherHost,
+}
+
+impl LinkedReason {
+    /// What to send instead. Of the item it says nothing: that is outside text.
+    fn message(self, host: &str) -> String {
+        match self {
+            Self::InvalidKind => "`kind` is `pull_request` or `issue`".into(),
+            Self::InvalidScope => "`scope` is `owner/name`, without the host".into(),
+            Self::InvalidKey => "`key` is the number alone, such as `482`".into(),
+            Self::OtherHost => {
+                format!("gh is signed in to {host}; an item on another host is not asked for")
+            }
+        }
+    }
 }
 
 /// How one of them stands.
@@ -111,12 +148,18 @@ type Place<'a> = (&'a str, &'a str, i32);
 impl LinkedItem {
     /// Where it is, when it can be something on GitHub. One number that is no
     /// `Int` of GraphQL would have the whole query refused.
-    fn place(&self) -> Option<Place<'_>> {
-        let (owner, name) = self.scope.split_once('/')?;
+    fn place(&self) -> Result<Place<'_>, LinkedReason> {
+        if !matches!(self.kind.as_str(), "pull_request" | "issue") {
+            return Err(LinkedReason::InvalidKind);
+        }
+        let (owner, name) = self
+            .scope
+            .split_once('/')
+            .filter(|(owner, name)| is_name(owner) && is_name(name))
+            .ok_or(LinkedReason::InvalidScope)?;
         let digits = self.key.bytes().all(|b| b.is_ascii_digit());
-        let number = self.key.parse::<i32>().ok().filter(|n| digits && *n > 0)?;
-        let known = matches!(self.kind.as_str(), "pull_request" | "issue");
-        (known && is_name(owner) && is_name(name)).then_some((owner, name, number))
+        let number = self.key.parse::<i32>().ok().filter(|n| digits && *n > 0);
+        Ok((owner, name, number.ok_or(LinkedReason::InvalidKey)?))
     }
 
     fn is_on(&self, host: &str) -> bool {
@@ -286,18 +329,28 @@ pub(crate) async fn read(cfg: &Config, r: &LinkedRequest) -> Result<LinkedRespon
             format!("{MOST} items at most, got {}", r.items.len()),
         ));
     }
-    let mut places: Vec<_> = r
-        .items
-        .iter()
-        .filter_map(|item| Some((item, item.place()?)))
-        .collect();
-    if places.is_empty() {
-        return Ok(LinkedResponse::default());
+    // Without a place that can be asked for, not even the host is.
+    let host = if r.items.iter().any(|item| item.place().is_ok()) {
+        own_host(cfg).await?
+    } else {
+        String::new()
+    };
+    let (mut places, mut refused) = (Vec::new(), Vec::new());
+    for item in &r.items {
+        match item.place() {
+            // An item never chooses the host, and what is on one host is not
+            // told to another.
+            Ok(place) if item.is_on(&host) => places.push((item, place)),
+            other => {
+                let reason = other.err().unwrap_or(LinkedReason::OtherHost);
+                refused.push(LinkedRefusal {
+                    id: item.id.clone(),
+                    reason,
+                    message: reason.message(&host),
+                });
+            }
+        }
     }
-    // An item never chooses the host, and what is on one host is not told to
-    // another.
-    let host = own_host(cfg).await?;
-    places.retain(|(item, _)| item.is_on(&host));
     let (places, host) = (&places, &host);
     let part = |n: usize| async move {
         let Some(places) = places.chunks(EACH).nth(n) else {
@@ -310,6 +363,7 @@ pub(crate) async fn read(cfg: &Config, r: &LinkedRequest) -> Result<LinkedRespon
     // call fails: an item that is left out reads as one that is gone.
     let (a, b, c) = tokio::join!(part(0), part(1), part(2));
     let mut all = a?;
+    all.refused = refused;
     for part in [b?, c?] {
         all.items.extend(part.items);
         all.unread.extend(part.unread);
@@ -609,6 +663,7 @@ mod tests {
 
     #[test]
     fn nothing_of_an_item_gets_into_the_query() {
+        use LinkedReason::{InvalidKey, InvalidKind, InvalidScope};
         let odd = "1) { id } } evil: viewer { login } #";
         for (scope, key) in [
             ("acme/shop", odd),
@@ -629,9 +684,16 @@ mod tests {
             ("acme", "7"),
             ("", "7"),
         ] {
-            assert_eq!(item("issue", scope, key).place(), None, "{scope} {key}");
+            let wants = if scope == "acme/shop" {
+                InvalidKey
+            } else {
+                InvalidScope
+            };
+            let got = item("issue", scope, key).place();
+            assert_eq!(got, Err(wants), "{scope} {key}");
         }
-        assert_eq!(item("discussion", "acme/shop", "7").place(), None);
+        let got = item("discussion", "acme/shop", "7").place();
+        assert_eq!(got, Err(InvalidKind));
         let good = item("issue", "acme/shop", "2147483647");
         let place = good.place().unwrap();
         assert_eq!(place, ("acme", "shop", i32::MAX));

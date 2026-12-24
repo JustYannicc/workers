@@ -615,6 +615,8 @@ mod demo {
             shop("issue", "9999"),
             of("issue", "github.com", "acme/gone", "1"),
             of("issue", "github.com", "acme/shop\") { id } }", "1"),
+            shop("discussion", "3"),
+            shop("issue", "#478"),
         ];
         let got = linked::read(&day.cfg, &ask(items.clone())).await.unwrap();
         let got = serde_json::to_value(got).unwrap();
@@ -628,11 +630,29 @@ mod demo {
         assert_eq!(got["items"][1]["state"], json!({ "category": "open" }));
         assert!(got["items"][1].get("checks").is_none());
         assert_eq!(got["items"][2]["state"], json!({ "category": "merged" }));
+        // What is gone is in no list, what could not be asked for has its reason.
+        assert_eq!(got["unread"], json!([]));
+        let reasons: Vec<_> = got["refused"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| (&r["id"], &r["reason"]))
+            .collect();
+        assert_eq!(
+            json!(reasons),
+            json!([
+                ["acme/shop\") { id } }#1", "invalid_scope"],
+                ["acme/shop#3", "invalid_kind"],
+                ["acme/shop##478", "invalid_key"],
+            ])
+        );
         assert_eq!(calls(&day), 2, "which host it is on, and all of them");
         // Of another host nothing is asked, and its own is remembered.
         let other = of("issue", "ghe.example.com", "acme/shop", "478");
         let got = linked::read(&day.cfg, &ask(vec![other.clone()])).await;
-        assert!(got.unwrap().items.is_empty());
+        let got = got.unwrap();
+        assert!(got.items.is_empty());
+        assert_eq!(got.refused[0].reason, linked::LinkedReason::OtherHost);
         assert_eq!(calls(&day), 2);
         let both = ask(vec![other, shop("issue", "478")]);
         let got = linked::read(&day.cfg, &both).await.unwrap();
