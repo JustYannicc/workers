@@ -703,6 +703,20 @@ async fn generate_step(
         .await);
     }
 
+    // The step runs again: the router may still run its last request, for a
+    // reader that is gone. End it here, as the step can stop before it asks
+    // the model. Detached, because a router that hangs must not hold the
+    // session's lock.
+    let (request_id, replaced) = ids::generation_request_id(
+        &record.turn_id,
+        payload.step,
+        record.stream_request_id.as_deref(),
+    );
+    if let Some(replaced) = replaced.map(str::to_string) {
+        let router = deps.router().await;
+        tokio::spawn(async move { router.abort(&replaced).await });
+    }
+
     // Deliver messages queued while the previous step streamed: append them in
     // arrival order before the context load, so this generation sees them all
     // at once (harness.md § Concurrency & steering).
@@ -1795,7 +1809,7 @@ async fn generate_step(
         source_hints,
         turn_id: record.turn_id.clone(),
         step: payload.step,
-        request_id: format!("{}:{}", record.turn_id, payload.step),
+        request_id,
         session_id: record.session_id.clone(),
         model: record.options.model.clone(),
         provider: record.options.provider.clone(),
