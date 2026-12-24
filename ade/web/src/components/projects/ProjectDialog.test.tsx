@@ -970,3 +970,143 @@ describe('where new chats start', () => {
     )
   })
 })
+
+describe('Scripts', () => {
+  const setup = {
+    id: 'setup',
+    name: 'Setup',
+    command: 'pnpm install',
+    icon: 'configure',
+    on_worktree_create: true,
+  }
+  const check = {
+    id: 'check',
+    name: 'Check',
+    command: 'pnpm test',
+    on_done: true,
+    later: { a: 1 },
+  }
+  const project = { ...billing, scripts: [setup, check] }
+  const withWorktrees = () =>
+    act(() => {
+      setChatCapabilitiesForTests({ projects: true, chatSettings: true })
+      seedChatSettingsForTests({
+        descriptions: { agent_writes: true },
+        worktrees: { new_chats: true, from_remote: true },
+      })
+    })
+  const section = () =>
+    dialog().querySelector<HTMLElement>('[data-project-scripts]')
+  const row = (at: number) =>
+    section()?.querySelectorAll<HTMLElement>('[data-project-script]')[at]
+  const box = (at: number, label: string) =>
+    row(at)?.querySelector<HTMLElement>(`[aria-label="${label}"]`)
+  const type = (at: number, field: 'name' | 'command', value: string) => {
+    const el = row(at)?.querySelector<HTMLInputElement | HTMLTextAreaElement>(
+      `[name="script-${field}"]`,
+    )
+    if (!el) throw new Error(`no ${field}`)
+    act(() => {
+      Object.getOwnPropertyDescriptor(
+        Object.getPrototypeOf(el),
+        'value',
+      )?.set?.call(el, value)
+      el.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+  }
+  const submit = () =>
+    act(async () => (button('Save') ?? button('Create project'))?.click())
+  afterEach(() =>
+    act(() => {
+      seedChatSettingsForTests(null)
+      setChatCapabilitiesForTests(null)
+    }),
+  )
+
+  it('shows no scripts on a harness without the worktree setting', () => {
+    render({ project })
+    expect(section()).toBeNull()
+  })
+
+  it('moves "each new worktree" to another script and keeps every other field', async () => {
+    withWorktrees()
+    const { save } = render({ project })
+    expect(box(0, 'Wait for Setup before the agent starts')).toBeTruthy()
+    expect(box(1, 'Wait for Check before the agent starts')).toBeFalsy()
+    act(() => box(1, 'Run Check in each new worktree')?.click())
+    act(() => box(1, 'Wait for Check before the agent starts')?.click())
+    type(1, 'command', 'pnpm check ')
+    await submit()
+    const { on_worktree_create: _, ...rest } = setup
+    expect(save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        scripts: [
+          rest,
+          {
+            ...check,
+            command: 'pnpm check',
+            on_worktree_create: true,
+            wait: true,
+          },
+        ],
+        changed: expect.objectContaining({ scripts: true, name: false }),
+      }),
+    )
+  })
+
+  it('adds and removes scripts, and names one that is half filled in', async () => {
+    withWorktrees()
+    const { save } = render({ project })
+    act(() => button('Remove Setup')?.click())
+    act(() => button('Add script')?.click())
+    type(1, 'name', 'Dev')
+    await submit()
+    expect(save).not.toHaveBeenCalled()
+    expect(section()?.textContent).toContain('needs a name and a command')
+    type(1, 'command', 'pnpm dev')
+    await submit()
+    expect(save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        scripts: [
+          check,
+          { id: expect.any(String), name: 'Dev', command: 'pnpm dev' },
+        ],
+      }),
+    )
+  })
+
+  it('sends the list only when it changed', async () => {
+    withWorktrees()
+    const { save } = render({ project })
+    typeName('billing')
+    await submit()
+    expect(save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        changed: expect.objectContaining({ scripts: false, name: true }),
+      }),
+    )
+    engine.calls.length = 0
+    const input = { id: 'prj_billing', name: 'b', color: 'blue' as const }
+    const scripts = [check]
+    const update = (changed: boolean) =>
+      saveProject({
+        ...input,
+        folders: [],
+        bringExisting: false,
+        scripts,
+        changed: {
+          name: false,
+          color: false,
+          folders: false,
+          scripts: changed,
+        },
+      }).catch(() => {})
+    await update(false)
+    await update(true)
+    const sent = engine.calls.filter(([fn]) => fn.endsWith('::update'))
+    expect(sent.map(([, payload]) => payload)).toEqual([
+      { id: 'prj_billing' },
+      { id: 'prj_billing', scripts },
+    ])
+  })
+})

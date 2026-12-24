@@ -45,6 +45,12 @@ import {
   sentProjectWorktree,
 } from '@/lib/chat-worktree'
 import {
+  type ProjectScript,
+  parseProjectScripts,
+  projectScriptsError,
+  sentProjectScripts,
+} from '@/lib/project-scripts'
+import {
   type ProjectSkipPermissions,
   parseProjectSkipPermissions,
   type SkipPermissionsMode,
@@ -57,6 +63,7 @@ import {
   ProjectAutocompactSection,
 } from './ProjectAutocompactSection'
 import { ProjectDot } from './ProjectDot'
+import { ProjectScriptsSection } from './ProjectScriptsSection'
 import { ProjectSkipPermissionsSection } from './ProjectSkipPermissionsSection'
 import { ProjectWorktreeSection } from './ProjectWorktreeSection'
 
@@ -108,6 +115,8 @@ export async function saveProject(input: {
   skipPermissions?: ProjectSkipPermissions
   /** New chats in git worktrees; left out on a harness without the setting. */
   worktree?: ProjectWorktree
+  /** Its scripts, always the whole list; left out where `worktree` is. */
+  scripts?: ProjectScript[]
   /** Edit: what changed, so the update stays a patch. */
   changed?: {
     name: boolean
@@ -117,6 +126,7 @@ export async function saveProject(input: {
     autocompact?: boolean
     skipPermissions?: boolean
     worktree?: boolean
+    scripts?: boolean
   }
 }): Promise<{ project: ChatProject; moved: number }> {
   const result = input.id
@@ -139,6 +149,9 @@ export async function saveProject(input: {
         ...(input.worktree && input.changed?.worktree !== false
           ? { worktree: input.worktree }
           : {}),
+        ...(input.scripts && input.changed?.scripts !== false
+          ? { scripts: input.scripts }
+          : {}),
       })
     : await createProject({
         name: input.name,
@@ -154,6 +167,7 @@ export async function saveProject(input: {
           ? { skip_permissions: input.skipPermissions }
           : {}),
         ...(input.worktree ? { worktree: input.worktree } : {}),
+        ...(input.scripts?.length ? { scripts: input.scripts } : {}),
       })
   void refreshChatProjects()
   return result
@@ -174,6 +188,7 @@ interface Errors {
   autocompact?: string
   skipPermissions?: string
   worktree?: string
+  scripts?: string
   form?: string
 }
 
@@ -223,6 +238,7 @@ export function ProjectDialog({
   const [skipMode, setSkipMode] = useState<SkipPermissionsMode>('inherit')
   const worktrees = chatSettings.worktrees
   const [worktree, setWorktree] = useState<ProjectWorktree>({ mode: 'inherit' })
+  const [scripts, setScripts] = useState<ProjectScript[]>([])
   const [name, setName] = useState('')
   const [color, setColor] = useState<ProjectColor>('blue')
   const [folders, setFolders] = useState<string[]>([])
@@ -251,6 +267,7 @@ export function ProjectDialog({
     setAutocompactText(formatTokens(seed))
     setSkipMode(parseProjectSkipPermissions(project?.skip_permissions).mode)
     setWorktree(parseProjectWorktree(project?.worktree))
+    setScripts(parseProjectScripts(project?.scripts))
     setErrors({})
     setSaving(false)
   }, [open])
@@ -354,6 +371,12 @@ export function ProjectDialog({
         autocompact = { mode: autocompactMode }
       }
     }
+    const sentScripts = sentProjectScripts(scripts)
+    const scriptsError = worktrees && projectScriptsError(sentScripts)
+    if (scriptsError) {
+      setErrors({ scripts: scriptsError })
+      return
+    }
     setSaving(true)
     try {
       const trimmed = name.trim()
@@ -366,7 +389,9 @@ export function ProjectDialog({
         ...(withAccounts ? { account } : {}),
         ...(autocompact ? { autocompact } : {}),
         ...(withSkipPermissions ? { skipPermissions: { mode: skipMode } } : {}),
-        ...(worktrees ? { worktree: sentProjectWorktree(worktree) } : {}),
+        ...(worktrees
+          ? { worktree: sentProjectWorktree(worktree), scripts: sentScripts }
+          : {}),
         changed: project
           ? {
               name: trimmed !== project.name,
@@ -406,6 +431,9 @@ export function ProjectDialog({
                           parseProjectWorktree(project.worktree),
                         ),
                       ),
+                    scripts:
+                      JSON.stringify(sentScripts) !==
+                      JSON.stringify(parseProjectScripts(project.scripts)),
                   }
                 : {}),
             }
@@ -613,6 +641,19 @@ export function ProjectDialog({
               }}
               global={worktrees}
               error={errors.worktree}
+            />
+          ) : null}
+
+          {worktrees ? (
+            <ProjectScriptsSection
+              value={scripts}
+              onChange={(next) => {
+                setScripts(next)
+                if (errors.scripts) {
+                  setErrors((c) => ({ ...c, scripts: undefined }))
+                }
+              }}
+              error={errors.scripts}
             />
           ) : null}
 
