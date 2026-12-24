@@ -11,10 +11,7 @@
 import { Clock } from '@iii-workers/icons'
 import { useState } from 'react'
 import { Button } from '@/components/shadcn/button'
-import {
-  DropdownMenuSeparator,
-  DropdownMenuShortcut,
-} from '@/components/shadcn/dropdown-menu'
+import { DropdownMenuSeparator } from '@/components/shadcn/dropdown-menu'
 import { ChatMenuItem } from '@/components/ui/ChatMenu'
 import type { SnoozeWish } from '@/hooks/use-chat-placement'
 import { useClockValue } from '@/hooks/use-clock-value'
@@ -61,9 +58,9 @@ export function SnoozeMenuItems({
         >
           {preset.label}
           {preset.whenLabel ? (
-            <DropdownMenuShortcut className="tracking-normal">
+            <span className="ml-auto pl-4 text-xs text-muted-foreground tabular-nums">
               {preset.whenLabel}
-            </DropdownMenuShortcut>
+            </span>
           ) : null}
         </ChatMenuItem>
       ))}
@@ -117,7 +114,7 @@ export function SnoozedLine({
         {until === undefined ? 'Snoozed' : `Snoozed, ${left} left`}
       </span>
       <span aria-hidden>·</span>
-      <Button variant="link" size="xs" className="px-0" onClick={onWake}>
+      <Button variant="link" size="xs" className="-ml-2" onClick={onWake}>
         Wake now
       </Button>
     </div>

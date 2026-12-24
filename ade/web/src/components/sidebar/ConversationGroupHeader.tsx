@@ -408,7 +408,7 @@ function ProjectHeader({
 }
 
 /** A header the reader can drag among the projects. */
-function dragProps(reorder?: ReorderHandlers) {
+export function dragProps(reorder?: ReorderHandlers) {
   if (!reorder) return {}
   return {
     draggable: true,

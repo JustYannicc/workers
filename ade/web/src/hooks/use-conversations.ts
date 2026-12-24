@@ -183,11 +183,13 @@ import {
   type ArchivedConversations,
   useArchivedConversations,
 } from './use-archived-conversations'
+import type { ChatGrouping } from './use-chat-grouping'
 import {
   type ChatSnoozing,
   useChatPlacement,
   useChatPlaces,
 } from './use-chat-placement'
+import { type DraftGroups, useDraftGroups } from './use-draft-groups'
 import {
   type OlderConversations,
   useOlderConversations,
@@ -1905,6 +1907,10 @@ export interface ConversationsApi {
   archivedConversations: ArchivedConversations
   /** Putting chats to sleep; `Conversation.snoozed` says which are. */
   snoozing: ChatSnoozing
+  /** Groups of chats; `Conversation.chatGroup` says who is in which. */
+  grouping: ChatGrouping
+  /** The groups that new chats join once they are sent. */
+  draftGroups: DraftGroups
   activeId: string | null
   active: Conversation | null
   /** Current engine connection, used to avoid presenting cached work as live. */
@@ -4103,7 +4109,7 @@ export function useConversations(
   archiveOutweighsRef.current = archiveOutweighs
   archiveReadFromTopRef.current = archiveReadFromTop
 
-  const { snoozing, placed } = useChatPlacement({
+  const { snoozing, grouping, placed } = useChatPlacement({
     places,
     enabled: serverEnabled === true,
     listReads,
@@ -4114,6 +4120,8 @@ export function useConversations(
     beginRead: beginSessionRead,
     readAgain: lookupSessionMeta,
   })
+  const draftGroups = useDraftGroups(conversations, grouping.assign)
+  const { set: setDraftGroup } = draftGroups
   const placedConversations = useMemo(
     () => placed(listedConversations),
     [placed, listedConversations],
@@ -4241,6 +4249,8 @@ export function useConversations(
       // voids that send: it stays as a draft and never goes by itself later.
       if (!draft && activeId) claimDraftSend(activeId)
       if (pending) {
+        // The blank one may have been meant for a group.
+        setDraftGroup(pending.id, undefined)
         setActiveId(pending.id)
         requestComposerFocus()
         return pending.id
@@ -4251,7 +4261,7 @@ export function useConversations(
       setActiveId(next.id)
       return next.id
     },
-    [conversations, activeId, preferredModel, isWritten],
+    [conversations, activeId, preferredModel, isWritten, setDraftGroup],
   )
 
   const discardDraft = useCallback(
@@ -5477,6 +5487,8 @@ export function useConversations(
     conversationRecords: placedRecords,
     archivedConversations: placedArchive,
     snoozing,
+    grouping,
+    draftGroups,
     activeId,
     active: placedActive,
     connectionState,

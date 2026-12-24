@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from 'react'
+import { act, type ComponentProps } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
@@ -8,6 +8,7 @@ import {
   waitingCopies,
   withObserverWaiting,
 } from '@/hooks/use-observer-waiting'
+import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
 import { PINNED_CONVERSATIONS_KEY } from '@/lib/pinned-conversations'
 import type { Conversation } from '@/types/chat'
 
@@ -54,6 +55,7 @@ let host: HTMLElement
 const render = (
   conversations: Conversation[],
   onSelect: (id: string) => void = () => {},
+  can: Partial<ComponentProps<typeof ConversationSidebar>> = {},
 ) => {
   drawn.length = 0
   act(() =>
@@ -69,6 +71,7 @@ const render = (
           onDiscardDraft={() => {}}
           onDropFiles={() => {}}
           badgesOf={conversationBadges}
+          {...can}
         />
       </TooltipProvider>,
     ),
@@ -134,6 +137,46 @@ it('draws only the row of the chat whose links changed', () => {
   expect(drawn).toEqual(['chat-a'])
   expect(badges()).toEqual(['+2', '2'])
   expect(badgesMade.mock.calls.slice(2)).toEqual([['1,3']])
+})
+
+it('draws only that row where chats sleep, work and stand in groups', () => {
+  setChatCapabilitiesForTests({ needsYou: true })
+  localStorage.setItem('iii-chat-list-view', '{"workingSection":true}')
+  localStorage.setItem(
+    'iii-chat-groups-collapsed',
+    '["open:snoozed","open:working"]',
+  )
+  const chatGroup = { id: 'g', name: 'Group', position: 0, revision: 1 }
+  const placed = [
+    ...chats.map((c) => (c.id === 'streaming' ? { ...c, chatGroup } : c)),
+    chat('grouped', { chatGroup }),
+    chat('sleeps', { snoozed: { at: 1, until: Date.now() + 9e8 } }),
+    chat('works', { status: 'working' }),
+  ]
+  const can = {
+    snooze: { available: true, snooze: () => {}, wake: () => {} },
+    groups: {
+      available: true,
+      join: async () => ({}),
+      create: async () => ({}),
+      edit: async () => ({}),
+      leave: () => {},
+      move: () => {},
+      ungroup: () => {},
+      list: async () => [],
+    },
+  }
+  render(placed, undefined, can)
+  expect(new Set(drawn).size).toBe(25)
+  const next = placed.map((c) =>
+    c.id === 'streaming' ? { ...c, updatedAt: 2 } : c,
+  )
+  render(next, undefined, can)
+  expect(drawn).toEqual(['streaming'])
+  // The clocks of the labels draw no row either.
+  render(next, undefined, can)
+  expect(drawn).toEqual([])
+  setChatCapabilitiesForTests(null)
 })
 
 it('leaves the rows alone that wait on the reader or an observer', () => {

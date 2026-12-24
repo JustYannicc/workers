@@ -119,7 +119,7 @@ export function CustomSnoozeDialog({
         if (!next) onDone(null)
       }}
     >
-      <FormDialogContent className="w-[calc(100%-24px)] max-w-100 font-inter">
+      <FormDialogContent className="w-[min(25rem,calc(100vw-1.5rem))] [--dialog-max-width:25rem]">
         {/* The browser's own bubbles would say it in other words. */}
         <form noValidate onSubmit={submit}>
           <div className="flex flex-col gap-4 px-6 pt-6 pb-5">
@@ -219,7 +219,7 @@ export function CustomSnoozeDialog({
               </p>
             ) : null}
           </div>
-          <DialogFooter className="m-0 px-6 py-4">
+          <DialogFooter className="m-0">
             <Button
               type="button"
               size="lg"
