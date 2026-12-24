@@ -28,6 +28,8 @@ import {
   useSidebarRowLayout,
 } from '@/lib/sidebar-row-layout-store'
 
+// viewport: phone chrome — the dialog is as wide as a phone, or its own width.
+
 const SidebarRowLayoutEditor = lazy(() =>
   import('./SidebarRowLayoutEditor').then((module) => ({
     default: module.SidebarRowLayoutEditor,

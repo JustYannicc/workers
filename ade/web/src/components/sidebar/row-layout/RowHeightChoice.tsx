@@ -7,6 +7,8 @@
 import { RadioGroup, RadioGroupItem } from '@/components/shadcn/radio-group'
 import { cn } from '@/lib/utils'
 
+// viewport: phone chrome — the choices stack in the phone's dialog.
+
 /** Two sketched choices: rows that fold empty lines, or rows that all keep every line. */
 export function RowHeightChoice({
   same,

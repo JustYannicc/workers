@@ -112,7 +112,7 @@ export function SidebarDraftRow({
   ) : null
   return (
     <div className={cn(!compact && 'py-0.5')} {...files}>
-      {/* biome-ignore lint/a11y/useSemanticElements: the row holds the discard button; a real <button> would nest them. */}
+      {/* biome-ignore lint/a11y/useSemanticElements: the row holds the discard button; a real button element would nest them. */}
       <div
         role="button"
         tabIndex={0}
