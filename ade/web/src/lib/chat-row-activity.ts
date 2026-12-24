@@ -6,11 +6,10 @@ import {
 import type { Conversation } from '@/types/chat'
 
 /**
- * What a chat is doing right now, as the chat list draws it: one dot-matrix
- * glyph per row (`DotMatrix`), one meaning per state. Blue is the agent at
+ * What a chat is doing right now, one meaning per state. A chat's row says it
+ * in a word (`chat-row-status`) and `DotMatrix` draws it: blue is the agent at
  * work, amber needs the reader, red is an error, green is a finished reply
- * nobody has read yet, grey waits or is at rest. The words beside it are
- * `chat-row-status`.
+ * nobody has read yet, grey waits or is at rest.
  */
 export type RowActivity =
   /** Working: the model is thinking or writing (the default working phase). */
@@ -94,15 +93,7 @@ export function rowActivity(
   return 'idle'
 }
 
-/** The states that ask for a look: their titles keep full ink. A stop the
- *  reader made is at rest, like idle. */
-export function isAttentionActivity(activity: RowActivity): boolean {
-  return (
-    activity !== 'idle' && activity !== 'inactive' && activity !== 'stopped'
-  )
-}
-
-/** The words for an activity: the glyph's tooltip and screen-reader label. */
+/** What a chat does in full: its row's hover card and screen-reader label. */
 export function rowActivityLabel(
   activity: RowActivity,
   conversation: Pick<Conversation, 'statusReason' | 'waitingOn'>,

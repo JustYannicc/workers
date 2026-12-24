@@ -3,7 +3,7 @@ import type { Conversation } from '@/types/chat'
 
 /**
  * What a chat row says in words, where its age stands at rest. Coarser than
- * the glyph (`RowActivity`): one word per thing the reader can do about it.
+ * `RowActivity`: one word per thing the reader can do about it.
  *
  * A used-up usage limit reads as `failed`: a session's status carries only
  * the turn's error text, not its code (`llm.usage_limit`).

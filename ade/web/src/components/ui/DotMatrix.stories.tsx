@@ -28,7 +28,7 @@ const meta = {
 export default meta
 type Story = StoryObj
 
-/** Every chat-list state: the glyph at size, then at 4× to read the dots. */
+/** Every state of a chat: the glyph at size, then at 4× to read the dots. */
 export const AllStates: Story = {
   render: () => (
     <div className="grid grid-cols-[auto_auto_1fr_auto] items-center gap-x-6 gap-y-3 font-inter text-sm text-ink">
@@ -220,9 +220,8 @@ export const Showcase: Story = {
               What the dots mean
             </h1>
             <p className="mt-2 text-base text-ink-faint">
-              Every chat in the sidebar starts with one glyph. Blue is working,
-              amber needs you, red is an error, green is a reply you haven’t
-              read.
+              One glyph per state of a chat. Blue is working, amber needs you,
+              red is an error, green is a reply you haven’t read.
             </p>
           </div>
         </div>

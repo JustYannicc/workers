@@ -221,6 +221,25 @@ export function attachToComposer(files: File[], composerId?: string): void {
   attachments.publish(files, composerId ?? composerTarget())
 }
 
+const heldFiles = new Map<string, File[]>()
+
+/**
+ * Hand files to one chat's composer. While that chat is not open they wait
+ * for its composer to mount (`claimHeldFiles`), so they never land in another.
+ */
+export function attachToChat(sessionId: string, files: File[]): void {
+  const composerId = composerForSession(sessionId)
+  if (composerId) attachToComposer(files, composerId)
+  else heldFiles.set(sessionId, [...(heldFiles.get(sessionId) ?? []), ...files])
+}
+
+/** Claim the files that wait for this chat's composer, once. */
+export function claimHeldFiles(sessionId: string): File[] {
+  const files = heldFiles.get(sessionId) ?? []
+  heldFiles.delete(sessionId)
+  return files
+}
+
 export function onComposerAttach(
   listener: ComposerAttachListener,
   composerId?: string,

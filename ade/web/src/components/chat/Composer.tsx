@@ -59,6 +59,7 @@ import {
 import type { PermissionMode } from '@/lib/backend/approval-settings'
 import type { ProjectColor } from '@/lib/backend/projects'
 import {
+  claimHeldFiles,
   markComposerUsed,
   onComposerAttach,
   onComposerInsert,
@@ -1228,6 +1229,10 @@ export function Composer({
         : undefined,
     [attachFiles, externalInput, composerId],
   )
+  // Files dropped on the chat's row in the list, before the chat was open.
+  useEffect(() => {
+    if (externalInput && sessionId) void attachFiles(claimHeldFiles(sessionId))
+  }, [attachFiles, externalInput, sessionId])
 
   // An insert that asked to be sent goes out on its own, past the editor: it
   // is nobody's draft. While the composer cannot send, it waits in an empty

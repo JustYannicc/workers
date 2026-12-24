@@ -72,13 +72,3 @@ describe('rowActivity', () => {
     )
   })
 })
-
-describe('isAttentionActivity', () => {
-  it('lifts live, waiting, failed and unread rows; not rest or a stop', async () => {
-    const { isAttentionActivity } = await import('./chat-row-activity')
-    expect(isAttentionActivity('thinking')).toBe(true)
-    expect(isAttentionActivity('finished')).toBe(true)
-    expect(isAttentionActivity('stopped')).toBe(false)
-    expect(isAttentionActivity('idle')).toBe(false)
-  })
-})
