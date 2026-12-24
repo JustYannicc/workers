@@ -1,6 +1,6 @@
 # iii's tools in every harness
 
-Status: contract, draft 8. Nothing here is built yet.
+Status: contract, draft 9. Nothing here is built yet.
 
 An agent that iii starts (Claude Code, Codex, any ACP agent) gets iii's
 functions as MCP tools, tied to its chat. Its calls pass the same function
@@ -47,8 +47,8 @@ lowercase hex.
 | `harness::chat-key::register` | `session_id`, `digest` | `{ ok, gated }`. `gated` says that the approval gate is bound; see below. Only for the connection that registers `<namespace>::harness::turn` of that chat's harness, checked by the engine's caller id as in `harness::ask::relay` |
 | `harness::chat-key::revoke` | `session_id` | `{ ok }`. The same caller |
 | `harness::chat-key::check` | `digest` | `{ session_id, harness, turn_id }`, `turn_id` null between turns. An unknown, replaced or revoked digest is always the same `chat_key.refused` |
-| `harness::tools::search` | proof, `query`, `limit?` | ids and descriptions this chat may call. An empty `query` answers the names of the MCP servers in `mcp-client` that this chat may use, for the endpoint's instructions |
-| `harness::tools::describe` | proof, `function_ids` | their contracts |
+| `harness::tools::search` | proof, `query`, `limit?` | `{ functions, servers? }`: ids and descriptions this chat may call. An empty `query` answers no functions but `servers`, the names of the MCP servers in `mcp-client` that this chat may use, for the endpoint's instructions |
+| `harness::tools::describe` | proof, `function_ids`, `namespace?` | their contracts |
 | `harness::tools::call` | proof, `function_id`, `namespace?`, `arguments`, `description`, `call_id`, `wait_ms?` | see below |
 | `harness::tools::result` | proof, `call_id`, `wait_ms?` | the same answer, for a call that was still waiting |
 
@@ -82,7 +82,12 @@ has neither.
 A call that waited is checked against the chat's policy once more when it is
 released: what was allowed when it was asked may be switched off by then.
 
-The same `call_id` again never runs the function twice. A turn that ends or is
+`wait_ms` is 25 s by default and at most 50 s; give the call itself a longer time
+limit. A refusal arrives as iii's error with the code above in its data, which a
+worker's SDK may hand on inside the message: unwrap it.
+
+The same `call_id` again never runs the function twice, and one that is reused
+with other arguments is refused. A turn that ends or is
 stopped withdraws its waiting calls.
 
 A held call shows the card the chat shows for iii's own agent, and
@@ -100,6 +105,8 @@ a key, and it records no payloads.
 - **The address stays the same over a restart,** because a running agent keeps the
   one it was started with. A port that is taken is an error in the log, not a
   reason to move silently.
+- **It runs without `/mcp`.** `mcp-server` serves `/mcp` only behind `rbac-proxy`.
+  The endpoint for chats grants nothing by itself, so it runs in either case.
 - It turns iii's content blocks into MCP's. Images differ: iii says `mime`, MCP
   `mimeType`.
 - The client sends `Authorization: Bearer <key>` on every request. Every request
