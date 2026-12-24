@@ -198,7 +198,6 @@ impl ExtTurnRecord {
             entry_id: self.user_entry_id.clone()?,
             ts: self.started_at,
             person: false,
-            withdrawn: None,
         })
     }
 
@@ -465,14 +464,16 @@ pub async fn send(
         Some(id) => Some(deps.locks.guard(id).await),
         None => None,
     };
+    // The session lock is held from here on: no withdraw comes between.
+    if let (Some(session_id), Some(key)) = (&req.session_id, &req.idempotency_key) {
+        let entry_id = ids::idem_user_entry_id(key);
+        super::withdraw::refuse_withdrawn(deps, session_id, &entry_id).await?;
+    }
     if let Some(key) = &req.idempotency_key
         && let Some(first) = known_send(deps, key, req.session_id.as_deref()).await?
     {
         super::send::validate_idempotency_session(&first, req.session_id.as_deref())?;
-        // The session lock is held from here on: no withdraw comes between.
-        if first.withdrawn.is_some() {
-            return Err(super::withdraw::refused(&first.entry_id));
-        }
+
         let mut response = accepted(first.session_id, first.turn_id);
         response.deduplicated = Some(true);
         return Ok(response);
@@ -690,6 +691,12 @@ pub async fn send(
             let entry_id = keyed_entry
                 .clone()
                 .unwrap_or_else(|| format!("e_{}", uuid::Uuid::new_v4().simple()));
+            // The row of an earlier try whose turn never started: its end would
+            // run the message a second time.
+            if let Some(id) = &keyed_entry {
+                let timeout = cfg.session_timeout_ms;
+                crate::state::delete_queued(&deps.iii, &session_id, id, timeout).await?;
+            }
             let turn_id = start_turn_locked(
                 deps,
                 &target,
@@ -710,7 +717,6 @@ pub async fn send(
             entry_id,
             ts: AgentMessage::now_ms(),
             person: false,
-            withdrawn: None,
         };
         let _ = crate::state::put_idem(&deps.iii, key, &first, cfg.session_timeout_ms).await;
     }
@@ -947,7 +953,11 @@ async fn known_send(
     let entry_id = ids::idem_user_entry_id(key);
     let turn = get_record(deps, session_id).await?;
     let turn_id = turn.as_ref().map_or("", |turn| turn.turn_id.as_str());
-    let waiting = super::withdraw::waiting_send(deps, session_id, &entry_id, turn_id).await?;
+    let goes_on = turn
+        .as_ref()
+        .is_some_and(|turn| turn.status == TurnStatus::Running || holds_queue(turn));
+    let waiting =
+        super::withdraw::waiting_send(deps, session_id, &entry_id, turn_id, goes_on).await?;
     if waiting.is_some() {
         return Ok(waiting);
     }
@@ -969,7 +979,6 @@ async fn mark_launched(deps: &Deps, session_id: &str, entry_id: &str, turn_id: &
         entry_id: entry_id.to_string(),
         ts: AgentMessage::now_ms(),
         person: false,
-        withdrawn: None,
     };
     let key = launched_key(session_id, entry_id);
     let timeout = deps.cfg().await.session_timeout_ms;
@@ -1044,7 +1053,11 @@ async fn steer_locked(
     }
     // The worker has it: an append that fails now fails the send, and the
     // message reached the agent without a transcript row.
-    append_user(deps, &record.session_id, message, entry_id, None).await?;
+    let append = || append_user(deps, &record.session_id, message, entry_id, None);
+    if let Err(error) = append().await {
+        tracing::warn!(session_id = %record.session_id, %error, "retrying the append of a steered message");
+        append().await?;
+    }
     tracing::info!(session_id = %record.session_id, turn_id = %record.turn_id, entry_id, "a send was taken into the running foreign turn");
     Ok(true)
 }
@@ -1651,6 +1664,9 @@ async fn start_queued(
     // fails settles here and the next message goes on.
     while !queued.is_empty() {
         let row = queued.remove(0);
+        if super::withdraw::drop_withdrawn(deps, &row).await? {
+            continue;
+        }
         // Appended before the row goes, so a failed append keeps the message.
         append_user(
             deps,

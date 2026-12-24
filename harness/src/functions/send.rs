@@ -689,9 +689,7 @@ async fn start_compaction(
             crate::state::get_idem(&deps.iii, key, cfg.session_timeout_ms).await?
     {
         validate_idempotency_session(&existing, req.session_id.as_deref())?;
-        if existing.withdrawn.is_some() {
-            return Err(super::withdraw::refused(&existing.entry_id));
-        }
+
         return Ok(SendResponse {
             session_id: existing.session_id,
             turn_id: existing.turn_id,
@@ -769,6 +767,10 @@ async fn start_compaction(
     // The command row is written only for a compaction that starts. One
     // already running answers `busy` under the command's id instead, so the
     // sender's optimistic row becomes that notice.
+    let _topology = deps.topology.lock().await;
+    if req.idempotency_key.is_some() {
+        super::withdraw::refuse_withdrawn(deps, &session_id, &entry_id).await?;
+    }
     match deps.compactions.begin(&session_id, &compaction_id) {
         Some(running) => {
             let written = session
@@ -840,7 +842,6 @@ async fn remember_compact_send(
         entry_id: entry_id.to_string(),
         ts: AgentMessage::now_ms(),
         person: false,
-        withdrawn: None,
     };
     let timeout = deps.cfg().await.session_timeout_ms;
     if let Err(error) = crate::state::put_idem(&deps.iii, key, &record, timeout).await {
@@ -927,6 +928,10 @@ async fn start_with_delivery_lock(
         None => None,
     };
     // After the turn: one that replaced another in between noted its keys first.
+    if let (Some(session_id), Some(key)) = (&req.session_id, &req.idempotency_key) {
+        let entry_id = ids::idem_user_entry_id(key);
+        super::withdraw::refuse_withdrawn(deps, session_id, &entry_id).await?;
+    }
     let idempotent = match &req.idempotency_key {
         Some(key) => known_send(deps, key, req.session_id.as_deref(), prev.as_ref()).await?,
         None => None,
@@ -1948,6 +1953,10 @@ async fn try_enqueue(
         Some(r) if !r.status.is_terminal() && !merge_refresh_needed(&r.options, options) => {
             merged(r.turn_id)
         }
+        // Taken back since: there is nothing to answer.
+        _ if d.keyed && super::withdraw::is_withdrawn(deps, session_id, &entry_id).await? => {
+            merged(existing.turn_id)
+        }
         _ => match seed_or_merge_queued(deps, cfg, session_id, options, &d).await {
             // A turn that holds the session began meanwhile: what it refuses
             // doesn't wait for it to read either.
@@ -2772,9 +2781,7 @@ fn resolve_send_gate(
 ) -> Result<Option<StartOutcome>, HarnessError> {
     if let Some(existing) = idempotent {
         validate_idempotency_session(&existing, requested_session_id)?;
-        if existing.withdrawn.is_some() {
-            return Err(super::withdraw::refused(&existing.entry_id));
-        }
+
         return Ok(Some(StartOutcome::deduplicated(&existing)));
     }
     validate_active_skill_request(active, skills_explicit)?;
@@ -2802,8 +2809,9 @@ async fn known_send(
     let Some(session_id) = session_id else {
         return Ok(None);
     };
+    let goes_on = turn.is_some_and(|turn| !turn.status.is_terminal() || turn.continues);
     let turn_id = turn.map_or("", |turn| turn.turn_id.as_str());
-    super::withdraw::waiting_send(deps, session_id, &entry_id, turn_id).await
+    super::withdraw::waiting_send(deps, session_id, &entry_id, turn_id, goes_on).await
 }
 
 pub(crate) fn validate_idempotency_session(
@@ -5177,7 +5185,6 @@ mod tests {
             entry_id: "e_original".into(),
             ts: 1,
             person: false,
-            withdrawn: None,
         };
 
         let outcome = resolve_send_gate(Some(existing), Some("s_original"), true, true)
@@ -5221,6 +5228,7 @@ mod tests {
     fn build_options_passes_functions_through_unclamped() {
         let cfg = WorkerConfig::default();
         let req = SendRequest {
+            written: None,
             session_id: None,
             message: MessageInput::Text("hi".into()),
             model: Some("m".into()),

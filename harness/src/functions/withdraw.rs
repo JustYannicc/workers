@@ -2,9 +2,9 @@
 //! id: it is not sent any more, also when its send arrives only later.
 //! `harness::message_states` says where a message is.
 //!
-//! What was taken back is noted in the record of its idempotency key
-//! ([`IdemRecord::withdrawn`]). The note stays as long as the chat; the words
-//! in it go after `idem_ttl_secs` ([`forget_words`]).
+//! What was taken back is noted in `harness_withdrawn/<session_id>:<entry_id>`
+//! ([`Note`]). The note stays as long as the chat; the words in it go after
+//! `idem_ttl_secs` ([`forget_words`]).
 //!
 //! An answer has to stay true, so a send and a withdraw exclude each other. In
 //! iii's loop a send queues or appends under `deps.topology` and looks for the
@@ -18,8 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::deps::Deps;
 use crate::error::HarnessError;
-use crate::ids;
-use crate::state::{QueuedMessage, list_stored, swap_queued, update_idem};
+use crate::state::{QueuedMessage, claim_queued, list_stored};
 use crate::types::content::ContentBlock;
 use crate::types::message::AgentMessage;
 use crate::types::turn::IdemRecord;
@@ -29,6 +28,9 @@ pub const WITHDRAW_DESC: &str = "Internal control-plane: take a message back for
 pub const STATES_ID: &str = "harness::message_states";
 pub const STATES_DESC: &str =
     "Internal control-plane: where each message is, by entry_id, and what it says now.";
+
+/// Private: one note per message taken back.
+pub const SCOPE: &str = "harness_withdrawn";
 
 /// How long an answer waits for a send that is being handed to an agent.
 const LOCK_WAIT: Duration = Duration::from_secs(5);
@@ -54,7 +56,14 @@ pub struct WrittenAttachment {
     pub offset: Option<u64>,
 }
 
-/// The note of a message taken back.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Note {
+    session_id: String,
+    entry_id: String,
+    withdrawn: Withdrawal,
+}
+
+/// How a message was taken back.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Withdrawal {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -156,10 +165,8 @@ impl Withdrawal {
     }
 }
 
-/// Where the note of a message is kept: under its idempotency key. One that
-/// was sent without a key has none, and cannot arrive late either.
 fn note_key(session_id: &str, entry_id: &str) -> String {
-    ids::idem_key_of(entry_id).unwrap_or_else(|| format!("withdrawn:{session_id}:{entry_id}"))
+    format!("{session_id}:{entry_id}")
 }
 
 fn text_of(message: &AgentMessage) -> String {
@@ -178,12 +185,8 @@ pub async fn handle(deps: &Deps, req: WithdrawRequest) -> Result<WithdrawRespons
     let cfg = deps.cfg().await;
     let session = deps.session().await;
     // Not in iii's loop: a step holds this lock as long as its functions run.
-    let runs_elsewhere = session.stored(session_id).await?.is_none_or(|stored| {
-        stored
-            .harness
-            .is_some_and(|id| !id.is_empty() && id != super::harnesses::III)
-    });
-    let _guard = if runs_elsewhere {
+    let is_foreign = runs_elsewhere(deps, session_id).await?;
+    let _guard = if is_foreign {
         let guard = tokio::time::timeout(LOCK_WAIT, deps.locks.guard(session_id));
         Some(guard.await.map_err(|_| not_sure())?)
     } else {
@@ -192,13 +195,28 @@ pub async fn handle(deps: &Deps, req: WithdrawRequest) -> Result<WithdrawRespons
     let _topology = tokio::time::timeout(LOCK_WAIT, deps.topology.lock())
         .await
         .map_err(|_| not_sure())?;
+    if runs_elsewhere(deps, session_id).await? != is_foreign {
+        return Err(not_sure());
+    }
     if let Some(note) = noted(deps, session_id, entry_id).await? {
         return answer_again(deps, &req, note).await;
     }
     // A drain can take the row between the reads: look again.
     for _ in 0..3 {
         // The queue first: a message only ever moves from there to the chat.
+        // A row that is claimed stays as it is, so the transcript is read
+        // while no drain can append it.
         let row = stored_row(deps, session_id, entry_id).await?;
+        let claim = match &row {
+            Some(row) => {
+                let claim = claim_queued(&deps.iii, row, cfg.session_timeout_ms).await?;
+                if claim.is_none() {
+                    continue;
+                }
+                claim
+            }
+            None => None,
+        };
         if session.entry(session_id, entry_id).await?.is_some() {
             return Ok(State::InChat.into());
         }
@@ -229,16 +247,26 @@ pub async fn handle(deps: &Deps, req: WithdrawRequest) -> Result<WithdrawRespons
             withdrawn: Some(note.clone()),
             ..row.clone()
         };
-        if swap_queued(&deps.iii, &row, Some(&marked), cfg.session_timeout_ms).await? {
-            settle(deps, &marked, &note).await?;
-            return Ok(WithdrawResponse {
-                state: State::Withdrawn,
-                written: note.written,
-                text: note.text,
-            });
-        }
+        crate::state::enqueue_message(&deps.iii, &marked, cfg.session_timeout_ms).await?;
+        drop(claim);
+        settle(deps, &marked, &note).await?;
+        return Ok(WithdrawResponse {
+            state: State::Withdrawn,
+            written: note.written,
+            text: note.text,
+        });
     }
     Err(not_sure())
+}
+
+/// Whether another harness runs the session, or nobody knows it yet.
+async fn runs_elsewhere(deps: &Deps, session_id: &str) -> Result<bool, HarnessError> {
+    let stored = deps.session().await.stored(session_id).await?;
+    Ok(stored.is_none_or(|stored| {
+        stored
+            .harness
+            .is_some_and(|id| !id.is_empty() && id != super::harnesses::III)
+    }))
 }
 
 /// The answer to a call for a message that was taken back before.
@@ -253,9 +281,16 @@ async fn answer_again(
     let ttl = deps.cfg().await.idem_ttl_secs;
     let is_over = is_over(&note, AgentMessage::now_ms(), ttl);
     let state = note.state();
-    if req.discard && note.has_words() {
-        let note = note.without_words();
-        put_note(deps, &req.session_id, &req.entry_id, &note).await?;
+    if req.discard {
+        if note.has_words() {
+            let note = note.without_words();
+            put_note(deps, &req.session_id, &req.entry_id, &note).await?;
+        }
+        // Its row has the words too, when it could not be deleted then.
+        if let Some(row) = stored_row(deps, &req.session_id, &req.entry_id).await? {
+            let timeout = deps.cfg().await.session_timeout_ms;
+            crate::state::delete_queued(&deps.iii, &row.session_id, &row.id, timeout).await?;
+        }
         return Ok(state.into());
     }
     let note = if is_over { note.without_words() } else { note };
@@ -282,19 +317,31 @@ async fn stored_row(
     Ok(rows.into_iter().find(|row| row.entry_id == entry_id))
 }
 
-/// The note of a message taken back, `None` when nobody did.
-async fn noted(
+async fn read_note(
     deps: &Deps,
     session_id: &str,
     entry_id: &str,
 ) -> Result<Option<Withdrawal>, HarnessError> {
     let timeout = deps.cfg().await.session_timeout_ms;
     let key = note_key(session_id, entry_id);
-    if let Some(record) = crate::state::get_idem(&deps.iii, &key, timeout).await? {
-        super::send::validate_idempotency_session(&record, Some(session_id))?;
-        if record.withdrawn.is_some() {
-            return Ok(record.withdrawn);
-        }
+    let stored = crate::state::state_get(&deps.iii, SCOPE, &key, timeout).await?;
+    if stored.is_null() {
+        return Ok(None);
+    }
+    let note: Note = serde_json::from_value(stored)
+        .map_err(|e| HarnessError::State(format!("withdrawn note parse: {e}")))?;
+    Ok(Some(note.withdrawn))
+}
+
+/// The note of a message taken back, `None` when nobody did. One whose row is
+/// marked and not noted yet is finished here.
+async fn noted(
+    deps: &Deps,
+    session_id: &str,
+    entry_id: &str,
+) -> Result<Option<Withdrawal>, HarnessError> {
+    if let Some(note) = read_note(deps, session_id, entry_id).await? {
+        return Ok(Some(note));
     }
     let Some(row) = stored_row(deps, session_id, entry_id).await? else {
         return Ok(None);
@@ -305,10 +352,16 @@ async fn noted(
     Ok(row.withdrawn)
 }
 
-/// Finish a message whose row is marked: note it, then let the row go.
+/// Finish a message whose row is marked: note it, then let the row go. A note
+/// that is there already may have lost its words since, and stays.
 async fn settle(deps: &Deps, row: &QueuedMessage, note: &Withdrawal) -> Result<(), HarnessError> {
+    if read_note(deps, &row.session_id, &row.entry_id)
+        .await?
+        .is_none()
+    {
+        put_note(deps, &row.session_id, &row.entry_id, note).await?;
+    }
     let timeout = deps.cfg().await.session_timeout_ms;
-    put_note(deps, &row.session_id, &row.entry_id, note).await?;
     if let Err(error) =
         crate::state::delete_queued(&deps.iii, &row.session_id, &row.id, timeout).await
     {
@@ -326,24 +379,23 @@ async fn put_note(
 ) -> Result<(), HarnessError> {
     let timeout = deps.cfg().await.session_timeout_ms;
     let key = note_key(session_id, entry_id);
-    update_idem(&deps.iii, &key, timeout, |current| {
-        let record = current.unwrap_or_else(|| IdemRecord {
-            session_id: session_id.to_string(),
-            turn_id: String::new(),
-            entry_id: entry_id.to_string(),
-            ts: note.at,
-            person: false,
-            withdrawn: None,
-        });
-        Some(IdemRecord {
-            withdrawn: Some(note.clone()),
-            ..record
-        })
-    })
-    .await
+    let note = Note {
+        session_id: session_id.to_string(),
+        entry_id: entry_id.to_string(),
+        withdrawn: note.clone(),
+    };
+    let note = serde_json::to_value(note)
+        .map_err(|e| HarnessError::State(format!("withdrawn note serialize: {e}")))?;
+    crate::state::state_set(&deps.iii, SCOPE, &key, note, timeout).await
 }
 
-pub(crate) fn refused(entry_id: &str) -> HarnessError {
+async fn list_notes(deps: &Deps) -> Result<Vec<Note>, HarnessError> {
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let stored = crate::state::state_list(&deps.iii, SCOPE, timeout).await?;
+    Ok(crate::state::parse_list(&stored))
+}
+
+fn refused(entry_id: &str) -> HarnessError {
     HarnessError::rejected(
         "message_withdrawn",
         "This message was taken back before it arrived, so it is not sent.",
@@ -364,22 +416,49 @@ pub(crate) async fn refuse_withdrawn(
     }
 }
 
+pub(crate) async fn is_withdrawn(
+    deps: &Deps,
+    session_id: &str,
+    entry_id: &str,
+) -> Result<bool, HarnessError> {
+    Ok(read_note(deps, session_id, entry_id).await?.is_some())
+}
+
+/// Before `row` goes to the transcript: one that was taken back is dropped
+/// instead. Its write can land after its send had failed, and after the
+/// answer that it never came.
+pub(crate) async fn drop_withdrawn(deps: &Deps, row: &QueuedMessage) -> Result<bool, HarnessError> {
+    if !is_withdrawn(deps, &row.session_id, &row.entry_id).await? {
+        return Ok(false);
+    }
+    let timeout = deps.cfg().await.session_timeout_ms;
+    crate::state::delete_queued(&deps.iii, &row.session_id, &row.id, timeout).await?;
+    Ok(true)
+}
+
 /// The earlier send of a message that waits in the queue, when the harness
-/// died before it noted the key: a repeat of it changes nothing.
+/// died before it noted the key: a repeat of it changes nothing. `None` when
+/// nothing would ever read the row, neither a turn that `goes_on` nor a person
+/// who sees it held: then the repeat is what gets it an answer.
 pub(crate) async fn waiting_send(
     deps: &Deps,
     session_id: &str,
     entry_id: &str,
     turn_id: &str,
+    goes_on: bool,
 ) -> Result<Option<IdemRecord>, HarnessError> {
-    let Some(row) = stored_row(deps, session_id, entry_id).await? else {
+    let row = stored_row(deps, session_id, entry_id).await?;
+    let Some(row) = row.filter(|row| row.held || goes_on) else {
         return Ok(None);
     };
     let person = row.written_at.is_some() && row.voice.is_none();
-    Ok(Some(IdemRecord {
-        withdrawn: row.withdrawn,
-        ..IdemRecord::of(session_id, turn_id, entry_id, &row.message, person)
-    }))
+    Ok(Some(IdemRecord::of(
+        session_id,
+        turn_id,
+        entry_id,
+        &row.message,
+        person,
+    )))
 }
 
 pub async fn states(
@@ -401,11 +480,7 @@ pub async fn states(
         let row = rows.iter().find(|row| row.entry_id == entry_id);
         let is_withdrawn = match row {
             Some(row) => row.withdrawn.is_some(),
-            None => {
-                let key = note_key(&req.session_id, &entry_id);
-                let record = crate::state::get_idem(&deps.iii, &key, timeout).await?;
-                record.is_some_and(|r| r.session_id == req.session_id && r.withdrawn.is_some())
-            }
+            None => is_withdrawn(deps, &req.session_id, &entry_id).await?,
         };
         let (state, text) = if is_withdrawn {
             (State::Withdrawn, None)
@@ -437,18 +512,11 @@ pub async fn forget_words(deps: &Deps, now: i64) -> Result<u64, HarnessError> {
         }
     }
     let mut forgotten = 0;
-    for record in crate::state::list_idem(&deps.iii, timeout).await? {
-        let Some(note) = record.withdrawn else {
-            continue;
-        };
-        if note.has_words() && is_over(&note, now, cfg.idem_ttl_secs) {
-            put_note(
-                deps,
-                &record.session_id,
-                &record.entry_id,
-                &note.without_words(),
-            )
-            .await?;
+    for note in list_notes(deps).await? {
+        let withdrawn = note.withdrawn;
+        if withdrawn.has_words() && is_over(&withdrawn, now, cfg.idem_ttl_secs) {
+            let withdrawn = withdrawn.without_words();
+            put_note(deps, &note.session_id, &note.entry_id, &withdrawn).await?;
             forgotten += 1;
         }
     }
@@ -458,10 +526,10 @@ pub async fn forget_words(deps: &Deps, now: i64) -> Result<u64, HarnessError> {
 /// The chat is deleted, and what was taken back in it goes along.
 pub(crate) async fn purge(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
     let timeout = deps.cfg().await.session_timeout_ms;
-    for record in crate::state::list_idem(&deps.iii, timeout).await? {
-        if record.session_id == session_id && record.withdrawn.is_some() {
-            let key = note_key(session_id, &record.entry_id);
-            crate::state::delete_idem(&deps.iii, &key, timeout).await?;
+    for note in list_notes(deps).await? {
+        if note.session_id == session_id {
+            let key = note_key(session_id, &note.entry_id);
+            crate::state::state_delete(&deps.iii, SCOPE, &key, timeout).await?;
         }
     }
     Ok(())

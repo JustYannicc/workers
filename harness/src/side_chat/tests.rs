@@ -253,7 +253,6 @@ pub(super) fn main_record() -> TurnRecord {
         entry_id: "e_idem_main".into(),
         ts: 1,
         person: true,
-        withdrawn: None,
     }];
     record.options.model = "claude-opus-5-5".into();
     record.options.provider = Some("anthropic".into());

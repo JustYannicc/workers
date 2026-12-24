@@ -344,7 +344,7 @@ async fn after_a_day_the_words_go_and_the_mark_stays() {
     let answer = take(&stack, ID, "laptop").await;
     assert_eq!(answer["state"], "withdrawn");
     assert_no_words(&answer);
-    let kept = stored(&stack, &[IDEM_SCOPE, QUEUE_SCOPE]);
+    let kept = stored(&stack, &[IDEM_SCOPE, QUEUE_SCOPE, withdraw::SCOPE]);
     let of_it = |line: &&str| line.contains("k1");
     assert!(!kept.lines().filter(of_it).any(|l| l.contains("plums")));
     assert_refused(&stack, "k1").await;
@@ -365,7 +365,7 @@ async fn a_deleted_chat_takes_them_along() {
         .await
         .unwrap();
 
-    let kept = stored(&stack, &[IDEM_SCOPE, QUEUE_SCOPE]);
+    let kept = stored(&stack, &[IDEM_SCOPE, QUEUE_SCOPE, withdraw::SCOPE]);
     assert!(!kept.contains("plums"), "{kept}");
 }
 
@@ -388,7 +388,7 @@ async fn removed_for_good_it_keeps_no_words() {
         assert_no_words(&answer);
     }
 
-    let kept = stored(&stack, &[IDEM_SCOPE, QUEUE_SCOPE]);
+    let kept = stored(&stack, &[IDEM_SCOPE, QUEUE_SCOPE, withdraw::SCOPE]);
     assert!(!kept.contains("plums"), "{kept}");
     assert_refused(&stack, "k1").await;
 }
@@ -535,4 +535,81 @@ async fn it_tells_the_place_of_each_in_the_order_asked() {
     );
     // Asking takes nothing back.
     write(&stack, "k9").await.unwrap();
+}
+
+// Prevents: a repeat answered as "sent before" for a message whose first try
+// was queued behind a turn that had just ended, and that nobody would read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_repeat_of_what_nobody_will_read_gets_it_an_answer() {
+    let stack = waiting().await;
+    stack.reset("s", TurnStatus::Completed).await;
+    let key = (IDEM_SCOPE.to_string(), "k1".to_string());
+    stack.data.lock().unwrap().state.remove(&key).unwrap();
+
+    let again = write(&stack, "k1").await.unwrap();
+
+    assert_eq!(again.deduplicated, None);
+    assert_ne!(again.turn_id, "t-s");
+    stack.drain("s").await;
+    assert_eq!(transcript(&stack), [ID, "e_idem_k2"]);
+}
+
+// Prevents: removed words coming back from a row that could not be deleted
+// when the message was taken back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn removing_it_later_also_clears_what_a_failed_delete_left() {
+    let stack = waiting().await;
+    stack.data.lock().unwrap().down = Some("state::delete");
+    take(&stack, ID, "laptop").await;
+    stack.data.lock().unwrap().down = None;
+    let remove = json!({
+        "session_id": "s", "entry_id": ID, "taker": "laptop", "discard": true,
+    });
+
+    withdraw(&stack.deps, remove).await.unwrap();
+    withdraw::forget_words(&stack.deps, AgentMessage::now_ms())
+        .await
+        .unwrap();
+
+    let kept = stored(&stack, &[IDEM_SCOPE, QUEUE_SCOPE, withdraw::SCOPE]);
+    let of_it = |line: &&str| line.contains("k1");
+    assert!(!kept.lines().filter(of_it).any(|l| l.contains("plums")));
+    assert_no_words(&take(&stack, ID, "laptop").await);
+}
+
+// Prevents: a row whose write lands after its send had failed being sent,
+// although the client was told that the message never came.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_row_that_lands_after_the_answer_is_not_sent() {
+    let stack = waiting().await;
+    let row = rows(&stack).await.remove(0);
+    crate::state::delete_queued(&stack.deps.iii, "s", &row.id, 1000)
+        .await
+        .unwrap();
+    assert_eq!(take(&stack, ID, "laptop").await["state"], "never_seen");
+    crate::state::enqueue_message(&stack.deps.iii, &row, 1000)
+        .await
+        .unwrap();
+
+    stack.drain("s").await;
+
+    assert_eq!(transcript(&stack), ["e_idem_k2"]);
+    assert!(queued(&stack).await.is_empty());
+}
+
+// Prevents: a /compact that was taken back running when it comes late.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_command_taken_back_is_refused_too() {
+    let stack = Stack::new().await;
+    stack.reset("s", TurnStatus::Completed).await;
+    take(&stack, ID, "laptop").await;
+
+    let late = handle_call(&stack.deps, request("s", "/compact", Some("k1"), None));
+
+    let refused = late.await.unwrap_err();
+    assert_eq!(
+        refused.rejected_code().as_deref(),
+        Some("message_withdrawn"),
+        "{refused}"
+    );
 }

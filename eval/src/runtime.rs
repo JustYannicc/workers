@@ -3055,6 +3055,7 @@ fn investigation_request(
         ),
     };
     Ok(SendRequest {
+        written: None,
         session_id: Some(ids::analyst_session(&record.evaluation_id)),
         message: MessageInput::Text(serde_json::to_string(&message)?),
         model: Some(record.model.model.clone()),

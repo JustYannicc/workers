@@ -230,6 +230,7 @@ async fn imported_session_start_requires_explicit_runtime_options() {
     let missing_model = send::handle(
         &deps,
         SendRequest {
+            written: None,
             session_id: Some("imported-session".into()),
             message: MessageInput::Text("continue".into()),
             model: None,

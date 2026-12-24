@@ -471,7 +471,8 @@ back for good and answers `{ state, written?, text? }`:
   wrote it (`harness::send { written? }`: `{ text, attachments: [{ id?, name,
   offset? }] }`); when the send brought none, or the message was edited since,
   `text` is what the queue had.
-- `never_seen`: it had not arrived.
+- `never_seen`: it is in neither the queue nor the chat: it had not arrived, or
+  `harness::unqueue` took it out.
 - `in_chat`: the agent has it or gets it. Nothing changed.
 - `taken_by_another`: another client took it back, or nobody said who asks.
 
@@ -479,7 +480,9 @@ After `withdrawn` and `never_seen` a send with that key is refused with
 `message_withdrawn`, for as long as the chat exists; the same words go out under
 a new key. The same `taker` asking again gets the same answer, with the words
 for `idem_ttl_secs` (24 hours). `discard: true` keeps no words. An error means
-that nobody can tell yet: ask again, and never take it for "not sent".
+that nobody can tell yet: ask again, and never take it for "not sent". One case
+stays open: an agent of another harness that takes a steered message and does not
+answer within 3 s has it, although it still waits in the queue for iii.
 `harness::message_states { session_id, entry_ids }` (at most 50) answers
 `{ messages: [{ entry_id, state, text? }] }` in the order asked: `never_seen`,
 `queued`, `held`, `withdrawn` or `in_chat`, with the text it has now. A repeated
