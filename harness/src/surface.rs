@@ -38,7 +38,7 @@ use crate::functions::{
     stop::{StopRequest, StopResponse},
     system_prompt::{SystemPromptPreview, SystemPromptRequest},
 };
-use crate::titles::regenerate;
+use crate::titles::{next_prompt, regenerate};
 use crate::turn_loop::{TurnStepPayload, TurnStepResult};
 
 pub struct FunctionSpec {
@@ -198,6 +198,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<regenerate::RegenerateTitleRequest, regenerate::RegenerateTitleResponse>(
             regenerate::ID,
         ),
+        spec::<next_prompt::NextPromptRequest, next_prompt::NextPromptResponse>(next_prompt::ID),
         spec::<crate::handoff::HandoffRequest, Option<crate::handoff::Handoff>>(
             crate::handoff::RENDER_ID,
         ),
