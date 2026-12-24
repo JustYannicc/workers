@@ -13,6 +13,11 @@ import {
 } from '@/lib/claude-accounts-words'
 import type { LimitWait } from '@/lib/limit-waits'
 
+/** The switch in Settings › Chat. */
+export const CARRY_ON_TITLE = 'Carry on after a usage limit'
+export const CARRY_ON_DESCRIPTION =
+  'A chat that hit its limit goes on by itself once the limit is back, also while you are away.'
+
 export const DONT_WAIT = "Don't wait"
 export const TRY_NOW = 'Try now'
 

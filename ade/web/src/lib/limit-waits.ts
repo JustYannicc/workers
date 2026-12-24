@@ -62,6 +62,18 @@ export function parseLimitWait(raw: unknown): LimitWait | null {
   }
 }
 
+/**
+ * The Chat setting `limits.carry_on` out of a chat settings answer: null when
+ * the harness sent none (an older one), whose switch then hides.
+ */
+export function parseCarryOnSetting(
+  settings: Record<string, unknown> | null | undefined,
+): boolean | null {
+  const raw = settings?.limits
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  return (raw as Record<string, unknown>).carry_on === true
+}
+
 export async function listLimitWaits(client: IiiClient): Promise<LimitWait[]> {
   const answer = await client.call<{ waits?: unknown[] } | null>(
     LIMITS_LIST_FUNCTION_ID,
