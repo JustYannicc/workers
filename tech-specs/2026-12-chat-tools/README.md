@@ -101,6 +101,8 @@ stopped withdraws its waiting calls.
 - `fp::pipe` and `fp::batch` are refused too. They call others with their own
   rights, and neither the policy nor the gate sees those inner calls. The agent
   calls each function itself.
+- An observer of the chat gets no function, as its target or in a condition, that
+  the agent may not call itself.
 - Other functions that run code or start something, such as a workflow or a
   schedule, are judged by the gate as the one call they are.
 
