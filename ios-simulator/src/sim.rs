@@ -167,7 +167,15 @@ impl Sim {
                 .await
                 .map_err(|e| format!("create device set: {e}"))?;
         }
-        if self.devices(tenant).await?.len() >= cap {
+        let devices = self.devices(tenant).await?;
+        let mut made = still_there(tenant.made(), &devices);
+        // A private set holds only what the worker created; the Mac's own also
+        // holds Xcode's and the ones made by hand, which are nobody's quota.
+        let owned = match tenant.set.path {
+            Some(_) => devices.len(),
+            None => made.len(),
+        };
+        if owned >= cap {
             return Err(format!(
                 "tenant '{}' already owns {cap} simulators; delete one first",
                 tenant.name
@@ -178,6 +186,12 @@ impl Sim {
             args.push(runtime);
         }
         let udid = tenant.set.run(&args).await?.trim().to_string();
+        if tenant.set.path.is_none() {
+            made.push(udid.clone());
+            if let Err(error) = tenant.remember_made(&made) {
+                tracing::warn!(%error, udid, "could not note a created simulator");
+            }
+        }
         self.poke.notify_one();
         self.device(tenant, &udid).await
     }
@@ -206,12 +220,6 @@ impl Sim {
         if device.state == "Booted" {
             return Ok(device);
         }
-        if !preview {
-            self.quiet_boots
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .insert(udid.to_string());
-        }
         let lock = self.device_lock(udid);
         let _guard = lock.lock().await;
         {
@@ -230,9 +238,12 @@ impl Sim {
                     tenant.name, cfg.max_booted_per_tenant
                 ));
             }
+            // Noted before the boot, so the watcher cannot see it first.
+            self.set_quiet(udid, !preview);
             if let Err(e) = tenant.set.run(&["boot", udid]).await {
                 // Booted meanwhile by someone else (Xcode): that is success.
                 if !e.contains("current state: Booted") {
+                    self.set_quiet(udid, false);
                     return Err(e);
                 }
             }
@@ -290,6 +301,17 @@ impl Sim {
             }
         }
         (total, mine)
+    }
+
+    /// Whether the next boot of `udid` comes from a surface that shows it. A
+    /// boot that failed must leave nothing: it would hide somebody else's.
+    fn set_quiet(&self, udid: &str, quiet: bool) {
+        let mut boots = self.quiet_boots.lock().unwrap_or_else(|p| p.into_inner());
+        if quiet {
+            boots.insert(udid.to_string());
+        } else {
+            boots.remove(udid);
+        }
     }
 
     /// Stop the bridge and any recording of a simulator going away.
@@ -792,6 +814,13 @@ impl Sim {
     }
 }
 
+/// The created simulators that were not deleted since.
+fn still_there(made: Vec<String>, devices: &[Device]) -> Vec<String> {
+    made.into_iter()
+        .filter(|udid| devices.iter().any(|d| d.udid == *udid))
+        .collect()
+}
+
 /// Width/height from a PNG's IHDR.
 fn png_size(png: &[u8]) -> Option<(u32, u32)> {
     let w = png.get(16..20)?;
@@ -880,6 +909,26 @@ pub fn content_blocks(image_b64: Option<String>, text: String) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn device(n: usize) -> Device {
+        Device {
+            udid: format!("5FEFD8EB-AB2D-4B6A-A5AB-{n:012}"),
+            name: format!("iPhone {n}"),
+            state: "Shutdown".into(),
+            runtime: String::new(),
+            device_type: String::new(),
+            available: true,
+        }
+    }
+
+    #[test]
+    fn xcodes_own_simulators_use_up_no_quota() {
+        let devices: Vec<Device> = (0..12).map(device).collect();
+        assert!(still_there(vec![], &devices).is_empty());
+        // One of ours, and one of ours that is deleted.
+        let made = vec![device(3).udid, device(99).udid];
+        assert_eq!(still_there(made, &devices), vec![device(3).udid]);
+    }
 
     #[test]
     fn png_size_reads_ihdr() {
