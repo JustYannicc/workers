@@ -16,9 +16,12 @@ import {
   draftFromConfig,
   isDirty,
   lastWeekLine,
+  levelLabel,
+  levelOf,
   limitRows,
   modelKey,
   modelPriceHint,
+  modelWithLevel,
   notReportedLine,
   parseCostCap,
   perAnalysisHint,
@@ -27,6 +30,7 @@ import {
   priceLine,
   priceText,
   runningHint,
+  sameModel,
   savedNotice,
   thinkingChoices,
   toMonitorModel,
@@ -89,7 +93,7 @@ describe('buildCatalog', () => {
     const saved = config().model
     const { byKey, groups } = buildCatalog([], saved)
     const entry = byKey.get(modelKey('anthropic', 'claude-sonnet-5-5'))
-    expect(entry).toMatchObject({ listed: false, supportsThinking: true, supportsXhigh: false })
+    expect(entry).toMatchObject({ listed: false, supportsThinking: true, levels: [{ value: 'medium' }] })
     expect(groups[0].options[0].description).toBe('Saved model, not in the catalog')
   })
 
@@ -110,6 +114,29 @@ describe('thinkingChoices and pickModel', () => {
     expect(thinkingChoices(deepseek)).toEqual(['minimal', 'low', 'medium', 'high'])
     expect(thinkingChoices(haiku)).toEqual([])
     expect(thinkingChoices(undefined)).toEqual([])
+  })
+
+  // `warp` is a level nobody knows. Prevents: a list of levels here, which hides each new one until a release.
+  it('offers and saves the levels the model lists, one without a shared word through its provider', () => {
+    const efforts = [{ id: 'default' }, { id: 'off' }, { id: 'low', label: 'Low' }, { id: 'warp', label: 'Warp' }]
+    const listed = [{ ...catalog[1], option_descriptors: [{ id: 'effort', role: 'reasoning', options: efforts }] }]
+    const entry = buildCatalog(listed, null).byKey.get(modelKey('anthropic', 'claude-sonnet-5-5'))!
+    expect(thinkingChoices(entry)).toEqual(['low', 'warp'])
+    expect(levelLabel('warp', entry)).toBe('Warp')
+
+    const base = { model: 'claude-sonnet-5-5', provider: 'anthropic' }
+    const saved = { ...base, thinking_level: 'low', provider_options: { anthropic: { speed: 'fast' } } }
+    const warp = toMonitorModel(entry, 'warp', saved)
+    expect(warp).toEqual({ ...base, provider_options: { anthropic: { speed: 'fast', reasoning_effort: 'warp' } } })
+    expect(levelOf(warp)).toBe('warp')
+    expect(modelWithLevel(warp)).toBe('claude-sonnet-5-5 · warp')
+    expect(sameModel(saved, warp)).toBe(false)
+    // Unchanged it is sent as saved, and the next level takes its place.
+    expect(toMonitorModel(entry, 'warp', warp)).toEqual(warp)
+    expect(toMonitorModel(entry, 'low', warp)).toEqual(saved)
+    expect(
+      toMonitorModel(entry, null, { ...base, provider_options: { anthropic: { reasoning_effort: 'warp' } } }),
+    ).toEqual(base)
   })
 
   it('keeps the level only if the new model accepts it', () => {

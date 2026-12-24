@@ -4,6 +4,10 @@
 
 ### Added
 
+- **Generate runs at any level its model has.** The thinking list beside
+  Generate is the model's own, with its words, `max` included, and
+  `commit_messages.thinking` takes any of them. A model picked without the
+  level in use goes to its default.
 - **A `worker-compose.yaml` an agent writes is checked on the spot
   (MOT-6272).** `coder::create-file` and `coder::update-file` ask
   `compose::validate` about a file with that name after they write it. When
