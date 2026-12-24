@@ -48,6 +48,36 @@ pub struct ResumeQueuedResponse {
     pub resumed: usize,
 }
 
+/// Why a message is held ([`QueuedMessage::held_for`]). It decides who releases
+/// it ([`Release`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum HeldFor {
+    /// The harness started again.
+    Restart,
+    /// The person stopped the session.
+    Stop,
+    /// The answer before it ended at a usage limit: it goes on by itself once
+    /// the session has.
+    Limit,
+}
+
+/// Who lets held messages go on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Release {
+    /// The person's next message. What waits for a limit stays: one more
+    /// message does not lift it.
+    Message,
+    /// The person's Resume: all of them.
+    Resume,
+}
+
+impl Release {
+    fn takes(self, row: &QueuedMessage) -> bool {
+        row.held && (self == Self::Resume || row.held_for != Some(HeldFor::Limit))
+    }
+}
+
 /// Hold what waits from the last run. Runs before `harness::turn` is
 /// registered: that is what lets a restored step run and read the queue.
 /// Answers the rows it held, for [`announce`].
@@ -56,7 +86,7 @@ pub async fn hold_at_boot(deps: &Deps) -> Result<Vec<QueuedMessage>, HarnessErro
         let timeout = deps.cfg().await.session_timeout_ms;
         let mut rows = list_all_queued(&deps.iii, timeout).await?;
         rows.retain(|row| row.hold_on_restart);
-        hold(deps, rows).await
+        hold(deps, rows, HeldFor::Restart).await
     })
     .await
 }
@@ -64,18 +94,19 @@ pub async fn hold_at_boot(deps: &Deps) -> Result<Vec<QueuedMessage>, HarnessErro
 /// Hold what waits in `session_id` ([`crate::functions::stop_and_hold`]).
 pub(crate) async fn hold_session(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
     let timeout = deps.cfg().await.session_timeout_ms;
+    let missing = |row: &QueuedMessage| row.hold_on_restart && !is_held_for(row, HeldFor::Stop);
     // Again for one that was edited or moved in between.
     for _ in 0..3 {
         let mut rows = list_queued(&deps.iii, session_id, timeout).await?;
-        rows.retain(|row| row.hold_on_restart && !row.held);
+        rows.retain(missing);
         if rows.is_empty() {
             return Ok(());
         }
-        let held = hold(deps, rows).await?;
+        let held = hold(deps, rows, HeldFor::Stop).await?;
         announce(deps, &held).await;
     }
     let mut rows = list_queued(&deps.iii, session_id, timeout).await?;
-    rows.retain(|row| row.hold_on_restart && !row.held);
+    rows.retain(missing);
     if rows.is_empty() {
         return Ok(());
     }
@@ -97,18 +128,30 @@ pub async fn announce(deps: &Deps, rows: &[QueuedMessage]) {
     }
 }
 
-async fn hold(deps: &Deps, rows: Vec<QueuedMessage>) -> Result<Vec<QueuedMessage>, HarnessError> {
+/// Whether `reason` leaves `row` as it is: held already, and not only for a
+/// limit, which a Stop and a restart replace. What the person stopped must not go
+/// on by itself.
+fn is_held_for(row: &QueuedMessage, reason: HeldFor) -> bool {
+    row.held && (reason == HeldFor::Limit || row.held_for != Some(HeldFor::Limit))
+}
+
+/// The one place that holds messages.
+async fn hold(
+    deps: &Deps,
+    rows: Vec<QueuedMessage>,
+    reason: HeldFor,
+) -> Result<Vec<QueuedMessage>, HarnessError> {
     let timeout = deps.cfg().await.session_timeout_ms;
     let mut held = Vec::new();
     for row in rows {
         // Held by a boot that failed after it, or by the last run: told again.
-        if row.held {
+        if is_held_for(&row, reason) {
             held.push(row);
             continue;
         }
         let next = QueuedMessage {
-            hold_on_restart: true,
             held: true,
+            held_for: Some(reason),
             ..row.clone()
         };
         if swap_queued(&deps.iii, &row, Some(&next), timeout).await? {
@@ -136,7 +179,7 @@ pub(crate) fn going_along<'a>(
                 return Vec::new();
             }
         };
-        rows.retain(|row| row.held);
+        rows.retain(|row| Release::Message.takes(row));
         if !rows.is_empty() && crate::ask_store::answers_open_card(deps, session_id, text).await {
             rows.clear();
         }
@@ -151,13 +194,14 @@ pub(crate) fn going_along<'a>(
 pub(crate) fn release<'a>(
     deps: &'a Deps,
     session_id: &'a str,
+    by: Release,
     at: i64,
 ) -> BoxFuture<'a, Result<Vec<QueuedMessage>, HarnessError>> {
     Box::pin(async move {
         let timeout = deps.cfg().await.session_timeout_ms;
         let mut released = Vec::new();
         for row in list_queued(&deps.iii, session_id, timeout).await? {
-            if !row.held {
+            if !by.takes(&row) {
                 continue;
             }
             let next = QueuedMessage {
@@ -201,7 +245,9 @@ pub(crate) fn hold_again<'a>(deps: &'a Deps, released: Vec<QueuedMessage>) -> Bo
             if row.held || !released.iter().any(|r| r.entry_id == row.entry_id) {
                 continue;
             }
-            match hold(deps, vec![row]).await {
+            // Fresh ones are held late, for a Stop that came meanwhile.
+            let reason = row.held_for.unwrap_or(HeldFor::Stop);
+            match hold(deps, vec![row], reason).await {
                 Ok(rows) => announce(deps, &rows).await,
                 Err(error) => tracing::warn!(%error, "could not hold a released message again"),
             }
@@ -233,7 +279,7 @@ pub(crate) fn deliver_first<'a>(
 ) -> BoxFuture<'a, Result<(), HarnessError>> {
     Box::pin(async move {
         drop_delivered(deps, session_id).await?;
-        let released = release(deps, session_id, at).await?;
+        let released = release(deps, session_id, Release::Message, at).await?;
         // The new message is the one that Stop was for.
         if held_by_a_stop(deps, session_id, at).await? {
             return Ok(());
@@ -344,7 +390,9 @@ pub(crate) fn follow<'a>(
         }
         match ext_turn::get_record(deps, session_id).await? {
             Some(record) if record.status != TurnStatus::Failed => {
-                resume_foreign(deps, record, at).await.map(|_| ())
+                resume_foreign(deps, record, Release::Message, at)
+                    .await
+                    .map(|_| ())
             }
             _ => Ok(()),
         }
@@ -372,10 +420,11 @@ async fn held_by_a_stop(deps: &Deps, session_id: &str, at: i64) -> Result<bool, 
 async fn resume_foreign(
     deps: &Deps,
     record: ext_turn::ExtTurnRecord,
+    by: Release,
     at: i64,
 ) -> Result<usize, HarnessError> {
     let session_id = record.session_id.clone();
-    let resumed = ext_turn::resume_locked(deps, record, at).await?;
+    let resumed = ext_turn::resume_locked(deps, record, by, at).await?;
     held_by_a_stop(deps, &session_id, at).await?;
     Ok(resumed)
 }
@@ -401,7 +450,7 @@ pub async fn resume(
         let record = ext_turn::get_record(deps, session_id)
             .await?
             .unwrap_or(record);
-        let resumed = resume_foreign(deps, record, asked_at).await?;
+        let resumed = resume_foreign(deps, record, Release::Resume, asked_at).await?;
         return Ok(ResumeQueuedResponse { resumed });
     }
     let resumed = resume_iii(deps, session_id, asked_at).await?;
@@ -417,7 +466,7 @@ async fn resume_iii(deps: &Deps, session_id: &str, asked_at: i64) -> Result<usiz
         // run. As `try_enqueue` does, look again afterwards: a turn that is
         // not over by then reads the queue once more when it ends.
         let at = deps.cancels.later_than(asked_at, turn.stopped_at);
-        released = release(deps, session_id, at).await?;
+        released = release(deps, session_id, Release::Resume, at).await?;
         if held_by_a_stop(deps, session_id, asked_at).await? {
             return Ok(released.len());
         }
@@ -459,7 +508,7 @@ async fn answer(
     let timeout = cfg.session_timeout_ms;
     let last = last_turn(deps, session_id).await?;
     let at = deps.cancels.later_than(asked_at, last.stopped_at);
-    released.extend(release(deps, session_id, at).await?);
+    released.extend(release(deps, session_id, Release::Resume, at).await?);
     if held_by_a_stop(deps, session_id, asked_at).await? || released.is_empty() || goes_on(&last) {
         return Ok(released.len());
     }

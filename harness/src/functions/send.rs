@@ -1866,6 +1866,7 @@ async fn try_enqueue(
         voice: d.voice.cloned(),
         hold_on_restart: d.hold_on_restart,
         held: arrives_held,
+        held_for: arrives_held.then_some(crate::held_queue::HeldFor::Stop),
         queued_at: AgentMessage::now_ms(),
     };
     let topology = deps.topology.lock().await;
@@ -1883,7 +1884,8 @@ async fn try_enqueue(
     // Before the new one is there, so the turn cannot read that one first.
     let released = match d.releases_held().filter(|_| !arrives_held).map(after_stop) {
         Some(at) if !d.takes_along(deps, session_id).await.is_empty() => {
-            crate::held_queue::release(deps, session_id, at).await?
+            crate::held_queue::release(deps, session_id, crate::held_queue::Release::Message, at)
+                .await?
         }
         _ => Vec::new(),
     };
@@ -4420,6 +4422,7 @@ mod tests {
                 queued_at: 0,
                 hold_on_restart: false,
                 held: false,
+                held_for: None,
             }
         }
         let rows = [row("q_aaa", "e_idem_msg-1"), row("q_bbb", "e_idem_msg-2")];
@@ -4444,6 +4447,7 @@ mod tests {
                 queued_at: at,
                 hold_on_restart: false,
                 held: false,
+                held_for: None,
             }
         }
         let order = |rows: &[crate::state::QueuedMessage]| {
@@ -4489,6 +4493,7 @@ mod tests {
             queued_at: 4242,
             hold_on_restart: false,
             held: false,
+            held_for: None,
         };
         let before = (
             row.id.clone(),
