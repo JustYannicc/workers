@@ -7,6 +7,20 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 ### Added
 
+- **iii's functions as MCP tools** (`chat_tools`, off by default, on Linux). An
+  agent that takes MCP servers over HTTP (v1 `mcpCapabilities.http`, v2
+  `session.mcp.http`), as Codex does, opens each session with the server
+  `iii-chat`: `iii_search`, `iii_describe`, `iii_call` and `iii_result`, tied to
+  its chat, under the chat's function policy and approval gate. The agent gets
+  an address on 127.0.0.1 and no key: the worker lets in only the processes the
+  agent had before it opened its session, and adds the chat's key itself. With
+  the tools, a stop ends the agent's process, and a line in the chat names the
+  background commands that ended with it; the next message starts it again on
+  the same agent session. Such an agent gets a note half as long, which names
+  the tools. One that refuses a session with the server is asked once more
+  without it, and keeps its session. Needs `mcp-server` and `harness` with the
+  chats' endpoint and keys. Without them, or with an agent that takes no HTTP
+  servers, nothing changes, and the log says why.
 - **Files in a reply open on a click.** The note on iii asks for each file a
   reply names as a link to its absolute path, with the line, as
   `[retry.ts:47](/abs/path/retry.ts:47)`. The console opens that without

@@ -6,13 +6,15 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, SystemTime};
 
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::{Map, Value};
 use tokio::task::JoinHandle;
+
+use iii_chat_tools::door::{Door, Listen};
 
 use crate::agent_path::{PathSources, build, read_shell_path, usable_folders};
 use crate::builtin::{Builtin, Found, declared_files, detect, iii_cli_env, merge, missing_adapter};
@@ -89,6 +91,9 @@ pub struct ManagerOptions {
     /// for the agent (`iii/acp/uploads`); `None` is the worker's user's.
     pub uploads_cache: Option<PathBuf>,
     pub sign_in: SignInTimings,
+    /// The listener for iii's tools the worker was started with; `None` is its
+    /// own.
+    pub listen: Mutex<Option<Listen>>,
     /// Run at the start of each detection, on its blocking thread, so a test
     /// can hold a detection the way a dead mount would.
     #[cfg(feature = "test-fixtures")]
@@ -172,6 +177,9 @@ pub struct Manager {
     /// The order of each conversation's `account_in_use` writes.
     pub(crate) in_use: crate::account::InUseOrders,
     pub(crate) names: crate::names::Names,
+    /// Where agents reach iii's tools, once one needed it; `None` inside: there
+    /// is none (`chat_tools.rs`).
+    pub(crate) door: OnceLock<Option<Door>>,
 }
 
 impl Manager {
@@ -200,6 +208,7 @@ impl Manager {
             records: Records::default(),
             in_use: crate::account::InUseOrders::default(),
             names: crate::names::Names::default(),
+            door: OnceLock::new(),
         })
     }
 
@@ -870,6 +879,13 @@ impl Manager {
     pub(crate) fn iii_url(&self) -> Option<String> {
         let on = self.lock().settings.iii_cli;
         self.options.engine_url.clone().filter(|_| on)
+    }
+
+    /// Whether agents get iii's functions as tools: by the setting, and not
+    /// where they get no iii at all.
+    pub(crate) fn gives_tools(&self) -> bool {
+        let settings = &self.lock().settings;
+        settings.chat_tools && settings.iii_cli
     }
 
     /// What an agent's command is looked up on and its `PATH`, unless its

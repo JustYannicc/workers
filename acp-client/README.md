@@ -71,6 +71,7 @@ The worker reads one configuration entry: the name in `III_CONFIG_NAME` (under C
   "idle_timeout_s": 600,
   "turn_idle_timeout_s": 900,
   "iii_cli": true,
+  "chat_tools": false,
   "auto_allow": true,
   "auto_detect": true,
   "login_shell_path": true,
@@ -92,6 +93,7 @@ The key of an agent is its id: it matches `[a-z][a-z0-9-]*`, `acp-<key>` is at m
 | `idle_timeout_s` | Seconds an agent process stays up after a turn before it is stopped. Default 600. |
 | `turn_idle_timeout_s` | Seconds a turn may go without a word from the agent before it fails. Default 900. |
 | `iii_cli` | `true` tells each agent how to call iii functions with the `iii` command line tool and points its shell at this engine; see [iii functions for the agent](#iii-functions-for-the-agent). Default `true`. |
+| `chat_tools` | `true` gives agents iii's functions as MCP tools too, on Linux; see [iii's functions as tools](#iiis-functions-as-tools). Default `false`. Any other value reads as `false`. |
 | `auto_allow` | `true` answers the permission requests agents make Allow, with no card, in every chat where nobody picked a mode; `"edits"` does that only for reads and for file changes inside the chat's folder, and shows the rest on a card; `false` shows each one on a card. See [Allow everything](#allow-everything) and [Allow file changes only](#allow-file-changes-only). Default `true`. Any other value reads as `false`. |
 | `auto_detect` | `true` makes each known agent CLI found on the agent PATH an agent; see [Built-in agents](#built-in-agents). `false` adds none. Default `true`. A value that is not `true` or `false` reads as `false`. |
 | `login_shell_path` | `true` adds the folders your login shell puts on `PATH` to the agent PATH (below); `false` runs no shell. Default `true`. A value that is not `true` or `false` reads as `false`. |
@@ -276,6 +278,26 @@ An agent can call iii functions from its shell with the `iii` command line tool.
 - **`iii` must be on the agent's PATH.** That is the entry's `env.PATH`, else the agent PATH (see [Configuration](#configuration)); relative entries are read from the conversation's folder, where the agent runs. When `iii` is not found there, the agent gets no note, and the worker logs a warning that names the agent; the PATH it searched is in the debug log. `III_URL` is still set.
 - **Turning it off.** `"iii_cli": false` sends no note and sets no `III_URL` (nor the built-in `codex`'s `CODEX_CONFIG`). A change reaches agent processes started after it: a process that is already running keeps its `III_URL` until it stops, and a session that was opened with the note keeps it. Off is not a policy: it only decides what the agent is told and which engine its shell addresses by default.
 
+### iii's functions as tools
+
+With `"chat_tools": true`, on Linux, an agent that takes MCP servers over HTTP (`agentCapabilities.mcpCapabilities.http`, on ACP version 2 `capabilities.session.mcp.http`; Codex does) also gets iii's functions as MCP tools, when the `mcp-server` and `harness` workers offer them to chats ([contract](../tech-specs/2026-12-chat-tools/README.md)). It is off by default. Switching it on means that agents call iii's functions as their chat, and that a stop ends the agent's process (below).
+
+- **The server** is named `iii-chat` and has four tools: `iii_search`, `iii_describe`, `iii_call` and `iii_result`. Their calls pass the chat's function policy and the approval gate, as those of iii's own agent. A call that waits for a person shows its card in the chat. The agent may ask about its MCP tools as well, by its own settings.
+- **The agent gets no key.** `session/new`, `session/resume` and `session/load` name an address of this worker on 127.0.0.1, one for each chat. For each connection the worker looks up which process has the other end. It lets in only the agent's own, adds the chat's key to what it sends and passes it on to `mcp-server`. The key is in the worker's memory only, and the harness gets its SHA-256.
+- **Who gets in.** The processes the agent has once it answered `initialize`, before it opens a session, each known by its number and its start time. What starts later doesn't get in: a server that a project's settings start, a command the agent runs, or a process the agent starts again by itself. An agent in that last case has no tools until its process starts anew.
+- **A stop ends the agent.** Stop has to mean stop: a command or a sub-agent that outlives it would have the tools again in the next turn. The process ends with the stopped turn, and its background commands with it. The next message starts it again on the same agent session. A line in the chat names the background commands that ended, when the agent says which ones run (ACP version 2; version 1 has no word for it). A function that is already running can't be called back.
+- **The port** is one the system chooses. A program that starts the worker can hand it a listening socket on 127.0.0.1 instead, as an open file with its number in `III_CHAT_TOOLS_LISTEN_FD`. Another kind of file is refused, and agents then start without the tools.
+- **What the agent is told.** The note names the tools in place of the shell commands they replace, and is about half as long. The conversation's session id is in it.
+- **Without them** the agent starts as described above, and the log says why in one line: another system than Linux, no endpoint, a harness that takes no key, or an agent that takes no HTTP servers. The worker asks at most 3 s for each of the two. An agent that answers a session with this server with an error is asked once more without it, so that a chat starts and a resumed one keeps its agent session. With `"iii_cli": false` there are no tools either. An engine address that may hold a credential does not turn them off: the agent is not told it, and its note then says nothing about the shell.
+- **Codex** keeps a server named `iii-chat` of your own `config.toml` and leaves this one out.
+- **In the log:** one line when a chat's agent first gets in, and one for a refused connection, at most one a second, with the session id and the reason.
+
+What this doesn't do:
+
+- It keeps the key away from the agent and its commands. It doesn't keep chats apart. Chats that share a home folder can change the settings the next chat's agent loads.
+- Any program of your user can act as the agent where the system lets it look into other processes. Keep `kernel.yama.ptrace_scope` at 1 or higher.
+- The approval gate decides about each call, whoever made it.
+
 Limits:
 
 - **No access policy.** `iii_cli` and `III_URL` decide only what the agent is told and which engine its shell addresses by default. The agent has a shell on this machine: it can pass `--engine` or unset `III_URL`, and without `III_URL` the `iii` tool uses the working directory's compose file, then the default local engine. So an agent can reach any engine this machine can connect to, and call any function there, including the ones that answer a Chat question card. It can also call the sign-in and sign-out functions, which includes typing into a running sign-in and reading its screen, as it can run the agent's own login and logout commands. Whether the agent asks before it runs a command is its own permission mode. An `rbac-proxy` address in `env.III_URL` is a policy only where the agent cannot reach the engine's own listener.
@@ -363,7 +385,7 @@ The `omp` [built-in](#built-in-agents) runs omp (oh-my-pi), which speaks ACP ver
 
 **Mode and thinking.** The chat's Mode option has omp's `default` and `plan`. In `plan`, omp asks on a card whether to "Approve and execute" the finished plan or "Refine plan". Of omp's thinking levels, `auto`, `max` and `persistent` are not offered.
 
-**MCP servers.** The worker passes no MCP servers to an agent, and in a chat omp does not load the ones of its own configuration, but for those its setting `mcp.acpServers` names.
+**MCP servers.** The worker passes an agent no MCP servers but [iii's own](#iiis-functions-as-tools), and in a chat omp does not load the ones of its own configuration, but for those its setting `mcp.acpServers` names.
 
 A message sent while omp works waits for the turn to end. Run live with omp 19.8.7 on Linux, by the worker's functions and with a model server on the computer: the built-in found and `ready`, a turn with a shell command behind its permission card, a question card with a typed answer and one with a picked option, a form with a number, a text, a yes or no and a six-option dropdown answered in one card (after a number that was not one opened it again), a dismissed card that ended the turn as above, a turn stopped while its card was open, a turn of a signed-out omp (it failed with "No model selected"), and a chat that kept its omp session after the worker restarted. The cards were answered by the harness's functions, from the Chat, from a Kanban ticket and from the Control plane. In the mode `plan`, omp wrote a plan and asked for its approval on a card of two options; "Approve and execute" from the Chat took omp back to `default`, where it made the change behind a permission card. The sign-in text, the approvals of a delete and a move, `eval` and sub-agents, and MCP come from omp's source.
 

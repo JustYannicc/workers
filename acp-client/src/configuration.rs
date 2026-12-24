@@ -39,6 +39,7 @@ pub fn entry_schema() -> Value {
             "idle_timeout_s": { "type": "integer" },
             "turn_idle_timeout_s": { "type": "integer" },
             "iii_cli": { "type": "boolean" },
+            "chat_tools": { "type": "boolean" },
             "auto_allow": { "enum": [true, false, "edits"] },
             "protocol_v2": { "type": "boolean" },
             "login_shell_path": { "type": "boolean" },

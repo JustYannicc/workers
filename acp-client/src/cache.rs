@@ -51,6 +51,10 @@ pub struct AgentCaps {
     /// before this reads false.
     #[serde(default)]
     pub delete: bool,
+    /// `session/new`, `load` and `resume` take MCP servers over HTTP; a cache
+    /// stored before this reads false.
+    #[serde(default)]
+    pub mcp_http: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -368,6 +372,8 @@ impl AgentCache {
             ),
             prompt_image: prompt.get("image") == Some(&Value::Bool(true)),
             delete: advertised(session.get("delete").filter(|v| !v.is_null())),
+            mcp_http: field(agent, "mcpCapabilities", "mcp_capabilities")
+                .is_some_and(|mcp| mcp.get("http") == Some(&Value::Bool(true))),
             // `advertised` counts `null` as present, so it is dropped first.
             auth_status: advertised(
                 agent
@@ -400,6 +406,7 @@ impl AgentCache {
             system_prompt: marked("/session/systemPrompt"),
             logout: false,
             delete: marked("/session/delete"),
+            mcp_http: marked("/session/mcp/http"),
         };
     }
 
@@ -812,6 +819,7 @@ mod tests {
                 system_prompt: false,
                 logout: false,
                 delete: false,
+                mcp_http: false,
             }
         );
         assert_eq!(
@@ -852,6 +860,7 @@ mod tests {
                 system_prompt: false,
                 logout: false,
                 delete: true,
+                mcp_http: false,
             }
         );
 
@@ -912,6 +921,7 @@ mod tests {
                 system_prompt: false,
                 logout: false,
                 delete: true,
+                mcp_http: false,
             }
         );
         assert_eq!(cache.auth_methods[0]["methodId"], "chat-gpt");

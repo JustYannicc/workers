@@ -53,6 +53,11 @@
 //!   answer advertises `sessionCapabilities.additionalDirectories`.
 //! - `system_prompt` (default false): the default `initialize` answer
 //!   advertises `sessionCapabilities.systemPrompt`.
+//! - `mcp_http` (default false): the default `initialize` answer says that
+//!   the agent takes MCP servers over HTTP.
+//! - `asks` (default false): once a session is opened with an MCP server, the
+//!   agent and programs it starts ask at that server's address (`ask.rs`), and
+//!   the frame `{"method": "asked", "params": {<who>: <status>}}` is logged.
 //! - `delete` (default false): the default `initialize` answer advertises
 //!   `sessionCapabilities.delete` (v2: `capabilities.session.delete`), and
 //!   `session/delete` is answered `{}`; without it, it is not found.
@@ -132,6 +137,9 @@
 //!   `raw_output: true` its `rawOutput` carries the same base64 too, as an
 //!   Anthropic `image` block.
 
+#[path = "ask.rs"]
+mod ask;
+
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, Write};
 use std::path::Path;
@@ -166,9 +174,14 @@ struct Agent {
     joins: Mutex<HashMap<String, Sender<(Value, Value)>>>,
     /// Steered prompts whose error answer waits for the next prompt: (id, answer).
     held: Mutex<Vec<(Value, Value)>>,
+    /// For `asks`: a program this one started before it read anything.
+    early: Mutex<Option<std::process::Child>>,
 }
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some(ask::ARGUMENT) {
+        return ask::program();
+    }
     let script = match std::env::var("FAKE_ACP_SCRIPT") {
         Ok(path) => {
             let text = std::fs::read_to_string(&path).expect("FAKE_ACP_SCRIPT is readable");
@@ -210,7 +223,11 @@ fn main() {
         messages: AtomicUsize::new(0),
         joins: Mutex::new(HashMap::new()),
         held: Mutex::new(Vec::new()),
+        early: Mutex::new(None),
     });
+    if agent.script["asks"] == json!(true) {
+        *agent.early.lock().unwrap() = Some(ask::start(false));
+    }
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { break };
         let Ok(frame) = serde_json::from_str::<Value>(&line) else {
@@ -398,6 +415,12 @@ impl Agent {
             self.state(&params["sessionId"], json!({"state": "idle"}));
         }
         self.answer(id, &answer);
+        if self.script["asks"] == json!(true)
+            && let Some(url) = params["mcpServers"][0]["url"].as_str()
+        {
+            let early = self.early.lock().unwrap().take();
+            self.log(&json!({"method": "asked", "params": ask::all(url, early)}));
+        }
         let session = match &answer["result"]["sessionId"] {
             Value::Null => &params["sessionId"],
             new => new,
@@ -451,6 +474,9 @@ impl Agent {
                 });
                 if self.script["logout"] == json!(true) {
                     answer["agentCapabilities"]["auth"] = json!({"logout": {}});
+                }
+                if self.script["mcp_http"] == json!(true) {
+                    answer["agentCapabilities"]["mcpCapabilities"] = json!({"http": true});
                 }
                 if let Some(key) = self.script["auth_methods_key"].as_str() {
                     answer[key] = answer
@@ -508,6 +534,9 @@ impl Agent {
         }
         if self.script["delete"] == json!(true) {
             session["delete"] = json!({});
+        }
+        if self.script["mcp_http"] == json!(true) {
+            session["mcp"] = json!({"http": {}});
         }
         let mut auth = json!({});
         if self.script["auth_status"] == json!(true) {
@@ -714,7 +743,9 @@ impl Agent {
     /// A v2 `state_update` of `session`, with no background work.
     fn state(&self, session: &Value, mut state: Value) {
         state["sessionUpdate"] = json!("state_update");
-        state["background"] = json!([]);
+        if state["background"].is_null() {
+            state["background"] = json!([]);
+        }
         self.send_update(session, state);
     }
 

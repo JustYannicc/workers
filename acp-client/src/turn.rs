@@ -9,13 +9,16 @@ use std::pin::{Pin, pin};
 use std::sync::Arc;
 use std::time::Duration;
 
+use iii_chat_tools::door::Place;
 use serde_json::{Value, json};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::time::{Instant, sleep, sleep_until, timeout};
 
 use crate::allow::{self, ChatFolder, Named};
+use crate::background::Background;
 use crate::between::{self, Between, Parked};
 use crate::cache::{AgentCache, OptionKind, ProbeStatus, SelectOption};
+use crate::chat_tools::{self, FILES};
 use crate::config::{AgentEntry, AutoAllow};
 use crate::elicitation::{self, Form, MAX_NOTICE_MESSAGE_CHARS};
 use crate::handoff::{self, Handoff, Omitted, Rendered, range_hint};
@@ -104,7 +107,7 @@ It connects to the engine over the local network: if your shell runs in a sandbo
 - Workers (the programs that provide these functions) are managed by Compose, when the `compose::` functions exist. See what runs: `iii call compose::status`. Add a worker: `iii call compose::add worker=<name>`. Remove one: `iii call compose::remove worker=<name>`. Each of these two answers at once with an `operation_id` and works in the background: read `iii call compose::operation operation_id=<id>` until its `status` is `succeeded`, `failed` or `cancelled`, then confirm with `iii call engine::functions::list worker=<name>`. Restart one worker: `iii call compose::restart container=<name>`.
 - Adding a worker runs new code and removing one takes its functions away: say what you are about to add, remove or restart before you do it. Always name one `container` when you restart, and never restart `acp-client`: a restart of the whole project, `compose::update`, `compose::down` and `compose::stop` can end this conversation, so leave those to the person.
 {hint}Use these only when the person's request is about iii or needs one of its functions.
-In every reply, link each file you name by its absolute path, with the line if you know it, so the person can open it: [retry.ts:47](/abs/path/retry.ts:47), a range as :47-51, a space as %20.{tail}"#
+{FILES}{tail}"#
     )
 }
 
@@ -113,6 +116,8 @@ enum Failure {
     SignIn,
     /// Text a person reads.
     Other(String),
+    /// The agent did not answer in time: text a person reads.
+    Late(String),
     /// Another client has the agent session open: text a person reads.
     InUse(String),
     /// The agent exited or stalled: the reply ends with `message`, the
@@ -210,6 +215,8 @@ struct Turn {
     placed: crate::account::Placed,
     /// Why the turn runs on the built-in account, still to be said (D479).
     fallback_notice: Option<String>,
+    /// What the agent session is opened with: iii's functions as tools.
+    tools: Option<Arc<Place>>,
     /// The failure the turn's report carries, when its words alone don't
     /// say it may be tried again.
     failure: Option<crate::report::Failure>,
@@ -271,6 +278,7 @@ pub(crate) async fn run(
         said_before_prompt: 0,
         placed: Default::default(),
         fallback_notice: None,
+        tools: None,
         failure: None,
         manager,
         entry,
@@ -303,6 +311,21 @@ pub(crate) async fn run(
             .await;
         turn.write(writes).await;
         live.subagents.settled();
+    }
+    // Stop means stop: whatever outlives it in the agent, such as a command or
+    // a sub-agent in the background, would have iii's tools again in the next
+    // turn. The next message starts the agent anew and goes on with the
+    // conversation.
+    if (turn.cancelling || matches!(result, Ok(StopReason::Aborted)))
+        && live.as_ref().is_some_and(|live| live.tools.is_some())
+    {
+        let ended = live.as_ref().and_then(|live| live.background.ended());
+        turn.stop_live(&mut live).await;
+        if let Some(message) = ended {
+            let data = json!({"reason": "background_ended", "message": message, "tone": "info"});
+            let writes = turn.mapper.notice("background_ended", data);
+            turn.write(writes).await;
+        }
     }
     let report = turn.end(result).await;
     // Written before the report: once the harness has it, the next turn may
@@ -368,6 +391,12 @@ impl Turn {
         let live = match slot {
             Some(kept) => {
                 self.sign_ins = kept.sign_ins;
+                match &kept.tools {
+                    Some(tools) if self.manager.gives_tools() => tools.begin(),
+                    // Switched off since it started.
+                    Some(tools) => tools.end(),
+                    None => {}
+                }
                 kept
             }
             None => match self.start(&cwd, events).await? {
@@ -590,6 +619,7 @@ impl Turn {
                 opened = self.open(&process, &mut inbound, cwd, offer) => opened,
                 Some(event) = next_stop(events) => {
                     self.note(&event);
+                    self.tools = None;
                     process.stop(self.timings().stop_grace).await;
                     return match event {
                         TurnEvent::Remove(why) => Err(Failure::Other(why)),
@@ -617,7 +647,9 @@ impl Turn {
                 // Asked only when a note could go out: a missing `iii` warns.
                 let iii_ok = wants_note
                     && (self.row.note_in_system
+                        || self.tools.is_some()
                         || engine_url.is_some() && self.iii_on_path(agent_path.as_deref(), cwd));
+                let shell = wants_note && self.tools.is_some() && self.iii_reaches(cwd);
                 let note_in_system = self.row.note_in_system;
                 let iii_note = self.row.context_owed && iii_ok;
                 // An adopted session never got the note: its first prompt from here carries it.
@@ -650,6 +682,9 @@ impl Turn {
                     note_in_system,
                     note_owed,
                     iii_note,
+                    tools: self.tools.clone(),
+                    shell,
+                    background: Background::default(),
                     subagents,
                     between,
                     named: Named::default(),
@@ -669,8 +704,17 @@ impl Turn {
         self.manager.iii_url().is_some() && self.iii_on_path(path.as_deref(), cwd)
     }
 
-    async fn system_note(&self) -> Value {
-        iii_cli_system_prompt(self.turn_idle().await)
+    async fn system_note(&self, cwd: &str) -> Value {
+        let turn_idle = self.turn_idle().await;
+        match self.tools {
+            Some(_) => chat_tools::Note {
+                session_id: &self.req.session_id,
+                turn_idle,
+                shell: self.iii_reaches(cwd),
+            }
+            .system_prompt(),
+            None => iii_cli_system_prompt(turn_idle),
+        }
     }
 
     /// How long a silent agent keeps its turn: read once, so what the agent
@@ -692,7 +736,7 @@ impl Turn {
             Ok(()) => true,
             Err(path) => {
                 // The PATH only at debug: it can be long and name private folders.
-                tracing::warn!(agent = %entry.key, "iii is not on the agent's PATH, so the agent is not told how to call iii functions");
+                tracing::warn!(agent = %entry.key, "iii is not on the agent's PATH, so the agent is not told how to call iii functions from its shell");
                 tracing::debug!(agent = %entry.key, %path, "the PATH iii was looked up on");
                 false
             }
@@ -725,6 +769,7 @@ impl Turn {
                 }
             })
             .await;
+        self.offer_tools(process, &values).await;
         let reopened = match self.row.acp_session_id.clone() {
             None => None,
             // Never offered to an agent started another way.
@@ -784,13 +829,8 @@ impl Turn {
         let (id, new) = match reopened {
             Some(id) => (id, None),
             None => {
-                let mut params = json!({"cwd": cwd, "mcpServers": []});
-                self.allow_uploads(&values, &mut params);
-                note_in_system = values.caps.system_prompt && self.iii_reaches(cwd);
-                if note_in_system {
-                    params["systemPrompt"] = self.system_note().await;
-                }
-                let session = self.call(process, "session/new", params).await?;
+                let (session, in_system) = self.new_session(process, &values, cwd).await?;
+                note_in_system = in_system;
                 let Some(id) = session.get("sessionId").and_then(Value::as_str) else {
                     return Err(Failure::Other(
                         "The agent opened a session without an id.".into(),
@@ -837,6 +877,49 @@ impl Turn {
         Ok((id, values, new.is_some()))
     }
 
+    /// iii's functions as tools for the agent session about to open, where there
+    /// are any.
+    async fn offer_tools(&mut self, process: &AgentProcess, values: &AgentCache) {
+        let (key, id) = (&self.entry.key, &self.req.session_id);
+        self.tools = chat_tools::offer(&self.manager, key, id, process, &values.caps).await;
+    }
+
+    /// The MCP servers the agent session is opened with.
+    fn mcp_servers(&self) -> Value {
+        self.tools.iter().map(chat_tools::server).collect()
+    }
+
+    /// `session/new`, and whether the note is in its system prompt.
+    async fn new_session(
+        &mut self,
+        process: &AgentProcess,
+        values: &AgentCache,
+        cwd: &str,
+    ) -> Result<(Value, bool), Failure> {
+        loop {
+            let mut params = json!({"cwd": cwd, "mcpServers": self.mcp_servers()});
+            self.allow_uploads(values, &mut params);
+            let note_in_system =
+                values.caps.system_prompt && (self.tools.is_some() || self.iii_reaches(cwd));
+            if note_in_system {
+                params["systemPrompt"] = self.system_note(cwd).await;
+            }
+            match self.call(process, "session/new", params).await {
+                Err(Failure::Other(error)) if self.tools.is_some() && !process.rpc.is_closed() => {
+                    self.without_tools("session/new", &error);
+                }
+                answer => return answer.map(|session| (session, note_in_system)),
+            }
+        }
+    }
+
+    /// The agent refused `method`, maybe for iii's server: it is asked once
+    /// more without. Only after an answer: one that is slow may still be at it.
+    fn without_tools(&mut self, method: &str, error: &str) {
+        tracing::warn!(session_id = %self.req.session_id, %method, %error, "the agent did not open its session with iii's tools; trying once more without them");
+        self.tools = None;
+    }
+
     /// Names the folder of the person's attached files in `params` as one
     /// the agent may read without asking (`additionalDirectories`), when the
     /// agent takes that field and the folder can be used. It is the whole
@@ -873,31 +956,43 @@ impl Turn {
             (false, false) => None,
         };
         if let Some(method) = method {
-            let mut params = wire::reopen_params(process.rpc.wire(), &id, cwd, false);
-            self.allow_uploads(values, &mut params);
-            if self.row.note_in_system
-                && values.caps.system_prompt
-                && self.manager.iii_url().is_some()
-            {
-                params["systemPrompt"] = self.system_note().await;
+            let tools = self.tools.clone();
+            loop {
+                let mut params = wire::reopen_params(process.rpc.wire(), &id, cwd, false);
+                params["mcpServers"] = self.mcp_servers();
+                self.allow_uploads(values, &mut params);
+                if self.row.note_in_system
+                    && values.caps.system_prompt
+                    && (self.tools.is_some() || self.manager.iii_url().is_some())
+                {
+                    params["systemPrompt"] = self.system_note(cwd).await;
+                }
+                match self
+                    .replay(process, inbound, values, method, &id, params)
+                    .await
+                {
+                    Ok(result) => {
+                        values.absorb_session(&result);
+                        return Ok(Some(id));
+                    }
+                    // The agent exited: the session it may still remember is kept.
+                    Err(failure) if process.rpc.is_closed() => return Err(failure),
+                    Err(
+                        failure @ (Failure::SignIn | Failure::InUse(_) | Failure::Agent { .. }),
+                    ) => {
+                        return Err(failure);
+                    }
+                    Err(Failure::Other(error)) if self.tools.is_some() => {
+                        self.without_tools(method, &error);
+                    }
+                    Err(Failure::Other(error) | Failure::Late(error)) => {
+                        tracing::warn!(session_id = %self.req.session_id, %method, %error, "the agent could not reopen its session");
+                        break;
+                    }
+                }
             }
-            match self
-                .replay(process, inbound, values, method, &id, params)
-                .await
-            {
-                Ok(result) => {
-                    values.absorb_session(&result);
-                    return Ok(Some(id));
-                }
-                // The agent exited: the session it may still remember is kept.
-                Err(failure) if process.rpc.is_closed() => return Err(failure),
-                Err(failure @ (Failure::SignIn | Failure::InUse(_) | Failure::Agent { .. })) => {
-                    return Err(failure);
-                }
-                Err(Failure::Other(error)) => {
-                    tracing::warn!(session_id = %self.req.session_id, %method, %error, "the agent could not reopen its session");
-                }
-            }
+            // It was not for iii's server: the new session gets it.
+            self.tools = tools;
         }
         let name = &self.entry.name;
         self.no_resume(
@@ -920,7 +1015,8 @@ impl Turn {
         params: Value,
     ) -> Result<Value, Failure> {
         let limit = self.timings().resume;
-        let request = process.rpc.request_fenced(method, params);
+        // Only this request's own fence: that of an earlier one may come late.
+        let (own, request) = process.rpc.send_fenced(method, params);
         let mut answer = pin!(timeout(limit, request));
         // What comes after the answer's fence is live: an agent reports its
         // sub-agents' states again once the session is back.
@@ -928,7 +1024,7 @@ impl Turn {
         let answer = loop {
             tokio::select! {
                 Some(message) = inbound.recv(), if !fenced => match message {
-                    Inbound::Fence(_) => fenced = true,
+                    Inbound::Fence(fence) if fence == own => fenced = true,
                     message => if let Some(n) = replayed(&process.rpc, values, id, message) {
                         self.write_replayed(&n).await;
                     },
@@ -940,7 +1036,7 @@ impl Turn {
         if !fenced && matches!(answer, Ok(Ok(_) | Err(RpcError::Remote { .. }))) {
             while let Ok(message) = inbound.try_recv() {
                 match message {
-                    Inbound::Fence(_) => break,
+                    Inbound::Fence(fence) if fence == own => break,
                     message => {
                         if let Some(n) = replayed(&process.rpc, values, id, message) {
                             self.write_replayed(&n).await;
@@ -1363,14 +1459,26 @@ impl Turn {
         if let Some(r) = &earlier {
             prompt.insert(0, json!({"type": "text", "text": r.text}));
         }
+        let tools_note = chat_tools::Note {
+            session_id: &live.session_id,
+            turn_idle,
+            shell: live.shell,
+        };
         // The agent reads a first text block that starts with `/` as a slash
         // command; a note in front would make it plain text.
         let note = match &earlier {
             // The system prompt's note does not name what was left out.
             Some(r) if live.iii_note && (!live.note_in_system || r.omitted.is_some()) => {
-                Some(iii_cli_note_before_context(turn_idle, r.omitted.as_ref()))
+                let omitted = r.omitted.as_ref();
+                Some(match live.tools {
+                    Some(_) => tools_note.before_context(omitted),
+                    None => iii_cli_note_before_context(turn_idle, omitted),
+                })
             }
-            _ if live.note_owed && !slash => Some(iii_cli_note(turn_idle)),
+            _ if live.note_owed && !slash => Some(match live.tools {
+                Some(_) => tools_note.first(),
+                None => iii_cli_note(turn_idle),
+            }),
             _ => None,
         };
         if let Some(note) = note {
@@ -1447,6 +1555,9 @@ impl Turn {
                             }
                         }
                         Inbound::State { session_id, state } => {
+                            if session_id == live.acp_session_id {
+                                live.background.state(&state);
+                            }
                             tracker.state(&session_id, &state).map(|end| v2_end(end, failed.take()))
                         }
                         message => {
@@ -1531,6 +1642,9 @@ impl Turn {
                     event => {
                         self.note(&event);
                         self.cancelling = true;
+                        if let Some(tools) = &live.tools {
+                            tools.end();
+                        }
                         if kill_at.is_none() {
                             let params = json!({"sessionId": live.acp_session_id});
                             let _ = rpc.notify("session/cancel", params);
@@ -1796,6 +1910,7 @@ impl Turn {
             | Inbound::ReplayComplete { .. } => return None,
         };
         live.named.note(session.as_deref(), &update);
+        live.background.note(&update);
         let turn = Some(self.req.turn_id.as_str());
         if session.as_deref() != Some(live.acp_session_id.as_str()) {
             live.subagents
@@ -2236,7 +2351,7 @@ impl Turn {
                 let kind = Some(ErrorKind::AuthRequired);
                 (End::Error(text.clone()), Failed, Some(text), kind)
             }
-            Err(Failure::Other(text) | Failure::InUse(text)) => {
+            Err(Failure::Other(text) | Failure::Late(text) | Failure::InUse(text)) => {
                 (End::Error(text.clone()), Failed, Some(text), None)
             }
             Err(Failure::Agent {
@@ -2401,7 +2516,7 @@ fn replayed(
 }
 
 fn too_late(method: &str, limit: Duration) -> Failure {
-    Failure::Other(format!(
+    Failure::Late(format!(
         "The agent did not answer {method} within {} s.",
         limit.as_secs_f32()
     ))

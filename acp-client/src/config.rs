@@ -119,6 +119,8 @@ pub struct Settings {
     pub turn_idle_timeout: Duration,
     /// Agents get `III_URL` and a note on how to call iii functions with `iii call`.
     pub iii_cli: bool,
+    /// Agents get iii's functions as MCP tools. Off unless `true`.
+    pub chat_tools: bool,
     /// What a permission request gets with no card.
     pub auto_allow: AutoAllow,
     /// The agent PATH gets the folders the person's login shell adds.
@@ -180,6 +182,17 @@ pub fn parse(raw: &RawConfig) -> Settings {
             true
         }
     };
+    let chat_tools = match present(&raw.0, "chat_tools") {
+        None => false,
+        Some(Value::Bool(on)) => *on,
+        Some(_) => {
+            issues.push(issue(
+                "chat_tools",
+                "Give agents iii's functions as tools must be true or false.",
+            ));
+            false
+        }
+    };
     // A mistyped value must not allow anything, so only absence reads as on.
     let auto_allow = match present(&raw.0, "auto_allow") {
         None | Some(Value::Bool(true)) => AutoAllow::All,
@@ -233,6 +246,7 @@ pub fn parse(raw: &RawConfig) -> Settings {
         idle_timeout,
         turn_idle_timeout,
         iii_cli,
+        chat_tools,
         auto_allow,
         login_shell_path,
         auto_detect,
@@ -752,6 +766,24 @@ mod tests {
         let on = settings(json!({"iii_cli": true, "agents": {"k": agent}}));
         let off = settings(json!({"iii_cli": false, "agents": {"k": agent}}));
         assert_eq!(on.agents["k"].fingerprint(), off.agents["k"].fingerprint());
+    }
+
+    #[test]
+    fn chat_tools_is_off_unless_it_is_true() {
+        for off in [
+            json!({}),
+            json!({"chat_tools": null}),
+            json!({"chat_tools": false}),
+        ] {
+            let s = settings(off);
+            assert_eq!((s.chat_tools, s.issues), (false, vec![]));
+        }
+        assert!(settings(json!({"chat_tools": true})).chat_tools);
+        for bad in [json!("true"), json!(1), json!([])] {
+            let s = settings(json!({ "chat_tools": bad }));
+            assert!(!s.chat_tools, "{bad}");
+            assert_eq!(s.issues.len(), 1, "{bad}");
+        }
     }
 
     #[test]

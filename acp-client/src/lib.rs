@@ -1,9 +1,11 @@
 pub mod account;
 pub mod agent_path;
 mod allow;
+mod background;
 mod between;
 pub mod builtin;
 pub mod cache;
+pub mod chat_tools;
 pub mod config;
 pub mod configuration;
 pub mod describe;

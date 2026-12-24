@@ -13,6 +13,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
+use iii_chat_tools::door::Place;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -22,6 +23,7 @@ use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::timeout;
 
 use crate::allow::{ChatFolder, Named};
+use crate::background::Background;
 use crate::between::{Between, Parked};
 use crate::cache::AgentCache;
 use crate::config::HARNESS_PREFIX;
@@ -446,6 +448,12 @@ pub(crate) struct Live {
     /// The note's conditions held when the process started: a prompt that
     /// carries the earlier messages carries the note too.
     pub(crate) iii_note: bool,
+    /// The agent session has iii's functions as tools.
+    pub(crate) tools: Option<Arc<Place>>,
+    /// With the tools: the agent's shell reaches this engine with `iii` too.
+    pub(crate) shell: bool,
+    /// The commands the agent runs in the background, as it says.
+    pub(crate) background: Background,
     /// The agent's own sub-agents.
     pub(crate) subagents: Subagents,
     /// What the agent says with no prompt open.

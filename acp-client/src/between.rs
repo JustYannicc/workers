@@ -354,12 +354,18 @@ pub(crate) async fn handle(
                 .unwrap_or_default(),
         ),
         // No card is open between turns, so a withdrawn request finds none.
-        Inbound::Notification { .. }
-        | Inbound::Fence(_)
-        | Inbound::State { .. }
-        | Inbound::ReplayComplete { .. } => return,
+        Inbound::State { session_id, state } => {
+            if session_id == live.acp_session_id {
+                live.background.state(&state);
+            }
+            return;
+        }
+        Inbound::Notification { .. } | Inbound::Fence(_) | Inbound::ReplayComplete { .. } => {
+            return;
+        }
     };
     live.named.note(session.as_deref(), &update);
+    live.background.note(&update);
     if session.as_deref() != Some(live.acp_session_id.as_str()) {
         live.subagents
             .child(session.as_deref(), &update, None)

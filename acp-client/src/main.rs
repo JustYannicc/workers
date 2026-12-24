@@ -1,11 +1,12 @@
 use std::pin::pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use acp_client::agent_path::PathSources;
 use acp_client::host::{EngineHost, claim_private_scope};
 use acp_client::manager::{Manager, ManagerOptions};
 use acp_client::{configuration, functions};
 use clap::Parser;
+use iii_chat_tools::door::Listen;
 use iii_sdk::runtime::WorkerMetadata;
 use iii_sdk::{IIIClient, InitOptions, register_worker};
 use tracing_subscriber::EnvFilter;
@@ -22,6 +23,8 @@ struct Cli {
 }
 
 fn main() -> anyhow::Result<()> {
+    // SAFETY: no other thread runs yet.
+    let listen = unsafe { Listen::from_environment() };
     let cli = Cli::parse();
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -31,10 +34,10 @@ fn main() -> anyhow::Result<()> {
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?
-        .block_on(run(cli))
+        .block_on(run(cli, listen))
 }
 
-async fn run(cli: Cli) -> anyhow::Result<()> {
+async fn run(cli: Cli, listen: Listen) -> anyhow::Result<()> {
     // Installed before boot, so a signal during boot shuts down instead of
     // waiting for boot to end.
     let mut shutdown = pin!(shutdown_signal()?);
@@ -59,13 +62,14 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     if engine_url.is_none() {
         // The URL itself stays out of the log: its secret part is why.
         tracing::warn!(
-            "the engine URL has a user name, a password, a path, a query string or a fragment, or is not a URL; agents get no III_URL and no note on calling iii functions"
+            "the engine URL has a user name, a password, a path, a query string or a fragment, or is not a URL; agents get no III_URL and are not told to call iii functions from their shell"
         );
     }
     let options = ManagerOptions {
         engine_url,
         paths: PathSources::from_env(),
         builtins: acp_client::builtin::BUILTINS,
+        listen: Mutex::new(Some(listen)),
         ..ManagerOptions::default()
     };
     let host = EngineHost::new(iii.clone());
