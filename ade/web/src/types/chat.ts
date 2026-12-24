@@ -1,3 +1,4 @@
+import type { ProviderOptionDescriptor } from '@/components/chat/model-picker/lib/types'
 import type { SystemPromptState } from '@/components/chat/system-prompt-selection'
 import type { CompactionFacts } from '@/lib/autocompact'
 import type { MemoryNote } from '@/lib/memory-note'
@@ -31,6 +32,13 @@ export interface ModelOption {
    * and the picker shows no Speed choice.
    */
   speeds?: SpeedOption[]
+  /**
+   * Everything that can be chosen for the model, as one list. Absent from a
+   * router or worker that only sends the fields above.
+   */
+  optionDescriptors?: ReadonlyArray<ProviderOptionDescriptor>
+  /** A model its provider keeps for those who still use it: folded away. */
+  older?: boolean
 }
 
 /** One speed tier a model advertises (`router::models::list` `speeds`). */

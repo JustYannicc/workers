@@ -1,6 +1,8 @@
+import type { ProviderOptionDescriptor } from '@/components/chat/model-picker/lib/types'
 import { makeCatalogModelKey } from '@/lib/catalog-model-key'
 import { getIiiClient } from '@/lib/iii-client'
 import { subscribeObserved } from '@/lib/observe-events'
+import { parseOptionDescriptors } from '@/lib/option-descriptors'
 import type {
   ModelOption,
   ReasoningEffortOption,
@@ -19,6 +21,9 @@ export interface CatalogModelRow {
   reasoning_efforts?: ReasoningEffortOption[]
   supports_thinking_off?: boolean
   speeds?: SpeedOption[]
+  option_descriptors?: ProviderOptionDescriptor[]
+  /** The provider keeps it for those who still use it; absent means current. */
+  legacy?: boolean
 }
 
 /** `speeds` rows other than `standard` (always implied), deduplicated. */
@@ -100,6 +105,7 @@ export function parseModelRows(rows: unknown): CatalogModelRow[] {
         : undefined
     const reasoning_efforts = parseReasoningEfforts(o.reasoning_efforts)
     const speeds = parseSpeeds(o.speeds)
+    const option_descriptors = parseOptionDescriptors(o.option_descriptors)
     if (!id || !provider) continue
     out.push({
       id,
@@ -111,6 +117,8 @@ export function parseModelRows(rows: unknown): CatalogModelRow[] {
       supports_thinking_off,
       reasoning_efforts,
       speeds,
+      ...(option_descriptors ? { option_descriptors } : {}),
+      ...(o.legacy === true ? { legacy: true } : {}),
     })
   }
   return out
@@ -171,6 +179,10 @@ export function catalogRowsToModelOptions(
     supportsThinkingOff: m.supports_thinking_off,
     reasoningEfforts: m.reasoning_efforts,
     speeds: m.speeds,
+    ...(m.option_descriptors
+      ? { optionDescriptors: m.option_descriptors }
+      : {}),
+    ...(m.legacy ? { older: true } : {}),
   }))
 }
 
