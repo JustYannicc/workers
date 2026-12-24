@@ -49,7 +49,10 @@ export interface ProjectScript {
   wait?: boolean
   /** A person said yes to this command: the harness's word, never sent. */
   confirmed?: boolean
-  /** What the dialog doesn't show (`icon`, `on_done`, later ones) is kept. */
+  /** Runs in a chat's worktree when the chat is archived; one script at most.
+      The harness runs it. */
+  on_done?: boolean
+  /** What the dialog doesn't show (`icon`, later ones) is kept. */
   [field: string]: unknown
 }
 
@@ -165,6 +168,19 @@ export function withSetupScript(
     if (script.id !== id && !script.on_worktree_create) return script
     const { on_worktree_create: _run, wait: _wait, ...rest } = script
     return rest as ProjectScript
+  })
+}
+
+/** Run `id` when a chat is archived, in place of the one that did, or no longer. */
+export function withDoneScript(
+  scripts: readonly ProjectScript[],
+  id: string,
+  on: boolean,
+): ProjectScript[] {
+  return scripts.map((script) => {
+    if (script.id === id && on) return { ...script, on_done: true }
+    const { on_done: _run, ...rest } = script
+    return script.on_done ? (rest as ProjectScript) : script
   })
 }
 

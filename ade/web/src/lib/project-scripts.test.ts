@@ -22,6 +22,7 @@ import {
   projectScriptsError,
   sentProjectScripts,
   typedScripts,
+  withDoneScript,
   withSetupScript,
   worktreeScriptPlace,
 } from './project-scripts'
@@ -63,6 +64,17 @@ it('has one script for new worktrees, and keeps what it does not know', () => {
     { ...check, on_worktree_create: true },
   ])
   expect(withSetupScript(moved, 'check', false)[1]).toEqual(check)
+})
+
+it('has one script for archived chats, beside the one for new worktrees', () => {
+  const list = withDoneScript(
+    [{ ...setup, on_done: true }, check],
+    check.id,
+    true,
+  )
+  expect(list).toEqual([setup, { ...check, on_done: true }])
+  const { on_done: _, ...rest } = check as Record<string, unknown>
+  expect(withDoneScript(list, check.id, false)).toEqual([setup, rest])
 })
 
 it('sends trimmed scripts, leaves out empty rows and names a half one', () => {
