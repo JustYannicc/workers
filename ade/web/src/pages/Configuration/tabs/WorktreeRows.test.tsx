@@ -25,6 +25,24 @@ vi.mock('@/lib/iii-client', () => ({
   }),
 }))
 
+const select = vi.hoisted(() => ({
+  shown: null as null | {
+    value: string
+    items: { value: string; label: string }[]
+    onValueChange: (value: string) => void
+  },
+}))
+vi.mock('@/components/shadcn/select', () => ({
+  Select: (props: NonNullable<typeof select.shown>) => {
+    select.shown = props
+    return null
+  },
+  SelectTrigger: () => null,
+  SelectValue: () => null,
+  SelectContent: () => null,
+  SelectItem: () => null,
+}))
+
 import { WorktreeRows } from './WorktreeRows'
 
 let root: Root
@@ -41,8 +59,9 @@ const REMOTE = 'Start worktrees from the remote'
 
 beforeEach(async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
-  setChatCapabilitiesForTests({ chatSettings: true })
+  setChatCapabilitiesForTests({ chatSettings: true, worktreeSweep: true })
   engine.set.mockReset()
+  select.shown = null
   host = document.createElement('div')
   document.body.append(host)
   root = createRoot(host)
@@ -87,4 +106,40 @@ it('goes back and says why when it was not saved', async () => {
   expect(host.querySelector('[role="alert"]')?.textContent).toBe(
     'Not saved: read only',
   )
+})
+
+it('offers the clean-up only where both workers have it, and saves the days', async () => {
+  await act(async () => seed({ new_chats: false, from_remote: true }))
+  expect(select.shown).toBeNull()
+  const seeded = { new_chats: false, from_remote: true, tidy_after_days: 5 }
+  setChatCapabilitiesForTests({ chatSettings: true })
+  await act(async () => seed(seeded))
+  expect(select.shown).toBeNull()
+  await act(async () =>
+    setChatCapabilitiesForTests({ chatSettings: true, worktreeSweep: true }),
+  )
+  expect(select.shown?.value).toBe('5')
+  expect(select.shown?.items.map((item) => item.label)).toEqual([
+    'Never',
+    'After 5 days',
+    'After 7 days',
+    'After 14 days',
+    'After 30 days',
+    'After 90 days',
+  ])
+  engine.set.mockImplementation(async (patch) => ({
+    settings: {
+      worktrees: { ...seeded, ...(patch as { worktrees: object }).worktrees },
+    },
+  }))
+  await act(async () => select.shown?.onValueChange('30'))
+  expect(engine.set).toHaveBeenLastCalledWith({
+    worktrees: { tidy_after_days: 30 },
+  })
+  expect(select.shown?.value).toBe('30')
+  await act(async () => select.shown?.onValueChange('never'))
+  expect(engine.set).toHaveBeenLastCalledWith({
+    worktrees: { tidy_after_days: null },
+  })
+  expect(select.shown?.value).toBe('never')
 })

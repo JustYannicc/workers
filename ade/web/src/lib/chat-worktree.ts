@@ -18,6 +18,9 @@ export const WORKTREE_CREATE_FUNCTION_ID = 'shell::worktree::create'
 export interface GlobalWorktrees {
   newChats: boolean
   fromRemote: boolean
+  /** Unused worktrees go after so many days; null never, absent on a harness
+      that does not tidy up. */
+  tidyAfterDays?: number | null
 }
 
 export type WorktreeMode = 'inherit' | 'on' | 'off'
@@ -45,6 +48,14 @@ export function parseGlobalWorktrees(
   return {
     newChats: raw.new_chats === true,
     fromRemote: raw.from_remote !== false,
+    ...('tidy_after_days' in raw
+      ? {
+          tidyAfterDays:
+            typeof raw.tidy_after_days === 'number'
+              ? raw.tidy_after_days
+              : null,
+        }
+      : {}),
   }
 }
 
