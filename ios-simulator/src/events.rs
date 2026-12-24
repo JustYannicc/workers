@@ -86,7 +86,8 @@ pub struct DeviceChangedEvent {
     pub state: String,
     /// The state before this change; empty when the simulator is new.
     pub previous_state: String,
-    /// `added`, `removed` or `updated`.
+    /// `added`, `removed`, `updated`, or `control`: a person took control of
+    /// it or gave it back.
     pub change: String,
     /// False when the boot came from a surface already showing the
     /// simulator (the console page), so live previews skip it.
@@ -129,6 +130,8 @@ pub struct ActivityEvent {
     pub udid: String,
     /// The function that drove it; `ios-simulator::open` asks to be shown.
     pub function: String,
+    /// An agent's chat did it, not a person or a script.
+    pub by_a_chat: bool,
     pub timestamp: i64,
 }
 

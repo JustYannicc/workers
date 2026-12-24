@@ -109,6 +109,42 @@ fn key(usage: u32, phase: &str) -> Value {
     json!({ "op": "key", "usage": usage, "phase": phase })
 }
 
+/// What is down on one simulator: a touch, buttons, keys. Whoever is cut off in
+/// the middle can't lift them any more, so somebody else has to.
+#[derive(Default)]
+pub struct Pressed(Vec<(String, Value)>);
+
+impl Pressed {
+    /// Follow a command on its way to the simulator.
+    pub fn note(&mut self, cmd: &Value) {
+        let what = match cmd["op"].as_str() {
+            Some("touch") => "touch".to_string(),
+            Some("button") => format!("button {}", cmd["button"]),
+            Some("key") => format!("key {}", cmd["usage"]),
+            _ => return,
+        };
+        let known = self.0.iter().position(|(w, _)| *w == what);
+        match (cmd["phase"].as_str(), known) {
+            (Some("up"), Some(i)) => {
+                self.0.remove(i);
+            }
+            // A finger is lifted where it is, not where it came down.
+            (Some("down" | "move"), Some(i)) => self.0[i].1 = cmd.clone(),
+            (Some("down"), None) => self.0.push((what, cmd.clone())),
+            _ => {}
+        }
+    }
+
+    /// The commands that lift everything, the last pressed first.
+    pub fn let_go(&mut self) -> Vec<Value> {
+        let lift = |(_, mut cmd): (String, Value)| {
+            cmd["phase"] = json!("up");
+            cmd
+        };
+        self.0.drain(..).rev().map(lift).collect()
+    }
+}
+
 /// One step of a composed gesture: a bridge command, then a pause.
 pub type Step = (Value, u64);
 
@@ -173,6 +209,28 @@ pub fn pinch(center: (f64, f64), from: f64, to: f64, duration_ms: u64) -> Vec<St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_is_down_is_lifted_where_it_is() {
+        let mut pressed = Pressed::default();
+        for cmd in [
+            key(SHIFT, "down"),
+            key(4, "down"),
+            key(4, "up"),
+            touch("down", 1.0, 1.0, None),
+            touch("move", 5.0, 9.0, None),
+        ] {
+            pressed.note(&cmd);
+        }
+        assert_eq!(
+            pressed.let_go(),
+            [touch("up", 5.0, 9.0, None), key(SHIFT, "up")]
+        );
+        assert!(pressed.let_go().is_empty());
+        // The rest of a drag that was cut off presses nothing.
+        pressed.note(&touch("move", 6.0, 9.0, None));
+        assert!(pressed.let_go().is_empty());
+    }
 
     #[test]
     fn letters_digits_and_symbols_map_to_us_usages() {

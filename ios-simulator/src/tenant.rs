@@ -80,6 +80,11 @@ pub fn known(cfg: &WorkerConfig) -> Vec<String> {
 }
 
 impl Tenant {
+    /// How this tenant's simulator is known in maps shared by all tenants.
+    pub fn key(&self, udid: &str) -> String {
+        format!("{}/{udid}", self.name)
+    }
+
     pub fn media_dir(&self, udid: &str) -> PathBuf {
         self.root.join("media").join(udid)
     }

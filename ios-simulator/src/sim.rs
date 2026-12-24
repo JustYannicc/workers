@@ -28,6 +28,7 @@ use tokio::sync::{Mutex, Notify};
 
 use crate::bridge::{Bridge, Bridges, now_ms};
 use crate::config::SharedConfig;
+use crate::control::{Act, Asked, Controls, called_by_a_chat};
 use crate::events::{ActivityEvent, DeviceChangedEvent, Events, MediaChangedEvent};
 use crate::input;
 use crate::simctl::{Device, Runtime, is_udid};
@@ -42,6 +43,18 @@ struct Recording {
     name: String,
     path: PathBuf,
     started_ms: i64,
+    /// An agent's chat started it: it ends when a person takes control.
+    by_a_chat: bool,
+}
+
+impl Recording {
+    /// SIGINT is simctl's "stop and finalize the movie".
+    fn interrupt(&self) {
+        if let Some(pid) = self.child.id() {
+            // SAFETY: plain kill(2) on our own child's pid.
+            unsafe { libc::kill(pid as i32, libc::SIGINT) };
+        }
+    }
 }
 
 #[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
@@ -64,6 +77,7 @@ pub struct Sim {
     device_locks: StdMutex<HashMap<String, Arc<Mutex<()>>>>,
     admission: Mutex<()>,
     recordings: Mutex<HashMap<String, Recording>>,
+    pub controls: Arc<Controls>,
     /// Last observed devices per tenant, for change detection. `None` until
     /// the first poll, which only records the baseline: a worker restart must
     /// not announce every simulator as new.
@@ -88,6 +102,7 @@ impl Sim {
             device_locks: StdMutex::new(HashMap::new()),
             admission: Mutex::new(()),
             recordings: Mutex::new(HashMap::new()),
+            controls: Arc::default(),
             seen: Mutex::new(None),
             quiet_boots: StdMutex::new(HashSet::new()),
             poke: Notify::new(),
@@ -146,6 +161,86 @@ impl Sim {
             .contains_key(&format!("{tenant}/{udid}"))
     }
 
+    // ── control ─────────────────────────────────────────────────────────
+
+    /// Take, renew or give back control of a simulator.
+    pub async fn control(
+        self: &Arc<Self>,
+        tenant: &Tenant,
+        udid: &str,
+        holder: &str,
+        seconds: u64,
+        if_free: bool,
+    ) -> Result<Asked, String> {
+        let key = tenant.key(udid);
+        // Asking simctl takes a moment, and a finger may be waiting: not for a
+        // simulator in use, and not to give one back that may be gone.
+        if seconds > 0
+            && self.bridges.find(&tenant.name, udid).is_none()
+            && self.controls.told(&key, None).is_none()
+        {
+            self.device(tenant, udid).await?;
+        }
+        let asked = self.controls.ask(&key, holder, seconds, if_free);
+        if asked.changed {
+            let sim = self.clone();
+            let told = key.clone();
+            tokio::spawn(async move { sim.tell_control(&told).await });
+            if asked.control.is_some() {
+                self.controls.acts_end(&key).await;
+                self.end_a_chats_recording(tenant, udid).await;
+            }
+            self.let_go(&key).await;
+        }
+        Ok(asked)
+    }
+
+    /// Whoever pressed something can't lift it any more.
+    async fn let_go(&self, key: &str) {
+        let (tenant, udid) = key.split_once('/').unwrap_or_default();
+        if let Some(bridge) = self.bridges.find(tenant, udid) {
+            bridge.let_go().await;
+        }
+    }
+
+    /// What a person types next is not for an agent's movie. It stops now and
+    /// is saved in the background.
+    async fn end_a_chats_recording(self: &Arc<Self>, tenant: &Tenant, udid: &str) {
+        let key = tenant.key(udid);
+        let recording = {
+            let mut recordings = self.recordings.lock().await;
+            match recordings.get(&key) {
+                Some(r) if r.by_a_chat => recordings.remove(&key),
+                _ => None,
+            }
+        };
+        let Some(recording) = recording else { return };
+        recording.interrupt();
+        let (sim, tenant, udid) = (self.clone(), tenant.name.clone(), udid.to_string());
+        tokio::spawn(async move { sim.save_recording(&tenant, &udid, recording).await });
+    }
+
+    /// Control of `<tenant>/<udid>` changed: viewers read the list again.
+    async fn tell_control(&self, key: &str) {
+        let (tenant, udid) = key.split_once('/').unwrap_or_default();
+        let device = {
+            let seen = self.seen.lock().await;
+            seen.as_ref()
+                .and_then(|seen| seen.get(tenant)?.get(udid).cloned())
+        };
+        let Some(device) = device else { return };
+        self.events.device(DeviceChangedEvent {
+            tenant: tenant.into(),
+            udid: udid.into(),
+            name: device.name,
+            state: device.state.clone(),
+            previous_state: device.state,
+            change: "control".into(),
+            preview: true,
+            timestamp: now_ms(),
+        });
+    }
+
     // ── lifecycle ───────────────────────────────────────────────────────
 
     pub async fn create(
@@ -196,10 +291,11 @@ impl Sim {
         self.device(tenant, &udid).await
     }
 
-    pub async fn delete(&self, tenant: &Tenant, udid: &str) -> Result<(), String> {
+    pub async fn delete(&self, tenant: &Tenant, udid: &str, act: &Act) -> Result<(), String> {
         let device = self.device(tenant, udid).await?;
         let lock = self.device_lock(udid);
         let _guard = lock.lock().await;
+        act.check()?;
         self.release(&tenant.name, udid).await;
         if device.state != "Shutdown" {
             let _ = tenant.set.run(&["shutdown", udid]).await;
@@ -215,7 +311,13 @@ impl Sim {
 
     /// `preview: false` marks the boot's `on-device-changed` event so live
     /// previews skip it (the caller is already showing the simulator).
-    pub async fn boot(&self, tenant: &Tenant, udid: &str, preview: bool) -> Result<Device, String> {
+    pub async fn boot(
+        &self,
+        tenant: &Tenant,
+        udid: &str,
+        preview: bool,
+        act: &Act,
+    ) -> Result<Device, String> {
         let device = self.device(tenant, udid).await?;
         if device.state == "Booted" {
             return Ok(device);
@@ -238,6 +340,7 @@ impl Sim {
                     tenant.name, cfg.max_booted_per_tenant
                 ));
             }
+            act.check()?;
             // Noted before the boot, so the watcher cannot see it first.
             self.set_quiet(udid, !preview);
             if let Err(e) = tenant.set.run(&["boot", udid]).await {
@@ -263,10 +366,11 @@ impl Sim {
         }
     }
 
-    pub async fn shutdown(&self, tenant: &Tenant, udid: &str) -> Result<Device, String> {
+    pub async fn shutdown(&self, tenant: &Tenant, udid: &str, act: &Act) -> Result<Device, String> {
         let device = self.device(tenant, udid).await?;
         let lock = self.device_lock(udid);
         let _guard = lock.lock().await;
+        act.check()?;
         self.release(&tenant.name, udid).await;
         if device.state != "Shutdown"
             && let Err(e) = tenant.set.run(&["shutdown", udid]).await
@@ -278,13 +382,14 @@ impl Sim {
         self.device(tenant, udid).await
     }
 
-    pub async fn erase(&self, tenant: &Tenant, udid: &str) -> Result<Device, String> {
+    pub async fn erase(&self, tenant: &Tenant, udid: &str, act: &Act) -> Result<Device, String> {
         let device = self.device(tenant, udid).await?;
         if device.state != "Shutdown" {
             return Err("shut the simulator down before erasing it".into());
         }
         let lock = self.device_lock(udid);
         let _guard = lock.lock().await;
+        act.check()?;
         tenant.set.run(&["erase", udid]).await?;
         self.poke.notify_one();
         self.device(tenant, udid).await
@@ -348,12 +453,18 @@ impl Sim {
     }
 
     /// Type text: key events for US-keyboard characters, paste otherwise.
-    pub async fn type_text(&self, tenant: &Tenant, udid: &str, text: &str) -> Result<(), String> {
+    pub async fn type_text(
+        &self,
+        tenant: &Tenant,
+        udid: &str,
+        text: &str,
+        act: &Act,
+    ) -> Result<(), String> {
         let bridge = self.bridge(tenant, udid).await?;
         match input::type_commands(text) {
             Some(cmds) => {
                 bridge
-                    .play(cmds.into_iter().map(|c| (c, 0)).collect())
+                    .play(cmds.into_iter().map(|c| (c, 0)).collect(), act)
                     .await
             }
             None => {
@@ -364,6 +475,7 @@ impl Sim {
                             .into_iter()
                             .map(|c| (c, 0))
                             .collect(),
+                        act,
                     )
                     .await
             }
@@ -410,6 +522,7 @@ impl Sim {
         tenant: &Tenant,
         udid: &str,
         preview: bool,
+        act: &Act,
     ) -> Result<Shot, String> {
         let device = self.device(tenant, udid).await?;
         if device.state != "Booted" {
@@ -424,10 +537,16 @@ impl Sim {
             .await
             .map_err(|e| format!("create media folder: {e}"))?;
         let path_str = path.to_string_lossy().into_owned();
-        tenant
+        act.check()?;
+        let taken = tenant
             .set
             .run(&["io", udid, "screenshot", "--type=png", &path_str])
-            .await?;
+            .await;
+        if let Err(stopped) = act.check() {
+            let _ = tokio::fs::remove_file(&path).await;
+            return Err(stopped);
+        }
+        taken?;
         let png = tokio::fs::read(&path)
             .await
             .map_err(|e| format!("read screenshot: {e}"))?;
@@ -455,7 +574,12 @@ impl Sim {
         })
     }
 
-    pub async fn recording_start(&self, tenant: &Tenant, udid: &str) -> Result<String, String> {
+    pub async fn recording_start(
+        &self,
+        tenant: &Tenant,
+        udid: &str,
+        act: &Act,
+    ) -> Result<String, String> {
         let device = self.device(tenant, udid).await?;
         if device.state != "Booted" {
             return Err(format!(
@@ -524,8 +648,18 @@ impl Sim {
                 name: name.clone(),
                 path,
                 started_ms: now_ms(),
+                by_a_chat: act.by_a_chat(),
             },
         );
+        // Whoever took control while it started looked for it in vain.
+        if let Err(stopped) = act.check() {
+            let ours = recordings.remove(&format!("{}/{udid}", tenant.name));
+            drop(recordings);
+            if let Some(recording) = ours {
+                let _ = self.finish_recording(&tenant.name, udid, recording).await;
+            }
+            return Err(stopped);
+        }
         Ok(name)
     }
 
@@ -549,17 +683,23 @@ impl Sim {
         }
     }
 
-    /// SIGINT is simctl's "stop and finalize the movie".
     async fn finish_recording(
+        &self,
+        tenant: &str,
+        udid: &str,
+        recording: Recording,
+    ) -> Result<(MediaInfo, i64), String> {
+        recording.interrupt();
+        self.save_recording(tenant, udid, recording).await
+    }
+
+    /// Wait for the movie of an interrupted recording.
+    async fn save_recording(
         &self,
         tenant: &str,
         udid: &str,
         mut recording: Recording,
     ) -> Result<(MediaInfo, i64), String> {
-        if let Some(pid) = recording.child.id() {
-            // SAFETY: plain kill(2) on our own child's pid.
-            unsafe { libc::kill(pid as i32, libc::SIGINT) };
-        }
         if tokio::time::timeout(Duration::from_secs(30), recording.child.wait())
             .await
             .is_err()
@@ -683,12 +823,14 @@ impl Sim {
         Ok(removed)
     }
 
-    /// Tell live previews that `function` is driving this simulator.
+    /// Tell live previews that `function` is driving this simulator. Call it in
+    /// the handler's own task: it tells whether a chat did it.
     pub fn used(&self, tenant: &str, udid: &str, function: &str) {
         self.events.activity(ActivityEvent {
             tenant: tenant.into(),
             udid: udid.into(),
             function: function.into(),
+            by_a_chat: called_by_a_chat(),
             timestamp: now_ms(),
         });
     }
@@ -765,6 +907,7 @@ impl Sim {
             }
             for (udid, device) in before.iter().filter(|(u, _)| !now.contains_key(*u)) {
                 self.release(&name, udid).await;
+                self.controls.forget(&format!("{name}/{udid}"));
                 self.events.device(DeviceChangedEvent {
                     tenant: name.clone(),
                     udid: udid.clone(),
@@ -784,6 +927,10 @@ impl Sim {
         loop {
             tokio::time::sleep(Duration::from_secs(5)).await;
             self.bridges.sweep().await;
+            for key in self.controls.lapse() {
+                self.let_go(&key).await;
+                self.tell_control(&key).await;
+            }
             let max_ms = self.config.load().max_recording_seconds as i64 * 1000;
             let expired: Vec<(String, Recording)> = {
                 let mut recordings = self.recordings.lock().await;
