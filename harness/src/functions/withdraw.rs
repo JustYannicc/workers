@@ -13,6 +13,7 @@
 
 use std::time::Duration;
 
+use futures_util::future::BoxFuture;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -405,60 +406,69 @@ fn refused(entry_id: &str) -> HarnessError {
 
 /// Refuse a send whose message was taken back. The caller holds what keeps a
 /// withdraw out until the message is queued or appended.
-pub(crate) async fn refuse_withdrawn(
-    deps: &Deps,
-    session_id: &str,
-    entry_id: &str,
-) -> Result<(), HarnessError> {
-    match noted(deps, session_id, entry_id).await? {
-        Some(_) => Err(refused(entry_id)),
-        None => Ok(()),
-    }
+pub(crate) fn refuse_withdrawn<'a>(
+    deps: &'a Deps,
+    session_id: &'a str,
+    entry_id: &'a str,
+) -> BoxFuture<'a, Result<(), HarnessError>> {
+    Box::pin(async move {
+        match noted(deps, session_id, entry_id).await? {
+            Some(_) => Err(refused(entry_id)),
+            None => Ok(()),
+        }
+    })
 }
 
-pub(crate) async fn is_withdrawn(
-    deps: &Deps,
-    session_id: &str,
-    entry_id: &str,
-) -> Result<bool, HarnessError> {
-    Ok(read_note(deps, session_id, entry_id).await?.is_some())
+pub(crate) fn is_withdrawn<'a>(
+    deps: &'a Deps,
+    session_id: &'a str,
+    entry_id: &'a str,
+) -> BoxFuture<'a, Result<bool, HarnessError>> {
+    Box::pin(async move { Ok(read_note(deps, session_id, entry_id).await?.is_some()) })
 }
 
 /// Before `row` goes to the transcript: one that was taken back is dropped
 /// instead. Its write can land after its send had failed, and after the
 /// answer that it never came.
-pub(crate) async fn drop_withdrawn(deps: &Deps, row: &QueuedMessage) -> Result<bool, HarnessError> {
-    if !is_withdrawn(deps, &row.session_id, &row.entry_id).await? {
-        return Ok(false);
-    }
-    let timeout = deps.cfg().await.session_timeout_ms;
-    crate::state::delete_queued(&deps.iii, &row.session_id, &row.id, timeout).await?;
-    Ok(true)
+pub(crate) fn drop_withdrawn<'a>(
+    deps: &'a Deps,
+    row: &'a QueuedMessage,
+) -> BoxFuture<'a, Result<bool, HarnessError>> {
+    Box::pin(async move {
+        if !is_withdrawn(deps, &row.session_id, &row.entry_id).await? {
+            return Ok(false);
+        }
+        let timeout = deps.cfg().await.session_timeout_ms;
+        crate::state::delete_queued(&deps.iii, &row.session_id, &row.id, timeout).await?;
+        Ok(true)
+    })
 }
 
 /// The earlier send of a message that waits in the queue, when the harness
 /// died before it noted the key: a repeat of it changes nothing. `None` when
 /// nothing would ever read the row, neither a turn that `goes_on` nor a person
 /// who sees it held: then the repeat is what gets it an answer.
-pub(crate) async fn waiting_send(
-    deps: &Deps,
-    session_id: &str,
-    entry_id: &str,
-    turn_id: &str,
+pub(crate) fn waiting_send<'a>(
+    deps: &'a Deps,
+    session_id: &'a str,
+    entry_id: &'a str,
+    turn_id: &'a str,
     goes_on: bool,
-) -> Result<Option<IdemRecord>, HarnessError> {
-    let row = stored_row(deps, session_id, entry_id).await?;
-    let Some(row) = row.filter(|row| row.held || goes_on) else {
-        return Ok(None);
-    };
-    let person = row.written_at.is_some() && row.voice.is_none();
-    Ok(Some(IdemRecord::of(
-        session_id,
-        turn_id,
-        entry_id,
-        &row.message,
-        person,
-    )))
+) -> BoxFuture<'a, Result<Option<IdemRecord>, HarnessError>> {
+    Box::pin(async move {
+        let row = stored_row(deps, session_id, entry_id).await?;
+        let Some(row) = row.filter(|row| row.held || goes_on) else {
+            return Ok(None);
+        };
+        let person = row.written_at.is_some() && row.voice.is_none();
+        Ok(Some(IdemRecord::of(
+            session_id,
+            turn_id,
+            entry_id,
+            &row.message,
+            person,
+        )))
+    })
 }
 
 pub async fn states(

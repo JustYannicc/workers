@@ -468,10 +468,7 @@ pub async fn send(
     // The session lock is held from here on: no withdraw comes between.
     if let (Some(session_id), Some(key)) = (&req.session_id, &req.idempotency_key) {
         let entry_id = ids::idem_user_entry_id(key);
-        Box::pin(super::withdraw::refuse_withdrawn(
-            deps, session_id, &entry_id,
-        ))
-        .await?;
+        super::withdraw::refuse_withdrawn(deps, session_id, &entry_id).await?;
     }
     if let Some(key) = &req.idempotency_key
         && let Some(first) = known_send(deps, key, req.session_id.as_deref()).await?
@@ -686,7 +683,7 @@ pub async fn send(
             crate::state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms).await?;
             // The Stop may have come while the row was written.
             if !arrives_held && expected_held(&session_id) {
-                Box::pin(crate::held_queue::hold_again(deps, vec![row.clone()])).await;
+                crate::held_queue::hold_again(deps, vec![row.clone()]).await;
             }
             deps.events
                 .emit_queued(&session_id, &row.entry_id, row.queued_at)
@@ -964,10 +961,8 @@ async fn known_send(
     let goes_on = turn
         .as_ref()
         .is_some_and(|turn| turn.status == TurnStatus::Running || holds_queue(turn));
-    let waiting = Box::pin(super::withdraw::waiting_send(
-        deps, session_id, &entry_id, turn_id, goes_on,
-    ))
-    .await?;
+    let waiting =
+        super::withdraw::waiting_send(deps, session_id, &entry_id, turn_id, goes_on).await?;
     if waiting.is_some() {
         return Ok(waiting);
     }
@@ -1674,7 +1669,7 @@ async fn start_queued(
     // fails settles here and the next message goes on.
     while !queued.is_empty() {
         let row = queued.remove(0);
-        if Box::pin(super::withdraw::drop_withdrawn(deps, &row)).await? {
+        if super::withdraw::drop_withdrawn(deps, &row).await? {
             continue;
         }
         // Appended before the row goes, so a failed append keeps the message.
@@ -1718,7 +1713,7 @@ pub(crate) async fn resume_locked(
 ) -> Result<usize, HarnessError> {
     let session_id = record.session_id.clone();
     if record.status == TurnStatus::Running {
-        let released = Box::pin(crate::held_queue::release(deps, &session_id, at)).await?;
+        let released = crate::held_queue::release(deps, &session_id, at).await?;
         return Ok(released.len());
     }
     // Before anything is released: a harness that is not there takes nothing.
@@ -1728,7 +1723,7 @@ pub(crate) async fn resume_locked(
             "session `{session_id}` is no longer run by another harness"
         )));
     };
-    let released = Box::pin(crate::held_queue::release(deps, &session_id, at)).await?;
+    let released = crate::held_queue::release(deps, &session_id, at).await?;
     let resumed = released.len();
     if resumed == 0 {
         return Ok(0);
@@ -1748,7 +1743,7 @@ pub(crate) async fn resume_locked(
     }
     .await;
     if let Err(error) = started {
-        Box::pin(crate::held_queue::hold_again(deps, released)).await;
+        crate::held_queue::hold_again(deps, released).await;
         return Err(error);
     }
     Ok(resumed)
