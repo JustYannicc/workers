@@ -123,6 +123,7 @@ const KNOWN_WORKER_CONFIGURATION_IDS = [
   'web',
   'workflow',
   'worktree',
+  'writing',
 ] as const
 
 function renderConfiguration() {
@@ -378,6 +379,7 @@ describe('Configuration settings workspace', () => {
     expect(html).not.toContain('data-iii-icon="box"')
     expect(html).toContain('data-iii-icon="layout-template"')
     expect(html).toContain('data-iii-icon="workflow"')
+    expect(html).toContain('data-iii-icon="pen-line"')
   })
 
   it('keeps the family identity while distinguishing named instances', () => {

@@ -111,8 +111,7 @@ pub struct Registry {
 }
 
 impl Registry {
-    /// The last good list when the engine doesn't answer. `wanted` is the kind
-    /// the caller needs, if it needs one.
+    /// The kinds for a draft of `wanted`, if it is a kind at all.
     pub async fn running(&self, engine: &impl Router, wanted: Option<&str>) -> Listed {
         let mut listed = self.listed.lock().await;
         if let Some((asked, last)) = listed.as_ref() {
@@ -126,25 +125,37 @@ impl Registry {
                 return last.clone();
             }
         }
-        // Kinds may sit on internal functions.
-        let query = json!({ "include_internal": true });
-        let now = match engine.call(FUNCTIONS_ID, query, LIST_TIMEOUT_MS).await {
-            Ok(response) => {
-                let kinds = parse(&response);
-                let complete = true;
-                Listed { kinds, complete }
-            }
-            Err(error) => {
-                tracing::warn!(why = %reason(&error), "can't list the kinds, keeping the last list");
-                let last = listed.take().map(|(_, last)| last.kinds);
-                let kinds = last.unwrap_or_else(|| parse(&Value::Null));
-                let complete = false;
-                Listed { kinds, complete }
-            }
-        };
-        *listed = Some((Instant::now(), now.clone()));
-        now
+        refresh(&mut listed, engine).await
     }
+
+    /// The kinds for a person who looks at them: always asked again, because a
+    /// page that hears of a change hears of it once.
+    pub async fn shown(&self, engine: &impl Router) -> Listed {
+        let mut listed = self.listed.lock().await;
+        refresh(&mut listed, engine).await
+    }
+}
+
+/// The last good list when the engine doesn't answer.
+async fn refresh(listed: &mut Option<(Instant, Listed)>, engine: &impl Router) -> Listed {
+    // Kinds may sit on internal functions.
+    let query = json!({ "include_internal": true });
+    let now = match engine.call(FUNCTIONS_ID, query, LIST_TIMEOUT_MS).await {
+        Ok(response) => {
+            let kinds = parse(&response);
+            let complete = true;
+            Listed { kinds, complete }
+        }
+        Err(error) => {
+            tracing::warn!(why = %reason(&error), "can't list the kinds, keeping the last list");
+            let last = listed.take().map(|(_, last)| last.kinds);
+            let kinds = last.unwrap_or_else(|| parse(&Value::Null));
+            let complete = false;
+            Listed { kinds, complete }
+        }
+    };
+    *listed = Some((Instant::now(), now.clone()));
+    now
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -157,6 +168,9 @@ pub struct KindsResponse {
     /// `false` when the engine didn't answer: these are the last ones it named,
     /// and one with `running: false` may well run.
     pub complete: bool,
+    /// The model that writes now while none is chosen, as `provider::model`.
+    /// `null` when no provider can write, or when the router doesn't answer.
+    pub automatic_model: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, JsonSchema)]
@@ -169,10 +183,27 @@ pub struct KindRow {
     pub running: bool,
     /// Its saved settings outside every scope.
     pub settings: KindSettings,
+    /// What its worker says about it, `null` while that is stopped.
+    pub defaults: Option<KindDefaults>,
+}
+
+/// What a kind's worker brings. The settings win over it.
+#[derive(Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct KindDefaults {
+    /// Always sent. The person's own instructions win where they differ.
+    pub instructions: String,
+    /// Used while no setting names a template.
+    pub template: Option<String>,
+    /// The longest text, in characters, while no setting names a length.
+    pub max_chars: Option<usize>,
 }
 
 /// The running kinds and those that only have saved settings.
-pub fn list(listed: Listed, config: &WritingConfig) -> KindsResponse {
+pub fn list(
+    listed: Listed,
+    config: &WritingConfig,
+    automatic_model: Option<String>,
+) -> KindsResponse {
     let mut running = listed.kinds;
     let scoped = config.scopes.values().flat_map(|scope| scope.kinds.keys());
     let ids: BTreeSet<String> = running
@@ -189,6 +220,11 @@ pub fn list(listed: Listed, config: &WritingConfig) -> KindsResponse {
                 worker: Some(worker),
                 running: true,
                 settings,
+                defaults: Some(KindDefaults {
+                    instructions: kind.instructions,
+                    template: kind.template,
+                    max_chars: kind.max_chars.filter(|max| *max > 0),
+                }),
                 id,
             },
             None => KindRow {
@@ -196,6 +232,7 @@ pub fn list(listed: Listed, config: &WritingConfig) -> KindsResponse {
                 worker: None,
                 running: false,
                 settings,
+                defaults: None,
                 id,
             },
         }
@@ -203,6 +240,7 @@ pub fn list(listed: Listed, config: &WritingConfig) -> KindsResponse {
     KindsResponse {
         kinds: ids.into_iter().map(row).collect(),
         complete: listed.complete,
+        automatic_model,
     }
 }
 

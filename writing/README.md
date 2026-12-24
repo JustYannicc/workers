@@ -34,8 +34,10 @@ iii call writing::draft kind=greeting instructions="Two warm sentences to a new 
 |---|---|---|
 | `writing::title` | `{ kind, text, scope?, previous_title? }` | Writes a title: one line of at most 60 characters, never empty. Returns `{ title, model, usage? }` |
 | `writing::draft` | `{ kind, text, scope?, instructions?, previous?, change? }` | Writes a draft of a text of this kind. Returns `{ text, model, usage? }` |
-| `writing::kinds` | `{}` | Lists the kinds of text: `{ kinds: [{ id, label, worker, running, settings }], complete }` |
+| `writing::kinds` | `{}` | Lists the kinds of text: `{ kinds: [{ id, label, worker, running, settings, defaults }], automatic_model, complete }` |
 | `writing::on-config-change` | the `configuration::on-updated` event | Internal: reads the settings again |
+| `writing::configuration-id` | `{}` | Internal: the id of the settings entry, `{ id }` |
+| `writing::ui-content` | `{ path }` | Internal: the files of the settings page |
 
 `scope` says where a text belongs, as a list from general to specific, such as `["project:prj_1", "repo:owner/name"]`. The names are up to the callers. See [Configuration](#configuration) for what it changes.
 
@@ -72,9 +74,11 @@ A worker adds a kind by putting `writing_kind` into the metadata of a function i
 
 `id` is one short lowercase word of letters, digits and `-`; `id`, `label` and `instructions` are required. Optional are `template`, a text whose structure a draft follows unless the person's style, instructions or template say otherwise, `max_chars`, the longest draft, and `max_input_chars`, how much of the material is read. A draft over `max_chars` is cut.
 
-This worker lists the functions at most every 15 seconds, and sooner when a draft needs a kind it doesn't know yet, so nothing has to be registered again when either side restarts. When two functions bring the same kind, the one whose id sorts first counts. `title` and `chat` are built in and can't be replaced.
+For a draft, this worker lists the functions at most every 15 seconds, and sooner when it needs a kind it doesn't know yet. `writing::kinds` lists them on every call. Nothing has to be registered again when either side restarts. When two functions bring the same kind, the one whose id sorts first counts. `title` and `chat` are built in and can't be replaced.
 
-While a kind's worker is stopped, `writing::kinds` lists the kind with `running: false` if it has saved settings. A draft of it then needs `instructions`; its settings still count. When the engine doesn't answer, `complete` is `false`: the list is the last one it gave, and a draft of a kind that isn't in it fails with `writing/no_model`, also with `instructions`.
+In `writing::kinds`, `defaults` is what the worker says about its kind: `instructions`, `template` and `max_chars`. `settings` is what the person saved for it. `automatic_model` is the model that writes now while none is chosen, or `null`.
+
+While a kind's worker is stopped, `writing::kinds` lists the kind with `running: false` and `defaults: null` if it has saved settings. A draft of it then needs `instructions`; its settings still count. When the engine doesn't answer, `complete` is `false`: the list is the last one it gave, and a draft of a kind that isn't in it fails with `writing/no_model`, also with `instructions`.
 
 ### Errors
 
@@ -104,7 +108,9 @@ The default order is GPT-6 Luna, Claude Haiku 5.5, Composer 2.5, Big Pickle, Ant
 
 ## Configuration
 
-The settings are the worker's entry in the `configuration` worker. The ADE has no form for them yet: change them with `configuration::set`, or in the entry's YAML file under `./config`. A change applies to the next call. A field that doesn't exist is refused, so that a misspelled one can't leave a default in place.
+Open **Settings › Writing** in the ADE. From top to bottom: the model and your style for all texts, each kind of text, what is different in one of your chat projects, and the order models are tried in. An empty field shows what is used instead, and saves nothing. The part on projects needs `harness`. Settings of other scopes, such as a repository, can only be removed there.
+
+The settings are the worker's entry in the `configuration` worker, so `configuration::set` and the entry's YAML file under `./config` work too. A change applies to the next call. A field that doesn't exist is refused, so that a misspelled one can't leave a default in place.
 
 | Field | Default | Meaning |
 |---|---|---|
@@ -116,7 +122,7 @@ The settings are the worker's entry in the `configuration` worker. The ADE has n
 | `kinds` | `{}` | Per kind: `model`, `thinking`, `instructions`, `template`, `max_chars` |
 | `scopes` | `{}` | Per scope: `style`, `model`, `thinking`, and `kinds` as above |
 
-Every field can be left out. What counts is decided field by field: the kind's setting before the general one, and a scope's before both. Of several scopes in a call, the last one that has a setting wins; within a scope, the setting of the kind does. What no setting says comes from the worker that brings the kind.
+Every field can be left out. As in every entry of the `configuration` worker, `${NAME}` and `${NAME:default}` stand for an environment variable, in instructions and templates too. While one without a default isn't set, all texts count as they are written. What counts is decided field by field: the kind's setting before the general one, and a scope's before both. Of several scopes in a call, the last one that has a setting wins; within a scope, the setting of the kind does. What no setting says comes from the worker that brings the kind.
 
 ```yaml
 style: Plain words, no exclamation marks
