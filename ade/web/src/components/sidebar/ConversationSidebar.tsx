@@ -982,7 +982,7 @@ export function ConversationSidebar({
         const folded = isFolded(group)
         const expanded = projectsExpanded.has(group.key)
         return [
-          ...(headers || group.shelf
+          ...(headers || startsFolded(group)
             ? [
                 {
                   kind: 'header' as const,

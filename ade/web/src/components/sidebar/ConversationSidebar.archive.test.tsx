@@ -110,6 +110,15 @@ describe('the Archived section', () => {
     expect(shown).toEqual(['open', 'newest', 'both', 'older', 'filed'])
   })
 
+  it('has its header in a list that isn’t grouped, too', async () => {
+    localStorage.setItem('iii-chat-grouping-chosen', '1')
+    localStorage.setItem('iii-chat-list-view', '{"grouping":"none"}')
+    render([chat('open')], { ...archive, chats: [chat('a')] })
+    expect(header()?.textContent).toBe('Archived1')
+    await click(header())
+    expect(row('a')).not.toBeNull()
+  })
+
   it('counts what was read, and reads on when asked', async () => {
     const load = vi.fn()
     render([chat('open')], {
