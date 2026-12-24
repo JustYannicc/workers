@@ -7,7 +7,8 @@
 - **An agent can show a message in full while its turn runs.** `harness::message
   { message }` stores up to 4000 characters of Markdown as an assistant entry of
   the calling chat, once per turn and text. Every turn whose policy allows it gets
-  the tool; an approval gate with no rule for it holds the call.
+  the tool; an approval gate with no rule for it holds the call. A sub-agent's
+  report carries what it sent.
 - **A held message is a card** (held-messages §1). `harness::ask::open` takes
   a fourth object, `held_message`: a message another session sent that an
   agent holds until the person delivers or declines it. The Needs-you index

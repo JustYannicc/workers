@@ -1326,8 +1326,9 @@ delivered twice shows once.
 
 A message an agent sends as a tool always lands in the agent's own chat: the
 harness writes `session_id` over one in the arguments, so a sub-agent's message
-stays in the sub-agent's chat. Whoever calls the function over the engine names
-`session_id` itself. A session in which no turn runs is refused, in any harness.
+stays in the sub-agent's chat. Its report to the parent carries the message after
+the final reply. Whoever calls the function over the engine names `session_id`
+itself. A session in which no turn runs is refused, in any harness.
 
 Every turn whose policy allows the function gets it as a tool of its own, in both
 exposure modes. Its calls take the ordinary path: `on-pre-call` hooks see them,

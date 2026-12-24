@@ -1,6 +1,34 @@
 use super::*;
 use crate::types::turn::FunctionPolicy;
 
+fn entry(value: Value) -> LoadedEntry {
+    serde_json::from_value(value).unwrap()
+}
+
+fn sent(id: &str, turn_id: &str, text: &str) -> LoadedEntry {
+    entry(json!({
+        "entry_id": id,
+        "message": {
+            "role": "assistant",
+            "content": [{ "type": "text", "text": text }],
+            "stop_reason": "function_call",
+            "native_stop_reason": ID,
+            "model": "m",
+            "provider": "p",
+            "timestamp": 1,
+        },
+        "origin": { "turn_id": turn_id },
+    }))
+}
+
+fn reply(id: &str, turn_id: &str, text: &str) -> LoadedEntry {
+    let mut entry = sent(id, turn_id, text);
+    if let Some(AgentMessage::Assistant(message)) = &mut entry.message {
+        message.native_stop_reason = None;
+    }
+    entry
+}
+
 fn policy(allow: &[&str], deny: &[&str]) -> CompiledPolicy {
     CompiledPolicy::from(Some(&FunctionPolicy {
         allow: allow.iter().map(|s| s.to_string()).collect(),
@@ -36,6 +64,28 @@ fn only_a_turn_whose_policy_allows_it_is_offered_the_tool() {
     assert!(offered.parameters["properties"]["session_id"].is_null());
     assert!(tool(&policy(&["session::get"], &[])).is_none());
     assert!(tool(&policy(&["*"], &[ID])).is_none());
+}
+
+#[test]
+fn a_turns_messages_are_its_own_and_leave_out_its_replies() {
+    let entries = [
+        sent("e1", "t_1", "earlier"),
+        reply("e2", "t_2", "thinking out loud"),
+        sent("e3", "t_2", "draft one"),
+        sent("e4", "t_2", "draft two"),
+        reply("e5", "t_2", "done"),
+    ];
+    assert_eq!(sent_by(&entries, "t_2"), ["draft one", "draft two"]);
+    assert!(sent_by(&entries, "t_3").is_empty());
+}
+
+#[test]
+fn a_report_keeps_the_reply_first_and_says_what_was_shown() {
+    let shown = ["draft".to_string()];
+    let text = with_sent(Some("Done."), &shown);
+    assert!(text.starts_with("Done.\n\n"), "{text}");
+    assert!(text.ends_with("\n\ndraft"), "{text}");
+    assert!(with_sent(None, &shown).starts_with("(no final text)"));
 }
 
 mod engine {

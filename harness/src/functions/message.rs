@@ -16,6 +16,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use crate::clients::SessionClient;
+use crate::clients::session::LoadedEntry;
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::policy::CompiledPolicy;
@@ -147,7 +149,11 @@ fn check(message: &str) -> Result<(), HarnessError> {
 /// its result unknown, shows once.
 fn entry_id(turn_id: &str, message: &str) -> String {
     let digest = format!("{:x}", Sha256::digest(message.as_bytes()));
-    format!("e_{turn_id}_message_{}", &digest[..16])
+    format!("{}{}", entry_prefix(turn_id), &digest[..16])
+}
+
+fn entry_prefix(turn_id: &str) -> String {
+    format!("e_{turn_id}_message_")
 }
 
 async fn speaker(deps: &Deps, session_id: &str) -> Result<Speaker, HarnessError> {
@@ -183,6 +189,76 @@ pub fn is_sent(message: &AgentMessage) -> bool {
 /// Whether `result` answers a call whose message is an entry of its own.
 pub fn is_shown(result: &FunctionResultMessage) -> bool {
     result.function_id == ID && !result.is_error
+}
+
+/// The messages `turn_id` sent among `entries`, oldest first.
+pub fn sent_by(entries: &[LoadedEntry], turn_id: &str) -> Vec<String> {
+    entries
+        .iter()
+        .filter(|entry| {
+            entry
+                .origin
+                .as_ref()
+                .is_some_and(|origin| origin["turn_id"] == turn_id)
+        })
+        .filter_map(|entry| match &entry.message {
+            Some(message @ AgentMessage::Assistant(m)) if is_sent(message) => {
+                Some(ContentBlock::join_text(&m.content))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// [`sent_by`] over the stored chat. Lists the chat without its text first:
+/// most turns send nothing.
+pub async fn sent_in_turn(
+    session: &SessionClient,
+    session_id: &str,
+    turn_id: &str,
+) -> Result<Vec<String>, HarnessError> {
+    let own = entry_prefix(turn_id);
+    let mut sent = Vec::new();
+    let mut cursor: Option<String> = None;
+    loop {
+        let mut payload = json!({
+            "session_id": session_id,
+            "roles": ["assistant"],
+            "content": "usage",
+            "limit": 500,
+        });
+        if let Some(cursor) = &cursor {
+            payload["cursor"] = json!(cursor);
+        }
+        let page = session.call_raw("session::messages", payload).await?;
+        let ids = page["messages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|item| item["entry_id"].as_str())
+            .filter(|id| id.starts_with(&own));
+        for id in ids {
+            if let Some(AgentMessage::Assistant(m)) = session.message(session_id, id).await? {
+                sent.push(ContentBlock::join_text(&m.content));
+            }
+        }
+        let next = page["next_cursor"].as_str().filter(|next| !next.is_empty());
+        if next.is_none() || next == cursor.as_deref() {
+            return Ok(sent);
+        }
+        cursor = next.map(str::to_string);
+    }
+}
+
+/// A finished turn's `reply` followed by what it sent on the way: the agent is
+/// told not to repeat a message, so its reply alone can lack the draft itself.
+/// The reply stays first, where a length limit cuts last.
+pub fn with_sent(reply: Option<&str>, sent: &[String]) -> String {
+    format!(
+        "{}\n\nShown in its own chat while it worked:\n\n{}",
+        reply.unwrap_or("(no final text)"),
+        sent.join("\n\n")
+    )
 }
 
 #[cfg(test)]
