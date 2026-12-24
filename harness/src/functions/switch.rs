@@ -75,13 +75,13 @@ fn refused(reason: &str, message: String, session_id: &str, from: &str, to: &str
     )
 }
 
-enum Released {
+pub(crate) enum Released {
     Released,
     Busy(String),
 }
 
 /// Ask the old harness's worker to give up the chat; `Err` says why it did not.
-async fn call_release(
+pub(crate) async fn call_release(
     deps: &Deps,
     function_id: &str,
     session_id: &str,
@@ -144,6 +144,44 @@ async fn working_descendant(
         }
     }
     Ok(false)
+}
+
+/// What can still notify the chat, the first three by name.
+pub(crate) async fn observers(deps: &Deps, id: &str) -> Result<Option<String>, HarnessError> {
+    let now = AgentMessage::now_ms();
+    // A spent observer still stored may be claimed and waiting on this lock to
+    // deliver. So may an expired one: its fire was claimed before the
+    // deadline, and the delivery marks it in flight until it is retired.
+    let mut observers: Vec<_> = deps
+        .bindings()
+        .await
+        .list_for_owner(id)
+        .await?
+        .into_iter()
+        .filter(|b| {
+            b.observer_id.is_some()
+                && (deps.deliveries.contains(&b.id)
+                    || !matches!(b.lifecycle.expires_at, Some(at) if now >= at))
+        })
+        .collect();
+    if observers.is_empty() {
+        return Ok(None);
+    }
+    observers.sort_by(|a, b| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)));
+    let mut labels = observers
+        .iter()
+        .take(3)
+        .map(|b| {
+            super::observers_list::binding_label(b)
+                .or(b.source.as_ref().map(|s| s.function_id.as_str()))
+                .unwrap_or(&b.id)
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    if observers.len() > 3 {
+        labels.push_str(&format!(" and {} more", observers.len() - 3));
+    }
+    Ok(Some(labels))
 }
 
 pub async fn handle(deps: &Deps, req: SwitchRequest) -> Result<SwitchResponse, HarnessError> {
@@ -297,37 +335,7 @@ pub async fn handle(deps: &Deps, req: SwitchRequest) -> Result<SwitchResponse, H
             "This chat has a question or permission card waiting for an answer. Answer or dismiss it, then switch.".into(),
         ));
     }
-    let now = AgentMessage::now_ms();
-    // A spent observer still stored may be claimed and waiting on this lock to
-    // deliver. So may an expired one: its fire was claimed before the
-    // deadline, and the delivery marks it in flight until it is retired.
-    let mut observers: Vec<_> = deps
-        .bindings()
-        .await
-        .list_for_owner(id)
-        .await?
-        .into_iter()
-        .filter(|b| {
-            b.observer_id.is_some()
-                && (deps.deliveries.contains(&b.id)
-                    || !matches!(b.lifecycle.expires_at, Some(at) if now >= at))
-        })
-        .collect();
-    if !observers.is_empty() {
-        observers.sort_by(|a, b| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)));
-        let mut labels = observers
-            .iter()
-            .take(3)
-            .map(|b| {
-                super::observers_list::binding_label(b)
-                    .or(b.source.as_ref().map(|s| s.function_id.as_str()))
-                    .unwrap_or(&b.id)
-            })
-            .collect::<Vec<_>>()
-            .join(", ");
-        if observers.len() > 3 {
-            labels.push_str(&format!(" and {} more", observers.len() - 3));
-        }
+    if let Some(labels) = observers(deps, id).await? {
         return Err(refuse(
             "observing",
             format!(

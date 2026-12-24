@@ -320,6 +320,11 @@ pub struct SendResponse {
     /// `harness::on-compaction`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compaction: Option<CompactionStarted>,
+    /// Set when the message was the `/clear` command, and no turn ran: true
+    /// when a fresh session began, false when nothing was said since the last
+    /// one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cleared: Option<bool>,
 }
 
 /// What a `/compact` send started.
@@ -476,6 +481,7 @@ fn is_person(ctx: Option<&iii_sdk::InvocationCtx>, req: &SendRequest) -> bool {
         && req.session_id.is_some()
         && req.idempotency_key.is_some()
         && command_of(req).is_none()
+        && !is_clear(req)
 }
 
 /// The text of a person's message that may answer a card, `None` when it has
@@ -573,6 +579,11 @@ async fn handle_with_delivery_lock(
                 serde_json::json!({ "harness": target.harness }),
             ));
         }
+        // Never passed on: the agent would start a session the chat doesn't
+        // follow.
+        if is_clear(&req) {
+            return clear(deps, req, Some(&target), caller_holds_target_session_lock).await;
+        }
         if !target.compact && compact_command(&req.message).is_some() {
             return Err(HarnessError::rejected(
                 "unsupported_by_harness",
@@ -581,6 +592,9 @@ async fn handle_with_delivery_lock(
             ));
         }
         return super::ext_turn::send(deps, req, target, stored).await;
+    }
+    if is_clear(&req) {
+        return clear(deps, req, None, caller_holds_target_session_lock).await;
     }
     if let Some(command) = command_of(&req) {
         return start_compaction(deps, req, command).await;
@@ -602,6 +616,7 @@ async fn handle_with_delivery_lock(
         deduplicated: out.deduplicated.then_some(true),
         reasoning: out.reasoning,
         compaction: None,
+        cleared: None,
     })
 }
 
@@ -639,6 +654,134 @@ fn command_of(req: &SendRequest) -> Option<crate::compaction::Command> {
     compact_command(&req.message).filter(|_| !spoken(req))
 }
 
+/// The message's words are `/clear` and nothing else: whether it carries no
+/// file either.
+fn clear_command(message: &MessageInput) -> Option<bool> {
+    let bare = match message {
+        MessageInput::Text(_) => true,
+        MessageInput::Message(message) => match message.as_ref() {
+            AgentMessage::User(user) => user
+                .content
+                .iter()
+                .all(|block| matches!(block, ContentBlock::Text { .. })),
+            _ => return None,
+        },
+    };
+    crate::fresh::is_command(&message_text(message)).then_some(bare)
+}
+
+fn is_clear(req: &SendRequest) -> bool {
+    !spoken(req) && clear_command(&req.message).is_some()
+}
+
+/// `/clear` is a command, not a prompt: the next turn starts a fresh session
+/// ([`crate::fresh`]). `target`: the agent worker that runs the chat.
+/// shortcut: refused while the chat works or messages wait; it waits its turn
+/// once the queue has rows that stand alone.
+async fn clear(
+    deps: &Deps,
+    req: SendRequest,
+    target: Option<&super::harnesses::ForeignTarget>,
+    caller_holds_session_lock: bool,
+) -> Result<SendResponse, HarnessError> {
+    let session_id = req.session_id.clone().ok_or_else(|| {
+        HarnessError::InvalidRequest(
+            "nothing to clear: /clear needs an existing session (`session_id`)".into(),
+        )
+    })?;
+    if clear_command(&req.message) == Some(false) {
+        let message = "/clear takes no files. Remove them, or write what to do with them.";
+        return Err(crate::fresh::refused(&session_id, "has_files", message));
+    }
+    let _guard = delivery_guard(&deps.locks, &session_id, caller_holds_session_lock).await;
+    let _clearing = deps.clearing.enter(&session_id);
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let answer = |turn_id: String| super::ext_turn::accepted(session_id.clone(), turn_id);
+    if let Some(key) = &req.idempotency_key
+        && let Some(first) = crate::state::get_idem(&deps.iii, key, timeout).await?
+    {
+        validate_idempotency_session(&first, Some(&session_id))?;
+        return Ok(SendResponse {
+            deduplicated: Some(true),
+            ..answer(first.turn_id)
+        });
+    }
+    super::delete_session_tree::ensure_live(deps, &session_id).await?;
+    // A switch may have moved the chat since its route was read.
+    if let Some(stored) = deps.session().await.stored(&session_id).await? {
+        let runs_in = stored
+            .harness
+            .as_deref()
+            .filter(|harness| !harness.is_empty());
+        super::harnesses::check_session_harness(
+            Some(target.map_or(super::harnesses::III, |target| &target.harness)),
+            &session_id,
+            runs_in.unwrap_or(super::harnesses::III),
+        )?;
+    }
+    let (turn_id, running) = match target {
+        Some(_) => super::ext_turn::get_record(deps, &session_id)
+            .await?
+            .map(|turn| (turn.turn_id, turn.status == TurnStatus::Running)),
+        None => crate::state::get_turn(&deps.iii, &session_id, timeout)
+            .await?
+            // One that still owes its end goes on after a restart.
+            .map(|turn| {
+                let ended = turn.status.is_terminal() && !turn.continues && !turn.owes_completion;
+                (turn.turn_id, !ended)
+            }),
+    }
+    .map_or((None, false), |(id, running)| (Some(id), running));
+    let refuse =
+        |reason: &str, message: &str| Err(crate::fresh::refused(&session_id, reason, message));
+    if running || deps.arriving.contains(&session_id) {
+        let message =
+            "This chat is still working. Wait for the turn to end or stop it, then clear.";
+        return refuse("turn_running", message);
+    }
+    if !crate::state::list_queued(&deps.iii, &session_id, timeout)
+        .await?
+        .is_empty()
+    {
+        let message = "Messages wait in this chat. Send or remove them, then clear.";
+        return refuse("queued_messages", message);
+    }
+    let line_id = req
+        .idempotency_key
+        .as_deref()
+        .map(ids::idem_user_entry_id)
+        .unwrap_or_else(ids::line_entry_id);
+    let turn_id = turn_id.unwrap_or_else(|| line_id.clone());
+    // A retry whose first send drew its line but not its idempotency record.
+    if req.idempotency_key.is_some()
+        && deps
+            .session()
+            .await
+            .entry(&session_id, &line_id)
+            .await?
+            .is_some()
+    {
+        remember_command(deps, &req, &session_id, &turn_id, &line_id).await;
+        return Ok(SendResponse {
+            deduplicated: Some(true),
+            cleared: Some(true),
+            ..answer(turn_id)
+        });
+    }
+    // Held to the end: the summary of one that ran meanwhile would land
+    // behind the line and bring the old session back.
+    let Some(_compacting) = deps.compactions.begin(&session_id, &line_id) else {
+        let message = "This chat is being compacted. Wait until that is done, then clear.";
+        return refuse("compacting", message);
+    };
+    let cleared = crate::fresh::begin(deps, &session_id, target, &line_id).await?;
+    remember_command(deps, &req, &session_id, &turn_id, &line_id).await;
+    Ok(SendResponse {
+        cleared: Some(cleared),
+        ..answer(turn_id)
+    })
+}
+
 /// `/compact` is a command, not a prompt: the model never sees it (it used to
 /// answer it with a made-up "summary" and compact nothing). Starts the
 /// compaction in the background and returns at once, like any send.
@@ -668,6 +811,7 @@ async fn start_compaction(
             deduplicated: Some(true),
             reasoning: None,
             compaction: None,
+            cleared: None,
         });
     }
     let (model, provider) = resolve_model_route(
@@ -705,7 +849,7 @@ async fn start_compaction(
                 .unwrap_or(&compaction_id)
                 .to_string()
         });
-        remember_compact_send(deps, &req, &session_id, &turn_id, &entry_id).await;
+        remember_command(deps, &req, &session_id, &turn_id, &entry_id).await;
         return Ok(SendResponse {
             session_id,
             turn_id,
@@ -715,6 +859,7 @@ async fn start_compaction(
             deduplicated: Some(true),
             reasoning: None,
             compaction: None,
+            cleared: None,
         });
     }
     let request = crate::compaction::Request {
@@ -756,7 +901,7 @@ async fn start_compaction(
                 drop(running);
                 return Err(error);
             }
-            remember_compact_send(deps, &req, &session_id, &turn_id, &entry_id).await;
+            remember_command(deps, &req, &session_id, &turn_id, &entry_id).await;
             tokio::spawn(async move {
                 // The account is resolved in the background: tmux may take a while.
                 let request = request.on_conversation_account(&background).await;
@@ -764,7 +909,7 @@ async fn start_compaction(
             });
         }
         None => {
-            remember_compact_send(deps, &req, &session_id, &turn_id, &entry_id).await;
+            remember_command(deps, &req, &session_id, &turn_id, &entry_id).await;
             let request = crate::compaction::Request {
                 entry_id: Some(entry_id.clone()),
                 ..request
@@ -786,12 +931,13 @@ async fn start_compaction(
             compaction_id,
             entry_id,
         }),
+        cleared: None,
     })
 }
 
-/// The idempotency record of a `/compact` send, so a retry is answered as a
+/// The idempotency record of a command's send, so a retry is answered as a
 /// duplicate. Best effort: a retry that misses it finds the row instead.
-async fn remember_compact_send(
+async fn remember_command(
     deps: &Deps,
     req: &SendRequest,
     session_id: &str,
@@ -810,7 +956,7 @@ async fn remember_compact_send(
     };
     let timeout = deps.cfg().await.session_timeout_ms;
     if let Err(error) = crate::state::put_idem(&deps.iii, key, &record, timeout).await {
-        tracing::warn!(session_id, %error, "the /compact send's idempotency record was not written");
+        tracing::warn!(session_id, %error, "a command's idempotency record was not written");
     }
 }
 
@@ -1617,6 +1763,11 @@ pub async fn edit_queued(
             "/compact cannot replace a queued message; send it on its own".into(),
         ));
     }
+    if clear_command(&req.message).is_some() {
+        return Err(HarnessError::InvalidRequest(
+            "/clear cannot replace a queued message; send it on its own".into(),
+        ));
+    }
     let timeout = deps.cfg().await.session_timeout_ms;
     let Some((mut row, guard)) =
         claim_parked(deps, &req.session_id, &req.entry_id, timeout).await?
@@ -2153,7 +2304,9 @@ pub(crate) async fn deliver(
     // These checks read the turn under the lock its seed or merge takes, so
     // the message never lands on a turn they did not see.
     let names_a_folder = options.keeps_to_folder() || options.filesystem_root().is_some();
-    if d.skills_explicit || d.budget_ledger.is_some() || names_a_folder {
+    let _arriving = deps.arriving.enter(session_id);
+    let clearing = deps.clearing.contains(session_id);
+    if d.skills_explicit || d.budget_ledger.is_some() || names_a_folder || clearing {
         return with_delivery_guard(
             &deps.locks,
             session_id,

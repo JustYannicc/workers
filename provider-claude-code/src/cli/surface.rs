@@ -400,6 +400,8 @@ pub struct Capabilities {
     pub stop: bool,
     /// `/compact` runs Claude Code's own (`harness.compact`).
     pub compact: bool,
+    /// The chat can start a fresh session (`claude-code::harness::release`).
+    pub clear: bool,
     /// Each turn runs on the conversation's Claude Code account: the stream
     /// proxy signs its requests.
     pub accounts: bool,

@@ -466,6 +466,7 @@ impl Worker {
                 attachments: true,
                 stop: true,
                 compact: self.config.compact,
+                clear: true,
                 // A conversation runs on its Claude Code account (the turn's
                 // `account`): Claude Code signed in as it (`folder.rs`), the
                 // stream proxy its safety net. Declared even with the proxy
