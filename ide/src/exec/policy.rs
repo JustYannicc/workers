@@ -880,6 +880,25 @@ mod tests {
         }
     }
 
+    // Prevents: the same for the folder a command starts in.
+    #[test]
+    fn a_grant_does_not_close_the_other_folders_to_a_command_without_a_limit() {
+        let dirs: Vec<_> = (0..3).map(|_| tempfile::tempdir().unwrap()).collect();
+        let path = |n: usize| dirs[n].path().to_str().unwrap();
+        for cwd in 0..3 {
+            let out = build_overrides(
+                Some(path(cwd)),
+                None,
+                Some(path(0)),
+                Some(&[path(1).to_owned()]),
+                crate::fs::FsBoundary::ConfiguredRoots,
+                &ShellConfig::seed_default(),
+            )
+            .unwrap();
+            assert_eq!(out.cwd, Some(dirs[cwd].path().canonicalize().unwrap()));
+        }
+    }
+
     #[test]
     fn configured_roots_boundary_keeps_default_cwd_but_allows_sibling_cwd() {
         let root = std::env::temp_dir().join(format!("shell-policy-{}", uuid::Uuid::new_v4()));

@@ -27,8 +27,8 @@ impl GrantSet {
     }
 }
 
-/// The record of the folders every session may use. Not a session's id: the
-/// approval gate refuses a `/` in one.
+/// The record of the folders every session may use, beside those of the
+/// sessions. The approval gate takes no session id with a `/`.
 const EVERY_SESSION: &str = "/every-session";
 
 /// The folders `session_id` may use beside its own: those granted to it and
@@ -38,15 +38,20 @@ pub async fn roots(
     session_id: &str,
     timeout_ms: u64,
 ) -> Result<Vec<String>, HarnessError> {
+    Ok(listed(iii, session_id, timeout_ms).await?.0)
+}
+
+/// [`roots`], and which of them every session may use.
+pub async fn listed(
+    iii: &IIIClient,
+    session_id: &str,
+    timeout_ms: u64,
+) -> Result<(Vec<String>, Vec<String>), HarnessError> {
     let (every, own) = tokio::try_join!(
         read(iii, EVERY_SESSION, timeout_ms),
         read(iii, session_id, timeout_ms)
     )?;
-    Ok(merged(&every, own).roots())
-}
-
-pub async fn every_session(iii: &IIIClient, timeout_ms: u64) -> Result<Vec<String>, HarnessError> {
-    Ok(read(iii, EVERY_SESSION, timeout_ms).await?.roots())
+    Ok((merged(&every, own).roots(), every.roots()))
 }
 
 /// Whom a grant is for.
@@ -161,7 +166,11 @@ mod tests {
             .unwrap();
         assert_eq!(roots(&iii, "s_1", t).await.unwrap(), ["/all", "/one"]);
         assert_eq!(roots(&iii, "s_2", t).await.unwrap(), ["/all"]);
-        assert_eq!(every_session(&iii, t).await.unwrap(), ["/all"]);
+        assert_eq!(listed(&iii, "s_2", t).await.unwrap().1, ["/all"]);
+        // A sub-agent copies its parent's own grants, not the shared ones.
+        copy(&iii, "s_1", "child", t).await.unwrap();
+        let child = read(&iii, "child", t).await.unwrap();
+        assert_eq!(child.roots(), ["/one"]);
 
         // A chat that is deleted takes only its own along.
         purge(&iii, "s_1", t).await.unwrap();

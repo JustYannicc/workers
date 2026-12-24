@@ -114,9 +114,11 @@ pub async fn revoke(
 
 async fn listed(deps: &Deps, session_id: String) -> Result<FilesystemGrantsResponse, HarnessError> {
     let timeout_ms = deps.cfg().await.session_timeout_ms;
+    let (roots, every_session) =
+        filesystem_grants::listed(&deps.iii, &session_id, timeout_ms).await?;
     Ok(FilesystemGrantsResponse {
-        roots: filesystem_grants::roots(&deps.iii, &session_id, timeout_ms).await?,
-        every_session: filesystem_grants::every_session(&deps.iii, timeout_ms).await?,
         session_id,
+        roots,
+        every_session,
     })
 }

@@ -132,16 +132,14 @@ pub const MOVE_QUEUED_ID: &str = "harness::move_queued";
 pub const MOVE_QUEUED_DESC: &str = "Internal control-plane: move a still-parked queued message to another place in the queue by entry_id (the console's reorder and send next).";
 
 pub const FILESYSTEM_GRANT_ID: &str = "harness::filesystem::grant";
-pub const FILESYSTEM_GRANT_DESC: &str =
-    "Internal control-plane: grant a session access to an additional filesystem root.";
+pub const FILESYSTEM_GRANT_DESC: &str = "Internal control-plane: grant a session, or every session, access to an additional filesystem root.";
 
 pub const FILESYSTEM_GRANTS_ID: &str = "harness::filesystem::grants";
 pub const FILESYSTEM_GRANTS_DESC: &str =
     "Internal control-plane: list additional filesystem roots granted to a session.";
 
 pub const FILESYSTEM_REVOKE_ID: &str = "harness::filesystem::revoke";
-pub const FILESYSTEM_REVOKE_DESC: &str =
-    "Internal control-plane: revoke a session's access to an additional filesystem root.";
+pub const FILESYSTEM_REVOKE_DESC: &str = "Internal control-plane: revoke a session's, or every session's, access to an additional filesystem root.";
 
 pub const FILESYSTEM_INFO_ID: &str = "harness::filesystem::info";
 pub const FILESYSTEM_INFO_DESC: &str =

@@ -22,7 +22,7 @@
             "type": "string"
           },
           {
-            "description": "Durable for the session AND persisted to the `shell` deployment configuration (`fs.host_roots`), best-effort.",
+            "description": "Durable in every session, until the person takes it back (`harness::filesystem::grant` with `every_session`).",
             "enum": [
               "always"
             ],

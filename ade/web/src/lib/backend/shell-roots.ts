@@ -17,8 +17,8 @@ interface GetConfigResponse {
   value?: ShellConfigValue
 }
 
-/** Tolerant of a missing/unconfigured shell worker — resolves to []. */
-export async function getShellHostRoots(): Promise<string[]> {
+/** An empty list is no limit; `null` when the settings could not be read. */
+export async function getShellHostRoots(): Promise<string[] | null> {
   try {
     const client = await getIiiClient()
     const res = await client.call<GetConfigResponse>('configuration::get', {
@@ -30,6 +30,6 @@ export async function getShellHostRoots(): Promise<string[]> {
       ? roots.filter((r): r is string => typeof r === 'string')
       : []
   } catch {
-    return []
+    return null
   }
 }

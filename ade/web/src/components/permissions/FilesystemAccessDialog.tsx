@@ -55,7 +55,8 @@ export function FilesystemAccessDialog({
   sessionBusy,
   workspaceScoped,
 }: FilesystemAccessDialogProps) {
-  const [shellRoots, setShellRoots] = useState<string[] | null>(null)
+  // `undefined` while it loads, `null` when it could not be read.
+  const [shellRoots, setShellRoots] = useState<string[] | null>()
 
   useEffect(() => {
     if (!open) return
@@ -138,14 +139,19 @@ export function FilesystemAccessDialog({
           <FolderGroup title="folders the IDE opens">
             {shellRoots?.length ? (
               <p className="px-2 pt-1.5 font-mono text-meta text-ink-faint">
-                the file pages open only these. An earlier “always allow” may
-                have put a folder here; with an empty list they open every
-                folder.
+                {workspaceScoped ? 'the file pages open' : 'the IDE opens'} only
+                these. An earlier “always allow” may have put a folder here. An
+                empty list opens every folder, unless the IDE is set to need
+                one.
               </p>
             ) : null}
-            {shellRoots === null ? (
+            {shellRoots === undefined ? (
               <div className="px-2 py-1.5 font-mono text-meta text-ink-ghost">
                 Loading…
+              </div>
+            ) : shellRoots === null ? (
+              <div className="px-2 py-1.5 font-mono text-meta text-ink-ghost">
+                The IDE's settings could not be read.
               </div>
             ) : shellRoots.length === 0 ? (
               <div className="px-2 py-1.5 font-mono text-meta text-ink-ghost">

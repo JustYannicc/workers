@@ -510,11 +510,16 @@ fn access_roots(
     effective_roots(host_roots_canon, scope_root_canon, scope_grants_canon)
 }
 
+/// The folders a call may use. Empty means no limit, so a grant is left out
+/// where there is none: alone in the list it would close every other folder.
 fn effective_roots(
     host_roots_canon: &[PathBuf],
     scope_root_canon: Option<&Path>,
     scope_grants_canon: &[PathBuf],
 ) -> Vec<PathBuf> {
+    if scope_root_canon.is_none() && host_roots_canon.is_empty() {
+        return Vec::new();
+    }
     let mut roots = if let Some(base) = scope_root_canon {
         vec![base.to_path_buf()]
     } else {
@@ -4470,6 +4475,34 @@ mod tests {
             .await
             .expect("configured-roots mode permits siblings inside shell policy");
         assert_eq!(sibling.0.name, "shared.txt");
+    }
+
+    // Prevents: one granted folder closing every other one, the session's own
+    // included, where the IDE has no limit and the grants are no boundary (no
+    // approval-gate, or `filesystem_boundary: configured_roots`).
+    #[tokio::test]
+    async fn a_grant_does_not_close_the_other_folders_where_there_is_no_limit() {
+        let (own, granted, other) = (tmp(), tmp(), tmp());
+        for dir in [&own, &granted, &other] {
+            fs::write(dir.join("f.txt"), "x").unwrap();
+        }
+        let open = stub_backend(HostFsConfig::default());
+        let limited = jailed_backend(&own);
+        let stat = |dir: &Path| crate::fs::StatArgs {
+            path: dir.join("f.txt").display().to_string(),
+            fs_scope: Some(crate::fs::FsScope {
+                root: own.display().to_string(),
+                grants: vec![granted.display().to_string()],
+                boundary: crate::fs::FsBoundary::ConfiguredRoots,
+            }),
+        };
+        for dir in [&own, &granted, &other] {
+            open.stat(stat(dir)).await.unwrap();
+        }
+        // With a limit, the grant is one more folder and the rest stays closed.
+        limited.stat(stat(&own)).await.unwrap();
+        limited.stat(stat(&granted)).await.unwrap();
+        assert_eq!(limited.stat(stat(&other)).await.unwrap_err().code, "S215");
     }
 
     /// `outer/R` is the session root, `R/s -> R/a/b`, and both `R/x` and
