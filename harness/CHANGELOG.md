@@ -8,7 +8,8 @@
   sent with `options.hold_on_restart` that still waits in the queue when the
   harness starts again is held (`harness::status` → `queued[].held`): no turn
   reads it until `harness::resume_queued { session_id }`, new and internal, or
-  the person's next message. Without the option nothing changes.
+  the person's next message (one that only answers an open card does not).
+  Without the option nothing changes.
 - **A message can be taken back for good, by its id.** `harness::withdraw`
   answers what became of it, and a send of it that arrives later is refused
   (`message_withdrawn`). `harness::message_states` says where a message is and

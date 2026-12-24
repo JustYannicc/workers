@@ -298,7 +298,7 @@ import { requestClaudeAccountsDialog } from './claude-accounts-dialog-request'
 import { bindComposerHandoff } from './composer-handoff'
 import { HarnessMark } from './HarnessMark'
 import { HarnessPicker } from './HarnessPicker'
-import { editsInPlace, queuedStripRows } from './held-queue'
+import { editableRows, editsInPlace, queuedStripRows } from './held-queue'
 import { JUDGE_CONTROL_ID, JudgeSetupPill } from './JudgeSetupPill'
 import { LimitCard } from './LimitCard'
 import { MessageList, resolveEmptyState } from './MessageList'
@@ -1412,13 +1412,25 @@ export function ChatView({
       onAppendMessage(conversation.id, makeSystemNotice(text, 'warn')),
   })
   const { rows: serverQueued, setRows: setServerQueued } = heldQueue
+  const serverQueuedRef = useRef(serverQueued)
+  serverQueuedRef.current = serverQueued
+  const storedOriginal = useCallback((id: string) => {
+    const row = serverQueuedRef.current.find((r) => r.id === id && r.plain)
+    return row && { text: row.text, attachments: [] }
+  }, [])
   const queuedEdits = useQueuedEdits({
     conversationId: conversation.id,
     isPaused: heldQueue.isHeld,
     editPaused: useCallback(
       (conversationId: string, id: string, payload: QueuedEditPayload) => {
         const draft = queuedDraftsRef.current.find((d) => d.id === id)
-        if (!backend.editQueued || !draft || !editsInPlace(draft, payload))
+        const stored = storedOriginal(id)
+        const original = draft ?? (stored && { content: stored.text })
+        if (
+          !backend.editQueued ||
+          !original ||
+          !editsInPlace(original, payload)
+        )
           return undefined
         return backend
           .editQueued(conversationId, id, payload.text)
@@ -1429,14 +1441,20 @@ export function ChatView({
                   d.id === id ? { ...d, content: payload.text } : d,
                 ),
               )
+              setServerQueued((rows) =>
+                rows.map((r) =>
+                  r.id === id ? { ...r, text: payload.text } : r,
+                ),
+              )
             }
             return there
           })
       },
-      [backend],
+      [backend, setServerQueued, storedOriginal],
     ),
     removeQueued: heldQueue.takeOut,
     listQueued: backend.listQueued,
+    storedOriginal,
     queuedDraftsRef,
     setQueuedDrafts,
     send: useCallback(
@@ -1795,7 +1813,11 @@ export function ChatView({
   // rows in the strip, this tab's drafts with what they carry. Read through a
   // ref so the Stop handler sees the strip as it is at the click.
   const stopPullBackRef = useRef<
-    (QueuedRow & { draft?: UserMessage; attachments?: Attachment[] })[]
+    (QueuedRow & {
+      draft?: UserMessage
+      attachments?: Attachment[]
+      canHold?: boolean
+    })[]
   >([])
   stopPullBackRef.current = useMemo(() => {
     const seen = new Set<string>(queuedDrafts.map((d) => d.id))
@@ -1811,12 +1833,13 @@ export function ChatView({
           text: d.content,
           draft: d,
           attachments: d.attachments,
+          canHold: true,
         })),
       ...serverQueued
         .filter(
           (row) => !row.held && isPersonQueuedRow(row) && !seen.has(row.id),
         )
-        .map((row) => ({ id: row.id, text: row.text })),
+        .map(({ id, text, canHold }) => ({ id, text, canHold })),
     ]
   }, [
     queuedDrafts,
@@ -1880,19 +1903,23 @@ export function ChatView({
     .map((item) => `${item.id}:${item.parentId ?? ''}`)
     .join('|')
 
-  // ↑/↓ browse this tab's queued messages for editing (oldest→newest). The
+  // ↑/↓ browse the queued messages that can be edited (oldest→newest). The
   // composer owns navigation; ChatView just supplies the list and the id of
   // whichever is being edited (for the strip highlight).
   const queuedForEdit = useMemo(
     () =>
-      queuedDrafts
-        .filter((d) => !pendingQueueIds.has(d.id))
-        .map((d) => ({
-          id: d.id,
-          text: d.content,
-          attachments: d.attachments ?? [],
-        })),
-    [queuedDrafts, pendingQueueIds],
+      editableRows(
+        queuedStrip,
+        queuedDrafts,
+        backend.editQueued ? serverQueued : [],
+      ).filter((row) => !pendingQueueIds.has(row.id)),
+    [
+      queuedStrip,
+      queuedDrafts,
+      serverQueued,
+      backend.editQueued,
+      pendingQueueIds,
+    ],
   )
 
   const chatProvider = useMemo(
@@ -3901,28 +3928,33 @@ export function ChatView({
       setStopping(false)
       setStopRequested(false)
     }
-    if (stopAndHold) {
-      beginStop(conversation.id)
-      stopAndHold(sessionId, openSends(conversation.id))
-        .catch(notStopped)
-        .finally(() => endStop(conversation.id))
-      return
+    const stopServer = async () => {
+      if (stopAndHold) {
+        beginStop(conversation.id)
+        await stopAndHold(sessionId, openSends(conversation.id)).catch(
+          notStopped,
+        )
+      } else void backend.abortRun?.(sessionId).catch(notStopped)
+      endStop(conversation.id)
     }
-    const stopServer = () =>
-      void backend.abortRun?.(sessionId).catch(notStopped)
     // Stop means stop: what the person queued is not sent on its own after
     // it, so it comes back to the composer (`stop-queued`). It has to leave
     // the queue BEFORE the stop lands, or the cancelled turn drains it into
-    // the chat as a message nothing will answer.
+    // the chat as a message nothing will answer. What `stopAndHold` holds
+    // stays: that leaves the messages of a client that shows no held ones.
+    // It does not wait for a queue nobody has read.
     const removeQueued = backend.removeQueued
-    const queued = stopPullBackRef.current
-    const listQueued = queueKnownRef.current ? undefined : backend.listQueued
+    const queued = stopPullBackRef.current.filter(
+      (row) => !stopAndHold || !row.canHold,
+    )
+    const listQueued =
+      stopAndHold || queueKnownRef.current ? undefined : backend.listQueued
     if (
       !removeQueued ||
       !conversationsCtx ||
       (queued.length === 0 && !listQueued)
     ) {
-      stopServer()
+      void stopServer()
       return
     }
     const conversationId = conversation.id
@@ -4052,10 +4084,7 @@ export function ChatView({
           )
         }
       })
-      .finally(() => {
-        stopServer()
-        endStop(conversationId)
-      })
+      .finally(() => void stopServer())
     // And the draft as it is then: with what was typed meanwhile, and without
     // what had gone to the agent after all.
     const saveAsItIs = async () => {
@@ -5570,7 +5599,7 @@ export function ChatView({
                   onMove={(id, beforeId) => void moveQueuedRow(id, beforeId)}
                   hint={
                     backend.removeQueued &&
-                    queuedDrafts.length > 0 &&
+                    (queuedDrafts.length > 0 || queuedForEdit.length > 0) &&
                     !drainingQueue
                       ? browsedQueuedId
                         ? 'editing'
