@@ -19,6 +19,26 @@ export function onRichComposer(): void {
     ...(await original<object>()),
     loadEditorText,
   }))
+  // What a test does to Lexical itself: the caret to the end, then typing.
+  vi.doMock('lexical', async (original) => ({
+    ...(await original<object>()),
+    $getRoot: () => ({
+      getLastChild: () => ({
+        selectEnd: () =>
+          richEditor().commands.setTextSelection(
+            richEditor().state.doc.content.size,
+          ),
+      }),
+    }),
+    $getSelection: () => ({
+      insertText: (text: string) =>
+        richEditor().view.dispatch(richEditor().state.tr.insertText(text)),
+    }),
+  }))
+  Object.defineProperty(HTMLElement.prototype, '__lexicalEditor', {
+    configurable: true,
+    get: () => ({ update: (run: () => void) => run() }),
+  })
   // Proof that the mocks took: the classic composer draws no such editor.
   let drawn = false
   const seen = new MutationObserver(() => {
@@ -39,10 +59,15 @@ export function onRichComposer(): void {
   }
 }
 
+const richEditor = (): Editor => {
+  const dom = document.querySelector('[contenteditable="true"]')
+  return (dom as unknown as { editor: Editor }).editor
+}
+
 /** The classic tests write into Lexical through this; here it is the rich editor. */
 function loadEditorText(_lexical: unknown, text: string): void {
-  const dom = document.querySelector('[contenteditable="true"]')
-  const { editor } = dom as unknown as { editor: Editor }
+  // `commands` starts a transaction each time it is read, so read it twice.
+  const editor = richEditor()
   editor.commands.setContent(buildDocJson(text), { emitUpdate: true })
   editor.commands.focus('end')
 }
