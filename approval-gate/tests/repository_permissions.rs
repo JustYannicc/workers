@@ -335,6 +335,7 @@ fn old_mesh_ids_stay_denied_by_the_root_rules() {
         "laptop::shell::ui-state::get",
         "laptop::shell::config-status",
         "laptop::shell::kill-session-jobs",
+        "laptop::shell::list-session-jobs",
         "laptop::shell::on-config-change",
     ] {
         assert!(
@@ -359,6 +360,7 @@ fn remote_shell_internals_are_denied_in_every_namespace() {
             "shell::ui-state::get",
             "shell::config-status",
             "shell::kill-session-jobs",
+            "shell::list-session-jobs",
             "shell::on-config-change",
         ] {
             // The rules as written: they must hold without the old spelling.

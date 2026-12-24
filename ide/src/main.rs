@@ -414,6 +414,23 @@ async fn main() -> Result<()> {
     );
 
     iii.register_function(
+        "shell::list-session-jobs",
+        RegisterFunction::new_async(|req: functions::types::ListSessionJobsRequest| {
+            telemetry::record_call("shell::list-session-jobs", async move {
+                Ok::<_, Error>(functions::types::ListSessionJobsResponse {
+                    jobs: jobs::running_owned_by(&req.session_ids).await,
+                })
+            })
+        })
+        .description(
+            "Harness-internal: the running background jobs owned by the given harness \
+             session_ids, for what a chat waits for. Returns { jobs: [{ job_id, session_id, \
+             program, started_at_ms }] }; program is a name, never the command line.",
+        )
+        .metadata(serde_json::json!({ "internal": true })),
+    );
+
+    iii.register_function(
         "shell::status",
         RegisterFunction::new_async(|req: StatusRequest| {
             telemetry::record_call("shell::status", async move {
