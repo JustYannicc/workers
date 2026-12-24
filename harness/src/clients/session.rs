@@ -68,8 +68,6 @@ struct LoadedSessionMeta {
     #[serde(default)]
     title: String,
     #[serde(default)]
-    created_at: Option<i64>,
-    #[serde(default)]
     status: Option<String>,
     #[serde(default)]
     metadata: Option<serde_json::Map<String, Value>>,
@@ -685,7 +683,7 @@ impl SessionClient {
                         .map(str::to_string),
                     status: meta.status,
                     name: subagent_name(&meta.title, Some(&metadata)),
-                    created_at: meta.created_at,
+                    created_at: (meta.created_at > 0).then_some(meta.created_at),
                     read_only: metadata.get("read_only").and_then(Value::as_bool) == Some(true),
                 });
             }

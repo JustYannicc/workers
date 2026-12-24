@@ -122,7 +122,7 @@ impl Running {
 }
 
 /// The background jobs of iii's own agent, by shell: a job started with `namespace`
-/// runs under that namespace's shell. An older shell refuses, it cannot name them.
+/// runs under that namespace's shell. An older shell cannot name them.
 async fn shell_jobs(
     deps: &Deps,
     sessions: &[&str],
@@ -136,7 +136,13 @@ async fn shell_jobs(
         .filter(|f| f.function_id == "shell::exec_bg")
         .map(|f| Some(f.namespace.clone()).filter(|namespace| *namespace != own))
         .collect();
+    // Not called: the engine reports each call of a function that isn't there.
+    let older = deps.function_known_absent(SESSION_JOBS).await;
     let read = |namespace: Option<String>| async move {
+        if older {
+            let error = "the shell worker is too old to name a chat's commands";
+            return (namespace, Err(HarnessError::Dependency(error.into())));
+        }
         let payload = json!({ "session_ids": sessions });
         let answer = ask(
             deps,
@@ -181,6 +187,10 @@ async fn background_of(
 
 /// The programs that listen on a port, of every chat.
 async fn servers(deps: &Deps) -> Result<Vec<Server>, HarnessError> {
+    if deps.function_known_absent(SERVERS).await {
+        let error = "no shell worker that names servers";
+        return Err(HarnessError::Dependency(error.into()));
+    }
     let answer = ask(deps, None, SERVERS, json!({}), READ_TIMEOUT_MS).await?;
     if answer["supported"] == false {
         let error = "the ports of this machine can't be read";

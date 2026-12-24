@@ -178,7 +178,9 @@ pub async fn list(deps: &Deps, req: ListRequest) -> Result<ListResponse, Harness
     let mut unknown = Vec::new();
     let mut read = |part, error: HarnessError| {
         tracing::warn!(session_id, ?part, %error, "could not read what a chat waits for");
-        unknown.push(part);
+        if !unknown.contains(&part) {
+            unknown.push(part);
+        }
     };
     let bindings = bindings.unwrap_or_else(|error| {
         read(Part::Observers, error);
@@ -390,7 +392,8 @@ pub async fn stop(
         End::Agent(session_id) => {
             let req = StopRequest {
                 session_id,
-                // As the console's Stop of a sub-agent: its observers start it no more.
+                // As the console's Stop of a sub-agent: a deadline starts it no more. What
+                // it observes still does when it comes, a timer too.
                 quiet_deadlines: true,
                 ..Default::default()
             };
