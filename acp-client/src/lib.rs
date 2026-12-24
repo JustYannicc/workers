@@ -9,6 +9,7 @@ pub mod configuration;
 pub mod describe;
 pub mod elicitation;
 pub mod functions;
+mod habits;
 pub mod handoff;
 pub mod history;
 pub mod host;

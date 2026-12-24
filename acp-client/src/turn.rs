@@ -18,6 +18,7 @@ use crate::between::{self, Between, Parked};
 use crate::cache::{AgentCache, OptionKind, ProbeStatus, SelectOption};
 use crate::config::{AgentEntry, AutoAllow};
 use crate::elicitation::{self, Form, MAX_NOTICE_MESSAGE_CHARS};
+use crate::habits::Habits;
 use crate::handoff::{self, Handoff, Omitted, Rendered, range_hint};
 use crate::launch::TurnEnd;
 use crate::manager::Manager;
@@ -655,6 +656,7 @@ impl Turn {
                     acp_session_id,
                     session_id: self.req.session_id.clone(),
                     values,
+                    written: BTreeSet::new(),
                     key: self.entry.key.clone(),
                     fingerprint: self.entry.fingerprint(),
                     builtin: self.entry.builtin,
@@ -1016,16 +1018,24 @@ impl Turn {
     }
 
     /// Sets the model and effort the turn asks for, then the chat's
-    /// options, each where it differs from the session's. What a process
-    /// this turn `started` said while it opened is not the agent's own change.
+    /// options, each where it differs from the session's or the agent's
+    /// habits ask for it. What a process this turn `started` said while it
+    /// opened is not the agent's own change.
     async fn apply(&mut self, live: &mut Live, started: bool) -> Result<(), Failure> {
         self.read_queued(live, started).await;
+        let habits = Habits::of(&self.entry);
         let wanted = [
             (OptionKind::Model, self.req.model.clone()),
             (OptionKind::Effort, self.req.thinking_level.clone()),
         ];
         for (kind, value) in wanted {
-            let (Some(value), Some(option)) = (value, option(&live.values, kind)) else {
+            let Some(option) = option(&live.values, kind) else {
+                continue;
+            };
+            let due = habits.writes(kind) && !live.written.contains(&option.id);
+            let offered = |value: &String| option.values.iter().any(|(v, _)| v == value);
+            let current = option.current.clone().filter(|now| due && offered(now));
+            let Some(value) = value.or(current) else {
                 continue;
             };
             if !option.values.iter().any(|(v, _)| *v == value) {
@@ -1037,7 +1047,7 @@ impl Turn {
                     offers.join(", ")
                 )));
             }
-            if option.current.as_deref() == Some(value.as_str()) {
+            if option.current.as_deref() == Some(value.as_str()) && !due {
                 continue;
             }
             let (method, params) = match config_params(live, &option.id, &value) {
@@ -1052,6 +1062,7 @@ impl Turn {
             if !self.set(live, method, params, None).await? {
                 live.values.set_current(kind, &value);
             }
+            live.written.insert(option.id);
         }
         self.apply_options(live).await
     }
@@ -1163,11 +1174,20 @@ impl Turn {
             let started = start.clone().filter(|_| is_mode && theirs);
             let reset = own.or(new).or(started);
             let reset = reset.filter(|_| record.waiting.contains(&id));
+            let listed = live.values.chat_options().into_iter().find(|o| o.id == id);
+            // Written once per opened session: with nothing else to set, the
+            // mode the session is in.
+            let due = is_mode
+                && Habits::of(&self.entry).writes(OptionKind::Mode)
+                && !live.written.contains(&id);
+            let now = listed.as_ref().and_then(|o| o.current.clone());
+            let now = now.or_else(|| start.clone()).filter(|_| due);
             let value = (by_chat.clone())
                 .or(back.clone())
                 .or(picked.clone())
                 .or(by_entry.clone())
-                .or(reset);
+                .or(reset)
+                .or(now);
             let Some(mut value) = value else {
                 continue;
             };
@@ -1178,13 +1198,13 @@ impl Turn {
             } else {
                 ""
             };
-            let listed = live.values.chat_options().into_iter().find(|o| o.id == id);
             let option = match listed {
                 Some(option) => option,
                 // The settings' mode alone is set only where the session lists it.
                 None if picked.is_none()
                     && by_chat.is_none()
                     && back.is_none()
+                    && !due
                     && !record.waiting.contains(&id) =>
                 {
                     continue;
@@ -1230,7 +1250,7 @@ impl Turn {
                 self.row.mode_by_chat = true;
                 self.save().await;
             }
-            if option.current.as_ref() != Some(&value) {
+            if option.current.as_ref() != Some(&value) || due {
                 let text = match &value {
                     OptionValue::Bool(on) => on.to_string(),
                     OptionValue::Text(text) => text.clone(),
@@ -1253,7 +1273,8 @@ impl Turn {
                         break;
                     }
                     match live.values.reported(&id) {
-                        Some((_, Some(now))) if (person || by_chat.is_some()) && now != value => {}
+                        Some((_, Some(now)))
+                            if (person || by_chat.is_some() || due) && now != value => {}
                         _ => {
                             live.values.set_option(&id, &value);
                             break;
@@ -1262,7 +1283,7 @@ impl Turn {
                 }
             }
             // Else the agent would go on in a mode that asks nobody.
-            if by_chat.is_some()
+            if (by_chat.is_some() || due)
                 && let Some((_, Some(now))) = live.values.reported(&id)
                 && now != value
             {
@@ -1270,6 +1291,10 @@ impl Turn {
                 return Err(Failure::Other(format!(
                     "{name} did not take the mode {value}: it reports {now}. Pick a mode in the composer."
                 )));
+            }
+            // Only one the agent took: else the next turn writes it again.
+            if due {
+                live.written.insert(id.clone());
             }
             if back.is_some() {
                 // Else a value nobody picked would win from the next turn on.

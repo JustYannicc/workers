@@ -8,7 +8,7 @@
 //! one's process first. Also the stop of a removed agent, the shutdown, and
 //! the boot sweep that settles the turns a stopped worker left.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -431,6 +431,8 @@ pub(crate) struct Live {
     pub(crate) session_id: String,
     /// What the agent last told about this session's options.
     pub(crate) values: AgentCache,
+    /// The options written in this session since the process opened it.
+    pub(crate) written: BTreeSet<String>,
     /// The entry key the process was started with.
     pub(crate) key: String,
     /// Of the entry the process was started with.

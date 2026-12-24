@@ -1961,3 +1961,97 @@ async fn a_reset_the_agent_lists_no_mode_for_waits_until_it_does() {
     let record = s.host.state_value(SCOPE, "s1").unwrap();
     assert_eq!(record["waiting"], json!([]), "{record}");
 }
+
+/// The fake agent under the name of another program, which is what an
+/// agent's habits go by. The folder holds the program.
+#[cfg(unix)]
+fn as_program(name: &str) -> (tempfile::TempDir, Value) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join(name);
+    std::os::unix::fs::symlink(support::fake_agent::BIN, &file).unwrap();
+    let entry = json!({"command": file});
+    (dir, entry)
+}
+
+/// An agent with fx's modes that says it is in `ask`.
+#[cfg(unix)]
+fn fx(modes: &[&str]) -> Value {
+    let session = json!({"sessionId": "fake-1", "configOptions": [select("mode", "ask", modes)]});
+    json!({
+        "answers": {
+            "initialize": {"result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": true}}},
+            "session/new": {"result": session},
+        },
+        "prompts": [{"updates": [msg("ok")]}],
+    })
+}
+
+#[cfg(unix)]
+const FX: [&str; 3] = ["ask", "code", "full-access"];
+
+/// fx follows its own settings, not the mode it reports, until a mode is written.
+#[cfg(unix)]
+#[tokio::test]
+async fn fx_gets_the_mode_it_reports_written_once_per_opened_session() {
+    let (_dir, entry) = as_program("fx");
+    let s = boot(fx(&FX), entry.clone(), fast_run()).await;
+    run(&s, "s1", "t1").await;
+    run(&s, "s1", "t2").await;
+    assert_eq!(given(&s), ["ask"]);
+    let methods = s.methods();
+    let at = |method: &str| methods.iter().position(|m| m == method).unwrap();
+    assert!(at("session/set_config_option") < at("session/prompt"));
+
+    // A new process opens the session again: the mode is written again.
+    let mut script = fx(&FX);
+    script["prompts"][0]["exit_after_end"] = json!(0);
+    let s = boot(script, entry, fast_run()).await;
+    run(&s, "s1", "t1").await;
+    run(&s, "s1", "t2").await;
+    assert_eq!(logged(&s, "session/load").len(), 1);
+    assert_eq!(given(&s), ["ask", "ask"]);
+
+    // Another program that lists the same modes gets nothing written.
+    let (_dir, other) = as_program("other");
+    let s = boot(fx(&FX), other, fast_run()).await;
+    run(&s, "s1", "t1").await;
+    assert_eq!(given(&s), Vec::<String>::new());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_mode_fx_refuses_sends_no_prompt_and_is_written_again() {
+    let (_dir, entry) = as_program("fx");
+    let mut script = fx(&FX);
+    let taken = json!({"configOptions": [select("mode", "ask", &FX)]});
+    script["answers"]["session/set_config_option"] =
+        json!([{"error": {"code": -32602, "message": "not now"}}, {"result": taken}]);
+    let s = boot(script, entry, fast_run()).await;
+    assert_eq!(run(&s, "s1", "t1").await["status"], "failed");
+    assert!(logged(&s, "session/prompt").is_empty());
+    assert_eq!(run(&s, "s1", "t2").await["status"], "completed");
+    assert_eq!(given(&s), ["ask", "ask"]);
+}
+
+/// Antigravity reports a model it has not set: its first prompt fails.
+#[cfg(unix)]
+#[tokio::test]
+async fn antigravity_gets_its_model_written_once() {
+    let session = json!({"sessionId": "fake-1", "configOptions": [
+        select("model", "fake-smart", &["fake-fast", "fake-smart"]),
+    ]});
+    let script = json!({
+        "answers": {"session/new": {"result": session}},
+        "prompts": [{"updates": [msg("ok")]}],
+    });
+    for (name, wanted) in [("agy", 1), ("other", 0)] {
+        let (_dir, entry) = as_program(name);
+        let s = boot(script.clone(), entry, fast_run()).await;
+        run(&s, "s1", "t1").await;
+        run(&s, "s1", "t2").await;
+        let sets = logged(&s, "session/set_config_option");
+        assert_eq!(sets.len(), wanted, "{name}: {sets:?}");
+        let model = |set: &Value| set["configId"] == "model" && set["value"] == "fake-smart";
+        assert!(sets.iter().all(model), "{sets:?}");
+    }
+}
