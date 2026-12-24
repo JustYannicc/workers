@@ -1438,6 +1438,35 @@ impl Store {
         Ok((meta, event))
     }
 
+    /// Drop `created_by` from a secret `creator` created. One already without
+    /// it is answered as it is; one another worker created is refused. Value,
+    /// consumers and timestamps stay, so nobody is told of a change.
+    pub async fn adopt(&self, name: &str, creator: &str) -> Result<SecretMeta, SecretsError> {
+        validate_name(name)?;
+        let mut guard = self.state.lock().await;
+        let state = &mut *guard;
+        let mut next = state.vault()?.clone();
+        let record = next
+            .secrets
+            .get_mut(name)
+            .ok_or_else(|| SecretsError::not_found(name))?;
+        match record.created_by.as_deref() {
+            None => return Ok(record.meta()),
+            Some(found) if found == creator => record.created_by = None,
+            Some(found) => {
+                return Err(SecretsError::new(
+                    codes::SECRET_FORBIDDEN,
+                    format!(
+                        "worker `{found}` created this secret, not the one named; nothing was changed"
+                    ),
+                ));
+            }
+        }
+        let meta = record.meta();
+        state.commit(next)?;
+        Ok(meta)
+    }
+
     /// `None` when there was nothing to delete.
     pub async fn delete(&self, name: &str) -> Result<Option<ChangedEvent>, SecretsError> {
         self.delete_checked(name, |_| Ok(())).await
@@ -5408,6 +5437,53 @@ mod tests {
         store.delete("A").await.unwrap();
         assert!(store.seen.get(&second).is_none());
         assert_eq!(store.seen.len(), 0);
+    }
+
+    /// A record a worker created and another worker keeps the value of: the
+    /// mark goes, the item stays, and it holds after a restart.
+    #[tokio::test]
+    async fn adopting_drops_the_creator_and_nothing_else() {
+        let fx = fixture();
+        let (store, stand_in) = stand_in_store(&fx).await;
+        assert!(
+            store
+                .compare_and_set_checked(
+                    "A",
+                    None,
+                    &VALUE.into(),
+                    Some(vec!["w".into()]),
+                    Some("w"),
+                    true,
+                    Instant::now()
+                )
+                .await
+                .unwrap()
+                .is_some()
+        );
+        let on_disk = || {
+            crate::vault::Vault::load(&fx.paths.vault_path())
+                .unwrap()
+                .unwrap()
+                .secrets
+                .remove("A")
+                .unwrap()
+        };
+        let before = on_disk();
+        assert_eq!(before.created_by.as_deref(), Some("w"));
+        let error = store.adopt("A", "someone-else").await.unwrap_err();
+        assert_eq!(error.code, codes::SECRET_FORBIDDEN);
+        assert_eq!(on_disk().created_by.as_deref(), Some("w"));
+        let error = store.adopt("MISSING", "w").await.unwrap_err();
+        assert_eq!(error.code, codes::SECRET_NOT_FOUND);
+        // Twice: the second finds nothing to do.
+        for _ in 0..2 {
+            assert!(store.adopt("A", "w").await.unwrap().created_by.is_none());
+        }
+        let mut after = serde_json::to_value(before).unwrap();
+        after.as_object_mut().unwrap().remove("created_by");
+        assert_eq!(serde_json::to_value(on_disk()).unwrap(), after);
+        assert_eq!(stand_in.items.lock().unwrap().len(), 1);
+        assert_eq!(store.resolve("A", Some("w")).await.unwrap().expose(), VALUE);
     }
 
     #[tokio::test]

@@ -15,10 +15,10 @@ use serde_json::Value;
 
 use crate::access::{CallerDirectory, sole_consumer};
 use crate::api::{
-    AccessRequest, BackendReferencesRequest, BackendReferencesResponse, CompareAndSetRequest,
-    CompareAndSetResponse, DeleteResponse, DetectRequest, DetectResponse, EmptyRequest,
-    ImportRequest, ListResponse, MoveRequest, MoveResponse, NameRequest, ResolveRequest,
-    ResolveResponse, SecretMeta, SetRequest, StatusResponse, StoreKind, ids,
+    AccessRequest, AdoptRequest, BackendReferencesRequest, BackendReferencesResponse,
+    CompareAndSetRequest, CompareAndSetResponse, DeleteResponse, DetectRequest, DetectResponse,
+    EmptyRequest, ImportRequest, ListResponse, MoveRequest, MoveResponse, NameRequest,
+    ResolveRequest, ResolveResponse, SecretMeta, SetRequest, StatusResponse, StoreKind, ids,
 };
 use crate::detect::{Detector, SourceKind};
 use crate::envwatch::EnvWatch;
@@ -143,6 +143,12 @@ pub fn register(ctx: &Arc<Ctx>) {
         ids::MOVE_TO_BACKEND,
         "Takes the manager token. Without name, or with dry_run, list the vault secrets whose value is still in vault.json. With name, move that secret's value to the configured backend worker: it is put there, read back and compared, and only then does the record point at it, with the same name and readers; the copy in vault.json goes. One secret per call; one the backend already keeps is skipped. Never a value.",
         move_to_backend,
+    );
+    register_fn::<AdoptRequest, SecretMeta, _, _>(
+        ctx,
+        ids::ADOPT,
+        "Takes the manager token. Drop created_by from a secret the named worker created, so it can be set and shared like one you stored; its value and consumers stay. Check first that the worker, and not something posing as it, made it. One another worker created is left as it is.",
+        adopt,
     );
     register_fn::<BackendReferencesRequest, BackendReferencesResponse, _, _>(
         ctx,
@@ -453,6 +459,16 @@ async fn move_to_backend(
         moved,
         skipped,
     })
+}
+
+async fn adopt(ctx: Arc<Ctx>, request: AdoptRequest) -> Result<SecretMeta, SecretsError> {
+    ctx.manager_only(
+        request.manager_token.as_ref(),
+        request.caller_worker_id.as_deref(),
+        "adopt a secret",
+    )
+    .await?;
+    ctx.store.adopt(&request.name, &request.created_by).await
 }
 
 async fn get(ctx: Arc<Ctx>, request: NameRequest) -> Result<Option<SecretMeta>, SecretsError> {

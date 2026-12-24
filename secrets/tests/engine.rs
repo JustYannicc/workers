@@ -285,6 +285,10 @@ async fn console_stores_router_resolves_others_are_refused() {
         ),
         (ids::MOVE_TO_BACKEND, json!({"name":"ANTHROPIC_API_KEY"})),
         (ids::MOVE_TO_BACKEND, json!({"dry_run":true})),
+        (
+            ids::ADOPT,
+            json!({"name":"ANTHROPIC_API_KEY","created_by":"harness"}),
+        ),
     ] {
         let refused = invoke(&intruder, id, payload.clone()).await.unwrap_err();
         assert_eq!(remote_code(refused), "SECRET_FORBIDDEN", "{id}");
@@ -392,6 +396,30 @@ async fn console_stores_router_resolves_others_are_refused() {
         let refused = manage(&console, id, payload).await.unwrap_err();
         assert_eq!(remote_code(refused), "SECRET_FORBIDDEN", "{id}");
     }
+    // Taken over only from the worker that made it; then it is like any other.
+    let refused = manage(
+        &console,
+        ids::ADOPT,
+        json!({"name":"SQUATTED","created_by":"connect"}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(remote_code(refused), "SECRET_FORBIDDEN");
+    let adopted = manage(
+        &console,
+        ids::ADOPT,
+        json!({"name":"SQUATTED","created_by":"harness"}),
+    )
+    .await
+    .unwrap();
+    assert!(adopted.get("created_by").is_none(), "{adopted}");
+    for field in ["consumers", "fingerprint", "updated_at"] {
+        assert_eq!(adopted[field], meta[field], "{field}");
+    }
+    let kept = invoke(&intruder, ids::RESOLVE, json!({"ref":"secret://SQUATTED"}))
+        .await
+        .unwrap();
+    assert_eq!(kept["value"], "placeholder");
     manage(
         &console,
         ids::ACCESS,

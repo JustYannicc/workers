@@ -180,6 +180,7 @@ atomically and left owner-only (`0600`).
 | `secrets::access` | Replace a secret's `consumers`; `[]` revokes everyone. With `store: "env"`, shares the variable, whether or not it is set yet. Takes `manager_token` | denied |
 | `secrets::delete` | Delete a secret and revoke all access. With `store: "env"`, stops sharing the variable; it stays in `.env`. Takes `manager_token`, except from the only consumer of a vault secret | denied |
 | `secrets::resolve` | Return `{name, value}` for `secret://NAME` or `env://NAME` to a listed consumer | denied |
+| `secrets::adopt` | Drop `created_by` from a secret the worker named in `{name, created_by}` created, so it can be set and shared like one you stored. Value and consumers stay. Refused when another worker created it. Takes `manager_token` | denied |
 | `secrets::backend-references` | Current item references for the configured backend worker alone | denied |
 | `secrets::get` / `secrets::list` | Metadata: `ref`, `store`, masked `hint`, `fingerprint` (vault), `location` (env), `consumers`, timestamps, last resolver, `created_by` for a secret a worker created for itself. `get` takes `store` too | allowed |
 | `secrets::status` | Vault path, key source (`env` or `file`) and key path, count, vault format version, the `.env` the env store uses and how many variables it shares, and the master key's health as `key {ok, reason, key_file, env_var, fix}` (below), where the manager token is as `manager {token_source, token_file}`, and where new vault secrets go: `backend`, the worker that keeps their values (absent: sealed in vault.json), and `keep_in_vault`, the name patterns sealed here whatever `backend` says. Where an existing secret's value is: `secrets::get`'s `backend` | allowed |
@@ -247,8 +248,9 @@ Delete the file to replace the token; no restart is needed.
 
 A secret a worker created for itself carries `created_by`. Nobody can write
 into it or share it with more workers, token or not: the worker could have
-taken the name before you stored a key under it. Delete it first, or use
-another name. Every check is made on the secret as it is under the vault lock.
+taken the name before you stored a key under it. Delete it first, use
+another name, or, when you know the worker made it, take it over with
+`secrets::adopt`. Every check is made on the secret as it is under the vault lock.
 
 ## Detection sources
 

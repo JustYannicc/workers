@@ -30,9 +30,10 @@ pub mod ids {
     pub const STATUS: &str = "secrets::status";
     pub const MOVE_TO_BACKEND: &str = "secrets::move-to-backend";
     pub const BACKEND_REFERENCES: &str = "secrets::backend-references";
+    pub const ADOPT: &str = "secrets::adopt";
     /// Private and observable: called with every change event.
     pub const ON_CHANGED: &str = "secrets::on-changed";
-    pub const ALL_FUNCTIONS: [&str; 12] = [
+    pub const ALL_FUNCTIONS: [&str; 13] = [
         SET,
         COMPARE_AND_SET,
         ACCESS,
@@ -45,6 +46,7 @@ pub mod ids {
         STATUS,
         MOVE_TO_BACKEND,
         BACKEND_REFERENCES,
+        ADOPT,
     ];
 }
 
@@ -222,6 +224,23 @@ pub struct MoveRequest {
     pub name: Option<String>,
     #[serde(default)]
     pub dry_run: bool,
+    /// Proves the call acts for the person: `III_SECRETS_MANAGER_TOKEN`, or the
+    /// content of the file `secrets::status` names in `manager`.
+    #[serde(default, skip_serializing)]
+    pub manager_token: Option<SecretString>,
+    /// Id of the calling connection as the engine names it; any client value is dropped.
+    #[serde(rename = "_caller_worker_id", default)]
+    #[schemars(skip)]
+    pub caller_worker_id: Option<String>,
+}
+
+/// `secrets::adopt`: a secret a worker created becomes the person's.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct AdoptRequest {
+    pub name: String,
+    /// The worker `secrets::get` names in `created_by`. Another one, and
+    /// nothing changes.
+    pub created_by: String,
     /// Proves the call acts for the person: `III_SECRETS_MANAGER_TOKEN`, or the
     /// content of the file `secrets::status` names in `manager`.
     #[serde(default, skip_serializing)]
