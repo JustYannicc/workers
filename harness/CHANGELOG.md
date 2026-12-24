@@ -5,9 +5,11 @@
 ### Added
 
 - **What a chat waits for, in one list.** `harness::waiting::list { session_id }`,
-  internal, names a chat's sub-agents, observers, timers and the cards that need
-  a person, and says whether the agent goes on by itself afterwards (`waiting`)
-  or the thing only runs along (`running`), so that every client shows the same.
+  internal, names a chat's sub-agents, commands, observers, timers and the cards
+  that need a person, and says whether the agent goes on by itself afterwards
+  (`waiting`) or the thing only runs along (`running`, a dev server), so that
+  every client shows the same. A command goes by the agent's words or its
+  program's name, never by its command line.
   `harness::waiting::stop { session_id, id }` ends one of them, and
   `harness::on-waiting-changed` says when to read the list again.
 - **An agent may stop its own chat's servers.** `shell::servers::stop-own` hears

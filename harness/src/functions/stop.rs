@@ -171,22 +171,29 @@ async fn kill_session_jobs(deps: &Deps, session_ids: Vec<String>) {
         return;
     }
     let payload = serde_json::json!({ "session_ids": session_ids });
-    // A job started with `namespace` runs under that namespace's shell. The
-    // kill id is internal (never listed), so the exec_bg rows name the shells.
     // shortcut: a shell that no longer lists exec_bg at stop time is not swept.
-    let own = crate::clients::engine::resolve_namespace(KILL_SESSION_JOBS, None);
-    let others: std::collections::BTreeSet<String> = deps
-        .functions()
+    let sweeps = shell_namespaces(deps)
         .await
+        .into_iter()
+        .map(|namespace| kill_jobs_in(deps, namespace, payload.clone()));
+    futures_util::future::join_all(sweeps).await;
+}
+
+/// Where a session's jobs can run: a job started with `namespace` runs under that
+/// namespace's shell. `None` is this harness's own. The functions that take any
+/// session's jobs are internal (never listed), so the exec_bg rows name the shells.
+pub(super) async fn shell_namespaces(deps: &Deps) -> Vec<Option<String>> {
+    let own = crate::clients::engine::resolve_namespace(KILL_SESSION_JOBS, None);
+    let functions = deps.functions().await;
+    let others: std::collections::BTreeSet<String> = functions
         .functions
         .iter()
         .filter(|f| f.function_id == "shell::exec_bg" && f.namespace != own)
         .map(|f| f.namespace.clone())
         .collect();
-    let sweeps = std::iter::once(None)
+    std::iter::once(None)
         .chain(others.into_iter().map(Some))
-        .map(|namespace| kill_jobs_in(deps, namespace, payload.clone()));
-    futures_util::future::join_all(sweeps).await;
+        .collect()
 }
 
 async fn kill_jobs_in(deps: &Deps, namespace: Option<String>, payload: serde_json::Value) {

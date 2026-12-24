@@ -1,19 +1,20 @@
 //! `harness::waiting::list` — what a chat waits for, in one list, so that every
-//! client says the same: its sub-agents, its observers and timers, and the cards that
-//! need a person, its sub-agents' too. `harness::waiting::stop` ends one entry, so no
-//! client has to know whose it is.
+//! client says the same: its sub-agents, its commands, its observers and timers, and the
+//! cards that need a person, its sub-agents' too. `harness::waiting::stop` ends one
+//! entry, so no client has to know whose it is.
 //!
 //! `waiting` and `running` are two things: the agent goes on by itself after what is
-//! `waiting`, while nobody waits for what is `running`, such as a sub-agent that only
-//! reports a failure. Made from what is stored, never kept: it cannot name something
-//! that has ended.
+//! `waiting`, while nobody waits for what is `running`, such as a dev server. Read
+//! where it is stored or runs, never kept: it cannot name something that has ended.
 
 use std::collections::BTreeSet;
 
 use futures_util::future::join_all;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 
+use super::harnesses::BACKGROUND_SUFFIXES;
 use super::observers_list::{self, ObserversDisposeRequest, binding_label};
 use super::stop::StopRequest;
 use crate::bindings::{Binding, expiry::notified_session, is_active_observer};
@@ -23,11 +24,16 @@ use crate::error::HarnessError;
 use crate::needs_you::{self, ItemKind};
 use crate::types::message::AgentMessage;
 
+mod commands;
+
+use commands::{Running, ask};
+
 pub const LIST_ID: &str = "harness::waiting::list";
-pub const LIST_DESC: &str = "Internal: what a chat waits for, as one list: sub-agents, observers, \
-     timers, and cards that need a person, its sub-agents' too. `waiting` is true while the agent \
+pub const LIST_DESC: &str = "Internal: what a chat waits for, as one list: sub-agents, commands, \
+     observers, timers, and cards that need a person, its sub-agents' too. `waiting` is true while the agent \
      goes on by itself after one of them; `unknown` names what could not be read. \
-     harness::on-waiting-changed says when to read it again.";
+     harness::on-waiting-changed says when to read it again; nothing says when a command ends, so \
+     read it every few seconds while it has one.";
 
 pub const STOP_ID: &str = "harness::waiting::stop";
 pub const STOP_DESC: &str = "Internal: a person stops one entry of harness::waiting::list, by its id. \
@@ -36,8 +42,8 @@ pub const STOP_DESC: &str = "Internal: a person stops one entry of harness::wait
 /// An observer still there this long after its deadline should have told its chat.
 const OVERDUE_MS: i64 = 60_000;
 
-const AGENT: &str = "agent:";
-const OBSERVER: &str = "observer:";
+/// A command gets some seconds to end by itself.
+const STOP_TIMEOUT_MS: u64 = 15_000;
 
 // No `deny_unknown_fields`: the engine injects `_caller_worker_id`.
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -49,6 +55,12 @@ pub struct ListRequest {
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
     Subagent,
+    /// A command in the background.
+    Command,
+    /// A command that listens on a port.
+    Server,
+    /// A command whose output wakes the agent.
+    Monitor,
     /// An event of another worker that the agent observes.
     Observer,
     Timer,
@@ -77,8 +89,9 @@ pub struct Entry {
     pub id: String,
     pub kind: Kind,
     pub state: State,
-    /// A sub-agent's name, what an observer waits for, a card's summary. Absent when
-    /// nobody gave it words.
+    /// A sub-agent's name, what the agent calls a command or its program, what an
+    /// observer waits for, a card's summary. Never a command line, which can hold a
+    /// password. Absent when nobody gave it words.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     /// Since when (epoch ms). Absent when it could not be read.
@@ -90,13 +103,53 @@ pub struct Entry {
     /// The chat to open for it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
+    /// A server's `id` in `shell::servers::list`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_id: Option<String>,
     pub can_stop: bool,
+    #[serde(skip)]
+    #[schemars(skip)]
+    end: Option<End>,
+}
+
+/// Who ends an entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum End {
+    Agent(String),
+    Observer(String),
+    Job {
+        namespace: Option<String>,
+        job_id: String,
+    },
+    Server(String),
+    Background {
+        harness: String,
+        id: String,
+    },
+}
+
+impl Entry {
+    fn new(id: String, kind: Kind, state: State, end: Option<End>) -> Self {
+        Self {
+            id,
+            kind,
+            state,
+            title: None,
+            since_ms: None,
+            until_ms: None,
+            session_id: None,
+            server_id: None,
+            can_stop: end.is_some(),
+            end,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Part {
     Subagents,
+    Commands,
     Observers,
 }
 
@@ -137,7 +190,13 @@ pub async fn list(deps: &Deps, req: ListRequest) -> Result<ListResponse, Harness
     for (item, started) in items.iter_mut().zip(started) {
         item.since_ms = started;
     }
-    items.extend(observers(session_id, &bindings, now));
+    let mut observers = observers(session_id, &bindings, now);
+    let running = Running::read(deps, session_id).await;
+    let (commands, failed) = running.entries(session_id, &bindings, &items, &mut observers);
+    if let Some(error) = failed {
+        read(Part::Commands, error);
+    }
+    items.extend(commands.into_iter().chain(observers));
     let cards = deps
         .needs_you
         .list(&needs_you::ListRequest::default())
@@ -174,23 +233,28 @@ fn subagents(session_id: &str, bindings: &[Binding], children: &[SessionLink]) -
     children
         .iter()
         .filter(|child| works(child) || parked.contains(&*child.session_id))
-        .map(|child| Entry {
-            id: format!("{AGENT}{}", child.session_id),
-            kind: Kind::Subagent,
-            state: if reported.contains(&*child.session_id) {
+        .map(|child| {
+            let state = if reported.contains(&*child.session_id) {
                 State::Waiting
             } else {
                 State::Running
-            },
-            title: child.name.clone(),
-            since_ms: None,
-            until_ms: None,
-            session_id: Some(child.session_id.clone()),
+            };
             // An agent's own sub-agent is its worker's to end. One that only waits for
             // an observer goes on waiting after a stop: that observer is listed in its
             // own chat, with its Stop.
-            can_stop: !child.read_only
-                && (works(child) || on_children.contains(&*child.session_id)),
+            let end = (!child.read_only
+                && (works(child) || on_children.contains(&*child.session_id)))
+            .then(|| End::Agent(child.session_id.clone()));
+            Entry {
+                title: child.name.clone(),
+                session_id: Some(child.session_id.clone()),
+                ..Entry::new(
+                    format!("agent:{}", child.session_id),
+                    Kind::Subagent,
+                    state,
+                    end,
+                )
+            }
         })
         .collect()
 }
@@ -207,15 +271,22 @@ async fn started_at(deps: &Deps, item: &Entry) -> Option<i64> {
     foreign.ok().flatten().map(|turn| turn.started_at)
 }
 
+/// Whether `b` still has to tell the agent something. A child's report is not among
+/// them, the child itself is listed.
+fn tells(b: &Binding, session_id: &str) -> bool {
+    b.target.function_id == crate::functions::SEND_ID
+        && notified_session(b) == session_id
+        && !b.is_spent()
+        && crate::child_report::mode(b).is_none()
+}
+
+fn observer_entry_id(b: &Binding) -> String {
+    format!("observer:{}", b.id)
+}
+
 /// What the agent observes to be told: a one-shot is waited for, any other tells it
-/// again and again. A child's report is not among them, the child itself is listed.
+/// again and again.
 fn observers(session_id: &str, bindings: &[Binding], now: i64) -> Vec<Entry> {
-    let tells = |b: &&Binding| {
-        b.target.function_id == crate::functions::SEND_ID
-            && notified_session(b) == session_id
-            && !b.is_spent()
-            && crate::child_report::mode(b).is_none()
-    };
     let entry = |b: &Binding| {
         let source = b.source.as_ref();
         let is_timer = source.is_some_and(|s| s.function_id == crate::timer::ON_TIMER_FN);
@@ -228,42 +299,38 @@ fn observers(session_id: &str, bindings: &[Binding], now: i64) -> Vec<Entry> {
         } else {
             State::Running
         };
+        let kind = if is_timer {
+            Kind::Timer
+        } else {
+            Kind::Observer
+        };
+        // Another session's observer is that session's to remove.
+        let end = (b.owner.session_id == session_id).then(|| End::Observer(b.id.clone()));
         Entry {
-            id: format!("{OBSERVER}{}", b.id),
-            kind: if is_timer {
-                Kind::Timer
-            } else {
-                Kind::Observer
-            },
-            state,
             title: (b.event_action().or_else(|| binding_label(b))).map(str::to_string),
             since_ms: Some(b.created_at),
             until_ms,
-            session_id: None,
-            // Another session's observer is that session's to remove.
-            can_stop: b.owner.session_id == session_id,
+            ..Entry::new(observer_entry_id(b), kind, state, end)
         }
     };
-    bindings.iter().filter(tells).map(entry).collect()
+    let telling = bindings.iter().filter(|b| tells(b, session_id));
+    telling.map(entry).collect()
 }
 
 /// A card of this chat, or, in the conversation at the top, of any sub-agent below it:
 /// the chats `harness::on-waiting-changed` can name when the card goes.
 fn for_person(session_id: &str, card: &needs_you::Item) -> Option<Entry> {
     let is_here = card.session_id == session_id || card.root_session_id == session_id;
+    let kind = match card.kind {
+        ItemKind::Permission | ItemKind::Approval => Kind::Approval,
+        ItemKind::Question => Kind::Question,
+        _ => Kind::Person,
+    };
     is_here.then(|| Entry {
-        id: card.id.clone(),
-        kind: match card.kind {
-            ItemKind::Permission | ItemKind::Approval => Kind::Approval,
-            ItemKind::Question => Kind::Question,
-            _ => Kind::Person,
-        },
-        state: State::NeedsYou,
         title: Some(card.summary.clone()),
         since_ms: Some(card.since_ms),
-        until_ms: None,
         session_id: Some(card.session_id.clone()),
-        can_stop: false,
+        ..Entry::new(card.id.clone(), kind, State::NeedsYou, None)
     })
 }
 
@@ -297,38 +364,62 @@ pub async fn stop(
     let Some(entry) = listed.items.into_iter().find(|item| item.id == req.id) else {
         return Ok(WaitingStopResponse { stopped: false });
     };
-    if !entry.can_stop {
+    let Some(end) = entry.end else {
         return Err(HarnessError::InvalidRequest(format!(
             "{} cannot be stopped from here",
             entry.id
         )));
-    }
-    let stopped = if let Some(child) = entry.id.strip_prefix(AGENT) {
-        let req = StopRequest {
-            session_id: child.to_string(),
-            ..Default::default()
-        };
-        Box::pin(super::stop::handle(deps, req)).await?.stopping
-    } else if let Some(observer) = entry.id.strip_prefix(OBSERVER) {
-        let req = ObserversDisposeRequest {
-            observer_id: observer.to_string(),
-            session_id: Some(session_id),
-        };
-        observers_list::dispose(deps, req).await?.removed
-    } else {
-        false
     };
+    let call = |namespace, id: String, payload| async move {
+        ask(deps, namespace, &id, payload, STOP_TIMEOUT_MS).await
+    };
+    let stopped = match end {
+        End::Agent(session_id) => {
+            let req = StopRequest {
+                session_id,
+                ..Default::default()
+            };
+            Box::pin(super::stop::handle(deps, req)).await?.stopping
+        }
+        End::Observer(observer_id) => {
+            let req = ObserversDisposeRequest {
+                observer_id,
+                session_id: Some(session_id.clone()),
+            };
+            observers_list::dispose(deps, req).await?.removed
+        }
+        End::Job { namespace, job_id } => {
+            let payload = json!({ "job_id": job_id });
+            call(namespace, "shell::kill".into(), payload).await?["killed"] == true
+        }
+        End::Server(id) => {
+            let payload = json!({ "id": id });
+            call(None, "shell::servers::stop".into(), payload).await?["state"] == "stopped"
+        }
+        End::Background { harness, id } => {
+            let payload = json!({ "session_id": session_id, "id": id });
+            call(
+                None,
+                format!("{harness}{}", BACKGROUND_SUFFIXES[2]),
+                payload,
+            )
+            .await?;
+            true
+        }
+    };
+    // Nothing else rings when a command ends.
+    deps.events.emit_waiting_changed([&*session_id]).await;
     Ok(WaitingStopResponse { stopped })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::{Value, json};
+    use serde_json::Value;
 
-    const NOW: i64 = 1_800_000_000_000;
+    pub(super) const NOW: i64 = 1_800_000_000_000;
 
-    fn observer(id: &str, change: impl FnOnce(&mut Value)) -> Binding {
+    pub(super) fn observer(id: &str, change: impl FnOnce(&mut Value)) -> Binding {
         let mut binding = json!({
             "id": id,
             "source": { "function_id": "workflow::on-run-completed" },
@@ -341,7 +432,7 @@ mod tests {
         serde_json::from_value(binding).unwrap()
     }
 
-    fn child(id: &str, status: &str) -> SessionLink {
+    pub(super) fn child(id: &str, status: &str) -> SessionLink {
         SessionLink {
             session_id: id.into(),
             parent_session_id: "s".into(),
@@ -362,7 +453,7 @@ mod tests {
         })
     }
 
-    fn states(entries: &[Entry]) -> Vec<(&str, State)> {
+    pub(super) fn states(entries: &[Entry]) -> Vec<(&str, State)> {
         entries.iter().map(|e| (&*e.id, e.state)).collect()
     }
 
