@@ -29,8 +29,8 @@ impl ProbeResults {
     }
 }
 
-/// Load the cached verdicts, discarding an expired set.
-pub async fn load_probe_results(iii: &IIIClient) -> ProbeResults {
+/// Load the cached verdicts, discarding an expired set unless `keep_expired`.
+pub async fn load_probe_results(iii: &IIIClient, keep_expired: bool) -> ProbeResults {
     let Ok(value) = iii
         .call(CallRequest {
             function_id: "state::get".into(),
@@ -43,7 +43,7 @@ pub async fn load_probe_results(iii: &IIIClient) -> ProbeResults {
         return ProbeResults::default();
     };
     let parsed: ProbeResults = serde_json::from_value(value).unwrap_or_default();
-    if parsed.expired() {
+    if parsed.expired() && !keep_expired {
         ProbeResults::default()
     } else {
         parsed
@@ -70,9 +70,10 @@ pub async fn store_probe_results(iii: &IIIClient, results: &ProbeResults) {
 }
 
 /// Record one model as uncallable so the next refresh drops it without
-/// spending another probe (the self-healing path in `router_client`).
+/// spending another probe (the self-healing path in `router_client`). The other
+/// verdicts stay, however old: without them that refresh would probe them all.
 pub async fn record_unavailable(iii: &IIIClient, upstream_model: &str) {
-    let mut results = load_probe_results(iii).await;
+    let mut results = load_probe_results(iii, true).await;
     if results.taken_at == 0 {
         results.taken_at = crate::now_ms() / 1000;
     }

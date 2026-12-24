@@ -276,6 +276,7 @@ request handlers never poll `configuration::get`.
 | `stream_timeout_ms` | `1500000` | Hard budget for one provider stream attempt. Expiry ends the turn with `router/stream_timeout` and is not retried. |
 | `idle_timeout_ms` | `120000` | Max silence between provider frames before the attempt is cut. |
 | `retry_max` | `2` | Retries per turn for retryable failures before the first forwarded frame (`0`–`10`). |
+| `models_refresh_s` | `900` | How often each running provider is asked for its models again, in seconds, so a new model shows without a restart. `0` asks only when a provider starts, its key changes or somebody presses refresh. |
 | `output_token_max` | unset | Optional ceiling on `max_output_tokens`. Unset forwards each model's own output ceiling, so providers run without an artificial limit; set it only to cap spend. |
 
 A provider slice's `max_tokens` caps every request's output for that

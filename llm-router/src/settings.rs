@@ -24,7 +24,14 @@ pub struct RouterSettings {
     /// imposes no cap: a request without an explicit budget is forwarded
     /// with the model's own output ceiling, so providers run unlimited.
     pub output_token_max: Option<u64>,
+    /// How often each provider is asked for its models again, in seconds;
+    /// zero never does.
+    pub models_refresh_s: u64,
 }
+
+/// Fifteen minutes: soon enough for a new model, rare enough for a provider
+/// whose list takes hundreds of requests (OpenRouter's speeds).
+pub const MODELS_REFRESH_S: u64 = 15 * 60;
 
 impl Default for RouterSettings {
     fn default() -> Self {
@@ -35,6 +42,7 @@ impl Default for RouterSettings {
             idle_timeout_ms: 120_000,
             retry_max: 2,
             output_token_max: None,
+            models_refresh_s: MODELS_REFRESH_S,
         }
     }
 }
@@ -88,6 +96,7 @@ pub fn parse_settings(entry_value: &Value) -> RouterSettings {
             .get("output_token_max")
             .and_then(Value::as_u64)
             .filter(|v| *v > 0);
+        out.models_refresh_s = pos_u64(s.get("models_refresh_s"), out.models_refresh_s);
     }
     out
 }

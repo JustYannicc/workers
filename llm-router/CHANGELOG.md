@@ -4,6 +4,10 @@
 
 ### Added
 
+- **New models show while the router runs.** Every provider that lists its
+  models is asked again every 15 minutes (`settings.models_refresh_s`, `0` for
+  never). One that cannot be reached keeps the list it has, and one that loses
+  all its models at once is asked again every minute, five times.
 - **Reasoning efforts for models whose provider does not list them.** The
   router ships a model file (`model-manifest.json`) and fills
   `reasoning_efforts`, `supports_xhigh` and `supports_thinking_off` from it

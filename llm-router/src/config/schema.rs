@@ -1,7 +1,7 @@
 //! llm-router entry schema composition (spec § router::provider::register).
 use std::collections::BTreeMap;
 
-use crate::settings::MAX_RETRY_MAX;
+use crate::settings::{MAX_RETRY_MAX, MODELS_REFRESH_S};
 use crate::types::errors::{RouterCode, RouterError};
 use serde_json::{Value, json};
 
@@ -97,6 +97,12 @@ pub fn compose_entry_schema(provider_schemas: &BTreeMap<String, Value>) -> Value
                         "type": ["integer", "null"],
                         "minimum": 0,
                         "description": "Caps output tokens for every model. Empty means no cap."
+                    },
+                    "models_refresh_s": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "default": MODELS_REFRESH_S,
+                        "description": "How often each provider is asked for its models again, in seconds. 0 turns it off."
                     }
                 }
             },
