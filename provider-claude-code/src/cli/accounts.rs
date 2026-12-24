@@ -2248,6 +2248,23 @@ esac
         .await;
     }
 
+    // Prevents: a new Claude Code session that never hears of the
+    // conversation it starts in: after a fresh start, what still runs.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_new_session_hears_of_the_conversation_before_its_first_message() {
+        let live = Live::new();
+        crate::cli::worker::tests_support::reply(
+            &live.w,
+            crate::cli::earlier::RENDER_FN,
+            |asked| json!({ "text": format!("What came before {}.", asked["before_entry_id"]) }),
+        );
+        live.w.on_turn(live.turn("c1", "t1", "Go on.")).await;
+        eventually("the message is typed", || {
+            live.typed() == pasted("What came before \"e_t1\".\n\nGo on.")
+        })
+        .await;
+    }
+
     // Prevents: a command behind a character nobody sees typed as one, but
     // followed as a message, whose turn then never ends; and a message with
     // nothing to type waiting for an answer.

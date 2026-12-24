@@ -17,6 +17,7 @@ pub mod catalog;
 pub mod chat;
 pub mod config;
 pub mod delegated;
+pub mod earlier;
 pub mod edit;
 pub mod ended;
 pub mod folder;

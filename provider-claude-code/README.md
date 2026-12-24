@@ -297,6 +297,13 @@ What the Chat gets:
   and so does a session with a worktree of its own, in the daemon's list. The
   folder, the account, the options and the sub-agents' conversations stay with
   the conversation.
+- **What came before.** A Claude Code session that starts without a transcript
+  in a chat with earlier messages gets them in front of its first message, from
+  `harness::handoff::render`; behind the line of a fresh session that is only
+  what still runs. A message that starts with `/`, `!` or `&` goes alone, and
+  the next one brings them. They stay owed until Claude Code's transcript shows
+  the message, over a restart too. If the harness can't render them within 10
+  seconds, the chat says so, the turn goes on, and the next message tries again.
 - **Stop** presses Escape. Slash commands Claude Code runs from a prompt work
   from the Chat; a command that only opens a screen (such as `/status`) comes
   back as that screen's text.

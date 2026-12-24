@@ -1136,6 +1136,9 @@ impl Worker {
             s.bg = Some(new_bg.clone());
             s.claude_session_id = Some(new_claude.clone());
             s.started = true;
+            if !has_transcript {
+                s.earlier = Some(Default::default());
+            }
             s.launch = Some(Launch {
                 version: LAUNCH_VERSION,
                 hooks,
@@ -1721,6 +1724,9 @@ impl Worker {
             });
             self.watch_slash(id, &turn_id);
         }
+        if let Some(earlier) = self.earlier_for(id, &text, entry.as_deref()).await {
+            prompt = format!("{earlier}\n\n{prompt}");
+        }
         let typed = match self.pane(id) {
             Some(pane) => pane
                 .paste_and_enter(&prompt, || !self.turn_runs(id, &turn_id))
@@ -1728,6 +1734,9 @@ impl Worker {
                 .map_err(|e| e.to_string()),
             None => Err("no terminal attached".to_string()),
         };
+        if !matches!(typed, Ok(true)) {
+            self.with(id, crate::cli::earlier::not_sent);
+        }
         match typed {
             Ok(true) => {
                 // Handed over: a retry of this turn continues the conversation,
