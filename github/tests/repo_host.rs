@@ -179,7 +179,7 @@ impl Worker {
         let iii = engine.client("github").await;
         let caller = engine.client("caller").await;
         let called = github::events::register_on_called(&iii);
-        github::functions::register_all(&iii, &cell, &called);
+        github::functions::register_all(&iii, &cell, &called, false);
         github::webhooks::register(&iii, &cell).await;
         for spec in github::functions::catalog() {
             engine.function("github", spec.function_id).await;
