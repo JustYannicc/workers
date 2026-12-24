@@ -256,8 +256,8 @@ pub fn default_tabs() -> Vec<Tab> {
     vec![Tab {
         id: "tab-home".to_string(),
         name: None,
-        columns: Some(2),
-        screens: vec![Some(CHAT_SCREEN.to_string()), Some("traces".to_string())],
+        columns: Some(1),
+        screens: vec![Some(CHAT_SCREEN.to_string())],
         sizes: None,
         rest: Map::new(),
     }]
@@ -1536,10 +1536,7 @@ mod tests {
         let next = with_layout(value, &merge_tabs(&[], &default_tabs()), "tab-home", false);
         assert_eq!(next.pointer("/other"), Some(&json!(true)));
         assert_eq!(next.pointer("/activeTabId"), Some(&json!("tab-home")));
-        assert_eq!(
-            next.pointer("/tabs/0/screens"),
-            Some(&json!(["chat", "traces"]))
-        );
+        assert_eq!(next.pointer("/tabs/0/screens"), Some(&json!(["chat"])));
         // The document is flat: no legacy `workspace` envelope is ever written.
         assert!(next.get("workspace").is_none());
     }
@@ -1614,10 +1611,7 @@ mod tests {
         assert_eq!(reloaded.active_tab_id, "tab-home");
         let doc = store.load().await.unwrap().unwrap();
         assert_eq!(doc["activeTabId"], "tab-home");
-        assert_eq!(
-            doc["tabs"][0]["screens"],
-            json!(["chat", "ext:ide", "traces"])
-        );
+        assert_eq!(doc["tabs"][0]["screens"], json!(["chat", "ext:ide"]));
         assert!(doc.get("workspace").is_none());
         let _ = std::fs::remove_dir_all(store.dir().await);
     }
