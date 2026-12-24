@@ -52,8 +52,11 @@ and costs nothing).
   `resets_in_seconds`; this provider sees it when `api_url` points at a
   gateway that forwards a subscription account's answer. It stays
   `rate_limited` but carries `error_details {usage_limit, resets_at_ms?}`,
-  so the router does not retry it (see llm-router's README). Other 429s are
-  read as listed under Errors.
+  so the router does not retry it (see llm-router's README). The same goes for
+  a gateway that has no account left: any 429 whose `Retry-After` is two
+  minutes or more, or that says `model_cooldown` with such a `reset_seconds`.
+  `Retry-After` counts before any other time: a gateway names there when its
+  first account is back. Other 429s are read as listed under Errors.
 - **Structured output:** native. A `response_format` with a schema maps to
   strict `json_schema` mode; without one, `json_object` mode (the caller
   must mention "JSON" in the prompt per OpenAI's rules). Every curated
