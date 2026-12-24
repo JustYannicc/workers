@@ -1045,7 +1045,10 @@
 }
 
 @container (max-width: 480px) {
-  .composer-mobile-toolbar [data-composer-secondary-trait] {
+  /* "GPT-6.…" could be any of them: the logo, which the chat's header has too,
+     goes before the name is cut. */
+  .composer-mobile-toolbar
+  :is([data-composer-secondary-trait], [data-model-picker-trigger-icon]) {
     display: none;
   }
 

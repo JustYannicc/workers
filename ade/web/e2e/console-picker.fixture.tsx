@@ -1,13 +1,36 @@
 import { useEffect, useState } from 'react'
 import { ChatSettingsSheet } from '../src/components/chat/ChatSettingsSheet'
-import { ModelPicker } from '../src/components/chat/ModelPicker'
+import {
+  ModelPicker,
+  type ModelPickerProps,
+} from '../src/components/chat/ModelPicker'
 import type { ModelOption, SpeedLevel, ThinkingLevel } from '../src/types/chat'
 
 const query = new URLSearchParams(window.location.search)
-// `levels` gives the models more, or others, than the usual four.
-const EFFORTS = (query.get('levels') ?? 'low,medium,high,xhigh')
-  .split(',')
-  .map((effort) => ({ effort, description: `What ${effort} does` }))
+const EFFORTS = ['low', 'medium', 'high', 'xhigh'].map((effort) => ({ effort }))
+// `levels` gives every model these instead, and an option under them.
+const optionDescriptors: ModelOption['optionDescriptors'] = query.has('levels')
+  ? [
+      {
+        id: 'effort',
+        label: 'Reasoning',
+        type: 'select',
+        role: 'reasoning',
+        options: (query.get('levels') ?? '')
+          .split(',')
+          .map((label) => ({ id: label.toLowerCase(), label })),
+      },
+      {
+        id: 'contextWindow',
+        label: 'Context window',
+        type: 'select',
+        options: [
+          { id: '200k', label: '200k', isDefault: true },
+          { id: '1m', label: '1M' },
+        ],
+      },
+    ]
+  : undefined
 
 const PROVIDERS = [
   ['acme', 'Acme', 14],
@@ -24,6 +47,7 @@ const options: ModelOption[] = PROVIDERS.flatMap(([id, name, count]) =>
       ? { supportsThinking: false }
       : { supportsThinking: true, reasoningEfforts: EFFORTS }),
     speeds: [{ speed: 'fast' }],
+    optionDescriptors,
   })),
 )
 
@@ -56,6 +80,8 @@ export function ConsolePicker({ at }: { at: string }) {
   const [value, setValue] = useState('acme::model-1')
   const [effort, setEffort] = useState<ThinkingLevel>('medium')
   const [speed, setSpeed] = useState<SpeedLevel>('standard')
+  const [modelOptions, setModelOptions] =
+    useState<ModelPickerProps['modelOptions']>()
   // `ask` opens the picker on those words, as a command in the chat does.
   const ask = query.get('ask')
   const [openRequest, setOpenRequest] = useState(0)
@@ -90,6 +116,8 @@ export function ConsolePicker({ at }: { at: string }) {
         onThinkingLevelChange={setEffort}
         speed={speed}
         onSpeedChange={setSpeed}
+        modelOptions={modelOptions}
+        onModelOptionsChange={setModelOptions}
         showRefresh={false}
         openRequest={openRequest}
         openQuery={ask ?? undefined}

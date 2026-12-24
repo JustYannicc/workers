@@ -311,13 +311,14 @@ test('opened on some words it marks the first match, and Enter takes it', async 
   )
 })
 
-test('seven levels and an option fit without scrolling, and the button names the last', async ({
+test('Default, seven levels and an option fit without scrolling', async ({
   page,
 }) => {
-  const levels = 'low,medium,high,xhigh,max,ultra,persistent'
+  const levels = 'Default,Low,Medium,High,Extra,Max,Ultra,Persistent'
   await openPicker(page, `?at=right&levels=${levels}`)
   const column = page.locator('[data-model-picker-effort]')
   await expect(column.locator('[data-effort-level]')).toHaveCount(8)
+  await expect(column.getByText('Context window')).toBeInViewport()
   expect(
     await column.evaluate((root) =>
       [root, ...root.querySelectorAll('*')].some(
