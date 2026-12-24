@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { createArchiveCalls } from './archive-calls'
+import { createArchiveCalls, isChildSession } from './archive-calls'
 
 /** A session-manager whose answers the test gives, one call at a time. */
 function engine(archived = false) {
@@ -99,4 +99,15 @@ describe('archive calls', () => {
     expect(await undone).toEqual({ archived: false })
     expect(state.calls).toEqual([true])
   })
+})
+
+it('knows what the engine refuses to archive by itself', () => {
+  const child = (sessionMetadata: Record<string, unknown>) =>
+    isChildSession({ sessionMetadata })
+  expect(child({ parent_session_id: 'root' })).toBe(true)
+  expect(child({ side_chat_of: 'root' })).toBe(true)
+  // The mark alone is enough, whatever it says.
+  expect(child({ spawned_by: null })).toBe(true)
+  expect(child({ parent_session_id: '' })).toBe(false)
+  expect(isChildSession({})).toBe(false)
 })

@@ -19,7 +19,7 @@ import { useChatSettings } from '@/hooks/use-chat-settings'
 import { useContainerNarrow } from '@/hooks/use-container-narrow'
 import { useDefaultWorkingDir } from '@/hooks/use-default-working-dir'
 import { useMediaQuery } from '@/hooks/use-media-query'
-import { useConversationsWithNeeds } from '@/hooks/use-needs-you'
+import { useConversationsWithNeeds, useNeedsYou } from '@/hooks/use-needs-you'
 import {
   useConversationsWithWaiting,
   useObserverWaiting,
@@ -164,6 +164,7 @@ export function ChatPanel({
     conversationLoadErrors,
     retryConversations,
     olderConversations,
+    archivedConversations,
     missingConversationIds,
     restoreDraft,
   } = useConversationsCtx()
@@ -675,10 +676,18 @@ export function ChatPanel({
     !pinned && (!narrow || narrowView === 'list' || !displayedConversation)
   // A finished chat a live observer will notify reads as waiting, not idle.
   const observerWaiting = useObserverWaiting(backend, showList)
+  const needs = useNeedsYou(backend, showList)
   const listedConversations = useConversationsWithNeeds(
     useConversationsWithWaiting(conversations, observerWaiting),
-    backend,
-    showList,
+    needs,
+  )
+  const archivedChats = useConversationsWithNeeds(
+    useConversationsWithWaiting(archivedConversations.chats, observerWaiting),
+    needs,
+  )
+  const archive = useMemo(
+    () => ({ ...archivedConversations, chats: archivedChats }),
+    [archivedConversations, archivedChats],
   )
   const showChat =
     pinned ||
@@ -796,6 +805,7 @@ export function ChatPanel({
               conversations={listedConversations}
               modelOptions={modelOptions}
               older={olderConversations}
+              archive={archive}
               finishedUnseen={finishedUnseen}
               seenFailures={seenFailures}
               badgesOf={conversationBadges}

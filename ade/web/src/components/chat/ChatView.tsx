@@ -164,6 +164,7 @@ import {
   limitDismissed,
 } from '@/lib/limit-card'
 import { linkedExtra, linkedItems, linkHolder } from '@/lib/linked-items'
+import { tellListFailure } from '@/lib/list-failure'
 import { onDraftReplaced } from '@/lib/live-drafts'
 import { useMentionProviderRefresh } from '@/lib/mentions/providers'
 import {
@@ -2651,6 +2652,7 @@ export function ChatView({
   const sideLocked = Boolean(side?.locked)
   const sideLockedModel = side?.locked?.model ?? null
   const beginFirstSend = conversationsCtx?.beginFirstSend
+  const archive = conversationsCtx?.archivedConversations
   const submit = useCallback(
     async (submitted: ComposerSubmitPayload) => {
       if (submitBlockedRef.current) return
@@ -2809,6 +2811,17 @@ export function ChatView({
           return
         }
         workingDirForSend = reconciled
+      }
+
+      // Writing in an archived chat takes it out of the archive, before the
+      // message: from then on it is a chat like any other. It goes out all the
+      // same when that fails, and the list says where the chat still is.
+      if (archive?.chats.some((chat) => chat.id === conversationId)) {
+        const { error } = (await archive.set(conversationId, false)) ?? {}
+        if (error !== undefined)
+          tellListFailure(
+            `Your message was sent, but the chat is still archived: ${errText(error)}`,
+          )
       }
 
       // `harness::send` carries `idempotency_key: messageId`, so the harness
@@ -3596,6 +3609,7 @@ export function ChatView({
       sideLockedModel,
       harnessSwitch.followMove,
       beginFirstSend,
+      archive,
       conversation.draft,
     ],
   )

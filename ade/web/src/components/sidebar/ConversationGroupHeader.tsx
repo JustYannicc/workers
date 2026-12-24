@@ -1,4 +1,4 @@
-import { ChevronRight, Plus } from '@iii-workers/icons'
+import { ChevronRight, CircleHelp, Plus } from '@iii-workers/icons'
 import type { KeyboardEvent, ReactNode } from 'react'
 import { HarnessMark } from '@/components/chat/HarnessMark'
 import { FolderGlyph, ProjectDot } from '@/components/projects/ProjectDot'
@@ -26,8 +26,8 @@ interface ConversationGroupHeaderProps {
   label: string
   /** Full project path behind a shortened label. */
   title?: string
-  /** Sessions in the section, sub-agents included. */
-  count: number
+  /** Sessions in the section, sub-agents included; "50+" where there are more. */
+  count: number | string
   collapsed: boolean
   onToggle: () => void
   /** Touch-sized header when the list is the whole narrow page. */
@@ -50,6 +50,8 @@ interface ConversationGroupHeaderProps {
   menu?: ReactNode
   /** The Archived section, or a project filed in it. */
   archived?: boolean
+  /** How many chats in it wait for the person. */
+  asks?: number
   /** Drag to rearrange the projects. */
   reorder?: ReorderHandlers
   /** A harness's section (Group by Harness): its logo leads the label. */
@@ -63,6 +65,7 @@ interface ConversationGroupHeaderProps {
  * is shorter than the 28px row and never takes the selected wash.
  */
 export function ConversationGroupHeader({
+  asks = 0,
   label,
   title,
   count,
@@ -158,6 +161,12 @@ export function ConversationGroupHeader({
           !collapsed && 'rotate-90',
         )}
       />
+      {asks > 0 ? (
+        <span className="ml-2 inline-flex shrink-0 items-center gap-1 text-xs text-warn-strong">
+          <CircleHelp aria-hidden className="size-4 shrink-0" />
+          {asks === 1 ? '1 waits for you' : `${asks} wait for you`}
+        </span>
+      ) : null}
       <span
         aria-hidden
         className="ml-auto pl-2 font-normal text-xs text-ink-ghost tabular-nums"

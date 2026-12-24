@@ -1,3 +1,19 @@
+import type { Conversation } from '@/types/chat'
+
+/** A sub-agent or a side chat: `session::archive` refuses it, since it counts
+ *  as archived with its main chat. */
+export function isChildSession({
+  parentId,
+  sessionMetadata: metadata,
+}: Pick<Conversation, 'parentId' | 'sessionMetadata'>): boolean {
+  return (
+    Boolean(
+      parentId || metadata?.parent_session_id || metadata?.side_chat_of,
+    ) ||
+    (metadata !== undefined && 'spawned_by' in metadata)
+  )
+}
+
 /** What a chat is on the server after the last call, and why that isn't what was asked. */
 export interface ArchiveResult {
   archived: boolean
