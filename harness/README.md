@@ -2676,6 +2676,71 @@ with `clear_refused { reason, session_id }`, with nothing written:
 - `not_clearable`: a read-only or a sub-agent's chat, or a harness without the
   capability.
 
+### An agent that goes on until a goal is met (`/goal`)
+
+A message that starts with `/goal`, in any case, is a command:
+
+| Message | What it does |
+|---|---|
+| `/goal <what to reach>` | Sets the goal, or replaces it. The text goes to the agent as the person's message, and its turn is the goal's first. |
+| `/goal` | Shows it. |
+| `/goal pause` | A running turn ends as usual, and no other follows. |
+| `/goal resume` | Goes on. After its last turn it gets 25 more. |
+| `/goal clear` | Ends it. |
+
+With a file attached it is an ordinary message, and so is `/goals` or a `/goal`
+behind other words. `harness::send` answers with `goal`, the goal as it stands.
+
+After a turn that completed, and that no waiting message and no observer
+continues, `writing::check` (the `writing` worker) reads the end of the agent's
+last reply, at most 8,000 characters. When it says the goal is met, the chat
+says so with the model's reason. When it is not, or the model can't tell, the
+next turn starts with a user message whose origin is
+`{ goal: { id, turn, max_turns } }`: what the check found missing, and to go on.
+All of this runs beside the turn and never delays its completion event. Exactly
+one turn follows another: it starts under the session's lock, and only while
+the goal's record still names the turn before it. A message the person sends
+meanwhile goes first. What a check cost is added to the conversation's usage.
+
+The goal waits (`waiting`) for an open question or permission, which costs no
+turn. It pauses (`paused`) and says why, in the chat and in `why`:
+
+| `why` | |
+|---|---|
+| `person` | `/goal pause` |
+| `question` | The question it waited for was dismissed or withdrawn. |
+| `turn_limit` | 25 turns, or 25 more after a resume. The last turn is still checked. |
+| `same_reason` | Three checks in a row found the same missing: at least three quarters of their words are the same, and so are all numbers and names out of the code. |
+| `check_failed` | Two checks of a turn in a row got no answer. |
+| `usage_limit`, `budget`, `turn_failed` | The turn failed, or was cancelled without a stop. |
+| `messages_wait`, `not_started` | The next turn could not start. |
+| `restart` | The harness started again. With more than one harness on an engine, a new one pauses the goals of the others too. |
+
+`harness::stop` ends the goal for good, also while a check runs, and so does
+`/clear`. A stop that names a turn which ended just before reaches the one the
+goal went on with. `harness::retry { resume_goal: true }`, from a person's client, lets a
+goal go on that paused because the turn failed.
+
+The session metadata key `goal` is a copy for clients: `{ id, session_id,
+objective, status, turn, max_turns, started_at, checks, cost_usd, last_check?
+{ met, reason, at }, why?, message? }`, `status` one of `active`, `waiting`,
+`paused`, `met`. It is gone when the goal ended. A fork copies the metadata, so
+compare `session_id` with the chat's. Each change of the state is a `notice`
+entry with `reason: "goal"`. The record itself is `harness_goal/<session_id>`,
+in a private scope that no public state call reaches.
+
+Refused with `goal_refused { reason, session_id }`, with nothing written:
+
+- `not_a_person`: the message came from an agent, an observer, a schedule or
+  another worker. It has to come straight from a client, with an
+  `idempotency_key`.
+- `no_goal`: there is none to show, pause, resume or clear.
+- `open_card`: a question waits for the person, and a new goal would pass it.
+- `read_only`, `sub_agent`, `side_chat`: the chat can't have one.
+- `not_supported`: another harness runs the chat and its agent lists commands,
+  but no `goal`. An agent with a `/goal` of its own, such as Claude Code, gets
+  the message as before; `capabilities.goal` is iii's alone.
+
 ### Switching a chat's harness
 
 `harness::switch { session_id, harness }` (internal) answers
