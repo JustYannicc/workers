@@ -15,8 +15,10 @@
  */
 
 import type { IiiClient } from '@/lib/iii-client'
+import { type StoredMessage, streamedReplies } from './streamed'
 import type {
   MessageAddedEvent,
+  MessageStreamedEvent,
   MessageUpdatedEvent,
   MetaUpdatedEvent,
   SessionCreatedEvent,
@@ -29,6 +31,7 @@ const HANDLER_BASE = 'iii::console::session'
 let transcriptSubscriptionSequence = 0
 
 type ClientSubset = Pick<IiiClient, 'browserId' | 'on' | 'observe'>
+type OnState = NonNullable<Parameters<IiiClient['observe']>[3]>
 
 function bind<P>(
   client: ClientSubset,
@@ -37,6 +40,7 @@ function bind<P>(
   onEvent: (payload: P) => void,
   /** Distinguishes per-session observers from the global ones. */
   scope: string,
+  onState?: OnState,
 ): () => void {
   const localFnId = `${HANDLER_BASE}_${functionId.replace(/::/g, '_')}_${scope}`
   const offHandler = client.on(localFnId, (payload: unknown) => {
@@ -48,12 +52,17 @@ function bind<P>(
     offObserver = client.observe(
       { function_id: functionId, ...(filters ? { filters } : {}) },
       `${localFnId}::${client.browserId}`,
+      undefined,
+      onState,
     )
   } catch (error) {
     offHandler()
     throw error
   }
+  let on = true
   return () => {
+    if (!on) return
+    on = false
     offHandler()
     try {
       offObserver()
@@ -119,11 +128,16 @@ export interface SessionTranscriptHandlers {
 }
 
 /**
- * Transcript subscription for one session. Events carry full message
- * snapshots; reconcile by keeping the highest `revision` per entry.
+ * Transcript subscription for one session. `onMessageUpdated` gets full
+ * message snapshots; reconcile by keeping the highest `revision` per entry.
+ *
+ * A reply that streams is written several times a second. A session-manager
+ * that has `session::on-message-streamed` sends only what each write changed,
+ * put together here; the whole copies are then left out until the reply ends.
+ * With an older one that observer never becomes active and nothing changes.
  */
 export function subscribeSessionTranscript(
-  client: ClientSubset,
+  client: ClientSubset & Pick<IiiClient, 'call'>,
   sessionId: string,
   handlers: SessionTranscriptHandlers,
 ): () => void {
@@ -139,32 +153,86 @@ export function subscribeSessionTranscript(
       // Defense-in-depth: the observer's filter is already session-scoped.
       if (event.session_id === sessionId) fn(event)
     }
-  const offs: Array<() => void> = []
+  const replies = streamedReplies({
+    read: async (entryId) => {
+      const answer = await client.call<{ entry?: StoredMessage } | null>(
+        'session::get-message',
+        { session_id: sessionId, entry_id: entryId },
+        { timeoutMs: 10_000 },
+      )
+      return answer?.entry?.message ? answer.entry : null
+    },
+    onUpdate: handlers.onMessageUpdated,
+  })
+  const onUpdated = guard((event: MessageUpdatedEvent) => {
+    replies.whole(event.entry_id, event)
+    handlers.onMessageUpdated(event)
+  })
+
+  const offs: Array<() => void> = [() => replies.dispose()]
+  let offUpdated: (() => void) | undefined
+  let pieces = false
+  let turn = 0
+  const observeUpdated = () => {
+    const previous = offUpdated
+    offUpdated = bind(
+      client,
+      'session::on-message-updated',
+      pieces
+        ? { ...filters, 'input.message.streaming': { $ne: true } }
+        : filters,
+      onUpdated,
+      `${scope}_${++turn}`,
+      previous
+        ? (state) => {
+            // Not before: a write in between would reach neither.
+            if (state === 'active') previous()
+          }
+        : undefined,
+    )
+    if (previous) offs.push(previous)
+  }
   try {
     offs.push(
       bind(
         client,
         'session::on-message-added',
         filters,
-        guard(handlers.onMessageAdded),
+        guard((event: MessageAddedEvent) => {
+          if (event.message)
+            replies.whole(event.entry_id, {
+              revision: 0,
+              message: event.message,
+              origin: event.origin,
+            })
+          handlers.onMessageAdded(event)
+        }),
         scope,
       ),
     )
+    observeUpdated()
     offs.push(
       bind(
         client,
-        'session::on-message-updated',
+        'session::on-message-streamed',
         filters,
-        guard(handlers.onMessageUpdated),
+        guard((event: MessageStreamedEvent) => replies.piece(event)),
         scope,
+        (state) => {
+          if (state === 'disposed' || pieces === (state === 'active')) return
+          pieces = state === 'active'
+          observeUpdated()
+        },
       ),
     )
   } catch (error) {
-    // A failed second observer must not leak the first into every retry.
+    // A failed later observer must not leak the first into every retry.
+    offUpdated?.()
     for (const off of offs) off()
     throw error
   }
   return () => {
+    offUpdated?.()
     for (const off of offs) off()
   }
 }
