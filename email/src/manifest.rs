@@ -27,7 +27,8 @@ pub fn build_manifest() -> Value {
                 "max_recipients": 100,
                 "send_timeout_ms": 30000,
                 "imap_connect_timeout_ms": 15000,
-                "max_catch_up_messages": 100
+                "max_catch_up_messages": 100,
+                "poll_interval_ms": 60000
             }
         }
     })

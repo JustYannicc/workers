@@ -75,7 +75,17 @@ pub struct Limits {
     /// never capped. `0` turns catch-up off.
     #[serde(default = "default_max_catch_up_messages")]
     pub max_catch_up_messages: usize,
+    /// How often the worker looks for new mail on an IMAP server without
+    /// `IDLE`, in milliseconds, 10000 to 1500000. Only while something
+    /// observes `email::on-new-mail`. A server with `IDLE` is never polled.
+    #[serde(default = "default_poll_interval")]
+    #[schemars(range(min = 10_000, max = 1_500_000))]
+    pub poll_interval_ms: u64,
 }
+
+/// What `limits.poll_interval_ms` may be. Providers lock out an account that
+/// asks much more often, and end a connection that is silent for half an hour.
+const POLL_INTERVAL_MS: std::ops::RangeInclusive<u64> = 10_000..=1_500_000;
 
 impl Default for Limits {
     fn default() -> Self {
@@ -85,6 +95,7 @@ impl Default for Limits {
             send_timeout_ms: default_send_timeout(),
             imap_connect_timeout_ms: default_imap_connect_timeout(),
             max_catch_up_messages: default_max_catch_up_messages(),
+            poll_interval_ms: default_poll_interval(),
         }
     }
 }
@@ -115,6 +126,10 @@ fn default_imap_connect_timeout() -> u64 {
 
 fn default_max_catch_up_messages() -> usize {
     100
+}
+
+fn default_poll_interval() -> u64 {
+    60_000
 }
 
 fn configured_credential(username: &Option<String>, password: &Option<String>) -> Option<Value> {
@@ -201,6 +216,9 @@ impl WorkerConfig {
         }
         if self.limits.max_recipients == 0 {
             return Err("limits.max_recipients must be at least 1".to_string());
+        }
+        if !POLL_INTERVAL_MS.contains(&self.limits.poll_interval_ms) {
+            return Err("limits.poll_interval_ms must be 10000 to 1500000".to_string());
         }
         Ok(())
     }
@@ -331,6 +349,17 @@ accounts:
         let err = cfg.validate().unwrap_err();
         assert!(err.contains("needs an `imap` block"), "{err}");
         assert!(WorkerConfig::default().validate().is_ok());
+        for (interval, taken) in [
+            (9_999, false),
+            (10_000, true),
+            (1_500_000, true),
+            (1_500_001, false),
+        ] {
+            let mut cfg = WorkerConfig::default();
+            cfg.limits.poll_interval_ms = interval;
+            let checked = cfg.validate();
+            assert_eq!(checked.is_ok(), taken, "{interval}: {checked:?}");
+        }
     }
 
     #[test]
