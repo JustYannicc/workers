@@ -4918,6 +4918,44 @@ async fn a_chromium_provider_supplies_the_launch_and_its_absence_falls_back() {
     client.shutdown_async().await;
 }
 
+/// Closing the last tab quits Chromium. A tab opened at that very moment gets
+/// a page all the same, on the browser that stays or on a new one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tab_opened_while_the_last_one_closes_gets_a_page() {
+    let Some(h) = boot().await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = register_worker(&h.engine_ws, InitOptions::default());
+    let call = |function_id: &str, payload: serde_json::Value| {
+        client.call(CallRequest {
+            function_id: function_id.to_string(),
+            payload,
+            action: None,
+            timeout_ms: Some(40_000),
+        })
+    };
+    let mut tab = call("browser::sessions::start", json!({}))
+        .await
+        .expect("the first tab");
+    for round in 0..30u64 {
+        let stop = call(
+            "browser::sessions::stop",
+            json!({ "session_id": tab["session_id"] }),
+        );
+        let start = async {
+            // At once, or a moment later: that is when the browser is asked
+            // for a page it is about to close.
+            sleep(Duration::from_millis(round % 5)).await;
+            call("browser::sessions::start", json!({})).await
+        };
+        let (stopped, started) = tokio::join!(stop, start);
+        stopped.expect("the old tab closes");
+        tab = started.unwrap_or_else(|e| panic!("round {round}: {e}"));
+    }
+    client.shutdown_async().await;
+}
+
 /// Without `chromium_provider` no launch waits for a download: a worker that
 /// could supply a Chromium is never asked, a PDF render that has to start the
 /// browser is done well inside its deadline, and a sleeping tab closes at
