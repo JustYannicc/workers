@@ -6,5 +6,5 @@ export async function openProviders(page: Page) {
   const palette = page.getByRole('dialog')
   await palette.getByRole('textbox').fill('>model providers')
   await palette.getByRole('button', { name: /^Model providers/ }).click()
-  await expect(page.getByLabel('model providers')).toBeVisible()
+  await expect(page.getByRole('dialog', { name: 'Providers' })).toBeVisible()
 }

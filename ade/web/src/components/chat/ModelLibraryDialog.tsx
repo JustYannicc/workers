@@ -140,7 +140,6 @@ export function ModelLibraryDialog({
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent
-        aria-label="model providers"
         style={{ '--dialog-max-width': '44rem' } as CSSProperties}
         // A fixed height, not a cap: the dialog is centred, so a box that
         // shrank as the search narrowed the list moved the search field
