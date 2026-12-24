@@ -632,6 +632,7 @@ mod tests {
                 reason: None,
                 access_duration: Some(crate::types::AccessDuration::Always),
                 namespace: None,
+                unknown: Default::default(),
             };
             let out = crate::functions::resolve::handle(&stack.deps, always).await;
             assert!(
@@ -665,6 +666,7 @@ mod tests {
                 reason: None,
                 access_duration: None,
                 namespace: namespace.map(str::to_string),
+                unknown: Default::default(),
             };
             let old = crate::functions::resolve::handle(&stack.deps, allow(None)).await;
             assert!(
@@ -799,6 +801,7 @@ mod tests {
                 reason: None,
                 access_duration: Some(crate::types::AccessDuration::Always),
                 namespace: None,
+                unknown: Default::default(),
             };
             let out = crate::functions::resolve::handle(&stack.deps, always).await;
             assert!(
@@ -827,6 +830,7 @@ mod tests {
                 reason: None,
                 access_duration: Some(crate::types::AccessDuration::Always),
                 namespace: None,
+                unknown: Default::default(),
             };
 
             // Generic-record arm: held for (default, default).

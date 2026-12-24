@@ -399,7 +399,9 @@ prompt) whenever:
   rather than looping.
 
 Resolving a `filesystem_access` record's `allow` decision takes an additional
-`grant_scope` (`once` | `session` | `always`, default `once`):
+`access_duration` (`once` | `session` | `always`, default `once`; this README
+called it `grant_scope` for a while, which works too). A field
+`approval::resolve` does not know is ignored, with a warning in the log.
 
 | Scope | Effect |
 |---|---|

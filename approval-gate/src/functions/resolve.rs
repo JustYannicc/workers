@@ -53,6 +53,10 @@ use crate::types::{
 };
 
 pub async fn handle(deps: &Deps, req: ResolveRequest) -> Result<ResolveResponse, ApprovalError> {
+    let unknown = req.unknown_fields();
+    if !unknown.is_empty() {
+        tracing::warn!(fields = ?unknown, "approval::resolve ignores fields it does not know");
+    }
     validate_id("session_id", &req.session_id)?;
     validate_id("function_call_id", &req.function_call_id)?;
 
@@ -689,6 +693,7 @@ mod tests {
             reason: reason.map(str::to_string),
             access_duration: None,
             namespace: None,
+            unknown: Default::default(),
         }
     }
 
@@ -1303,6 +1308,7 @@ mod tests {
                     reason: None,
                     access_duration: None,
                     namespace: None,
+                    unknown: Default::default(),
                 },
             )
             .await
@@ -1356,6 +1362,7 @@ mod tests {
             reason: None,
             access_duration: scope,
             namespace: None,
+            unknown: Default::default(),
         }
     }
 
@@ -1686,6 +1693,7 @@ mod tests {
                 reason: None,
                 access_duration: None,
                 namespace: None,
+                unknown: Default::default(),
             };
             handle(&stack.deps, req).await.unwrap();
 
@@ -1714,6 +1722,7 @@ mod tests {
                 reason: None,
                 access_duration: Some(AccessDuration::Always),
                 namespace: None,
+                unknown: Default::default(),
             };
             handle(&stack.deps, req).await.unwrap();
 

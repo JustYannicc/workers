@@ -415,12 +415,26 @@ pub struct ResolveRequest {
     pub reason: Option<String>,
     /// Only meaningful when the target record is `kind: "filesystem_access"`
     /// and `decision: "allow"`. Defaults to `once`.
-    #[serde(default)]
+    // README called it `grant_scope` for a while.
+    #[serde(default, alias = "grant_scope")]
     pub access_duration: Option<AccessDuration>,
     /// The namespace the surface showed for this call. Required to allow a
     /// call held in another namespace.
     #[serde(default)]
     pub namespace: Option<String>,
+    // What this version does not know, so that `resolve` can say so. No error:
+    // a newer surface must still be able to answer through an older gate.
+    #[serde(flatten)]
+    #[schemars(skip)]
+    pub unknown: serde_json::Map<String, serde_json::Value>,
+}
+
+impl ResolveRequest {
+    /// The fields nothing reads. The engine adds some of its own, with a `_`.
+    pub fn unknown_fields(&self) -> Vec<&str> {
+        let names = self.unknown.keys().map(String::as_str);
+        names.filter(|name| !name.starts_with('_')).collect()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
@@ -752,6 +766,31 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(req.access_duration, Some(AccessDuration::Always));
+    }
+
+    // Prevents: a field with a wrong name being dropped without a word, so that
+    // an "always" counts once and nobody learns why.
+    #[test]
+    fn resolve_request_takes_the_old_field_name_and_names_what_it_does_not_know() {
+        let parse = |more: serde_json::Value| {
+            let mut v = json!({
+                "session_id": "s_1", "function_call_id": "c_1", "decision": "allow",
+                "_caller_worker_id": "w_1",
+            });
+            v.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            serde_json::from_value::<ResolveRequest>(v)
+        };
+        for name in ["access_duration", "grant_scope"] {
+            let req = parse(json!({ name: "always" })).unwrap();
+            assert_eq!(req.access_duration, Some(AccessDuration::Always), "{name}");
+            assert!(req.unknown_fields().is_empty(), "{name}");
+        }
+        assert!(parse(json!({ "grant_scope": "for-ever" })).is_err());
+        let req = parse(json!({ "accessDuration": "always" })).unwrap();
+        assert_eq!(req.access_duration, None);
+        assert_eq!(req.unknown_fields(), ["accessDuration"]);
     }
 
     #[test]
