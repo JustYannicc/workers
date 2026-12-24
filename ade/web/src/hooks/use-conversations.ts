@@ -1899,7 +1899,12 @@ export interface ConversationsApi {
    */
   setHarness: (id: string, harness: string, model?: ModelId | null) => void
   /** Per-session working directory; null clears a scope that is no longer usable. */
-  setWorkingDir: (id: string, dir: string | null) => void
+  /** `remember: false` keeps `dir` out of the recent folders: a worktree is one chat's. */
+  setWorkingDir: (
+    id: string,
+    dir: string | null,
+    opts?: { remember?: boolean },
+  ) => void
   /**
    * Seed a draft's working dir with the stack default: patches state only
    * while the chat is still a draft with no dir (an explicit pick or a
@@ -4337,7 +4342,7 @@ export function useConversations(
   )
 
   const setWorkingDir = useCallback(
-    (id: string, dir: string | null) => {
+    (id: string, dir: string | null, opts?: { remember?: boolean }) => {
       if (
         conversationsRef.current.find((c) => c.id === id)?.sessionMetadata
           ?.read_only === true
@@ -4350,7 +4355,7 @@ export function useConversations(
       })
       // DirectoryPicker persists before selection; this also covers working
       // directory changes initiated by extensions and other control surfaces.
-      if (dir && serverEnabled)
+      if (dir && serverEnabled && opts?.remember !== false)
         void upsertSavedFolder(dir).catch(() => undefined)
       // Moving the working directory away from a console-claimed worktree
       // releases the claim (keepPath guards the pick-this-worktree flow,

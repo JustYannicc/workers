@@ -13,6 +13,15 @@
 
 ### Added
 
+- **A new chat can get a git worktree of its own.** Settings › Chat › "New chats in their own
+  worktree" (off by default), or a project's own choice in its dialog, with the branch it starts
+  from. The first message makes the worktree beside the repository, on a new branch from the
+  remote's newest commit, and the chat works there, in the same subfolder. A line in the chat names
+  the folder and the branch, and says when the remote could not be reached or local commits stayed
+  out. If the worktree cannot be made, nothing is sent and the text goes back into the composer; a
+  folder in no git repository is used as it is. The worktree does not become the next chat's
+  folder, and the chat stays in its project. Needs an IDE worker with `shell::worktree::create` and
+  a harness whose chat settings have `worktrees`.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
