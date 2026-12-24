@@ -1,6 +1,7 @@
-import { type RefObject, useCallback, useEffect, useRef, useState } from 'react'
+import { type RefObject, useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/shadcn/button'
 import type { OlderConversations } from '@/hooks/use-older-conversations'
+import { useStableCallback } from '@/hooks/use-stable-callback'
 
 /** How far above the list's end the next page is asked for. */
 const AHEAD_PX = 600
@@ -27,13 +28,11 @@ export function OlderChats({
   // when the last page is in.
   const [used, setUsed] = useState(false)
   const askedAt = useRef<number | null>(null)
-  const shownRef = useRef(shown)
-  shownRef.current = shown
-  const ask = useCallback(() => {
+  const ask = useStableCallback(() => {
     if (!hasMore) return
-    askedAt.current = shownRef.current
+    askedAt.current = shown
     load()
-  }, [hasMore, load])
+  })
 
   useEffect(() => {
     if (loading || askedAt.current === null) return

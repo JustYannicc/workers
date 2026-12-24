@@ -22,6 +22,7 @@ import {
   useConversationsWithWaiting,
   useObserverWaiting,
 } from '@/hooks/use-observer-waiting'
+import { useStableCallback } from '@/hooks/use-stable-callback'
 import { closeSideChat } from '@/lib/backend/side-chats'
 import {
   endSideChat,
@@ -593,6 +594,8 @@ export function ChatPanel({
     [conversations, performRemoval],
   )
 
+  const removeFromList = useStableCallback(requestRemoval)
+
   const cancelRemoval = useCallback(() => {
     if (removalWaitRef.current) return
     setPendingRemoval(null)
@@ -764,7 +767,7 @@ export function ChatPanel({
               onImport={() => setImportOpen(true)}
               onSelect={handleSelect}
               onRename={rename}
-              onRemove={requestRemoval}
+              onRemove={removeFromList}
               chatProjects={
                 chatProjects.available && chatProjects.loaded
                   ? chatProjects.projects
