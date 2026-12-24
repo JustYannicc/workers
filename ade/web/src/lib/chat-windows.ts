@@ -53,6 +53,8 @@ type ChatWindowMessage =
 export interface ChatWindowsHost extends DraftHandover {
   /** Show `target` in this window, which is a main one or has no main one. */
   show: (target: ChatWindowTarget) => void
+  /** A page beside the chat holds work that closing would lose. */
+  hasUnsavedWork: () => boolean
 }
 
 export interface ChatWindowsEnv {
@@ -64,6 +66,8 @@ export interface ChatWindowsEnv {
   become: (hash: string, next?: ChatWindowTarget) => void
   window: Window
 }
+
+const UNSAVED_WORK = 'Save or discard the changes beside it first.'
 
 const ANSWER_MS = 2_000
 /** How long the main windows have to say so, and the rest after the first. */
@@ -247,6 +251,10 @@ export class ChatWindows {
 
   /** Close this window. One the browser won't close says that it is done. */
   readonly closeWindow = (): void => {
+    if (this.host?.hasUnsavedWork()) {
+      this.say(UNSAVED_WORK)
+      return
+    }
     this.sayGone()
     this.hasLeft = true
     // The chat is no longer this window's to write in.
@@ -349,6 +357,7 @@ export class ChatWindows {
     this.leaving = true
     this.hold(own, { place: 'moving' })
     try {
+      if (host.hasUnsavedWork()) throw new Error(UNSAVED_WORK)
       await host.handOverDraft(own)
       return true
     } catch (error) {

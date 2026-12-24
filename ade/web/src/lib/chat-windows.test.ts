@@ -75,6 +75,7 @@ function page(
   const shown: ChatWindowTarget[] = []
   const became: [string, ChatWindowTarget | undefined][] = []
   const draft = { text: '', saved: true }
+  const beside = { unsaved: false }
   const windows = new ChatWindows({
     own,
     window: browserWindow as unknown as Window,
@@ -101,10 +102,20 @@ function page(
       draft.text = server
     },
     unsavedDraft: () => (draft.saved ? null : { text: draft.text }),
+    hasUnsavedWork: () => beside.unsaved,
   })
   pages.push(stop)
   const type = (text: string) => Object.assign(draft, { text, saved: false })
-  return { windows, shown, became, draft, type, stop, window: browserWindow }
+  return {
+    windows,
+    shown,
+    became,
+    draft,
+    beside,
+    type,
+    stop,
+    window: browserWindow,
+  }
 }
 
 /** The browser gives `main` a new window for the chat, which then boots. */
@@ -293,6 +304,18 @@ describe('a chat coming back', () => {
     main.windows.bringBack(ID)
     await settle()
     expect(main.draft.text).toBe('keep me')
+  })
+
+  it('stays in its window while a page beside it has unsaved work', async () => {
+    const { main, own, popup } = await pair()
+    own.beside.unsaved = true
+    main.windows.bringBack(ID)
+    await settle(5_000)
+    own.windows.closeWindow()
+    expect(popup.closed).toBe(false)
+    expect(own.windows.left).toBe(false)
+    expect(main.windows.place(ID)).toBe('away')
+    expect(main.windows.notice).toContain('Save or discard')
   })
 
   it('returns when its window is closed, with the last words', async () => {

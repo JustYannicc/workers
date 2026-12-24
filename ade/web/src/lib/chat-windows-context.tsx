@@ -17,6 +17,7 @@ import {
 } from '@/lib/chat-window-target'
 import { type ChatPlace, ChatWindows } from '@/lib/chat-windows'
 import { bootEngineId } from '@/lib/engine-storage'
+import { anyDirty } from '@/lib/workspace-guards'
 import type { Conversation } from '@/types/chat'
 
 /** A phone held sideways, or a small tablet: no windows to put beside each other. */
@@ -74,6 +75,7 @@ export function ChatWindowsProvider({
       takeBackDraft: (id, unsaved) =>
         latest.current.store.takeBackDraft(id, unsaved),
       unsavedDraft: (id) => latest.current.store.unsavedDraft(id),
+      hasUnsavedWork: anyDirty,
     })
     // This page was a chat's window a moment ago and went on as the main one.
     if (windows.own === null) {
