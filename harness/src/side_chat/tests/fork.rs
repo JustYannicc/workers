@@ -194,6 +194,30 @@ async fn a_question_that_waits_stays_in_its_chat() {
     assert_eq!(fake.cut_at(), "e_a4");
 }
 
+// Prevents: a copy that ends with the first words of a turn that began and
+// ended while the reply was looked for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_that_ran_meanwhile_comes_along_whole() {
+    let fake = Fake::with_conversation().await;
+    let before = fake.data.lock().unwrap().state.clone();
+    let mut ran = main_record();
+    ran.turn_id = "t_new".into();
+    fake.put_turn(&ran).await;
+    {
+        let mut data = fake.data.lock().unwrap();
+        let after = std::mem::replace(&mut data.state, before);
+        let half = json!({ "entry_id": "e_t_new_0_assistant", "message": assistant("Let me") });
+        data.entries.get_mut(MAIN).unwrap().push(half);
+        data.after_tail = Some(Box::new(move |data| {
+            data.state = after;
+            let done = json!({ "entry_id": "e_t_new_1_assistant", "message": assistant("Done.") });
+            data.entries.get_mut(MAIN).unwrap().push(done);
+        }));
+    }
+    fake.fork(json!({ "session_id": MAIN })).await.unwrap();
+    assert_eq!(fake.cut_at(), "e_t_new_1_assistant");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_side_chat_forks_into_an_ordinary_chat() {
     let fake = Fake::with_conversation().await;

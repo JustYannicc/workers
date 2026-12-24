@@ -28,6 +28,9 @@ struct Data {
     codex: Value,
     /// What `acp-codex::harness::fork` answers.
     codex_fork: Value,
+    /// What changes right after the next `session::messages-tail`: a turn
+    /// that ran while it was read.
+    after_tail: Option<Box<dyn FnOnce(&mut Data) + Send>>,
 }
 
 impl Data {
@@ -181,7 +184,11 @@ impl Data {
                     .cloned()
                     .collect();
                 let skip = spoken.len().saturating_sub(limit);
-                json!({ "messages": spoken[skip..] })
+                let page = json!({ "messages": spoken[skip..] });
+                if let Some(change) = self.after_tail.take() {
+                    change(self);
+                }
+                page
             }
             "session::messages" => {
                 let entries = self.entries.get(&sid).cloned().unwrap_or_default();
