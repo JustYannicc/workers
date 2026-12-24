@@ -83,6 +83,33 @@ fn deserialize_timeout_ms<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u64>
     Ok(v.as_u64())
 }
 
+/// `secret_env` is references by variable name. The field's own error text
+/// never quotes the payload, as serde's would: a value may stand in it.
+fn deserialize_secret_env<'de, D: Deserializer<'de>>(
+    d: D,
+) -> Result<Option<BTreeMap<String, String>>, D::Error> {
+    use serde::de::Error;
+    let malformed = || {
+        D::Error::custom(
+            "'secret_env' must be an object of references, e.g. {\"TOKEN\": \"secret://once.<id>\"}",
+        )
+    };
+    match serde_json::Value::deserialize(d)? {
+        serde_json::Value::Null => Ok(None),
+        serde_json::Value::Object(fields) => {
+            let mut references = BTreeMap::new();
+            for (name, reference) in fields {
+                let serde_json::Value::String(reference) = reference else {
+                    return Err(malformed());
+                };
+                references.insert(name, reference);
+            }
+            Ok(Some(references))
+        }
+        _ => Err(malformed()),
+    }
+}
+
 /// Wire request for `shell::exec`.
 // The schema is published to the engine's function listing so callers see field
 // types up front instead of guessing from the description.
@@ -117,6 +144,15 @@ pub struct ExecRequest {
     // `env.allow` only gates forwarding from the worker's own environment.
     #[serde(default)]
     pub env: Option<BTreeMap<String, String>>,
+    /// Secrets the user entered for this command (harness::ask::secret), for the
+    /// program's environment: { VAR: "secret://once.<id>" }, at most 8, host
+    /// only, never a value. Each is good for one call with exactly the command,
+    /// args, cwd and variable it was entered for: args has to be a list, cwd
+    /// absolute, env and stdin left out. Shows as [VAR] in the output. If one
+    /// can't be read, nothing runs (S223).
+    // Checked and read in `crate::exec::secret_env`.
+    #[serde(default, deserialize_with = "deserialize_secret_env")]
+    pub secret_env: Option<BTreeMap<String, String>>,
     /// Bytes written to the program's stdin, then EOF (host only, S210 on
     /// sandbox); omit to leave stdin at /dev/null.
     #[serde(default)]
@@ -176,6 +212,15 @@ pub struct ExecBgRequest {
     // `env.allow` only gates forwarding from the worker's own environment.
     #[serde(default)]
     pub env: Option<BTreeMap<String, String>>,
+    /// Secrets the user entered for this command (harness::ask::secret), for the
+    /// program's environment: { VAR: "secret://once.<id>" }, at most 8, host
+    /// only, never a value. Each is good for one call with exactly the command,
+    /// args, cwd and variable it was entered for: args has to be a list, cwd
+    /// absolute, env and stdin left out. Shows as [VAR] in the output. If one
+    /// can't be read, nothing runs (S223).
+    // Checked and read in `crate::exec::secret_env`.
+    #[serde(default, deserialize_with = "deserialize_secret_env")]
+    pub secret_env: Option<BTreeMap<String, String>>,
     /// Bytes written to the program's stdin, then EOF (host only, S210 on
     /// sandbox); omit to leave stdin at /dev/null.
     #[serde(default)]

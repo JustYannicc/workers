@@ -144,6 +144,58 @@ Host `shell::exec` is not a security boundary: any interpreter (`sh`, `node`, `p
 
 All three fields are **host-only**. The `sandbox::exec` protocol does not forward `cwd`/`env`/`stdin`, so a sandbox-targeted call that supplies any of them is rejected with `S210` rather than silently ignoring it. Omit them and behaviour is identical to prior versions.
 
+### A secret for a command (`secret_env`, host target)
+
+`shell::exec` and `shell::exec_bg` take `secret_env`, an object of variable name to reference, for a command that needs a credential the caller isn't given. A secret is entered for one command: `harness::ask::secret` asks the user for it, and the reference it gives works in that call only:
+
+```json
+{
+  "command": "npm",
+  "args": ["publish"],
+  "cwd": "/home/me/app",
+  "secret_env": { "NPM_TOKEN": "secret://once.00112233445566778899aabbccddeeff" }
+}
+```
+
+Right before the program starts, the worker asks the [`secrets`](https://github.com/iii-hq/workers/tree/main/secrets) worker for each value (`secrets::resolve`) and puts it into the program's environment. The worker never writes it to the command line, a log, an error or the job's record.
+
+- Up to 8 variables, and only `secret://once.<id>` references. Anything else is refused: a plain value, which the error does not repeat, and the `secret://NAME` of a saved secret.
+- The worker that reads the secret is **`ide`**, the name this worker connects under, not `shell`.
+- Every other check comes first (denylist, `cwd`, `env`, confinement, a free job slot): a call that is refused reads no secret. If one of several secrets can't be read, nothing runs, and `S223` says which reference it was and why, with the code of the `secrets` worker. A missing `secrets` worker is the same.
+- The keys `env` refuses are refused here, and so are others that make a program
+  - load other code: `PYTHONPATH`, `NODE_PATH`, `PERL5LIB`, `CLASSPATH`, `JAVA_TOOL_OPTIONS` and the like,
+  - run the value as a command: `GIT_SSH_COMMAND`, `GIT_ASKPASS`, `SSH_ASKPASS`, `EDITOR`, `PAGER` and the like,
+  - send the value to an address: every `*_PROXY`, `NPM_CONFIG_REGISTRY`, `PIP_INDEX_URL`, `DOCKER_HOST` and the like,
+  - read other settings: every `GIT_CONFIG*`, `NPM_CONFIG_USERCONFIG`, `CURL_HOME`, `XDG_CONFIG_HOME` and the like.
+
+  The list (in `src/exec/secret_env.rs`) can't know every program. Look at the variable's name before you allow a command.
+- Host only: a sandbox target is refused with `S210`.
+- A `shell::exec_bg` job that is stopped while its secret is read (`shell::kill`, or a stop of its session) does not start: the call returns an error that says so, and its `job_id` is free again. A secret read by then is used up. A `shell::exec` call can't be stopped, with or without a secret; it ends with the command or at `timeout_ms`.
+
+The worker sends the command and the variable as `for`, and `secrets` hands the value out only if the same object was saved with it:
+
+```json
+{ "command": "npm", "args": ["publish"], "cwd": "/home/me/app", "var": "NPM_TOKEN" }
+```
+
+All four keys are always there, as the request wrote them. So a call with `secret_env` needs `args` as a list (`[]` for none) and an absolute `cwd`, and it can't have `env` or `stdin`, which are not part of the object and would change what the command does. One reference goes into one variable. The value is used up once it is read, also when the program then fails.
+
+**The output is scrubbed** before it is cut to `max_output_bytes`, stored or returned, in `shell::exec` and in a job's live and final output. `[NPM_TOKEN]` stands in place of the value, each of its lines of 8 or more characters, their base64 (standard and URL-safe, also inside longer data and wrapped over lines), percent-encoding and JSON form (also with `&`, `<`, `>` or everything outside ASCII written as `\uXXXX`). Output that may be the beginning of a value is held back until the next bytes decide, so a running job can show it a moment later. A value shorter than 8 characters is replaced only as it is, not encoded, and wherever it stands: with the value `42`, every `42` in the command's output becomes the variable's name, and which ones do tells a reader what it is. Don't use short values. When the output ends in the middle of a value, because the program stopped or was killed there, that beginning is replaced too from 4 characters on; 1 to 3 characters of it stay. Inside a longer base64 text, the one character at each end that the value shares with its neighbours stays as well.
+
+**Other commands** could show the program's environment while it runs. So the output of every other host command of this worker is scrubbed too, until about a second after the last process of the program's group is gone. Less is replaced there, so that ordinary text stays: only values of 8 or more characters and their lines, no line that starts with `-----`, no mere beginning of a value, and nothing the user entered in an open field, such as a user name.
+
+The program starts with core dumps off, so that a crash does not write its environment to disk.
+
+What it does **not** protect against:
+
+- **The program itself.** It has the value and can do anything with it: send it somewhere, hand it to other programs, or print it reversed, compressed, encrypted, one letter at a time or only a part of it. Allow a command as you would if you typed the secret into it yourself.
+- **Output in another form.** The scrubbing knows the forms above and no others, so a program can print the value in another one without meaning to: a shell's `set -x` or `export -p` when the value has quotes or a `$` in it, a hex dump, or output with colour codes or a line break in the middle of the value.
+- **Other programs of the same user.** They can read a running program's environment. The value is taken out of what this worker's host commands print, in the forms above only: a command that prints it reversed or encoded in some other way gets it through. It is not taken out of a terminal (`shell::pty`), a file read with `shell::fs::*` or `coder::*`, or a program this worker did not start. A command that notes the value and prints it after the program has ended shows it, too. And if `ide` itself crashes, it no longer knows which values are in use, while the program may run on.
+- **A child that outlives the command.** It keeps the value as long as it runs. One that leaves the command's group, as a daemon does, is not waited for.
+- **What the command writes.** Its history, logs, caches and settings files stay, with the value if it puts it there, and the IDE's change history can hold them.
+- **What changes before it runs.** You allow the words of the command, not the files behind them: a script or a program can be changed in between, and `PATH`, links and wildcards are looked up only when it runs.
+- **A crash service** that reads the crashed program itself instead of a core dump. On Linux the system can also still call its own one where the hard limit for core dumps was 0 before.
+
 ### Harness session scope (`fs_scope`)
 
 The harness stamps a trusted `fs_scope { root, grants, boundary }` on every `shell::*`/`coder::*` call of a session. What `root` means depends on `boundary`, which the harness's `filesystem_boundary` config picks (`auto`, the default, is `workspace` only while approval-gate's access watch is bound):
@@ -190,8 +242,8 @@ The example runs on the host. The same payload retargets at a microVM with `targ
 
 | Function | Purpose |
 |---|---|
-| `shell::exec` | Run a command in the foreground; returns stdout, stderr, exit code, and timing. Blocks until exit or timeout; on the host target a process the command leaves in the background is not waited for (`output_open: true`): each stream is read until a second of silence after the command exits, or until the timeout if that process keeps writing. Start one that must stay up with `shell::exec_bg`. Accepts optional host-only `cwd` (confined to `fs.host_roots` when set, else absolute), `env` (deny-only, gated by a dangerous-key denylist), and `stdin` (string piped to the program's stdin, then EOF) — see [Per-call `cwd`, `env`, and `stdin`](#per-call-cwd-env-and-stdin-host-target). `follow_worktree: false` keeps the session in its folder when the command adds a git worktree — see [The session follows a worktree it creates](#the-session-follows-a-worktree-it-creates). |
-| `shell::exec_bg` | Spawn a command as a background job; returns `{ job_id, argv }` immediately. Accepts an optional caller-chosen `job_id` on host and sandbox targets so you can [observe its completion before starting the job](#background-job-completion-shellon-job-finished). Host-targeted jobs run until they exit or `shell::kill` terminates them — unbounded by default, and capped only when the operator sets a positive `max_bg_timeout_ms` (default `0` = unbounded), after which a runaway job is killed and its status becomes `killed`. Sandbox jobs honor `timeout_ms`. Same optional host-only `cwd`/`env`/`stdin` as `shell::exec`. Host commands run in their own session, without a terminal: one that needs it (a password or host-key prompt) fails, and a job that stays stopped for 30 seconds is killed with the reason in its stderr. |
+| `shell::exec` | Run a command in the foreground; returns stdout, stderr, exit code, and timing. Blocks until exit or timeout; on the host target a process the command leaves in the background is not waited for (`output_open: true`): each stream is read until a second of silence after the command exits, or until the timeout if that process keeps writing. Start one that must stay up with `shell::exec_bg`. Accepts optional host-only `cwd` (confined to `fs.host_roots` when set, else absolute), `env` (deny-only, gated by a dangerous-key denylist), and `stdin` (string piped to the program's stdin, then EOF) — see [Per-call `cwd`, `env`, and `stdin`](#per-call-cwd-env-and-stdin-host-target). `secret_env` gives the program a secret the caller isn't given — see [A secret for a command](#a-secret-for-a-command-secret_env-host-target). `follow_worktree: false` keeps the session in its folder when the command adds a git worktree — see [The session follows a worktree it creates](#the-session-follows-a-worktree-it-creates). |
+| `shell::exec_bg` | Spawn a command as a background job; returns `{ job_id, argv }` immediately. Accepts an optional caller-chosen `job_id` on host and sandbox targets so you can [observe its completion before starting the job](#background-job-completion-shellon-job-finished). Host-targeted jobs run until they exit or `shell::kill` terminates them — unbounded by default, and capped only when the operator sets a positive `max_bg_timeout_ms` (default `0` = unbounded), after which a runaway job is killed and its status becomes `killed`. Sandbox jobs honor `timeout_ms`. Same optional host-only `cwd`/`env`/`secret_env`/`stdin` as `shell::exec`. Host commands run in their own session, without a terminal: one that needs it (a password or host-key prompt) fails, and a job that stays stopped for 30 seconds is killed with the reason in its stderr. |
 | `shell::status` | Fetch one job's full record: state, exit code, and captured stdout/stderr. A running host job shows the last 8 KiB of each stream, flagged truncated when there is more, and the first `max_output_bytes` once it ends (a stream that a grandchild holds open past the job's end keeps the last 8 KiB). A missing id — one that never existed, aged out past `job_retention_secs`, or was lost when the worker restarted (job records live only in its memory) — returns an `S211` ("no such job") error that says so. |
 | `shell::list` | Enumerate current jobs as lightweight summaries; argv, stdout, and stderr are redacted. |
 | `shell::kill` | Terminate a running background job by `job_id`. Sandbox jobs cannot be hard-killed: the record flips to `killed` but the in-VM process runs until its `timeout_ms` (or `sandbox::stop`). |
@@ -711,7 +763,7 @@ Returned error bodies carry a stable `code` field. Denylist rejections come back
 | Code | Meaning |
 |---|---|
 | `S200` | In-VM execution failure on a sandbox target. |
-| `S210` | Invalid request: non-absolute path, empty command or pattern, bad octal mode, malformed payload, `sandbox.enabled: false` on a sandbox-targeted call, a `cwd` that is not a directory, an `env` key in the dangerous-key denylist, `cwd`/`env`/`stdin` supplied on a sandbox target (host-only), an inline string `content` on a sandbox-targeted `shell::fs::write`, or both single `path`/`content` and `files` on `shell::fs::write`. |
+| `S210` | Invalid request: non-absolute path, empty command or pattern, bad octal mode, malformed payload, `sandbox.enabled: false` on a sandbox-targeted call, a `cwd` that is not a directory, an `env` key in the dangerous-key denylist, a malformed `secret_env`, `cwd`/`env`/`secret_env`/`stdin` supplied on a sandbox target (host-only), an inline string `content` on a sandbox-targeted `shell::fs::write`, or both single `path`/`content` and `files` on `shell::fs::write`. |
 | `S211` | Path not found, permission denied, matched the protected globs, or under `fs.denylist_paths` — ONE code and wording for all four (redaction: a denied path reads exactly like a missing one). Includes a `cwd` that does not exist. |
 | `S212` | Wrong file type for the operation (for example, a file where a directory was expected). |
 | `S213` | Path already exists. |
@@ -722,6 +774,7 @@ Returned error bodies carry a stable `code` field. Denylist rejections come back
 | `S218` | `fs.max_read_bytes` / `fs.max_write_bytes` cap exceeded. |
 | `S220` | Path (or a per-call `cwd`) is inside an allowed root but outside the session's `fs_scope.root` and grants (`workspace` boundary). |
 | `S222` | A scoped host exec under `fs.exec_confinement: landlock` could not be confined (no Landlock: kernel, seccomp, non-Linux); it did not run. Set `fs.exec_confinement: off` to run unconfined. |
+| `S223` | A secret of `secret_env` could not be read; the command did not run. The message names the reference and the `secrets` worker's code. |
 | `S300` | Sandbox VM boot failed (needs a virtualization host: Apple Silicon or `/dev/kvm`). |
 
 Sandbox-forwarded `fs::*`/`exec` errors can also surface engine codes verbatim instead of collapsing to `S216`: `S001`–`S004` (sandbox lifecycle), `S100`–`S102` (image/VM/resource), `S300`, `S400`, and the sandbox router's `S301` (adapter not connected; retryable), `S302` (adapter on another contract major), `S303` (no adapter bound) and `S304` (adapter lacks the operation). Branch on the specific code where relevant; only an unrecognized engine code falls back to `S216`.

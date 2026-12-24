@@ -4,6 +4,17 @@
 
 ### Added
 
+- **A command can use a secret its caller isn't given.** `shell::exec` and
+  `shell::exec_bg` take `secret_env`, `{ VAR: "secret://once.<id>" }`, on the
+  host: a secret the user entered for this one command, with its `args`, `cwd`
+  and variable. The worker reads the value from the `secrets` worker right
+  before the program starts, puts it into the program's environment and
+  nowhere else, and shows `[VAR]` for it in the output, also for its base64,
+  percent-encoded and JSON forms, and from 8 characters on in the output of
+  every other host command while the program runs. What the user entered in an
+  open field, such as a user name, stays in the other commands' output. If a
+  secret can't be read, nothing runs (`S223`). The README says what this does
+  not protect against: the program itself can still give the value away.
 - **A `worker-compose.yaml` an agent writes is checked on the spot
   (MOT-6272).** `coder::create-file` and `coder::update-file` ask
   `compose::validate` about a file with that name after they write it. When

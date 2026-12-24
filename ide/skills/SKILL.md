@@ -105,12 +105,19 @@ agents, pair with the `skills` worker.
   host-only override fields — `stdin` (string piped to the program's stdin, then
   EOF), plus `cwd`/`env` — are rejected with `S210` when supplied on a sandbox
   target, because the sandbox exec protocol does not forward them.
+  For a command that needs a credential, ask the user with
+  `harness::ask::secret` and pass the reference it gives in `secret_env`
+  (`{ "TOKEN": "secret://once.<id>" }`, host only). The program finds the value
+  in that variable, and you see `[TOKEN]` in its output. It works once, in the
+  exact call it was entered for: the same `command`, `args`, absolute `cwd` and
+  variable, without `env` or `stdin`. A saved `secret://NAME` is refused.
+  `S223` means a secret could not be read and nothing ran.
 - `shell::exec_bg`: spawn a command as a background job and return
   a `job_id` immediately. Host-targeted jobs run until they exit, `shell::kill`
   terminates them, or `harness::stop` stops the session that started them — unbounded by default, capped only when the operator sets a
   positive `max_bg_timeout_ms` (default `0` = unbounded), after which a runaway
   job is killed and its status becomes `killed`. Sandbox jobs honor `timeout_ms`.
-  Same optional host-only `stdin` as `shell::exec`. Host commands run without a
+  Same optional host-only `stdin` and `secret_env` as `shell::exec`. Host commands run without a
   terminal: one that needs it (a password or host-key prompt) fails, and a job
   that stays stopped for 30 seconds is killed with the reason in its stderr.
 - `shell::status`: fetch one job's full record: state, exit code, and captured
