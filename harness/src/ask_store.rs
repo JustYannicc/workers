@@ -193,6 +193,14 @@ pub struct Entry {
 }
 
 impl Entry {
+    /// The card asks for a permission, not a question: it says so in its
+    /// object, or, from an agent worker that sends none, in its header.
+    pub(crate) fn asks_permission(&self) -> bool {
+        self.card.permission.is_some()
+            || self.card.trust.is_some()
+            || self.deliver_to.is_some() && self.questions.iter().any(|q| q.header == "Permission")
+    }
+
     fn key(&self) -> String {
         format!("{}/{}", self.session_id, self.question_id)
     }
@@ -1933,16 +1941,18 @@ pub async fn list(deps: &Deps, req: ListRequest) -> Result<ListResponse, Harness
 }
 
 pub async fn open_count(deps: &Deps, session_id: &str) -> Result<usize, HarnessError> {
-    Ok(all(deps)
-        .await?
-        .iter()
-        // An answer being delivered still holds the session: board dispatch
-        // must not park a card between the reservation and the delivery.
-        .filter(|entry| {
-            entry.session_id == session_id
-                && (entry.is_open() || entry.state == AskState::Answering)
-        })
-        .count())
+    Ok(open_cards(deps, session_id).await?.len())
+}
+
+/// The session's cards that wait for the person.
+pub(crate) async fn open_cards(deps: &Deps, session_id: &str) -> Result<Vec<Entry>, HarnessError> {
+    let mut entries = all(deps).await?;
+    // An answer being delivered still holds the session: board dispatch
+    // must not park a card between the reservation and the delivery.
+    entries.retain(|entry| {
+        entry.session_id == session_id && (entry.is_open() || entry.state == AskState::Answering)
+    });
+    Ok(entries)
 }
 
 /// Whether a card the worker of `namespace` opened in the session waits for

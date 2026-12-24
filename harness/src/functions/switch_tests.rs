@@ -26,6 +26,13 @@ fn refused(reason: &str, message: &str) -> Value {
     json!({"code":"switch_refused","message":message,"reason":reason,
            "session_id":"s1","from":"acp-fake","to":"acp-two"})
 }
+fn with(mut body: Value, key: &str, value: &str) -> Value {
+    body[key] = json!(value);
+    body
+}
+fn not_switchable(why: &str, message: &str) -> Value {
+    with(refused("not_switchable", message), "why", why)
+}
 /// Refused after the release ran: the row kept, the harness and the transcript unchanged.
 fn not_moved(stack: &Stack) {
     {
@@ -220,9 +227,9 @@ async fn a_chat_being_deleted_is_refused() {
     untouched(&stack);
 }
 
-// Prevents: an iii, legacy or read-only chat moved to an agent.
+// Prevents: an iii, legacy, read-only or archived chat moved to an agent.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn iii_legacy_and_read_only_chats_are_not_switchable() {
+async fn iii_legacy_read_only_and_archived_chats_are_not_switchable() {
     let stack = switch_stack().await;
     for stored in [Value::Null, json!(""), json!("iii")] {
         stack.data.lock().unwrap().harness = stored;
@@ -230,7 +237,7 @@ async fn iii_legacy_and_read_only_chats_are_not_switchable() {
             refusal(&stack, "acp-two").await,
             json!({"code":"switch_refused",
             "message":"This chat runs in iii, which can't switch harness yet. Start a new chat in Two instead.",
-            "reason":"not_switchable","session_id":"s1","from":"iii","to":"acp-two"})
+            "reason":"not_switchable","why":"iii","session_id":"s1","from":"iii","to":"acp-two"})
         );
     }
     stack.data.lock().unwrap().harness = Value::Null;
@@ -239,15 +246,23 @@ async fn iii_legacy_and_read_only_chats_are_not_switchable() {
         refusal(&stack, "acp-two").await,
         json!({"code":"switch_refused",
         "message":"This chat was started by an older version of claude-code, so its harness can't change. Start a new chat in Two instead.",
-        "reason":"not_switchable","session_id":"s1","from":"claude-code","to":"acp-two"})
+        "reason":"not_switchable","why":"old_version","session_id":"s1","from":"claude-code","to":"acp-two"})
     );
     foreign_session(&stack);
     stack.data.lock().unwrap().metadata = json!({"read_only": true});
     assert_eq!(
         refusal(&stack, "acp-two").await,
-        refused(
-            "not_switchable",
+        not_switchable(
+            "read_only",
             "This chat is read-only, so its harness can't change. Start a new chat in Two instead."
+        )
+    );
+    stack.data.lock().unwrap().metadata = json!({"archived_at": 7});
+    assert_eq!(
+        refusal(&stack, "acp-two").await,
+        not_switchable(
+            "archived",
+            "This chat is archived, so its harness can't change. Take it out of the archive, then switch."
         )
     );
     untouched(&stack);
@@ -265,8 +280,8 @@ async fn a_sub_agent_chat_is_not_switchable() {
     stack.data.lock().unwrap().metadata = json!({"parent_session_id": "p"});
     assert_eq!(
         refusal(&stack, "acp-two").await,
-        refused(
-            "not_switchable",
+        not_switchable(
+            "sub_agent",
             "This chat belongs to a sub-agent, so its harness can't change. Switch the chat that started it instead."
         )
     );
@@ -347,21 +362,72 @@ async fn queued_messages_refuse_the_switch() {
     untouched(&stack);
 }
 
+// Prevents: a person told that the agent works while it waits for them, or not
+// told what it waits for.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_open_card_refuses_the_switch() {
+async fn an_open_card_refuses_the_switch_and_is_named() {
+    let stack = switch_stack().await;
+    let turn = start(&stack, "hello").await;
+    let open: ext_turn::AskOpenRequest = serde_json::from_value(json!({
+        "session_id": "s1", "turn_id": turn, "question_id": "p1",
+        "request": {"questions": [{"header": "Permission", "question": "Run rm -rf build",
+            "options": [{"label": "Allow once"}, {"label": "Reject"}]}]},
+    }))
+    .unwrap();
+    ext_turn::ask_open(&stack.deps, open).await.unwrap();
+    assert_eq!(
+        refusal(&stack, "acp-two").await,
+        with(
+            refused(
+                "open_card",
+                "Fake is waiting for your permission on a card in this chat. Allow or decline it, then switch."
+            ),
+            "card",
+            "permission"
+        )
+    );
+    untouched(&stack);
+
     let stack = switch_stack().await;
     let turn = finished_turn(&stack).await;
-    let ask = serde_json::from_value(json!({"questions":[{"header":"Builds","question":"How?",
-        "options":[{"label":"Isolate"},{"label":"Allow-list"}]}]}))
+    // The header alone does not make a question of the harness's own a permission.
+    let ask = serde_json::from_value(
+        json!({"questions":[{"header":"Permission","question":"How?",
+        "options":[{"label":"Isolate"},{"label":"Allow-list"}]}]}),
+    )
     .unwrap();
     crate::ask_store::accept(&stack.deps, "s1", &turn, "q1", &ask)
         .await
         .unwrap();
     assert_eq!(
         refusal(&stack, "acp-two").await,
+        with(
+            refused(
+                "open_card",
+                "Fake asked you a question in this chat that is still open. Answer or dismiss it, then switch."
+            ),
+            "card",
+            "question"
+        )
+    );
+    untouched(&stack);
+}
+
+// Prevents: a person sent to the observers panel to remove what brings them
+// their sub-agent's result.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sub_agent_that_has_not_reported_is_no_observer_to_remove() {
+    let stack = switch_stack().await;
+    let mut report = observer("child Reader", 1);
+    let mode = crate::child_report::Mode::All;
+    report.source = Some(crate::child_report::source("c1", "s1", "Reader", mode));
+    store_observer(&stack, &report).await;
+    store_observer(&stack, &observer("ci green", 2)).await;
+    assert_eq!(
+        refusal(&stack, "acp-two").await,
         refused(
-            "open_card",
-            "This chat has a question or permission card waiting for an answer. Answer or dismiss it, then switch."
+            "subagent_working",
+            "Reader, a sub-agent of this chat, has not reported back yet, and its result comes to this chat. Wait for it or stop it, then switch."
         )
     );
     untouched(&stack);

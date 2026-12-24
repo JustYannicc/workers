@@ -2664,7 +2664,7 @@ stays the one it started in. A spawn of this kind is refused,
 `harness::switch { session_id, harness }` (internal) answers
 `{ session_id, from, to }`. Phase 1 moves a chat only from a harness that
 advertises `switch_from` (or one no longer listed) to one that advertises
-`switch_to`; iii, legacy, read-only and sub-agent chats are refused.
+`switch_to`; iii, legacy, read-only, archived and sub-agent chats are refused.
 
 Before the session lock, refused with `{ session_id, to }`:
 
@@ -2676,16 +2676,19 @@ Before the session lock, refused with `{ session_id, to }`:
 Under the lock, `switch_refused { reason, session_id, from, to }`:
 
 - `same_harness`: the chat already runs in the target.
-- `not_switchable`: an iii, legacy, read-only or sub-agent chat.
+- `not_switchable`: `why` says what the chat is: `iii`, `old_version` (it
+  does not say what ran it), `read_only`, `archived` or `sub_agent`.
 - `source_cannot_switch`: the chat's harness does not advertise
   `switch_from`.
+- `open_card`: a card waits for the person, also while its turn runs; `card`
+  is `question` or `permission`.
 - `turn_running`: a turn is running.
 - `queued_messages`: messages wait in the queue.
-- `open_card`: a question card is open.
-- `observing`: an observer (one that notifies the chat, one that calls a
-  function, or a child report) can still fire; the first three are named.
+- `subagent_working`: a sub-agent of the chat is still working, or has not
+  reported back to it yet.
+- `observing`: an observer (one that notifies the chat, or one that calls a
+  function) can still fire; the first three are named.
   Harness versions before the rename sent `armed_wake`; consumers accept both.
-- `subagent_working`: a sub-agent of the chat is still working.
 - `agent_busy`: the old agent's worker answered busy.
 - `release_failed`: the release call failed or timed out. The old agent
   may already have ended its agent session for the chat; the chat is still

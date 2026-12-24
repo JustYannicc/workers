@@ -63,6 +63,10 @@
 
 ### Fixed
 
+- **A refused switch says what really holds the chat.** A sub-agent that has not
+  reported back was called an observer to remove, and removing it lost its
+  result. An open card is named as a question or a permission, also while its
+  turn runs. An archived chat is refused.
 - **The next agent gets the chat as the person sees it.** The harness's own notes
   to its model went along as the person's words. They stay behind now, and so
   does any kind of entry the renderer does not know. A message another chat sent

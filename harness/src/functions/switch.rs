@@ -67,12 +67,18 @@ fn target_error(code: &str, message: String, session_id: &str, to: &str) -> Harn
     HarnessError::rejected(code, message, json!({ "session_id": session_id, "to": to }))
 }
 
-fn refused(reason: &str, message: String, session_id: &str, from: &str, to: &str) -> HarnessError {
-    HarnessError::rejected(
-        "switch_refused",
-        message,
-        json!({ "reason": reason, "session_id": session_id, "from": from, "to": to }),
-    )
+/// `more` names what `reason` alone does not say, one key and its value.
+fn refused(
+    reason: &str,
+    message: String,
+    more: Option<(&str, Value)>,
+    (session_id, from, to): (&str, &str, &str),
+) -> HarnessError {
+    let mut extra = json!({ "reason": reason, "session_id": session_id, "from": from, "to": to });
+    if let Some((key, value)) = more {
+        extra[key] = value;
+    }
+    HarnessError::rejected("switch_refused", message, extra)
 }
 
 enum Released {
@@ -199,8 +205,19 @@ pub async fn handle(deps: &Deps, req: SwitchRequest) -> Result<SwitchResponse, H
     let raw = stored.harness.as_deref().filter(|h| !h.is_empty());
     let from = session_harness(raw, Some(&stored.metadata));
     let source = own_entry(&from, &described);
-    let from_name = source.as_ref().map_or(from.as_str(), |e| e.name.as_str());
-    let refuse = |reason: &str, message: String| refused(reason, message, id, &from, to);
+    let last_turn = super::ext_turn::get_record(deps, id).await?;
+    // An agent nobody describes any more still has the name its last turn ran
+    // under.
+    let from_name = match (&source, &last_turn) {
+        (Some(source), _) => source.name.as_str(),
+        (None, Some(turn)) if turn.harness == from => turn.name.as_str(),
+        _ => from.as_str(),
+    };
+    let ids = (id, from.as_str(), to);
+    let refuse = |reason: &str, message: String| refused(reason, message, None, ids);
+    let not_switchable = |why: &str, message: String| {
+        refused("not_switchable", message, Some(("why", json!(why))), ids)
+    };
 
     if raw == Some(to) {
         return Err(refuse(
@@ -209,24 +226,24 @@ pub async fn handle(deps: &Deps, req: SwitchRequest) -> Result<SwitchResponse, H
         ));
     }
     if matches!(raw, None | Some(III)) && from == III {
-        return Err(refuse(
-            "not_switchable",
+        return Err(not_switchable(
+            "iii",
             format!(
                 "This chat runs in iii, which can't switch harness yet. Start a new chat in {to_name} instead."
             ),
         ));
     }
     if raw.is_none() {
-        return Err(refuse(
-            "not_switchable",
+        return Err(not_switchable(
+            "old_version",
             format!(
                 "This chat was started by an older version of {from_name}, so its harness can't change. Start a new chat in {to_name} instead."
             ),
         ));
     }
     if super::send::is_read_only(&stored.metadata) {
-        return Err(refuse(
-            "not_switchable",
+        return Err(not_switchable(
+            "read_only",
             format!(
                 "This chat is read-only, so its harness can't change. Start a new chat in {to_name} instead."
             ),
@@ -234,11 +251,21 @@ pub async fn handle(deps: &Deps, req: SwitchRequest) -> Result<SwitchResponse, H
     }
     if stored
         .metadata
+        .get("archived_at")
+        .is_some_and(|at| !at.is_null())
+    {
+        return Err(not_switchable(
+            "archived",
+            "This chat is archived, so its harness can't change. Take it out of the archive, then switch.".into(),
+        ));
+    }
+    if stored
+        .metadata
         .get("parent_session_id")
         .is_some_and(Value::is_string)
     {
-        return Err(refuse(
-            "not_switchable",
+        return Err(not_switchable(
+            "sub_agent",
             "This chat belongs to a sub-agent, so its harness can't change. Switch the chat that started it instead.".into(),
         ));
     }
@@ -250,8 +277,33 @@ pub async fn handle(deps: &Deps, req: SwitchRequest) -> Result<SwitchResponse, H
             ),
         ));
     }
-    let running = super::ext_turn::get_record(deps, id)
-        .await?
+    // Before the running turn: an agent that asked is held up by the person,
+    // and "still working" would have them wait for it.
+    if let Some(card) = crate::ask_store::open_cards(deps, id).await?.first() {
+        let (kind, message) = if card.asks_permission() {
+            (
+                "permission",
+                format!(
+                    "{from_name} is waiting for your permission on a card in this chat. Allow or decline it, then switch."
+                ),
+            )
+        } else {
+            (
+                "question",
+                format!(
+                    "{from_name} asked you a question in this chat that is still open. Answer or dismiss it, then switch."
+                ),
+            )
+        };
+        return Err(refused(
+            "open_card",
+            message,
+            Some(("card", json!(kind))),
+            ids,
+        ));
+    }
+    let running = last_turn
+        .as_ref()
         .is_some_and(|record| record.status == TurnStatus::Running);
     if running || session.status(id).await?.as_deref() == Some("working") {
         return Err(refuse(
@@ -273,17 +325,11 @@ pub async fn handle(deps: &Deps, req: SwitchRequest) -> Result<SwitchResponse, H
             ),
         ));
     }
-    if crate::ask_store::open_count(deps, id).await? > 0 {
-        return Err(refuse(
-            "open_card",
-            "This chat has a question or permission card waiting for an answer. Answer or dismiss it, then switch.".into(),
-        ));
-    }
     let now = AgentMessage::now_ms();
     // A spent observer still stored may be claimed and waiting on this lock to
     // deliver. So may an expired one: its fire was claimed before the
     // deadline, and the delivery marks it in flight until it is retired.
-    let mut observers: Vec<_> = deps
+    let (reports, mut observers): (Vec<_>, Vec<_>) = deps
         .bindings()
         .await
         .list_for_owner(id)
@@ -294,7 +340,26 @@ pub async fn handle(deps: &Deps, req: SwitchRequest) -> Result<SwitchResponse, H
                 && (deps.deliveries.contains(&b.id)
                     || !matches!(b.lifecycle.expires_at, Some(at) if now >= at))
         })
-        .collect();
+        .partition(|b| crate::child_report::mode(b).is_some());
+    // The harness's own observer of a sub-agent carries its result here:
+    // removing it, as the next refusal says to, would lose the result.
+    if let Some(report) = reports.first() {
+        let name = report
+            .source
+            .as_ref()
+            .and_then(|source| source.args.as_ref()?["name"].as_str())
+            .filter(|name| !name.trim().is_empty());
+        let who = match name {
+            Some(name) => format!("{name}, a sub-agent of this chat,"),
+            None => "A sub-agent of this chat".into(),
+        };
+        return Err(refuse(
+            "subagent_working",
+            format!(
+                "{who} has not reported back yet, and its result comes to this chat. Wait for it or stop it, then switch."
+            ),
+        ));
+    }
     if !observers.is_empty() {
         observers.sort_by(|a, b| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)));
         let mut labels = observers
