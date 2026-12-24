@@ -49,7 +49,7 @@ export function resolveEffortGlyph(
     return null
   // ACP agents may list levels high to low; an off level last marks that order.
   const levels = OFF_LEVELS.has(listed.at(-1)!.id)
-    ? listed.toReversed()
+    ? [...listed].reverse()
     : listed
   const startsAtOff = OFF_LEVELS.has(levels[0]!.id)
   const count = startsAtOff ? levels.length - 1 : levels.length

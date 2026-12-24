@@ -5,6 +5,8 @@
  * MIT License, Copyright (c) 2026 T3 Tools Inc.; see ade/NOTICE.
  */
 
+import type { ModelCapabilities } from './lib/types'
+
 export type ModelEsque = {
   slug: string
   name: string
@@ -15,6 +17,8 @@ export type ModelEsque = {
   badge?: 'new' | undefined
   isLegacy?: boolean | undefined
   isUnavailable?: boolean | undefined
+  /** What can be chosen for it. */
+  capabilities?: ModelCapabilities | undefined
 }
 
 function escapeRegExp(value: string): string {
