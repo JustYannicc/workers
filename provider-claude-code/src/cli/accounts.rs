@@ -2265,6 +2265,28 @@ esac
         .await;
     }
 
+    // Prevents: a session in Claude Code's window that the Chat doesn't follow,
+    // started by `/clear` or one of its other names.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn claude_code_is_never_told_to_start_another_session() {
+        let live = Live::new();
+        live.w.on_turn(live.turn("c1", "t1", "/new")).await;
+        eventually("the turn ends", || !live.reports().is_empty()).await;
+        assert_eq!(live.report("t1")["status"], "failed");
+        assert_eq!(live.typed(), "");
+
+        let live = Live::new();
+        live.w
+            .on_turn(live.turn("c1", "t1", "/clear the table"))
+            .await;
+        eventually("the sentence is typed", || {
+            live.typed() == pasted(" /clear the table")
+        })
+        .await;
+        let slash = |s: &mut crate::cli::sess::Sess| s.turn.as_ref().map(|t| t.slash);
+        assert_eq!(live.w.with("c1", slash), Some(Some(false)));
+    }
+
     // Prevents: a command behind a character nobody sees typed as one, but
     // followed as a message, whose turn then never ends; and a message with
     // nothing to type waiting for an answer.

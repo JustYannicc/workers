@@ -297,6 +297,10 @@ What the Chat gets:
   and so does a session with a worktree of its own, in the daemon's list. The
   folder, the account, the options and the sub-agents' conversations stay with
   the conversation.
+- **No other session.** `/clear`, `/reset` and `/new` would start one in Claude
+  Code's window that the chat doesn't follow. The harness carries out a bare
+  `/clear` itself; what still reaches this worker ends the turn with that
+  reason, and a sentence that starts with one is typed as a sentence.
 - **What came before.** A Claude Code session that starts without a transcript
   in a chat with earlier messages gets them in front of its first message, from
   `harness::handoff::render`; behind the line of a fresh session that is only
