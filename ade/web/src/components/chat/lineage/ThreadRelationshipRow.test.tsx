@@ -105,4 +105,10 @@ describe('the end of a row', () => {
     draw({ kind: 'fork', status: 'idle' })
     expect(end()).toBe('Idle')
   })
+
+  it('shows the logo of the harness with the state on it', () => {
+    draw({ status: 'running', harness: { id: 'iii', name: 'iii' } })
+    expect(host.querySelector('[data-harness-mark="iii"]')).not.toBeNull()
+    expect(host.querySelector('[data-status-dot="running"]')).not.toBeNull()
+  })
 })
