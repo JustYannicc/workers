@@ -25,7 +25,18 @@ fn create_input(name: &str) -> CreateInput {
 
 #[tokio::test]
 async fn a_new_key_is_stored_and_only_its_reference_returned() {
+    new_key_is_stored(false).await;
+}
+
+#[tokio::test]
+async fn a_new_key_for_another_reader_takes_the_secrets_workers_token() {
+    new_key_is_stored(true).await;
+}
+
+async fn new_key_is_stored(takes_token: bool) {
     let w = world(hook_token(), |_| {}).await;
+    let dir = std::env::temp_dir().join(format!("tailscale-keys-{}", std::process::id()));
+    let token = takes_token.then(|| stand_in::with_manager_token(&w.engine, &dir));
     Mock::given(method("POST"))
         .and(path("/api/v2/tailnet/-/keys"))
         .and(body_partial_json(json!({
@@ -50,7 +61,12 @@ async fn a_new_key_is_stored_and_only_its_reference_returned() {
     assert_eq!(created.secret, "secret://HUB_AUTH_KEY");
     assert_eq!(created.key.id, "k123");
     assert!(created.key.preauthorized);
-    assert!(!serde_json::to_string(&created).unwrap().contains("VALUE"));
+    let answer = serde_json::to_string(&created).unwrap();
+    assert!(!answer.contains("VALUE"));
+    if let Some(token) = token {
+        assert!(!answer.contains(&token));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     let engine = w.engine.lock().unwrap();
     let (value, consumers) = engine.secrets.get("HUB_AUTH_KEY").unwrap();

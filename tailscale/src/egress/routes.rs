@@ -282,15 +282,14 @@ pub async fn set(egress: &Egress, input: SetInput) -> Result<RouteSummary, Strin
         route.auth_key = format!("secret://{}", key_secret(&name));
         next.egress.routes.insert(name.clone(), route.clone());
         next.validate()?;
-        (egress.engine())(
-            "secrets::set".to_string(),
-            json!({
-                "name": key_secret(&name),
-                "value": key.trim(),
-                "consumers": [crate::api::WORKER_NAME],
-                "description": format!("Auth key of the tailscale worker's egress route `{name}`"),
-            }),
-        )
+        let mut payload = json!({
+            "name": key_secret(&name),
+            "value": key.trim(),
+            "consumers": [crate::api::WORKER_NAME],
+            "description": format!("Auth key of the tailscale worker's egress route `{name}`"),
+        });
+        crate::api::secrets::prove(egress.engine(), &mut payload).await;
+        (egress.engine())("secrets::set".to_string(), payload)
         .await
         .map_err(|e| {
             format!(
@@ -346,14 +345,13 @@ pub async fn remove(egress: &Egress, input: RemoveInput) -> Result<RemoveOutput,
     store_settings(egress, value).await?;
     let mut key_forgotten = false;
     if input.forget_key && route.key_reference(&name) == format!("secret://{}", key_secret(&name)) {
-        (egress.engine())(
-            "secrets::delete".to_string(),
-            json!({ "name": key_secret(&name) }),
-        )
-        .await
-        .map_err(|e| {
-            format!("secret_unavailable: the route is out, but its key was not deleted: {e}")
-        })?;
+        let mut payload = json!({ "name": key_secret(&name) });
+        crate::api::secrets::prove(egress.engine(), &mut payload).await;
+        (egress.engine())("secrets::delete".to_string(), payload)
+            .await
+            .map_err(|e| {
+                format!("secret_unavailable: the route is out, but its key was not deleted: {e}")
+            })?;
         key_forgotten = true;
     }
     Ok(RemoveOutput {

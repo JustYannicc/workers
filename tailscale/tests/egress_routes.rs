@@ -184,6 +184,50 @@ async fn a_route_is_removed_and_its_key_forgotten_on_request() {
     assert!(error.starts_with("unknown_route:"), "{error}");
 }
 
+#[tokio::test]
+async fn a_routes_key_is_stored_replaced_and_deleted_with_the_secrets_workers_token() {
+    let rig = rig();
+    let dir = std::env::temp_dir().join(format!("tailscale-routes-{}", std::process::id()));
+    let token = stand_in::with_manager_token(&rig.engine, &dir);
+    // The worker made the route's key itself; the person then gives one of their own.
+    tailscale::api::secrets::store(
+        rig.egress.engine(),
+        "TAILSCALE_EGRESS_OFFICE_AUTH_KEY",
+        "tskey-auth-MADE",
+        &[],
+    )
+    .await
+    .unwrap();
+    assert!(rig.engine.lock().unwrap().worker_created.is_empty());
+    let made = routes::set(&rig.egress, set_input("office", Some("tskey-auth-THEIRS")))
+        .await
+        .unwrap();
+    assert!(!serde_json::to_string(&made).unwrap().contains(&token));
+    let engine = snapshot(&rig);
+    let (value, _) = &engine.secrets["TAILSCALE_EGRESS_OFFICE_AUTH_KEY"];
+    assert_eq!(value, "tskey-auth-THEIRS");
+    assert!(!engine.config.unwrap().to_string().contains(&token));
+
+    // Another reader was added since: the token deletes it all the same.
+    rig.engine
+        .lock()
+        .unwrap()
+        .secrets
+        .get_mut("TAILSCALE_EGRESS_OFFICE_AUTH_KEY")
+        .unwrap()
+        .1
+        .push("installer".into());
+    reload(&rig);
+    let input = RemoveInput {
+        route: "office".into(),
+        forget_key: true,
+    };
+    let out = routes::remove(&rig.egress, input).await.unwrap();
+    assert!(out.key_forgotten);
+    assert!(snapshot(&rig).secrets.is_empty());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 use iii_sdk::protocol::Caller;
 use iii_sdk::{InvocationCtx, scope};
 use tailscale::egress::functions::page_only;

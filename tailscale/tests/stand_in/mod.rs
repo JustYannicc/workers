@@ -20,6 +20,10 @@ pub struct Engine {
     pub token_hooks: HashMap<String, Value>,
     /// Vault secrets: name -> (value, consumers).
     pub secrets: HashMap<String, (String, Vec<String>)>,
+    /// The manager token of a secrets worker that has one (0.2.7 on), and the file it is in.
+    pub manager: Option<(std::path::PathBuf, String)>,
+    /// Secrets that worker recorded as a worker's own: created without the token.
+    pub worker_created: Vec<String>,
     /// `state`: (scope, key) -> value.
     pub state: HashMap<(String, String), Value>,
     /// Scopes claimed by a worker (`state::claim-namespace`).
@@ -50,6 +54,16 @@ pub struct Engine {
 
 pub type Shared = Arc<Mutex<Engine>>;
 
+/// Makes the secrets worker one that takes a manager token, kept in a file under `dir`.
+pub fn with_manager_token(shared: &Shared, dir: &std::path::Path) -> String {
+    let token = format!("iiism_{}", "0123456789abcdef".repeat(2));
+    std::fs::create_dir_all(dir).unwrap();
+    let file = dir.join("manager.token");
+    std::fs::write(&file, &token).unwrap();
+    shared.lock().unwrap().manager = Some((file, token.clone()));
+    token
+}
+
 pub fn engine(shared: Shared) -> EngineCall {
     Arc::new(move |function_id: String, payload: Value| {
         let shared = shared.clone();
@@ -63,7 +77,23 @@ fn answer(shared: &Shared, function_id: &str, payload: Value) -> Result<Value, S
         .calls
         .push((function_id.to_string(), payload.clone()));
     let text = |field: &str| payload[field].as_str().unwrap_or_default().to_string();
+    let forbidden = || Err("remote error (SECRET_FORBIDDEN): takes the manager token".to_string());
+    let given = payload.get("manager_token").and_then(Value::as_str);
+    let proven = match &engine.manager {
+        Some((_, token)) => given == Some(token),
+        // An older secrets worker is never sent a token: its compare-and-set refuses the field.
+        None => {
+            assert_eq!(given, None, "{function_id} got a token it did not ask for");
+            true
+        }
+    };
     match function_id {
+        "secrets::status" => Ok(match &engine.manager {
+            Some((file, _)) => {
+                json!({ "count": 0, "manager": { "token_source": "file", "token_file": file } })
+            }
+            None => json!({ "count": 0 }),
+        }),
         "engine::functions::list" => {
             let prefix = text("prefix");
             let served: Vec<Value> = [
@@ -166,6 +196,12 @@ fn answer(shared: &Shared, function_id: &str, payload: Value) -> Result<Value, S
                                 .to_string(),
                         );
                     }
+                    if !proven {
+                        if consumers.len() > 1 {
+                            return forbidden();
+                        }
+                        engine.worker_created.push(name.clone());
+                    }
                     engine.secrets.insert(name, (text("value"), consumers));
                 }
                 (Some((current, consumers)), Some(expected)) if current == expected => {
@@ -179,12 +215,25 @@ fn answer(shared: &Shared, function_id: &str, payload: Value) -> Result<Value, S
             Ok(json!({ "swapped": true }))
         }
         "secrets::set" => {
+            // Token or not, a secret a worker created for itself takes no other value.
+            if !proven || engine.worker_created.contains(&text("name")) {
+                return forbidden();
+            }
             let consumers: Vec<String> =
                 serde_json::from_value(payload["consumers"].clone()).unwrap_or_default();
             engine
                 .secrets
                 .insert(text("name"), (text("value"), consumers));
             Ok(json!({ "ref": format!("secret://{}", text("name")) }))
+        }
+        "secrets::delete"
+            if !proven
+                && engine
+                    .secrets
+                    .get(&text("name"))
+                    .is_some_and(|(_, readers)| readers.len() > 1) =>
+        {
+            forbidden()
         }
         "secrets::delete" => match engine.secrets.remove(&text("name")) {
             Some(_) => Ok(json!({ "deleted": true })),

@@ -256,7 +256,18 @@ pub async fn ensure_free(engine: &EngineCall, name: &str) -> Result<(), String> 
     }
 }
 
+/// Puts the secrets worker's manager token in `payload`, where that worker has one: a change made
+/// for the person takes it. An older one says nothing about it and gets the payload as it is.
+pub async fn prove(engine: &EngineCall, payload: &mut Value) {
+    if let Ok(status) = engine(iii_secrets_manager::STATUS_FN.to_string(), json!({})).await {
+        iii_secrets_manager::attach(payload, &status);
+    }
+}
+
 /// File `value` as `secret://NAME`, readable by this worker and `consumers`.
+///
+/// The token goes with every new secret, not only one other workers may read: created without it,
+/// the secret is recorded as this worker's own, and nobody could put another key there later.
 pub async fn store(
     engine: &EngineCall,
     name: &str,
@@ -270,15 +281,14 @@ pub async fn store(
             .filter(|c| c.as_str() != WORKER_NAME)
             .cloned(),
     );
-    let answer = engine(
-        "secrets::compare-and-set".to_string(),
-        json!({
-            "name": name,
-            "expected": null,
-            "value": value,
-            "consumers": readers,
-        }),
-    )
+    let mut payload = json!({
+        "name": name,
+        "expected": null,
+        "value": value,
+        "consumers": readers,
+    });
+    prove(engine, &mut payload).await;
+    let answer = engine("secrets::compare-and-set".to_string(), payload)
     .await
     .map_err(|error| {
         format!(
