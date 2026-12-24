@@ -320,13 +320,29 @@ fn executable(config: &WorkerConfig) -> Result<chromium::Resolved, String> {
 
 impl Sealed {
     pub(super) async fn launch(config: &WorkerConfig, turn: &Turn) -> Result<Self, String> {
-        let resolved = executable(config)?;
-        let no_sandbox = chromium::needs_no_sandbox(&resolved);
+        Self::launch_resolved(
+            &executable(config)?,
+            config.allow_unsandboxed_chromium,
+            turn,
+        )
+        .await
+    }
+
+    /// `unsandboxed`: the operator's word, as for the tabs, that Chromium may
+    /// run without its sandbox where it has none.
+    async fn launch_resolved(
+        resolved: &chromium::Resolved,
+        unsandboxed: bool,
+        turn: &Turn,
+    ) -> Result<Self, String> {
+        let no_sandbox =
+            chromium::permit_launch(chromium::needs_no_sandbox(resolved), unsandboxed)?;
         let launched = match Self::start(&resolved.path, no_sandbox, turn).await {
             Err(error)
                 if !no_sandbox
-                    && crate::session::sandbox_abort_on_cache_copy(&resolved, &error, true) =>
+                    && crate::session::sandbox_abort_on_cache_copy(resolved, &error, true) =>
             {
+                chromium::permit_launch(true, unsandboxed)?;
                 tracing::warn!(%error, "chromium has no usable sandbox here; relaunching without it");
                 Self::start(&resolved.path, true, turn).await
             }
@@ -687,6 +703,63 @@ fn memory(_group: u32, _once: bool) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Prevents: a page drawn by a Chromium that runs without its sandbox
+    /// although the operator never allowed that. In a process of its own,
+    /// since a launch that aborts for want of a sandbox is remembered.
+    #[cfg(unix)]
+    #[test]
+    fn a_page_is_not_drawn_without_the_sandbox() {
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "--nocapture"])
+            .arg("html_render::sealed::tests::sandboxless_chromium_is_started_only_when_allowed")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&child.stdout);
+        assert!(child.status.success(), "{said}");
+        assert!(said.contains("1 passed"), "{said}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    #[ignore = "started by another test"]
+    async fn sandboxless_chromium_is_started_only_when_allowed() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!(
+            "browser-sealed-sandbox-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("chrome");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\necho \"$*\" >> \"$0.started\"\necho 'No usable sandbox!' >&2\nexit 1\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let resolved = chromium::Resolved {
+            path: script.clone(),
+            source: chromium::Source::Managed,
+        };
+        let turns = Arc::new(tokio::sync::Semaphore::new(1));
+        let turn: Turn = Arc::new(turns.acquire_owned().await.unwrap());
+        let started =
+            || std::fs::read_to_string(script.with_extension("started")).unwrap_or_default();
+
+        // The first aborts, the second is known to: neither starts without it.
+        for _ in 0..2 {
+            let refused = Sealed::launch_resolved(&resolved, false, &turn).await;
+            let error = refused.err().expect("no browser");
+            assert!(error.contains("Chromium sandbox unavailable"), "{error}");
+        }
+        assert!(!started().contains("--no-sandbox"), "{}", started());
+
+        let allowed = Sealed::launch_resolved(&resolved, true, &turn).await;
+        assert!(allowed.is_err(), "the stand-in never answers");
+        assert!(started().contains("--no-sandbox"), "{}", started());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn a_browser_is_clean_when_nothing_of_a_page_is_left() {

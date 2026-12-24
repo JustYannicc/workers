@@ -195,8 +195,8 @@ user namespaces. The doctor reports this condition. In Chromium status,
 `sandboxed` is absent when the launch would be refused.
 
 `allow_unsandboxed_chromium` defaults to false. Turning it on permits a
-fallback without a sandbox for interactive and local Scrapling launches
-only when the sandbox is unavailable. This weakens isolation for all sites
+fallback without a sandbox for interactive, local Scrapling and
+`browser::render-html` launches only when the sandbox is unavailable. This weakens isolation for all sites
 opened by those processes. Keep it off for signed-in sessions. Restart
 existing browsers when changing the setting. Linux root requires the same opt-in for every executable. Prefer running
 as a non-root user.
@@ -655,9 +655,10 @@ only `data:` and `blob:` addresses load: pictures and media as either, fonts as
 `data:`, scripts and workers as `blob:`. Styles go in `<style>` or in `style`
 attributes. Downloads, permissions, pop-ups, dialogs, `file:` and links to other
 programs (`mailto:`) are refused. This is Chromium's own doing, not an
-operating-system sandbox. Where the machine lets a downloaded Chromium have no
-sandbox of its own either, it draws without one, as the tabs do: a page that
-broke Chromium itself would have the worker's access there. Put what the page
+operating-system sandbox. Chromium's own sandbox is required, as for the tabs:
+where the machine lets it have none, the call fails, and only
+`allow_unsandboxed_chromium` lets it draw without one. A page that broke Chromium
+itself would have the worker's access there. Put what the page
 shows inside it.
 
 **One page can't hold the others for long.** Two are drawn at a time, each in
