@@ -185,6 +185,7 @@ mod tests {
             session_description: None,
             session_metadata: None,
             depth: 0,
+            harness: None,
             assistant_excerpt: None,
             kind: crate::types::PendingKind::Function,
             access_request: None,

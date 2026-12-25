@@ -302,6 +302,16 @@ are the agent's own words, not redacted: show them as the agent's, and as
 text. The field only adds a question. An agent that leaves it out gets what
 this deployment decides, and no value says that a call needs no person.
 
+### Agents in other harnesses
+
+A call can come from an agent that runs in another harness, such as Claude
+Code, through iii's harness. The hook input names it (`harness`). Such an
+agent has its own permission mode there, so the chat's mode, trust list and
+"approve always" are not applied to its calls of iii's functions: this
+deployment's floor, `rules` and `policy` decide, and what they leave open
+**holds**. The pending record carries `harness`; a surface offers allow and
+deny there, and no "approve always".
+
 ### Functions that need a person
 
 A worker says so itself when it registers the function:

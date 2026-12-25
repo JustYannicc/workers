@@ -109,6 +109,13 @@
           "function_id": {
             "type": "string"
           },
+          "harness": {
+            "description": "The harness whose agent makes the call, when it is not iii's own. The chat's mode and its \"approve always\" do not apply to such a call, so a surface offers allow and deny only.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "implicit_namespace": {
             "description": "Where a call to `function_id` without `namespace` runs.",
             "type": [

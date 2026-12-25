@@ -686,6 +686,7 @@ mod tests {
             session_description: None,
             session_metadata: Some(serde_json::from_value(json!({ "owner": "u_1" })).unwrap()),
             depth: 0,
+            harness: None,
             assistant_excerpt: None,
             kind: PendingKind::Function,
             access_request: None,
@@ -715,6 +716,7 @@ mod tests {
             session_description: None,
             session_metadata: Some(serde_json::from_value(json!({ "owner": "u_1" })).unwrap()),
             depth: 0,
+            harness: None,
             assistant_excerpt: None,
             kind: PendingKind::FilesystemAccess,
             access_request: Some(AccessRequest {
@@ -1376,6 +1378,7 @@ mod tests {
             session_description: None,
             session_metadata: None,
             depth: 0,
+            harness: None,
             assistant_excerpt: None,
             kind: PendingKind::FilesystemAccess,
             access_request: Some(AccessRequest {

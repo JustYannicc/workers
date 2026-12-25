@@ -136,8 +136,12 @@ pub async fn handle(deps: &Deps, input: HookInput) -> Result<HookOutput, Approva
         }
     }
 
-    let stored = settings::read_tolerant(deps.iii.as_ref(), &input.session_id).await;
-    let (effective, _) = settings::effective(stored, &cfg);
+    let effective = if input.another_harness().is_some() {
+        settings::for_another_harness()
+    } else {
+        let stored = settings::read_tolerant(deps.iii.as_ref(), &input.session_id).await;
+        settings::effective(stored, &cfg).0
+    };
 
     // 3-6. The `never` / `always_ask` floor, mode / allow-list
     //      short-circuits, the inline rules, then the policy function for a
@@ -321,6 +325,7 @@ async fn hold(
         session_description,
         session_metadata,
         depth: input.depth,
+        harness: input.another_harness().map(str::to_string),
         assistant_excerpt: None,
         kind: PendingKind::Function,
         access_request: None,
@@ -770,6 +775,62 @@ mod tests {
         .await;
     }
 
+    // Prevents: mode full, the trust list or an "approve always" of the chat
+    // letting a call of another harness's agent through, or the rules of the
+    // deployment not applying to it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_chats_mode_and_grants_do_not_apply_to_an_agent_of_another_harness() {
+        let step = |call: &str, function: &str, harness: Option<&str>| {
+            let mut v = test_hook_input("s_1", call, function);
+            v["harness"] = json!(harness);
+            serde_json::from_value::<HookInput>(v).unwrap()
+        };
+        let grant = AlwaysAllowEntry {
+            namespace: None,
+            function_id: "mail::send".into(),
+            granted_at: 0,
+            granted_by: GrantedBy::UserClick,
+        };
+        for mode in [PermissionMode::Full, PermissionMode::Auto] {
+            let grant = grant.clone();
+            with_stack(BootOpts::needs_approval(), move |stack| async move {
+                let settings = ApprovalSettings {
+                    mode,
+                    always_allow: vec![grant.clone()],
+                    approved_always: vec![grant],
+                    ..Default::default()
+                };
+                seed_settings(&stack.iii, "s_1", &settings).await;
+                for (call, harness, output) in [
+                    ("c_1", None, HookOutput::Continue),
+                    ("c_2", Some("iii"), HookOutput::Continue),
+                    ("c_3", Some("claude-code"), HookOutput::Hold),
+                ] {
+                    assert_eq!(
+                        handle(&stack.deps, step(call, "mail::send", harness))
+                            .await
+                            .unwrap(),
+                        output,
+                        "{mode:?} {harness:?}"
+                    );
+                }
+                let record = state_get(&stack.iii, PENDING_SCOPE, "s_1/c_3").await;
+                assert_eq!(record["harness"], json!("claude-code"));
+            })
+            .await;
+        }
+        with_stack(BootOpts::allow_function("mail::list"), |stack| async move {
+            assert_eq!(
+                handle(&stack.deps, step("c_1", "mail::list", Some("claude-code")))
+                    .await
+                    .unwrap(),
+                HookOutput::Continue,
+                "an allow rule of the deployment"
+            );
+        })
+        .await;
+    }
+
     #[test]
     fn a_long_reason_is_clipped_between_characters() {
         let clipped = on_the_card(&"ü".repeat(REASON_LEN_CAP + 1));
@@ -908,6 +969,7 @@ mod tests {
             session_description: None,
             session_metadata: None,
             depth: 0,
+            harness: None,
             assistant_excerpt: None,
             kind,
             access_request: None,

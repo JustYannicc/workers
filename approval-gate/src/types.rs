@@ -209,6 +209,11 @@ pub struct PendingApprovalRecord {
     /// Sub-agent depth (0 = top-level), from `HookInput`.
     #[serde(default)]
     pub depth: i64,
+    /// The harness whose agent makes the call, when it is not iii's own. The
+    /// chat's mode and its "approve always" do not apply to such a call, so a
+    /// surface offers allow and deny only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<String>,
 
     /// First text block of the assistant message that contained this
     /// function_call. Best-effort; not derivable from the `pre_call`
@@ -354,6 +359,10 @@ pub struct HookInput {
     /// Sub-agent depth (hooks run for child turns too).
     #[serde(default)]
     pub depth: i64,
+    /// The harness whose agent makes the call, when it is not iii's own
+    /// (`claude-code`, `acp-codex`). Set by iii's harness, never by the caller.
+    #[serde(default)]
+    pub harness: Option<String>,
     /// The per-send tracing metadata (`metadata.fs_scope.root` is the
     /// user-picked session workspace, absolute + canonical).
     #[serde(default)]
@@ -364,6 +373,13 @@ pub struct HookInput {
     /// post_call payload: the function_result about to be delivered.
     #[serde(default)]
     pub result: Option<HookResult>,
+}
+
+impl HookInput {
+    /// The harness whose agent makes the call, when it is not iii's own.
+    pub fn another_harness(&self) -> Option<&str> {
+        self.harness.as_deref().filter(|harness| *harness != "iii")
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
@@ -701,6 +717,7 @@ mod tests {
             session_description: None,
             session_metadata: None,
             depth: 0,
+            harness: None,
             assistant_excerpt: None,
             kind: PendingKind::Function,
             access_request: None,
@@ -741,6 +758,7 @@ mod tests {
             session_description: None,
             session_metadata: None,
             depth: 0,
+            harness: None,
             assistant_excerpt: None,
             kind: PendingKind::FilesystemAccess,
             access_request: Some(AccessRequest {

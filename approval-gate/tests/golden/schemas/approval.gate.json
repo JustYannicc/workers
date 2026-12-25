@@ -142,6 +142,14 @@
         "format": "int64",
         "type": "integer"
       },
+      "harness": {
+        "default": null,
+        "description": "The harness whose agent makes the call, when it is not iii's own (`claude-code`, `acp-codex`). Set by iii's harness, never by the caller.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "metadata": {
         "additionalProperties": true,
         "default": null,

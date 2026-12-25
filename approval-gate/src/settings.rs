@@ -11,7 +11,8 @@ use crate::error::ApprovalError;
 use crate::permissions::split_namespace_pattern;
 use crate::state;
 use crate::types::{
-    AlwaysAllowEntry, ApprovalSettings, GrantedBy, SettingsSource, now_ms, validate_id,
+    AlwaysAllowEntry, ApprovalSettings, GrantedBy, PermissionMode, SettingsSource, now_ms,
+    validate_id,
 };
 
 pub const SETTINGS_SCOPE: &str = "approval_settings";
@@ -52,6 +53,17 @@ pub fn seeded_from(cfg: &WorkerConfig, granted_at: i64) -> ApprovalSettings {
             .collect(),
         approved_always: Vec::new(),
         mode_set_at: 0,
+    }
+}
+
+/// The settings that decide about a call of an agent that runs in another
+/// harness. It has its own permission mode there, so the chat's mode, its
+/// trust list and its "approve always" are not applied: the deployment's
+/// floor, rules and policy decide, and what they leave open asks the person.
+pub fn for_another_harness() -> ApprovalSettings {
+    ApprovalSettings {
+        mode: PermissionMode::Manual,
+        ..ApprovalSettings::default()
     }
 }
 
@@ -174,7 +186,6 @@ pub fn without_grant(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::PermissionMode;
     use serde_json::json;
 
     fn defaults_with_seed() -> WorkerConfig {
