@@ -10,6 +10,7 @@ import {
   $isElementNode,
   $isNodeSelection,
   $isRangeSelection,
+  $isTextNode,
   COMMAND_PRIORITY_CRITICAL,
   COPY_COMMAND,
   CUT_COMMAND,
@@ -92,6 +93,7 @@ import { BankPicker } from './BankPicker'
 import { SendGlyph } from './ChatGlyphs'
 import { ChatSettingsSheet } from './ChatSettingsSheet'
 import { ComposerModelPicker } from './ComposerModelPicker'
+import { CiteDraftContext } from './cites/context'
 import type { ComposerSubmitPayload } from './composer/host'
 import { usePasteAsText } from './composer/use-paste-as-text'
 import { StarterPrompts } from './StarterPrompts'
@@ -107,6 +109,7 @@ import { DirectoryPicker, type WorktreePickerOptions } from './DirectoryPicker'
 import { LexicalShell, loadEditorText } from './LexicalShell'
 import {
   $chipOffsetsInSelection,
+  $createAttachmentNode,
   $insertAttachmentNodes,
   $isAttachmentNode,
   AttachmentNode,
@@ -1277,6 +1280,41 @@ export function Composer({
     onFiles: (files) => void attachFiles(files),
   })
 
+  const submitRef = useRef(handleSubmit)
+  submitRef.current = handleSubmit
+  const cites = useMemo(() => {
+    const onChip = (id: string, act: (node: LexicalNode) => void) =>
+      lexicalEditorRef.current?.update(
+        () => {
+          const visit = (node: LexicalNode) => {
+            if ($isAttachmentNode(node) && node.getId() === id) act(node)
+            else if ($isElementNode(node)) node.getChildren().forEach(visit)
+          }
+          visit($getRoot())
+        },
+        { discrete: true },
+      )
+    return {
+      // A new file, or the store would keep the bytes of the old one.
+      change: (id: string, next: Attachment) => {
+        updateAttachmentsRef.current([...attachmentsRef.current, next], {
+          reason: 'attach',
+        })
+        onChip(id, (node) => node.replace($createAttachmentNode(next)))
+      },
+      remove: (id: string) =>
+        onChip(id, (node) => {
+          const after = node.getNextSibling()
+          // The space that came with it.
+          if ($isTextNode(after) && after.getTextContent().startsWith(' ')) {
+            after.spliceText(0, 1, '')
+          }
+          node.remove()
+        }),
+      send: () => submitRef.current(),
+      focus: () => lexicalEditorRef.current?.focus(),
+    }
+  }, [])
   const attachmentsContext = useMemo(
     () => ({ byId: new Map(attachments.map((a) => [a.id, a])) }),
     [attachments],
@@ -1380,43 +1418,46 @@ export function Composer({
 
   const editor = (
     <ComposerAttachmentsContext.Provider value={attachmentsContext}>
-      <LexicalShell
-        lexicalEditorRef={lexicalEditorRef}
-        ariaLabel={inputLabel}
-        onChange={(text) => {
-          textRef.current = text
-          setHasText(text.trim().length > 0)
-          placesRef.current = placesIn(lexicalEditorRef.current)
-          if (browseIdRef.current === null) {
-            onTextChange?.(text, placesRef.current)
+      <CiteDraftContext.Provider value={cites}>
+        <LexicalShell
+          lexicalEditorRef={lexicalEditorRef}
+          ariaLabel={inputLabel}
+          onChange={(text) => {
+            textRef.current = text
+            setHasText(text.trim().length > 0)
+            placesRef.current = placesIn(lexicalEditorRef.current)
+            if (browseIdRef.current === null) {
+              onTextChange?.(text, placesRef.current)
+            }
+            if (pendingSubmitRef.current !== text)
+              pendingSubmitRef.current = null
+          }}
+          onSubmit={handleSubmit}
+          clearToken={clearToken}
+          placeholder={
+            blocked
+              ? blockedPlaceholder
+              : isStreaming
+                ? queueWhileStreaming
+                  ? 'Queue a message…'
+                  : 'Generating a response…'
+                : idlePlaceholder
           }
-          if (pendingSubmitRef.current !== text) pendingSubmitRef.current = null
-        }}
-        onSubmit={handleSubmit}
-        clearToken={clearToken}
-        placeholder={
-          blocked
-            ? blockedPlaceholder
-            : isStreaming
-              ? queueWhileStreaming
-                ? 'Queue a message…'
-                : 'Generating a response…'
-              : idlePlaceholder
-        }
-        disabled={inputDisabled}
-        autoFocus={autoFocus}
-        slashCompact={harnessControls.compact}
-        slashHarness={harness}
-        externalInput={externalInput}
-        composerId={composerId}
-        initialContent={resolvedInitialContent}
-        functionEntries={functionEntries}
-        searchFiles={searchFiles}
-        mentionContext={mentionContext}
-        onOpenFileMention={onOpenFileMention}
-        menuFrameRef={card}
-        onHistoryNav={onEditQueued ? handleHistoryNav : undefined}
-      />
+          disabled={inputDisabled}
+          autoFocus={autoFocus}
+          slashCompact={harnessControls.compact}
+          slashHarness={harness}
+          externalInput={externalInput}
+          composerId={composerId}
+          initialContent={resolvedInitialContent}
+          functionEntries={functionEntries}
+          searchFiles={searchFiles}
+          mentionContext={mentionContext}
+          onOpenFileMention={onOpenFileMention}
+          menuFrameRef={card}
+          onHistoryNav={onEditQueued ? handleHistoryNav : undefined}
+        />
+      </CiteDraftContext.Provider>
     </ComposerAttachmentsContext.Provider>
   )
   const compactRow = compact && mobileLayout

@@ -26,6 +26,7 @@ import { AgentOptionsMenu } from '../../agent-options/AgentOptionsMenu'
 import { BankPicker } from '../../BankPicker'
 import { ChatSettingsSheet } from '../../ChatSettingsSheet'
 import { ComposerModelPicker } from '../../ComposerModelPicker'
+import { CiteDraftContext } from '../../cites/context'
 import { composerCardClass } from '../../composer-chrome'
 import { stageComposerHandoff } from '../../composer-handoff'
 import { animateComposerHeight } from '../../composer-height'
@@ -126,26 +127,42 @@ export function RichComposer({ host }: { host: ComposerHost }) {
   const tray = folder.shown || folder.pending
   const oneRow = phone && chat.compact === true
 
+  const { change } = state
+  const sendRef = useRef(submit)
+  useLayoutEffect(() => {
+    sendRef.current = submit
+  })
+  const cites = useMemo(
+    () => ({
+      change,
+      remove: (id: string) => editorRef.current?.takeChipBack(id),
+      send: () => sendRef.current(),
+      focus: () => editorRef.current?.focus(),
+    }),
+    [change],
+  )
   const draftEditor = (
-    <DraftEditor
-      ref={editorRef}
-      initialText={host.draft.initialText ?? ''}
-      initialChips={host.draft.initialAttachments ?? []}
-      placeholder={placeholder}
-      ariaLabel={chat.inputLabel ?? 'message composer'}
-      disabled={state.blocked}
-      autoFocus={chat.autoFocus && !state.blocked}
-      chips={chips}
-      keys={{
-        sendKey,
-        submit,
-        menu: (event) => menuRef.current?.onKey(event) ?? false,
-        history: state.history,
-      }}
-      onChange={state.onEditorChange}
-      onPaste={state.onPaste}
-      onCopy={state.onCopy}
-    />
+    <CiteDraftContext.Provider value={cites}>
+      <DraftEditor
+        ref={editorRef}
+        initialText={host.draft.initialText ?? ''}
+        initialChips={host.draft.initialAttachments ?? []}
+        placeholder={placeholder}
+        ariaLabel={chat.inputLabel ?? 'message composer'}
+        disabled={state.blocked}
+        autoFocus={chat.autoFocus && !state.blocked}
+        chips={chips}
+        keys={{
+          sendKey,
+          submit,
+          menu: (event) => menuRef.current?.onKey(event) ?? false,
+          history: state.history,
+        }}
+        onChange={state.onEditorChange}
+        onPaste={state.onPaste}
+        onCopy={state.onCopy}
+      />
+    </CiteDraftContext.Provider>
   )
   const sendButton = (
     <SendButton

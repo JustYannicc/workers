@@ -254,6 +254,16 @@ export function useDraftState(
     [attach],
   )
 
+  /** A quote with another comment: a new file, or the store would keep the
+      old one's bytes. */
+  const change = useCallback(
+    (id: string, next: Attachment) => {
+      reportFiles([...filesRef.current, next], { reason: 'attach' })
+      editorRef.current?.changeChip(id, next.id)
+    },
+    [editorRef, reportFiles],
+  )
+
   /** Take a pasted prompt's files in once they are here (`null` = gone). */
   const receive = useCallback(
     async <T>(
@@ -527,6 +537,7 @@ export function useDraftState(
     submit,
     attach,
     attachFiles,
+    change,
     history,
     onEditorChange,
     onPaste,

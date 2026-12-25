@@ -72,6 +72,7 @@ import { SUBAGENT_ICON_COMPONENTS } from './ActiveSubagentChips'
 import { AttachmentChip } from './AttachmentChip'
 import { BackgroundCallAttachment } from './background/BackgroundCallAttachment'
 import { CopyMessageButton, downloadReply } from './CopyMessageButton'
+import { MessageCitesContext, wordsWithCites } from './cites/CiteCard'
 import { MemoryChip } from './MemoryChip'
 import { ReplyPictures } from './MessagePicture'
 import { ModelDetailsPopover } from './ModelDetailsPopover'
@@ -633,13 +634,19 @@ function UserMessage({
   const chips = attachments.filter(
     (a) => !(a.type === 'text/x-skill' && inline.has(a.name)),
   )
+  // A quote stands in the words, everything else above them.
+  const { text: content, cites } = useMemo(
+    () => wordsWithCites(message.content, message.attachments ?? []),
+    [message.content, message.attachments],
+  )
+  const files = chips.filter((a) => !cites.has(a.id))
   // In a side chat, a question asked about a quote opens with that quote.
   const sideQuotes = useContext(SideChatQuotesContext)
   const sideReplies = useContext(SideChatRepliesContext)
   const quoted = sideQuotes
-    ? splitQuotedMessage(message.content, sideQuotes.quotes)
+    ? splitQuotedMessage(content, sideQuotes.quotes)
     : null
-  const text = quoted ? quoted.rest : message.content
+  const text = quoted ? quoted.rest : content
   // Blocks a worker wrote into the message (a workflow node's input) are
   // nobody's words: the bubble keeps the prose, its renderer draws each one.
   const blockRenderers = useExtMessageBlockRenderers()
@@ -693,12 +700,12 @@ function UserMessage({
             >
               {/* What the person attached rides in their message, above
                   its words, not on a line of its own under the bubble. */}
-              {chips.length > 0 ? (
+              {files.length > 0 ? (
                 <div
                   data-user-attachments=""
                   className={cn('flex flex-wrap gap-2', prose.trim() && 'mb-2')}
                 >
-                  {chips.map((a) => (
+                  {files.map((a) => (
                     <AttachmentChip
                       key={a.id}
                       attachment={a}
@@ -710,9 +717,11 @@ function UserMessage({
                 </div>
               ) : null}
               {prose.trim() ? (
-                <Markdown className="max-sm:[&_ol]:text-base max-sm:[&_p]:text-base max-sm:[&_ul]:text-base">
-                  {prose}
-                </Markdown>
+                <MessageCitesContext.Provider value={cites}>
+                  <Markdown className="max-sm:[&_ol]:text-base max-sm:[&_p]:text-base max-sm:[&_ul]:text-base">
+                    {prose}
+                  </Markdown>
+                </MessageCitesContext.Provider>
               ) : null}
             </div>
             {/* The copy affordance rides the bubble's top-right edge and

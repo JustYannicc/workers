@@ -289,6 +289,37 @@ export function removeChips(editor: Editor, ids: ReadonlySet<string>): void {
   if (tr.docChanged) editor.view.dispatch(tr)
 }
 
+/**
+ * Another file in the place of a chip. The list has to know it already, or the
+ * chip would not be drawn.
+ */
+export function changeChip(editor: Editor, id: string, next: string): void {
+  editor.state.doc.descendants((node, pos) => {
+    if (node.type.name !== COMPOSER_ATTACHMENT_NODE || node.attrs.id !== id) {
+      return
+    }
+    editor.view.dispatch(
+      closeHistory(editor.state.tr.setNodeAttribute(pos, 'id', next)),
+    )
+  })
+}
+
+/** Takes a chip out, with the space that came with it. */
+export function takeChipBack(editor: Editor, id: string): void {
+  editor.state.doc.descendants((node, pos) => {
+    if (node.type.name !== COMPOSER_ATTACHMENT_NODE || node.attrs.id !== id) {
+      return
+    }
+    const end = pos + node.nodeSize
+    const after = editor.state.doc.resolve(end).nodeAfter?.text ?? ''
+    editor.view.dispatch(
+      closeHistory(
+        editor.state.tr.delete(pos, end + (after.startsWith(' ') ? 1 : 0)),
+      ),
+    )
+  })
+}
+
 /** The caret and selection as offsets in the document's own Markdown. */
 export function markdownSelection(state: EditorState) {
   const map = serializeEditorDoc(state.doc)

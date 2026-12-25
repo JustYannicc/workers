@@ -23,6 +23,7 @@ import {
   attachmentIds,
   type ChipPlacement,
   caretToEnd,
+  changeChip,
   type DraftChip,
   insertChips,
   isBlank,
@@ -33,6 +34,7 @@ import {
   removeChips,
   type SentDraft,
   sentDraft,
+  takeChipBack,
 } from './draft'
 import { COMPOSER_EXTENSIONS, COMPOSER_SCHEMA } from './extensions'
 import { type ComposerKeyHandlers, handleComposerKey } from './keys'
@@ -69,6 +71,8 @@ export interface DraftEditorHandle {
     spaced?: boolean,
   ) => void
   removeChips: (ids: ReadonlySet<string>) => void
+  changeChip: (id: string, next: string) => void
+  takeChipBack: (id: string) => void
   editor: () => Editor | null
 }
 
@@ -342,6 +346,12 @@ export function DraftEditor(props: DraftEditorProps) {
       },
       removeChips: (ids) => {
         if (editor) removeChips(editor, ids)
+      },
+      changeChip: (id, next) => {
+        if (editor) changeChip(editor, id, next)
+      },
+      takeChipBack: (id) => {
+        if (editor) takeChipBack(editor, id)
       },
       editor: () => editor,
     }),
