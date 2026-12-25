@@ -27,6 +27,9 @@ export function learnPictureSize(
   return { width, height }
 }
 
+/** A line of text from here down is held by the list (`keepReadingLine`). */
+const HELD_FROM_PX = 24
+
 /**
  * Whether taking its real size now would move text somebody reads: the list
  * stands still (nobody follows its end), and what comes after the picture is
@@ -38,5 +41,5 @@ export function wouldMoveText(picture: HTMLElement): boolean {
   if (list?.dataset.tailScroll !== 'paused') return false
   const view = list.getBoundingClientRect()
   const { bottom } = picture.getBoundingClientRect()
-  return bottom > view.top && bottom < view.bottom
+  return bottom > view.top + HELD_FROM_PX && bottom < view.bottom
 }

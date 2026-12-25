@@ -132,6 +132,7 @@ import {
   windowedRowIndexes,
 } from './transcript-window'
 import type { TurnVisualPhase } from './turn-visual-state'
+import { useReadingPlace, useRememberedRow } from './use-reading-place'
 import './chat-motion.css'
 import './tool-group.css'
 
@@ -782,6 +783,15 @@ export function MessageList({
     [pinRow],
   )
   const selectedRows = useSelectedRowKeys(contentRef)
+  const remembered = useRememberedRow(
+    sessionId,
+    Boolean(focusMessageId) ||
+      hasPendingApproval ||
+      awaitingQuestionIds.length > 0,
+    flatRows,
+    rowIndexById,
+  )
+  const rememberedIndex = remembered.target?.index
   const pinnedRowIndexes = useMemo(() => {
     const pinned = new Set<number>()
     flatRows.forEach((flat, index) => {
@@ -797,6 +807,7 @@ export function MessageList({
       ? rowIndexById.get(focusMessageId)
       : undefined
     if (focusIndex !== undefined) pinned.add(focusIndex)
+    if (rememberedIndex !== undefined) pinned.add(rememberedIndex)
     // A waiting question card stays mounted: it keeps what the person has
     // ticked so far, and the jump pill can measure where it is.
     for (const id of awaitingQuestionIds) {
@@ -821,6 +832,7 @@ export function MessageList({
     selectedRows,
     stickyRowKeys,
     awaitingQuestionIds,
+    rememberedIndex,
   ])
   const prevFirstIdRef = useRef<string | undefined>(undefined)
   const renderedRowKeysRef = useRef<readonly string[]>([])
@@ -889,9 +901,10 @@ export function MessageList({
     const rect = instance.elementsCache.get(item.key)?.getBoundingClientRect()
     const top = instance.scrollElement?.getBoundingClientRect().top
     if (!rect || top === undefined) return false
-    return instance.itemSizeCache.has(item.key)
+    const above = instance.itemSizeCache.has(item.key)
       ? rect.bottom - delta <= top
       : rect.top < top
+    return above && !readingPlace.takes(delta)
   }
   const virtualItems = windowed ? virtualizer.getVirtualItems() : null
   useLayoutEffect(() => {
@@ -1141,6 +1154,19 @@ export function MessageList({
   const [opening, setOpening] = useState(true)
   const openingRef = useRef(true)
   const [openingIndicator, setOpeningIndicator] = useState(false)
+  const readingPlace = useReadingPlace({
+    remembered,
+    containerRef,
+    contentRef,
+    tailStateRef,
+    openingRef,
+    moveTo: writeScrollTop,
+  })
+  const {
+    start: openAtPlace,
+    startAt: openAt,
+    release: releasePlace,
+  } = readingPlace
   const openQuietTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const transcriptHydratedRef = useRef(transcriptHydrated)
   transcriptHydratedRef.current = transcriptHydrated
@@ -1151,8 +1177,9 @@ export function MessageList({
       clearTimeout(openQuietTimerRef.current)
       openQuietTimerRef.current = null
     }
+    releasePlace()
     setOpening(false)
-  }, [])
+  }, [releasePlace])
   /* Every layout change while opening re-arms the quiet timer; the open ends
  when it fires. Before hydration there is nothing to settle yet. */
   const noteOpeningLayout = useCallback(() => {
@@ -1217,12 +1244,13 @@ export function MessageList({
     if (!transcriptHydrated) return
     didInitialScrollRef.current = true
     rowHeights.forget()
-    transitionTailState('following')
+    transitionTailState(openAtPlace() ? 'paused' : 'following')
   }, [
     cancelTailAnimation,
     hasScrollableContent,
     isThinking,
     messages,
+    openAtPlace,
     rowHeights,
     transcriptHydrated,
     transitionTailState,
@@ -1669,7 +1697,11 @@ export function MessageList({
     transitionTailState('paused')
     // The request is handed back below; the row must outlive it to be landed on.
     pinRow(topLevelRowKey(node))
-    scrollRowToCenter(container, node)
+    if (openingRef.current) {
+      openAt(() => scrollRowToCenter(container, node, true))
+    } else {
+      scrollRowToCenter(container, node)
+    }
     endFlash()
     node.dataset.flash = 'true'
     flashRef.current = {
@@ -1697,6 +1729,7 @@ export function MessageList({
     onFocusMessageHandled,
     cancelTailAnimation,
     endFlash,
+    openAt,
     pinRow,
     scrollRowToCenter,
     transitionTailState,
