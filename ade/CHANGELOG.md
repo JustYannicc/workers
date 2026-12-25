@@ -20,6 +20,43 @@
 
 ### Added
 
+- **A new chat can get a git worktree of its own.** Settings › Chat › "New chats in their own
+  worktree" (off by default), or a project's own choice in its dialog, with the branch it starts
+  from. The first message makes the worktree beside the repository, on a new branch from the
+  remote's newest commit, and the chat works there, in the same subfolder. A line in the chat names
+  the folder and the branch, and says when the remote could not be reached or local commits stayed
+  out. If the worktree cannot be made, nothing is sent and the text goes back into the composer; a
+  folder in no git repository is used as it is. Stop ends the wait and gives the message back, and a
+  reload in between keeps it, files included. The worktree does not become the next chat's
+  folder, and the chat stays in its project. When the worktree is gone, the chat says so and waits
+  for another folder instead of going on in the default one. Needs an IDE worker with `shell::worktree::create` and
+  a harness whose chat settings have `worktrees`.
+- **A project has scripts.** Its dialog edits them: a name, a command, and for one of them "Run in
+  each new worktree". That one starts when a new chat gets its worktree. The agent starts right
+  away, or after the script with "Wait for it before the agent starts"; a script that fails or
+  cannot start never keeps the message. No command runs before you have seen it: one you typed in the
+  dialog is allowed, any other is shown above the composer with Run and Don't run, again when it
+  changes. Any script runs from the menu of the folder row in a chat's
+  side panel, in the chat's folder. Above the composer the chat shows what runs, with Stop, how long
+  it took, or the last lines of one that failed; after a reload the IDE worker is asked again. A
+  command finds the project's own folder in `III_PROJECT_DIR` and the worktree's in
+  `III_WORKTREE_DIR`, such as `ln -s "$III_PROJECT_DIR/dev.env" .env && pnpm install`. Scripts need
+  `sh` on the IDE worker's machine.
+- **A script for when a chat is done.** One of a project's scripts can run in the chat's worktree
+  when the chat is archived, to stop what it started or to take a database away. Needs a harness
+  that runs it (the one with `worktrees.tidy_after_days`).
+- **Move to a new worktree.** The menu of the folder row in a chat's side panel moves a chat that has
+  started into a worktree of its own, made from the commit its folder is at. If files have changes
+  that are not committed, it asks first: they stay behind. The next message runs in the new folder,
+  and the project's script for new worktrees runs there.
+- **Unused worktrees go by themselves.** Settings › Chat › "Remove unused worktrees" (never by
+  default) takes away, after the days you pick, the worktrees made for chats that no open chat works
+  in. One with changes, ignored files such as `.env`, or commits that are nowhere else stays, and so
+  does one something still runs in. Needs a harness with
+  `worktrees.tidy_after_days` and an IDE worker with `shell::worktree::sweep`.
+- **New chat in this folder.** The menu of the folder row in a chat's side panel opens a new, unsent
+  chat that works in the same folder, also when that is a worktree. It gets no worktree of its own,
+  and neither does the chat that carries on after another agent profile is picked.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it

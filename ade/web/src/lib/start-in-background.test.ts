@@ -1,0 +1,419 @@
+// @vitest-environment jsdom
+
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+const mocks = vi.hoisted(() => ({
+  startNewChat: vi.fn(),
+  startChatsTogether: vi.fn(),
+  keepChatStart: vi.fn(),
+  setUpWorktree: vi.fn(async () => {}),
+  optionChanges: vi.fn<() => Promise<void> | null>(() => null),
+  uploadAttachments: vi.fn(),
+  getApprovalSettings: vi.fn(),
+  setApprovalMode: vi.fn(async () => ({})),
+  addAlwaysAllow: vi.fn(async () => ({})),
+}))
+vi.mock('@/lib/backend/approval-gate-config', async (original) => ({
+  ...(await original<typeof import('@/lib/backend/approval-gate-config')>()),
+  loadApprovalGateDefaults: async () => ({
+    defaultMode: 'full',
+    allowlist: ['shell::ls'],
+  }),
+}))
+vi.mock('@/lib/backend/approval-settings', async (original) => ({
+  ...(await original<typeof import('@/lib/backend/approval-settings')>()),
+  getApprovalSettings: mocks.getApprovalSettings,
+  setApprovalMode: mocks.setApprovalMode,
+  addAlwaysAllow: mocks.addAlwaysAllow,
+}))
+vi.mock('@/lib/chat-start', async (original) => ({
+  ...(await original<typeof import('@/lib/chat-start')>()),
+  startNewChat: mocks.startNewChat,
+  startChatsTogether: mocks.startChatsTogether,
+  keepChatStart: mocks.keepChatStart,
+}))
+vi.mock('@/lib/setup-script', () => ({ setUpWorktree: mocks.setUpWorktree }))
+vi.mock('@/components/chat/agent-options/use-agent-options', () => ({
+  optionChanges: mocks.optionChanges,
+}))
+vi.mock('@/lib/attachments/store', async (original) => ({
+  ...(await original<typeof import('@/lib/attachments/store')>()),
+  uploadAttachments: mocks.uploadAttachments,
+}))
+
+import { emptyConversation } from '@/hooks/use-conversations'
+import type { Attachment, Conversation, ModelOption } from '@/types/chat'
+import { isChatStarting, stopChatStart } from './chat-start'
+import { heldMessages } from './held-message'
+import {
+  type BackgroundDeps,
+  draftLike,
+  startInBackground,
+} from './start-in-background'
+
+const models = [
+  { id: 'a::one', label: 'One' },
+  { id: 'b::two', label: 'Two' },
+] as ModelOption[]
+const chat = (over: Partial<Conversation> = {}): Conversation => ({
+  ...emptyConversation('a::one', 'high'),
+  workingDir: '/w/acme',
+  ...over,
+})
+const file: Attachment = {
+  id: 'f1',
+  name: 'plan.txt',
+  size: 4,
+  type: 'text/plain',
+  file: new File(['plan'], 'plan.txt', { type: 'text/plain' }),
+}
+const place = (n: number) => ({
+  folder: `/w/acme.chat-${n}`,
+  worktree: { path: `/w/acme.chat-${n}`, folder: `/w/acme.chat-${n}` },
+  projectId: 'prj_a',
+})
+
+let list: Conversation[]
+let texts: Map<string, string>
+let files: Map<string, Attachment[]>
+let send: ReturnType<typeof vi.fn<BackgroundDeps['send']>>
+let ensureSession: ReturnType<
+  typeof vi.fn<BackgroundDeps['chats']['ensureSession']>
+>
+let deps: BackgroundDeps
+
+beforeEach(() => {
+  sessionStorage.clear()
+  vi.clearAllMocks()
+  mocks.optionChanges.mockReturnValue(null)
+  mocks.setUpWorktree.mockImplementation(async () => {})
+  mocks.getApprovalSettings.mockResolvedValue({
+    mode: 'manual',
+    mode_set_at: 0,
+  })
+  mocks.setApprovalMode.mockResolvedValue({})
+  mocks.startNewChat.mockResolvedValue(place(1))
+  mocks.startChatsTogether.mockImplementation(async (_chat, count: number) =>
+    Array.from({ length: count }, (_, at) => place(at + 1)),
+  )
+  mocks.uploadAttachments.mockImplementation(async (session: string) => ({
+    blocks: [{ type: 'file', attachment_id: `${session}-f1` }],
+    uploaded: [{ id: 'f1', attachmentId: `${session}-f1` }],
+    failures: [],
+  }))
+  list = []
+  texts = new Map()
+  files = new Map()
+  send = vi.fn<BackgroundDeps['send']>(async () => {})
+  ensureSession = vi.fn<BackgroundDeps['chats']['ensureSession']>(
+    async () => {},
+  )
+  deps = {
+    chats: {
+      addDraft: (draft) => {
+        if (!list.some((c) => c.id === draft.id)) list.push(draft)
+      },
+      ensureSession,
+      getDraftText: (id) => texts.get(id),
+      setDraftText: (id, text) => void texts.set(id, text),
+      getDraftAttachments: (id) => files.get(id),
+      setDraftAttachments: (id, next) => void files.set(id, next),
+    },
+    send,
+    models,
+    harnessOf: (c) => c.harness ?? 'iii',
+    permissionMode: 'manual',
+  }
+})
+
+const message = { text: 'fix the build', attachments: [file] }
+
+describe('one chat', () => {
+  it('starts in its worktree and sends the message once, with its choices', async () => {
+    const draft = chat({ harness: 'claude-code', skills: ['review'] })
+    const [start] = await startInBackground(message, [draft], deps)
+
+    expect(start).toEqual({ chatId: draft.id, state: 'started', notices: [] })
+    expect(ensureSession).toHaveBeenCalledWith(draft.id, 'fix the build', {
+      workingDir: '/w/acme.chat-1',
+      keepFolder: true,
+      projectId: 'prj_a',
+    })
+    expect(send).toHaveBeenCalledTimes(1)
+    const [words, model, options] = send.mock.calls[0]
+    expect([words, model]).toEqual(['fix the build', 'a::one'])
+    expect(options).toMatchObject({
+      sessionId: draft.id,
+      harness: 'claude-code',
+      thinkingLevel: 'high',
+      skills: ['review'],
+      workingDir: '/w/acme.chat-1',
+      attachedFiles: [{ attachment_id: `${draft.id}-f1` }],
+    })
+    expect(texts.size).toBe(0)
+    expect(isChatStarting(draft.id)).toBe(false)
+  })
+
+  it('a profile goes alone, without a prompt or skills beside it', async () => {
+    const draft = chat({
+      agentProfile: { id: 'reviewer', name: 'Reviewer' },
+      skills: ['review'],
+    })
+    await startInBackground(message, [draft], deps)
+    const options = send.mock.calls[0][2]
+    expect(options).toMatchObject({ agent: 'reviewer' })
+    expect(options).not.toHaveProperty('skills')
+    expect(options).not.toHaveProperty('systemPrompt')
+  })
+
+  it('waits for the setup script before the message goes out', async () => {
+    let ready = () => {}
+    mocks.setUpWorktree.mockReturnValue(
+      new Promise<void>((resolve) => {
+        ready = resolve
+      }),
+    )
+    const run = startInBackground(message, [chat()], deps)
+    await vi.waitFor(() => expect(mocks.setUpWorktree).toHaveBeenCalled())
+    expect(send).not.toHaveBeenCalled()
+    ready()
+    expect((await run)[0].state).toBe('started')
+  })
+
+  it('keeps the message for a reload while its worktree is made', async () => {
+    let made = (_: unknown) => {}
+    mocks.startNewChat.mockReturnValue(
+      new Promise((resolve) => {
+        made = resolve
+      }),
+    )
+    const draft = chat()
+    const run = startInBackground(message, [draft], deps)
+    await vi.waitFor(() => expect(mocks.startNewChat).toHaveBeenCalled())
+    expect(isChatStarting(draft.id)).toBe(true)
+    expect(heldMessages()).toMatchObject([
+      { chatId: draft.id, text: 'fix the build' },
+    ])
+    made(place(1))
+    await run
+    expect(heldMessages()).toEqual([])
+  })
+
+  it.each([
+    [
+      'no worktree',
+      () => mocks.startNewChat.mockRejectedValue(new Error('disk full')),
+      'disk full',
+    ],
+    [
+      'no session',
+      () => ensureSession.mockRejectedValue(new Error('no harness')),
+      'no harness',
+    ],
+    [
+      'an agent option refused',
+      () =>
+        mocks.optionChanges.mockReturnValue(Promise.reject(new Error('no'))),
+      'no',
+    ],
+    [
+      'the message refused',
+      () => send.mockRejectedValue(new Error('refused')),
+      'refused',
+    ],
+  ])('%s: the words and files are its draft again', async (_, fail, reason) => {
+    fail()
+    const draft = chat()
+    texts.set(draft.id, 'typed meanwhile')
+    const [start] = await startInBackground(message, [draft], deps)
+    expect(start).toMatchObject({ state: 'draft', reason })
+    expect(texts.get(draft.id)).toBe('typed meanwhile\n\nfix the build')
+    expect(files.get(draft.id)).toEqual([file])
+    expect(isChatStarting(draft.id)).toBe(false)
+    expect(heldMessages()).toEqual([])
+  })
+
+  it('sets the mode the person sees before the message goes out', async () => {
+    const draft = chat()
+    await startInBackground(message, [draft], deps)
+    // Not the engine's own default, which is looser here.
+    expect(mocks.setApprovalMode).toHaveBeenCalledWith(draft.id, 'manual')
+    expect(mocks.addAlwaysAllow).toHaveBeenCalledWith(draft.id, 'shell::ls')
+    expect(mocks.setApprovalMode.mock.invocationCallOrder[0]).toBeLessThan(
+      send.mock.invocationCallOrder[0],
+    )
+  })
+
+  it("takes the engine's default while the mode is still being read", async () => {
+    deps.permissionMode = 'stored'
+    const draft = chat()
+    await startInBackground(message, [draft], deps)
+    expect(mocks.setApprovalMode).toHaveBeenCalledWith(draft.id, 'full')
+  })
+
+  it('leaves a mode that is set already, with what was allowed since', async () => {
+    mocks.getApprovalSettings.mockResolvedValue({
+      mode: 'manual',
+      mode_set_at: 5,
+    })
+    await startInBackground(message, [chat()], deps)
+    expect(mocks.setApprovalMode).not.toHaveBeenCalled()
+    expect(mocks.addAlwaysAllow).not.toHaveBeenCalled()
+  })
+
+  it('sends nothing when the mode cannot be set', async () => {
+    mocks.setApprovalMode.mockRejectedValue(new Error('gate is gone'))
+    const [start] = await startInBackground(message, [chat()], deps)
+    expect(start).toMatchObject({ state: 'draft', reason: 'gate is gone' })
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it('never takes another model when the picked one is gone', async () => {
+    const draft = chat({ model: 'gone::model' })
+    const [start] = await startInBackground(message, [draft], deps)
+    expect(start.state).toBe('draft')
+    expect(start.reason).toContain("isn't available any more")
+    expect(mocks.startNewChat).not.toHaveBeenCalled()
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it('repeats a lost answer under the same key', async () => {
+    send.mockRejectedValueOnce(new Error('timed out'))
+    const [start] = await startInBackground(message, [chat()], deps)
+    expect(start.state).toBe('started')
+    const keys = send.mock.calls.map(([, , options]) => options?.messageId)
+    expect(keys).toHaveLength(2)
+    expect(keys[0]).toBe(keys[1])
+  })
+
+  it('Stop while it starts gives the message back and sends nothing', async () => {
+    mocks.startNewChat.mockReturnValue(new Promise(() => {}))
+    const draft = chat()
+    const run = startInBackground(message, [draft], deps)
+    await vi.waitFor(() => expect(mocks.startNewChat).toHaveBeenCalled())
+    stopChatStart(draft.id)
+    expect((await run)[0].state).toBe('draft')
+    expect(texts.get(draft.id)).toBe('fix the build')
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it('Stop while the setup script waits sends nothing afterwards', async () => {
+    let ended = () => {}
+    mocks.setUpWorktree.mockReturnValue(
+      new Promise<void>((resolve) => {
+        ended = resolve
+      }),
+    )
+    const draft = chat()
+    const run = startInBackground(message, [draft], deps)
+    await vi.waitFor(() => expect(mocks.setUpWorktree).toHaveBeenCalled())
+    stopChatStart(draft.id)
+    ended()
+    expect((await run)[0].state).toBe('draft')
+    expect(texts.get(draft.id)).toBe('fix the build')
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it('leaves Stop to the harness once the message is on its way', async () => {
+    let starting: boolean | undefined
+    const draft = chat()
+    send.mockImplementation(async () => {
+      starting = isChatStarting(draft.id)
+    })
+    await startInBackground(message, [draft], deps)
+    expect(starting).toBe(false)
+  })
+})
+
+describe('several chats', () => {
+  it('each has its own worktree, model and copy of the files', async () => {
+    const first = chat()
+    const second = draftLike(first, { model: 'b::two', harness: 'codex' })
+    const starts = await startInBackground(message, [first, second], deps)
+    expect(starts.map((s) => s.state)).toEqual(['started', 'started'])
+    expect(mocks.startNewChat).not.toHaveBeenCalled()
+    const sent = new Map(
+      send.mock.calls.map(([, model, options]) => [model, options]),
+    )
+    expect(sent.get('a::one')).toMatchObject({
+      workingDir: '/w/acme.chat-1',
+      attachedFiles: [{ attachment_id: `${first.id}-f1` }],
+    })
+    expect(sent.get('b::two')).toMatchObject({
+      workingDir: '/w/acme.chat-2',
+      harness: 'codex',
+      attachedFiles: [{ attachment_id: `${second.id}-f1` }],
+    })
+  })
+
+  it('none starts and none is left in the list without all worktrees', async () => {
+    mocks.startChatsTogether.mockRejectedValue(new Error('disk full'))
+    await expect(
+      startInBackground(message, [chat(), chat()], deps),
+    ).rejects.toThrow('disk full')
+    expect(list).toEqual([])
+    expect(texts.size).toBe(0)
+  })
+
+  it('a chat without a session keeps its worktree for the next try', async () => {
+    ensureSession.mockImplementation(async (id) => {
+      if (id === chats[1].id) throw new Error('no harness')
+    })
+    const chats = [chat(), chat({ model: 'b::two' })]
+    const starts = await startInBackground(message, chats, deps)
+    expect(starts.map((s) => s.state)).toEqual(['started', 'draft'])
+    // With the folder the person had, not the worktree's.
+    expect(mocks.keepChatStart.mock.calls).toEqual([
+      [
+        expect.objectContaining({ id: chats[1].id, workingDir: '/w/acme' }),
+        place(2),
+      ],
+    ])
+  })
+
+  it('one refused message is a draft; the other chat goes on', async () => {
+    send.mockImplementation(async (_words, model) => {
+      if (model === 'b::two') throw new Error('refused')
+    })
+    const chats = [chat(), chat({ model: 'b::two' })]
+    const starts = await startInBackground(message, chats, deps)
+    expect(starts.map((s) => s.state)).toEqual(['started', 'draft'])
+    expect([...texts.keys()]).toEqual([chats[1].id])
+    expect(list.find((c) => c.id === chats[1].id)?.model).toBe('b::two')
+  })
+})
+
+describe('the next new chat', () => {
+  it('takes over the choices, not what was written', () => {
+    const from = chat({
+      title: 'Build',
+      titleManual: true,
+      draftText: 'words',
+      projectId: 'prj_a',
+      harness: 'codex',
+      memoryBank: 'work',
+    })
+    const next = draftLike(from)
+    expect(next).toMatchObject({
+      model: 'a::one',
+      thinkingLevel: 'high',
+      workingDir: '/w/acme',
+      projectId: 'prj_a',
+      harness: 'codex',
+      memoryBank: 'work',
+      draft: true,
+    })
+    expect(next.id).not.toBe(from.id)
+    expect(next.draftText).toBeUndefined()
+    expect(next.titleManual).toBeFalsy()
+  })
+
+  it("doesn't follow the chat into its worktree", () => {
+    const next = draftLike(
+      chat({ workingDir: '/w/acme.chat-1', projectId: 'p', keepFolder: true }),
+    )
+    expect(next.workingDir).toBeNull()
+    expect(next.projectId).toBeUndefined()
+    expect(next.keepFolder).toBeUndefined()
+  })
+})

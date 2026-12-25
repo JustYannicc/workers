@@ -37,6 +37,7 @@ import { StatusPanel } from '@/components/ui/StatusPanel'
 import { useApprovalSettings } from '@/hooks/use-approval-settings'
 import { useChatProjects } from '@/hooks/use-chat-projects'
 import { useChatSettings } from '@/hooks/use-chat-settings'
+import { useChatStarting } from '@/hooks/use-chat-starting'
 import { harnessStartingModel, uid } from '@/hooks/use-conversations'
 import { useFilesystemGrants } from '@/hooks/use-filesystem-grants'
 import { useFunctionsCatalog } from '@/hooks/use-functions-catalog'
@@ -53,8 +54,10 @@ import {
   WIDE_HEADER_QUERY,
 } from '@/hooks/use-media-query'
 import { useModelPickerSource } from '@/hooks/use-model-picker-source'
+import { useMoveToWorktree } from '@/hooks/use-move-to-worktree'
 import { useNextPrompt } from '@/hooks/use-next-prompt'
 import { useProviderAccountsValue } from '@/hooks/use-provider-accounts-value'
+import { useScriptHolds } from '@/hooks/use-script-runs'
 import { useSideChatParent } from '@/hooks/use-side-chat-parent'
 import { useTurnAutocompact } from '@/hooks/use-turn-autocompact'
 import { useWorktreeBinding } from '@/hooks/use-worktree-binding'
@@ -110,6 +113,7 @@ import type {
   ContextUsageReport,
   QueuedMessagePreview,
 } from '@/lib/backend/types'
+import { noticeBackgroundStart } from '@/lib/background-notices'
 import { isWaitingOnAnswer, WAITING_ON_ANSWER_LABEL } from '@/lib/chat-activity'
 import {
   AskInSideChatContext,
@@ -130,6 +134,14 @@ import {
 } from '@/lib/chat-aside'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
 import { handoffMessage, summarizeForHandoff } from '@/lib/chat-handoff'
+import {
+  beginChatStart,
+  type ChatStart,
+  chatStarted,
+  isChatStarting,
+  startNewChat,
+  stopChatStart,
+} from '@/lib/chat-start'
 import { ACCOUNT_ROW_LABEL, globalRefusal } from '@/lib/claude-accounts-words'
 import { useComposerChoice } from '@/lib/composer-choice'
 import { claimDraftSend, requestComposerFocus } from '@/lib/composer-insert'
@@ -159,6 +171,7 @@ import {
   refreshHarnessCatalog,
   useHarnessCatalog,
 } from '@/lib/harnesses'
+import { holdMessage, holdOn, releaseMessage } from '@/lib/held-message'
 import { getIiiClient } from '@/lib/iii-client'
 import {
   dismissLimit,
@@ -177,16 +190,19 @@ import {
   onboardingWizardAvailable,
   requestOnboardingWizard,
 } from '@/lib/onboarding/open'
+import { projectOfChat } from '@/lib/project-scripts'
 import { ProviderAccountsProvider } from '@/lib/provider-accounts'
 import { withScreenWakeLock } from '@/lib/screen-wake-lock'
 import { newMessageId } from '@/lib/session-id'
 import { belongsToEntry, isCallSettled } from '@/lib/sessions/entry-mapper'
+import { setUpWorktree } from '@/lib/setup-script'
 import {
   expandSlashInvocations,
   loadedSkillIds,
   parseCompactCommand,
   slashChip,
 } from '@/lib/slash-commands'
+import { startInBackground } from '@/lib/start-in-background'
 import { loadLastModel, saveNewChatNoProject } from '@/lib/storage'
 import { onThinkingLevelChangeRequest } from '@/lib/thinking-level-request'
 import {
@@ -310,6 +326,7 @@ import type { OffscreenQuestions, QuestionJumps } from './question-jump'
 import { isPersonQueuedRow } from './queued-strip'
 import { RegisteredObserverStatusProvider } from './RegisteredObserverStatus'
 import { type ReplyHarness, ReplyHarnessContext } from './reply-harness'
+import { ScriptRuns } from './ScriptRuns'
 import { effectiveSpeed, speedOptionsFor } from './SpeedControl'
 import {
   beginStop,
@@ -431,7 +448,11 @@ interface ChatViewProps {
   onUpdateThinkingLevel: (id: string, level: ThinkingLevel) => void
   /** Persist the chat's inference speed; absent hides the Speed switch. */
   onUpdateSpeed?: (id: string, speed: SpeedLevel) => void
-  onUpdateWorkingDir: (id: string, dir: string | null) => void
+  onUpdateWorkingDir: (
+    id: string,
+    dir: string | null,
+    opts?: { remember?: boolean; keep?: boolean },
+  ) => void
   /**
    * Open a new chat in this pane from the given choices and send its text
    * as the first message once it can: how another agent profile is picked
@@ -439,6 +460,10 @@ interface ChatViewProps {
    * a started chat's profile cannot be changed.
    */
   onStartNewChat?: (draft: NewChatDraft) => void
+  /** The same, left in the new chat's composer for the person to send. */
+  onOpenNewChat?: (draft: NewChatDraft) => void
+  /** Go on in another new chat with this one's choices, its message sent. */
+  onOpenNextChat?: (from: Conversation) => void
   onAppendMessage: (id: string, message: Message) => void
   onPatchMessage: (id: string, messageId: string, patch: MessagePatch) => void
   onCompactConversation: (id: string, marker: Message) => void
@@ -563,6 +588,8 @@ export function ChatView({
   onUpdateSpeed,
   onUpdateWorkingDir,
   onStartNewChat,
+  onOpenNewChat,
+  onOpenNextChat,
   onAppendMessage,
   onPatchMessage,
   onCompactConversation,
@@ -1077,6 +1104,10 @@ export function ChatView({
     promise: Promise<string | null | undefined>
   } | null>(null)
   const [workingDirResolving, setWorkingDirResolving] = useState(false)
+  const chatStarting = useChatStarting(conversation.id)
+  const conversationNowRef = useRef(conversation)
+  conversationNowRef.current = conversation
+  const scriptHolds = useScriptHolds(conversation.id)
   const harnessBlocked = conversationsCtx
     ? isChatBlockedByHarness(conversationsCtx.harnessStatus)
     : false
@@ -1089,7 +1120,12 @@ export function ChatView({
     hydrated: conversation.hydrated,
   })
   const executionBlocked =
-    readOnly || harnessBlocked || sessionHydrating || workingDirResolving
+    readOnly ||
+    harnessBlocked ||
+    sessionHydrating ||
+    workingDirResolving ||
+    chatStarting ||
+    scriptHolds
   const submitBlocked =
     executionBlocked || checkingImportedTurn || importNeedsSetup
   const submitBlockedRef = useRef(executionBlocked)
@@ -2472,7 +2508,9 @@ export function ChatView({
   // A sub-agent's folder is the one its spawn chose (often a run worktree):
   // when it is gone, the chat is never moved to the default project behind
   // the person's back. `undefined` tells the caller the folder is missing.
-  const keepMissingWorkingDir = Boolean(conversation.parentId)
+  // Nor is a chat with a worktree, its own or another chat's.
+  const keepMissingWorkingDir =
+    Boolean(conversation.parentId) || conversation.keepFolder === true
   const reconcileWorkingDir = useCallback(
     (dir: string): Promise<string | null | undefined> => {
       const active = workingDirActivationRef.current
@@ -2542,14 +2580,14 @@ export function ChatView({
   // default project. A send still reconciles, like any chat.
   useEffect(() => {
     if (!workingDirEnabled || conversation.draft || streamingIndicator) return
-    if (conversation.parentId) return
+    if (keepMissingWorkingDir) return
     const dir = conversation.workingDir
     if (!dir) return
     void reconcileWorkingDir(dir)
   }, [
     workingDirEnabled,
     conversation.draft,
-    conversation.parentId,
+    keepMissingWorkingDir,
     conversation.workingDir,
     streamingIndicator,
     reconcileWorkingDir,
@@ -2775,6 +2813,19 @@ export function ChatView({
         onAppendMessage(conversationId, makeSystemNotice(pulledBackNotice(1)))
         return true
       }
+      // The rest of a send has the model of the harness it started in.
+      const movedOn = () => {
+        if (harnessSendRef.current.harness === harnessBefore) return false
+        restoreDraft(payload)
+        onAppendMessage(
+          conversationId,
+          makeSystemNotice(
+            'the chat moved to another harness, so nothing was sent.',
+            'warn',
+          ),
+        )
+        return true
+      }
       const optionsChange = optionChanges(conversationId, harnessBefore)
       if (optionsChange) {
         try {
@@ -2790,19 +2841,7 @@ export function ChatView({
           )
           return
         }
-        if (stopped()) return
-        // The rest of this send has the model of the harness it started in.
-        if (harnessSendRef.current.harness !== harnessBefore) {
-          restoreDraft(payload)
-          onAppendMessage(
-            conversationId,
-            makeSystemNotice(
-              'the chat moved to another harness, so nothing was sent.',
-              'warn',
-            ),
-          )
-          return
-        }
+        if (stopped() || movedOn()) return
       }
       // Only the session's first send carries the prompt selection and the
       // agent; the harness inherits them afterwards and refuses a repeated
@@ -2863,28 +2902,106 @@ export function ChatView({
         return
       }
 
-      // Materialise draft conversations in session-manager before the first
-      // write (no-op for existing sessions and mock backends).
-      if (backend.id === 'real' && ensureSession) {
-        try {
-          await ensureSession(conversationId, payload.text)
-        } catch (err) {
-          // Nothing was sent: the text goes back into the composer (and into
-          // the new chat's saved draft) rather than being lost with the error.
-          restoreDraft(payload)
-          onAppendMessage(
-            conversationId,
-            makeSystemNotice(
-              `could not create the session — ${err instanceof Error ? err.message : String(err)}`,
-              'error',
-            ),
+      // Before the session exists: a failure keeps the draft, and nothing
+      // runs in the person's own checkout instead.
+      let start: ChatStart | null = null
+      const begun =
+        !readOnly && backend.id === 'real' && conversation.draft
+          ? beginChatStart(conversationId)
+          : null
+      try {
+        if (begun) {
+          holdMessage(
+            conversationNowRef.current,
+            payload.text,
+            payload.attachments,
           )
-          return
+          try {
+            const made = await Promise.race([
+              startNewChat({
+                id: conversationId,
+                draft: conversation.draft,
+                parentId: conversation.parentId,
+                projectId: conversation.projectId,
+                workingDir: conversation.workingDir,
+                keepFolder: conversation.keepFolder,
+                noProject: conversation.noProject,
+              }),
+              begun.stopped,
+            ])
+            if (made !== 'stopped') start = made
+          } catch (err) {
+            restoreDraft(payload)
+            onAppendMessage(
+              conversationId,
+              makeSystemNotice(
+                `could not start this chat, so nothing was sent: ${errText(err)}`,
+                'error',
+              ),
+            )
+            return
+          }
+          if (stopped()) return
+        }
+
+        // Materialise draft conversations in session-manager before the first
+        // write (no-op for existing sessions and mock backends).
+        if (backend.id === 'real' && ensureSession) {
+          try {
+            await ensureSession(
+              conversationId,
+              payload.text,
+              start?.folder
+                ? {
+                    workingDir: start.folder,
+                    ...(start.worktree ? { keepFolder: true } : {}),
+                    ...(start.projectId ? { projectId: start.projectId } : {}),
+                  }
+                : undefined,
+            )
+          } catch (err) {
+            // Nothing was sent: the text goes back into the composer (and into
+            // the new chat's saved draft) rather than being lost with the error.
+            restoreDraft(payload)
+            onAppendMessage(
+              conversationId,
+              makeSystemNotice(
+                `could not create the session — ${err instanceof Error ? err.message : String(err)}`,
+                'error',
+              ),
+            )
+            return
+          }
+        }
+        if (begun) {
+          chatStarted(conversationId)
+          if (start?.folder) workingDirRef.current = start.folder
+          if (start?.notice)
+            onAppendMessage(conversationId, makeSystemNotice(start.notice))
+          holdOn(conversationId)
+          if (start?.worktree)
+            await Promise.race([
+              setUpWorktree(conversationId, start.worktree),
+              begun.stopped,
+            ])
+          // Stop came while the session was being created or set up. The
+          // script goes on: it has its own Stop.
+          if (stopped() || movedOn()) return
+        }
+      } finally {
+        if (begun) {
+          releaseMessage(conversationId)
+          begun.end()
         }
       }
 
-      let workingDirForSend = conversation.workingDir
-      if (workingDirEnabled && workingDirForSend) {
+      const worktree = start?.worktree
+      let workingDirForSend = start?.folder ?? conversation.workingDir
+      if (worktree) {
+        // Just made, so nothing to check; and the check answers with the
+        // folder of the last render, which is the person's own checkout.
+        void syncEditorWorkspace(worktree.folder)
+      } else if (workingDirEnabled && workingDirForSend) {
         const reconciled = await reconcileWorkingDir(workingDirForSend)
         if (reconciled === undefined) {
           // A sub-agent's folder is gone: nothing is sent, the text goes
@@ -2893,7 +3010,7 @@ export function ChatView({
           onAppendMessage(
             conversationId,
             makeSystemNotice(
-              `this sub-agent's folder no longer exists (${workingDirForSend}). Pick a folder in the composer to continue.`,
+              `this chat's folder no longer exists (${workingDirForSend}). Pick a folder in the composer to continue.`,
               'warn',
             ),
           )
@@ -3713,6 +3830,12 @@ export function ChatView({
       conversation.model,
       conversation.skills,
       conversation.workingDir,
+      conversation.draft,
+      conversation.parentId,
+      conversation.projectId,
+      conversation.keepFolder,
+      conversation.noProject,
+      readOnly,
       effectiveModel,
       thinkingLevel,
       sendSpeed,
@@ -3772,6 +3895,61 @@ export function ChatView({
     [submitWithQuote],
   )
 
+  const permissionMode = !approvalEnabled
+    ? null
+    : approvalSettings.loaded
+      ? approvalSettings.settings.mode
+      : 'stored'
+  const submitInBackground = useCallback(
+    (payload: ComposerSubmitPayload) => {
+      const from = conversationNowRef.current
+      const command =
+        harnessSendRef.current.compact && parseCompactCommand(payload.text)
+      const send = backend.queueMessage
+      // The box is empty by now, so whatever can't start in the background is
+      // sent as always: a chat that has started, a command.
+      if (!from.draft || command || !conversationsCtx || !send) {
+        void handleSubmit(payload)
+        if (!command) onOpenNextChat?.(from)
+        return
+      }
+      const chat = { ...from, model: effectiveModel ?? from.model }
+      const { harness } = harnessSendRef.current
+      // Goes on without this view, which the next chat takes the place of.
+      void startInBackground(payload, [chat], {
+        chats: conversationsCtx,
+        send,
+        models: modelOptions,
+        harnessOf: () => harness,
+        permissionMode,
+      }).then(([start]) => {
+        for (const text of start.notices)
+          onAppendMessage(chat.id, makeSystemNotice(text, 'warn'))
+        if (start.reason !== undefined)
+          onAppendMessage(
+            chat.id,
+            makeSystemNotice(`nothing was sent: ${start.reason}`, 'error'),
+          )
+        noticeBackgroundStart({
+          chatId: chat.id,
+          title: payload.text,
+          reason: start.reason,
+        })
+      })
+      onOpenNextChat?.(chat)
+    },
+    [
+      handleSubmit,
+      onOpenNextChat,
+      conversationsCtx,
+      backend,
+      effectiveModel,
+      modelOptions,
+      permissionMode,
+      onAppendMessage,
+    ],
+  )
+
   // An untouched original going back to the queue is not a new ask: a side
   // chat's pending quote stays for the next deliberate send.
   const resendOriginal = useMemo(() => withScreenWakeLock(submit), [submit])
@@ -3801,6 +3979,12 @@ export function ChatView({
   )
 
   const handleStop = useCallback(() => {
+    if (isChatStarting(conversation.id)) {
+      // Nothing runs yet: the send sees this and gives the message back.
+      stops.set(conversation.id, (stops.get(conversation.id) ?? 0) + 1)
+      stopChatStart(conversation.id)
+      return
+    }
     if (readOnly || stopRequestedRef.current) return
     // One is enough: a second would stop what waits for the first.
     if (isStopGoingOut(conversation.id)) return
@@ -4315,18 +4499,23 @@ export function ChatView({
     onLandBlocked: handleLandBlocked,
   })
 
+  const pickedWorktreeRef = useRef<string | null>(null)
   // Re-scope the working directory. Allowed mid-conversation (no irreversible
   // lock); a change after the chat has started drops a visible marker so the
   // directory the agent operates in is never silently swapped.
   const handleWorkingDirChange = useCallback(
-    (next: string) => {
-      if (readOnly) return
+    (next: string, opts?: { remember?: boolean; keep?: boolean }) => {
+      // While it starts, its worktree is made of the folder it had.
+      if (readOnly || isChatStarting(conversation.id)) return
       const id = conversation.id
       const prev = conversation.workingDir ?? null
       // A folder picked for a new chat is the default for the next one.
       if (conversation.draft) saveNewChatNoProject(false)
       workingDirRef.current = next
-      onUpdateWorkingDir(id, next)
+      // A worktree picked for a new chat is where it works, not where one more
+      // is made from.
+      const keep = pickedWorktreeRef.current === next
+      onUpdateWorkingDir(id, next, keep ? { keep, remember: false } : opts)
       // The editor follows the chat: picking a folder here repoints the
       // shared editor workspace so the editor page shows this project.
       void syncEditorWorkspace(next)
@@ -4350,6 +4539,32 @@ export function ChatView({
       onAppendMessage,
     ],
   )
+
+  const mover = useMoveToWorktree({
+    dir: conversation.workingDir,
+    // Not while it works: what the agent writes next would stay behind.
+    enabled:
+      workingDirEnabled &&
+      !conversation.draft &&
+      !side &&
+      !streamingIndicator &&
+      conversation.status !== 'working',
+    onMoved: (made, from) => {
+      const project = projectOfChat(conversation, chatProjects.projects)
+      handleWorkingDirChange(made.folder, { keep: true, remember: false })
+      // The new folder lies outside the project's.
+      if (project && !conversation.projectId)
+        void conversationsCtx?.moveToProject(conversation.id, project.id)
+      if (made.note)
+        onAppendMessage(conversation.id, makeSystemNotice(made.note))
+      void setUpWorktree(conversation.id, {
+        ...made,
+        origin: { dir: from, project },
+      })
+    },
+    onFailed: (message) =>
+      onAppendMessage(conversation.id, makeSystemNotice(message, 'error')),
+  })
 
   // "No project" in a new chat's folder picker: the chat starts unscoped,
   // and so does the next new chat until a folder is picked again. A chat
@@ -4412,6 +4627,7 @@ export function ChatView({
   const handlePickWorktree = useCallback(
     (wt: WorktreeInfo) => {
       const id = conversation.id
+      pickedWorktreeRef.current = wt.path
       void (async () => {
         // Strict release -> record -> claim: overwriting the local record
         // before the release settles would make the release read the NEW
@@ -4594,7 +4810,7 @@ export function ChatView({
         keywords: ['cancel', 'interrupt', 'abort'],
         shortcut: 'Escape',
         firesWhileTyping: true,
-        enabled: () => working || streamingIndicator,
+        enabled: () => working || streamingIndicator || chatStarting,
         run: handleStop,
       },
       ...(asideEnabled
@@ -4651,6 +4867,7 @@ export function ChatView({
     handleStop,
     working,
     streamingIndicator,
+    chatStarting,
     readOnly,
     asideEnabled,
     asideVisible,
@@ -4807,12 +5024,28 @@ export function ChatView({
       model: profile.model ?? conversation.model ?? null,
       thinkingLevel: profile.reasoningEffort ?? thinkingLevel,
       workingDir: conversation.workingDir ?? null,
-      ...(conversation.workingDir ? {} : { noProject: true }),
+      ...(conversation.workingDir ? { keepFolder: true } : { noProject: true }),
+      projectId: conversation.projectId,
       agentProfile: profile,
       systemPrompt: DEFAULT_SYSTEM_PROMPT_STATE,
       attachments: [],
     })
   }
+  // Another chat in this one's folder, on its model, left unsent.
+  const newChatHere =
+    onOpenNewChat && conversation.workingDir
+      ? () =>
+          onOpenNewChat({
+            text: '',
+            model: conversation.model ?? null,
+            thinkingLevel,
+            workingDir: conversation.workingDir ?? null,
+            keepFolder: true,
+            projectId: conversation.projectId,
+            systemPrompt: DEFAULT_SYSTEM_PROMPT_STATE,
+            attachments: [],
+          })
+      : undefined
   const handoffDialog = (
     <ConfirmDialog
       open={handoffProfile !== null}
@@ -4934,7 +5167,7 @@ export function ChatView({
       onOpenMention: workingDirEnabled ? handleOpenFileMention : undefined,
       folder: {
         shown: workingDirEnabled && !side,
-        pending: workingDirPending && !side,
+        pending: (workingDirPending || chatStarting) && !side,
         value: conversation.workingDir ?? null,
         fallback: defaultWorkingDir,
         color: composerProjectColor,
@@ -4947,8 +5180,14 @@ export function ChatView({
     },
     send: {
       submit: handleSubmit,
+      submitInBackground:
+        onOpenNextChat && !side && !readOnly && !conversation.parentId
+          ? submitInBackground
+          : undefined,
+      newChat: conversation.draft === true,
       stop: handleStop,
-      streaming: streamingIndicator,
+      // A chat that starts is on its way: Stop ends the wait.
+      streaming: streamingIndicator || chatStarting,
       stopping: stopping || stopGoingOut,
       queueWhileStreaming: !!backend.queueMessage,
       submitBlocked:
@@ -5430,6 +5669,12 @@ export function ChatView({
                 store={backgroundStore}
                 onShowInTranscript={showBackgroundCall}
               />
+              {workingDirEnabled ? (
+                <ScriptRuns
+                  chatId={conversation.id}
+                  onHeldMessage={restoreDraft}
+                />
+              ) : null}
               <ChecklistStatus key={conversation.id} lists={checklists} />
               {checklistShown(checklists.list) ? (
                 <ChecklistDock
@@ -5652,7 +5897,10 @@ export function ChatView({
                 }
               }}
               onAskAgent={askAgent}
+              onNewChatHere={newChatHere}
+              onMoveToWorktree={mover.move}
             />
+            {mover.dialog}
           </>
         ) : null}
       </div>

@@ -58,6 +58,10 @@ export interface ChatCapabilities {
   contextItems: boolean
   chatSettings: boolean
   sideChats: boolean
+  /** `shell::worktree::create`: an IDE worker that makes git worktrees. */
+  worktrees: boolean
+  /** `shell::worktree::sweep`: an IDE worker that takes unused ones away. */
+  worktreeSweep: boolean
   /** `harness::retry`: phase 4's harness (the limit card's re-run). */
   harnessRetry: boolean
   /** `tmux::accounts::list`: a tmux worker with Claude Code accounts. */
@@ -119,6 +123,8 @@ export const CAPABILITY_FUNCTIONS = {
   contextItems: 'harness::context-items',
   chatSettings: 'harness::chat-settings::get',
   sideChats: 'harness::side-chat::open',
+  worktrees: 'shell::worktree::create',
+  worktreeSweep: 'shell::worktree::sweep',
   harnessRetry: 'harness::retry',
   tmuxAccounts: 'tmux::accounts::list',
   tmuxCredential: 'tmux::accounts::credential',
@@ -138,6 +144,8 @@ export const NO_CHAT_CAPABILITIES: ChatCapabilities = {
   contextItems: false,
   chatSettings: false,
   sideChats: false,
+  worktrees: false,
+  worktreeSweep: false,
   harnessRetry: false,
   tmuxAccounts: false,
   tmuxCredential: false,
@@ -228,6 +236,8 @@ export function capabilitiesFromCatalog(response: unknown): ChatCapabilities {
     contextItems: ids.has(CAPABILITY_FUNCTIONS.contextItems),
     chatSettings: ids.has(CAPABILITY_FUNCTIONS.chatSettings),
     sideChats: ids.has(CAPABILITY_FUNCTIONS.sideChats),
+    worktrees: ids.has(CAPABILITY_FUNCTIONS.worktrees),
+    worktreeSweep: ids.has(CAPABILITY_FUNCTIONS.worktreeSweep),
     harnessRetry: ids.has(CAPABILITY_FUNCTIONS.harnessRetry),
     tmuxAccounts: ids.has(CAPABILITY_FUNCTIONS.tmuxAccounts),
     tmuxCredential: ids.has(CAPABILITY_FUNCTIONS.tmuxCredential),

@@ -44,7 +44,7 @@ import {
   savePaneChat,
 } from '@/lib/chat-pane-selection'
 import { onChatDialogRequest, onChatShownRequest } from '@/lib/chat-requests'
-import { sendDraftWhenReady } from '@/lib/composer-insert'
+import { requestComposerFocus, sendDraftWhenReady } from '@/lib/composer-insert'
 import { useConversationsCtx } from '@/lib/conversations-context'
 import { errText } from '@/lib/errors'
 import { useFinishedUnseen } from '@/lib/finished-unseen'
@@ -54,9 +54,12 @@ import {
   getRemovalPreview,
   type RemovalPreview,
 } from '@/lib/sessions/removal-preview'
+import { draftLike } from '@/lib/start-in-background'
 import { saveNewChatNoProject } from '@/lib/storage'
 import { cn } from '@/lib/utils'
+import type { Conversation } from '@/types/chat'
 import type { PageCommandsApi, PanelSide } from '@/types/injectable-ui'
+import { BackgroundNotices } from './BackgroundNotices'
 import { ChatView } from './ChatView'
 import { ClaudeAccountsDialogHost } from './ClaudeAccountsDialog'
 import { ConversationLoadNotice } from './ConversationLoadNotice'
@@ -159,6 +162,7 @@ export function ChatPanel({
     retryConversations,
     missingConversationIds,
     restoreDraft,
+    addDraft,
   } = useConversationsCtx()
   const [importOpen, setImportOpen] = useState(false)
   const pinned = conversationId !== undefined
@@ -444,6 +448,16 @@ export function ChatPanel({
     showInPane(createNew())
     setNarrowView('chat')
   }, [newChatMode, createNew, showInPane])
+  // Start in background: the same choices in an empty chat, ready to write in.
+  const openNextChat = useCallback(
+    (from: Conversation) => {
+      const next = draftLike(from)
+      addDraft(next)
+      handleSelect(next.id)
+      requestComposerFocus()
+    },
+    [addDraft, handleSelect],
+  )
   const openNewChatRef = useRef(openNewChat)
   openNewChatRef.current = openNewChat
 
@@ -475,7 +489,10 @@ export function ChatPanel({
       setThinkingLevel(id, draft.thinkingLevel)
       // The dialog's folder choice is the default for the next new chat.
       if (draft.workingDir) {
-        setWorkingDir(id, draft.workingDir)
+        // A folder it only goes on in is not the next new chat's default.
+        const keep = draft.keepFolder === true
+        setWorkingDir(id, draft.workingDir, { keep, remember: !keep })
+        if (draft.projectId) void moveToProject(id, draft.projectId)
         saveNewChatNoProject(false)
       } else if (draft.noProject) {
         chooseNoProject(id)
@@ -497,9 +514,15 @@ export function ChatPanel({
       setModel,
       setThinkingLevel,
       setWorkingDir,
+      moveToProject,
       chooseNoProject,
       setDraftAttachments,
     ],
+  )
+
+  const openChatUnsent = useCallback(
+    (draft: NewChatDraft) => handleNewChat(draft, { send: false }),
+    [handleNewChat],
   )
 
   // Add folder: a new chat scoped to the folder just added, so the first
@@ -660,7 +683,7 @@ export function ChatPanel({
         rootRef(node)
       }}
       className={cn(
-        'chat-surface flex min-h-0 min-w-0 flex-1 flex-col font-inter',
+        'chat-surface relative flex min-h-0 min-w-0 flex-1 flex-col font-inter',
         NEUTRAL_SURFACE,
       )}
       onPointerDownCapture={claimLead}
@@ -691,7 +714,7 @@ export function ChatPanel({
         modelOptions={modelOptions}
         catalogLoading={catalogLoading}
         onCreate={handleNewChat}
-        onOpenFull={(draft) => handleNewChat(draft, { send: false })}
+        onOpenFull={openChatUnsent}
       />
       <ConversationLoadNotice
         loading={conversationsLoading && connectionState === 'connected'}
@@ -783,6 +806,9 @@ export function ChatPanel({
           </PageSidebar>
         ) : null}
 
+        {showChat && !pinned ? (
+          <BackgroundNotices onOpen={handleSelect} />
+        ) : null}
         {showChat && displayedConversation ? (
           <ChatView
             key={displayedConversation.id}
@@ -803,6 +829,8 @@ export function ChatPanel({
             onUpdateSpeed={setSpeed}
             onUpdateWorkingDir={setWorkingDir}
             onStartNewChat={handleNewChat}
+            onOpenNewChat={openChatUnsent}
+            onOpenNextChat={pinned || !realBackend ? undefined : openNextChat}
             onAppendMessage={appendMessage}
             onPatchMessage={updateMessage}
             onCompactConversation={compactConversation}

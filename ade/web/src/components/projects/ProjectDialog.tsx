@@ -40,6 +40,19 @@ import {
 } from '@/lib/backend/projects'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
 import {
+  type ProjectWorktree,
+  parseProjectWorktree,
+  sentProjectWorktree,
+} from '@/lib/chat-worktree'
+import {
+  confirmScripts,
+  type ProjectScript,
+  parseProjectScripts,
+  projectScriptsError,
+  sentProjectScripts,
+  typedScripts,
+} from '@/lib/project-scripts'
+import {
   type ProjectSkipPermissions,
   parseProjectSkipPermissions,
   type SkipPermissionsMode,
@@ -52,7 +65,9 @@ import {
   ProjectAutocompactSection,
 } from './ProjectAutocompactSection'
 import { ProjectDot } from './ProjectDot'
+import { ProjectScriptsSection } from './ProjectScriptsSection'
 import { ProjectSkipPermissionsSection } from './ProjectSkipPermissionsSection'
+import { ProjectWorktreeSection } from './ProjectWorktreeSection'
 
 /**
  * A section the dialog can open on: the account (the Projects tab of Claude
@@ -100,6 +115,10 @@ export async function saveProject(input: {
    * section doesn't show (D8).
    */
   skipPermissions?: ProjectSkipPermissions
+  /** New chats in git worktrees; left out on a harness without the setting. */
+  worktree?: ProjectWorktree
+  /** Its scripts, always the whole list; left out where `worktree` is. */
+  scripts?: ProjectScript[]
   /** Edit: what changed, so the update stays a patch. */
   changed?: {
     name: boolean
@@ -108,6 +127,8 @@ export async function saveProject(input: {
     account?: boolean
     autocompact?: boolean
     skipPermissions?: boolean
+    worktree?: boolean
+    scripts?: boolean
   }
 }): Promise<{ project: ChatProject; moved: number }> {
   const result = input.id
@@ -127,6 +148,12 @@ export async function saveProject(input: {
         ...(input.skipPermissions && input.changed?.skipPermissions !== false
           ? { skip_permissions: input.skipPermissions }
           : {}),
+        ...(input.worktree && input.changed?.worktree !== false
+          ? { worktree: input.worktree }
+          : {}),
+        ...(input.scripts && input.changed?.scripts !== false
+          ? { scripts: input.scripts }
+          : {}),
       })
     : await createProject({
         name: input.name,
@@ -141,6 +168,8 @@ export async function saveProject(input: {
         ...(input.skipPermissions
           ? { skip_permissions: input.skipPermissions }
           : {}),
+        ...(input.worktree ? { worktree: input.worktree } : {}),
+        ...(input.scripts?.length ? { scripts: input.scripts } : {}),
       })
   void refreshChatProjects()
   return result
@@ -160,6 +189,8 @@ interface Errors {
   account?: string
   autocompact?: string
   skipPermissions?: string
+  worktree?: string
+  scripts?: string
   form?: string
 }
 
@@ -207,6 +238,9 @@ export function ProjectDialog({
   const skip = useSkipPermissions(realBackend && open)
   const withSkipPermissions = skip.visible
   const [skipMode, setSkipMode] = useState<SkipPermissionsMode>('inherit')
+  const worktrees = chatSettings.worktrees
+  const [worktree, setWorktree] = useState<ProjectWorktree>({ mode: 'inherit' })
+  const [scripts, setScripts] = useState<ProjectScript[]>([])
   const [name, setName] = useState('')
   const [color, setColor] = useState<ProjectColor>('blue')
   const [folders, setFolders] = useState<string[]>([])
@@ -234,6 +268,8 @@ export function ProjectDialog({
     setAutocompactSeed(seed)
     setAutocompactText(formatTokens(seed))
     setSkipMode(parseProjectSkipPermissions(project?.skip_permissions).mode)
+    setWorktree(parseProjectWorktree(project?.worktree))
+    setScripts(parseProjectScripts(project?.scripts))
     setErrors({})
     setSaving(false)
   }, [open])
@@ -337,6 +373,12 @@ export function ProjectDialog({
         autocompact = { mode: autocompactMode }
       }
     }
+    const sentScripts = sentProjectScripts(scripts)
+    const scriptsError = worktrees && projectScriptsError(sentScripts)
+    if (scriptsError) {
+      setErrors({ scripts: scriptsError })
+      return
+    }
     setSaving(true)
     try {
       const trimmed = name.trim()
@@ -349,6 +391,9 @@ export function ProjectDialog({
         ...(withAccounts ? { account } : {}),
         ...(autocompact ? { autocompact } : {}),
         ...(withSkipPermissions ? { skipPermissions: { mode: skipMode } } : {}),
+        ...(worktrees
+          ? { worktree: sentProjectWorktree(worktree), scripts: sentScripts }
+          : {}),
         changed: project
           ? {
               name: trimmed !== project.name,
@@ -379,9 +424,29 @@ export function ProjectDialog({
                         .mode,
                   }
                 : {}),
+              ...(worktrees
+                ? {
+                    worktree:
+                      JSON.stringify(sentProjectWorktree(worktree)) !==
+                      JSON.stringify(
+                        sentProjectWorktree(
+                          parseProjectWorktree(project.worktree),
+                        ),
+                      ),
+                    scripts:
+                      JSON.stringify(sentScripts) !==
+                      JSON.stringify(parseProjectScripts(project.scripts)),
+                  }
+                : {}),
             }
           : undefined,
       })
+      // Typed here, so seen here: they run without another question.
+      if (worktrees)
+        void confirmScripts(
+          result.project.id,
+          typedScripts(parseProjectScripts(project?.scripts), sentScripts),
+        )
       onSaved?.(result.project, result.moved)
       onOpenChange(false)
     } catch (err) {
@@ -571,6 +636,36 @@ export function ProjectDialog({
                 {`Bring the ${bringable} ${bringable === 1 ? 'conversation' : 'conversations'} already in these folders`}
               </label>
             </div>
+          ) : null}
+
+          {worktrees ? (
+            <ProjectWorktreeSection
+              value={worktree}
+              onChange={(next) => {
+                setWorktree(next)
+                if (errors.worktree) {
+                  setErrors((c) => ({ ...c, worktree: undefined }))
+                }
+              }}
+              global={worktrees}
+              error={errors.worktree}
+            />
+          ) : null}
+
+          {worktrees ? (
+            <ProjectScriptsSection
+              value={scripts}
+              // The harness that tidies up runs these too; an older one
+              // stores the choice and does nothing.
+              whenDone={worktrees.tidyAfterDays !== undefined}
+              onChange={(next) => {
+                setScripts(next)
+                if (errors.scripts) {
+                  setErrors((c) => ({ ...c, scripts: undefined }))
+                }
+              }}
+              error={errors.scripts}
+            />
           ) : null}
 
           {withAccounts ? (

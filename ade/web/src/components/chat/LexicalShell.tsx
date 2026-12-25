@@ -51,7 +51,12 @@ import type { FileMentionRef } from '@/lib/file-mention-token'
 import type { FileSearchFn } from '@/lib/file-search'
 import type { FunctionEntry } from '@/lib/functions'
 import type { MentionSearchContext } from '@/lib/mentions/types'
-import { isNewLineEvent, isSendEvent, useSendKey } from '@/lib/send-key'
+import {
+  isBackgroundSendEvent,
+  isNewLineEvent,
+  isSendEvent,
+  useSendKey,
+} from '@/lib/send-key'
 import { WORKSPACE_KEYS_WHILE_SEARCHING } from '@/lib/workspace-keys'
 import { animateComposerHeight } from './composer-height'
 import { AttachmentNode } from './lexical/AttachmentNode'
@@ -89,6 +94,8 @@ interface LexicalShellProps {
   onSubmit: () => void
   /** The send lock is closed: what would send adds a line. */
   sendLocked?: boolean
+  /** Send and go on in another new chat; `newChat` says this one is new too. */
+  background?: { newChat: boolean; submit: () => void }
   placeholder?: string
   /** Drawn in the placeholder's place; `placeholder` stays its words. */
   placeholderView?: ReactNode
@@ -198,10 +205,12 @@ function ChangePlugin({ onChange }: { onChange: (text: string) => void }) {
 function ComposerEnterPlugin({
   onSubmit,
   sendLocked,
+  background,
   menuOpenRef,
 }: {
   onSubmit: () => void
   sendLocked: boolean
+  background?: { newChat: boolean; submit: () => void }
   menuOpenRef: React.MutableRefObject<boolean>
 }) {
   const [editor] = useLexicalComposerContext()
@@ -216,9 +225,14 @@ function ComposerEnterPlugin({
         // break the line.
         if (event.isComposing || event.keyCode === 229) return true
         if (menuOpenRef.current) return false
-        if (sendLocked || !isSendEvent(sendKey, event)) return false
+        if (sendLocked) return false
+        const inBackground =
+          background !== undefined &&
+          isBackgroundSendEvent(sendKey, event, background.newChat)
+        if (!inBackground && !isSendEvent(sendKey, event)) return false
         event.preventDefault()
-        onSubmit()
+        if (inBackground) background.submit()
+        else onSubmit()
         return true
       },
       COMMAND_PRIORITY_BEFORE_LOW,
@@ -283,7 +297,7 @@ function ComposerEnterPlugin({
       offSend()
       offNewLine()
     }
-  }, [editor, onSubmit, sendLocked, menuOpenRef, sendKey])
+  }, [editor, onSubmit, sendLocked, background, menuOpenRef, sendKey])
   return null
 }
 
@@ -677,6 +691,7 @@ export function LexicalShell({
   onChange,
   onSubmit,
   sendLocked = false,
+  background,
   placeholder = 'Send a message…',
   placeholderView,
   ariaLabel = 'message composer',
@@ -756,6 +771,7 @@ export function LexicalShell({
         <ComposerEnterPlugin
           onSubmit={onSubmit}
           sendLocked={sendLocked}
+          background={background}
           menuOpenRef={menuOpenRef}
         />
         <PillArrowNavPlugin />

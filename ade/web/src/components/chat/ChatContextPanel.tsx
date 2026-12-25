@@ -184,6 +184,7 @@ import {
   observerTrigger,
 } from './ObserverDetailDialog'
 import { ReorderHandle, type ReorderTarget } from './ReorderHandle'
+import { ScriptMenuItems } from './ScriptMenuItems'
 import { WorktreeOf } from './WorktreeOf'
 
 /**
@@ -228,6 +229,10 @@ interface ChatContextPanelProps {
    * chat's composer for the person to send.
    */
   onAskAgent?: (text: string, send: boolean) => void
+  /** Open a new chat that works in this chat's folder, a worktree included. */
+  onNewChatHere?: () => void
+  /** Move this chat into a worktree made from its last commit. */
+  onMoveToWorktree?: () => void
   /** Stop listing a pull request in this chat's panel (`repo#number`). */
   onDismissPullRequest?: (key: string) => void
   /** Start (a baseline) or stop (null) auto-fix on a PR (`repo#number`). */
@@ -361,6 +366,8 @@ export function ChatContextPanel({
   landBlocked,
   active = true,
   onAskAgent,
+  onNewChatHere,
+  onMoveToWorktree,
   onDismissPullRequest,
   onAutoFixChange,
   items = null,
@@ -1126,6 +1133,21 @@ export function ChatContextPanel({
                 />
               </DropdownMenuTrigger>
               <DropdownMenuContent align="start">
+                {onNewChatHere ? (
+                  <DropdownMenuItem onSelect={onNewChatHere}>
+                    <Plus aria-hidden className="size-4 text-ink-faint" />
+                    New chat in this folder
+                  </DropdownMenuItem>
+                ) : null}
+                {onMoveToWorktree ? (
+                  <DropdownMenuItem onSelect={onMoveToWorktree}>
+                    <GitBranch aria-hidden className="size-4 text-ink-faint" />
+                    Move to a new worktree
+                  </DropdownMenuItem>
+                ) : null}
+                {shellAvailable ? (
+                  <ScriptMenuItems conversation={conversation} />
+                ) : null}
                 <DropdownMenuItem
                   onSelect={() =>
                     requestPanelOpen({

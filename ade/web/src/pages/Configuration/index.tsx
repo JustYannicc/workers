@@ -329,10 +329,9 @@ export function Configuration({
   const skipPermissions = useSkipPermissions(
     getDefaultBackend().id === 'real',
   ).visible
-  const nextPrompt =
-    parseNextPromptSetting(
-      useChatSettings(getDefaultBackend().id === 'real').settings,
-    ) !== null
+  const chatSettings = useChatSettings(getDefaultBackend().id === 'real')
+  const nextPrompt = parseNextPromptSetting(chatSettings.settings) !== null
+  const worktrees = chatSettings.worktrees !== null
   const chatSearch = useMemo(
     () => ({
       projects: chatCaps.projects,
@@ -340,6 +339,7 @@ export function Configuration({
       claudeAccounts: chatCaps.harnessRetry,
       skipPermissions,
       nextPrompt,
+      worktrees,
       autocompact: chatCaps.autocompact && chatCaps.chatSettings,
       harnesses: chatCaps.harnesses,
     }),
@@ -350,6 +350,7 @@ export function Configuration({
       chatCaps.harnessRetry,
       skipPermissions,
       nextPrompt,
+      worktrees,
       chatCaps.autocompact,
       chatCaps.harnesses,
     ],

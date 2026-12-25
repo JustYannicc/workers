@@ -92,14 +92,17 @@ export function RichComposer({ host }: { host: ComposerHost }) {
     }
   }, [editor])
 
-  const submit = () =>
+  const submit = (inBackground = false) =>
     state.submit(() => {
       // The sent bubble forms out of where the words were.
       const rect = shellRef.current
         ?.querySelector('.composer-editor > :first-child')
         ?.getBoundingClientRect()
       stageComposerHandoff(rect && rect.width > 0 ? rect : null)
-    })
+    }, inBackground)
+  const background = send.submitInBackground
+    ? { newChat: send.newChat === true, submit: () => submit(true) }
+    : undefined
 
   // The running turn keeps the options it started with.
   const locked = send.streaming || chat.blocked
@@ -154,7 +157,8 @@ export function RichComposer({ host }: { host: ComposerHost }) {
       keys={{
         sendKey,
         sendLocked,
-        submit,
+        submit: () => submit(),
+        background,
         menu: (event) => menuRef.current?.onKey(event) ?? false,
         history: state.history,
       }}
@@ -171,7 +175,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
       queues={send.queueWhileStreaming}
       disabled={!state.canSend}
       lock={lock}
-      onSend={submit}
+      onSend={() => submit()}
       onStop={send.stop}
     />
   )
@@ -415,6 +419,14 @@ export function RichComposer({ host }: { host: ComposerHost }) {
                   // Inside the tap, so the browser lets the picker open.
                   fileInputRef.current?.click()
                   setSettingsOpen(false)
+                }
+              : undefined
+          }
+          onStartInBackground={
+            background?.newChat && state.hasContent
+              ? () => {
+                  setSettingsOpen(false)
+                  background.submit()
                 }
               : undefined
           }
