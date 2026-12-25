@@ -2,6 +2,7 @@ import type {
   ProviderOptionChoice,
   ProviderOptionDescriptor,
 } from '@/components/chat/model-picker/lib/types'
+import { levelKeepsGoing } from './level-notes'
 
 const text = (value: unknown) =>
   typeof value === 'string' && value.trim() ? value.trim() : undefined
@@ -11,6 +12,7 @@ function parseChoice(raw: unknown): ProviderOptionChoice[] {
   const row = raw as Record<string, unknown>
   const id = text(row.id)
   if (!id) return []
+  if (row.keeps_going === true) levelKeepsGoing(id)
   const description = text(row.description)
   return [
     {

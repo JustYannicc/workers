@@ -30,6 +30,12 @@
 
 ### Added
 
+- **A default model for new chats.** Settings › New chats has the model they start on, with its
+  effort and options, in any harness, and a fallback for when that one's provider is out of usage. A
+  project can have its own. The harness keeps them, so they count on every device and for chats a
+  schedule, an agent or the terminal starts. A chat that starts on the fallback says why, with one
+  click back to the default. Without a default a new chat starts on the model used last, as before.
+  Shows on a harness with `harness::new-chat-model`.
 - **A star on every model.** A click on it makes the model a favorite, or takes that away. There
   is no limit of five any more. A favorite belongs to the harness it was starred in; the ones you
   already have stay, and are shared by every harness that offers the model.
