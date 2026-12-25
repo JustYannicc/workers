@@ -766,6 +766,9 @@ pub struct TurnRecord {
     pub updated_at: i64,
 }
 
+/// See [`TurnRecord::recovers_by_itself`].
+const RECOVERS_WITHIN_MS: i64 = 24 * 60 * 60 * 1_000;
+
 impl TurnRecord {
     /// Whether a person's message came after this turn was stopped: the stop
     /// was not about it, so it gets a turn of its own. One that came before is
@@ -806,6 +809,25 @@ impl TurnRecord {
     pub fn awaits_step(&self) -> bool {
         self.status == TurnStatus::Running
             || (self.status.is_terminal() && (self.continues || self.owes_completion))
+    }
+
+    /// Whether this parked turn may wait for nothing: a released call is
+    /// dispatched and has no result (it runs, or a crash cut it short), or every
+    /// call is settled and the turn did not go on
+    /// (`deferred::settle_interrupted`).
+    pub fn is_stranded(&self) -> bool {
+        let any = |state| self.calls.values().any(|call| call.state == state);
+        self.status == TurnStatus::AwaitingFunctions
+            && !self.calls.is_empty()
+            && (any(CallState::Dispatched) || !any(CallState::Pending))
+    }
+
+    /// Whether the recovery goes on with this parked turn by itself: it is
+    /// [stranded](Self::is_stranded), and moved within the last day. An older
+    /// one waits for a person: it would ask a model, and read what was queued
+    /// long ago, out of the blue.
+    pub fn recovers_by_itself(&self, now: i64) -> bool {
+        self.is_stranded() && now.saturating_sub(self.updated_at) <= RECOVERS_WITHIN_MS
     }
 
     /// Function_call ids still awaiting a result (dispatched or pending).

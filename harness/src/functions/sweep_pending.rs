@@ -2,6 +2,7 @@
 //! calls (harness.md, deferred calls). Resolves calls past their
 //! `pending_timeout_ms` with an error so a lost child or abandoned approval
 //! can never park a turn forever. Full resolution lands with deferred calls.
+//! It also closes the released calls a crash cut short.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -44,6 +45,10 @@ pub async fn handle(deps: &Deps, _event: SweepEvent) -> Result<SweepResponse, Ha
     // and refreshes the orphan redrive's view.
     let listing = crate::inflight::read_all_turns(deps).await?;
     let resolved = crate::deferred::sweep_expired(deps, &listing.records).await?;
+    let settled = crate::deferred::settle_interrupted(deps, &listing.records).await;
+    if settled != Default::default() {
+        tracing::info!(?settled, "released calls a crash cut short");
+    }
     // A failed orphan scan must not hide the pending-call result.
     let redriven = match crate::inflight::redrive_orphans(deps).await {
         Ok(n) => n,

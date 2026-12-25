@@ -20,13 +20,19 @@
 //! worker lost the write that advanced to it) runs the record's step, which
 //! replays its stored reply when that reply's calls already ran.
 //!
-//! What runs a pass — never a clock ([`run`]):
+//! A parked turn whose released call a crash cut short awaits no step, so it is
+//! no orphan, but nothing would ever go on with it either. The same passes
+//! close such calls and go on with such turns (`deferred::settle_interrupted`).
+//!
+//! What runs a pass — never a standing clock ([`run`]):
 //!
 //! * boot, once the queue and this worker's registrations are back;
 //! * every engine worker connect/disconnect/announce
 //!   ([`crate::engine_events`]) — the queue returning, a harness instance or
 //!   provider going away, an engine restart reconnecting everyone;
-//! * the daily pending sweep (`harness::sweep-pending`).
+//! * the daily pending sweep (`harness::sweep-pending`);
+//! * a pass that failed or left a released call open, which is repeated with
+//!   growing delays until nothing is left ([`Again`]).
 //!
 //! A pass cannot judge a turn that moved within the window, so each awaiting
 //! turn it finds not yet stale becomes a [`Suspects`] entry with ONE
@@ -135,10 +141,14 @@ pub async fn read_all_turns(deps: &Deps) -> Result<crate::state::TurnListing, Ha
     let cfg = deps.cfg().await;
     let mut view = TURN_VIEW.lock().await;
     let listing = crate::state::list_turns(&deps.iii, cfg.session_timeout_ms).await?;
+    let now = AgentMessage::now_ms();
     *view = listing
         .records
         .iter()
-        .map(|r| (r.session_id.clone(), r.awaits_step()))
+        .map(|r| {
+            let watched = r.awaits_step() || r.recovers_by_itself(now);
+            (r.session_id.clone(), watched)
+        })
         .collect();
     let parsed = listing.records.iter().map(conversations::Turn::from);
     let turns = parsed.chain(listing.unparsed.iter().cloned());
@@ -160,6 +170,8 @@ pub struct RedrivePass {
     /// Awaiting a step, not executing here, and moved within the window:
     /// `(session_id, turn_id, step, updated_at)`.
     pub too_recent: Vec<(String, String, u64, i64)>,
+    /// Parked turns that may wait for nothing ([`TurnRecord::is_stranded`]).
+    pub stranded: Vec<TurnRecord>,
 }
 
 async fn redrive_pass(deps: &Deps) -> Result<RedrivePass, HarnessError> {
@@ -171,6 +183,10 @@ async fn redrive_pass(deps: &Deps) -> Result<RedrivePass, HarnessError> {
     let now = AgentMessage::now_ms();
     let mut pass = RedrivePass::default();
     for record in records {
+        if record.is_stranded() {
+            pass.stranded.push(record);
+            continue;
+        }
         let executing_here = deps.inflight.contains(&record.session_id);
         if !is_orphan_candidate(&record, executing_here, now) {
             if record.awaits_step() && !executing_here {
@@ -474,16 +490,58 @@ async fn follow_up(deps: &Deps, suspects: &Suspects) {
 
 /// An event-driven pass: re-drive what is stale now, follow up on the rest
 /// at their own deadlines.
-pub async fn event_pass(deps: &Deps) -> u64 {
+/// Then close the released calls a crash cut short. Returns whether all of it
+/// is done: the turns could be read, and no released call is left open.
+async fn event_pass(deps: &Deps) -> bool {
     let pass = match redrive_pass(deps).await {
         Ok(pass) => pass,
         Err(e) => {
             tracing::warn!(error = %e, "orphaned-turn redrive pass failed");
-            return 0;
+            return false;
         }
     };
     watch_too_recent(&SUSPECTS, &pass);
-    pass.redriven
+    let settled = crate::deferred::settle_interrupted(deps, &pass.stranded).await;
+    settled.open == 0
+}
+
+/// The next pass after one that left something to do: soon, then twice as long
+/// after each, for a store that is away and for a call that runs for hours.
+#[derive(Debug, Default)]
+struct Again {
+    tries: u32,
+    due: Option<tokio::time::Instant>,
+}
+
+const AGAIN_FIRST: std::time::Duration = std::time::Duration::from_secs(1);
+const AGAIN_MAX: std::time::Duration = std::time::Duration::from_secs(600);
+
+impl Again {
+    /// What a pass ended with ([`event_pass`]). `own`: it ran because it was
+    /// due here. Only those count: worker changes come in bursts, and would
+    /// push the next pass far away.
+    fn after(&mut self, done: bool, own: bool) {
+        if done {
+            *self = Self::default();
+            return;
+        }
+        if own {
+            self.tries += 1;
+        } else if self.due.is_some() {
+            return;
+        }
+        let delay = AGAIN_FIRST
+            .saturating_mul(1u32 << self.tries.min(10))
+            .min(AGAIN_MAX);
+        self.due = Some(tokio::time::Instant::now() + delay);
+    }
+
+    async fn due(&self) {
+        match self.due {
+            Some(due) => tokio::time::sleep_until(due).await,
+            None => std::future::pending().await,
+        }
+    }
 }
 
 fn watch_too_recent(suspects: &Suspects, pass: &RedrivePass) {
@@ -514,7 +572,9 @@ pub async fn run(deps: std::sync::Arc<Deps>) {
         .await
         .inspect_err(|e| tracing::warn!(error = %e, "boot read of the turn records failed"))
         .ok();
-    event_pass(&deps).await;
+    // Also when that read failed: this one then reads every record itself, and
+    // `serve` repeats it until it went through.
+    let done = event_pass(&deps).await;
     if let Some(listing) = boot_listing {
         let report = crate::turn_compaction::compact(&deps, &listing, AgentMessage::now_ms()).await;
         tracing::info!(
@@ -523,12 +583,19 @@ pub async fn run(deps: std::sync::Arc<Deps>) {
             "turn records compacted after boot"
         );
     }
-    serve(deps).await;
+    serve_after(deps, done).await;
 }
 
 /// The event loop: a pass per engine worker change (`deps.kicks.turns`), a
-/// follow-up whenever the earliest suspect falls due. Nothing else wakes it.
+/// follow-up whenever the earliest suspect falls due, and another pass while
+/// the last one left something to do ([`Again`]). Nothing else wakes it.
 pub async fn serve(deps: std::sync::Arc<Deps>) {
+    serve_after(deps, true).await;
+}
+
+async fn serve_after(deps: std::sync::Arc<Deps>, done: bool) {
+    let mut again = Again::default();
+    again.after(done, false);
     loop {
         let next_due = SUSPECTS.next_due();
         let deadline = async {
@@ -542,7 +609,10 @@ pub async fn serve(deps: std::sync::Arc<Deps>) {
         };
         tokio::select! {
             _ = deps.kicks.turns.notified() => {
-                event_pass(&deps).await;
+                again.after(event_pass(&deps).await, false);
+            }
+            _ = again.due() => {
+                again.after(event_pass(&deps).await, true);
             }
             // A new or earlier suspect: recompute the deadline.
             _ = SUSPECTS.changed.notified() => {}
@@ -750,12 +820,39 @@ mod tests {
         }
     }
 
+    /// Only the passes that were due here make the next one come later.
+    #[tokio::test(start_paused = true)]
+    async fn a_burst_of_worker_changes_does_not_put_off_the_next_pass() {
+        let mut again = Again::default();
+        for _ in 0..20 {
+            again.after(false, false);
+        }
+        let start = tokio::time::Instant::now();
+        assert_eq!(again.due, Some(start + AGAIN_FIRST));
+        for expected in [2, 4, 8] {
+            again.due().await;
+            let now = tokio::time::Instant::now();
+            again.after(false, true);
+            again.after(false, false);
+            let delay = again.due.unwrap() - now;
+            assert_eq!(delay.as_secs(), expected);
+        }
+        for _ in 0..20 {
+            again.after(false, true);
+        }
+        let last = again.due.unwrap() - tokio::time::Instant::now();
+        assert_eq!(last, AGAIN_MAX);
+        again.after(true, false);
+        assert_eq!(again.due, None);
+    }
+
     #[test]
     fn a_pass_follows_up_on_the_running_turns_it_could_not_judge_yet() {
         let suspects = Suspects::default();
         let pass = RedrivePass {
             redriven: 0,
             too_recent: vec![("s_1".into(), "t_1".into(), 2, 10_000)],
+            stranded: Vec::new(),
         };
         watch_too_recent(&suspects, &pass);
         assert_eq!(

@@ -44,6 +44,16 @@
   an agent whose sub-agents asked for two permissions at once had the second one
   refused with `stale_turn`: the person saw it only in the agent's terminal. While
   a card of the same worker waits in the session, its last turn takes the next one.
+- **A chat goes on when the harness dies while an approved call runs.** The turn
+  stayed parked on that call until Stop, and its card stayed too, though a second
+  yes did nothing. The harness now closes the call: after its start and on every
+  change of the engine's workers, again and again until it went through, or as soon
+  as anything is decided in that turn. It gets "interrupted: executed at most once,
+  result unknown", and the model goes on. The call never runs again, and one that
+  still runs is left alone. By itself the harness does this only in a chat that
+  moved within the last 24 hours; an older one goes on with the next decision or
+  message. Its card goes at once with an `approval-gate` that has
+  `approval::on-call-ended`, else with the turn.
 
 ### Changed
 

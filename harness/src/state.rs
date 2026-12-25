@@ -762,7 +762,10 @@ pub async fn read_changed_turns(
                 .await?
                 .ok()
                 .flatten();
-            view.insert(key, record.as_ref().is_some_and(TurnRecord::awaits_step));
+            let now = AgentMessage::now_ms();
+            let watched =
+                |record: &TurnRecord| record.awaits_step() || record.recovers_by_itself(now);
+            view.insert(key, record.as_ref().is_some_and(watched));
             records.extend(record);
         }
         Ok(records)
