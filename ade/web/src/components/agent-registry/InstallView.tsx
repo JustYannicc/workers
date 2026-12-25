@@ -117,6 +117,7 @@ export function InstallView({
             type="button"
             variant="outline"
             disabled={busy}
+            data-agent-confirm={W.startsUnsigned(name)}
             onClick={() => answer(true)}
           >
             {W.START_ANYWAY}

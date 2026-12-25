@@ -173,6 +173,11 @@ export function AgentPage({
             type="button"
             disabled={busy}
             focusableWhenDisabled
+            data-agent-confirm={W.installs(
+              page.name,
+              page.version,
+              page.program?.address,
+            )}
             onClick={() => void install(page)}
           >
             {opened.now ? 'Update to' : 'Install'} {page.version}

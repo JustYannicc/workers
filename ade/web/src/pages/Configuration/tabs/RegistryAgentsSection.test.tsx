@@ -207,6 +207,9 @@ describe('adding an agent', () => {
     const links = [...document.querySelectorAll('a')].map((a) => a.href)
     expect(links).toEqual(['https://example.com/one'])
     expect(called('install')).toEqual([])
+    expect(find('Install 1.3.0')?.dataset.agentConfirm).toBe(
+      'Installs ONE 1.3.0 from https://example.com/one.tar.gz?v=1',
+    )
 
     await click('Install 1.3.0')
     expect(called('install')).toEqual([{ id: 'one', fingerprint: 'page-1' }])
@@ -356,6 +359,9 @@ describe('an install that runs', () => {
     await render()
     expect(text()).toContain('It waits for your answer.')
     await click('Show the install of ONE')
+    expect(find('Start it anyway')?.dataset.agentConfirm).toBe(
+      'Starts ONE, which nobody has signed',
+    )
     await click('Start it anyway')
     expect(called('answer')).toEqual([
       { id: 'one', fingerprint: 'page-1', start: true },
