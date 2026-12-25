@@ -201,8 +201,9 @@ struct Turn {
     /// The turn was stopped, or its agent exited: a permission request is
     /// answered `cancelled` and a question `cancel`, never shown.
     cancelling: bool,
-    /// The person refused or dismissed a card, and nothing has shown since
-    /// that the turn went on: another answer, a message, a new question.
+    /// The person refused or dismissed a card in this turn. It counts to the
+    /// end of the turn: what came since can be older than the no, and a queue
+    /// held for nothing costs one click.
     said_no: bool,
     /// The "new agent session" notice, written once the turn knows whether
     /// the agent gets the earlier messages.
@@ -1634,7 +1635,6 @@ impl Turn {
                         };
                         // Answered first (the harness waits under its lock); the row before the agent has it, so no reply lands above it.
                         if reply.send(refusal.map_or(Ok(()), Err)).is_ok() && refusal.is_none() {
-                            self.said_no = false;
                             self.write(vec![row]).await;
                             let params = json!({"sessionId": live.acp_session_id, "prompt": prompt});
                             let (id, answer) = rpc.send_fenced("session/prompt", params);
@@ -2096,8 +2096,6 @@ impl Turn {
                 Err(back) => id = back,
             }
         }
-        // A no from before still counts: this request can have waited behind
-        // the card that got it.
         let answer = match &reject {
             Some(reject) => permission::selected(reject),
             None => permission::cancelled(),
@@ -2170,7 +2168,6 @@ impl Turn {
     /// Answers the agent's question `id` `cancel` and says so in the chat,
     /// for the first few of a turn: the person does not see it.
     async fn unshown(&mut self, rpc: &RpcClient, id: Value, n: u32, message: &str) {
-        self.said_no = false;
         let _ = rpc.respond(id, Ok(elicitation::cancel()));
         if self.unshown_questions >= MAX_UNSHOWN_QUESTION_NOTICES {
             tracing::debug!(session_id = %self.req.session_id, turn_id = %self.req.turn_id, n, "a question the card could not show was cancelled");
@@ -2276,7 +2273,7 @@ impl Turn {
                 Some(slip) => return self.ask_again(q, slip).await,
             },
         };
-        self.said_no = said_no;
+        self.said_no |= said_no;
         let delivered = q.rpc.respond(q.id, Ok(outcome)).is_ok();
         self.row.question_id = None;
         self.save().await;

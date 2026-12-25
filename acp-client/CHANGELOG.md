@@ -251,10 +251,10 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 ### Fixed
 
 - **The harness hears who ended a turn it did not stop.** When the agent ends its turn
-  by itself, the report says `stopped_by: "agent"`, so a harness that reads it goes on
-  with the messages that wait. When that follows the person's no to a card, it says
-  `person`, such a harness holds them, and the chat says that the agent ended the turn
-  after the no.
+  as cancelled by itself, the report says `stopped_by: "agent"`, so a harness that reads
+  it goes on with the messages that wait. When the person said no to a card in that turn,
+  it says `person`, such a harness holds them, and the chat says that the agent ended the
+  turn after the no.
 - **An engine URL with a path or a fragment is no longer passed to agents.** It
   may hold a secret, and `iii call` refuses it. As with a user name, a password
   or a query string, agents get no `III_URL` and no note: their `iii` tool then

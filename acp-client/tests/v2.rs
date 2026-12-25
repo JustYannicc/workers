@@ -1267,41 +1267,6 @@ async fn a_steer_mid_turn_reaches_the_agent_and_splits_the_reply_around_it() {
     assert_eq!(completed_reports(&s), 1);
 }
 
-// Prevents: a no from before the person's new message blamed for how the turn ends.
-#[tokio::test]
-async fn a_no_no_longer_counts_after_a_steer() {
-    let request = json!({"jsonrpc": "2.0", "id": "ask", "method": "session/request_permission",
-    "params": {"sessionId": "fake-1", "title": "Run command?",
-        "subject": {"type": "tool_call", "toolCall": {"toolCallId": "c1", "title": "ls", "kind": "execute"}},
-        "options": [
-            {"optionId": "allow_once", "name": "Yes", "kind": "allow_once"},
-            {"optionId": "decline", "name": "No", "kind": "reject_once"},
-        ]}});
-    let steps = json!([{"updates": [msg("before"), request], "steer": {"after": [msg("after")]},
-        "stop_reason": "cancelled"}]);
-    let s = boot(v2_steps(steps), wants_v2(), fast_run()).await;
-    ask_open_echo(&s.host);
-    s.turn("s1", "t1", json!({})).await.unwrap();
-    eventually("the card is written", || async {
-        entry(&s, "e_t1_q_t1_1").is_some()
-    })
-    .await;
-    let no = json!({
-        "session_id": "s1", "turn_id": "t1", "question_id": "q_t1_1",
-        "answers": [{"header": "Permission", "choice": "No"}],
-        "dismissed": false, "_caller_worker_id": "w",
-    });
-    let delivered = s.host.invoke("acp-fake::harness::answer", no).await;
-    assert_eq!(delivered.unwrap(), json!({"delivered": true}));
-    assert_eq!(
-        steer(&s, "t1", says("do this")).await,
-        json!({"accepted": true})
-    );
-    let completed = s.completed("s1", "t1").await;
-    assert_eq!(completed["status"], "cancelled");
-    assert_eq!(completed["stopped_by"], "agent");
-}
-
 #[tokio::test]
 async fn a_steer_that_lands_after_an_idle_ends_the_turn_once_at_the_last_idle() {
     // Codex went idle as the steer left, then took it in: running, answer, idle.

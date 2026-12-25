@@ -125,7 +125,7 @@ pub fn card(params: &Value, name: &str) -> Option<Card> {
             let kind = option["kind"].as_str();
             kind.is_some_and(|kind| kind.starts_with("reject"))
         })
-        .filter_map(|option| option["optionId"].as_str().map(str::to_string))
+        .map(|option| option["optionId"].as_str().unwrap_or_default().to_string())
         .collect();
     // A name cut to fit the label is shown whole under it.
     let options: Vec<Value> = labels
