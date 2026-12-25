@@ -20,6 +20,7 @@ import { NewChatsSection } from './NewChatsSection'
 const mocks = vi.hoisted(() => ({
   models: vi.fn(),
   call: vi.fn(),
+  gate: true,
   set: vi.fn(),
   get: vi.fn(),
 }))
@@ -36,6 +37,10 @@ vi.mock('@/lib/backend/projects', async (importOriginal) => ({
 vi.mock('@/lib/backend', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   getDefaultBackend: () => ({ id: 'real' }),
+}))
+vi.mock('@/lib/conversations-context', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  useConversationsCtxOptional: () => ({ approvalGateAvailable: mocks.gate }),
 }))
 vi.mock('@/lib/iii-client', async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -256,9 +261,11 @@ it('says what the fallback costs, and when it is not taken', async () => {
   expect(host.textContent).not.toContain(perUse)
   // A harness that doesn't go by the chat's level.
   await show({ default: SOL, fallback: astra })
-  expect(host.textContent).toContain(
-    'Only used in chats on Full, because Codex',
-  )
+  expect(host.textContent).toContain('Only used in chats on Full: Codex')
+  mocks.gate = false
+  await show({ default: SOL, fallback: astra })
+  expect(host.textContent).toContain('Not used here: Codex doesn’t follow')
+  mocks.gate = true
   await show({ default: astra, fallback: astra })
   expect(host.textContent).not.toContain('Only used in chats on Full')
   await show({ default: null, fallback: astra })

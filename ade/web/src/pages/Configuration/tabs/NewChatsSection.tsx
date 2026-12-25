@@ -10,6 +10,7 @@ import { useChatSettings } from '@/hooks/use-chat-settings'
 import { useHarnessModels } from '@/hooks/use-harness-models'
 import { getDefaultBackend } from '@/lib/backend'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
+import { useConversationsCtxOptional } from '@/lib/conversations-context'
 import { errText } from '@/lib/errors'
 import {
   DEFAULT_HARNESS_ID,
@@ -129,6 +130,8 @@ function useLevelForPeopleOnly(settings: object | null): boolean {
 function useFallbackHint(
   { default: usual, fallback }: NewChats,
   catalog: HarnessCatalog,
+  /** Without approval-gate no chat has a level, so none is on Full. */
+  hasLevels: boolean,
 ): string | null {
   const harness = fallback?.harness ?? DEFAULT_HARNESS_ID
   const ids = useMemo(() => [harness], [harness])
@@ -167,7 +170,7 @@ function useFallbackHint(
         ? 'Only counts where a default model is set, above or in a project.'
         : null,
       needsFull
-        ? `Only used in chats on Full, because ${entry?.name ?? harness} doesn’t follow iii’s permission levels.`
+        ? `${hasLevels ? 'Only used in chats on Full' : 'Not used here'}: ${entry?.name ?? harness} doesn’t follow a chat’s permission level.`
         : null,
       perUse ? 'Runs on an API key and costs per use.' : null,
     ]
@@ -188,7 +191,11 @@ export function NewChatsSection() {
   const catalog = useHarnessCatalog(caps.harnesses)
   const { settings, newChats, setNewChats } = useChatSettings(real)
   const peopleOnly = useLevelForPeopleOnly(settings)
-  const fallbackHint = useFallbackHint(newChats ?? NOTHING, catalog)
+  const fallbackHint = useFallbackHint(
+    newChats ?? NOTHING,
+    catalog,
+    useConversationsCtxOptional()?.approvalGateAvailable ?? true,
+  )
   if (!newChats) return null
   const save = (key: keyof NewChats) => (next: ModelSelection | null) =>
     setNewChats({ [key]: next })
