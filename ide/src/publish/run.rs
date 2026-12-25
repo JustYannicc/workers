@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use super::act::{self, failed};
 use super::address::clean;
-use super::changes::{Changed, File};
+use super::changes::{Changed, File, some};
 use super::checkout::{Checkout, Of, Place};
 use super::commit::commit;
 use super::forge::{Forge, Found};
@@ -18,6 +18,7 @@ use super::runs::Report;
 use super::settings::Remote;
 use super::sync::{heads, sync};
 use super::texts::{Material, Writer, branch_name, subject};
+use super::unexpected;
 use super::wire::{Allow, Doing, Opened, PublishRequest, PullRequest, Seen, Step, Stop, StopCode};
 use super::workers::Workers;
 use crate::config::ShellConfig;
@@ -92,11 +93,16 @@ impl Job {
         }
         if let (true, Some(message)) = (commits, &words.message) {
             self.report.starts(Doing::Commit).await;
-            let commit = commit(&self.checkout, &place, &files, message).await?;
-            place.head = Some(commit.id.clone());
+            let made = commit(&self.checkout, &place, &files, message).await?;
+            let id = made.commit.id.clone();
             self.report
-                .did(Doing::Commit, |run| run.commit = Some(commit))
+                .did(Doing::Commit, |run| run.commit = Some(made.commit))
                 .await;
+            // Whatever was allowed: these nobody has seen.
+            if !made.unexpected.is_empty() {
+                return Err(self.unexpected(&id, made.unexpected).await);
+            }
+            place.head = Some(id);
         }
         if let (true, Some(push)) = (steps.contains(&Step::Push), &place.push) {
             self.push(&place, push).await?;
@@ -106,6 +112,28 @@ impl Job {
                 .await?;
         }
         Ok(())
+    }
+
+    /// The stop after a commit that has more in it than was chosen.
+    async fn unexpected(&self, commit: &str, files: Vec<String>) -> Box<Stop> {
+        let noted = unexpected::note(&self.checkout, commit, &files).await;
+        let after = match noted {
+            Ok(()) => "Look at them. Then push all the same, or take them out of it.",
+            Err(why) => {
+                tracing::warn!(why = %clean(&why), "files nobody chose couldn't be noted");
+                "Look at them now: this can't be noted here, so nothing will ask again."
+            }
+        };
+        let mut stop = Stop::new(
+            StopCode::UnexpectedFiles,
+            format!(
+                "The commit is made, and nothing was pushed: it has files in it that nobody \
+                 chose, as when a hook adds them: {}. {after}",
+                some(&files)
+            ),
+        );
+        stop.files = files;
+        Box::new(stop)
     }
 
     fn wants(&self, step: Step) -> bool {
@@ -119,6 +147,7 @@ impl Job {
             StopCode::SensitiveFiles => Allow::SensitiveFiles,
             StopCode::NewAddress => Allow::NewAddress,
             StopCode::OthersCommits => Allow::OthersCommits,
+            StopCode::UnexpectedFiles => Allow::UnexpectedFiles,
             _ => return false,
         };
         self.request.allow.contains(&yes)
@@ -310,7 +339,10 @@ impl Job {
             .push_remote(&settings, place.branch.as_deref())
             .await
             .map_err(no_look)?;
-        let now = now.map(|now| now.address()).unwrap_or_default();
+        let Some(now) = now.map(|now| now.address()) else {
+            let said = "There is no remote to push to any more. Nothing was pushed.";
+            return Err(Box::new(Stop::new(StopCode::ChangedMeanwhile, said)));
+        };
         if now != push.address() {
             let mut stop = Stop::new(
                 StopCode::ChangedMeanwhile,

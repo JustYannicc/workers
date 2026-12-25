@@ -1,6 +1,7 @@
 //! The commit: exactly the chosen files, on exactly the commit that was seen,
 //! and the person's index as it was when there is none.
 
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use super::act::{broken, clean, failed};
@@ -10,6 +11,12 @@ use super::git::{HOOKS_TIMEOUT, LOCK_RETRY_MS, git};
 use super::texts::subject;
 use super::trace::Trace;
 use super::wire::{Committed, Stop, StopCode};
+
+pub(super) struct Made {
+    pub commit: Committed,
+    /// Its files that nobody chose.
+    pub unexpected: Vec<String>,
+}
 
 /// Commits exactly `files` as they are now, whatever else is staged.
 ///
@@ -21,7 +28,7 @@ pub(super) async fn commit(
     place: &Place,
     files: &[&File],
     message: &str,
-) -> Result<Committed, Box<Stop>> {
+) -> Result<Made, Box<Stop>> {
     let no_git = broken(StopCode::CommitFailed, place);
     let new: Vec<&[u8]> = files
         .iter()
@@ -49,15 +56,28 @@ pub(super) async fn commit(
     .await;
     if let Err(stop) = made {
         if !new.is_empty() {
-            unstage(checkout, place, new.iter().copied()).await;
+            unstage(checkout, place, &new).await;
         }
         return Err(stop);
     }
     let id = made_commit(checkout, place).await?;
-    settle(checkout, place, &id).await;
-    Ok(Committed {
-        id,
-        subject: subject(message),
+    let held = held(checkout, &id).await.map_err(&no_git)?;
+    let chosen: BTreeSet<&[u8]> = files.iter().map(|file| file.raw.as_slice()).collect();
+    let held: BTreeSet<&[u8]> = names_in(&held).collect();
+    // A hook that formats stages its result for this commit alone, and the next
+    // one would take the formatting back. That goes for a file, too, whose
+    // change a hook took back altogether.
+    let taken: Vec<&[u8]> = held.union(&chosen).copied().collect();
+    unstage(checkout, place, &taken).await;
+    Ok(Made {
+        commit: Committed {
+            id,
+            subject: subject(message),
+        },
+        unexpected: held
+            .difference(&chosen)
+            .map(|name| String::from_utf8_lossy(name).into_owned())
+            .collect(),
     })
 }
 
@@ -82,7 +102,8 @@ async fn try_to_commit(
             .run(trace.on(commit))
             .await
             .map_err(broken(StopCode::CommitFailed, place))?;
-        if output.ok() {
+        // A hook that runs after it can take too long, and the commit is made.
+        if output.ok() || trace.ran("post-commit") {
             return Ok(());
         }
         if let Some(stop) = trace.refused(place, &output, "the commit") {
@@ -140,10 +161,9 @@ async fn made_commit(checkout: &Checkout, place: &Place) -> Result<String, Box<S
     )))
 }
 
-/// Takes what the commit holds as staged. A hook that formats stages its result
-/// for this commit alone, and the next one would take the formatting back.
-async fn settle(checkout: &Checkout, place: &Place, commit: &str) {
-    let held = git(&[
+/// The files a commit changes, as git lists them.
+async fn held(checkout: &Checkout, commit: &str) -> Result<Vec<u8>, String> {
+    let list = git(&[
         "diff-tree",
         "-r",
         "-z",
@@ -151,26 +171,22 @@ async fn settle(checkout: &Checkout, place: &Place, commit: &str) {
         "--no-commit-id",
         "--name-only",
         "--no-renames",
+        "--ignore-submodules=none",
         commit,
     ]);
-    match checkout.git.read(held).await {
-        Ok(held) => {
-            let names = held.stdout.split(|byte| *byte == 0);
-            unstage(checkout, place, names.filter(|name| !name.is_empty())).await;
-        }
-        Err(why) => tracing::warn!(why = %clean(place, &why), "a commit's files can't be listed"),
-    }
+    Ok(checkout.git.read(list).await?.stdout)
+}
+
+fn names_in(list: &[u8]) -> impl Iterator<Item = &[u8]> {
+    list.split(|byte| *byte == 0)
+        .filter(|name| !name.is_empty())
 }
 
 /// Puts `files` in the index as they are in the last commit.
-async fn unstage<'a>(
-    checkout: &Checkout,
-    place: &Place,
-    files: impl Iterator<Item = &'a [u8]> + Clone,
-) {
+async fn unstage(checkout: &Checkout, place: &Place, files: &[&[u8]]) {
     let reset = checkout
         .git
-        .write(|| git(&["reset", "--quiet"]).files(files.clone()))
+        .write(|| git(&["reset", "--quiet"]).files(files.iter().copied()))
         .await;
     let why = match reset {
         Ok(output) if output.ok() => return,

@@ -126,11 +126,12 @@ agents, pair with the `skills` worker.
   commit, push and open a pull request, and what would stop it. Read only.
 - `shell::scm::publish`: do that in one go. Pass `seen` with `branch`, `head`,
   `fingerprint` (its `changes.fingerprint`), `address` (its `remote.address`) and
-  `opens_into` from `shell::scm::next`; the person is asked first. Write `message`, `title` and `body` yourself, since you know why
-  the change was made. It answers `{ id }` at once: follow it with
-  `shell::scm::publish-status`. When it ends with a `stop`, tell the person what
-  it says. `sensitive_files`, `new_address` and `others_commits` are theirs to
-  allow, and `diverged` is never pushed by force: bring both together first.
+  `opens_into` from `shell::scm::next`; the person is asked first. Write
+  `message`, `title` and `body` yourself, since you know why the change was made.
+  It answers `{ id }` at once: follow it with `shell::scm::publish-status`. When
+  it ends with a `stop`, tell the person what it says. `sensitive_files`,
+  `new_address`, `others_commits` and `unexpected_files` are theirs to allow, and
+  `diverged` is never pushed by force: bring both together first.
 - `shell::config-status` *(operator/automation only — not agent-callable)*:
   report the last hot-reload outcome — `last_outcome` (`applied`/`rejected`),
   `last_error`, and `rejected_reloads` (count since boot). A rejected outcome or

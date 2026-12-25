@@ -4,31 +4,44 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::address::Address;
+use super::unexpected::NOTES;
 
 /// git's configuration as it holds in this checkout. It can hold secrets, so
 /// it has no `Debug`.
-pub(super) struct Settings(BTreeMap<String, String>);
+pub(super) struct Settings {
+    all: BTreeMap<String, String>,
+    unexpected: Vec<String>,
+}
 
 impl Settings {
     /// Of a setting given twice the last one counts, as for git.
     pub fn read(list: &str) -> Self {
-        Self(
-            list.split('\0')
-                .filter_map(|entry| entry.split_once('\n'))
+        let entries = || list.split('\0').filter_map(|entry| entry.split_once('\n'));
+        Self {
+            all: entries()
                 .map(|(key, value)| (key.to_string(), value.to_string()))
                 .collect(),
-        )
+            unexpected: entries()
+                .filter(|(key, _)| *key == NOTES)
+                .map(|(_, note)| note.to_string())
+                .collect(),
+        }
+    }
+
+    /// Every note of [`super::unexpected`].
+    pub fn unexpected(&self) -> &[String] {
+        &self.unexpected
     }
 
     pub fn get(&self, key: &str) -> Option<&str> {
-        self.0
+        self.all
             .get(key)
             .map(String::as_str)
             .filter(|value| !value.is_empty())
     }
 
     pub fn remotes(&self) -> BTreeSet<&str> {
-        self.0
+        self.all
             .keys()
             .filter_map(|key| key.strip_prefix("remote.")?.strip_suffix(".url"))
             .collect()
@@ -46,7 +59,7 @@ impl Settings {
     /// What `gh repo set-default` wrote down: the remote it chose, and `base`
     /// or the repository's own name.
     pub fn resolved(&self) -> Option<(&str, &str)> {
-        self.0.iter().find_map(|(key, value)| {
+        self.all.iter().find_map(|(key, value)| {
             let remote = key.strip_prefix("remote.")?.strip_suffix(".gh-resolved")?;
             (!value.is_empty()).then_some((remote, value.as_str()))
         })
@@ -117,9 +130,10 @@ pub(super) fn pushed_to(remote: &str) -> String {
     format!("remote.{remote}.iiipushedto")
 }
 
-/// The setting that says which remote a branch's pull request goes to.
-pub(super) fn base_remote(branch: &str) -> String {
-    format!("branch.{branch}.iiibaseremote")
+/// The setting that says where a branch's pull request goes, as an
+/// [`Address::place`]: a remote can be renamed.
+pub(super) fn base_place(branch: &str) -> String {
+    format!("branch.{branch}.iiibase")
 }
 
 #[cfg(test)]

@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 
 use super::checkout::{Checkout, Place};
 use super::git::{HOOKS_TIMEOUT, Output, git};
-use super::settings::{Remote, base_remote, pushed_to};
+use super::settings::{Remote, base_place, pushed_to};
 use super::trace::Trace;
 use super::wire::{Pushed, Stop, StopCode};
 
@@ -140,7 +140,9 @@ pub(super) async fn branch(
         .write(|| git(&["switch", "--quiet", "--no-track", "--create", name]))
         .await
         .map_err(broken(StopCode::CommitFailed, place))?;
-    if output.ok() {
+    // git ends with what the post-checkout hook ends with, and the branch is made.
+    let is_there = checkout.branch().await.ok().flatten().as_deref() == Some(name);
+    if output.ok() || is_there {
         return Ok(());
     }
     Err(failed(
@@ -263,8 +265,8 @@ async fn note(
     let mut set = Vec::new();
     // First where the pull request goes: from now on the branch follows the
     // push, and nothing else says it.
-    if let Some(base) = &place.base {
-        set.push((base_remote(branch), base.name.clone()));
+    if let Some(base) = place.base_address().and_then(|base| base.place()) {
+        set.push((base_place(branch), base));
     }
     if settings.upstream(branch) != Some(own) {
         // `gh` reads this one too.
@@ -290,7 +292,7 @@ async fn note(
             return Err(output.why());
         }
     }
-    Ok(())
+    place.unexpected.forget(checkout).await
 }
 
 #[cfg(test)]

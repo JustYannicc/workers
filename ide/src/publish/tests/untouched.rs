@@ -68,20 +68,172 @@ async fn what_is_only_staged_stays_staged() {
     assert_eq!(world.index(), before);
 }
 
-/// It formats a file, and writes into another one that nobody chose.
 #[tokio::test]
 async fn a_formatting_hook_leaves_nothing_behind() {
     let world = partly_staged();
     script(
         &world.shop.join(".git/hooks/pre-commit"),
-        "sed s/nine/NINE/ a.txt > a.new && mv a.new a.txt\n\
-         echo 2 >> log.txt\ngit add a.txt log.txt",
+        "sed s/nine/NINE/ a.txt > a.new && mv a.new a.txt && git add a.txt",
     );
     let status = world.run(world.request().await).await;
     assert_eq!(status.state, State::Done, "{status:?}");
     assert_eq!(git(&world.shop, &["status", "--porcelain"]), "");
     let held = git(&world.shop, &["show", "HEAD:a.txt"]);
     assert!(held.contains("one") && held.contains("NINE"), "{held}");
+}
+
+/// The commit is empty then, and what else is staged isn't part of it.
+#[tokio::test]
+async fn a_change_that_a_hook_takes_back_leaves_the_rest_staged() {
+    let world = partly_staged();
+    git(&world.shop, &["add", "new.txt"]);
+    let before = world.index();
+    write(&world.shop, "log.txt", "1  \n");
+    script(
+        &world.shop.join(".git/hooks/pre-commit"),
+        "echo 1 > log.txt; git add log.txt",
+    );
+    let mut req = world.request().await;
+    req.steps = Some(vec![Step::Commit]);
+    req.files = Some(vec!["log.txt".to_string()]);
+    let status = world.run(req).await;
+    assert_eq!(status.state, State::Done, "{status:?}");
+    assert_eq!(git(&world.shop, &["show", "--format=", "--name-only"]), "");
+    assert_eq!(world.index(), before);
+}
+
+/// `git add -A` in a hook takes what the person left out.
+#[tokio::test]
+async fn a_file_nobody_chose_is_not_pushed_without_a_word() {
+    let world = World::new();
+    world.others.github(json!([]));
+    let hook = world.shop.join(".git/hooks/pre-commit");
+    script(&hook, "git add -A");
+    write(&world.shop, "a.txt", "two\n");
+    write(&world.shop, ".env", "TOKEN=hunter2\n");
+    let before = world.head();
+    let mut req = world.request().await;
+    req.files = Some(vec!["a.txt".to_string()]);
+    // A yes from before can't be about a file nobody has seen.
+    req.allow = vec![Allow::UnexpectedFiles];
+    let status = world.run(req).await;
+    assert_eq!(status.state, State::Stopped, "{status:?}");
+    assert_eq!(status.done, [Doing::Check, Doing::Commit]);
+    let stop = stop_of(&status);
+    assert_eq!(stop.code, StopCode::UnexpectedFiles);
+    assert_eq!(stop.files, [".env"]);
+    assert_ne!(world.head(), before);
+    std::fs::remove_file(hook).unwrap();
+
+    // It stays so, also when the commit is written anew or gets another branch.
+    git(
+        &world.shop,
+        &["commit", "--quiet", "--amend", "-m", "again"],
+    );
+    git(&world.shop, &["switch", "--quiet", "-c", "feat/z"]);
+    let next = world.next().await;
+    assert_eq!(next.next, Next::PushOpen);
+    assert_eq!(codes(&next.stops), [StopCode::UnexpectedFiles]);
+    assert_eq!(next.stops[0].files, [".env"]);
+    let status = world.run(world.request().await).await;
+    assert_eq!(stop_of(&status).code, StopCode::UnexpectedFiles);
+    assert_eq!(world.there("acme/shop", "feat/z"), None);
+
+    let mut req = world.request().await;
+    req.allow = vec![Allow::UnexpectedFiles];
+    let status = world.run(req).await;
+    assert_eq!(status.state, State::Done, "{status:?}");
+    let notes = command(&world.shop, &["config", "--get-all", unexpected::NOTES]).output();
+    assert_eq!(notes.unwrap().stdout, b"");
+}
+
+/// Taken out of the commit, there is nothing left to ask.
+#[tokio::test]
+async fn a_file_that_is_taken_out_again_asks_no_more() {
+    let world = World::new();
+    world.others.github(json!([]));
+    let hook = world.shop.join(".git/hooks/pre-commit");
+    script(&hook, "git add -A");
+    write(&world.shop, "a.txt", "two\n");
+    write(&world.shop, ".env", "TOKEN=hunter2\n");
+    let mut req = world.request().await;
+    req.files = Some(vec!["a.txt".to_string()]);
+    world.run(req).await;
+    std::fs::remove_file(hook).unwrap();
+    git(&world.shop, &["rm", "--quiet", "--cached", ".env"]);
+    git(
+        &world.shop,
+        &["commit", "--quiet", "--amend", "-m", "again"],
+    );
+    let next = world.next().await;
+    assert!(
+        next.stops
+            .iter()
+            .all(|stop| stop.code == StopCode::SensitiveFiles)
+    );
+    assert_eq!(next.changes.files, [".env"]);
+}
+
+/// Folders that this checkout leaves out go when a file takes their place, and
+/// git's status doesn't say so.
+#[tokio::test]
+async fn a_folder_nobody_sees_doesnt_go_without_a_word() {
+    let world = World::new();
+    write(&world.shop, "lib/b.txt", "b\n");
+    write(&world.shop, "src/x.txt", "x\n");
+    world.commits("folders");
+    git(&world.shop, &["sparse-checkout", "set", "--cone", "src"]);
+    write(&world.shop, "lib", "a file\n");
+    let next = world.next().await;
+    assert_eq!(next.changes.files, ["lib"]);
+    let status = world.run(world.request().await).await;
+    let stop = stop_of(&status);
+    assert_eq!(stop.code, StopCode::UnexpectedFiles, "{status:?}");
+    assert_eq!(stop.files, ["lib/b.txt"]);
+    assert_eq!(world.there("acme/shop", "feat/x"), None);
+}
+
+/// The hook after the commit takes too long and is ended. The commit is made.
+#[tokio::test]
+async fn a_slow_hook_after_the_commit_changes_nothing() {
+    let world = World::new();
+    script(&world.shop.join(".git/hooks/post-commit"), "exec sleep 60");
+    write(&world.shop, "a.txt", "two\n");
+    let mut req = world.request().await;
+    req.steps = Some(vec![Step::Commit, Step::Push]);
+    let status = world.run(req).await;
+    assert_eq!(status.state, State::Done, "{status:?}");
+    assert_eq!(status.commit.unwrap().id, world.head());
+}
+
+/// git says it failed, and the branch is made.
+#[tokio::test]
+async fn a_hook_that_fails_after_a_switch_changes_nothing() {
+    let world = World::new();
+    script(&world.shop.join(".git/hooks/post-checkout"), "exit 1");
+    write(&world.shop, "a.txt", "two\n");
+    let mut req = world.request().await;
+    req.new_branch = Some("feat/y".to_string());
+    let status = world.run(req).await;
+    assert_eq!(status.state, State::Done, "{status:?}");
+    assert_eq!(world.there("acme/shop", "feat/y"), Some(world.head()));
+}
+
+#[tokio::test]
+async fn a_remote_that_is_gone_by_then_is_named_so() {
+    let world = World::new();
+    script(
+        &world.shop.join(".git/hooks/pre-commit"),
+        "git remote remove origin",
+    );
+    write(&world.shop, "a.txt", "two\n");
+    let status = world.run(world.request().await).await;
+    let stop = stop_of(&status);
+    assert_eq!(stop.code, StopCode::ChangedMeanwhile);
+    assert_eq!(
+        stop.message,
+        "There is no remote to push to any more. Nothing was pushed."
+    );
 }
 
 /// The hook runs once, whatever it prints.

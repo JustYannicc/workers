@@ -31,6 +31,12 @@ impl Trace {
             .unwrap_or_default()
     }
 
+    /// Whether this hook was started.
+    pub fn ran(&self, hook: &str) -> bool {
+        self.read()
+            .contains(&format!(r#""child_class":"hook","hook_name":"{hook}""#))
+    }
+
     pub fn ran_a_hook(&self) -> bool {
         self.read().contains(r#""child_class":"hook""#)
     }

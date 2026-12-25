@@ -119,6 +119,11 @@ impl Address {
         &self.raw
     }
 
+    /// The repository, whatever the protocol: `github.com/acme/shop`.
+    pub fn place(&self) -> Option<String> {
+        Some(format!("{}/{}", self.host.as_ref()?, self.scope.as_ref()?))
+    }
+
     /// Whether both name a repository on the same host.
     pub fn is_beside(&self, other: &Self) -> bool {
         self.host.is_some()
@@ -129,13 +134,15 @@ impl Address {
 
     /// Whether both lead to the same repository, over whichever protocol.
     pub fn is_same_place(&self, other: &Self) -> bool {
-        self.shown == other.shown
-            || (self.is_beside(other)
-                && self
-                    .scope
-                    .iter()
-                    .zip(&other.scope)
-                    .all(|(here, there)| here.eq_ignore_ascii_case(there)))
+        let is_named = |place: String| other.is_at(&place);
+        self.shown == other.shown || self.place().is_some_and(is_named)
+    }
+
+    /// Whether it leads to this [`Address::place`]. The hosts don't tell capital
+    /// letters apart.
+    pub fn is_at(&self, place: &str) -> bool {
+        self.place()
+            .is_some_and(|here| here.eq_ignore_ascii_case(place))
     }
 }
 

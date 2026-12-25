@@ -10,8 +10,8 @@ use super::git::git;
 use super::settings::Remote;
 
 const FETCH_TIMEOUT: Duration = Duration::from_secs(180);
-/// A remote that only one command knows, by its environment.
-const ASKED: &str = "iii-publish";
+/// Stands for an address that git has rewritten already.
+const ASKED: &str = "iii-publish:address";
 
 /// Reads `place` again with what its remotes have now: this branch, the one it
 /// goes into, and which is the default.
@@ -61,11 +61,10 @@ async fn reads_where_it_pushes(checkout: &Checkout, remote: &Remote) -> Result<b
 pub(super) async fn heads(checkout: &Checkout, push: &Remote) -> Result<BTreeSet<String>, String> {
     let mut heads = BTreeSet::new();
     for address in push.addresses() {
-        // Not as an argument, which every user of the machine can read.
+        // git rewrites an address once (`insteadOf`), and the one of a push is
+        // rewritten by now. So this is the one time.
         let ask = git(&["ls-remote", "--heads", "--", ASKED])
-            .env("GIT_CONFIG_COUNT", "1")
-            .env("GIT_CONFIG_KEY_0", format!("remote.{ASKED}.url"))
-            .env("GIT_CONFIG_VALUE_0", address.for_git())
+            .setting(format!("url.{}.insteadOf", address.for_git()), ASKED)
             .timeout(FETCH_TIMEOUT);
         let output = checkout.git.run(ask).await?;
         if !output.ok() {

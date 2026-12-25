@@ -96,6 +96,7 @@ async fn an_agent_says_what_it_saw_and_cannot_say_yes_for_the_person() {
         Allow::SensitiveFiles,
         Allow::NewAddress,
         Allow::OthersCommits,
+        Allow::UnexpectedFiles,
     ] {
         let mut req = good.clone();
         req.allow = vec![Allow::DefaultBranch, yes];

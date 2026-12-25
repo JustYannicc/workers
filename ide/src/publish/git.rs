@@ -6,6 +6,7 @@
 //! stdin and each says that it is a name, so one that starts with `-`, holds a
 //! newline or looks like a pattern is only that.
 
+use std::ffi::OsStr;
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -19,8 +20,8 @@ use crate::exec::host::{build_command, kill_process_group};
 use crate::exec::policy::ExecOverrides;
 
 const READ_TIMEOUT: Duration = Duration::from_secs(60);
-/// Hooks run formatters and whole test suites.
-pub(super) const HOOKS_TIMEOUT: Duration = Duration::from_secs(600);
+/// Hooks run formatters and whole test suites. A test doesn't wait that long.
+pub(super) const HOOKS_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 15 } else { 600 });
 /// How long git may take to put its locks away once it is told to end.
 const END_TIMEOUT: Duration = Duration::from_secs(3);
 /// How long output is still read once git ended: a hook can leave a process
@@ -70,6 +71,8 @@ pub(super) struct Command {
     message: Option<String>,
     stdin: Option<Vec<u8>>,
     env: Vec<(&'static str, String)>,
+    /// One more setting for git, beside those its environment may have.
+    setting: Option<(String, String)>,
     timeout: Duration,
     only_start: bool,
 }
@@ -87,6 +90,7 @@ pub(super) fn git(args: &[&str]) -> Command {
         message: None,
         stdin: None,
         env: Vec::new(),
+        setting: None,
         timeout: READ_TIMEOUT,
         only_start: false,
     }
@@ -100,6 +104,14 @@ pub(super) fn look(args: &[&str]) -> Command {
     command
 }
 
+/// Each name behind `before`, and a NUL after it.
+fn ended<'a>(names: impl IntoIterator<Item = &'a [u8]>, before: &[u8]) -> Vec<u8> {
+    names
+        .into_iter()
+        .flat_map(|name| [before, name, b"\0".as_slice()].concat())
+        .collect()
+}
+
 /// A `git log`. Checking signatures runs a program that the repository's
 /// configuration names, and puts what it says before the commit.
 pub(super) fn log(args: &[&str]) -> Command {
@@ -111,23 +123,16 @@ pub(super) fn log(args: &[&str]) -> Command {
 impl Command {
     /// Names on stdin as they are, for `git update-index -z --stdin`.
     pub fn names<'a>(mut self, names: impl IntoIterator<Item = &'a [u8]>) -> Self {
-        let names: Vec<&[u8]> = names.into_iter().collect();
-        self.stdin = Some([names.join(&0u8), vec![0]].concat());
+        self.stdin = Some(ended(names, b""));
         self
     }
 
     /// Its pathspecs: exactly these files, named from the checkout's top.
     pub fn files<'a>(mut self, files: impl IntoIterator<Item = &'a [u8]>) -> Self {
-        let mut names = Vec::new();
-        for file in files {
-            // Not `--literal-pathspecs`: hooks would inherit it.
-            names.extend_from_slice(b":(top,literal)");
-            names.extend_from_slice(file);
-            names.push(0);
-        }
         self.args
             .extend(["--pathspec-from-file=-", "--pathspec-file-nul"].map(String::from));
-        self.stdin = Some(names);
+        // Not `--literal-pathspecs`: hooks would inherit it.
+        self.stdin = Some(ended(files, b":(top,literal)"));
         self
     }
 
@@ -145,6 +150,11 @@ impl Command {
     pub fn env(mut self, key: &'static str, value: impl AsRef<Path>) -> Self {
         self.env
             .push((key, value.as_ref().to_string_lossy().into_owned()));
+        self
+    }
+
+    pub fn setting(mut self, key: String, value: &str) -> Self {
+        self.setting = Some((key, value.to_string()));
         self
     }
 
@@ -210,6 +220,10 @@ impl Git {
 
     /// Runs a command, whatever it ends with. `Err` only when it couldn't run.
     pub async fn run(&self, command: Command) -> Result<Output, String> {
+        // Without a name, some commands take all files there are.
+        if command.stdin.as_ref().is_some_and(Vec::is_empty) {
+            return Err("no file was named".to_string());
+        }
         let mut argv = vec!["git".to_string()];
         argv.extend(command.args);
         self.cfg.is_command_allowed(&argv)?;
@@ -228,6 +242,12 @@ impl Git {
             ("GIT_CONFIG_NOSYSTEM", "1"),
         ]);
         cmd.envs(command.env);
+        if let Some((key, value)) = command.setting {
+            let count = self.settings_in(&cmd);
+            cmd.env("GIT_CONFIG_COUNT", (count + 1).to_string())
+                .env(format!("GIT_CONFIG_KEY_{count}"), key)
+                .env(format!("GIT_CONFIG_VALUE_{count}"), value);
+        }
         cmd.stdin(if command.stdin.is_some() {
             Stdio::piped()
         } else {
@@ -276,6 +296,21 @@ impl Git {
             stderr: String::from_utf8_lossy(&stderr).into_owned(),
             timed_out,
         })
+    }
+
+    /// How many settings git already gets through the environment, such as the
+    /// sign-in of a container.
+    fn settings_in(&self, cmd: &tokio::process::Command) -> usize {
+        const COUNT: &str = "GIT_CONFIG_COUNT";
+        let given = cmd.as_std().get_envs().find(|(key, _)| *key == COUNT);
+        let count = match given {
+            Some((_, value)) => value.map(OsStr::to_os_string),
+            None if self.cfg.env.inherit => std::env::var_os(COUNT),
+            None => None,
+        };
+        count
+            .and_then(|count| count.to_str()?.parse().ok())
+            .unwrap_or(0)
     }
 
     /// Runs a command that has to end well.

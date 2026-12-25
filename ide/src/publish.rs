@@ -28,6 +28,7 @@ use serde_json::Value;
 
 mod act;
 mod address;
+mod base;
 mod caller;
 mod changes;
 mod checkout;
@@ -44,6 +45,7 @@ mod settings;
 mod sync;
 mod texts;
 mod trace;
+mod unexpected;
 mod wire;
 mod workers;
 
@@ -147,8 +149,9 @@ impl Publisher {
         if by_agent && req.allow.iter().any(|yes| *yes != Allow::DefaultBranch) {
             return Err(ExecError::new(
                 "not_for_agents",
-                "only the person can allow sensitive_files, new_address or others_commits, in \
-                 the console: leave them out of allow and tell the person what it stops at",
+                "only the person can allow sensitive_files, new_address, others_commits or \
+                 unexpected_files, in the console: leave them out of allow and tell the person \
+                 what it stops at",
             ));
         }
         let Some(seen) = req.seen.clone() else {
@@ -407,17 +410,18 @@ pub fn register(iii: &IIIClient, state: &AppState, resolver: ResolverCell) {
             .description(
                 "Commit, push and open a pull request in one go: everything shell::scm::next says \
                  is left, or only `steps`. Pass what it said as `seen` { branch, head, \
-                 fingerprint, address, opens_into }; anything else there by now stops it. Returns { id } at \
-                 once and goes on by itself: observe shell::scm::on-publish-changed or ask \
-                 shell::scm::publish-status. Without message, title and body they are written \
+                 fingerprint, address, opens_into }; anything else there by now stops it. Returns \
+                 { id } at once and goes on by itself: observe shell::scm::on-publish-changed or \
+                 ask shell::scm::publish-status. Without message, title and body they are written \
                  from the changes. new_branch makes a branch from here first (empty: named after \
-                 the changes), never one that the remote has already. It never forces a push and skips no hook. It stops before the \
-                 step it is about, and what is done stays done: default_branch, sensitive_files, \
-                 new_address and others_commits go on when `allow` names them, of which an agent \
-                 can only pass default_branch. One run per checkout: a second call gets the \
-                 running one's id. Errors return { code, message }: seen_missing, \
-                 address_missing, opens_into_missing, not_for_agents, bad_branch_name, branch_exists, \
-                 not_a_repository, S211, S215/S220, S216.",
+                 the changes), never one that the remote has already. It never forces a push and \
+                 skips no hook. It stops before the step it is about, and what is done stays done: \
+                 default_branch, sensitive_files, new_address, others_commits and unexpected_files \
+                 go on when `allow` names them, of which an agent can only pass default_branch. \
+                 One run per checkout: a second call gets the running one's id. Errors return { \
+                 code, message }: seen_missing, address_missing, opens_into_missing, \
+                 not_for_agents, bad_branch_name, branch_exists, not_a_repository, S211, \
+                 S215/S220, S216.",
             ),
         );
     }

@@ -37,6 +37,7 @@ pub enum StopCode {
     SensitiveFiles,
     NewAddress,
     OthersCommits,
+    UnexpectedFiles,
     Diverged,
     Detached,
     NoRemote,
@@ -59,6 +60,7 @@ pub enum Allow {
     SensitiveFiles,
     NewAddress,
     OthersCommits,
+    UnexpectedFiles,
 }
 
 /// Why it stops here.

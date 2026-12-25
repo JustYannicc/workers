@@ -53,6 +53,9 @@ enum Concern {
 enum Hurdle {
     /// Staged to be removed, but still there: it would be added again.
     Kept,
+    /// Only the case of its name is another one, on a disk that doesn't tell
+    /// them apart.
+    Renamed,
     /// It was a file and is a folder, or the other way round.
     Swapped,
 }
@@ -190,26 +193,28 @@ pub(super) fn tangled(files: &[&File], all: &[File]) -> Option<Stop> {
             .map(|one| one.name.clone())
             .collect()
     };
-    let (swapped, kept) = (named(Hurdle::Swapped), named(Hurdle::Kept));
     let mut said = Vec::new();
-    if !swapped.is_empty() {
-        said.push(format!(
-            "A file and a folder took each other's place: {}.",
-            some(&swapped)
-        ));
-    }
-    if !kept.is_empty() {
-        said.push(format!(
-            "Staged to be removed, but still there: {}.",
-            some(&kept)
-        ));
+    let mut names = Vec::new();
+    for (hurdle, what) in [
+        (
+            Hurdle::Swapped,
+            "A file and a folder took each other's place",
+        ),
+        (Hurdle::Kept, "Staged to be removed, but still there"),
+        (Hurdle::Renamed, "Renamed only in upper and lower case"),
+    ] {
+        let these = named(hurdle);
+        if !these.is_empty() {
+            said.push(format!("{what}: {}.", some(&these)));
+            names.extend(these);
+        }
     }
     if said.is_empty() {
         return None;
     }
     said.push("Commit that by hand first.".to_string());
     let mut stop = Stop::new(StopCode::CommitFailed, said.join(" "));
-    stop.files = [swapped, kept].concat();
+    stop.files = names;
     Some(stop)
 }
 
@@ -284,6 +289,11 @@ fn examined(top: &Path, mut files: Vec<File>) -> (Vec<File>, String, u64) {
         .flat_map(|file| folders_of(&file.raw))
         .map(<[u8]>::to_vec)
         .collect();
+    let there: HashSet<String> = files
+        .iter()
+        .filter(|file| file.how != How::Removed)
+        .map(|file| file.name.to_lowercase())
+        .collect();
     for file in &mut files {
         put(&mut hash, &file.raw);
         let path = top.join(os_name(&file.raw));
@@ -292,7 +302,11 @@ fn examined(top: &Path, mut files: Vec<File>) -> (Vec<File>, String, u64) {
             continue;
         };
         if file.how == How::Removed {
-            file.hurdle = Some(Hurdle::Kept);
+            file.hurdle = Some(if there.contains(&file.name.to_lowercase()) {
+                Hurdle::Renamed
+            } else {
+                Hurdle::Kept
+            });
         }
         if file.is_new() && folders.contains(&file.raw) {
             file.hurdle = Some(Hurdle::Swapped);
@@ -439,6 +453,25 @@ mod tests {
         let twice = b"1 D. N... 100644 000000 000000 aa bb kept\0? kept\0";
         let files = listed(twice);
         assert!(files.len() == 1 && files[0].how == How::Removed);
+    }
+
+    #[test]
+    fn a_rename_in_case_alone_is_called_one() {
+        let top = tempfile::tempdir().unwrap();
+        for name in ["Foo", "foo", "kept"] {
+            std::fs::write(top.path().join(name), "x").unwrap();
+        }
+        let status = b"1 D. N... 100644 000000 000000 aa bb Foo\0\
+            1 A. N... 000000 100644 100644 aa bb foo\0\
+            1 D. N... 100644 000000 000000 aa bb kept\0";
+        let (files, _, _) = examined(top.path(), listed(status));
+        let stop = tangled(&files.iter().collect::<Vec<_>>(), &files).unwrap();
+        assert_eq!(
+            stop.message,
+            "Staged to be removed, but still there: kept. \
+             Renamed only in upper and lower case: Foo. Commit that by hand first."
+        );
+        assert_eq!(stop.files, ["kept", "Foo"]);
     }
 
     #[test]

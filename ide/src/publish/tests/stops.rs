@@ -168,6 +168,7 @@ async fn a_branch_that_moved_apart_is_never_forced() {
         Allow::SensitiveFiles,
         Allow::NewAddress,
         Allow::OthersCommits,
+        Allow::UnexpectedFiles,
     ];
     let stop = stops_at(&world, req, StopCode::Diverged).await;
     assert_eq!(stop.message, "feat/x on origin has 1 commit to pull first.");

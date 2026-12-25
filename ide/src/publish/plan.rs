@@ -244,6 +244,18 @@ impl Situation {
             stop.people = place.others.clone();
             stops.push(stop);
         }
+        let unexpected = &place.unexpected.files;
+        if !unexpected.is_empty() {
+            let mut stop = Stop::new(
+                StopCode::UnexpectedFiles,
+                format!(
+                    "What would be pushed has files in it that nobody chose: {}.",
+                    super::changes::some(unexpected)
+                ),
+            );
+            stop.files = unexpected.clone();
+            stops.push(stop);
+        }
     }
 }
 

@@ -426,6 +426,7 @@ went wrong.
 | `sensitive_files` | A file to commit looks like a secret, by its name or by the first line of a private key, or is over 10 MB. | yes |
 | `new_address` | This worker didn't push from this clone to that address the last time. So it asks once in every clone, and again when the address changes. | yes |
 | `others_commits` | The remote's branch has commits by somebody else, which the push would sit on. | yes |
+| `unexpected_files` | A commit that would be pushed has files in it that nobody chose, or removes some: a hook ran `git add`, for example. The run that made the commit stops right after it, whatever `allow` says, and every later push stops until somebody says yes or the files are out of it. | yes |
 | `diverged` | The remote's branch has commits that aren't here. | never |
 | `branch_exists` | The new branch's name is taken here or on the remote, or the remote has a branch of this name that this clone doesn't know. | no |
 | `changed_meanwhile` | It isn't what was `seen` any more. | no |
@@ -437,17 +438,20 @@ went wrong.
 - **Nothing is ever pushed by force**, and no hook is skipped.
 - **What is staged stays staged** until there is a commit: a refused one leaves
   the index as it was. The commit has the chosen files as they are in the
-  folder, whatever of them was staged, and nothing else.
+  folder, whatever of them was staged. A hook can change that and add others:
+  then nothing is pushed (`unexpected_files`).
 - A push goes to the branch's own name on its push remote, and the branch
   follows it there from then on. A branch that followed another one, such as
   `origin/develop`, isn't pushed into that: it is where the pull request goes.
   That is kept as `branch.<name>.gh-merge-base`, the setting `gh` uses too.
 - **Forks** have to be set up as remotes: the push goes to the fork, the pull
-  request to the original. Which remote that is, in this order: the one noted
-  when the branch was pushed (`branch.<name>.iiiBaseRemote`), the one that
-  `gh repo set-default` chose, and the one the branch follows. A branch that
-  follows the remote it is pushed to has its pull request there. Only when none
-  of them says anything, a remote called `upstream` is taken.
+  request to the original. Which remote that is, in this order: the one that
+  leads where the branch's pull request went when it was pushed (noted as
+  `branch.<name>.iiiBase`, so it can be renamed), the one that
+  `gh repo set-default` chose, the one the branch follows if it isn't pushed
+  there, and one called `upstream` with another repository on the same host.
+  Else the pull request stays where the branch is pushed. `opens_into` says
+  which it is.
 - **Pull requests** go through the `github` worker or, with an account of that
   GitLab connected, the `gitlab` worker. An open one of the branch is the answer
   (`open: "existing"`) instead of a second one. Without such a worker, and for a
@@ -461,8 +465,8 @@ went wrong.
   are kept in memory, the last of each checkout, for a day. **A restart of the
   worker loses them** (`no_such_run`), and `next` says what is left.
 - An agent may call `next` and `publish-status`. `publish` has to be approved,
-  and takes only `default_branch` in `allow`: the other three are the person's to
-  say (`not_for_agents`). A chat that may only work in one folder can only
+  and takes only `default_branch` in `allow`: the others are the person's to say
+  (`not_for_agents`). A chat that may only work in one folder can only
   publish a checkout that lies in it as a whole. That is true for calls that the
   harness makes for a chat. A call from a shell, such as `iii call`, says nothing
   about an agent and counts as the person's.

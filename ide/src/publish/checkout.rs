@@ -6,8 +6,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use super::address::Address;
+use super::base::base_of;
 use super::git::{Git, git, log, look};
-use super::settings::{Remote, Settings, base_remote, pushed_to};
+use super::settings::{Remote, Settings, pushed_to};
+use super::unexpected::Unexpected;
 use super::wire::OpensInto;
 use crate::config::ShellConfig;
 use crate::exec::error::ExecError;
@@ -132,25 +134,27 @@ impl Checkout {
 
     /// A remote by where it is read from: one that nobody may push to often has
     /// no push address that means anything.
-    async fn source(&self, name: &str) -> Result<Remote, String> {
+    pub async fn source(&self, name: &str) -> Result<Remote, String> {
         let address = self.git.read(git(&["remote", "get-url", "--", name]));
         let address = Address::read(&address.await?.line());
         Ok(Remote::new(name, vec![address]))
     }
 
-    /// The remote that `gh repo set-default` chose.
-    async fn resolved(&self, settings: &Settings) -> Result<Option<String>, String> {
-        let Some((remote, chosen)) = settings.resolved() else {
-            return Ok(None);
-        };
-        if chosen == "base" {
-            return Ok(Some(remote.to_string()));
+    /// The remote whose address passes `is_it`. The push remote goes first, since
+    /// two can lead to one place.
+    pub async fn find(
+        &self,
+        settings: &Settings,
+        push: &Remote,
+        is_it: impl Fn(&Address) -> bool,
+    ) -> Result<Option<Remote>, String> {
+        if push.first().is_some_and(&is_it) {
+            return Ok(Some(push.clone()));
         }
         for name in settings.remotes() {
             let source = self.source(name).await?;
-            let scope = source.first().and_then(|address| address.scope.as_deref());
-            if scope.is_some_and(|scope| scope.eq_ignore_ascii_case(chosen)) {
-                return Ok(Some(name.to_string()));
+            if source.first().is_some_and(&is_it) {
+                return Ok(Some(source));
             }
         }
         Ok(None)
@@ -228,23 +232,32 @@ pub(super) struct Place {
     pub new_address: bool,
     /// Who else has commits in the remote's branch.
     pub others: Vec<String>,
+    /// What nobody chose in the commits that a push would bring.
+    pub unexpected: Unexpected,
 }
 
 impl Place {
     pub async fn read(checkout: &Checkout, of: Of) -> Result<Self, String> {
-        let mut place = Self::aim(checkout, of).await?;
-        if place.push.is_some() {
+        let settings = checkout.settings().await?;
+        let mut place = Self::aim_with(checkout, &settings, of).await?;
+        if let Some(push) = place.push.as_ref().map(|push| push.name.clone()) {
             place.read_commits(checkout).await?;
+            if let Some(head) = &place.head {
+                place.unexpected = Unexpected::read(checkout, &settings, head, &push).await?;
+            }
         }
         Ok(place)
     }
 
     /// Only where it goes, without looking at its commits.
     pub async fn aim(checkout: &Checkout, of: Of) -> Result<Self, String> {
-        let settings = checkout.settings().await?;
+        Self::aim_with(checkout, &checkout.settings().await?, of).await
+    }
+
+    async fn aim_with(checkout: &Checkout, settings: &Settings, of: Of) -> Result<Self, String> {
         let here = checkout.branch().await?;
         let branch = here.clone().filter(|_| of != Of::New);
-        let push = checkout.push_remote(&settings, branch.as_deref()).await?;
+        let push = checkout.push_remote(settings, branch.as_deref()).await?;
         // git's own notes say that something was pushed, but not where to.
         let new_address = push.as_ref().is_some_and(|push| {
             settings.get(&pushed_to(&push.name)) != Some(push.address().as_str())
@@ -266,11 +279,12 @@ impl Place {
             own: 0,
             new_address,
             others: Vec::new(),
+            unexpected: Unexpected::default(),
         };
         if let Some(push) = place.push.clone() {
             // A new branch goes where the one it is made from would.
-            let base = base_of(checkout, &settings, &push, here.as_deref()).await?;
-            place.read_base(checkout, &settings, &push, base).await?;
+            let base = base_of(checkout, settings, &push, here.as_deref()).await?;
+            place.read_base(checkout, settings, &push, base).await?;
         }
         Ok(place)
     }
@@ -382,43 +396,6 @@ impl Place {
             branch: self.base_branch.clone(),
         })
     }
-}
-
-/// The remote a pull request goes to. In this order: what was noted when the
-/// branch was pushed, what `gh repo set-default` chose, and the remote the
-/// branch follows. Only when nothing says anything, one called `upstream`.
-async fn base_of(
-    checkout: &Checkout,
-    settings: &Settings,
-    push: &Remote,
-    from: Option<&str>,
-) -> Result<Remote, String> {
-    let noted = from.and_then(|branch| settings.get(&base_remote(branch)));
-    let resolved = checkout.resolved(settings).await?;
-    let follows = from.and_then(|branch| settings.upstream(branch));
-    let by_name = match follows {
-        Some((remote, _)) => remote,
-        None => "upstream",
-    };
-    for name in [noted, resolved.as_deref(), Some(by_name)]
-        .into_iter()
-        .flatten()
-    {
-        if name == push.name {
-            break;
-        }
-        if !settings.remotes().contains(name) {
-            continue;
-        }
-        let other = checkout.source(name).await?;
-        // A pull request stays on its host.
-        if let (Some(there), Some(here)) = (other.first(), push.first())
-            && there.is_beside(here)
-        {
-            return Ok(other);
-        }
-    }
-    Ok(push.clone())
 }
 
 /// The names of those who wrote commits in `remote_head` and aren't the person

@@ -233,6 +233,8 @@ async fn a_fork_remembers_its_original() {
     let follows = git(shop, &["rev-parse", "--abbrev-ref", "@{upstream}"]);
     assert_eq!(follows, "origin/feat/x");
 
+    // By any name it gets later.
+    git(shop, &["remote", "rename", "acme", "up"]);
     let next = world.next().await;
     assert_eq!(next.next, Next::Open);
     assert_eq!(next.opens_into.unwrap().scope.as_deref(), Some("acme/shop"));
@@ -240,11 +242,16 @@ async fn a_fork_remembers_its_original() {
     let opened = &world.others.asked("github::pr::create")[0];
     assert_eq!(opened["repo"], "acme/shop");
     assert_eq!(opened["head"], "mona:feat/x");
+
+    // Without any remote that leads there, the fork is all there is.
+    git(shop, &["remote", "remove", "up"]);
+    let next = world.next().await;
+    assert_eq!(next.opens_into.unwrap().scope.as_deref(), Some("mona/shop"));
 }
 
-/// Who works in a repository of their own isn't sent to the one it came from.
+/// Also when the branch follows the fork, as after `git clone <fork>`.
 #[tokio::test]
-async fn the_branch_and_gh_say_where_a_pull_request_goes() {
+async fn an_original_called_upstream_counts_until_gh_says_otherwise() {
     let world = World::new();
     world.others.github(json!([]));
     world.bare("first/shop");
@@ -255,15 +262,19 @@ async fn the_branch_and_gh_say_where_a_pull_request_goes() {
     git(shop, &["remote", "set-head", "upstream", "main"]);
     write(shop, "a.txt", "two\n");
     let goes_to = |next: NextResponse| next.opens_into.unwrap().scope.unwrap();
-    // Nothing says anything but the name.
     assert_eq!(goes_to(world.next().await), "first/shop");
     git(shop, &["branch", "--quiet", "-u", "origin/main"]);
-    assert_eq!(goes_to(world.next().await), "acme/shop");
+    assert_eq!(goes_to(world.next().await), "first/shop");
     let seen = world.request().await;
-    for chosen in ["base", "first/shop"] {
-        git(shop, &["config", "remote.upstream.gh-resolved", chosen]);
-        assert_eq!(goes_to(world.next().await), "first/shop", "{chosen}");
-    }
+
+    git(
+        shop,
+        &["config", "remote.upstream.gh-resolved", "acme/shop"],
+    );
+    assert_eq!(goes_to(world.next().await), "acme/shop");
+    git(shop, &["config", "--unset", "remote.upstream.gh-resolved"]);
+    git(shop, &["config", "remote.origin.gh-resolved", "base"]);
+    assert_eq!(goes_to(world.next().await), "acme/shop");
 
     // The person saw another one.
     let before = world.head();
@@ -272,7 +283,36 @@ async fn the_branch_and_gh_say_where_a_pull_request_goes() {
     assert_eq!(stop.code, StopCode::ChangedMeanwhile);
     assert_eq!(
         stop.message,
-        "A pull request would go into main of first/shop now. Nothing was done."
+        "A pull request would go into main of acme/shop now. Nothing was done."
     );
     assert_eq!(world.head(), before);
+
+    // The same repository by another name is no original.
+    git(shop, &["config", "--unset", "remote.origin.gh-resolved"]);
+    let same = "https://github.com/acme/shop";
+    git(shop, &["remote", "set-url", "upstream", same]);
+    assert_eq!(goes_to(world.next().await), "acme/shop");
+}
+
+/// git writes the push's address anew, and would do it a second time when it is
+/// asked what is there.
+#[tokio::test]
+async fn the_remote_is_asked_where_the_push_goes() {
+    let world = World::new();
+    let shop = &world.shop;
+    let fetched = "http://127.0.0.1:1/acme/shop.git";
+    git(shop, &["remote", "set-url", "origin", fetched]);
+    for (key, value) in [
+        ("url.git@github.com:.pushInsteadOf", "http://127.0.0.1:1/"),
+        ("url.http://127.0.0.1:2/.insteadOf", "git@github.com:"),
+    ] {
+        git(shop, &["config", key, value]);
+    }
+    world.pushed_before("origin");
+    write(shop, "a.txt", "two\n");
+    let mut req = world.request().await;
+    req.steps = Some(vec![Step::Commit, Step::Push]);
+    let status = world.run(req).await;
+    assert_eq!(status.state, State::Done, "{status:?}");
+    assert_eq!(world.there("acme/shop", "feat/x"), Some(world.head()));
 }
