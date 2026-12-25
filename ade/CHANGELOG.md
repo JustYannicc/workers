@@ -9,7 +9,9 @@
   Context pane. It leads into each and back, and is there only while it has something to list. A
   button of its own is left for the memory while a bank is set, and for the agent while a new chat
   has more than one to choose from or the chat runs another than the default. What can't be changed
-  while the agent works is off there and says why. The palette opens it as "Chat options". On a
+  while the agent works is off there and says why. A worker's control that says it is at its default,
+  such as the decision model's, is listed there too, and comes back beside the model once that
+  changes, or when something is wrong with it. The palette opens it as "Chat options". On a
   phone the "+" sheet is this menu. This is for Settings › Chat › "Rich text composer" only.
 - **The permissions are in sight on a phone too.** They stood only inside the "+" sheet. An icon
   beside the "+" now shows the mode, and a tap opens the choice. Each mode has an icon of its own,
