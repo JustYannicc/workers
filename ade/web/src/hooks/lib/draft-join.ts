@@ -28,6 +28,11 @@ export interface UnsavedDraft {
   bases?: SavedDraft[]
   /** In the session already, unless somebody saved over it since. */
   saved?: true
+  /**
+   * The whole draft as that window shows it, what nobody touched included:
+   * all there is to go by when the session can't be read.
+   */
+  seen?: Draft
 }
 
 export interface Draft {
@@ -82,6 +87,27 @@ export function joinDrafts(
     ({ attachmentId }) => !kept.has(attachmentId) && !gone.has(attachmentId),
   )
   return { text, files: [...others, ...mine.files] }
+}
+
+/** The whole draft as `written` leaves it, as far as it says. */
+export const wholeOf = (written: UnsavedDraft): Draft =>
+  written.seen ?? { text: written.text ?? '', files: written.files ?? [] }
+
+/** What two windows wrote as one, before the session had a say. */
+export function mergeWritten(
+  one: UnsavedDraft | null,
+  other: UnsavedDraft | null,
+): UnsavedDraft | null {
+  if (!one || !other) return one ?? other
+  const seen = joinDrafts(wholeOf(one), other)
+  const has = (part: 'text' | 'files') =>
+    one[part] !== undefined || other[part] !== undefined
+  return {
+    ...(has('text') ? { text: seen.text } : {}),
+    ...(has('files') ? { files: seen.files } : {}),
+    bases: [...(one.bases ?? []), ...(other.bases ?? [])],
+    seen,
+  }
 }
 
 /**

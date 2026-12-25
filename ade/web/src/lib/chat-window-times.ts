@@ -16,11 +16,11 @@ export const LIST_CHECK_MS = 50
 export const ANSWER_MS = 2_000
 /**
  * One that answered has as long as everything it may wait for: taking a draft
- * over itself (sends, files, a running save, then a read, a save, its list),
+ * over itself (sends, files, a running save, then two reads, a save, its list),
  * and giving it back (sends, files, a running save, then its own save).
  */
 export const GIVING_BACK_MS =
-  6 * SEND_WAIT_MS + 3 * DRAFT_CALL_MS + LIST_WAIT_MS + 5_000
+  6 * SEND_WAIT_MS + 4 * DRAFT_CALL_MS + LIST_WAIT_MS + 5_000
 
 /** A window only hinted at that says nothing for so long is not there. */
 export const HINT_MS = 1_000

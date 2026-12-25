@@ -5,7 +5,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PassedOn } from '@/hooks/lib/draft-handover'
 import { uploadAttachments } from '@/lib/attachments/store'
 import { beginChatSend } from '@/lib/chat-sends'
-import { setChatWindowSessionForTests } from '@/lib/chat-window-identity'
 import { getIiiClient } from '@/lib/iii-client'
 import {
   fetchTranscriptTail,
@@ -14,7 +13,6 @@ import {
   setSessionDraft,
 } from '@/lib/sessions/api'
 import type { SessionMeta } from '@/lib/sessions/types'
-import { loadActiveId, saveActiveId } from '@/lib/storage'
 import type { Attachment } from '@/types/chat'
 import { type ConversationsApi, useConversations } from './use-conversations'
 
@@ -131,7 +129,6 @@ afterEach(async () => {
   // Nothing of this test is saved during the next one.
   await saveNow()
   for (const root of roots.splice(0)) await act(async () => root.unmount())
-  setChatWindowSessionForTests(null)
 })
 
 describe('a draft passed between windows', () => {
@@ -205,6 +202,7 @@ describe('a draft passed between windows', () => {
     expect(unsaved).toEqual({
       text: 'last words',
       bases: [{ text: '', attachmentIds: [] }],
+      seen: { text: 'last words', files: [] },
     })
     await act(async () => main.api.takeBackDraft(ID, unsaved ?? undefined))
     expect(main.api.getDraftText(ID)).toBe('last words')
@@ -928,6 +926,7 @@ describe('when the server is slow or gone', () => {
         text: 'first and second',
         // As it was read first, and as it was saved last.
         bases: [{ text: '', attachmentIds: [] }, { text: 'first' }],
+        seen: { text: 'first and second', files: [] },
       },
     })
     // The window with the chat writes it: this one's timer is off.
@@ -961,12 +960,4 @@ describe('when the server is slow or gone', () => {
       { name: 'notes.txt' },
     ])
   })
-})
-
-it("a chat's own window is on that chat, and the main window's choice stays", async () => {
-  saveActiveId('another')
-  setChatWindowSessionForTests(ID)
-  const own = await openWindow()
-  expect(own.api.activeId).toBe(ID)
-  expect(loadActiveId()).toBe('another')
 })

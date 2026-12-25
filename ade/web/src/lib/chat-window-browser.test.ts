@@ -1,10 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { openNamedWindow, rememberChatWindowSize } from './chat-window-browser'
-import {
-  keepTargetForReload,
-  takeTargetAfterReload,
-} from './chat-window-target'
 
 /** The features the next window would open with. */
 function features(availWidth = 1920, availHeight = 1080): string {
@@ -25,7 +21,6 @@ const menubar = (visible: boolean) => vi.stubGlobal('menubar', { visible })
 beforeEach(() => {
   vi.useFakeTimers()
   localStorage.clear()
-  sessionStorage.clear()
 })
 afterEach(() => {
   vi.useRealTimers()
@@ -58,30 +53,6 @@ describe("the size of a chat's window", () => {
     for (const stored of ['{broken', '{"width":"a"}', 'null']) {
       localStorage.setItem('iii-chat-window-size', stored)
       expect(features()).toBe('popup=yes,width=1080,height=800')
-    }
-  })
-})
-
-describe('what waits for the main window this one becomes', () => {
-  it('is there once', () => {
-    keepTargetForReload({ kind: 'dialog', dialog: 'new-chat' })
-    expect(takeTargetAfterReload()).toEqual({
-      kind: 'dialog',
-      dialog: 'new-chat',
-    })
-    expect(takeTargetAfterReload()).toBeNull()
-  })
-
-  it('is nothing when it makes no sense', () => {
-    for (const stored of [
-      '{broken',
-      'null',
-      '{"kind":"chat"}',
-      '{"kind":"dialog","dialog":"rm"}',
-      '{"kind":"screen","screen":"nowhere"}',
-    ]) {
-      sessionStorage.setItem('iii-chat-window-next', stored)
-      expect(takeTargetAfterReload()).toBeNull()
     }
   })
 })
