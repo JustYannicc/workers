@@ -15,6 +15,7 @@
  */
 
 import { cloudSocketUrl } from './cloud'
+import { engineSwitcherOn } from './engine-switcher'
 
 /** The engine behind this ADE worker's `/ws`. */
 export const HOME_ENGINE_ID = 'home'
@@ -167,6 +168,7 @@ export function getHomeEngineAddress(): string | undefined {
 }
 
 export function loadSavedEngines(): SavedEngine[] {
+  if (!engineSwitcherOn()) return []
   const raw = read(store(), LIST_KEY)
   if (!raw) return []
   try {
@@ -203,6 +205,7 @@ function saveList(list: SavedEngine[]): void {
 }
 
 export function upsertSavedEngine(engine: SavedEngine): void {
+  if (!engineSwitcherOn()) return
   const list = loadSavedEngines()
   const at = list.findIndex((e) => e.id === engine.id)
   if (at === -1) list.push(engine)
@@ -229,6 +232,8 @@ export function newEngineId(): string {
 
 /** The id this tab is on: its own choice, else the browser's, else home. */
 export function activeEngineId(): string {
+  // Our build has one engine: it boots there whatever was stored or poked.
+  if (!engineSwitcherOn()) return HOME_ENGINE_ID
   const id = read(tabStore(), TAB_ACTIVE_KEY) ?? read(store(), ACTIVE_KEY)
   if (!id || id === HOME_ENGINE_ID) return HOME_ENGINE_ID
   // A removed engine falls back to home rather than to a dead address.
@@ -248,6 +253,7 @@ export function activeSavedEngine(): SavedEngine | undefined {
  * land on the old engine, so the caller must not report a switch.
  */
 export function setActiveEngine(id: string): boolean {
+  if (!engineSwitcherOn()) return false
   const tab = write(tabStore(), TAB_ACTIVE_KEY, id)
   // New tabs following along is a nicety; this tab's choice is the switch.
   write(store(), ACTIVE_KEY, id)

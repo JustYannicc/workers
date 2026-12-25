@@ -30,6 +30,7 @@ import {
   loadSavedEngines,
   subscribeEngines,
 } from '@/lib/engines'
+import { engineSwitcherOn } from '@/lib/engine-switcher'
 import { cn } from '@/lib/utils'
 
 /** One glyph per kind: this machine, an iii cloud engine, any other host. */
@@ -199,18 +200,20 @@ export function EngineList({
           {shown ? 'Hide addresses' : 'Show addresses'}
         </Pressable>
       ) : null}
-      <Pressable
-        data-engine-add
-        onClick={onAdd}
-        className={cn(
-          navRowVariants({ size: 'auto' }),
-          'mt-1 gap-2.5',
-          touch ? 'min-h-11' : 'min-h-9',
-        )}
-      >
-        <Plus className="size-4" aria-hidden />
-        Add engine
-      </Pressable>
+      {engineSwitcherOn() ? (
+        <Pressable
+          data-engine-add
+          onClick={onAdd}
+          className={cn(
+            navRowVariants({ size: 'auto' }),
+            'mt-1 gap-2.5',
+            touch ? 'min-h-11' : 'min-h-9',
+          )}
+        >
+          <Plus className="size-4" aria-hidden />
+          Add engine
+        </Pressable>
+      ) : null}
     </div>
   )
 }
