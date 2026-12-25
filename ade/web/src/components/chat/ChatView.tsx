@@ -1494,6 +1494,7 @@ export function ChatView({
     held: heldQueue.held.size,
     revision: conversation.updatedAt,
     resumeState: backend.resumeState,
+    onResumeChanged: backend.onResumeChanged,
     resumeTurn: backend.resumeTurn,
     picked: useMemo(
       () =>
