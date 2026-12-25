@@ -467,7 +467,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
           commands={host.commands}
           search={files.search}
         />
-        <SkillPhraseCard editor={editor} />
+        <SkillPhraseCard editor={editor} openFile={openFile} />
         <StashStatus stash={stash} />
         {stash.open ? (
           <StashList

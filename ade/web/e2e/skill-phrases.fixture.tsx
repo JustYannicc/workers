@@ -59,6 +59,7 @@ function Page() {
           onModelChange={nothing}
           onThinkingLevelChange={nothing}
           onPermissionModeChange={nothing}
+          onOpenFileMention={nothing}
           onSubmit={setSent}
         />
       </main>
