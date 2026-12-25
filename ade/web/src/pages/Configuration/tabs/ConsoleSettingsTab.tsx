@@ -77,6 +77,7 @@ import {
 import { GENERAL_ANCHOR } from '../lib/general-settings-index'
 import { DateTimeRows } from './DateTimeRows'
 import { HarnessesSection } from './HarnessesSection'
+import { NextPromptRow } from './NextPromptRow'
 import { SkipPermissionsRow } from './SkipPermissionsRow'
 
 // Provider credentials + settings live in the llm-router configuration entry.
@@ -476,6 +477,7 @@ export function ConsoleSettingsTab({
           {/* Beside the accounts: Claude Code's other setting
               (claude-code-skip-permissions §5). */}
           <SkipPermissionsRow />
+          <NextPromptRow />
           {chatCaps.autocompact && chatCaps.chatSettings ? (
             <SettingsRow
               id={GENERAL_ANCHOR.autocompact}

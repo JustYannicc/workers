@@ -6,7 +6,6 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { AgentEntry } from '@/lib/backend/directory-prompts'
-import { ALL_HARNESS_CAPABILITIES } from '@/lib/harnesses'
 import type { AgentProfileSnapshot } from '@/types/chat'
 import { AgentProfilePicker } from '../../AgentProfilePicker'
 import { DEFAULT_SYSTEM_PROMPT_STATE } from '../../system-prompt-selection'
@@ -185,6 +184,7 @@ it('shows nothing else while everything is at its default', async () => {
     'Judge',
     'approval mode',
     'Dictate',
+    'Lock sending',
     'send message',
   ])
   // A worker's control holds state: it is on the page once.
@@ -310,7 +310,7 @@ describe('each entry leads to its choice and back', () => {
     await render(everything)
     await openMenu()
     const menu = names()
-    expect(menu).toHaveLength(5)
+    expect(menu).toHaveLength(4)
     await act(async () => root.unmount())
     document.body.innerHTML = ''
     root = createRoot(document.body.appendChild(document.createElement('div')))
@@ -318,7 +318,12 @@ describe('each entry leads to its choice and back', () => {
     await render(everything)
     expect(button('Chat options')).toBeNull()
     await click(button('attach files, model and settings'))
-    expect(names()).toEqual(['Attach files', ...menu])
+    // The two that have a button beside the menu on a desktop come first.
+    expect(names()).toEqual([
+      'Attach files',
+      expect.stringMatching(/^Model/),
+      ...menu,
+    ])
   })
 })
 
@@ -352,17 +357,6 @@ it('a choice that goes away leaves the list, not an empty page', async () => {
   await render({ showMemoryBank: false })
   expect(row('Permissions')).toBeDefined()
   expect(row('Memory')).toBeUndefined()
-})
-
-it('lists no model in a chat whose harness takes none', async () => {
-  await render({
-    harnessControls: { ...ALL_HARNESS_CAPABILITIES, model: false },
-  })
-  await openMenu()
-  expect(rows().map((entry) => entry.textContent)).toEqual([
-    'Permissionsmanual',
-    'MemoryAuto',
-  ])
 })
 
 it('opens when the palette asks, and a side chat has none', async () => {

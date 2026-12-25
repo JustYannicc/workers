@@ -92,6 +92,7 @@ export function ChatOptionsMenu({
         <TooltipContent side="top">Chat options</TooltipContent>
       </Tooltip>
       <PopoverContent
+        flush
         keepMounted={keepMounted}
         side="top"
         align="start"
@@ -101,13 +102,12 @@ export function ChatOptionsMenu({
         onKeyDown={onKeyDown}
         onClickCapture={onClickCapture}
         className={cn(
-          'max-h-[min(32rem,var(--available-height))] w-[min(20rem,calc(100vw-24px))] overflow-hidden',
+          'max-h-[min(32rem,var(--available-height))] w-[min(20rem,calc(100vw-24px))]',
           className,
         )}
       >
         <SheetDensityContext.Provider value="menu">
-          {/* The rows reach the edge, like a menu's. */}
-          <div className="-m-2.5 flex min-h-0 flex-1 flex-col">{children}</div>
+          {children}
         </SheetDensityContext.Provider>
       </PopoverContent>
     </Popover>
