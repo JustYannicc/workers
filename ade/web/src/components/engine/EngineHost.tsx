@@ -22,6 +22,7 @@ import {
   removeSavedEngine,
   takeArriving,
 } from '@/lib/engines'
+import { engineSwitcherOn } from '@/lib/engine-switcher'
 import { getIiiClient } from '@/lib/iii-client'
 import { AddEngineDialog } from './AddEngineDialog'
 import { EngineList, useEngineChoices } from './EngineList'
@@ -125,12 +126,14 @@ export function EngineHost({
           </div>
         </PanelDialogContent>
       </Dialog>
-      <AddEngineDialog
-        open={ui.add}
-        onOpenChange={(open) =>
-          open ? engineUi.openAdd() : engineUi.closeAdd()
-        }
-      />
+      {engineSwitcherOn() ? (
+        <AddEngineDialog
+          open={ui.add}
+          onOpenChange={(open) =>
+            open ? engineUi.openAdd() : engineUi.closeAdd()
+          }
+        />
+      ) : null}
       <RemoveEngineDialog
         engine={remove}
         current={removingCurrent}
