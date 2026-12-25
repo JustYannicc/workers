@@ -516,8 +516,12 @@ describe("a worker's control at its default", () => {
       expect(document.querySelector('[role="menu"]')).toBeNull()
       close()
       await settle()
+      // Base UI may ask once more while the menu goes.
+      animated.getAnimations = () => []
+      await settle()
     } finally {
-      animated.getAnimations = before
+      if (before) animated.getAnimations = before
+      else delete animated.getAnimations
     }
     await settle()
     expect(popup()).toBeNull()

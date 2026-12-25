@@ -90,6 +90,7 @@ export function useDraftState(
   const browse = useCallback((id: string | null) => {
     browseCount.current += 1
     browsedRef.current = id
+    waiting.current = null
     hostRef.current.onBrowseQueued(id)
   }, [])
 
@@ -170,11 +171,11 @@ export function useDraftState(
       if (sendLockedRef.current) return
       const { send: now, queue } = hostRef.current
       const payload = read(held)
-      const asked = { text: textRef.current, skills: payload.skills ?? [] }
       const empty = payload.text === '' && payload.attachments.length === 0
       const browsed = browsedRef.current
+      const asked = { text: textRef.current, skills: payload.skills ?? [] }
       if (!canSendRef.current) {
-        if (now.holdSubmit && browsed === null && payload.text !== '') {
+        if (now.holdSubmit && (browsed !== null || !empty)) {
           waiting.current = asked
         }
         return
@@ -209,8 +210,9 @@ export function useDraftState(
     // left over, it would send the next composer's draft.
     const claimed = claimDraftSend()
     // Of a send decided before this composer nobody saw a phrase light up.
-    const decided = waiting.current ?? { text: claimed ?? '', skills: [] }
-    if (decided.text.trim() && decided.text === textRef.current) {
+    const held = waiting.current
+    const decided = held ?? { text: claimed ?? '', skills: [] }
+    if ((held || decided.text.trim()) && decided.text === textRef.current) {
       submit(undefined, decided.skills)
     }
     for (const text of heldSends.current.splice(0)) {

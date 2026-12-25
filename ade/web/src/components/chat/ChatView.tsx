@@ -2096,6 +2096,12 @@ export function ChatView({
     await retryTurn(conversation.id, goal !== null)
   }, [conversation.id, goal])
 
+  // A switch of model or harness that did not happen. An Enter pressed while
+  // it ran was meant for the other one, so it comes back instead of going out.
+  const stayedRef = useRef(false)
+  const markStayed = useCallback(() => {
+    stayedRef.current = true
+  }, [])
   const modelSwitch = useModelSwitch({
     backend,
     sessionId: conversation.id,
@@ -2112,6 +2118,7 @@ export function ChatView({
     transcript: conversation.messages,
     revision: conversation.updatedAt,
     onSwitch: (model) => onUpdateModel(conversation.id, model),
+    onStayed: markStayed,
     onCompacted: (switchApplied) => {
       announcer.announce(
         switchApplied
@@ -2137,6 +2144,7 @@ export function ChatView({
       conversationsCtx?.setModelOptions?.(conversation.id, undefined)
       applyHarnessPick(pick)
     },
+    onStayed: markStayed,
     onNotice: (text) => {
       onAppendMessage(conversation.id, makeSystemNotice(text, 'warn'))
       announcer.announceAssertive(text)
@@ -2145,11 +2153,13 @@ export function ChatView({
   // Synchronous send guard covers the check, confirmation and compaction.
   // `submit` re-checks an imported session itself, so the ref keeps the execution blocks
   // only (see `executionBlocked`), plus a model or harness switch in flight.
-  submitBlockedRef.current =
-    executionBlocked ||
-    modelSwitch.pending ||
-    harnessSwitch.pending ||
-    stopGoingOut
+  const switching = modelSwitch.pending || harnessSwitch.pending
+  submitBlockedRef.current = executionBlocked || switching || stopGoingOut
+  const composerBlocked = submitBlocked || switching || stopGoingOut
+  // The composer's own effects run first: what waited has asked by now.
+  useEffect(() => {
+    if (!composerBlocked) stayedRef.current = false
+  }, [composerBlocked])
 
   const contextWindow = useMemo(() => {
     const match = modelOptions.find((o) => o.id === effectiveModel)
@@ -4222,6 +4232,22 @@ export function ChatView({
     [submitWithQuote],
   )
 
+  const submitFromComposer = useCallback(
+    async (payload: ComposerSubmitPayload) => {
+      if (!stayedRef.current) return handleSubmit(payload)
+      await composerCleared()
+      restoreDraft(payload)
+      onAppendMessage(
+        conversation.id,
+        makeSystemNotice(
+          'the switch did not happen, so your message was not sent. It is back in the composer.',
+          'warn',
+        ),
+      )
+    },
+    [handleSubmit, restoreDraft, onAppendMessage, conversation.id],
+  )
+
   // An untouched original going back to the queue is not a new ask: a side
   // chat's pending quote stays for the next deliberate send.
   const resendOriginal = useMemo(() => withScreenWakeLock(submit), [submit])
@@ -5601,19 +5627,20 @@ export function ChatView({
       },
     },
     send: {
-      submit: handleSubmit,
+      submit: submitFromComposer,
       stop: handleStop,
       streaming: streamingIndicator,
       stopping: stopping || stopGoingOut,
       queueWhileStreaming: !!backend.queueMessage,
-      submitBlocked:
-        submitBlocked ||
-        modelSwitch.pending ||
-        harnessSwitch.pending ||
+      submitBlocked: composerBlocked,
+      // Blocks that end by themselves: an Enter meanwhile waits for it
+      // instead of doing nothing. The folder is checked after every turn.
+      holdSubmit:
+        sessionHydrating ||
+        workingDirResolving ||
+        (checkingImportedTurn && !importTurnError) ||
+        switching ||
         stopGoingOut,
-      // An Enter while the transcript still loads (a side chat just
-      // opened) waits for it instead of doing nothing.
-      holdSubmit: sessionHydrating || stopGoingOut,
       heldSends: heldSendsRef,
       claimDraftSend: claimComposerSend,
     },
