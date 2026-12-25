@@ -8,6 +8,8 @@ import { Workflow as WorkflowIcon } from '@iii-workers/icons'
 import type { ReactNode } from 'react'
 import { levelNote } from '@/lib/level-notes'
 import { cn } from '@/lib/utils'
+import { ModelMark } from '../ModelMark'
+import { providerForModel } from '../model-picker-presentation'
 import type { ComposerControlSize } from './ComposerControl'
 import { EffortGlyph, FastBolt, resolveEffortGlyph } from './EffortGlyph'
 import { columnControls } from './effort-controls'
@@ -100,19 +102,30 @@ export function describeComposerEffort(
     !contextWindow
   )
     return { suffix: null, detail: display.label }
+  // A level that changes what the chat does stays on a narrow button.
+  const stays = levelNote(level ?? '') !== undefined
   return {
     detail: display.label,
     suffix: (
       <span
         className={cn(
-          // The class a narrow composer hides it by, before it cuts the name. Not
-          // a level that changes what the chat does: the name gives way to it.
-          !levelNote(level ?? '') && 'composer-model-effort',
+          // The class a narrow composer hides it by, before it cuts the name.
+          !stays && 'composer-model-effort',
           'flex shrink-0 items-center gap-1.5 text-muted-foreground group-hover/model-trigger:text-foreground group-data-pressed/model-trigger:text-foreground group-data-popup-open/model-trigger:text-foreground',
           // A word space after the model name: the regular trigger's gap is wider than one.
           size === 'sm' && '-ms-0.5',
         )}
       >
+        {stays ? (
+          // Stands in for the name where only a few letters of it would fit.
+          <span data-model-picker-name-logo className="hidden">
+            <ModelMark
+              modelId={traits.model}
+              providerId={providerForModel(traits.model ?? '')}
+              providerLabel=""
+            />
+          </span>
+        ) : null}
         {word ? (
           <span data-composer-control-label className="max-w-24 truncate">
             {word}

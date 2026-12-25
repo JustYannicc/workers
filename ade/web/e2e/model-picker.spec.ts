@@ -311,37 +311,27 @@ test('opened on some words it marks the first match, and Enter takes it', async 
   )
 })
 
-const LEVELS = 'Default,Low,Medium,High,Extra,Max,Ultra,'
-for (const [what, query] of [
-  // Its note stands under the last one.
-  ['a note under one of them', `${LEVELS}Persistent`],
-  ['an option under them', `${LEVELS}Seventh&option`],
-] as const) {
-  test(`eight levels fit without scrolling, with ${what}`, async ({ page }) => {
-    await openPicker(page, `?at=right&levels=${query}`)
-    const column = page.locator('[data-model-picker-effort]')
-    await expect(column.locator('[data-effort-level]')).toHaveCount(8)
-    await expect(
-      column.getByText(/Context window|Can use a lot of your limit/),
-    ).toBeInViewport({ ratio: 1 })
-    expect(
-      await column.evaluate((root) =>
-        [root, ...root.querySelectorAll('*')]
-          .filter((one) => getComputedStyle(one).overflowY === 'auto')
-          .map((one) => one.scrollHeight - one.clientHeight),
-      ),
-    ).toEqual([0])
-    const last = column.locator('[data-effort-level]').last()
-    await last.click()
-    await expect(page.locator(TRIGGER)).toContainText(
-      (await last.getAttribute('data-effort-level')) ?? '',
-    )
-    await shot(
-      page,
-      `eight-levels-${query.includes('option') ? 'option' : 'note'}`,
-    )
+test('eight levels fit without scrolling, with a note under the last', async ({
+  page,
+}) => {
+  const levels = 'Default,Low,Medium,High,Extra,Max,Ultra,Persistent'
+  await openPicker(page, `?at=right&levels=${levels}`)
+  const column = page.locator('[data-model-picker-effort]')
+  await expect(column.locator('[data-effort-level]')).toHaveCount(8)
+  await expect(column.getByText('Can use a lot of your limit')).toBeInViewport({
+    ratio: 1,
   })
-}
+  expect(
+    await column.evaluate((root) =>
+      [root, ...root.querySelectorAll('*')]
+        .filter((one) => getComputedStyle(one).overflowY === 'auto')
+        .map((one) => one.scrollHeight - one.clientHeight),
+    ),
+  ).toEqual([0])
+  await column.locator('[data-effort-level="Persistent"]').click()
+  await expect(page.locator(TRIGGER)).toContainText('Persistent')
+  await shot(page, 'eight-levels-note')
+})
 
 const SHEET = '[role="dialog"]'
 

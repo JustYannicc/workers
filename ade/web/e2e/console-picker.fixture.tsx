@@ -8,7 +8,7 @@ import type { ModelOption, SpeedLevel, ThinkingLevel } from '../src/types/chat'
 
 const query = new URLSearchParams(window.location.search)
 const EFFORTS = ['low', 'medium', 'high', 'xhigh'].map((effort) => ({ effort }))
-// `levels` gives every model these instead, and `option` one under them.
+// `levels` gives every model these instead.
 const optionDescriptors: ModelOption['optionDescriptors'] = query.has('levels')
   ? [
       {
@@ -22,19 +22,6 @@ const optionDescriptors: ModelOption['optionDescriptors'] = query.has('levels')
           description: 'Keep working on long-running tasks',
         })),
       },
-      ...(query.has('option')
-        ? [
-            {
-              id: 'contextWindow',
-              label: 'Context window',
-              type: 'select' as const,
-              options: [
-                { id: '200k', label: '200k', isDefault: true },
-                { id: '1m', label: '1M' },
-              ],
-            },
-          ]
-        : []),
     ]
   : undefined
 

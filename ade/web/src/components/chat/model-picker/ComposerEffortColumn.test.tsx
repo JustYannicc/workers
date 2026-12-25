@@ -127,16 +127,21 @@ it('prints what must be known of a level under it, and only there', async () => 
   const level = get('[data-effort-level="Persistent"]')
   expect(level.ariaLabel).toBe('Persistent')
   const said = get(`[id="${level.getAttribute('aria-describedby')}"]`)
-  expect(said.textContent).toContain(words)
-  expect(said.textContent).toContain('until you stop it')
+  // The model's own words are the tooltip, as for every level.
+  expect(said.textContent).toBe(
+    'Works by itself for hours or days. Can use a lot of your limit.',
+  )
+  expect(level.textContent).not.toContain(words)
   // A narrow composer hides the level by this class, but never this one.
   const onButton = () =>
     renderToStaticMarkup(describeComposerEffort(traits, 'label', 'sm').suffix)
   await click(get('[data-effort-level="Ultra"]'))
   expect(onButton()).toContain('composer-model-effort')
+  expect(onButton()).not.toContain('name-logo')
   await click(level)
   expect(chosenFor('effort')).toBe('persistent')
   expect(onButton()).toContain('Persistent')
+  expect(onButton()).toContain('data-model-picker-name-logo')
   expect(onButton()).not.toContain('composer-model-effort')
 })
 

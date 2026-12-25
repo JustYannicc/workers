@@ -927,6 +927,33 @@
   }
 }
 
+/* Beside a level that stays (`persistent`) there would be room for fewer than
+   about eight letters: "GP…" says nothing, the model's logo does. The button's
+   tooltip has the whole name. */
+@container (max-width: 26rem) {
+  .composer-desktop-toolbar
+    [data-model-picker-trigger]:has([data-model-picker-name-logo])
+    [data-model-picker-name] {
+    display: none;
+  }
+
+  .composer-desktop-toolbar [data-model-picker-name-logo] {
+    display: contents;
+  }
+}
+
+@container (max-width: 22rem) {
+  .composer-mobile-toolbar
+    [data-model-picker-trigger]:has([data-model-picker-name-logo])
+    [data-model-picker-name] {
+    display: none;
+  }
+
+  .composer-mobile-toolbar [data-model-picker-name-logo] {
+    display: contents;
+  }
+}
+
 /* The voice worker's recording bar takes over the toolbar row while you
    dictate; the toolbar is its containing block, inset by its padding. */
 .composer-shell .composer-mobile-toolbar {
