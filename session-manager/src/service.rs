@@ -22,7 +22,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::RwLock;
 use uuid::Uuid;
 
-use crate::archive::{self, ARCHIVED_AT_KEY, Forest};
+use crate::archive::{self, ARCHIVED_AT_KEY, Forest, PENDING_HANDOVER_KEY};
 use crate::config::WorkerConfig;
 use crate::configuration::ConfigCell;
 use crate::error::SessionError;
@@ -885,6 +885,7 @@ impl SessionService {
                     ARCHIVED_AT_KEY.to_string(),
                     serde_json::json!(at.unwrap_or(now)),
                 );
+                metadata.remove(PENDING_HANDOVER_KEY);
                 true
             }
         };
@@ -1007,8 +1008,8 @@ impl SessionService {
         Ok((PatchMetaResponse { meta }, vec![event]))
     }
 
-    /// Store a new harness and remove the `unset` metadata keys in one write
-    /// under the session's write lock. One `session::on-meta-updated`
+    /// Store a new harness, remove the `unset` metadata keys and write the
+    /// `set` ones in one write under the session's write lock. One `session::on-meta-updated`
     /// carrying the new harness; nothing is written (and nothing emitted)
     /// when the call changes nothing.
     pub async fn set_harness(&self, req: SetHarnessRequest) -> ServiceResult<SetHarnessResponse> {
@@ -1016,17 +1017,19 @@ impl SessionService {
         // way whether or not the session exists.
         validate_harness_id(&req.harness).map_err(SessionError::InvalidRequest)?;
         let unset = req.unset.unwrap_or_default();
-        archive::refuse_archived_at_write(unset.iter().map(String::as_str))?;
+        let set = req.set.unwrap_or_default();
+        archive::refuse_archived_at_write(set.keys().chain(unset.iter()).map(String::as_str))?;
         let _guard = self.lock_session(&req.session_id).await;
         let mut meta = self.meta_or_not_found(&req.session_id).await?;
 
         let mut next = meta.clone();
         next.harness = Some(req.harness);
-        if !unset.is_empty() {
+        if !unset.is_empty() || !set.is_empty() {
             let mut metadata = next.metadata.take().unwrap_or_default();
             for key in &unset {
                 metadata.remove(key);
             }
+            metadata.extend(set);
             next.metadata = Some(metadata);
         }
         let unchanged = next.harness == meta.harness
@@ -2314,9 +2317,11 @@ impl SessionService {
             // A fork continues the same transcript, so the same harness runs it.
             harness: source.harness.clone(),
             // Tenancy propagates: the fork belongs to the same owner. A fork
-            // is a new conversation, so it never starts archived.
+            // is a new conversation, so it never starts archived, and the agent
+            // picked for the source's next message is not picked for the copy.
             metadata: source.metadata.clone().map(|mut metadata| {
                 metadata.remove(ARCHIVED_AT_KEY);
+                metadata.remove(PENDING_HANDOVER_KEY);
                 metadata
             }),
             forked_from: Some(req.session_id.clone()),
@@ -4731,6 +4736,46 @@ mod tests {
             .expect("fork");
         assert_eq!(archive::archived_at(&forked.meta), None);
         assert_eq!(forked.meta.metadata.as_ref().unwrap()["owner"], "u_1");
+    }
+
+    /// Prevents: a copy that goes to another agent with its first message
+    /// because somebody picked one in the source, and a chat taken out of the
+    /// archive that does so after months.
+    #[tokio::test]
+    async fn a_picked_agent_stays_out_of_a_copy_and_of_the_archive() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        let metadata = serde_json::json!({
+            "owner": "u_1", "pending_handover": { "harness": "acp-two", "name": "Two" }
+        });
+        let id = session_with(&service, "c", metadata, &["hi"]).await;
+        let entry_id = service
+            .store
+            .get_active_leaf(&id)
+            .await
+            .unwrap()
+            .expect("leaf");
+        let (forked, _) = service
+            .fork(ForkRequest {
+                session_id: id.clone(),
+                entry_id,
+                title: None,
+            })
+            .await
+            .expect("fork");
+        let only_owner = serde_json::json!({ "owner": "u_1" });
+        let of = |meta: &SessionMeta| serde_json::json!(meta.metadata);
+        assert_eq!(of(&forked.meta), only_owner);
+
+        let ((archived, _), events) = service.archive(&id, None).await.expect("archive");
+        assert!(archived.metadata.unwrap().get("pending_handover").is_none());
+        let SessionEvent::MetaUpdated(event) = &events[0].event else {
+            panic!("the archive says what changed");
+        };
+        let told = event.metadata.as_ref().unwrap();
+        assert!(told.get("pending_handover").is_none());
+        let ((back, _), _) = service.unarchive(&id).await.expect("unarchive");
+        assert_eq!(of(&back), only_owner);
     }
 
     #[tokio::test]
