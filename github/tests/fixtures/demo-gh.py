@@ -635,6 +635,7 @@ class Graph:
         if r is None:
             return None
         return {
+            **demo_work.wants(self, name),
             '__typename': 'Repository', 'id': f'R_{name}', 'nameWithOwner': f'acme/{name}', 'description': r['description'], 'url': f'https://github.com/acme/{name}',
             'isPrivate': r['private'], 'isArchived': r.get('archived', False), 'hasIssuesEnabled': True, 'viewerPermission': self.s.get('permission', 'WRITE'), 'pushedAt': r['pushed'],
             'squashMergeAllowed': True, 'mergeCommitAllowed': True, 'rebaseMergeAllowed': True, 'viewerDefaultMergeMethod': 'SQUASH', 'deleteBranchOnMerge': False,
@@ -658,6 +659,8 @@ class Graph:
         return at and {'__typename': 'Ref', 'id': f"REF_{repo}_{name.removeprefix('refs/heads/')}", 'target': {'oid': at}}
 
     def ends(self, repo, expression):
+        if ':' in expression:
+            return demo_work.folder(self, repo, expression.split(':', 1)[1])
         found = self.branches(repo)
         at = expression if expression in found.values() else found.get('main' if expression == 'HEAD' else expression.removeprefix('refs/heads/'))
         return at and {'__typename': 'Commit', 'oid': at}
@@ -1211,8 +1214,11 @@ def command(state, graph, now, argv, stdin):
         for name in labels:
             if name not in graph.labels():
                 fail(f"could not add label: '{name}' not found")
+        milestone = f.get('--milestone', [None])[0]
+        if milestone and not graph.milestone(repo, milestone):
+            fail(f"could not add to milestone '{milestone}': '{milestone}' not found")
         new = Day(now).issue(repo, state['next'], f['--title'][0], state['login'], 0, f['--body'][0], labels,
-                             assignees=[a.replace('@me', state['login']) for a in rows(f.get('--assignee', []))], opened=iso(now), talk=[])
+                             milestone=milestone, assignees=[a.replace('@me', state['login']) for a in rows(f.get('--assignee', []))], opened=iso(now), talk=[])
         state['next'] += 1
         state['items'].append(new)
         print(f"https://github.com/acme/{repo}/issues/{new['number']}")
@@ -1233,7 +1239,10 @@ def command(state, graph, now, argv, stdin):
     elif verb == 'issue close':
         if '--comment' in f:
             comment(state, item, f['--comment'][0], now)
-        reason = f.get('--reason', ['completed'])[0].upper().replace(' ', '_')
+        reason = f.get('--reason', ['duplicate' if '--duplicate-of' in f else 'completed'])[0].upper().replace(' ', '_')
+        if '--duplicate-of' in f and reason != 'DUPLICATE':
+            fail('`--duplicate-of` can only be used with `--reason duplicate`')
+        item['duplicate_of'] = f.get('--duplicate-of', [None])[0]
         item.update(state='CLOSED', reason=reason, closedAt=iso(now))
         item['talk'].append({'__typename': 'ClosedEvent', 'createdAt': iso(now), 'actor': state['login'], 'stateReason': reason, 'closer': None})
     elif verb == 'issue reopen':

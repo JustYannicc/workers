@@ -143,6 +143,31 @@ WRITES = {
 }
 
 
+def file_at(graph, repo, path):
+    """What lies at a path: `code` of the state has it by repository."""
+    return graph.s.get('code', {}).get(repo, {}).get(path)
+
+
+def blob(given):
+    text = given if isinstance(given, str) else given.get('text')
+    return {'__typename': 'Blob', 'text': text, 'isTruncated': False}
+
+
+def folder(graph, repo, path):
+    """`HEAD:path`, one level of it."""
+    files = {p[len(path) + 1:]: f for p, f in graph.s.get('code', {}).get(repo, {}).items() if p.startswith(path + '/')}
+    if not files:
+        return None
+    return {'__typename': 'Tree', 'entries': [{'name': n, 'object': blob(f)} for n, f in files.items()]}
+
+
+def wants(graph, repo):
+    """What a repository asks of a new issue or pull request."""
+    pull = file_at(graph, repo, '.github/pull_request_template.md')
+    return {'isBlankIssuesEnabled': graph.s['repos'][repo].get('blank', True), 'contactLinks': graph.s['repos'][repo].get('links'),
+            'pullRequestTemplates': [{'filename': 'pull_request_template.md', 'body': pull}] if pull else []}
+
+
 # ---- REST ----
 
 def asked(graph, item):

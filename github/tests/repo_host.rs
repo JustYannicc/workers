@@ -599,6 +599,8 @@ async fn no_text_of_a_call_sends_the_real_gh_to_another_host() {
         }
         // Each of these takes one thing or the other.
         own.remove("remove_milestone");
+        // And this one goes with a single reason.
+        own.remove("duplicate_of");
         if id == "github::pr::artifact-media" {
             own.remove("url");
             // Not the one that was read for `pr::artifact`, which it would lend.

@@ -17,8 +17,10 @@ pub mod media;
 pub mod overview;
 pub mod pending;
 pub mod reactions;
+pub mod templates;
 pub(crate) mod who;
 mod work;
+mod yaml;
 
 use std::future::Future;
 use std::sync::Arc;

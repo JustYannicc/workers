@@ -70,6 +70,7 @@ rules:
   - github::run::failed-log
   - github::comment::read
   - github::comment::reactions
+  - github::repo::templates
   # What a page for pull requests or issues reads (src/items).
   - github::items::sources
   - github::items::list

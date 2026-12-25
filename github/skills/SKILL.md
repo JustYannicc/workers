@@ -106,8 +106,9 @@ an address: another host is refused unless a person listed it in
   `github::issue::watch`, by the rules for watching a pull request.
 - React to whatever concerns the signed-in account, in any repository: observe
   `github::on-notification` (see Observing events).
-- File and triage issues: `github::issue::create` / `list` / `comment` /
-  `close`.
+- File and triage issues: read `github::repo::templates` first and answer what
+  the fitting template asks, then `github::issue::create`; `list` / `comment` /
+  `close`. For a form, write each field as `### <label>` with the answer under it.
 - Watch or poke CI: `github::run::list` / `view` / `rerun` / `cancel`;
   dispatch with `github::workflow::run`.
 - Cut or inspect releases: `github::release::create` / `list` / `view`.
@@ -174,7 +175,7 @@ an address: another host is refused unless a person listed it in
   one comment or the reactions, by the `node_id` that `github::item` gives.
   `was` is the text it has now: of one that is `cut`, read the whole first.
 - `github::repo::*` — view, list, recent, overview, choices (its labels,
-  people and milestones).
+  people and milestones), templates (what a new issue should begin with).
 - `github::run::*` — list, view, rerun, cancel, failed-log (Actions runs).
 - `github::workflow::*` — list, run (workflow_dispatch).
 - `github::release::*` — list, view, create.

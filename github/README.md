@@ -649,6 +649,7 @@ merging or committing a change to a workflow file also needs `workflow`
 | `github::pr::review`, `github::pr::dismiss-review`, `github::pr::viewed`, `github::issue::reopen`, `github::issue::edit` | `repo` (`public_repo` for public ones) | Pull requests or Issues: write |
 | `github::pr::merge`, `github::pr::disable-auto-merge`, `github::pr::revert` | `repo`, and `workflow` when the change touches a workflow | Contents and Pull requests: write; Workflows: write when it touches one |
 | `github::branch::create`, `github::commit::create` | the same | Contents: write; Workflows: write when it touches one |
+| `github::repo::templates` | `repo` for private repositories, none for public ones | Contents: read, also of the owner's `.github` |
 | `github::pr::close`, `github::pr::reopen`, `github::pr::ready`, `github::pr::draft`, `github::pr::reviewers`, `github::pr::edit`, `github::pr::resolve`, `github::pr::leave-queue` | `repo` (`public_repo` for public ones) | Pull requests: write |
 | `github::comment::edit`, `github::comment::delete`, `github::comment::react` | the same | Issues or Pull requests: write, by where the comment is |
 | `github::comment::read`, `github::comment::reactions` | `repo` for private repositories, none for public ones | Issues and Pull requests: read |
@@ -765,6 +766,40 @@ Reactions are read apart because their price grows with the comments. GitHub
 counts a list for every one of them: in `github::item`, with up to 3,000
 comments, that would be some 30 points in place of one. Ask for those that are
 on the screen.
+
+## A new issue
+
+`github::repo::templates { repo }` says what a repository wants in one. It is
+read-only, and kept for two minutes.
+
+- `issues`: the templates, forms first, each with its `name`, `about`, `title`,
+  `labels`, `assignees` and `issue_type`. A Markdown one has a `body`. A form has
+  `fields`: `kind` (`markdown`, `input`, `textarea`, `dropdown`, `checkboxes`,
+  `upload`), `label`, `options`, `required`, `min_length`, `accept` and the rest
+  of what its file says. `projects` are those it is added to on GitHub's page.
+- `blank` says whether the person may begin without one, and `links` where the
+  repository sends people instead: web and mail addresses, no others.
+- `pulls`: the templates for a pull request, each with its text.
+- `broken`: files that can't be used, with the reason. A template is never left
+  out without a word. Also there: a file with more than 500 brackets, one whose
+  aliases unfold into more than a megabyte, and what comes after the first
+  megabyte of a folder. Anybody can write such files, and reading them would take
+  the worker's time or memory.
+- `problems`: what GitHub kept back, such as the files of a repository whose
+  code the login may not read. Then none here doesn't mean that there is none,
+  and those of the owner are not given in their place.
+
+A repository without a template and without a `config.yml` takes those of its
+owner's public `.github` repository, all or none, as on GitHub.
+
+Then `github::issue::create { repo, title, body, labels?, assignees?,
+milestone? }` files it. Whoever fills in a form writes its body: GitHub's page
+puts the `label` of each field as a heading (`### Version`) and the answer under
+it. GitHub's API does not check that a required field was answered.
+
+`github::issue::close` takes the reason `duplicate`, and in `duplicate_of` the
+number of the issue it repeats. That needs a gh that knows `--duplicate-of`; an
+older one refuses it and nothing is closed.
 
 ## The reads behind the native UI
 

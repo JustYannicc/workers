@@ -4,6 +4,7 @@ use iii_sdk::IIIClient;
 
 use super::reactions::{self, ReactionsRequest, ReactionsResponse};
 use super::register;
+use super::templates::{self, TemplatesRequest, TemplatesResponse};
 use crate::configuration::ConfigCell;
 use crate::functions::comments::{self, ReadRequest, ReadResponse};
 use crate::functions::{FunctionSpec, spec};
@@ -24,6 +25,13 @@ pub(super) fn register_all(iii: &IIIClient, cell: &ConfigCell) {
         reactions::REACTIONS_DESC,
         |c, r| async move { reactions::reactions(&c, &r).await },
     );
+    register(
+        iii,
+        cell,
+        templates::TEMPLATES_ID,
+        templates::TEMPLATES_DESC,
+        |c, r| async move { templates::templates(&c, &r).await },
+    );
 }
 
 pub(super) fn catalog() -> Vec<FunctionSpec> {
@@ -33,14 +41,22 @@ pub(super) fn catalog() -> Vec<FunctionSpec> {
             reactions::REACTIONS_ID,
             reactions::REACTIONS_DESC,
         ),
+        spec::<TemplatesRequest, TemplatesResponse>(
+            templates::TEMPLATES_ID,
+            templates::TEMPLATES_DESC,
+        ),
     ]
 }
 
 pub(super) fn documents() -> Vec<(&'static str, String)> {
-    vec![("reactions", reactions::query(2))]
+    vec![
+        ("reactions", reactions::query(2)),
+        ("templates", templates::TEMPLATES_QUERY.into()),
+    ]
 }
 
 /// Something was written: what is kept is no longer new.
 pub(super) fn forget() {
     reactions::KEPT.forget();
+    templates::KEPT.forget();
 }

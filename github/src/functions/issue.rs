@@ -17,8 +17,7 @@ pub const VIEW_DESC: &str = "View one issue with its body and comments.";
 pub const VIEW_JSON: &str = "number,title,state,url,author,labels,assignees,milestone,createdAt,updatedAt,body,stateReason,comments,closedAt";
 
 pub const CREATE_ID: &str = "github::issue::create";
-pub const CREATE_DESC: &str =
-    "Open a new issue in a repository, with optional labels and assignees.";
+pub const CREATE_DESC: &str = "Open a new issue in a repository, with optional labels, assignees and milestone. github::repo::templates says what the repository wants in one.";
 
 pub const EDIT_ID: &str = "github::issue::edit";
 pub const EDIT_DESC: &str = "Edit an issue's title, body, labels, assignees, or milestone. Labels and people are added and taken off one by one, so nobody else's change is lost.";
@@ -27,8 +26,7 @@ pub const COMMENT_ID: &str = "github::issue::comment";
 pub const COMMENT_DESC: &str = "Comment on an issue. Returns the URL of the new comment.";
 
 pub const CLOSE_ID: &str = "github::issue::close";
-pub const CLOSE_DESC: &str =
-    "Close an issue, optionally with a closing comment and a completed / not-planned reason.";
+pub const CLOSE_DESC: &str = "Close an issue, optionally with a closing comment and a reason: completed, not-planned, or duplicate, with the issue it repeats in duplicate_of.";
 
 pub const REOPEN_ID: &str = "github::issue::reopen";
 pub const REOPEN_DESC: &str = "Reopen a closed issue, optionally with a comment.";
@@ -59,6 +57,7 @@ impl IssueState {
 pub enum CloseReason {
     Completed,
     NotPlanned,
+    Duplicate,
 }
 
 impl CloseReason {
@@ -66,6 +65,7 @@ impl CloseReason {
         match self {
             CloseReason::Completed => "completed",
             CloseReason::NotPlanned => "not planned",
+            CloseReason::Duplicate => "duplicate",
         }
     }
 }
@@ -131,6 +131,8 @@ pub struct CreateRequest {
     pub labels: Option<Vec<String>>,
     /// Assignee logins.
     pub assignees: Option<Vec<String>>,
+    /// Title of the milestone to put it in.
+    pub milestone: Option<String>,
 }
 
 pub fn create_args(r: &CreateRequest) -> Vec<String> {
@@ -146,6 +148,7 @@ pub fn create_args(r: &CreateRequest) -> Vec<String> {
     ]);
     push_each(&mut a, "--label", &r.labels);
     push_each(&mut a, "--assignee", &r.assignees);
+    push_opt(&mut a, "--milestone", r.milestone.as_deref());
     a
 }
 
@@ -231,6 +234,9 @@ pub struct CloseRequest {
     pub comment: Option<String>,
     /// Close reason.
     pub reason: Option<CloseReason>,
+    /// Number of the issue in the same repository that this one repeats. It
+    /// makes the reason `duplicate`, and goes with no other.
+    pub duplicate_of: Option<u64>,
 }
 
 pub fn close_args(r: &CloseRequest) -> Vec<String> {
@@ -243,6 +249,7 @@ pub fn close_args(r: &CloseRequest) -> Vec<String> {
     ]);
     push_opt(&mut a, "--comment", r.comment.as_deref());
     push_opt(&mut a, "--reason", r.reason.map(|x| x.as_str()));
+    push_opt(&mut a, "--duplicate-of", r.duplicate_of);
     a
 }
 
@@ -294,10 +301,22 @@ mod tests {
     }
 
     #[test]
+    fn a_duplicate_names_the_issue_it_repeats() {
+        let r: CloseRequest = serde_json::from_value(json!({
+            "repo": "o/r", "number": 3, "reason": "duplicate", "duplicate_of": 2
+        }))
+        .unwrap();
+        assert_eq!(
+            close_args(&r)[5..],
+            ["--reason", "duplicate", "--duplicate-of", "2"]
+        );
+    }
+
+    #[test]
     fn create_repeats_labels_and_assignees() {
         let r: CreateRequest = serde_json::from_value(json!({
             "repo": "o/r", "title": "t", "body": "b",
-            "labels": ["bug"], "assignees": ["octocat", "hubot"]
+            "labels": ["bug"], "assignees": ["octocat", "hubot"], "milestone": "2.4"
         }))
         .unwrap();
         assert_eq!(
@@ -317,6 +336,8 @@ mod tests {
                 "octocat",
                 "--assignee",
                 "hubot",
+                "--milestone",
+                "2.4",
             ]
         );
     }
