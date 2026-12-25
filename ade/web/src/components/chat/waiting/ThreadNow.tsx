@@ -105,19 +105,21 @@ function ThreadNowLine({
       <div data-thread-now="">
         <div
           ref={lineRef}
-          className={cn(
-            'group/now flex min-w-0 items-baseline gap-x-1.5 text-ink-faint text-sm',
-            item.wraps && 'flex-wrap gap-y-1',
-          )}
+          className="group/now flex min-w-0 items-baseline gap-1.5 text-ink-faint text-sm"
         >
-          {/* One piece, so the icon never stands on a line without its words. */}
-          <span className="flex min-w-0 items-baseline gap-1.5">
-            <span
-              aria-hidden
-              className="flex size-4 shrink-0 translate-y-0.5 items-center justify-center self-start [&_svg]:size-4"
-            >
-              {item.icon}
-            </span>
+          <span
+            aria-hidden
+            className="flex size-4 shrink-0 translate-y-0.5 items-center justify-center self-start [&_svg]:size-4"
+          >
+            {item.icon}
+          </span>
+          {/* What wraps does so beside the icon, under its first word. */}
+          <div
+            className={cn(
+              'flex min-w-0 items-baseline gap-x-3',
+              item.wraps && 'flex-wrap gap-y-1',
+            )}
+          >
             {/* The actions stay outside: a clock in here would be read out
                 every second. */}
             <span
@@ -134,12 +136,12 @@ function ThreadNowLine({
                 </>
               ) : null}
             </span>
-          </span>
-          {item.actions ? (
-            <span className="ms-1.5 flex shrink-0 items-baseline gap-2.5">
-              {item.actions}
-            </span>
-          ) : null}
+            {item.actions ? (
+              <span className="flex shrink-0 items-baseline gap-2.5">
+                {item.actions}
+              </span>
+            ) : null}
+          </div>
         </div>
         {item.problem ? (
           <p role="alert" className="mt-1 ps-5.5 text-alert text-sm">
