@@ -131,6 +131,7 @@ import { useChatCapabilities } from '@/lib/chat-capabilities'
 import { handoffMessage, summarizeForHandoff } from '@/lib/chat-handoff'
 import { beginChatSend } from '@/lib/chat-sends'
 import { useChatWindowEntry } from '@/lib/chat-windows-context'
+import { useChatOnScreen } from '@/lib/chats-on-screen'
 import { ACCOUNT_ROW_LABEL, globalRefusal } from '@/lib/claude-accounts-words'
 import { claimDraftSend, requestComposerFocus } from '@/lib/composer-insert'
 import {
@@ -581,6 +582,7 @@ export function ChatView({
   // not whichever chat beside it was used last.
   const composerId = useId()
   const viewRef = useRef<HTMLElement>(null)
+  useChatOnScreen(conversation.id, viewRef)
   const [isStreaming, setIsStreaming] = useState(false)
   // Pre-content phase of this tab's in-flight send, for the thinking
   // waiting indicator detail: submit → harness::send ack → turn-started.
