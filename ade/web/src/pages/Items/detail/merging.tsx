@@ -21,7 +21,7 @@ import {
   readLastMethod,
   sureLabel,
 } from '@/lib/merge-button'
-import type { ItemAction } from '../types'
+import type { ItemAction, ItemAnswer } from '../types'
 import {
   findAction,
   isQueued,
@@ -33,6 +33,10 @@ import {
 } from './allowed-actions'
 import { useItemActions } from './item-actions'
 
+/** A draft, or one with conflicts, goes in no way. */
+const canGoIn = ({ item }: ItemAnswer) =>
+  item.state.category === 'open' && item.merge?.state !== 'conflict'
+
 /** How it is merged: chosen for this one, else the way chosen last. */
 export function useMethod() {
   const { answer } = useItemActions()
@@ -41,9 +45,13 @@ export function useMethod() {
   const [last, setLast] = useState(readLastMethod)
   const merge = findAction(can, 'merge') ?? findAction(can, 'auto_merge')
   const all = methodsOf(merge)
+  const switches = mergeSwitches(merge)
   // For this one only: a branch is never deleted out of habit.
   const [ticked, setTicked] = useState<{ id: string; on: string[] }>()
-  const on = ticked?.id === item.id ? ticked.on : []
+  const on =
+    ticked?.id === item.id
+      ? ticked.on
+      : switches.flatMap(({ field, value }) => (value === true ? field : []))
   const own = picked?.id === item.id ? picked.method : null
   // Auto-merge has its own already.
   const set = item.merge?.auto?.method
@@ -55,7 +63,7 @@ export function useMethod() {
       setLast(method)
       keepLastMethod(method)
     },
-    switches: mergeSwitches(merge),
+    switches,
     on,
     turn: (field: string, isOn: boolean) =>
       setTicked({
@@ -65,6 +73,21 @@ export function useMethod() {
   }
 }
 export type Method = ReturnType<typeof useMethod>
+
+/**
+ * What a merge does besides, such as deleting the branch: said where it is
+ * always seen, since it can be ticked already when the item comes.
+ */
+export function MergeNote({ method: { switches, on } }: { method: Method }) {
+  const { answer } = useItemActions()
+  const also = switches.filter(({ field }) => on.includes(field))
+  if (also.length === 0 || !canGoIn(answer)) return null
+  return (
+    <p dir="auto" className="px-4 pb-1 text-xs text-warn-strong wrap-anywhere">
+      Merging it also does this: {also.map(({ name }) => name).join(', ')}
+    </p>
+  )
+}
 
 /** Merges, or lets the service do it, with the method the person sees. */
 export function MainMergeButton({
@@ -116,21 +139,19 @@ export function MergeMenu({
   const inQueue = isQueued(answer)
   const now = inQueue ? undefined : findAction(can, 'merge')
   const later = findAction(can, 'auto_merge')
-  // A draft, or one with conflicts, goes in no way.
-  const canGoIn =
-    item.state.category === 'open' && item.merge?.state !== 'conflict'
+  const isOpen = canGoIn(answer)
   const off = findAction(can, inQueue ? 'leave_queue' : 'stop_auto_merge')
   const isMain = (does: string) =>
     primary?.kind === 'merge' && primary.does === does
   const twice = [
     // While it waits, or could: the way around that.
-    ...(canGoIn &&
+    ...(isOpen &&
     now &&
     (primary?.kind === 'waits' || isMain('turn-on-auto-merge'))
       ? [{ action: now, label: 'Merge now', does: 'merge' as const }]
       : []),
     // With nothing missing the service would merge at once: that is "Merge".
-    ...(canGoIn &&
+    ...(isOpen &&
     later &&
     !isMain('turn-on-auto-merge') &&
     item.merge?.state !== 'ready'
@@ -143,7 +164,7 @@ export function MergeMenu({
         ]
       : []),
   ]
-  const hasMethods = canGoIn && !!now && (all.length > 1 || switches.length > 0)
+  const hasMethods = isOpen && !!now && (all.length > 1 || switches.length > 0)
   if (twice.length === 0 && !off && !hasMethods) return null
   return (
     <>

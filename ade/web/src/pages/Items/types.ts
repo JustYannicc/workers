@@ -188,6 +188,8 @@ export interface Need {
   name: string
   required: boolean
   values?: string[] | null
+  /** What it starts with. */
+  value?: unknown
   /** What is named here is taken away, not added. */
   removes?: boolean | null
   /** `text` when missing. The last three are filled from `items::choices`. */

@@ -282,6 +282,30 @@ it('sends a choice with its own fields, and says no to what nobody ticked', asyn
   expect(sent()).toEqual({ squash: true, remove_source_branch: true })
 })
 
+it('says it above the tabs when merging deletes the branch', async () => {
+  const merge = act('merge', {
+    ...seenNow,
+    choices: [{ id: 'merge', name: 'Merge', input: { squash: false } }],
+    needs: [
+      {
+        field: 'remove_source_branch',
+        name: 'Delete the branch winter',
+        required: true,
+        of: 'boolean',
+        value: true,
+      },
+    ],
+  })
+  await open(answerWith({ can: [merge] }, { merge: { state: 'ready' } }))
+  expect(text()).toContain('also does this: Delete the branch winter')
+  await press('Merge')
+  await press('Merge aaaaaaa into main?')
+  expect(calls.runAction.mock.lastCall?.[1]).toEqual({
+    squash: false,
+    remove_source_branch: true,
+  })
+})
+
 it('keeps the way it is merged for the next one', async () => {
   const merge = act('merge', { ...METHODS, ...seenNow })
   await open(answerWith({ can: [merge] }, { merge: { state: 'ready' } }))

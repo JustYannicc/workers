@@ -13,6 +13,7 @@ import { Facts, Ties } from './Facts'
 import { HeaderActions } from './HeaderActions'
 import { HeaderFacts } from './HeaderFacts'
 import { useItemActions } from './item-actions'
+import { useMethod } from './merging'
 import { News, Notices } from './Notices'
 import type { DetailProps } from './PullRequestDetail'
 import { Section } from './Section'
@@ -33,12 +34,14 @@ export function IssueDetail({
   const talk = useEarlierTalk(worker, answer)
   const entries = order === 'newest' ? newestFirst(talk.talk) : talk.talk
   const readOnly = can.length === 0
+  const method = useMethod()
 
   return (
     <div className="@container/item flex min-h-0 flex-1 flex-col">
       <header className="flex shrink-0 items-center gap-2 pt-2 pr-3 pl-4">
         <Crumbs item={item} condensed={false} />
         <HeaderActions
+          method={method}
           reading={reading}
           onRefresh={onRefresh}
           onFinishReview={() => {}}

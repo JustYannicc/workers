@@ -16,6 +16,7 @@ import { useDrafts } from './files/review-drafts'
 import { HeaderActions } from './HeaderActions'
 import { HeaderFacts } from './HeaderFacts'
 import { useItemActions } from './item-actions'
+import { MergeNote, useMethod } from './merging'
 import { News, Notices } from './Notices'
 import { Section } from './Section'
 import { TimelineTab } from './TimelineTab'
@@ -59,6 +60,7 @@ export function PullRequestDetail({
   const [order, setOrder] = useState<Order>('oldest')
   const talk = useEarlierTalk(worker, answer)
   const { folded, facts, onScroll, fold } = useFoldingHeader()
+  const method = useMethod()
   const [frame, narrow] = useContainerNarrow(NARROW)
   const files = item.size?.files
 
@@ -82,6 +84,7 @@ export function PullRequestDetail({
           <div className="flex min-w-0 items-center gap-2 pr-3 pl-4">
             <Crumbs item={item} condensed={folded} />
             <HeaderActions
+              method={method}
               reading={reading}
               onRefresh={onRefresh}
               onFinishReview={() => {
@@ -91,6 +94,7 @@ export function PullRequestDetail({
               onClose={onClose}
             />
           </div>
+          <MergeNote method={method} />
           <div
             inert={folded}
             className={cn(

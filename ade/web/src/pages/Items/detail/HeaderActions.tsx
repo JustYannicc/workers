@@ -39,7 +39,7 @@ import {
 import { REVIEW, useDraft } from './drafts'
 import { useDrafts } from './files/review-drafts'
 import { useItemActions } from './item-actions'
-import { MainMergeButton, MergeMenu, type Method, useMethod } from './merging'
+import { MainMergeButton, MergeMenu, type Method } from './merging'
 import { ServiceLink, webUrl } from './ServiceLink'
 
 /** Also beside a conflict or a draft: once that is gone, it goes in. */
@@ -242,18 +242,19 @@ function ActionsMenu({
 
 /** On the right of the crumbs. */
 export function HeaderActions({
+  method,
   reading,
   onRefresh,
   onFinishReview,
   onClose,
 }: {
+  method: Method
   reading: boolean
   onRefresh: () => void
   onFinishReview: () => void
   onClose: () => void
 }) {
   const { busy } = useItemActions()
-  const method = useMethod()
   return (
     <div className="flex shrink-0 items-center gap-1.5">
       <span
