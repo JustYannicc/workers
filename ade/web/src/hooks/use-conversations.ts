@@ -4977,8 +4977,9 @@ export function useConversations(
   /** The session has a message that did not go out: words and files. */
   const letGoSaved = useCallback((id: string) => {
     if (!isReturned(id) || isChatStarting(id)) return
-    if (conversationsRef.current.find((c) => c.id === id)?.draft !== false)
-      return
+    // One read from the engine has no such mark at all.
+    const chat = conversationsRef.current.find((c) => c.id === id)
+    if (!chat || chat.draft) return
     const saved = lastSavedDraftRef.current.get(id)
     const files = draftAttachmentsRef.current.get(id) ?? []
     const whole =
@@ -5204,7 +5205,11 @@ export function useConversations(
   // unless a new chat has that slot.
   // biome-ignore lint/correctness/useExhaustiveDependencies: once, on boot.
   useEffect(() => {
-    const shown = loadActiveId() ?? conversationsRef.current[0]?.id
+    // A chat from the engine isn't here yet: then the page opens on the first.
+    const shown = (
+      conversationsRef.current.find((c) => c.id === loadActiveId()) ??
+      conversationsRef.current[0]
+    )?.id
     void forgetOldFiles().catch(() => undefined)
     for (const { chatId, text, returned } of heldMessages()) {
       const chat = conversationsRef.current.find((c) => c.id === chatId)

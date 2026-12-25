@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
+
 import { act, useEffect } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { ChatBackend } from '@/lib/backend'
+import { backgroundNotices, noticeInterrupted } from '@/lib/background-notices'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
 import type { ChatStart } from '@/lib/chat-start'
 import type { CreatedWorktree } from '@/lib/chat-worktree'
@@ -296,9 +298,12 @@ it('puts the message a reload held back into the composer', async () => {
   holdMessage(draft, 'Go', [])
   holdOn('c-new')
   forgetPageForTests()
+  // The page asks about it as well, and may be the first to know.
+  noticeInterrupted('c-new', 'Go')
   root = createRoot(host)
   await act(async () => renderChat())
   expect(mocks.setDraftText).toHaveBeenCalledWith('c-new', 'Go')
+  expect(backgroundNotices()).toEqual([])
   expect(mocks.composerMounts).toBeGreaterThan(2)
 })
 
