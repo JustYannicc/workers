@@ -94,7 +94,7 @@ export function PullRequestDetail({
               <HeaderFacts item={item} title={<TitleEditor />} />
             </div>
           </div>
-          <Notices failed={failed} onLoad={onLoad} />
+          <Notices failed={failed} onRefresh={onRefresh} onLoad={onLoad} />
           <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 px-4">
             <TabsList>
               <TabsTrigger value="summary" icon={false}>

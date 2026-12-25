@@ -163,7 +163,7 @@ export function ItemsList({
           </p>
         ))}
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto pb-6">
+      <div className="min-h-0 flex-1 overflow-y-auto pt-2 pb-6">
         {choosesPlaces ? (
           <PlacePicker
             kind={kind}

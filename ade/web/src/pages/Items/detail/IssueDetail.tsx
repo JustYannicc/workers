@@ -47,7 +47,7 @@ export function IssueDetail({
       </header>
       <div className="min-h-0 flex-1 overflow-y-auto">
         <HeaderFacts item={item} title={<TitleEditor />} />
-        <Notices failed={failed} onLoad={onLoad} />
+        <Notices failed={failed} onRefresh={onRefresh} onLoad={onLoad} />
         <Description />
         <Facts />
         <Ties />

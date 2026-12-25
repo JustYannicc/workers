@@ -172,7 +172,7 @@ it('keeps what is there when a refresh fails, and says so', async () => {
 
 it('leads to the service instead of merging', async () => {
   const merge = act('merge', { asks: true })
-  await open(answerWith({ can: [merge] }))
+  await open(answerWith({ can: [merge] }, { merge: { state: 'ready' } }))
   const link = button(/^Merge on /)
   expect(link.tagName).toBe('A')
   expect(link.getAttribute('href')).toBe(

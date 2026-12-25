@@ -119,7 +119,7 @@ export type Primary =
   | { kind: 'state' }
   | { kind: 'action'; action: ItemAction }
   | { kind: 'waits'; label: string }
-  | { kind: 'link'; label: string; why?: string }
+  | { kind: 'link'; label: string; main?: boolean; why?: string }
 
 /**
  * The one button that counts, in T3's order: how it ended, conflicts, ready
@@ -141,7 +141,8 @@ export function primaryOf({ item, can }: ItemAnswer): Primary | null {
   if (has('stop_auto_merge'))
     return { kind: 'waits', label: 'Merges when it can' }
   const merge = has('merge') ?? has('auto_merge')
-  return merge
-    ? { kind: 'link', label: 'Merge', why: merge.blocked?.why }
-    : null
+  if (!merge) return null
+  return item.merge?.state === 'ready' && !merge.blocked
+    ? { kind: 'link', label: 'Merge', main: true }
+    : { kind: 'link', label: 'Open', why: merge.blocked?.why }
 }

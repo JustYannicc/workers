@@ -66,8 +66,7 @@ function PrimaryAction() {
     const link = (
       <ServiceLink
         size="xs"
-        // Not the thing to do as long as it can't go in.
-        variant={answer.item.merge?.state === 'ready' ? 'default' : 'secondary'}
+        variant={primary.main ? 'default' : 'secondary'}
         aria-label={`${primary.label} on ${service}`}
       >
         {primary.label}
@@ -218,16 +217,27 @@ export function HeaderActions({
   onFinishReview: () => void
   onClose: () => void
 }) {
+  const { busy } = useItemActions()
   return (
     <div className="flex shrink-0 items-center gap-1.5">
-      <RefreshCw
-        role="img"
-        aria-label="Reading"
-        className={cn(
-          'size-4 text-ink-faint motion-safe:animate-spin',
-          !reading && 'invisible',
-        )}
-      />
+      <span
+        role="status"
+        className="flex min-w-0 items-center gap-1.5 text-xs text-ink-faint"
+      >
+        {busy ? (
+          <span className="truncate @max-md/item:sr-only">
+            Sending “{wordsOf(busy).label.replace(/…$/, '')}”
+          </span>
+        ) : null}
+        <RefreshCw
+          role="img"
+          aria-label={busy ? 'On its way' : 'Reading'}
+          className={cn(
+            'size-4 shrink-0 motion-safe:animate-spin',
+            !reading && !busy && 'invisible',
+          )}
+        />
+      </span>
       <ApproveAction onFinishReview={onFinishReview} />
       <PrimaryAction />
       <ActionsMenu onRefresh={onRefresh} />

@@ -73,7 +73,7 @@ export function Facts() {
   const assignees = item.assignees ?? []
   const merge = mergeWords(answer)
   return (
-    <div className="space-y-1.5 px-4 py-2.5">
+    <div className="space-y-1.5 px-4 py-4">
       {pull ? (
         <MetaRow icon={<Users />} label="Reviewers">
           {reviewers?.map(({ who, state }) => {

@@ -53,9 +53,11 @@ const OUTCOMES = {
 /** Above the tabs: what became of an action, what is new, old or missing. */
 export function Notices({
   failed,
+  onRefresh,
   onLoad,
 }: {
   failed: Problem | null
+  onRefresh: () => void
   /** Loads the newer commits. */
   onLoad: () => void
 }) {
@@ -93,7 +95,7 @@ export function Notices({
             : `It goes into another branch now, no longer into ${branch.base}.`}
         </Strip>
       ) : null}
-      {notices.map(({ key, text, signInUrl }) => (
+      {notices.map(({ key, text, signInUrl, help }) => (
         <Strip
           key={key}
           tone="warn"
@@ -102,6 +104,14 @@ export function Notices({
               <ServiceLink url={signInUrl} size="xs" variant="secondary">
                 Sign in
               </ServiceLink>
+            ) : help === 'there' ? (
+              <ServiceLink size="xs" variant="secondary">
+                Open on {service}
+              </ServiceLink>
+            ) : help === 'again' ? (
+              <Button size="xs" variant="secondary" onClick={onRefresh}>
+                Try again
+              </Button>
             ) : null
           }
         >

@@ -36,9 +36,16 @@ describe('the main button', () => {
     expect(primary({})).toMatchObject({ kind: 'waits' })
     expect(primary({}, [merge])).toEqual({
       kind: 'link',
-      label: 'Merge',
+      label: 'Open',
       why: 'A review is missing.',
     })
+    // It stands out only when it can really go in.
+    const ready = { merge: { state: 'ready' as const } }
+    expect(primary(ready, [act('merge')])).toMatchObject({
+      label: 'Merge',
+      main: true,
+    })
+    expect(primary({}, [act('merge')])).toMatchObject({ label: 'Open' })
     expect(primary({}, [])).toBeNull()
   })
 
@@ -183,8 +190,11 @@ it('says what is missing', () => {
     'Harbor',
   )
   expect(words).toEqual([
-    '12 threads are missing.',
-    "A review you began on Harbor isn't sent.",
+    {
+      text: "12 conversations on the code couldn't be loaded, so not all that was said is here.",
+      help: 'there',
+    },
+    { text: "A review you began on Harbor isn't sent yet.", help: 'there' },
   ])
 })
 

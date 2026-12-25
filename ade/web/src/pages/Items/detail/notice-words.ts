@@ -11,21 +11,29 @@ const PARTS: Record<string, string> = {
   comments: 'the comments',
 }
 
-/** What the answer says is missing, in words (`unread`, `more`). */
+/** `again`: trying again can help. `there`: only the service has it. */
+export type Help = 'again' | 'there'
+
+/** What the answer says is missing, and what helps (`unread`, `more`). */
 export function missingWords(
   { unread, more }: Pick<ItemAnswer, 'unread' | 'more'>,
   service: string,
-): string[] {
+): { text: string; help: Help }[] {
   return unread.map((part) => {
     if (part === 'own_unsent_review')
-      return `A review you began on ${service} isn't sent.`
-    if (part === 'threads') {
-      if (!more) return 'Some threads are missing.'
-      return more === 1
-        ? '1 thread is missing.'
-        : `${more} threads are missing.`
+      return {
+        text: `A review you began on ${service} isn't sent yet.`,
+        help: 'there',
+      }
+    if (part === 'threads')
+      return {
+        text: `${more ? `${more} ${more === 1 ? 'conversation' : 'conversations'}` : 'Some conversations'} on the code couldn't be loaded, so not all that was said is here.`,
+        help: 'there',
+      }
+    return {
+      text: `Not all could be loaded: ${PARTS[part] ?? part.replaceAll('_', ' ')}.`,
+      help: 'again',
     }
-    return `Not all could be read: ${PARTS[part] ?? part.replaceAll('_', ' ')}.`
   })
 }
 
@@ -45,6 +53,7 @@ export interface Notice {
   key: string
   text: string
   signInUrl?: string
+  help?: Help
 }
 
 /** Why what is on the screen isn't all, or isn't new. */
@@ -61,11 +70,16 @@ export function noticesOf(
     key: `${problem.code} ${problem.message}`,
     text: problemWords(problem, service, now) + after,
     ...(problem.sign_in_url ? { signInUrl: problem.sign_in_url } : {}),
+    // Before the limit is over, asking again changes nothing.
+    ...(problem.code === 'rate_limited' ? {} : { help: 'again' as const }),
   })
   const all = [
     ...(old && since ? [of(old, ` This is from ${ago(since, now)}.`)] : []),
     ...answer.problems.map((problem) => of(problem)),
-    ...missingWords(answer, service).map((text) => ({ key: text, text })),
+    ...missingWords(answer, service).map((missing) => ({
+      key: missing.text,
+      ...missing,
+    })),
   ]
   // What makes an answer old is often among its problems too.
   return all.filter(
