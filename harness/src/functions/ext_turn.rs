@@ -710,6 +710,7 @@ pub async fn send(
             if let Some(out) = &out_of_usage {
                 crate::new_chats::usage::tell(deps, &session_id, &response.turn_id, out).await;
             }
+            response.out_of_usage = out_of_usage;
             if let Some(first) = refused.first() {
                 let message = format!(
                     "{} runs in its own mode, as it did not take the default's: {}",
@@ -757,6 +758,7 @@ pub(crate) async fn inject(
         queued,
         deduplicated,
         reasoning: None,
+        out_of_usage: None,
     };
     // Not the transcript: an entry appended before a failed launch never ran.
     if let Some(id) = entry_id
@@ -990,6 +992,7 @@ fn accepted(session_id: String, turn_id: String) -> SendResponse {
         reasoning: None,
         compaction: None,
         refused_options: None,
+        out_of_usage: None,
     }
 }
 

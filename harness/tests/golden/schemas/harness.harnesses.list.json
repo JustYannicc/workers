@@ -41,6 +41,11 @@
             "description": "The effort (thinking) control.",
             "type": "boolean"
           },
+          "mode_follows": {
+            "default": false,
+            "description": "What its agent asks the person goes by the chat's permission level in approval-gate (Manual, Auto or Full), as iii's own loop does. The fallback model takes a chat that is not on Full only into such a harness.",
+            "type": "boolean"
+          },
           "model": {
             "default": false,
             "description": "The model picker: the harness lists its models in `harness::harnesses::models`. Without it the harness picks its model and the composer shows no model control.",

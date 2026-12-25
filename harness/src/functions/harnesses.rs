@@ -48,7 +48,7 @@ pub const LIST_DESC: &str = "Internal control-plane: the harnesses that can run 
      engine (the agent loop, its tools and its sign-in), { default: \"iii\", harnesses: [{ id, name, \
      description, worker, state: \"ready\" | \"sign_in\" | \"install\" | \"soon\", detail?, mark?, \
      icon_svg?, account_family, capabilities: { model, effort, profiles, attachments, compact, stop, switch_from, \
-     switch_to, accounts, retry, steer, background, permissions, delegation } }] }. iii (this worker's own loop) comes first, \
+     switch_to, accounts, retry, steer, background, permissions, delegation, mode_follows } }] }. iii (this worker's own loop) comes first, \
      then every \
      harness an agent worker describes with `<namespace>::harness::describe`. Only `ready` harnesses \
      can start a conversation; one with `model` lists its models in harness::harnesses::models. One \
@@ -280,6 +280,12 @@ pub struct HarnessCapabilities {
     /// sub-agents itself and declares none.
     #[serde(default)]
     pub delegation: bool,
+    /// What its agent asks the person goes by the chat's permission level in
+    /// approval-gate (Manual, Auto or Full), as iii's own loop does. The
+    /// fallback model takes a chat that is not on Full only into such a
+    /// harness.
+    #[serde(default)]
+    pub mode_follows: bool,
 }
 
 /// One harness in the catalogue.
@@ -381,6 +387,7 @@ pub fn iii_entry() -> HarnessEntry {
             background: false,
             permissions: false,
             delegation: false,
+            mode_follows: true,
         },
     }
 }

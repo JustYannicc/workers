@@ -12,7 +12,9 @@
   model and one the send names win. `harness::new-chat-model` answers the same
   rule with the defaults it passed over and why. While the default's account is
   out of usage, a new chat starts on the fallback, if somebody set one, and a
-  notice in the chat says which model answers and why.
+  notice in the chat and the send's answer say which model answers and why. The
+  chat keeps its permissions: another harness is taken only where it goes by the
+  chat's level (`capabilities.mode_follows`, new) or the chat is on Full.
 - **What a person picks for a model, as one list.** `harness::send` takes
   `options.model_options`, `[{ id, value }]` from the model's
   `option_descriptors`: effort, speed, and whatever another harness offers.

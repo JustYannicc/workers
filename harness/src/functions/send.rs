@@ -122,10 +122,15 @@ pub struct SendOptions {
     /// named. Omitted, the session keeps what it had.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_options: Option<Vec<ModelOptionPick>>,
-    /// The send names the fallback model, because the default is out of usage:
-    /// `out_of_usage` as `harness::new-chat-model` answered it. The chat then
-    /// says so under its first message. A send that names no model needs none.
+    /// The model this send names is the fallback `harness::new-chat-model`
+    /// answered. The harness checks that and works out the reason itself; the
+    /// chat then says it under its first message. A send that names no model
+    /// needs none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback: Option<bool>,
+    /// The default the fallback stands in for, as the harness worked it out.
+    /// Never from the wire: it is shown as the harness's own words.
+    #[serde(skip)]
     pub out_of_usage: Option<crate::new_chats::usage::OutOfUsage>,
     /// Ask the harness to pick the effort from the model's catalog row
     /// instead of naming one: `lowest` is the model's lowest reasoning effort
@@ -339,6 +344,10 @@ pub struct SendResponse {
     /// agent did not take, each with why. The turn runs without them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refused_options: Option<Vec<crate::new_chats::modes::RefusedOption>>,
+    /// The chat started on the fallback model, because this default is out of
+    /// usage. For a list that shows which model answered (a schedule's runs).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub out_of_usage: Option<crate::new_chats::usage::OutOfUsage>,
 }
 
 /// What a `/compact` send started.
@@ -359,6 +368,8 @@ pub struct StartOutcome {
     pub deduplicated: bool,
     /// What `options.reasoning` resolved to, when the send named a preset.
     pub reasoning: Option<ResolvedReasoning>,
+    /// [`SendResponse::out_of_usage`].
+    pub out_of_usage: Option<crate::new_chats::usage::OutOfUsage>,
 }
 
 impl StartOutcome {
@@ -371,6 +382,7 @@ impl StartOutcome {
             queued: false,
             deduplicated: true,
             reasoning: None,
+            out_of_usage: None,
         }
     }
 }
@@ -629,6 +641,7 @@ async fn handle_with_delivery_lock(
         reasoning: out.reasoning,
         compaction: None,
         refused_options: None,
+        out_of_usage: out.out_of_usage,
     })
 }
 
@@ -696,6 +709,7 @@ async fn start_compaction(
             reasoning: None,
             compaction: None,
             refused_options: None,
+            out_of_usage: None,
         });
     }
     let (model, provider) = resolve_model_route(
@@ -744,6 +758,7 @@ async fn start_compaction(
             reasoning: None,
             compaction: None,
             refused_options: None,
+            out_of_usage: None,
         });
     }
     let request = crate::compaction::Request {
@@ -816,6 +831,7 @@ async fn start_compaction(
             entry_id,
         }),
         refused_options: None,
+        out_of_usage: None,
     })
 }
 
@@ -1405,6 +1421,7 @@ async fn start_with_delivery_lock(
 
     Ok(StartOutcome {
         reasoning: resolved_reasoning,
+        out_of_usage,
         ..outcome
     })
 }
@@ -1893,6 +1910,7 @@ async fn try_enqueue(
             queued: true,
             deduplicated: false,
             reasoning: None,
+            out_of_usage: None,
         };
         return Ok(Some((outcome, entry_id)));
     }
@@ -1905,6 +1923,7 @@ async fn try_enqueue(
         queued: true,
         deduplicated: false,
         reasoning: None,
+        out_of_usage: None,
     };
     let outcome = match recheck {
         Some(r) if !r.status.is_terminal() && !merge_refresh_needed(&r.options, options) => {
@@ -3173,6 +3192,7 @@ async fn seed_or_merge(
                         queued: false,
                         deduplicated: false,
                         reasoning: None,
+                        out_of_usage: None,
                     })
                 }
                 recheck => {
@@ -3485,6 +3505,7 @@ pub(crate) async fn seed_new(
         queued: false,
         deduplicated: false,
         reasoning: None,
+        out_of_usage: None,
     })
 }
 

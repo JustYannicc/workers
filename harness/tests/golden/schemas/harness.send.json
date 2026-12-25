@@ -95,44 +95,6 @@
         ],
         "type": "object"
       },
-      "OutOfUsage": {
-        "description": "The default the fallback stands in for.",
-        "properties": {
-          "name": {
-            "description": "The default's name on screen.",
-            "type": "string"
-          },
-          "provider": {
-            "description": "Whose usage is up, by the name of the accounts: \"Claude Code\".",
-            "type": "string"
-          },
-          "resets_at_ms": {
-            "description": "When it is back, in unix milliseconds.",
-            "format": "uint64",
-            "minimum": 0.0,
-            "type": "integer"
-          },
-          "selection": {
-            "$ref": "#/definitions/Selection"
-          },
-          "source": {
-            "$ref": "#/definitions/Source"
-          },
-          "using": {
-            "description": "The fallback's.",
-            "type": "string"
-          }
-        },
-        "required": [
-          "name",
-          "provider",
-          "resets_at_ms",
-          "selection",
-          "source",
-          "using"
-        ],
-        "type": "object"
-      },
       "OutputContract": {
         "description": "Free text by default; `json` constrains the final answer to a JSON value, validated against `schema` when supplied.",
         "oneOf": [
@@ -184,31 +146,6 @@
         ],
         "type": "string"
       },
-      "Selection": {
-        "description": "A model as a person picks it.",
-        "properties": {
-          "harness": {
-            "description": "The harness that runs the chat, an id of `harness::harnesses::list`.",
-            "type": "string"
-          },
-          "model": {
-            "description": "`\"<provider>::<id>\"` of a row of that harness's models. Not checked against them: a model can be offline.",
-            "type": "string"
-          },
-          "options": {
-            "description": "What was picked from the model's `option_descriptors`; one left out is at the model's default.",
-            "items": {
-              "$ref": "#/definitions/ModelOptionPick"
-            },
-            "type": "array"
-          }
-        },
-        "required": [
-          "harness",
-          "model"
-        ],
-        "type": "object"
-      },
       "SendOptions": {
         "description": "Per-send options frozen onto the turn record (harness.md § `harness::send`).",
         "properties": {
@@ -234,6 +171,13 @@
             "description": "Explicit continuation of a user entry on this session's active path. Resolved and bounded by Harness; never inferred from message text.",
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "fallback": {
+            "description": "The model this send names is the fallback `harness::new-chat-model` answered. The harness checks that and works out the reason itself; the chat then says it under its first message. A send that names no model needs none.",
+            "type": [
+              "boolean",
               "null"
             ]
           },
@@ -310,17 +254,6 @@
               "array",
               "null"
             ]
-          },
-          "out_of_usage": {
-            "anyOf": [
-              {
-                "$ref": "#/definitions/OutOfUsage"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "The send names the fallback model, because the default is out of usage: `out_of_usage` as `harness::new-chat-model` answered it. The chat then says so under its first message. A send that names no model needs none."
           },
           "output": {
             "anyOf": [
@@ -434,14 +367,6 @@
           }
         },
         "type": "object"
-      },
-      "Source": {
-        "enum": [
-          "project",
-          "global",
-          "fallback"
-        ],
-        "type": "string"
       },
       "SpokenMessage": {
         "description": "The message was said aloud, and its reply will be read aloud.",
@@ -596,6 +521,60 @@
         ],
         "type": "object"
       },
+      "ModelOptionPick": {
+        "description": "One pick: the option's id, and the id of the choice or the switch's state.",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "value": {
+            "$ref": "#/definitions/PickValue"
+          }
+        },
+        "required": [
+          "id",
+          "value"
+        ],
+        "type": "object"
+      },
+      "OutOfUsage": {
+        "description": "The default the fallback stands in for.",
+        "properties": {
+          "name": {
+            "description": "The default's name on screen.",
+            "type": "string"
+          },
+          "provider": {
+            "description": "Whose usage is up, by the name of the accounts: \"Claude Code\".",
+            "type": "string"
+          },
+          "resets_at_ms": {
+            "description": "When it is back, in unix milliseconds.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "selection": {
+            "$ref": "#/definitions/Selection"
+          },
+          "source": {
+            "$ref": "#/definitions/Source"
+          },
+          "using": {
+            "description": "The fallback's.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "provider",
+          "resets_at_ms",
+          "selection",
+          "source",
+          "using"
+        ],
+        "type": "object"
+      },
       "PickValue": {
         "anyOf": [
           {
@@ -649,6 +628,39 @@
         },
         "type": "object"
       },
+      "Selection": {
+        "description": "A model as a person picks it.",
+        "properties": {
+          "harness": {
+            "description": "The harness that runs the chat, an id of `harness::harnesses::list`.",
+            "type": "string"
+          },
+          "model": {
+            "description": "`\"<provider>::<id>\"` of a row of that harness's models. Not checked against them: a model can be offline.",
+            "type": "string"
+          },
+          "options": {
+            "description": "What was picked from the model's `option_descriptors`; one left out is at the model's default.",
+            "items": {
+              "$ref": "#/definitions/ModelOptionPick"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "harness",
+          "model"
+        ],
+        "type": "object"
+      },
+      "Source": {
+        "enum": [
+          "project",
+          "global",
+          "fallback"
+        ],
+        "type": "string"
+      },
       "ThinkingLevel": {
         "oneOf": [
           {
@@ -699,6 +711,17 @@
           "boolean",
           "null"
         ]
+      },
+      "out_of_usage": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/OutOfUsage"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "The chat started on the fallback model, because this default is out of usage. For a list that shows which model answered (a schedule's runs)."
       },
       "queued": {
         "description": "True when the message was queued while a step was streaming; it lands in the transcript when the stream ends.",

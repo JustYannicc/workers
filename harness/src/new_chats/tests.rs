@@ -2,9 +2,10 @@
 //! no name does here.
 use super::*;
 use crate::functions::ext_turn::tests::{Stack, foreign_session, request};
-use crate::functions::harnesses::HarnessModelsResponse;
+use crate::functions::harnesses::{self, HarnessModelsResponse};
 use crate::functions::send::{handle, handle_call};
 use crate::projects::NewProject;
+use fit::{Fitted, fit};
 use setting::{merge, validate, validate_project_setting};
 
 pub(super) fn picked(harness: &str, model: &str, options: Value) -> Value {
@@ -225,7 +226,7 @@ pub(super) async fn stack(new_chats: Value) -> (Stack, tempfile::TempDir) {
         data.describe.insert(
             "acp-fake".into(),
             json!({ "id": "acp-fake", "name": "Fake", "worker": "fake", "state": "ready",
-                "capabilities": { "model": true } }),
+                "capabilities": { "model": true, "mode_follows": true } }),
         );
     }
     let dir = tempfile::tempdir().unwrap();

@@ -58,6 +58,8 @@ pub(crate) struct Data {
     /// What `provider::openai-codex::accounts::list` answers: unset, it is
     /// not registered; `"down"`, it fails.
     pub(crate) codex_owner: Value,
+    /// What `approval::get-settings` answers; unset, there is no gate.
+    pub(crate) gate: Value,
     /// What `*::harness::steer` answers: unset, `{"accepted":true}`;
     /// `"error"`, an error; `"hang"`, no answer at all.
     pub(crate) steer: Value,
@@ -280,6 +282,7 @@ impl Data {
             })),
             "state::claim-namespace" => Ok(json!({"claimed":true})),
             crate::events::ON_ASK_SETTLED_FN | crate::events::ON_TURN_COMPLETED_FN => Ok(json!({})),
+            "approval::get-settings" if !self.gate.is_null() => Ok(self.gate.clone()),
             "tmux::accounts::list" if self.tmux.is_null() => Err("function_not_found".into()),
             "tmux::accounts::list" if self.tmux == "down" => Err("tmux timed out".into()),
             "tmux::accounts::list" => Ok(self.tmux.clone()),

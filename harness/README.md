@@ -1639,9 +1639,17 @@ somebody set it, only before a chat's first turn, and only while it has room
 itself; else the default runs and meets its limit. A limit met later never
 moves a chat. The chat says it in a notice (`reason: "fallback_model"`, with
 `out_of_usage`), as in "Claude Code is out of usage, so this chat started on
-GPT-6 Astra instead of Opus 5.6." A client that names the fallback in its send
-hands `out_of_usage` on in `options`, for the same notice. It counts for chats
-that a schedule or an agent starts, too.
+GPT-6 Astra instead of Opus 5.6.", and the send's answer has the same
+`out_of_usage`. A client that names the fallback in its send says
+`options.fallback: true`: the harness then checks that it is the fallback and
+works out the reason itself. It counts for chats that a schedule or an agent
+starts, too.
+
+The fallback never asks for less than the chat would have. It brings no mode of
+its own; in the same harness the default's goes on. Another harness is taken
+only where it goes by the chat's permission level (`capabilities.mode_follows`),
+or where the chat is on Full in approval-gate. Else the default runs, and
+`skipped` has the fallback with `permissions`.
 
 An agent's mode decides what it asks before it acts, so it is set through the
 agent's own `options::set` before the first turn; one it refuses is in the
@@ -1653,14 +1661,15 @@ agent starts gets the model's own there, unless its send names the level
 itself. The options of an agent whose list cannot be read are held back the
 same way.
 
-`harness::new-chat-model { project_id?, root?, harness? }` (internal) answers
+`harness::new-chat-model { project_id?, root?, harness?, session_id? }` (internal) answers
 what that rule says now: `{ selection, source, name, out_of_usage?,
 person_only, skipped }`, `source` being `project`, `global`, `fallback` or
 `null`, `name` the model's name on screen, `out_of_usage` the default the
 fallback stands in for (`{ selection, source, name, using, provider,
 resets_at_ms }`), `person_only` the ids of the options that only a person's
 chats get, and `skipped` each default passed over with `why`: `no_model`,
-`signed_out`, `no_harness` or `other_harness`.
+`signed_out`, `no_harness`, `other_harness` or `permissions`. `session_id` names
+the chat whose permission level counts, else approval-gate's default level does.
 
 **Context pane.** `harness::context-items { session_id }` answers what a
 conversation gathered, newest first: `subagents` (direct children, with

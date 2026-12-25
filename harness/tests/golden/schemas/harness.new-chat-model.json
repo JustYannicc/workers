@@ -26,6 +26,14 @@
           "string",
           "null"
         ]
+      },
+      "session_id": {
+        "default": null,
+        "description": "The chat's id, where it has one: its permission level decides whether the fallback may be on another harness. Without it, approval-gate's default level does.",
+        "type": [
+          "string",
+          "null"
+        ]
       }
     },
     "title": "NewChatModelRequest",
@@ -180,6 +188,13 @@
               "other_harness"
             ],
             "type": "string"
+          },
+          {
+            "description": "Only the fallback: its harness does not go by the chat's permission level, so the chat could ask for less there than it was started with.",
+            "enum": [
+              "permissions"
+            ],
+            "type": "string"
           }
         ]
       }
@@ -198,7 +213,7 @@
             "type": "null"
           }
         ],
-        "description": "The selection is the fallback, because this default is out of usage. A client that names the selection in its send hands this on as `options.out_of_usage`, so the chat says it."
+        "description": "The selection is the fallback, because this default is out of usage. A client that names the selection in its send says `options.fallback`, so the chat says why."
       },
       "person_only": {
         "description": "The ids of the selection's options that count only in a chat a person writes in: what an agent asks before it acts, and a level at which it goes on by itself (`keeps_going` in its row). A chat a schedule or an agent starts has the model's own there.",

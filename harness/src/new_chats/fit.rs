@@ -16,6 +16,8 @@ pub(super) struct Fitted {
     pub modes: Vec<String>,
     /// [`super::NewChatModelResponse::person_only`].
     pub person_only: Vec<String>,
+    /// Its harness goes by the chat's permission level.
+    pub follows: bool,
 }
 
 impl Fitted {
@@ -29,6 +31,7 @@ impl Fitted {
             name: selection.route().1.to_string(),
             modes: Vec::new(),
             person_only: foreign.map(|pick| pick.id.clone()).collect(),
+            follows: selection.harness == III,
         }
     }
 }

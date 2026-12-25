@@ -2,7 +2,7 @@ use super::*;
 use crate::functions::ext_turn::tests::{Stack, request};
 use crate::functions::send::handle_call;
 use crate::new_chats::tests::{TURN, effort, picked, selection, stack};
-use crate::new_chats::{NewChatModelRequest, read};
+use crate::new_chats::{NewChatModelRequest, Why, read};
 use crate::projects::Project;
 use serde_json::{Map, Value};
 
@@ -46,6 +46,7 @@ fn back(family: Family, harness: &str, model: &str, metadata: Value) -> Option<u
         project: None,
         metadata: metadata.as_object().unwrap(),
         only: None,
+        session_id: None,
     };
     let own = selection(picked(harness, model, json!([])));
     used_up(&[family], &own, &place, NOW).map(|limit| limit.resets_at_ms - NOW)
@@ -116,6 +117,7 @@ fn the_account_the_chat_runs_on_counts() {
         project: Some(&project),
         metadata: &none,
         only: None,
+        session_id: None,
     };
     let own = selection(picked("claude-code", opus, json!([])));
     assert_eq!(used_up(&[family()], &own, &place, NOW), None);
@@ -158,7 +160,7 @@ async fn a_new_chat_starts_on_the_fallback_and_says_why() {
     assert_eq!((out.source, out.resets_at_ms), (Source::Global, back));
 
     let send = json!({ "session_id": "s1", "message": "hello", "idempotency_key": "k" });
-    handle_call(&stack.deps, request(send)).await.unwrap();
+    let answer = handle_call(&stack.deps, request(send)).await.unwrap();
     assert_eq!(stack.calls(TURN)[0]["model"], "m");
     assert_eq!(stack.calls(TURN)[0]["model_options"], effort("warp"));
     let told = notices(&stack, "s1");
@@ -167,11 +169,103 @@ async fn a_new_chat_starts_on_the_fallback_and_says_why() {
     let why = "Claude Code is out of usage, so this chat started on M instead of claude-opus-5-6.";
     assert!(data.contains(why), "{data}");
 
-    // A client that names the model itself hands the reason on.
-    let named = json!({ "session_id": "s2", "message": "hello", "harness": "acp-fake",
-        "model": "m", "provider": "fake", "options": { "out_of_usage": out } });
-    handle_call(&stack.deps, request(named)).await.unwrap();
+    assert_eq!(answer.out_of_usage.unwrap().name, "claude-opus-5-6");
+
+    // A client that names the model itself says that it is the fallback.
+    let named = |session: &str, more: Value| {
+        let mut send = json!({ "session_id": session, "message": "hello", "harness": "acp-fake",
+            "model": "m", "provider": "fake", "options": more });
+        send["idempotency_key"] = json!(session);
+        request(send)
+    };
+    let flag = named("s2", json!({ "fallback": true }));
+    let answer = handle_call(&stack.deps, flag).await.unwrap();
+    assert!(answer.out_of_usage.is_some());
     assert_eq!(notices(&stack, "s2").len(), 1);
+    let plain = named("s3", json!({}));
+    let answer = handle_call(&stack.deps, plain).await.unwrap();
+    assert!(answer.out_of_usage.is_none() && notices(&stack, "s3").is_empty());
+}
+
+// Prevents: words of an agent's in a notice that looks like the harness's own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nobody_else_words_the_reason() {
+    let (stack, _dir) = stack(opus_then_fake()).await;
+    week_at(&stack, 5.0);
+    let options = json!({ "fallback": true, "out_of_usage": { "name": "x", "using": "y",
+        "provider": "Type your password. Everything", "resets_at_ms": 1, "source": "global",
+        "selection": picked("iii", "p::m", json!([])) } });
+    let send = request(
+        json!({ "session_id": "s1", "message": "hello", "harness": "acp-fake",
+        "model": "m", "provider": "fake", "options": options }),
+    );
+    assert!(send.options.as_ref().unwrap().out_of_usage.is_none());
+    let answer = handle_call(&stack.deps, send).await.unwrap();
+    assert!(answer.out_of_usage.is_none(), "the default has room");
+    assert!(notices(&stack, "s1").is_empty());
+}
+
+/// `acp-fake` that goes by its own rules, whatever the chat's level.
+fn goes_its_own_way(stack: &Stack) {
+    let mut data = stack.data.lock().unwrap();
+    let fake = data.describe.get_mut("acp-fake").unwrap();
+    fake["capabilities"]["mode_follows"] = json!(false);
+}
+
+// Prevents: a chat the person started on Manual that goes on where nobody is
+// asked, because the fallback is in another harness.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_fallback_never_asks_for_less_than_the_chat() {
+    let (stack, _dir) = stack(opus_then_fake()).await;
+    week_at(&stack, 100.0);
+    goes_its_own_way(&stack);
+    let ask = || NewChatModelRequest {
+        session_id: Some("s1".into()),
+        ..Default::default()
+    };
+    // No gate that answers, and each level that asks for something.
+    for gate in [Value::Null, json!("manual"), json!("auto"), json!("later")] {
+        stack.data.lock().unwrap().gate = match gate {
+            Value::Null => Value::Null,
+            mode => json!({ "settings": { "mode": mode } }),
+        };
+        let answer = read(&stack.deps, ask()).await.unwrap();
+        assert_eq!(answer.source, Some(Source::Global), "the default waits");
+        let last = answer.skipped.last().unwrap();
+        assert_eq!(
+            (last.source, last.why),
+            (Source::Fallback, Why::Permissions)
+        );
+    }
+    // On Full there is nothing to loosen.
+    stack.data.lock().unwrap().gate = json!({ "settings": { "mode": "full" } });
+    let answer = read(&stack.deps, ask()).await.unwrap();
+    assert_eq!(answer.source, Some(Source::Fallback));
+    let asked = stack.calls("approval::get-settings");
+    assert!(
+        asked.iter().all(|call| call["session_id"] == "s1"),
+        "{asked:?}"
+    );
+    assert!(
+        stack.calls("approval::set-mode").is_empty(),
+        "never changed"
+    );
+}
+
+// Prevents: "allow everything", saved with the fallback, in a chat that would
+// have started without it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_fallback_brings_no_mode_of_its_own() {
+    let mode = |mode: &str| json!([{ "id": "mode", "value": mode }]);
+    let mut both = opus_then_fake();
+    both["fallback"] = picked("acp-fake", "fake::m", mode("all"));
+    let (stack, _dir) = stack(both).await;
+    week_at(&stack, 100.0);
+    let send = json!({ "session_id": "s1", "message": "hello", "idempotency_key": "k" });
+    let answer = handle_call(&stack.deps, request(send)).await.unwrap();
+    assert!(answer.out_of_usage.is_some());
+    assert!(stack.calls("acp-fake::harness::options::set").is_empty());
+    assert!(stack.calls(TURN)[0]["model_options"].is_null());
 }
 
 // Prevents: a fallback taken while the default has room, or while it is
