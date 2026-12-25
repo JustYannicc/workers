@@ -16,6 +16,32 @@ const PATHS: readonly [RegExp, ItemKind][] = [
   [/^\/([^/]+\/[^/]+)\/issues\/(\d+)(?=\/|$)/, 'issue'],
 ]
 
+const TICKET = /^([a-z][a-z0-9_]*)-0*[1-9]\d*$/i
+
+/**
+ * Jira's, as the harness reads them (`linked_items/recognise.rs`): `browse/`
+ * and the key, below a path or not, and in its cloud a key chosen on a board.
+ */
+function ticketAt(url: URL): [scope: string, key: string] | null {
+  const path = url.pathname.split('/').filter(Boolean)
+  const [page, last = ''] = path.slice(-2)
+  const cloud = url.hostname.endsWith('.atlassian.net')
+  const keys =
+    page === 'browse' && !path.includes('repos')
+      ? [last]
+      : cloud
+        ? [
+            path[0] === 'jira' && page === 'issues' ? last : '',
+            url.searchParams.get('selectedIssue') ?? '',
+          ]
+        : []
+  const key = keys.find((one) => TICKET.test(one))
+  const project = key && TICKET.exec(key)?.[1]
+  if (!key || !project) return null
+  const below = page === 'browse' ? path.slice(0, -2) : []
+  return [[...below, project].join('/'), key]
+}
+
 /** The item an address means, when somebody is signed in at its host. */
 export function itemAt(
   text: string,
@@ -36,5 +62,11 @@ export function itemAt(
       id: `${kind}:${url.host}/${scope}#${key}`.toLowerCase(),
     }
   }
-  return null
+  const ticket = source.kinds.includes('issue') ? ticketAt(url) : null
+  return (
+    ticket && {
+      worker: source.worker,
+      id: `issue:${url.host}/${ticket.join('#')}`.toLowerCase(),
+    }
+  )
 }
