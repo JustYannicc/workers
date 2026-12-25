@@ -539,17 +539,25 @@ Without that memory GitHub has 0.3 seconds, which is often too short. Then the
 line claims the worst, and that it couldn't look it up in time where that fits.
 Who can wait sends the describer
 `within_ms` (4000 at most) next to `arguments`, as the pages do. `may_start` in
-its answer says the same to a program.
+its answer says the same to a program: `false` only when it is known that the
+write does nothing beyond itself.
+
+**Whoever adds a rule:** when it has a write do more than its button says, the
+describer has to answer `may_start: true` for it. The pages go by that alone and
+ask nothing at `false`.
 
 ### The worker's own pages
 
-A person presses the button there, so with the flag the pages call `…-any`. For
-what reaches others or can't be taken back (a comment, an answer, a review, a new
-issue, closing one, assigning, running a workflow again, and whatever may start a
-workflow) they show that line first and take a second click. A merge has its own
-sheet, and takes a second click only where a bot lands. Running again what failed
-and merging then is one question, before either. This guards against slips. It is no protection against an agent that uses the person's own browser:
-nothing tells its clicks from theirs, and no approval gate is in between.
+A person writes or chooses it there and presses the button, so with the flag the
+pages call `…-any`, and take a second click only for what may do more than the
+button says: when a workflow may start with it, when a landing bot may take it for
+its sign, and for an approval while auto-merge is on, each also when nobody can
+tell, or the describer fails or is too slow. They show that line then. Running a
+workflow again asks nothing. A merge has its own sheet, and takes a second click
+only where a bot lands. Running again what failed and merging then is one question,
+before either. This guards against slips. It is no protection against an agent that
+uses the person's own browser: nothing tells its clicks from theirs, and no
+approval gate is in between.
 
 ### Limits of the flag
 

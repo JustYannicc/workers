@@ -1501,6 +1501,59 @@ async fn the_account_s_own_pull_request_can_be_edited_anywhere() {
     day.asks(&start, opened, row, &comment).await;
 }
 
+/// The pages take a second click by `may_start` alone. So it is false only where
+/// a write is known to do nothing beyond itself, and that for each of them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn may_start_is_false_only_when_a_write_is_known_to_start_nothing() {
+    let (day, start) = a_day_of_rows().await;
+    let says = async |day: &Day, row: &Row, call: &Value| {
+        let held = json!({ "arguments": call, "within_ms": 4_000 });
+        let said = day.call(&format!("{}::describe", row.any), held).await;
+        said["may_start"].clone()
+    };
+    let listens = "on: { issues: , issue_comment: , create: , pull_request_review: , \
+                   pull_request: { types: [edited, labeled, auto_merge_disabled] }, \
+                   workflow_run: { workflows: [CI] }, push: { branches: ['warehouse-*'] } }";
+    let bots = json!({ "ask": [], "refuse": [], "merge": [], "queue": [
+        { "repository": "acme/shop", "label": "bug", "comment": "Land {head}" }
+    ] });
+    let landing = Day::with(json!({ "repository_rules": bots }), &RULES).await;
+    landing.item(482).await;
+    landing.change(|s| *s = start.clone());
+    for row in &TABLE {
+        let call = call_of(row, &mut start.clone());
+        day.change(|s| *s = start.clone());
+        // What runs again may do whatever it did.
+        let always = row.id == "github::run::rerun";
+        assert_eq!(says(&day, row, &call).await, always, "{}", row.id);
+        // GitHub is silent.
+        day.change(|s| s["fails"] = json!("error connecting to api.github.com"));
+        assert_eq!(says(&day, row, &call).await, true, "{}", row.id);
+        day.change(|s| {
+            *s = start.clone();
+            s["workflows"] = json!({ "bot.yml": listens });
+        });
+        assert_eq!(says(&day, row, &call).await, true, "{}", row.id);
+        // A bot lands there: another base, its label, and any text are its sign.
+        let (call, is_sign) = match row.id {
+            "github::pr::edit" => (also(&call, json!({ "base": "mira/477" })), true),
+            "github::pr::label" | "github::pr::comment" => (call, true),
+            "github::pr::reply" | "github::pr::review" => (call, true),
+            _ => (call, always),
+        };
+        assert_eq!(says(&landing, row, &call).await, is_sign, "{}", row.id);
+    }
+    // A text that has the merge close an issue elsewhere does more, too.
+    day.change(|s| *s = start.clone());
+    for id in ["github::pr::edit", "github::issue::edit"] {
+        for (body, does_more) in [("Fixes acme/engine#12", true), ("Fixes #478", false)] {
+            let call = on_shop(json!({ "number": 482, "body": body }), json!({}));
+            let said = says(&day, the_row(id), &call).await;
+            assert_eq!(said, does_more, "{id} {body}");
+        }
+    }
+}
+
 /// The person is told, though nothing says whether it is one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_branch_from_a_commit_may_start_what_a_stranger_wrote() {

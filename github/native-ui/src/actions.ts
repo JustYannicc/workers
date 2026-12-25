@@ -37,18 +37,6 @@ const ASKED: Record<string, string> = {
 /** Without the rules labels have no function of their own. */
 const PLAIN: Record<string, string> = { [FN.prLabel]: FN.prEdit, [FN.issueLabel]: FN.issueEdit }
 
-/** Those that reach others or can't be taken back. The rest asks when a workflow may start with it. */
-const FINAL = [
-  FN.rerun,
-  FN.review,
-  FN.reply,
-  FN.prComment,
-  FN.issueComment,
-  FN.issueClose,
-  FN.issueReopen,
-  FN.issueCreate,
-] as string[]
-
 /** The line that a person reads who is asked about an agent's call; null when it does not come in time. */
 const lineOf = (fn: string, payload: JsonObject): Promise<JsonObject | null> =>
   iii
@@ -57,25 +45,19 @@ const lineOf = (fn: string, payload: JsonObject): Promise<JsonObject | null> =>
 const UNREAD = 'What it may set off could not be read.'
 const UNREAD_BOT = 'Whether a bot lands there could not be read.'
 
-let asking: Promise<unknown> = Promise.resolve()
 /**
- * The second click, over the line that a person reads who is asked about an
- * agent's call: what exactly will happen, and what it may set off.
+ * A person wrote or chose it here themselves. So the second click is only for
+ * what does more than its button says, or may, as far as anybody can tell: it
+ * stands over the line that a person reads who is asked about an agent's call.
  */
-async function sure(what: string, fn: string, payload: JsonObject): Promise<boolean> {
+async function sure(what: string, fn: string, payload: JsonObject, always: boolean): Promise<boolean> {
   const line = await lineOf(fn, payload)
-  const assigns = !!(payload.add_assignees || payload.remove_assignees)
-  if (!FINAL.includes(fn) && !assigns && line?.may_start === false) return true
-  const ask = () =>
-    iii.ui.confirm({
-      title: `${what[0].toUpperCase()}${what.slice(1)}?`,
-      message: String(line?.summary || UNREAD),
-      confirm: 'Do it',
-    })
-  // One question at a time: several checks can run again with one press.
-  const answer = asking.then(ask)
-  asking = answer.catch(() => false)
-  return answer
+  if (!always && line?.may_start === false) return true
+  return iii.ui.confirm({
+    title: `${what[0].toUpperCase()}${what.slice(1)}?`,
+    message: String(line?.summary || UNREAD),
+    confirm: 'Do it',
+  })
 }
 
 async function send(fn: string, payload: JsonObject, repo: string): Promise<Answer> {
@@ -99,20 +81,24 @@ const whyNot = ({ code, message }: Problem, repo: string): string => {
   return ['github_error', 'not_connected', ''].includes(code) ? message : `${title}. ${detail}`
 }
 
+interface More {
+  lost?: string
+  asks?: boolean
+  part?: { stays: string; undo: () => unknown }
+}
 /**
  * Calls a write; a failure is a toast that begins with `what`. So is an answer
  * that nothing was done, since somebody was faster: `lost` says what of the
- * person's did not get there. `part`: of something that the person said yes to as
- * a whole, so it asks no more; what already went stays, and a failure offers to
- * take that back.
+ * person's did not get there. `asks`: whatever may start with it. `part`: of
+ * something that the person said yes to as a whole; what already went stays, and a
+ * failure offers to take that back.
  */
 async function act(
   what: string,
   fn: string,
   payload: JsonObject,
   repo: string,
-  lost = '',
-  part?: { stays: string; undo: () => unknown },
+  { lost = '', asks = false, part }: More = {},
 ): Promise<JsonObject | null> {
   const on = !!ASKED[fn] && (await rulesOn())
   const say = (text: string, kind: 'info' | 'error' = 'info') => {
@@ -121,9 +107,10 @@ async function act(
       if (undo) void part.undo()
     })
   }
-  if (on && !part) {
+  // Running it again is all that its button says, whatever the run then does.
+  if (on && fn !== FN.rerun) {
     try {
-      if (!(await sure(what, fn, payload))) return null
+      if (!(await sure(what, fn, payload, asks))) return null
     } catch (e) {
       toast(`Couldn’t ${what}: ${whyNot(failOf(e), repo)}`, 'error')
       return null
@@ -180,28 +167,36 @@ export async function runAgain(r: Ref, run: number, name: string, merging = fals
   const part = merging
     ? { stays: `#${r.number} still goes in by itself once it passes`, undo: () => stopAuto(r) }
     : undefined
-  const ok = await act(`run ${name} again`, FN.rerun, failedOf(r, run), r.repo, '', part)
+  const ok = await act(`run ${name} again`, FN.rerun, failedOf(r, run), r.repo, { part })
   if (ok) rerunTaken(run)
   else forgetRerun(run)
   return !!ok
-}
-
-/** Home draws no question: with the repository rules the page of its checks asks it. */
-export async function runAgainFromHome(r: Ref, run: number, name: string): Promise<void> {
-  if (await rulesOn()) void iii.nav.push('item', { repo: r.repo, number: r.number, tab: 'checks' })
-  else await runAgain(r, run, name)
 }
 
 // ── Reviews and answers ─────────────────────────────────────────────────────
 
 const sent = ({ path, line, side, body }: Remark): JsonObject => ({ path, line, side, body })
 
+/** Whether an approval may merge it at once, by what was read already: also when that does not say. */
+const mayGoIn = (r: Ref): boolean => {
+  const slot = itemSlot(r)
+  const pull = slot.error() ? null : slot.value()?.pull
+  return !pull || !!pull.autoMethod
+}
+
 type Event = 'approve' | 'request-changes' | 'comment'
 /**
  * `sha` is the commit that the person had in front of them: an approval of
  * another one is refused, and nothing is sent.
  */
-async function review(event: Event, r: Ref, sha: string, body: string, comments: Remark[]): Promise<boolean> {
+async function review(
+  event: Event,
+  r: Ref,
+  sha: string,
+  body: string,
+  comments: Remark[],
+  asks = event === 'approve' && mayGoIn(r),
+): Promise<boolean> {
   const payload: JsonObject = { ...at(r), event, commit_sha: sha }
   if (body.trim()) payload.body = body.trim()
   if (comments.length) payload.comments = comments.map(sent)
@@ -211,7 +206,7 @@ async function review(event: Event, r: Ref, sha: string, body: string, comments:
     'request-changes': [`ask for changes on ${n}`, `You asked for changes on ${n}`],
     comment: [`send your review of ${n}`, 'Your review is there'],
   }[event]
-  if (await act(what, FN.review, payload, r.repo)) return told(r, done)
+  if (await act(what, FN.review, payload, r.repo, { asks })) return told(r, done)
   // Somebody pushed, or it went another way: what is there now, before it can be asked again.
   await itemSlot(r).load(true)
   return false
@@ -225,8 +220,9 @@ export const commentReview = (r: Ref, sha: string, body: string, comments: Remar
 
 /** The same, from a key: one letter is too little to say yes with. */
 export async function approveAsking(r: Ref, sha: string, body = '', comments: Remark[] = []): Promise<boolean> {
-  // With the repository rules every approval is asked about.
-  const yes = (await rulesOn()) || (await iii.ui.confirm({ title: `Approve ${whole(r)}?`, confirm: 'Approve' }))
+  // With the repository rules its own question comes, and not two.
+  if (await rulesOn()) return review('approve', r, sha, body, comments, true)
+  const yes = await iii.ui.confirm({ title: `Approve ${whole(r)}?`, confirm: 'Approve' })
   return yes ? approve(r, sha, body, comments) : false
 }
 
@@ -411,7 +407,8 @@ export async function closeIssue(r: Ref, reason: 'completed' | 'not-planned', sa
   if (said.trim()) payload.comment = said.trim()
   return withUndo(
     `#${r.number} is closed`,
-    () => act(`close #${r.number}`, FN.issueClose, payload, r.repo, said.trim() && 'Your comment was not sent'),
+    () =>
+      act(`close #${r.number}`, FN.issueClose, payload, r.repo, { lost: said.trim() && 'Your comment was not sent' }),
     () => reopen(r),
   )
 }

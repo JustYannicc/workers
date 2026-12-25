@@ -840,7 +840,11 @@ async fn describe<W: Write>(iii: &IIIClient, cfg: &Config, held: Held) -> (Strin
     let (mut heard, bot) = tokio::join!(hear(cfg, &to, row.id, &needs, within), bot);
     heard.bot = bot;
     let changes_workflows = row.id == commits::COMMIT_ID && needs.asks.is_some();
+    let closes = |words| !merging::closing::says(&to, words).is_empty();
+    // The pages take a person's second click by this alone: whatever has a write
+    // do more than its button says belongs in here.
     let may_start = said.publishes
+        || needs.words.is_some_and(closes)
         || said.stranger
         || changes_workflows
         || (said.starts && heard.listens != Some(false))

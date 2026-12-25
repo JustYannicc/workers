@@ -1,7 +1,7 @@
 /** The worker's repository rules leave a decision to a person: here a person decides, with a second click. */
 import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, expect, it } from 'vitest'
-import { app, called, deck, itemOf, type Json, pressed, type World, world } from './fake'
+import { app, called, itemOf, type Json, only, pressed, WIDE, type World, world } from './fake'
 
 let host: TestHost
 afterEach(() => {
@@ -38,8 +38,20 @@ const close = async () => {
   await press('close-go')
 }
 
-it('what reaches others takes a second click, over the line of the worker', async () => {
+it('what a person wrote or chose goes at once, when nothing starts with it', async () => {
   await item(478, world({ rules: true }))
+  await host.type('comment', 'Seen.')
+  await press('comment-send')
+  await press('who')
+  await host.toggle('who-leo')
+  await press('picked')
+  await close()
+  expect([asked, host.toasts.filter((t) => t.kind === 'error')]).toEqual([[], []])
+  expect(wrote()).toEqual(['github::issue::comment-any', 'github::issue::edit-any', 'github::issue::close-any'])
+})
+
+it('what may start something takes a second click, over the line of the worker', async () => {
+  await item(478, world({ rules: true, starts: true }))
   await close()
   expect(asked).toEqual([
     { title: 'Close #478?', message: 'GitHub: github::issue::close on acme/shop#478', confirm: 'Do it' },
@@ -49,7 +61,7 @@ it('what reaches others takes a second click, over the line of the worker', asyn
 })
 
 it('opening one again takes it too', async () => {
-  const w = world({ rules: true })
+  const w = world({ rules: true, starts: true })
   const closed = itemOf(w, 478)
   closed.card.state = 'CLOSED'
   Object.assign(closed.can, { close: false, reopen: true })
@@ -60,13 +72,13 @@ it('opening one again takes it too', async () => {
 })
 
 it('without a yes nothing is written', async () => {
-  await item(478, world({ rules: true }), answers(false))
+  await item(478, world({ rules: true, starts: true }), answers(false))
   await close()
   expect(asked).toHaveLength(1)
   expect([wrote(), host.toasts]).toEqual([[], []])
 })
 
-it('what can be taken back asks only when a workflow may start with it', async () => {
+it('each write asks for itself, by what starts with it then', async () => {
   const w = world({ rules: true })
   await item(478, w)
   await relabel()
@@ -81,20 +93,84 @@ it('what can be taken back asks only when a workflow may start with it', async (
   expect(asked.map((q) => q.title)).toEqual(['Change when it goes out?'])
 })
 
-it('asks also when it can’t be read what may start', async () => {
-  const broken = { 'github::issue::edit-any::describe': new HostError('timeout', 'no') }
-  await item(478, world({ rules: true, broken }))
-  await press('when')
-  await press('when-January')
-  expect(asked.map((q) => q.message)).toEqual(['What it may set off could not be read.'])
+it.each<[string, () => unknown, number]>([
+  ['is false', () => ({ summary: 'A line', may_start: false }), 0],
+  ['is true', () => ({ summary: 'A line', may_start: true }), 1],
+  ['is missing', () => ({ summary: 'A line' }), 1],
+  ['is null', () => ({ summary: 'A line', may_start: null }), 1],
+  ['is a word', () => ({ summary: 'A line', may_start: 'false' }), 1],
+  ['has no answer around it', () => null, 1],
+  [
+    'ends in an error',
+    () => {
+      throw new HostError('github_error', 'no')
+    },
+    1,
+  ],
+  ['comes too late', () => new Promise(() => {}), 1],
+])('a write asks unless `may_start` is false: it %s', async (_, line, questions) => {
+  const calls = { 'github::issue::comment-any::describe': line }
+  await item(478, world({ rules: true }), { ...answers(false), calls })
+  await host.type('comment', 'Seen.')
+  await press('comment-send')
+  await host.tick(5_000)
+  await host.settle()
+  expect(asked).toHaveLength(questions)
+  expect(wrote()).toEqual(questions ? [] : ['github::issue::comment-any'])
 })
 
-it('a run goes again', async () => {
-  await item(482, world({ rules: true }))
+it('a run goes again at once, from its page and from Home', async () => {
+  const w = world({ rules: true, starts: true })
+  await item(482, w)
   await press('tab-checks')
   await press('run-again')
-  expect(asked).toHaveLength(1)
-  expect(wrote()).toEqual(['github::run::rerun-any'])
+  expect([wrote(), asked]).toEqual([['github::run::rerun-any'], []])
+  host.dispose()
+  host = await app(w, answers(true))
+  await host.mountWidget('stopped', { size: 'S' })
+  await host.settle()
+  await press('widget-again')
+  expect([wrote(), asked]).toEqual([['github::run::rerun-any'], []])
+})
+
+it('an approval asks where it may merge at once, and where nobody can tell', async () => {
+  const approve = async (page: string, params: Json, tag: string, more: Partial<World>, auto: string | null = null) => {
+    const w = Object.assign(only(477), { rules: true, ...more })
+    itemOf(w, 477).pull.auto_method = auto
+    host = await app(w, answers(true))
+    await host.mount(page, params)
+    await host.settle()
+    await host.tick(400)
+    await press(tag)
+    return [asked.map((q) => q.title), called(host, 'github::pr::review-any').length]
+  }
+  const pull = { repo: 'acme/shop', number: 477 }
+  for (const [page, params, tag] of [
+    ['item', pull, 'approve'],
+    ['next', {}, 'now-approve'],
+  ] as const) {
+    expect(await approve(page, params, tag, {})).toEqual([[], 1])
+    host.dispose()
+    expect(await approve(page, params, tag, {}, 'squash')).toEqual([['Approve #477?'], 1])
+    host.dispose()
+  }
+  // Of this one only its card in the list was read.
+  const broken = { 'github::item': new HostError('offline', 'no') }
+  expect(await approve('next', {}, 'now-approve', { broken })).toEqual([['Approve #477?'], 1])
+})
+
+it('a key asks once, whatever starts with it', async () => {
+  const file = { repo: 'acme/shop', number: 482, path: 'inventory/src/sync.ts' }
+  for (const starts of [false, true]) {
+    host = await app(world({ rules: true, starts }), { ...answers(true), ...WIDE })
+    await host.mount('file', file)
+    await host.settle()
+    await host.shortcut('a')
+    await host.settle()
+    expect(asked.map((q) => q.title)).toEqual(['Approve #482?'])
+    expect(called(host, 'github::pr::review-any')).toHaveLength(1)
+    if (!starts) host.dispose()
+  }
 })
 
 it('the sheet of a merge is question enough, but not past a bot that lands there', async () => {
@@ -178,7 +254,7 @@ it('nothing runs again when it does not merge by itself then', async () => {
 it('a check that does not run again says that the merge still waits, and offers to undo it', async () => {
   const broken = { 'github::run::rerun-any': new HostError('forbidden', 'Must have admin rights.') }
   let undo = false
-  const toast = (t: unknown) => undo && (t as Json).kind === 'error'
+  const toast = (t: unknown) => undo && (t as Json).text.startsWith('Couldn’t')
   const w = world({ rules: true, broken })
   await again(w, answers(true, { toast }))
   expect(asked).toHaveLength(1)
@@ -230,15 +306,6 @@ it('where iii opens and merges nothing, that is said to a person', async () => {
     expect(host.toasts.map((t) => t.text)).toEqual([`Couldn’t open the issue: ${said}`])
     if (code === 'takes_none') host.dispose()
   }
-})
-
-it('Home draws no question: it opens the page that asks', async () => {
-  host = await app(world({ rules: true }), answers(true))
-  await host.mountWidget('stopped', { size: 'S' })
-  await host.settle()
-  await press('widget-again')
-  expect([wrote(), asked]).toEqual([[], []])
-  expect(deck(host).at(-1)).toEqual(['item', { repo: 'acme/shop', number: 482, tab: 'checks' }])
 })
 
 it('without the rules a write goes where it always went, also when nobody says so', async () => {
