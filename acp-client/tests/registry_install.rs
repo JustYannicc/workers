@@ -371,6 +371,12 @@ async fn only_the_page_a_person_said_yes_to_is_installed() {
     let failed = at(&worker, Step::Failed).await;
     assert!(failed.problem.unwrap().contains("checksum"));
     assert_eq!(versions(&worker).await, [None, None, None]);
+    // Told until the person has seen it.
+    let told = || async { worker.registry_installed().await.unwrap().installs };
+    assert_eq!(told().await.len(), 1);
+    let seen = json!({"id": "made-up", "fingerprint": failed.fingerprint});
+    worker.registry_stop(request(seen)).await.unwrap();
+    assert!(told().await.is_empty());
     eventually("nothing is left of it", || async {
         desk.folders().is_empty()
     })
@@ -391,15 +397,16 @@ async fn a_program_nobody_signed_waits_for_a_second_yes() {
         fingerprint = at(&worker, Step::Unsigned).await.fingerprint;
         // A click on the page of another version.
         worker.registry_answer(answer("another", true)).unwrap_err();
-        let running = worker.registry_installed().await.unwrap().installing;
+        let running = worker.registry_installed().await.unwrap().installs;
         assert_eq!(running.len(), 1);
         assert_eq!(running[0].fingerprint, fingerprint);
         // It has not run.
         assert_eq!(desk.agent.log().len(), 0);
         worker.registry_answer(answer(&fingerprint, start)).unwrap();
         at(&worker, step).await;
-        let running = worker.registry_installed().await.unwrap().installing;
-        assert!(running.is_empty());
+        // The person's own no is nothing to tell them of.
+        let told = worker.registry_installed().await.unwrap().installs;
+        assert!(told.is_empty(), "{told:?}");
     }
     let late = answer(&fingerprint, true);
     worker.registry_answer(late).unwrap_err();
@@ -745,6 +752,7 @@ async fn removing_an_agent_ends_its_install() {
         let ended = worker.registry_status("made-up").unwrap();
         assert_eq!(ended.step, Step::Failed);
         assert_eq!(ended.problem.as_deref(), Some("The install was stopped."));
+        assert!(ended.stopped);
         assert_eq!(versions(&worker).await, [None, None, None]);
         assert!(desk.folders().is_empty(), "{:?}", desk.folders());
 
@@ -788,7 +796,6 @@ async fn an_update_that_is_stopped_leaves_what_was_there() {
         |of: &str| worker.registry_stop(request(json!({"id": "made-up", "fingerprint": of})));
     stop("another").await.unwrap_err();
     assert_eq!(stop(&fingerprint).await.unwrap().step, Step::Failed);
-    stop(&fingerprint).await.unwrap_err();
     assert_eq!(versions(&worker).await, [some("1.0.0"), None, None]);
     assert_eq!(desk.folders().len(), 1);
     assert!(desk.offered());

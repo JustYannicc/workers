@@ -21,7 +21,7 @@ pub(crate) const SCOPE: &str = "acp_client_installed";
 /// One value for all: an install, a step back and a removal are one write each.
 const KEY: &str = "agents";
 /// Before the registry's id, so that none takes the key of a built-in agent.
-const PREFIX: &str = "reg-";
+pub(super) const PREFIX: &str = "reg-";
 
 /// The versions of one agent. Each has a folder of its own.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

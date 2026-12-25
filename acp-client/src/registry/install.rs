@@ -98,13 +98,18 @@ pub struct Progress {
     pub size: Option<u64>,
     /// Why it failed, for the person.
     pub problem: Option<String>,
+    /// The person ended it: no failure to tell them of.
+    pub stopped: bool,
+    /// It comes from npm.
+    pub npm: bool,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct InstalledAgents {
     pub agents: Vec<InstalledAgent>,
-    /// The installs that run now, also of agents not listed above.
-    pub installing: Vec<Progress>,
+    /// The installs that run, and since the worker started the last one of
+    /// each agent that failed. Also of agents not listed above.
+    pub installs: Vec<Progress>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -120,6 +125,8 @@ pub struct InstalledAgent {
     pub new: Option<InstalledVersion>,
     /// Another version the list has, when the list was read before.
     pub listed: Option<String>,
+    /// That one, or else the installed one, comes from npm.
+    pub npm: bool,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -250,6 +257,8 @@ impl Manager {
                 bytes: 0,
                 size: program.size,
                 problem: None,
+                stopped: false,
+                npm: program.npm.is_some(),
             }),
             answer: Mutex::default(),
             stopped: watch::Sender::new(false),
@@ -276,6 +285,7 @@ impl Manager {
                 } else {
                     Step::Failed
                 };
+                p.stopped = ended.is_err() && *run.stopped.borrow();
                 p.problem = ended.err();
             });
         });
@@ -304,15 +314,22 @@ impl Manager {
         Ok(run.now())
     }
 
-    /// Ends the running install of this version, whatever it is at. The
-    /// versions installed before stay.
+    /// Ends the running install of this version, whatever it is at; one that
+    /// failed is listed no more. The versions installed before stay.
     pub async fn registry_stop(&self, req: VersionRequest) -> Result<Progress, String> {
         persons(&req.session_id)?;
         let run = lock(&self.installs.runs).get(&req.id).cloned();
-        let run = run.filter(|run| !run.ended());
         let run = run.ok_or("Nothing is being installed.")?;
         if run.now().fingerprint != req.fingerprint {
             return Err(ANOTHER.into());
+        }
+        if run.now().step == Step::Failed {
+            let mut runs = lock(&self.installs.runs);
+            // Another one can have begun since.
+            if runs.get(&req.id).is_some_and(|now| Arc::ptr_eq(now, &run)) {
+                runs.remove(&req.id);
+            }
+            return Ok(run.now());
         }
         run.stop().await;
         Ok(run.now())
@@ -426,7 +443,10 @@ impl Manager {
         lock(&run.answer).take();
         match answered {
             Ok(Ok(true)) => Ok(()),
-            Ok(_) => Err("Nobody signed it, and you chose not to start it.".into()),
+            Ok(_) => {
+                run.stopped.send_replace(true);
+                Err("Nobody signed it, and you chose not to start it.".into())
+            }
             Err(_) => Err("Nobody signed it, and nobody said whether to start it.".into()),
         }
     }
@@ -468,15 +488,18 @@ impl Manager {
                 before: of(&versions.before),
                 new: of(&versions.new),
                 listed: listed.filter(|v| newest.is_none_or(|newest| newest.version != *v)),
+                npm: (self.shelf.npm(&id))
+                    .unwrap_or_else(|| newest.is_some_and(|v| v.program.npm.is_some())),
                 id,
             }
         });
         let agents = agents.collect();
         let runs = lock(&self.installs.runs);
-        let installing = runs.values().map(|run| run.now());
-        let mut installing: Vec<Progress> = installing.filter(|p| !p.step.is_last()).collect();
-        installing.sort_by(|a, b| a.id.cmp(&b.id));
-        Ok(InstalledAgents { agents, installing })
+        let installs = runs.values().map(|run| run.now());
+        let told = |p: &Progress| p.step != Step::Done && !p.stopped;
+        let mut installs: Vec<Progress> = installs.filter(told).collect();
+        installs.sort_by(|a, b| a.id.cmp(&b.id));
+        Ok(InstalledAgents { agents, installs })
     }
 
     /// The person saw the entry of this version: it takes over.
@@ -518,8 +541,10 @@ impl Manager {
         persons(&req.session_id)?;
         let run = lock(&self.installs.runs).get(&req.id).cloned();
         let run = run.filter(|run| !run.ended());
-        if let Some(run) = &run {
-            run.stop().await;
+        match &run {
+            Some(run) => run.stop().await,
+            // What an earlier one failed of is told no more.
+            None => drop(lock(&self.installs.runs).remove(&req.id)),
         }
         let removed = self.change_installed(&req.id, |versions| {
             *versions = Default::default();

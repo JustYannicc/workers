@@ -801,6 +801,13 @@ impl Manager {
         Ok(row(&entry, cache.as_ref(), self.runs.live_sessions(key)))
     }
 
+    /// The keys of all enabled entries: the agents that are here.
+    pub(crate) fn entry_keys(&self) -> Vec<String> {
+        let inner = self.lock();
+        let enabled = inner.settings.agents.values().filter(|e| !e.disabled);
+        enabled.map(|e| e.key.clone()).collect()
+    }
+
     /// The enabled entry of `key`.
     pub async fn entry(&self, key: &str) -> Option<AgentEntry> {
         self.snapshot(key).ok().map(|(entry, _)| entry)

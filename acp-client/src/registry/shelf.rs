@@ -1,7 +1,7 @@
 //! The list as the worker holds it: fetched when a person looks, kept on
 //! disk for when there is no network, and never fetched on its own.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use super::fetch::Fetch;
 use super::npm::{Locked, Npm};
 use super::page::{Asked, Page, Way, page};
+use super::record::PREFIX;
 use super::{Agent, MAX_LIST, Package, Platform, Registry};
 use crate::manager::Manager;
 use crate::writer::now_ms;
@@ -121,10 +122,12 @@ pub struct Row {
     /// It would come from npm, which first has to look inside its packages:
     /// its page takes up to a few minutes.
     pub npm: bool,
+    /// The computer has this agent without iii, which runs it already.
+    pub present: bool,
 }
 
 impl Row {
-    fn of(agent: &Agent, here: Option<Platform>) -> Self {
+    fn of(agent: &Agent, here: Option<Platform>, present: &BTreeSet<&str>) -> Self {
         Self {
             id: agent.id.clone(),
             name: agent.name.clone(),
@@ -134,6 +137,7 @@ impl Row {
             harness: agent.harness.map(str::to_string),
             refusal: agent.refusal(here),
             npm: matches!(agent.way(here), Ok(Way::Npm(_))),
+            present: present.contains(agent.id.as_str()),
         }
     }
 }
@@ -145,10 +149,16 @@ impl Manager {
         let limit = req.limit.unwrap_or(50).clamp(1, MAX_ROWS);
         let found = held.registry.search(&req.search, limit);
         let here = Platform::here();
+        let entries = self.entry_keys();
+        let present = entries.iter().filter_map(|key| registry_id(key)).collect();
         Ok(List {
             read_at_ms: held.read_at_ms,
             problem,
-            agents: found.agents.iter().map(|a| Row::of(a, here)).collect(),
+            agents: found
+                .agents
+                .iter()
+                .map(|a| Row::of(a, here, &present))
+                .collect(),
             more: found.more,
             left_out: held.registry.left_out.len(),
         })
@@ -263,6 +273,13 @@ impl Shelf {
         Ok(held)
     }
 
+    /// Whether an agent of the list comes from npm here, when it was read.
+    pub(super) fn npm(&self, id: &str) -> Option<bool> {
+        let held = self.held()?;
+        let way = held.registry.agent(id)?.way(Platform::here());
+        Some(matches!(way, Ok(Way::Npm(_))))
+    }
+
     /// What npm wrote down for `package`, when that is not long ago.
     pub(super) fn locked(&self, id: &str, package: &Package) -> Option<Arc<Locked>> {
         let all = self.all_locked();
@@ -336,6 +353,31 @@ async fn keep(place: &Place, read_at_ms: i64, text: Vec<u8>) -> Result<(), Strin
     written
         .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())
+}
+
+/// The registry's id for the agent of an entry's key, as the table of known
+/// agents has it. None for an agent iii installed: it is no other copy.
+fn registry_id(key: &str) -> Option<&str> {
+    if key.starts_with(PREFIX) {
+        return None;
+    }
+    Some(match key {
+        "antigravity" => "antigravity-acp",
+        "codebuddy" => "codebuddy-code",
+        "copilot" => "github-copilot-cli",
+        "corust" => "corust-agent",
+        "crow" => "crow-cli",
+        "droid" => "factory-droid",
+        "glm-acp" => "glm-acp-agent",
+        "grok" => "grok-build",
+        // The registry's `kimi` is the older Kimi CLI.
+        "kimi" => "kimi-code",
+        "minimax" => "minimax-code",
+        "pi" => "pi-acp",
+        "qwen" => "qwen-code",
+        "vibe" => "mistral-vibe",
+        same => same,
+    })
 }
 
 /// This computer's name, as the page says where an agent goes.

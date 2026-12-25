@@ -287,3 +287,22 @@ async fn an_agent_that_cannot_be_installed_says_why_and_asks_nobody() {
     let page = show(&desk.worker(), "one").await.unwrap();
     assert!(page.refusal.unwrap().contains("404"));
 }
+
+/// Under its own key, which is often another one than the registry's id.
+#[tokio::test]
+async fn an_agent_the_computer_has_is_marked() {
+    let ids = ["qwen-code", "kimi", "kimi-code", "goose"];
+    let agents: Vec<Value> = ids.iter().map(|id| agent(id, Some(SUM))).collect();
+    let desk = Desk::new(json!(agents));
+    let worker = desk.worker();
+    let entry = json!({"command": "/nowhere/made-up"});
+    let entries = json!({"qwen": entry, "kimi": entry, "reg-goose": entry});
+    let entries = json!({"agents": entries, "auto_detect": false});
+    let entries = acp_client::config::RawConfig::from_value(&entries);
+    worker.apply_config(entries).await;
+    let rows = list(&worker, "").await.unwrap().agents;
+    let present = rows.iter().filter(|row| row.present);
+    let mut present: Vec<&str> = present.map(|row| row.id.as_str()).collect();
+    present.sort();
+    assert_eq!(present, ["kimi-code", "qwen-code"]);
+}

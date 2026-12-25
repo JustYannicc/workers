@@ -463,7 +463,7 @@ fn register_installs(iii: &IIIClient, manager: &Arc<Manager>) {
             async move { m.registry_stop(request).await.map_err(Error::Handler) }
         })
         .description(
-            "Stop the running install of this version, whatever it is at, and remove what came of it. The versions installed before stay.",
+            "Stop the running install of this version, whatever it is at, and remove what came of it; one that failed is listed no more. The versions installed before stay.",
         )
         .metadata(internal()),
     );
@@ -475,7 +475,7 @@ fn register_installs(iii: &IIIClient, manager: &Arc<Manager>) {
             async move { m.registry_installed().await.map_err(Error::Handler) }
         })
         .description(
-            "The agents installed from the public ACP registry: the version that starts, the one before it, one installed that nobody has seen yet, and another version the list has. Also the installs that run now.",
+            "The agents installed from the public ACP registry: the version that starts, the one before it, one installed that nobody has seen yet, and another version the list has. Also the installs that run, and those that failed since the worker started.",
         )
         .metadata(internal()),
     );
