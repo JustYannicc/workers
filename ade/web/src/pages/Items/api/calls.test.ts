@@ -38,6 +38,19 @@ it('takes a refusal with a code it doesn’t know for a refusal', () => {
   expect(gotNoAnswer(gone)).toBe(false)
 })
 
+it('believes the worker when it says that nobody knows', () => {
+  const failed = (message: string) =>
+    gotNoAnswer(
+      Object.assign(new Error(message), { code: 'invocation_failed' }),
+    )
+  expect(failed('unavailable: It may have happened or not.')).toBe(true)
+  expect(failed('invocation_failed: unavailable: EOF')).toBe(true)
+  expect(failed('timeout: No answer in 30 s.')).toBe(true)
+  expect(failed('offline: No connection to the service.')).toBe(false)
+  expect(gotNoAnswer(new Error('offline: No connection.'))).toBe(false)
+  expect(failed('github::pr::comment: gh exited 1: no')).toBe(false)
+})
+
 it('takes the code an error has as a field', () => {
   const error = Object.assign(new Error('Somebody pushed.'), {
     code: 'head_moved',

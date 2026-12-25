@@ -84,6 +84,11 @@ export function gotNoAnswer(error: unknown): boolean {
   const { code } = problemOf(error)
   if (code === 'timeout') return true
   if (code !== 'unavailable') return false
+  const message = errorMessage(error)
+  // The worker's own word for it, whatever code the engine gave the failure.
+  if (CODE_FIRST.exec(message)?.[1] === 'unavailable') return true
+  // No connection was made, so nothing was sent.
+  if (/\boffline: /.test(message)) return false
   const own = codeOf(error)
   return own === null || LOST.has(own)
 }
