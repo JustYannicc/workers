@@ -5,6 +5,7 @@
 use super::args::{Options, Session};
 use super::connection::Failed;
 use super::open::Open;
+use super::own_skills::{Places, brings_one, content};
 use super::process::{self, Launch as Program, NotStarted, Running};
 use super::way::{Next, Way, next};
 use crate::cli::accounts;
@@ -14,6 +15,7 @@ use crate::cli::sess::{LAUNCH_VERSION, Launch, Want};
 use crate::cli::turns::{EnsureError, Held, Owner, SignInRestart};
 use crate::cli::worker::Worker;
 use crate::cli::{bg, delegated, skip};
+use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -307,6 +309,34 @@ impl Worker {
         self.tell_restarted(id, &start, moving && !first, account_before, ended)
             .await;
         Ok(true)
+    }
+
+    /// What goes to Claude Code for `message`, `prompt` as text: a skill it has
+    /// itself goes as its command. Not from an agent's sub-agent, whose message
+    /// starts no command.
+    pub(crate) async fn content_for(
+        &self,
+        id: &str,
+        open: &Open,
+        message: &Value,
+        attached: String,
+        prompt: String,
+    ) -> Value {
+        let place = self.with(id, |s| (s.delegated, PathBuf::from(&s.cwd)));
+        let Some((false, cwd)) = place else {
+            return prompt.into();
+        };
+        if open.skills.is_empty() || !brings_one(message) {
+            return prompt.into();
+        }
+        let places = Places {
+            account: self.claude_config(id).config_dir,
+            project: cwd.join(".claude"),
+        };
+        let (message, skills) = (message.clone(), open.skills.clone());
+        let blocks = move || content(&message, &attached, &skills, &places);
+        let blocks = tokio::task::spawn_blocking(blocks).await.ok().flatten();
+        blocks.map_or_else(|| prompt.into(), Value::from)
     }
 
     fn listen(self: &Arc<Self>, id: &str, mut running: Running) {

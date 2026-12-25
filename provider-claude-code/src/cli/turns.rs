@@ -1673,8 +1673,8 @@ impl Worker {
                 return;
             }
         };
-        let said = self.prompt_for(id, message).await;
-        let text = pane::typed_text(&said);
+        let said = self.message_text(id, message).await;
+        let text = pane::typed_text(&said.prompt);
         // Stopped while Claude Code started: nothing is typed, and the Stop's
         // grace ends the turn as cancelled.
         if !self.turn_runs(id, &turn_id) {
@@ -1694,7 +1694,7 @@ impl Worker {
         // What an agent's sub-agent is handed is a message, whatever turn
         // typed it (a retry, a message from before this check).
         if self.with(id, |s| s.delegated) == Some(true)
-            && let Some(why) = crate::cli::delegated::typed_refusal(&said)
+            && let Some(why) = crate::cli::delegated::typed_refusal(&said.prompt)
         {
             tracing::info!(turn = %turn_id, "nothing typed: {why}");
             self.end_turn_of(
@@ -1729,9 +1729,13 @@ impl Worker {
             self.watch_slash(id, &turn_id);
         }
         let typed = match (self.links.get(id), self.pane(id)) {
-            (Some(open), _) => open
-                .say(Some(&turn_id), &prompt, || self.turn_runs(id, &turn_id))
-                .map_err(|_| "it just ended".to_string()),
+            (Some(open), _) => {
+                let content = self
+                    .content_for(id, &open, message, said.attached, prompt)
+                    .await;
+                open.say(Some(&turn_id), content, || self.turn_runs(id, &turn_id))
+                    .map_err(|_| "it just ended".to_string())
+            }
             (None, Some(pane)) => pane
                 .paste_and_enter(&prompt, || !self.turn_runs(id, &turn_id))
                 .await

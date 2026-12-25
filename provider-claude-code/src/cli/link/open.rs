@@ -4,6 +4,7 @@
 
 use super::connection::{Failed, Link};
 use super::message::{When, user};
+use super::own_skills::{Named, named};
 use super::process::Running;
 use super::turns::{End, Id, Step, Turns};
 use serde_json::{Map, Value};
@@ -62,7 +63,8 @@ impl Links {
 struct Sent {
     /// The Chat's turn it was sent for; none for one sent into a turn.
     turn: Option<String>,
-    text: String,
+    /// A text, or blocks.
+    content: Value,
     /// It went out a second time already.
     again: bool,
     /// The person stopped the turn it was sent for.
@@ -92,7 +94,7 @@ impl Course {
                 When::Next
             }
         };
-        let line = user(Value::String(sent.text.clone()), &uuid, when);
+        let line = user(sent.content.clone(), &uuid, when);
         self.sent.insert(uuid, sent);
         line
     }
@@ -160,6 +162,8 @@ pub struct Open {
     course: Mutex<Course>,
     running: tokio::sync::Mutex<Option<Running>>,
     ending: AtomicBool,
+    /// The person's skills Claude Code has itself.
+    pub skills: Vec<Named>,
 }
 
 impl Open {
@@ -170,6 +174,7 @@ impl Open {
                 mode: text(&running.about["current_permission_mode"]),
                 ..Course::default()
             }),
+            skills: named(&running.about),
             running: tokio::sync::Mutex::new(Some(running)),
             ending: AtomicBool::new(false),
         }
@@ -186,7 +191,7 @@ impl Open {
     pub fn say(
         &self,
         turn: Option<&str>,
-        text: &str,
+        content: impl Into<Value>,
         wanted: impl FnOnce() -> bool,
     ) -> Result<bool, Failed> {
         let mut course = self.course();
@@ -198,7 +203,7 @@ impl Open {
         }
         let line = course.send(Sent {
             turn: turn.map(str::to_string),
-            text: text.into(),
+            content: content.into(),
             again: false,
             stopped: false,
         });
@@ -305,6 +310,7 @@ mod tests {
                 course: Mutex::default(),
                 running: tokio::sync::Mutex::new(None),
                 ending: AtomicBool::new(false),
+                skills: Vec::new(),
             };
             Self {
                 open,

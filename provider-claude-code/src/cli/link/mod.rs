@@ -15,7 +15,8 @@
 //! - `follow.rs`: what comes back, for the Chat.
 //! - `asked.rs`: what Claude Code asks the person, on the Chat's cards.
 //! - `way.rs`: whether a conversation runs this way or as a background session.
-//! - `skill.rs`: a skill of the person's, handed over as Claude Code's own.
+//! - `skill.rs`, `own_skills.rs`: a skill of the person's, handed over as Claude
+//!   Code's own.
 //!
 //! The protocol is not promised to stay as it is. What this worker does not
 //! know is passed over, or refused when Claude Code waits for an answer, and a
@@ -29,6 +30,7 @@ pub mod failure;
 mod follow;
 pub mod message;
 pub mod open;
+pub mod own_skills;
 pub mod process;
 pub mod skill;
 pub(crate) mod start;
