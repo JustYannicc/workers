@@ -77,19 +77,10 @@ export function useComposerStash(
     }
   }, [])
 
-  // Closed, or the chat left: what was deleted is deleted for good.
-  const deletedRef = useRef(deleted)
-  deletedRef.current = deleted
-  const settleDeleted = useCallback(() => {
-    for (const { id } of deletedRef.current)
-      void settleStashed(id).catch(() => undefined)
-  }, [])
-  useEffect(() => settleDeleted, [settleDeleted])
   const close = useCallback(() => {
-    settleDeleted()
     setOpen(false)
     setDeleted([])
-  }, [settleDeleted])
+  }, [])
 
   const { hasContent } = draft
   useEffect(() => {
@@ -115,7 +106,10 @@ export function useComposerStash(
         const next = rowsRef.current[at + 1] ?? rowsRef.current[at - 1]
         const entry = await takeStashed(id)
         setPicked(next?.id ?? null)
-        if (entry) setDeleted((before) => [...before, entry])
+        if (!entry) return
+        // Gone at once, also when the page closes now: Undo has it from here.
+        await settleStashed(id)
+        setDeleted((before) => [...before, entry])
       }),
     [once],
   )
