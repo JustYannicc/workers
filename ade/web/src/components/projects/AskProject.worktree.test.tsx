@@ -24,6 +24,7 @@ vi.mock('@/lib/iii-client', () => ({
   getIiiClient: () => new Promise(() => {}),
 }))
 
+import { seedChatProjectsForTests } from '@/hooks/use-chat-projects'
 import { beginChatStart } from '@/lib/chat-start'
 import {
   api,
@@ -42,6 +43,7 @@ import {
   setUpWorld,
   spies,
   tearDownWorld,
+  type,
   web,
 } from './ask-project-test-world'
 
@@ -155,6 +157,63 @@ describe("a chat that goes on in another chat's folder", () => {
       expect(chatNow()?.keepFolder).toBeUndefined()
     },
   )
+
+  const lines = () =>
+    [...document.querySelectorAll('[role="option"]')].map((option) => {
+      const [name, line] = option.querySelectorAll(':scope > span > span')
+      const path = line?.querySelector('[data-middle-truncate]')
+      return [
+        name?.textContent,
+        path ? line.firstElementChild?.textContent : undefined,
+        path?.getAttribute('title') ?? line?.textContent,
+      ]
+    })
+  const both = [
+    ['web', 'Keep working in ', '/w/web.chat-1'],
+    ['web', 'Start fresh from ', '/w/web'],
+  ]
+
+  it('says what each of the two rows means, and only while there are two', async () => {
+    await mount([web, api], { chat: goesOn() })
+    await ask()
+    expect(lines().filter(([, words]) => words)).toEqual(both)
+    expect(document.body.textContent).toContain('Keep web')
+    await act(async () => seedChatProjectsForTests([api], 2))
+    expect(lines()[0]).toEqual(['web.chat-1', undefined, '/w/web.chat-1'])
+    expect(lines().some(([, words]) => words)).toBe(false)
+  })
+
+  it('cuts the path and never the words', async () => {
+    mocks.phone = true
+    await mount([web, api], { chat: goesOn() })
+    await ask()
+    const paths = document.querySelectorAll('[data-middle-truncate]')
+    expect(paths).toHaveLength(2)
+    for (const path of paths)
+      expect(path.previousElementSibling?.className).toContain('shrink-0')
+  })
+
+  it.each(['web', '/w/web', 'w web'])(
+    'finds both by "%s", the kept one first, so Enter stays',
+    async (query) => {
+      const chat = goesOn()
+      await mount([web, api], { chat })
+      await ask()
+      await type(query)
+      expect(lines().slice(0, 2)).toEqual(both)
+      await press('Enter')
+      expect(chatNow()).toBe(chat)
+    },
+  )
+
+  it('finds the kept folder by its own name alone', async () => {
+    await mount([web, api], { chat: goesOn() })
+    await ask()
+    await type('chat-1')
+    expect(rows()).toEqual(['web', 'No project'])
+    await press('Enter')
+    expect(chatNow()?.keepFolder).toBe(true)
+  })
 
   it('starts afresh in another project, or in none', async () => {
     await mount([web, api], { chat: goesOn() })

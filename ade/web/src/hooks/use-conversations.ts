@@ -5029,7 +5029,10 @@ export function useConversations(
   useEffect(() => {
     heldMessages().forEach(({ chatId, text }, at) => {
       if (at === 0)
-        saveNewChatDraft(conversationsRef.current[0]?.draftText ?? text)
+        saveNewChatDraft(
+          conversationsRef.current[0]?.draftText ?? text,
+          conversationsRef.current[0]?.noProject,
+        )
       void heldFiles(chatId).then((found) => {
         if (found.length > 0) setDraftAttachments(chatId, found)
         if (at === 0) releaseMessage(chatId)

@@ -318,6 +318,16 @@ describe('the new chat across a browser restart', () => {
     expect(newChat().workingDirPrefilled).toBeUndefined()
   })
 
+  it('keeps a message that was stopped without a project so, twice too', async () => {
+    hold('c-held', 'Go', { noProject: true })
+    await boot()
+    expect(newChat().noProject).toBe(true)
+    // Its text has moved into the new chat's slot by now.
+    expect(heldMessages()).toEqual([])
+    await boot()
+    expect(newChat()).toMatchObject({ draftText: 'Go', noProject: true })
+  })
+
   it('starts empty once what was typed was sent', async () => {
     await boot()
     const { id } = newChat()
