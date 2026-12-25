@@ -199,33 +199,7 @@ async fn deliver_notification(
 /// once something is watched, or was when the worker stopped.
 pub async fn register(iii: &Arc<IIIClient>, cell: &ConfigCell) {
     let config = cell.read().await.webhooks.clone();
-    // Without webhooks a plain start opens nothing: only watches, or a last
-    // notification, that a previous process left behind.
-    let before = config.clone();
-    let watched_before = storage_task(async move {
-        let path = Path::new(&before.storage_path);
-        Ok(path.exists()
-            && Store::inspect(path).is_ok_and(|d| !d.watches.is_empty() || !d.jobs.is_empty()))
-    })
-    .await
-    .unwrap_or(false);
-    let (store, storage_error) = if config.enabled || watched_before {
-        let storage_config = config.clone();
-        match storage_task(async move {
-            validate_config(&storage_config)?;
-            Store::open(Path::new(&storage_config.storage_path))
-        })
-        .await
-        {
-            Ok(s) => (OnceLock::from(s), None),
-            Err(e) => {
-                tracing::error!(error = %e, "webhook storage unavailable; mutations disabled");
-                (OnceLock::new(), Some(e.to_string()))
-            }
-        }
-    } else {
-        (OnceLock::new(), None)
-    };
+    let (store, storage_error) = start::store_at_start(&config).await;
     let service = Arc::new(Service {
         iii: iii.clone(),
         cell: cell.clone(),

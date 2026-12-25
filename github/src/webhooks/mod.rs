@@ -10,6 +10,7 @@ pub mod normalize;
 pub mod notifications;
 pub(crate) mod poll;
 pub mod setup;
+mod start;
 pub mod store;
 #[cfg(test)]
 mod tests;
@@ -57,6 +58,9 @@ pub enum Failure {
         "webhooks disabled or storage unavailable; enable and restart after configuring dependencies"
     )]
     Disabled,
+    /// The stored watches cannot be reached: why, and what to do about it.
+    #[error("{0}")]
+    Unopened(String),
     #[error("watch not found")]
     NotFound,
     #[error("watch_id already watches another pull request")]
@@ -131,7 +135,8 @@ pub struct Service {
     config: WebhookConfig,
     /// Open from the start with webhooks, else from the first watch.
     store: OnceLock<Store>,
-    /// Why storage did not open while webhooks were enabled at startup.
+    /// Why storage did not open at startup. Without webhooks the first watch
+    /// tries again, so it counts only while `store` is empty.
     storage_error: Option<String>,
     operations: Mutex<()>,
     clock: Mutex<poll::Clock>,
@@ -140,10 +145,10 @@ pub struct Service {
 }
 impl Service {
     pub fn store(&self) -> Result<&Store> {
-        self.store.get().ok_or(if self.polls() {
-            Failure::NotFound // Nothing was watched yet.
-        } else {
-            Failure::Disabled
+        self.store.get().ok_or_else(|| match &self.storage_error {
+            _ if !self.polls() => Failure::Disabled,
+            Some(why) => Failure::Unopened(why.clone()),
+            None => Failure::NotFound, // Nothing was watched yet.
         })
     }
     async fn invoke(&self, function_id: &str, payload: Value) -> Result<Value> {

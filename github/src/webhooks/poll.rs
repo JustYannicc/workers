@@ -86,7 +86,15 @@ impl Service {
         let _guard = self.operations.lock().await;
         if self.store.get().is_none() {
             wiring::validate_config(&self.config)?;
-            let store = Store::open(Path::new(&self.config.storage_path))?;
+            let path = &self.config.storage_path;
+            let stored = Path::new(path).try_exists().unwrap_or(true);
+            let store = Store::open(Path::new(path)).map_err(|e| {
+                if stored {
+                    Failure::Unopened(start::unopened(path, &e))
+                } else {
+                    e
+                }
+            })?;
             if self.store.set(store).is_ok() {
                 wiring::activate(self);
             }

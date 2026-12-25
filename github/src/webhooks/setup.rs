@@ -64,8 +64,8 @@ pub struct SetupStatus {
     /// github worker to apply it.
     pub restart_required: bool,
     pub checks: Vec<SetupCheck>,
-    /// Why webhook storage failed to open at startup while enabled; restarting
-    /// will not help until this is fixed.
+    /// Why the stored watches could not be opened at startup, with or without
+    /// webhooks; restarting will not help until this is fixed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub storage_error: Option<String>,
 }
@@ -503,7 +503,7 @@ impl Service {
             ready: checks.iter().all(|c| c.state == CheckState::Ok),
             restart_required: live.enabled != active,
             checks,
-            storage_error: (live.enabled && !active)
+            storage_error: (self.store.get().is_none() && (live.enabled || self.polls()))
                 .then(|| self.storage_error.clone())
                 .flatten(),
         })
