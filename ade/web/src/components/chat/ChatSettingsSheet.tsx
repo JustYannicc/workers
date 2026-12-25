@@ -194,7 +194,12 @@ export function ChatSettingsSheet({
   agentOptionsDisabled,
 }: ChatSettingsSheetProps) {
   const navigation = useSheetNavigation<ChatSettingsPage>('settings')
-  const ctxProviders = useConversationsCtxOptional()?.presentProviders ?? []
+  const ctx = useConversationsCtxOptional()
+  const ctxProviders = ctx?.presentProviders ?? []
+  // iii has a provider and still no model: that one needs its key first, and
+  // the picker's setup button comes here as well as its +.
+  const needsSetup =
+    !catalogLoading && ctxProviders.length > 0 && !ctx?.modelOptions.length
   const providers = modelProviders ?? ctxProviders
   const modelOff = (disabled && !modelLockedReason) || modelDisabled
   const accounts = useModelAccounts(providers)
@@ -372,7 +377,9 @@ export function ChatSettingsSheet({
               // As on a desktop: the picker closes before the dialog opens.
               onAddProvider={() => {
                 handleOpenChange(false)
-                requestModelLibrary({ view: 'add-provider' })
+                requestModelLibrary({
+                  view: needsSetup ? 'library' : 'add-provider',
+                })
               }}
               loading={catalogLoading}
             />

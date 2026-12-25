@@ -14,11 +14,12 @@ const provider = (id: string, display_name: string) => ({
   configured: true,
   available: true,
 })
+const models = vi.hoisted(() => ({ iii: [{ id: 'own' }] as object[] }))
 vi.mock('@/lib/conversations-context', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   useConversationsCtxOptional: () => ({
     presentProviders: [provider('anthropic', 'Anthropic')],
-    modelOptions: [],
+    modelOptions: models.iii,
     refreshModels: async () => {},
   }),
 }))
@@ -98,6 +99,18 @@ it('closes for the one dialog that adds agents and providers', async () => {
   off()
   expect(asked).toHaveBeenCalledWith({ view: 'add-provider' })
   expect(document.querySelector('[data-model-picker-sidebar]')).toBeNull()
+})
+
+it('leads to the providers one has while iii has no model yet', async () => {
+  models.iii = []
+  await act(async () => root.render(<Sheet />))
+  const asked = vi.fn()
+  const off = onModelLibraryRequest(asked)
+  await click(MODEL)
+  await click('[aria-label="Add provider"], [aria-label="Add a provider"]')
+  off()
+  models.iii = [{ id: 'own' }]
+  expect(asked).toHaveBeenCalledWith({ view: 'library' })
 })
 
 it('opens on its first page again after a pick that asked', async () => {
