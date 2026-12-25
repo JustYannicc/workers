@@ -599,7 +599,7 @@ class Graph:
         threads = []
         for t in i['threads']:
             comments = [{'isMinimized': False, 'minimizedReason': None, **c, 'author': self.person(c['author']), **demo_work.of_comment(self, i, c, 'PullRequestReviewComment')} for c in t['comments']]
-            threads.append({**t, 'id': demo_work.thread_id(i, t), 'comments': [{**c, 'replyTo': comments[0] if n else None} for n, c in enumerate(comments)]})
+            threads.append({**t, 'id': demo_work.thread_id(i, t), 'viewerCanResolve': self.writes() and not t['isResolved'], 'viewerCanUnresolve': self.writes() and t['isResolved'], 'comments': [{**c, 'replyTo': comments[0] if n else None} for n, c in enumerate(comments)]})
         # GitHub works it out once somebody asks: `unsettled` more times it does not know.
         unknown = i['state'] != 'OPEN' or self.s.get('unsettled', 0) > 0
         merge = 'UNKNOWN' if self.s.get('unsettled', 0) > 0 else merge
@@ -611,10 +611,13 @@ class Graph:
             commits=self.commits(i, checks), headRefOid=oid, headRefName=i['head'], baseRefName=i.get('base', 'main'), isCrossRepository=False, isMergeQueueEnabled=bool(i.get('queue')), isInMergeQueue=bool(i.get('queue')),
             mergeQueueEntry={'position': i['queue']} if i.get('queue') else None,
             mergedAt=i['mergedAt'], mergedBy=self.person(i['mergedBy']) if i['mergedBy'] else None,
-            mergeCommit={'abbreviatedOid': i.get('mergeSha')} if i.get('mergeSha') else None, viewerDidAuthor=mine, viewerCanEnableAutoMerge=merge == 'BLOCKED',
+            mergeCommit={'abbreviatedOid': i.get('mergeSha')} if i.get('mergeSha') else None, viewerDidAuthor=mine, viewerCanEnableAutoMerge=merge == 'BLOCKED', viewerCanUpdateBranch=i['state'] == 'OPEN' and bool(i.get('behind')) and self.writes(),
             viewerLatestReview=reviews[-1] if reviews else None, baseRefOid='1' * 40, statusCheckRollup=self.rollup(checks),
             files=[{'path': p, 'viewerViewedState': 'VIEWED' if p in i['viewed'] else 'UNVIEWED'} for p, _, _ in i['files']])
         return node
+
+    def writes(self):
+        return self.s.get('permission', 'WRITE') == 'WRITE'
 
     def rollup(self, checks):
         ended = [c['conclusion'] for c in checks]

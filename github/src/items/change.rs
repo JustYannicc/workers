@@ -134,12 +134,13 @@ pub(crate) fn wrote(args: &[String], printed: &str) {
     tell(Change::written(args, printed));
 }
 
-/// The same for a write that is about a repository as a whole.
-pub(crate) fn wrote_in(repo: &str) {
+/// The same for a write that is no gh command. `items` is empty when it is about
+/// the repository, such as a new branch.
+pub(crate) fn wrote_in(repo: &str, items: Vec<(Kind, u64)>) {
     crate::reads::forget();
     tell(Change {
         place: place(repo),
-        items: Vec::new(),
+        items,
         wrote: true,
         checks: false,
     });

@@ -3,11 +3,10 @@
 
 use schemars::JsonSchema;
 use serde::Serialize;
-use serde_json::json;
 
 use super::can::{Action, Blocked};
 use super::format::Person;
-use crate::functions::attention;
+use super::said::{on_answer, on_entry, on_thread};
 use crate::reads::facts;
 use crate::reads::item::{Entry, EntryKind, Thread};
 
@@ -77,7 +76,8 @@ pub struct Talk {
     /// Answers left out, after the last one here.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub more: Option<u64>,
-    /// What this account can do with it.
+    /// What this account can do with it. Of a thread, `edit`, `delete` and
+    /// `react` are about its first comment, which is its `body`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub can: Option<Vec<Action>>,
 }
@@ -97,7 +97,7 @@ pub struct On {
 }
 
 /// An answer in a thread.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 pub struct Reply {
     pub id: String,
     pub at: String,
@@ -106,6 +106,9 @@ pub struct Reply {
     /// Why GitHub folds it: `abuse`, `off-topic`, `spam`…
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hidden: Option<String>,
+    /// What this account can do with it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub can: Option<Vec<Action>>,
 }
 
 /// Where the conversation is, for what can be done in it.
@@ -116,8 +119,19 @@ pub(super) struct Room<'a> {
     pub head_sha: &'a str,
     /// Nothing is written there any more.
     pub archived: bool,
-    /// Why this account cannot answer in a thread.
+    /// Why this account cannot write in the conversation.
     pub silenced: Option<Blocked>,
+    /// Why it cannot answer in a thread.
+    pub no_review: Option<Blocked>,
+    /// GitHub merges it by itself once nothing is missing any more.
+    pub auto_merge: bool,
+}
+
+impl Room<'_> {
+    /// Nothing is offered in an archived repository.
+    fn offers(&self, all: Vec<Action>) -> Option<Vec<Action>> {
+        (!self.archived && !all.is_empty()).then_some(all)
+    }
 }
 
 pub(super) fn person(p: &facts::Person) -> Person {
@@ -184,10 +198,6 @@ fn happened(e: &Entry) -> String {
 fn thread(t: &Thread, room: &Room) -> Option<Talk> {
     let (first, answers) = t.comments.split_first()?;
     let old = t.side == "LEFT";
-    let reply = Action::new("comment", attention::REPLY_ID)
-        .with(json!({ "repo": room.repo, "number": room.number, "comment_id": t.comment_id }))
-        .needs("body", "Answer", true)
-        .blocked_by(room.silenced.clone());
     Some(Talk {
         id: format!("thread:{}", t.comment_id),
         at: first.at.clone(),
@@ -215,11 +225,12 @@ fn thread(t: &Thread, room: &Room) -> Option<Talk> {
                     who: person(&c.who),
                     body: Text::new(&c.body, c.cut),
                     hidden: c.hidden.clone(),
+                    can: room.offers(on_answer(c, room)),
                 })
                 .collect(),
         ),
         more: Some(t.more).filter(|n| *n > 0),
-        can: (!room.archived).then(|| vec![reply]),
+        can: room.offers(on_thread(t, room)),
     })
 }
 
@@ -228,10 +239,14 @@ fn thread(t: &Thread, room: &Room) -> Option<Talk> {
 pub(super) fn talk(e: &Entry, room: &Room) -> Vec<Talk> {
     let id = e.id.map(|id| id.to_string()).unwrap_or_default();
     match e.kind {
-        EntryKind::Comment => vec![plain(format!("comment:{id}"), TalkKind::Comment, e)],
+        EntryKind::Comment => vec![Talk {
+            can: room.offers(on_entry(e, room)),
+            ..plain(format!("comment:{id}"), TalkKind::Comment, e)
+        }],
         EntryKind::Review => {
             let review = Talk {
                 name: e.state.as_deref().map(str::to_ascii_lowercase),
+                can: room.offers(on_entry(e, room)),
                 ..plain(format!("review:{id}"), TalkKind::Review, e)
             };
             let threads = e.threads.iter().filter_map(|t| thread(t, room));

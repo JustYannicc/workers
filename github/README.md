@@ -711,8 +711,8 @@ comment neither.
 
 **Auto-merge may be waiting for it.** Where the branch asks for resolved
 conversations, or to be up to date, `resolve`, `ready` or `update-branch` can be
-the last thing that was missing: GitHub then merges by itself, with whatever runs
-on the base branch after that.
+the last thing that was missing, and an approval most often is: GitHub then
+merges by itself, with whatever runs on the base branch after that.
 
 **People are added and taken off by name.** `gh pr edit` and `gh issue edit` send
 GitHub the whole list of assignees and of reviewers, so they take away whom
@@ -928,7 +928,14 @@ auto-merge is on, since GitHub may merge right after.
 `blocked` says why something cannot be done now: a merge that waits for
 a review, a locked conversation, a review of one's own that was never sent. `can`
 is empty in an archived repository. `edit` names no `body` when the text was too
-long to be read whole, since the function replaces all of it.
+long to be read whole, since the function replaces all of it. A `choice` can have
+`needs` of its own, such as the message of a squash commit.
+
+Comments, reviews, threads and the answers in them have a `can` too: `resolve` a
+thread, `react`, and `edit` and `delete` for what the login wrote itself. Those
+two carry the text that was read in `was`, so nothing else can be meant.
+Resolving a thread, `ready` and `update_branch` have `asks: true` while
+auto-merge is on, since GitHub may merge right after.
 
 **When to read again.** Observe `github::items::on-change`, with the
 repositories and kinds that the page shows, or without `places` for what
@@ -945,6 +952,8 @@ iii.observe(
 ```
 
 It names the items by their `id`. A write through this worker calls it at once.
+One to a comment names an issue and a pull request of that number: GitHub numbers
+them together, and the call doesn't say which it is.
 What happens on GitHub itself it notices within two minutes where it shares the
 question of an open list, and else within four. It shares the one of a list that
 names the same repositories, or none, and nothing else: no filter, `mine`,

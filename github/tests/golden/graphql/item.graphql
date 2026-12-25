@@ -9,7 +9,7 @@ query($owner: String!, $name: String!, $number: Int!, $before: String) {
         ...PullCard ...PullRow ...PullParts body closedAt mergedAt mergedBy { ...Who } mergeCommit { abbreviatedOid }
         locked repository { isArchived }
         headRefName baseRefName isCrossRepository isMergeQueueEnabled isInMergeQueue mergeQueueEntry { position }
-        viewerDidAuthor viewerCanUpdate viewerCanClose viewerCanReopen viewerCanEnableAutoMerge
+        viewerDidAuthor viewerCanUpdate viewerCanClose viewerCanReopen viewerCanEnableAutoMerge viewerCanUpdateBranch
         due: milestone { ...Progress }
         viewerLatestReview { fullDatabaseId state commit { oid } }
         ties: closingIssuesReferences(first: 10) { totalCount nodes { __typename number title issueState: state repository { nameWithOwner } } }
@@ -58,7 +58,7 @@ query($owner: String!, $name: String!, $number: Int!, $before: String) {
 }
 fragment Tied on PullRequest { __typename number title state repository { nameWithOwner } }
 fragment Threads on PullRequestReviewThreadConnection { nodes {
-  id isResolved isOutdated path line startLine originalLine diffSide
+  id isResolved isOutdated path line startLine originalLine diffSide viewerCanResolve viewerCanUnresolve
   comments(first: 30) { totalCount nodes {
     id fullDatabaseId author { ...Who } body createdAt diffHunk pullRequestReview { fullDatabaseId }
     isMinimized minimizedReason viewerDidAuthor viewerCanUpdate viewerCanDelete

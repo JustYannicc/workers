@@ -96,7 +96,12 @@ Answer: `{ item, body, talk, earlier?, checks?, approvals?, reviewers?, ties?, c
 | `function_id`, `input` | The worker's own function, and the part of its input that is fixed. For a merge that is the commit **and** the base that were read |
 | `asks` | True when the page asks the person first, and only for what is on the screen: a merge, a release, deleting, and whatever can set off a merge that waits for its last requirement |
 | `blocked?` | `{ why, name? }`: it exists and cannot be done now. The page shows it grey, with the reason |
-| `choices?`, `needs?` | What there is to choose from, and what has to be filled in |
+| `choices?`, `needs?` | What there is to choose from, and what has to be filled in. A choice can have `needs` of its own |
+
+An entry of `talk` and an answer in a thread have a `can` as well, for what
+belongs to them: answer or `resolve` a thread, `edit`, `delete`, `react`. An id
+says nothing to whoever approves a call, so `edit` and `delete` carry the text
+that was read, and the worker refuses when it is another one by then.
 
 Offer nothing that destroys: an edit that replaces a whole text has no field for
 it when the text was `cut`. Say in `blocked` only what the service says. A check

@@ -10,7 +10,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::can::{Action, can, is_archived, no_review};
+use super::can::{Action, can, is_archived, no_review, silenced};
 use super::format::*;
 use super::me::{Host, Me, forget, hosts, me, owns};
 use super::problems::{Asked, invalid};
@@ -370,7 +370,12 @@ fn answer(
         number,
         head_sha,
         archived: is_archived(node),
-        silenced: no_review(node, found),
+        silenced: silenced(node, found),
+        no_review: no_review(node, found),
+        auto_merge: found
+            .pull
+            .as_ref()
+            .is_some_and(|pull| pull.auto_method.is_some()),
     };
     let rollup = &newest_commit(node)["statusCheckRollup"];
     let threads = node["threads"]["totalCount"].as_u64().unwrap_or(0);

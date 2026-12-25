@@ -6,7 +6,8 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use super::format::{Category, Item, Kind, MergeState};
-use crate::functions::{actions, issue, pr, writes};
+use super::said::REACTIONS;
+use crate::functions::{actions, comments, issue, people, pr, pulls, writes};
 use crate::reads::facts::Outcome;
 use crate::reads::item::ItemResponse;
 
@@ -14,8 +15,10 @@ use crate::reads::item::ItemResponse;
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 pub struct Action {
     /// `comment`, `review`, `approve`, `unapprove`, `merge`, `auto_merge`,
-    /// `stop_auto_merge`, `close`, `reopen`, `edit`, `labels`, `assignees`,
-    /// `milestone`, `revert` or `rerun`.
+    /// `stop_auto_merge`, `leave_queue`, `ready`, `draft`, `update_branch`,
+    /// `close`, `reopen`, `edit`, `labels`, `reviewers`, `assignees`,
+    /// `milestone`, `react`, `revert` or `rerun`; and with something in the
+    /// conversation also `resolve` and `delete`.
     pub action: String,
     /// This worker's function for it.
     pub function_id: String,
@@ -48,6 +51,9 @@ pub struct Blocked {
 pub struct Choice {
     pub id: String,
     pub name: String,
+    /// What else goes into the input with this one, and with no other.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub needs: Option<Vec<Need>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
@@ -81,11 +87,11 @@ impl Action {
         self
     }
 
-    fn asks(self) -> Self {
+    pub(super) fn asks(self) -> Self {
         self.asks_if(true)
     }
 
-    fn asks_if(mut self, when: bool) -> Self {
+    pub(super) fn asks_if(mut self, when: bool) -> Self {
         self.asks = when;
         self
     }
@@ -97,33 +103,55 @@ impl Action {
     }
 
     pub(super) fn needs(mut self, field: &str, name: &str, required: bool) -> Self {
-        self.needs.get_or_insert_default().push(Need {
-            field: field.into(),
-            name: name.into(),
-            required,
-            values: None,
-        });
+        let need = Need::new(field, name, required);
+        self.needs.get_or_insert_default().push(need);
+        self
+    }
+
+    /// What the last of `needs` can be.
+    pub(super) fn values(mut self, all: &[(&str, &str)]) -> Self {
+        if let Some(need) = self.needs.as_mut().and_then(|needs| needs.last_mut()) {
+            need.values = Some(all.iter().map(|(id, _)| id.to_string()).collect());
+        }
+        self
+    }
+
+    /// Only the choice `id` takes this one.
+    fn needs_with(mut self, id: &str, field: &str, name: &str, required: bool) -> Self {
+        let mut choices = self.choices.iter_mut().flatten();
+        if let Some(choice) = choices.find(|choice| choice.id == id) {
+            let need = Need::new(field, name, required);
+            choice.needs.get_or_insert_default().push(need);
+        }
         self
     }
 
     /// `field` is one of these, each an id and its name.
     fn one_of(self, field: &str, name: &str, required: bool, all: &[(&str, &str)]) -> Self {
-        let mut this = self.needs(field, name, required);
-        let ids = all.iter().map(|(id, _)| id.to_string()).collect();
-        if let Some(need) = this.needs.as_mut().and_then(|needs| needs.last_mut()) {
-            need.values = Some(ids);
-        }
+        let mut this = self.needs(field, name, required).values(all);
         let choices = all.iter().map(|(id, name)| Choice {
             id: id.to_string(),
             name: name.to_string(),
+            needs: None,
         });
         this.choices = Some(choices.collect());
         this
     }
 }
 
+impl Need {
+    fn new(field: &str, name: &str, required: bool) -> Self {
+        Self {
+            field: field.into(),
+            name: name.into(),
+            required,
+            values: None,
+        }
+    }
+}
+
 impl Blocked {
-    fn new(why: &str) -> Self {
+    pub(super) fn new(why: &str) -> Self {
         Self {
             why: why.into(),
             name: None,
@@ -216,8 +244,9 @@ pub(super) fn can(
 type To<'a> = dyn Fn(&str, &str) -> Action + 'a;
 
 fn on_pull(to: &To, repo: &str, item: &Item, node: &Value, read: &ItemResponse) -> Vec<Action> {
+    let silenced = silenced(node, read);
     let comment = to("comment", pr::COMMENT_ID).needs("body", "Comment", true);
-    let mut all = vec![comment.blocked_by(silenced(node, read))];
+    let mut all = vec![comment.blocked_by(silenced.clone())];
     let (Some(pull), Some(branch)) = (&read.pull, &item.branch) else {
         return all;
     };
@@ -264,24 +293,71 @@ fn on_pull(to: &To, repo: &str, item: &Item, node: &Value, read: &ItemResponse) 
     let seen = json!({ "head_sha": branch.head_sha, "base": branch.base });
     let merge = |action: &str| {
         let merge = to(action, pr::MERGE_ID).with(seen.clone()).asks();
-        merge.one_of("method", "How", true, &methods)
+        let mut merge = merge.one_of("method", "How", true, &methods);
+        // A rebase makes no commit of its own, and a merge queue writes its own
+        // message.
+        for method in ["squash", "merge"].iter().filter(|_| !pull.queue) {
+            let title = "First line of the message";
+            merge = merge.needs_with(method, "commit_title", title, false);
+            merge = merge.needs_with(method, "commit_body", "Rest of the message", false);
+        }
+        merge
     };
+    let may_write = can.write || read.card.author.is(&read.viewer.login);
     if can.merge {
         all.push(merge("merge").blocked_by(blocked(item, node)));
     }
     if auto {
-        if can.write || read.card.author.is(&read.viewer.login) {
+        if may_write {
             all.push(to("stop_auto_merge", writes::DISABLE_AUTO_ID));
         }
     } else if can.auto_merge && !pull.in_queue {
         all.push(merge("auto_merge").with(json!({ "auto": true })));
+    }
+    if pull.in_queue && can.write {
+        all.push(to("leave_queue", pulls::LEAVE_ID));
+    }
+    // With auto-merge on, each of these two can be the last thing that it waits
+    // for, and then GitHub merges.
+    if open && may_write {
+        all.push(if item.state.category == Category::Draft {
+            to("ready", pulls::READY_ID).asks_if(auto)
+        } else {
+            to("draft", pulls::DRAFT_ID)
+        });
+    }
+    if open && node["viewerCanUpdateBranch"] == true {
+        let conflict = item.merge.as_ref();
+        let conflict = conflict.is_some_and(|m| m.state == MergeState::Conflict);
+        let update = to("update_branch", pulls::UPDATE_ID).asks_if(auto);
+        let update = update.with(json!({ "head_sha": branch.head_sha }));
+        all.push(update.blocked_by(blocked(item, node).filter(|_| conflict)));
+    }
+    // Why goes into the conversation.
+    let turn = |action: &str, id: &str| match &silenced {
+        Some(_) => to(action, id),
+        None => to(action, id).needs("comment", "Why", false),
+    };
+    if can.close {
+        all.push(turn("close", pulls::CLOSE_ID));
+    }
+    if can.reopen {
+        all.push(turn("reopen", pulls::REOPEN_ID));
     }
     if node["viewerCanUpdate"] == true {
         all.push(edit(to("edit", pr::EDIT_ID), read));
     }
     if can.triage {
         all.push(labels(to("labels", pr::EDIT_ID)));
+        if open {
+            let ask = to("reviewers", people::REVIEWERS_ID);
+            let ask = ask.needs("add", "Whom to ask for a review", false);
+            all.push(ask.needs("remove", "Whom not to ask any more", false));
+        }
+        all.push(assignees(to("assignees", pr::EDIT_ID)));
+        all.push(milestone(to("milestone", pr::EDIT_ID)));
     }
+    all.extend(react(to, read, silenced));
     if read.card.state == "MERGED" && can.write {
         all.push(to("revert", writes::REVERT_ID).asks());
     }
@@ -325,13 +401,45 @@ fn labels(edit: Action) -> Action {
     )
 }
 
+fn assignees(edit: Action) -> Action {
+    edit.needs("add_assignees", "People to add", false).needs(
+        "remove_assignees",
+        "People to take away",
+        false,
+    )
+}
+
+fn milestone(edit: Action) -> Action {
+    edit.needs("milestone", "Milestone", false).needs(
+        "remove_milestone",
+        "Take it out of its milestone",
+        false,
+    )
+}
+
+/// To the item itself. Those to a comment are with the comment.
+fn react(to: &To, read: &ItemResponse, silenced: Option<Blocked>) -> Option<Action> {
+    let this = json!({ "node_id": read.node_id.as_deref()? });
+    let react = to("react", comments::REACT_ID).with(this);
+    let react = react.one_of("reaction", "Reaction", true, &REACTIONS);
+    let react = react.needs("on", "Give it, or take it back", true);
+    Some(react.blocked_by(silenced))
+}
+
 fn on_issue(to: &To, node: &Value, read: &ItemResponse) -> Vec<Action> {
     let can = &read.can;
+    let silenced = silenced(node, read);
     let comment = to("comment", issue::COMMENT_ID).needs("body", "Comment", true);
-    let mut all = vec![comment.blocked_by(silenced(node, read))];
+    let mut all = vec![comment.blocked_by(silenced.clone())];
     if can.close {
-        let reasons = [("completed", "Done"), ("not-planned", "Not planned")];
-        all.push(to("close", issue::CLOSE_ID).one_of("reason", "Why", false, &reasons));
+        let reasons = [
+            ("completed", "Done"),
+            ("not-planned", "Not planned"),
+            ("duplicate", "A duplicate"),
+        ];
+        let close = to("close", issue::CLOSE_ID).one_of("reason", "Why", false, &reasons);
+        let repeats = "Number of the issue it repeats";
+        all.push(close.needs_with("duplicate", "duplicate_of", repeats, true));
     }
     if can.reopen {
         all.push(to("reopen", issue::REOPEN_ID));
@@ -341,12 +449,9 @@ fn on_issue(to: &To, node: &Value, read: &ItemResponse) -> Vec<Action> {
     }
     if can.triage {
         all.push(labels(to("labels", issue::EDIT_ID)));
-        let people = to("assignees", issue::EDIT_ID);
-        let people = people.needs("add_assignees", "People to add", false);
-        all.push(people.needs("remove_assignees", "People to take away", false));
-        let milestone = to("milestone", issue::EDIT_ID);
-        let milestone = milestone.needs("milestone", "Milestone", false);
-        all.push(milestone.needs("remove_milestone", "Take it out of its milestone", false));
+        all.push(assignees(to("assignees", issue::EDIT_ID)));
+        all.push(milestone(to("milestone", issue::EDIT_ID)));
     }
+    all.extend(react(to, read, silenced));
     all
 }

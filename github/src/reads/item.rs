@@ -305,6 +305,9 @@ pub struct Thread {
     /// Comments left out, after the last one here: past the first 30, or past
     /// what fits in the answer.
     pub more: u64,
+    /// The signed-in person may resolve it, or open it again when it is.
+    #[serde(skip)]
+    pub can_turn: bool,
 }
 
 /// A comment in a thread.
@@ -339,7 +342,7 @@ pub(crate) fn threads_of(comments: usize) -> String {
     format!(
         "
 fragment Threads on PullRequestReviewThreadConnection {{ nodes {{
-  id isResolved isOutdated path line startLine originalLine diffSide
+  id isResolved isOutdated path line startLine originalLine diffSide viewerCanResolve viewerCanUnresolve
   comments(first: {comments}) {{ totalCount nodes {{
     id fullDatabaseId author {{ ...Who }} body createdAt diffHunk pullRequestReview {{ fullDatabaseId }}
     isMinimized minimizedReason viewerDidAuthor viewerCanUpdate viewerCanDelete
@@ -385,7 +388,7 @@ pub(crate) fn query(ask: Ask) -> String {
         ...PullCard ...PullRow ...PullParts body closedAt mergedAt mergedBy {{ ...Who }} mergeCommit {{ abbreviatedOid }}
         locked repository {{ isArchived }}
         headRefName baseRefName isCrossRepository isMergeQueueEnabled isInMergeQueue mergeQueueEntry {{ position }}
-        viewerDidAuthor viewerCanUpdate viewerCanClose viewerCanReopen viewerCanEnableAutoMerge
+        viewerDidAuthor viewerCanUpdate viewerCanClose viewerCanReopen viewerCanEnableAutoMerge viewerCanUpdateBranch
         due: milestone {{ ...Progress }}
         viewerLatestReview {{ fullDatabaseId state commit {{ oid }} }}
         ties: closingIssuesReferences(first: 10) {{ totalCount nodes {{ __typename number title issueState: state repository {{ nameWithOwner }} }} }}
@@ -515,6 +518,12 @@ pub(crate) fn threads(connection: &Value) -> Vec<(Option<u64>, Thread)> {
             let first = comments.first()?;
             let review = id(&first["pullRequestReview"]["fullDatabaseId"]);
             let total = t["comments"]["totalCount"].as_u64().unwrap_or(0);
+            let resolved = t["isResolved"] == true;
+            let turn = if resolved {
+                "viewerCanUnresolve"
+            } else {
+                "viewerCanResolve"
+            };
             Some((
                 review,
                 Thread {
@@ -525,7 +534,8 @@ pub(crate) fn threads(connection: &Value) -> Vec<(Option<u64>, Thread)> {
                     start_line: t["startLine"].as_u64(),
                     original_line: t["originalLine"].as_u64(),
                     side: some(&t["diffSide"]).unwrap_or_else(|| "RIGHT".into()),
-                    resolved: t["isResolved"] == true,
+                    resolved,
+                    can_turn: t[turn] == true,
                     outdated: t["isOutdated"] == true,
                     hunk: first["diffHunk"].as_str().and_then(facts::hunk_end),
                     more: total.saturating_sub(comments.len() as u64),

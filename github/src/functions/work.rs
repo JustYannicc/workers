@@ -7,15 +7,28 @@ use super::comments::{self, DeleteRequest, DeleteResponse, ReactRequest};
 use super::people::{self, ReviewersRequest, ReviewersResponse};
 use super::pr::{EDIT_DESC, EDIT_ID, EditRequest, edit_args};
 use super::pulls::{self, PullRequest, ResolveRequest, TurnRequest, UpdateRequest};
-use super::{FunctionSpec, TextResponse, register_text, register_write, spec};
+use super::{About, FunctionSpec, TextResponse, register_text, register_write, spec};
 use crate::configuration::ConfigCell;
 use crate::events::{CalledEmitter, summarize_args};
+use crate::items::format::Kind;
 use crate::repo::Repo;
 
-/// What `github::on-called` hears of a call: the number, what was done, and
-/// the repository.
-fn heard(number: u64, what: &str, repo: &Repo) -> (String, String) {
-    (format!("#{number} {what}"), repo.as_str().to_string())
+/// What was done to a pull request.
+fn on_pull(number: u64, what: &str, repo: &Repo) -> About {
+    About {
+        summary: format!("#{number} {what}"),
+        repo: repo.as_str().to_string(),
+        items: vec![(Kind::PullRequest, number)],
+    }
+}
+
+/// The same for a comment. GitHub numbers issues and pull requests together, and
+/// the call does not say which of them this is.
+fn on_either(number: u64, what: &str, repo: &Repo) -> About {
+    About {
+        items: vec![(Kind::Issue, number), (Kind::PullRequest, number)],
+        ..on_pull(number, what, repo)
+    }
 }
 
 /// Keep in lockstep with [`catalog`].
@@ -25,7 +38,10 @@ pub(super) fn register(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitt
         cell,
         emitter,
         (EDIT_ID, EDIT_DESC),
-        |r: &EditRequest| (summarize_args(&edit_args(r)), r.repo.as_str().into()),
+        |r: &EditRequest| About {
+            summary: summarize_args(&edit_args(r)),
+            ..on_pull(r.number, "", &r.repo)
+        },
         |cfg, r| async move { people::edit_pull(&cfg, &r).await },
     );
     register_write(
@@ -33,7 +49,7 @@ pub(super) fn register(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitt
         cell,
         emitter,
         (pulls::CLOSE_ID, pulls::CLOSE_DESC),
-        |r: &TurnRequest| heard(r.number, "close", &r.repo),
+        |r: &TurnRequest| on_pull(r.number, "close", &r.repo),
         |cfg, r| async move { pulls::turn(&cfg, &r, false).await },
     );
     register_write(
@@ -41,7 +57,7 @@ pub(super) fn register(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitt
         cell,
         emitter,
         (pulls::REOPEN_ID, pulls::REOPEN_DESC),
-        |r: &TurnRequest| heard(r.number, "reopen", &r.repo),
+        |r: &TurnRequest| on_pull(r.number, "reopen", &r.repo),
         |cfg, r| async move { pulls::turn(&cfg, &r, true).await },
     );
     register_text(
@@ -65,7 +81,7 @@ pub(super) fn register(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitt
         cell,
         emitter,
         (pulls::UPDATE_ID, pulls::UPDATE_DESC),
-        |r: &UpdateRequest| heard(r.number, "update branch", &r.repo),
+        |r: &UpdateRequest| on_pull(r.number, "update branch", &r.repo),
         |cfg, r| async move { pulls::update(&cfg, &r).await },
     );
     register_write(
@@ -73,7 +89,7 @@ pub(super) fn register(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitt
         cell,
         emitter,
         (people::REVIEWERS_ID, people::REVIEWERS_DESC),
-        |r: &ReviewersRequest| heard(r.number, "reviewers", &r.repo),
+        |r: &ReviewersRequest| on_pull(r.number, "reviewers", &r.repo),
         |cfg, r| async move { people::reviewers(&cfg, &r).await },
     );
     register_write(
@@ -81,7 +97,7 @@ pub(super) fn register(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitt
         cell,
         emitter,
         (pulls::LEAVE_ID, pulls::LEAVE_DESC),
-        |r: &PullRequest| heard(r.number, "leave the queue", &r.repo),
+        |r: &PullRequest| on_pull(r.number, "leave the queue", &r.repo),
         |cfg, r| async move { pulls::leave(&cfg, &r).await },
     );
     register_write(
@@ -91,7 +107,7 @@ pub(super) fn register(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitt
         (pulls::RESOLVE_ID, pulls::RESOLVE_DESC),
         |r: &ResolveRequest| {
             let what = if r.resolved { "resolve" } else { "unresolve" };
-            heard(r.number, what, &r.repo)
+            on_pull(r.number, what, &r.repo)
         },
         |cfg, r| async move { pulls::resolve(&cfg, &r).await },
     );
@@ -100,7 +116,7 @@ pub(super) fn register(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitt
         cell,
         emitter,
         (comments::EDIT_ID, comments::EDIT_DESC),
-        |r: &comments::EditRequest| heard(r.number, "edit a comment", &r.repo),
+        |r: &comments::EditRequest| on_either(r.number, "edit a comment", &r.repo),
         |cfg, r| async move { comments::edit(&cfg, &r).await },
     );
     register_write(
@@ -108,7 +124,7 @@ pub(super) fn register(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitt
         cell,
         emitter,
         (comments::DELETE_ID, comments::DELETE_DESC),
-        |r: &DeleteRequest| heard(r.number, "delete a comment", &r.repo),
+        |r: &DeleteRequest| on_either(r.number, "delete a comment", &r.repo),
         |cfg, r| async move { comments::delete(&cfg, &r).await },
     );
     register_write(
@@ -116,7 +132,7 @@ pub(super) fn register(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitt
         cell,
         emitter,
         (comments::REACT_ID, comments::REACT_DESC),
-        |r: &ReactRequest| heard(r.number, "react", &r.repo),
+        |r: &ReactRequest| on_either(r.number, "react", &r.repo),
         |cfg, r| async move { comments::react(&cfg, &r).await },
     );
 }
