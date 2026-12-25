@@ -72,9 +72,7 @@ it('moves to the editor that replaced the one it was marked in', () => {
   expect(next.text).toBe('Check now')
 })
 
-it('copies words that waited in a chat deleted meanwhile', () => {
-  const copied = vi.fn(async () => {})
-  vi.stubGlobal('navigator', { clipboard: { writeText: copied } })
+it('says so when words waited in a chat that was deleted', () => {
   undo.push(
     connectStoredDrafts({
       text: () => null,
@@ -84,10 +82,29 @@ it('copies words that waited in a chat deleted meanwhile', () => {
   )
   const { state, leave } = box('b', 'one', '')
   const place = holdComposerPlace()
+  const lost = vi.fn()
   state.subject = 'queued'
-  expect(place?.insert('the log')).toBe(true)
+  expect(place?.insert('the log', { heard: 'the log', lost })).toBe(true)
   expect(state.text).toBe('')
+  expect(lost).not.toHaveBeenCalled()
   leave()
-  expect(copied).toHaveBeenCalledWith('the log')
-  vi.unstubAllGlobals()
+  expect(lost).toHaveBeenCalledOnce()
+})
+
+it('says so when the editor refuses the words, and gives the place up', () => {
+  const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
+  const { keeper } = box('b', 'one', 'Check')
+  const release = vi.fn()
+  const hold = keeper.hold
+  keeper.hold = () => ({
+    ...(hold() as EditorPlace),
+    insert: () => {
+      throw new Error('out of range')
+    },
+    release,
+  })
+  const place = holdComposerPlace()
+  expect(place?.insert('the log')).toBe(false)
+  expect(release).toHaveBeenCalledOnce()
+  quiet.mockRestore()
 })

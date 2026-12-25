@@ -7,14 +7,16 @@ import {
   openDraft,
 } from '@/lib/composer-editor/opened-draft'
 import { serializeEditorDoc } from '@/lib/composer-editor/to-markdown'
-import type { Dictation, EditorPlace, SavedPlace } from '@/lib/composer-place'
+import {
+  type Dictation,
+  type EditorPlace,
+  markFor,
+  type SavedPlace,
+} from '@/lib/composer-place'
 import { keepingSelection } from './draft'
 import { COMPOSER_ATTACHMENT_NODE } from './nodes'
 import { insertDraftText } from './paste'
 import { inlineAt, insertLines, markPlace, takesLines } from './place'
-
-/** Stands at the place while the draft is written out or read. */
-const PLACE_MARK = '\uE001'
 
 /** What is written on either side of `from` to `to` once a word stands there. */
 function writtenAround(
@@ -23,8 +25,9 @@ function writtenAround(
   marks: readonly Mark[],
 ): { before: string; after: string } {
   const { schema } = state
-  const doc = state.tr.insert(at, schema.text(PLACE_MARK, marks)).doc
-  const [before, after = ''] = serializeEditorDoc(doc).value.split(PLACE_MARK)
+  const mark = markFor(serializeEditorDoc(state.doc).value)
+  const doc = state.tr.insert(at, schema.text(mark, marks)).doc
+  const [before, after = ''] = serializeEditorDoc(doc).value.split(mark)
   return { before, after }
 }
 
@@ -35,9 +38,10 @@ function readBack(
   behind: ReadonlySet<string>,
 ): { pos: number; marks: readonly Mark[] } | null {
   let found: { pos: number; marks: readonly Mark[] } | null = null
-  openDraft(doc.type.schema, before + PLACE_MARK + after).doc.descendants(
+  const mark = markFor(before + after)
+  openDraft(doc.type.schema, before + mark + after).doc.descendants(
     (node, pos) => {
-      const at = node.text?.indexOf(PLACE_MARK) ?? -1
+      const at = node.text?.indexOf(mark) ?? -1
       if (at >= 0) found = { pos: pos + at, marks: node.marks }
     },
   )

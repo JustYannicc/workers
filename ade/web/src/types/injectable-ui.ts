@@ -864,10 +864,11 @@ export interface ComposerPlace {
   around(): { before: string; after: string; code: boolean }
   /**
    * Put the text there, as it is, in one undo step; once. `dictation` says
-   * that it was spoken, with what the recogniser heard. False when the chat
-   * is gone and nothing was written.
+   * that it was spoken, with what the recogniser heard. False when nothing was
+   * written, as the chat is gone. Text can also wait until a queued message
+   * leaves the box: `lost` is called if its chat is deleted before that.
    */
-  insert(text: string, dictation?: { heard: string }): boolean
+  insert(text: string, dictation?: { heard: string; lost?(): void }): boolean
   /** Give the place up. */
   release(): void
 }

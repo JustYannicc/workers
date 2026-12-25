@@ -8,6 +8,9 @@ import {
   TextSelection,
   type Transaction,
 } from '@tiptap/pm/state'
+import { renumberFollowingItems } from '@/lib/composer-editor/list-commands'
+import { collapseShownMarkdownSource } from '@/lib/composer-editor/markdown-source-edits'
+import { MARKDOWN_SOURCE_MARK } from '@/lib/composer-editor/rich-text'
 import { markAsClipboardEdit } from '@/lib/composer-editor/undo-grouping'
 import type { Dictation, PlaceAround } from '@/lib/composer-place'
 
@@ -190,7 +193,27 @@ export function takesLines({ state }: Editor, at: number): boolean {
   return true
 }
 
-/** Spoken words in the style of the place, a new line as Enter would make it. */
+/** The caret behind a line that `tr` breaks there, in a list with its numbers. */
+function breakLine(tr: Transaction): void {
+  const { $from } = tr.selection
+  const item = itemAt(tr.selection)
+  tr.split($from.pos, item ? 2 : 1)
+  const at = Selection.near(tr.doc.resolve($from.pos + 1), 1).from
+  tr.setSelection(TextSelection.create(tr.doc, at))
+  if (!item) return
+  const $at = tr.doc.resolve(at)
+  const list = $at.node(-2)
+  const index = $at.index(-2)
+  if (item === 'taskItem' && $at.node(-1).attrs.checked) {
+    tr.setNodeAttribute($at.before(-1), 'checked', false)
+  }
+  const { marker } = list.child(index - 1).attrs
+  if (list.type.name === 'orderedList' && typeof marker === 'string') {
+    renumberFollowingItems(tr, $at.before(-2), index - 1, marker)
+  }
+}
+
+/** Spoken words in the style of the place; its lines stay in the list or quote. */
 export function insertLines(
   editor: Editor,
   text: string,
@@ -199,25 +222,36 @@ export function insertLines(
   dictation?: Dictation,
 ): void {
   const code = editor.state.doc.resolve(from).parent.type.spec.code === true
-  const lines = code ? [text] : text.split('\n')
-  let chain = editor.chain().command(({ tr }) => {
-    markAsClipboardEdit(tr, 'paste')
-    if (dictation) markAsDictation(tr, dictation)
-    tr.setSelection(TextSelection.create(tr.doc, from, to)).deleteSelection()
-    return true
-  })
-  lines.forEach((line, index) => {
-    if (index > 0) {
-      const item = itemAt(TextSelection.create(editor.state.doc, from))
-      chain = item ? chain.splitListItem(item) : chain.splitBlock()
-    }
-    chain = chain.command(({ tr, state }) => {
-      if (line === '') return true
-      const at = tr.selection.from
-      tr.insert(at, state.schema.text(line, code ? [] : marks))
-      tr.setSelection(TextSelection.create(tr.doc, at + line.length))
+  // An empty item would end the list, as Enter in one does.
+  const lines = code ? [text] : text.split(/\n+/)
+  const { schema } = editor.state
+  editor
+    .chain()
+    .command(({ tr }) => {
+      markAsClipboardEdit(tr, 'paste')
+      if (dictation) markAsDictation(tr, dictation)
+      tr.setSelection(TextSelection.create(tr.doc, from, to)).deleteSelection()
       return true
     })
-  })
-  chain.scrollIntoView().run()
+    // Shown Markdown is read first, or each line would keep one delimiter.
+    .command((props) => {
+      if (lines.length > 1) collapseShownMarkdownSource(props)
+      return true
+    })
+    .command(({ tr }) => {
+      lines.forEach((line, index) => {
+        if (index > 0) breakLine(tr)
+        if (line === '') return
+        const at = tr.selection.from
+        const shown = marks.filter(
+          (mark) =>
+            lines.length === 1 || mark.type.name !== MARKDOWN_SOURCE_MARK,
+        )
+        tr.insert(at, schema.text(line, code ? [] : shown))
+        tr.setSelection(TextSelection.create(tr.doc, at + line.length))
+      })
+      return true
+    })
+    .scrollIntoView()
+    .run()
 }

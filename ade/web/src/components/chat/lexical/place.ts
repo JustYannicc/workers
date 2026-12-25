@@ -1,5 +1,7 @@
 import { $isCodeNode } from '@lexical/code-core'
+import { $isListItemNode } from '@lexical/list'
 import {
+  $createParagraphNode,
   $createRangeSelection,
   $getRoot,
   $getSelection,
@@ -18,6 +20,7 @@ import {
 } from 'lexical'
 import {
   type EditorPlace,
+  markFor,
   type SavedPlace,
   typesOutside,
 } from '@/lib/composer-place'
@@ -27,9 +30,6 @@ import {
   $fillComposerMarkdown,
   CHIP_MARK,
 } from './composer-markdown'
-
-/** Stands at the place while a copy of the draft is written out or read. */
-const PLACE_MARK = '\uE001'
 
 const lastOf = <T>(list: readonly T[], fits: (each: T) => boolean) =>
   [...list].reverse().find(fits)
@@ -211,6 +211,24 @@ function changeOf(
   return { from, to: was.length - same, added: is.length - same - from }
 }
 
+/**
+ * Where `position` is when only files came or went, several at once (a pasted
+ * prompt whose files could not be had): behind the same letter, and behind the
+ * files that still follow it, if it was behind one.
+ */
+function amongFiles(was: string, is: string, position: number): number | null {
+  const letters = (text: string) => text.replaceAll(CHIP_MARK, '')
+  if (letters(was) !== letters(is)) return null
+  let left = letters(was.slice(0, position)).length
+  const behindFile = was[position - 1] === CHIP_MARK
+  let at = 0
+  while (at < is.length && (left > 0 || (behindFile && is[at] === CHIP_MARK))) {
+    if (is[at] !== CHIP_MARK) left -= 1
+    at += 1
+  }
+  return at
+}
+
 /** Behind what was put at `position`; `before` it for the end of a selection. */
 function follow(position: number, change: Change, before = false): number {
   const { from, to, added } = change
@@ -241,18 +259,23 @@ function writtenAround(
   offset: number,
   format?: number,
 ): { before: string; after: string } {
+  // Cleared, and nothing loaded yet: a copy must not be that empty.
+  if (editor.getEditorState().read(() => $getRoot().isEmpty())) {
+    return { before: '', after: '' }
+  }
+  const mark = markFor(editor.getEditorState().read(() => $flat().text))
   const copy = copyOf(editor)
   copy.setEditorState(
     copy.parseEditorState(JSON.stringify(editor.getEditorState().toJSON())),
   )
   copy.update(
-    () => void $select($flat(), offset, offset, format).insertText(PLACE_MARK),
+    () => void $select($flat(), offset, offset, format).insertText(mark),
     { discrete: true },
   )
   const [before, after = ''] = copy
     .getEditorState()
     .read(() => $exportComposerMarkdown())
-    .split(PLACE_MARK)
+    .split(mark)
   return { before, after }
 }
 
@@ -263,13 +286,14 @@ function readBack(
   { before, after }: { before: string; after: string },
   behind: ReadonlySet<string>,
 ): { at: number; format: number } | null {
+  const mark = markFor(before + after)
   const copy = copyOf(editor)
-  copy.update(() => $fillComposerMarkdown(before + PLACE_MARK + after), {
+  copy.update(() => $fillComposerMarkdown(before + mark + after), {
     discrete: true,
   })
   const found = copy.getEditorState().read(() => {
     const { text, leaves } = $flat()
-    const at = text.indexOf(PLACE_MARK)
+    const at = text.indexOf(mark)
     const leaf = leaves.find(
       ({ start, length }) => start <= at && at < start + length,
     )
@@ -327,8 +351,14 @@ export function holdLexicalPlace(
         editorState.read($selectedLetters),
       )
       const caret = from === to
-      from = follow(from, change)
-      to = caret ? from : Math.max(from, follow(to, change, true))
+      const start = amongFiles(text, next, from) ?? follow(from, change)
+      to = caret
+        ? start
+        : Math.max(
+            start,
+            amongFiles(text, next, to) ?? follow(to, change, true),
+          )
+      from = start
       text = next
     },
   )
@@ -350,6 +380,8 @@ export function holdLexicalPlace(
       const elsewhere = typesOutside(editor.getRootElement())
       editor.update(
         () => {
+          const root = $getRoot()
+          if (root.isEmpty()) root.append($createParagraphNode())
           const flat = $flat()
           const selection = $getSelection()
           const caret = $isRangeSelection(selection)
@@ -368,12 +400,23 @@ export function holdLexicalPlace(
           const place = $select(flat, at.from, at.to, format)
           if (isCodeAt(flat, at.from)) place.insertRawText(words)
           else {
-            words.split('\n').forEach((line, index) => {
+            const block = lastOf(flat.blocks, ({ start }) => start <= at.from)
+            const listed = $isListItemNode(block?.node)
+            // A quote is plain text here, so each line needs its mark.
+            const lead = listed
+              ? ''
+              : (/^(?:[ \t]*>[ \t]?)+/.exec(
+                  flat.text.slice(block?.start ?? 0, at.from),
+                )?.[0] ?? '')
+            // An empty item or quoted line would end the list.
+            const lines = words.split(listed || lead ? /\n+/ : '\n')
+            lines.forEach((line, index) => {
               const current = $getSelection()
               if (!$isRangeSelection(current)) return
               if (index > 0) current.insertParagraph()
               const next = $getSelection()
-              if (line && $isRangeSelection(next)) next.insertText(line)
+              const text = index > 0 ? lead + line : line
+              if (text && $isRangeSelection(next)) next.insertText(text)
             })
           }
           if (followed || !caret) return
