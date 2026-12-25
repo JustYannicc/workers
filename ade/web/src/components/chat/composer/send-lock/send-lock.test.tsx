@@ -8,7 +8,7 @@ import { insertIntoComposer } from '@/lib/composer-insert'
 import { saveSendKey } from '@/lib/send-key'
 import { Composer } from '../../Composer'
 import { RichComposerFromProps } from '../tiptap/like-classic/props.fixture'
-import { SHIFT_PREVIEW_DELAY_MS } from './SendLockLatch'
+import { LONG_PRESS_MS, SHIFT_PREVIEW_DELAY_MS } from './SendLockLatch'
 import {
   isSendLocked,
   subscribeSendLocks,
@@ -265,6 +265,37 @@ describe.each([
       attachments: [],
     })
     expect(field().textContent).toContain('a long text')
+  })
+
+  it('a finger resting on the send button locks and unlocks, and never sends', async () => {
+    vi.useFakeTimers()
+    await render()
+    const button = () =>
+      document.querySelector<HTMLElement>(
+        '[data-send-lock] > button:last-of-type',
+      )!
+    const finger = (type: string, x = 0) =>
+      act(async () => {
+        const event = new MouseEvent(type, { bubbles: true, clientX: x })
+        Object.assign(event, { pointerType: 'touch' })
+        button().dispatchEvent(event)
+      })
+    const rest = async (ms: number, moved = 0) => {
+      await finger('pointerdown')
+      await finger('pointermove', moved)
+      await act(async () => vi.advanceTimersByTime(ms))
+      await finger('pointerup')
+      await act(async () => button().click())
+    }
+    await rest(LONG_PRESS_MS)
+    expect(latch()).toBe('closed')
+    await rest(LONG_PRESS_MS)
+    expect(latch()).toBe('open')
+    expect(onSubmit).not.toHaveBeenCalled()
+    // A finger that slides away changes nothing; its click is a tap's.
+    await rest(LONG_PRESS_MS, 40)
+    expect(latch()).toBe('open')
+    expect(onSubmit).toHaveBeenCalledOnce()
   })
 
   it('leaves Stop alone', async () => {

@@ -12,6 +12,8 @@
  */
 import {
   createContext,
+  type MouseEvent,
+  type PointerEvent,
   type ReactNode,
   type RefObject,
   use,
@@ -39,6 +41,7 @@ const OPEN_SHACKLE = 'M4.5 15V7.5a5.5 5.5 0 0 1 11 0V10'
 const StruckContext = createContext(false)
 
 export const SHIFT_PREVIEW_DELAY_MS = 200
+export const LONG_PRESS_MS = 500
 
 const composerAround = (anchor: RefObject<HTMLElement | null>) =>
   anchor.current?.closest<HTMLElement>('.composer-shell')
@@ -92,6 +95,47 @@ function useShiftHeld(
   return held
 }
 
+/**
+ * A finger that rests on the send button turns the lock too: the shackle is a
+ * small target. The click that ends the press neither sends nor turns it back.
+ */
+function useLongPress(toggle: () => void) {
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
+  const from = useRef({ x: 0, y: 0 })
+  const turned = useRef(false)
+  const cancel = () => clearTimeout(timer.current)
+  useEffect(() => () => clearTimeout(timer.current), [])
+  return {
+    onPointerDown: (event: PointerEvent) => {
+      turned.current = false
+      if (event.pointerType !== 'touch') return
+      from.current = { x: event.clientX, y: event.clientY }
+      cancel()
+      timer.current = setTimeout(() => {
+        turned.current = true
+        toggle()
+      }, LONG_PRESS_MS)
+    },
+    onPointerMove: (event: PointerEvent) => {
+      const { x, y } = from.current
+      // A finger that scrolls is not resting.
+      if (Math.hypot(event.clientX - x, event.clientY - y) > 10) cancel()
+    },
+    onPointerUp: cancel,
+    onPointerCancel: cancel,
+    onClickCapture: (event: MouseEvent) => {
+      if (!turned.current) return
+      turned.current = false
+      event.preventDefault()
+      event.stopPropagation()
+    },
+    // The browser's own long press: a menu, or a selection.
+    onContextMenu: (event: MouseEvent) => {
+      if (turned.current) event.preventDefault()
+    },
+  }
+}
+
 /** The lock's shortcut, while the focus is in this composer. */
 function useLockShortcut(
   anchor: RefObject<HTMLElement | null>,
@@ -129,6 +173,7 @@ function Latch({ lock, children }: { lock: SendLock; children: ReactNode }) {
   const previews = useSendKey() !== 'shift-enter'
   const latched = useShiftHeld(anchorRef, previews) || on
   useLockShortcut(anchorRef, toggle)
+  const longPress = useLongPress(toggle)
   const platform = shortcutPlatform()
   const keys = formatBinding(
     bindingsFor('composer.toggleSendLock', platform)[0] ?? '',
@@ -139,7 +184,8 @@ function Latch({ lock, children }: { lock: SendLock; children: ReactNode }) {
     <span
       ref={anchorRef}
       data-send-lock={latched ? 'closed' : 'open'}
-      className="group/send-lock relative inline-flex shrink-0"
+      className="group/send-lock relative inline-flex shrink-0 pointer-coarse:select-none"
+      {...longPress}
     >
       <Tooltip>
         <TooltipTrigger
