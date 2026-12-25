@@ -62,11 +62,6 @@ impl Drop for Container {
 
 #[test]
 fn claude_code_in_a_container_is_asked_by_what_it_sees() {
-    let allowed = Command::new("unshare").args(CONTAINER).arg("true").output();
-    if !allowed.is_ok_and(|output| output.status.success()) {
-        eprintln!("no namespaces for this user; skipping");
-        return;
-    }
     let folders = Folders(
         std::env::temp_dir().join(format!("tmux-container-{}", uuid::Uuid::new_v4().simple())),
     );
@@ -75,12 +70,20 @@ fn claude_code_in_a_container_is_asked_by_what_it_sees() {
     for dir in [&team, &other, &there] {
         std::fs::create_dir_all(dir).unwrap();
     }
+    let allowed = Command::new("unshare")
+        .args(CONTAINER)
+        .args(["mount", "--bind"])
+        .args([&team, &there])
+        .output();
+    if !allowed.is_ok_and(|output| output.status.success()) {
+        eprintln!("no namespaces for this user; skipping");
+        return;
+    }
     let claude = base.join("claude");
-    std::fs::write(
-        &claude,
-        "#!/bin/sh\n: > \"$1\"\nwhile :; do /bin/sleep 1; done\n",
-    )
-    .unwrap();
+    // Ends by itself, should this test be killed.
+    let script = "#!/bin/sh\n: > \"$1\"\nn=0\n\
+                  while [ $n -lt 60 ]; do /bin/sleep 1; n=$((n+1)); done\n";
+    std::fs::write(&claude, script).unwrap();
     std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
     let panes = HashMap::new();
 

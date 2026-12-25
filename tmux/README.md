@@ -358,7 +358,8 @@ Claude Code process it can see, in a pane or not, right before it deletes.
   Claude Code: that one isn't noticed.
 - In a container on Linux, what counts is the folder it really has there, not
   its path. One that runs as another user there (often root) can't be told:
-  while it runs, no account's folder is deleted.
+  while it runs, no account's folder is deleted. One that was given only a
+  part of an account's folder (a subfolder, its sign-in) isn't noticed.
 - Docker on macOS, or in any other virtual machine, is out of sight. End a
   Claude Code there yourself before you delete a folder you gave it.
 - So is a Claude Code that starts in the moment between the look and the

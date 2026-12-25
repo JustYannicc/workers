@@ -100,7 +100,24 @@ pub fn file_seen_by(pid: u32, path: &Path) -> io::Result<(u64, u64)> {
 }
 
 pub fn in_container(pid: u32) -> bool {
-    std::fs::read_to_string(format!("/proc/{pid}/status")).is_ok_and(|status| has_own_pids(&status))
+    let read = |pid: &str, file: &str| std::fs::read_to_string(format!("/proc/{pid}/{file}")).ok();
+    let there = pid.to_string();
+    // It may share the numbers here (`docker run --pid=host`), not the disk.
+    let own_root = || {
+        let (here, there) = (read("self", "mountinfo")?, read(&there, "mountinfo")?);
+        Some(root_mount(&here)? != root_mount(&there)?)
+    };
+    read(&there, "status").is_some_and(|status| has_own_pids(&status)) || own_root() == Some(true)
+}
+
+/// The device and the folder on it that are `/`, from `/proc/<pid>/mountinfo`
+/// (`id parent device folder mountpoint …`). A later line covers an earlier.
+fn root_mount(mountinfo: &str) -> Option<(&str, &str)> {
+    mountinfo.lines().rev().find_map(|line| {
+        let mut fields = line.split(' ').skip(2);
+        let mount = (fields.next()?, fields.next()?);
+        (fields.next()? == "/").then_some(mount)
+    })
 }
 
 /// `status` (`/proc/<pid>/status`) lists more than one number for the
@@ -252,6 +269,17 @@ mod tests {
         ));
         assert!(has_own_pids("Name:\tclaude\nNSpid:\t4711\t7\n"));
         assert!(!has_own_pids("Name:\tclaude\n"));
+        assert!(!in_container(std::process::id()));
+    }
+
+    #[test]
+    fn a_container_has_a_root_of_its_own() {
+        let host = "24 1 8:1 / / rw - ext4 /dev/root rw\n25 24 0:5 / /dev rw - devtmpfs udev rw\n";
+        let docker =
+            "812 700 0:61 / / rw - overlay overlay rw\n813 812 0:64 / /proc rw - proc proc rw\n";
+        assert_eq!(root_mount(host), Some(("8:1", "/")));
+        assert_eq!(root_mount(docker), Some(("0:61", "/")));
+        assert_eq!(root_mount("25 24 0:5 / /dev rw - devtmpfs udev rw\n"), None);
     }
 
     #[test]

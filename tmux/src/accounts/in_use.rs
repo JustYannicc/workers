@@ -98,14 +98,13 @@ fn users(dir: &Path, panes: &HashMap<u32, String>) -> Result<Vec<User>, String> 
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect();
         let exe = process.exe().map(|exe| exe.to_string_lossy());
-        if desktop_app(&cmd, exe.as_deref()) {
-            continue;
-        }
         let script = runs_script_claude(&cmd);
         let starter = starts_on(&cmd, dir);
         let folder = if starter {
             Folder::This
-        } else if script || claude_code(&process.name().to_string_lossy(), &cmd, exe.as_deref()) {
+        } else if (script || claude_code(&process.name().to_string_lossy(), &cmd, exe.as_deref()))
+            && !desktop_app(&cmd, process.exe())
+        {
             folder_of(pid.as_u32(), dir)
         } else {
             continue;
@@ -194,12 +193,22 @@ fn runs_script_claude(cmd: &[String]) -> bool {
     interpreter && basename(script) == "claude"
 }
 
-/// `cmd` is Claude's desktop app or a helper of one like it (`--type=…`,
-/// Chromium's, which hide their environment): never Claude Code, which the
-/// app starts as a program of its own (`claude.app`, in lower case).
-fn desktop_app(cmd: &[String], exe: Option<&str>) -> bool {
-    exe.is_some_and(|exe| exe.contains("/Claude.app/Contents/"))
-        || cmd.get(1).is_some_and(|arg| arg.starts_with("--type="))
+/// The process is Claude's desktop app or one of its helpers, which don't
+/// show their folder: `exe` is the app's on macOS (the Claude Code it brings
+/// is a `claude.app`, in lower case), or Electron's by the data file beside
+/// it. On Linux these write their command line over with one string, their
+/// environment with it, and a helper hides `exe` too. Electron can also run a
+/// script, Claude Code's for one: its arguments or its title then say so.
+fn desktop_app(cmd: &[String], exe: Option<&Path>) -> bool {
+    let helper = cmd.first().is_some_and(|line| line.contains(" --type="));
+    let app = exe.is_some_and(|exe| {
+        exe.to_string_lossy().contains("/Claude.app/Contents/")
+            || exe.with_file_name("icudtl.dat").is_file()
+    });
+    let no_script = cmd.split_first().is_none_or(|(program, args)| {
+        program.contains('/') && args.iter().all(|arg| arg.starts_with('-'))
+    });
+    helper || (app && no_script)
 }
 
 fn basename(path: &str) -> &str {
@@ -264,6 +273,7 @@ fn verdict(users: &[User]) -> Result<(), String> {
     const KEEP: &str = "or remove the account and keep its folder.";
     let on = |folder: Folder| users.iter().filter(move |user| user.folder == folder);
     let panes: BTreeSet<&str> = on(Folder::This)
+        .filter(|user| !user.starter)
         .filter_map(|user| user.pane.as_deref())
         .collect();
     match panes.len() {
@@ -296,9 +306,12 @@ fn verdict(users: &[User]) -> Result<(), String> {
         ));
     }
     if let Some(user) = on(Folder::This).next() {
+        let place = match &user.pane {
+            Some(pane) => format!("in pane {pane}"),
+            None => format!("(process {})", user.pid),
+        };
         return Err(format!(
-            "A shell that starts Claude Code on it is still open (process {}): close it first, {KEEP}",
-            user.pid
+            "A shell that starts Claude Code on it is still open {place}: close it first, {KEEP}"
         ));
     }
     if let Some(user) = on(Folder::Untold).next() {
@@ -378,6 +391,11 @@ mod tests {
             open.starts_with("A shell that starts Claude Code on it is still open (process 5)"),
             "{open}"
         );
+        let in_pane = why(&[User {
+            starter: true,
+            ..user(5, Some("%3"), Folder::This)
+        }]);
+        assert!(in_pane.contains("is still open in pane %3"), "{in_pane}");
         // The Claude Code it started says more.
         let running = why(&[shell, user(6, None, Folder::This)]);
         assert!(
@@ -405,19 +423,37 @@ mod tests {
     fn the_desktop_app_is_not_claude_code() {
         let app = |cmd: &[&str], exe: &str| {
             let cmd: Vec<String> = cmd.iter().map(|arg| arg.to_string()).collect();
-            desktop_app(&cmd, Some(exe))
+            desktop_app(&cmd, Some(Path::new(exe)))
         };
-        assert!(app(&[], "/Applications/Claude.app/Contents/MacOS/Claude"));
-        assert!(app(
-            &["/usr/lib/claude-desktop/claude-desktop", "--type=renderer"],
-            "/usr/lib/claude-desktop/claude-desktop"
+        let mac = "/Applications/Claude.app/Contents/MacOS/Claude";
+        // Another user's: macOS shows no arguments.
+        assert!(app(&[], mac));
+        assert!(app(&[mac], mac));
+        let helper = "/Applications/Claude.app/Contents/Frameworks/Claude Helper.app/Contents/MacOS/Claude Helper";
+        assert!(app(&[helper, "--type=gpu-process"], helper));
+        // Linux: one string, and Electron's data file beside the program.
+        let base =
+            std::env::temp_dir().join(format!("tmux-desktop-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::write(base.join("icudtl.dat"), "").unwrap();
+        let linux = base.join("claude-desktop").to_string_lossy().into_owned();
+        let main = app(&[&format!("{linux} --ozone-platform=x11")], &linux);
+        let script = app(&[&linux, "--no-warnings", "/x/claude-code/cli.js"], &linux);
+        let titled = app(&["claude"], &linux);
+        std::fs::remove_dir_all(&base).unwrap();
+        assert!(main);
+        assert!(desktop_app(
+            &[format!("{linux} --type=renderer --lang=en")],
+            None
         ));
-        // The Claude Code the app brings.
+        // Claude Code, run by the app's own program or the one it brings.
+        assert!(!script && !titled);
+        assert!(!app(&[mac, "/x/claude-code/cli.js"], mac));
         assert!(!app(
             &["claude", "--resume"],
             "/Users/me/Library/Application Support/Claude/claude-code/2.1.348/claude.app/Contents/MacOS/claude"
         ));
-        assert!(!app(&["claude"], "/usr/local/bin/claude"));
+        assert!(!app(&["/usr/local/bin/claude"], "/usr/local/bin/claude"));
     }
 
     #[test]
