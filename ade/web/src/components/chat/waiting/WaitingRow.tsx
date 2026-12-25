@@ -228,9 +228,9 @@ export function WaitingRow({
         id: 'needs-you',
         icon:
           first.kind === 'approval' ? (
-            <ShieldQuestion className="text-info" />
+            <ShieldQuestion className="text-accent" />
           ) : (
-            <MessageCircleQuestionMark className="text-info" />
+            <MessageCircleQuestionMark className="text-accent" />
           ),
         title:
           asks.length === 1

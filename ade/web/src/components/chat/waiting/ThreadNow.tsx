@@ -134,14 +134,16 @@ export function ThreadNow({
   readonly attention: ThreadNowItem | null
   readonly lines: readonly ThreadNowItem[]
 }) {
+  if (!attention && lines.length === 0) return null
+  // One block: its lines stand closer together than messages do.
   return (
-    <>
+    <div className="flex min-w-0 flex-col gap-2">
       {attention ? (
         <ThreadNowLine key={attention.id} item={attention} announce />
       ) : null}
       {lines.map((line) => (
         <ThreadNowLine key={line.id} item={line} />
       ))}
-    </>
+    </div>
   )
 }
