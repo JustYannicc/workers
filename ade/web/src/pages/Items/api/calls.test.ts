@@ -64,6 +64,8 @@ it('believes the worker when it says that nobody knows', () => {
   expect(failed('timeout: No answer in 30 s.')).toBe(true)
   expect(failed('offline: No connection to the service.')).toBe(false)
   expect(failed('offline: dial tcp: i/o timeout')).toBe(false)
+  // Its code can be all that is left of it.
+  expect(gotNoAnswer(new Error('merge_unknown: Try again.'))).toBe(false)
   expect(gotNoAnswer(new Error('offline: No connection.'))).toBe(false)
   expect(failed('github::pr::comment: gh exited 1: no')).toBe(false)
 })

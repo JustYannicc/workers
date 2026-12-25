@@ -239,7 +239,7 @@ it('turns auto-merge on while something is missing, and off again', async () => 
   await press(/^Auto-merge/)
   const off = act('stop_auto_merge')
   answer = answerWith({ can: [merge, off] }, { merge: { state: 'blocked' } })
-  await press('Auto-merge aaaaaaa into main?')
+  await press('Auto-merge into main, later pushes too?')
   expect(calls.runAction.mock.calls).toEqual([[auto, { method: 'squash' }]])
   expect(text()).toContain('Auto-merge is on')
   await press('More')

@@ -170,6 +170,7 @@ export function MergeMenu({
                       does,
                       item.branch?.head_sha ?? '',
                       item.branch?.base ?? '',
+                      item.provider,
                     )
                   : label}
               </span>

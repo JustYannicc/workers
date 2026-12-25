@@ -52,6 +52,7 @@ const CODES: readonly ProblemCode[] = [
   'head_moved',
   'base_moved',
   'half_done',
+  'merge_unknown',
 ]
 
 const CODE_FIRST = new RegExp(`\\b(${CODES.join('|')}): `)
