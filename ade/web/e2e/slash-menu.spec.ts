@@ -1,4 +1,4 @@
-import type { Page } from '@playwright/test'
+import type { Page, TestInfo } from '@playwright/test'
 import { expect, openSession, test } from './harness-stack'
 
 /*
@@ -14,18 +14,48 @@ test.use({ scenario: 'console-side-chat' })
 const menu = (page: Page) => page.getByRole('listbox')
 const row = (page: Page, name: string) =>
   menu(page).getByRole('option').filter({ hasText: name }).first()
+const composer = (page: Page) =>
+  page.getByRole('textbox', { name: 'message composer' })
+const pictures = (page: Page, info: TestInfo) => (name: string) =>
+  page.screenshot({ path: info.outputPath(`${name}.png`) })
+
+/** A goal, in the copy the harness keeps of it on the chat. */
+const goalSetter =
+  (stack: { ready: { session: { id: string } }; invoke: Invoke }) =>
+  (over: object) => {
+    const session_id = stack.ready.session.id
+    const goal = {
+      id: 'goal_1a',
+      session_id,
+      objective: 'The export keeps every receipt, and all of its tests pass',
+      status: 'active',
+      turn: 4,
+      max_turns: 25,
+      started_at: Date.now() - 12 * 60_000,
+      checks: 3,
+      cost_usd: 0.012,
+      last_check: { met: false, reason: 'Two tests still fail.', at: 1 },
+    }
+    return stack.invoke('session::patch-meta', {
+      session_id,
+      set: { goal: { ...goal, ...over } },
+    })
+  }
+type Invoke = (
+  functionId: string,
+  data: Record<string, unknown>,
+) => Promise<unknown>
 
 test('lists, finds, and carries out what the page does itself', async ({
   page,
   stack,
 }, info) => {
-  const picture = (name: string) =>
-    page.screenshot({ path: info.outputPath(`${name}.png`) })
+  const picture = pictures(page, info)
   const conversation = stack.ready.session.id
   await page.setViewportSize({ width: 1440, height: 900 })
   await openSession(page, stack)
   const transcript = page.locator(`[data-chat-session-id="${conversation}"]`)
-  const input = page.getByRole('textbox', { name: 'message composer' })
+  const input = composer(page)
 
   // Before a reply there is nothing a side chat could start from.
   await input.click()
@@ -93,25 +123,16 @@ test('lists, finds, and carries out what the page does itself', async ({
   await expect(input).toHaveText('')
   await picture('6-model-search')
   await page.keyboard.press('Escape')
+})
 
-  // A goal stands above the composer, in the copy the harness keeps of it.
-  const goal = {
-    id: 'goal_1a',
-    session_id: conversation,
-    objective: 'The export keeps every receipt, and all of its tests pass',
-    status: 'active',
-    turn: 4,
-    max_turns: 25,
-    started_at: Date.now() - 12 * 60_000,
-    checks: 3,
-    cost_usd: 0.012,
-    last_check: { met: false, reason: 'Two tests still fail.', at: 1 },
-  }
-  const setGoal = (over: object) =>
-    stack.invoke('session::patch-meta', {
-      session_id: conversation,
-      set: { goal: { ...goal, ...over } },
-    })
+test('a goal stands above the composer until it is met', async ({
+  page,
+  stack,
+}, info) => {
+  const picture = pictures(page, info)
+  const setGoal = goalSetter(stack)
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await openSession(page, stack)
   const line = page.locator('[data-goal]')
   await setGoal({})
   await expect(line).toContainText('turn 4 of 25')
@@ -126,12 +147,17 @@ test('lists, finds, and carries out what the page does itself', async ({
   })
   await expect(line).toContainText('The model says the goal is met')
   await picture('8-goal-met')
+})
 
-  // On a phone the menu hangs above the composer, inside the screen.
-  await page.getByRole('button', { name: 'Back to context' }).click()
+test('on a phone the menu and the goal stay inside the screen', async ({
+  page,
+  stack,
+}, info) => {
+  const picture = pictures(page, info)
+  const setGoal = goalSetter(stack)
   await page.setViewportSize({ width: 390, height: 844 })
   await openSession(page, stack)
-  await input.click()
+  await composer(page).click()
   await page.keyboard.type('/')
   await expect(row(page, 'model')).toBeVisible()
   const box = await menu(page).boundingBox()
@@ -139,6 +165,7 @@ test('lists, finds, and carries out what the page does itself', async ({
   expect((box?.x ?? 0) + (box?.width ?? 999)).toBeLessThanOrEqual(390)
   await picture('9-phone')
   await page.keyboard.press('Escape')
+  const line = page.locator('[data-goal]')
   await setGoal({ status: 'paused', why: 'budget', message: 'It is used up.' })
   await expect(
     line.getByRole('button', { name: 'Resume the goal' }),

@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest'
 import { AsSaid } from './as-said'
-import type { DictationStatus } from './dictation'
+import { createDictationController, type DictationStatus } from './dictation'
 import { type DraftPlace, followDictation, type PlacedWords } from './held-place'
 import { deliverTranscript } from './mic'
 
+vi.mock('./capture', () => ({ MIC_DENIED: '', MIC_INSECURE: '', startCapture: async () => ({ stop: async () => {} }) }))
 vi.mock('@iii-dev/console-ui', () => ({ IconButton: 'button' }))
 const copied = vi.hoisted(() => vi.fn(async (_text: string) => true))
 vi.mock('@iii-dev/console-ui/format', () => ({ copyText: copied }))
@@ -87,6 +88,31 @@ describe('the place of a dictation', () => {
     const controller = { ...dictating(), lastEndDiscarded: () => false }
     const held = followDictation(controller, { holdPlace: () => place })
     for (const status of ['starting', 'stopping', 'error'] as const) controller.to(status)
+    vi.advanceTimersByTime(60_000)
+    expect(place.release).not.toHaveBeenCalled()
+    expect(held.take()).toBe(place)
+  })
+
+  it('waits for it too when the dictation before was thrown away', async () => {
+    vi.stubGlobal('window', globalThis)
+    let transcript: ((event: unknown) => void) | undefined
+    const host = {
+      iii: {
+        browserId: 'b',
+        on: (_: string, run: (event: unknown) => void) => { transcript = run; return () => {} },
+        call: async (id: string) => (id.endsWith('start') ? { session_id: 's' } : { text: '' }),
+      },
+    }
+    const controller = createDictationController(host as never)
+    const place = placeIn('', '')
+    const held = followDictation(controller, { holdPlace: () => place })
+    await controller.start()
+    await controller.cancel()
+    vi.runAllTimers()
+    place.release.mockClear()
+    await controller.start()
+    transcript?.({ session_id: 's', seq: 1, kind: 'error', text: '', segment: 0, timestamp_ms: 0 })
+    expect(controller.getState().status).toBe('error')
     vi.advanceTimersByTime(60_000)
     expect(place.release).not.toHaveBeenCalled()
     expect(held.take()).toBe(place)

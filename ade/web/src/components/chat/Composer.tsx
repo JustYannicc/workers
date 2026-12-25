@@ -768,6 +768,7 @@ export function Composer({
     (id: string | null) => {
       browseTokenRef.current += 1
       browseIdRef.current = id
+      pendingSubmitRef.current = null
       setBrowseId(id)
       onBrowseChange?.(id)
     },
@@ -980,10 +981,13 @@ export function Composer({
   const handleSubmit = useCallback(() => {
     if (sendLocked) return
     if (submitDisabled) {
-      // A chat that has just opened is still reading its transcript: the
-      // send is held and goes the moment it can (the pending-send effect
-      // below), its text left in the editor until then.
-      if (holdSubmit && browseId === null && textRef.current.trim()) {
+      // A block that ends by itself, like a chat still loading: the send is
+      // held and goes the moment it can (the pending-send effect below), its
+      // text left in the editor until then.
+      if (
+        holdSubmit &&
+        (browseId !== null || textRef.current.trim() || attachments.length > 0)
+      ) {
         // Not `textRef`: a restored draft can be spelled otherwise.
         pendingSubmitRef.current =
           lexicalEditorRef.current?.read(() => $exportComposerMarkdown()) ??
@@ -1434,7 +1438,7 @@ export function Composer({
   // goes the moment it can.
   useEffect(() => {
     if (submitDisabled || !model) return
-    if (pendingSubmitRef.current !== null && textRef.current.trim()) {
+    if (pendingSubmitRef.current !== null) {
       pendingSubmitRef.current = null
       handleSubmit()
     }
@@ -1535,33 +1539,41 @@ export function Composer({
     )
   const renderSendOrStop = (stop?: boolean) =>
     stop ? (
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <MotionPressable
-              initial="rest"
-              animate="rest"
-              whileHover={reduceMotion ? undefined : 'hover'}
-              whileTap={reduceMotion ? undefined : 'pressed'}
-              variants={actionPressVariants}
-              transition={actionPressSpring}
-              onClick={onStop}
-              disabled={stopping}
-              aria-label={stopping ? 'stopping' : 'stop generating'}
-              className={cn(actionButtonClass, actionReadyClass)}
-            >
-              {stopping ? (
-                <Loader2 aria-hidden className="size-4 shrink-0 animate-spin" />
-              ) : (
-                <Square aria-hidden className="size-4 shrink-0 fill-current" />
-              )}
-            </MotionPressable>
-          }
-        />
-        <TooltipContent side="top">
-          {stopping ? 'Stopping' : 'Stop generating'}
-        </TooltipContent>
-      </Tooltip>
+      <SendLockLatch lock={lock} sends={false}>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <MotionPressable
+                initial="rest"
+                animate="rest"
+                whileHover={reduceMotion ? undefined : 'hover'}
+                whileTap={reduceMotion ? undefined : 'pressed'}
+                variants={actionPressVariants}
+                transition={actionPressSpring}
+                onClick={onStop}
+                disabled={stopping}
+                aria-label={stopping ? 'stopping' : 'stop generating'}
+                className={cn(actionButtonClass, actionReadyClass)}
+              >
+                {stopping ? (
+                  <Loader2
+                    aria-hidden
+                    className="size-4 shrink-0 animate-spin"
+                  />
+                ) : (
+                  <Square
+                    aria-hidden
+                    className="size-4 shrink-0 fill-current"
+                  />
+                )}
+              </MotionPressable>
+            }
+          />
+          <TooltipContent side="top">
+            {stopping ? 'Stopping' : 'Stop generating'}
+          </TooltipContent>
+        </Tooltip>
+      </SendLockLatch>
     ) : (
       <SendLockLatch lock={lock}>
         <Tooltip>
@@ -1575,7 +1587,9 @@ export function Composer({
                 variants={actionPressVariants}
                 transition={actionPressSpring}
                 onClick={handleSubmit}
-                disabled={submitDisabled || sendLocked}
+                disabled={
+                  inputDisabled || (submitBlocked && !holdSubmit) || sendLocked
+                }
                 aria-label={
                   sendLocked
                     ? 'sending is locked'
@@ -1730,6 +1744,7 @@ export function Composer({
       // The chat the person typed in last is where outside text goes when
       // several are open.
       onFocusCapture={() => markComposerUsed(composerId)}
+      data-composer-id={composerId}
       data-composer-streaming={isStreaming ? 'true' : undefined}
       data-composer-compact={compactRow ? 'true' : undefined}
       data-composer-answering={answering || undefined}

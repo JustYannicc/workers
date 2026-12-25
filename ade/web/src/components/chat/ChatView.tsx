@@ -59,6 +59,7 @@ import { useNextPrompt } from '@/hooks/use-next-prompt'
 import { useProviderAccountsValue } from '@/hooks/use-provider-accounts-value'
 import { useSideChatParent } from '@/hooks/use-side-chat-parent'
 import { useTurnAutocompact } from '@/hooks/use-turn-autocompact'
+import { useUsageLimits } from '@/hooks/use-usage-limits'
 import { useWorktreeBinding } from '@/hooks/use-worktree-binding'
 import { useWorktreeEvents } from '@/hooks/use-worktree-events'
 import { expandAttachments } from '@/lib/attachments'
@@ -97,6 +98,7 @@ import {
 } from '@/lib/backend/claude-accounts'
 import { contextItemCount, useContextItems } from '@/lib/backend/context-items'
 import {
+  ATTACHMENTS_ONLY,
   getTurnStatus,
   type HarnessImageBlock,
   predictedUserEntryId,
@@ -342,7 +344,12 @@ import { ChatCites } from './cites/ChatCites'
 import { citeLabel } from './cites/CiteChip'
 import { requestClaudeAccountsDialog } from './claude-accounts-dialog-request'
 import { ChatComposer } from './composer/ChatComposer'
-import type { ComposerHost, ComposerSubmitPayload } from './composer/host'
+import type {
+  ComposerHost,
+  ComposerSentHost,
+  ComposerSubmitPayload,
+} from './composer/host'
+import { sentPrompts } from './composer/tiptap/prompt-history'
 import { composerControlNodes } from './composer/worker-controls'
 import { bindComposerHandoff } from './composer-handoff'
 import { basename } from './FolderBrowser'
@@ -395,6 +402,7 @@ import {
   turnEstablishedFrom,
 } from './system-prompt-selection'
 import { deriveTurnVisualState } from './turn-visual-state'
+import { UsageLimitsPanel } from './UsageLimitsPanel'
 import {
   type AwaitingQuestion,
   useAwaitingQuestions,
@@ -589,7 +597,7 @@ function waitingText(
 ): string {
   const [cite] = (attachments ?? []).flatMap((file) => citeOf(file) ?? [])
   const quote = cite && `“${citeLabel(cite)}”`
-  if (text.trim() === '') return quote ?? '(attachments only)'
+  if (text.trim() === '') return quote ?? ATTACHMENTS_ONLY
   return quote ? `${text} ${quote}` : text
 }
 
@@ -2156,6 +2164,12 @@ export function ChatView({
     await retryTurn(conversation.id, goal !== null)
   }, [conversation.id, goal])
 
+  // A switch of model or harness that did not happen. An Enter pressed while
+  // it ran was meant for the other one, so it comes back instead of going out.
+  const stayedRef = useRef(false)
+  const markStayed = useCallback(() => {
+    stayedRef.current = true
+  }, [])
   const modelSwitch = useModelSwitch({
     backend,
     sessionId: conversation.id,
@@ -2172,6 +2186,7 @@ export function ChatView({
     transcript: conversation.messages,
     revision: conversation.updatedAt,
     onSwitch: (model) => onUpdateModel(conversation.id, model),
+    onStayed: markStayed,
     onCompacted: (switchApplied) => {
       announcer.announce(
         switchApplied
@@ -2197,6 +2212,7 @@ export function ChatView({
       conversationsCtx?.setModelOptions?.(conversation.id, undefined)
       applyHarnessPick(pick)
     },
+    onStayed: markStayed,
     onNotice: (text) => {
       onAppendMessage(conversation.id, makeSystemNotice(text, 'warn'))
       announcer.announceAssertive(text)
@@ -2205,11 +2221,13 @@ export function ChatView({
   // Synchronous send guard covers the check, confirmation and compaction.
   // `submit` re-checks an imported session itself, so the ref keeps the execution blocks
   // only (see `executionBlocked`), plus a model or harness switch in flight.
-  submitBlockedRef.current =
-    executionBlocked ||
-    modelSwitch.pending ||
-    harnessSwitch.pending ||
-    stopGoingOut
+  const switching = modelSwitch.pending || harnessSwitch.pending
+  submitBlockedRef.current = executionBlocked || switching || stopGoingOut
+  const composerBlocked = submitBlocked || switching || stopGoingOut
+  // The composer's own effects run first: what waited has asked by now.
+  useEffect(() => {
+    if (!composerBlocked) stayedRef.current = false
+  }, [composerBlocked])
 
   const contextWindow = useMemo(() => {
     const match = modelOptions.find((o) => o.id === effectiveModel)
@@ -3097,6 +3115,10 @@ export function ChatView({
       onScreenRef.current = false
     }
   }, [])
+  const usageLimits = useUsageLimits(
+    clearHarness.id === DEFAULT_HARNESS_ID ? chatProvider : clearHarness.id,
+    backend.id === 'real' && !readOnly,
+  )
   const chatCommands = useChatCommands({
     conversationId: conversation.id,
     harness: harnessUi ? harnessId : undefined,
@@ -3112,6 +3134,7 @@ export function ChatView({
         : // The picker opens to look too, and says why nothing can change.
           null,
     openModelPicker: askForModel,
+    openUsageLimits: usageLimits.open,
     clearFixed:
       cannotClear ??
       (conversation.parentId && !side
@@ -3766,36 +3789,32 @@ export function ChatView({
         setQueuedDrafts((drafts) => [...drafts, userMsg])
         setPendingQueueIds((ids) => new Set(ids).add(userMsg.id))
         try {
-          await backend.queueMessage(
-            outgoing.text || '(attachments only)',
-            model,
-            {
-              sessionId,
-              messageId,
-              thinkingLevel: sendThinkingLevel,
-              speed: sendSpeed,
-              modelOptions: turnOptions,
-              systemPrompt,
-              skills,
-              ...(agentId ? { agent: agentId } : {}),
-              ...(harnessSendRef.current.harness
-                ? { harness: harnessSendRef.current.harness }
-                : {}),
-              workingDir: workingDirForSend,
-              approvalGateAvailable: approvalEnabled,
-              ...(sideLocked ? { sideChatLocked: true } : {}),
-              ...(fresh.taken ? { freshSession: true } : {}),
-              ...(attachedBlocks && attachedBlocks.length > 0
-                ? { attachedBlocks }
-                : {}),
-              ...(attachedImages && attachedImages.length > 0
-                ? { attachedImages }
-                : {}),
-              ...(attachedFiles && attachedFiles.length > 0
-                ? { attachedFiles }
-                : {}),
-            },
-          )
+          await backend.queueMessage(outgoing.text || ATTACHMENTS_ONLY, model, {
+            sessionId,
+            messageId,
+            thinkingLevel: sendThinkingLevel,
+            speed: sendSpeed,
+            modelOptions: turnOptions,
+            systemPrompt,
+            skills,
+            ...(agentId ? { agent: agentId } : {}),
+            ...(harnessSendRef.current.harness
+              ? { harness: harnessSendRef.current.harness }
+              : {}),
+            workingDir: workingDirForSend,
+            approvalGateAvailable: approvalEnabled,
+            ...(sideLocked ? { sideChatLocked: true } : {}),
+            ...(fresh.taken ? { freshSession: true } : {}),
+            ...(attachedBlocks && attachedBlocks.length > 0
+              ? { attachedBlocks }
+              : {}),
+            ...(attachedImages && attachedImages.length > 0
+              ? { attachedImages }
+              : {}),
+            ...(attachedFiles && attachedFiles.length > 0
+              ? { attachedFiles }
+              : {}),
+          })
           markQuoteSent()
         } catch (err) {
           if (await notSent(`could not queue the message — ${errText(err)}`)) {
@@ -3841,7 +3860,7 @@ export function ChatView({
 
       try {
         for await (const event of backend.stream(
-          outgoing.text || '(attachments only)',
+          outgoing.text || ATTACHMENTS_ONLY,
           model,
           {
             signal: controller.signal,
@@ -4318,6 +4337,22 @@ export function ChatView({
         }
       }),
     [submitWithQuote],
+  )
+
+  const submitFromComposer = useCallback(
+    async (payload: ComposerSubmitPayload) => {
+      if (!stayedRef.current) return handleSubmit(payload)
+      await composerCleared()
+      restoreDraft(payload)
+      onAppendMessage(
+        conversation.id,
+        makeSystemNotice(
+          'the switch did not happen, so your message was not sent. It is back in the composer.',
+          'warn',
+        ),
+      )
+    },
+    [handleSubmit, restoreDraft, onAppendMessage, conversation.id],
   )
 
   // An untouched original going back to the queue is not a new ask: a side
@@ -5562,6 +5597,17 @@ export function ChatView({
       queuedStrip.length === 0,
   )
 
+  const loadOlder = conversationsCtx?.loadOlderMessages
+  const hasOlder = conversation.history?.hasMore === true
+  const sentHost: ComposerSentHost = {
+    prompts: () => sentPrompts(messagesRef.current, imported),
+    waits: queuedStrip.length > 0,
+    loadEarlier:
+      loadOlder && hasOlder ? () => void loadOlder(conversation.id) : undefined,
+    loadingEarlier: conversation.history?.loadingOlder === true,
+    earlierFailed: conversation.history?.error !== undefined,
+  }
+
   /* All the composer may use of this chat (`composer/host`). */
   const composerHost: ComposerHost = {
     chat: {
@@ -5673,22 +5719,24 @@ export function ChatView({
       },
     },
     send: {
-      submit: handleSubmit,
+      submit: submitFromComposer,
       stop: handleStop,
       streaming: streamingIndicator,
       stopping: stopping || stopGoingOut,
       queueWhileStreaming: !!backend.queueMessage,
-      submitBlocked:
-        submitBlocked ||
-        modelSwitch.pending ||
-        harnessSwitch.pending ||
+      submitBlocked: composerBlocked,
+      // Blocks that end by themselves: an Enter meanwhile waits for it
+      // instead of doing nothing. The folder is checked after every turn.
+      holdSubmit:
+        sessionHydrating ||
+        workingDirResolving ||
+        (checkingImportedTurn && !importTurnError) ||
+        switching ||
         stopGoingOut,
-      // An Enter while the transcript still loads (a side chat just
-      // opened) waits for it instead of doing nothing.
-      holdSubmit: sessionHydrating || stopGoingOut,
       heldSends: heldSendsRef,
       claimDraftSend: claimComposerSend,
     },
+    sent: side ? undefined : sentHost,
     queue: backend.removeQueued
       ? {
           messages: queuedForEdit,
@@ -6305,6 +6353,13 @@ export function ChatView({
                 >
                   {side.metaLine}
                 </p>
+              ) : null}
+              {usageLimits.shown ? (
+                <UsageLimitsPanel
+                  limits={usageLimits.shown}
+                  current={accountResolution?.account ?? null}
+                  onClose={usageLimits.close}
+                />
               ) : null}
               {limitCard ? (
                 <LimitCard

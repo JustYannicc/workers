@@ -335,6 +335,18 @@ function inLines(
   return { lines: lines.join('\n'), after: [own, ...numbered].join('\n') }
 }
 
+/** Where `offset` in `was` is in `is`, which only has other numbers in front of its lines. */
+function renumbered(was: string, is: string, offset: number): number {
+  const line = was.slice(0, offset).split('\n').length - 1
+  const toEnd = was.slice(offset).split('\n')[0].length
+  return (
+    is
+      .split('\n')
+      .slice(0, line + 1)
+      .join('\n').length - toEnd
+  )
+}
+
 const isInCode = (before: string) =>
   (before.match(/^[ \t]*(```|~~~)/gm)?.length ?? 0) % 2 === 1
 
@@ -344,13 +356,15 @@ function writeStored(place: Held, words: string): boolean {
   const { text, before, found } = at
   const { lines, after } = inLines(before, words, at.after)
   const next = before + lines + after
+  const written = (before + lines).length
+  const behind = text.length - at.after.length
   const moved = [...(drafts.places(place.chatId) ?? [])].map(
     ([id, offset]): [string, number] => [
       id,
       !found
         ? offset
         : place.saved?.behind.has(id)
-          ? next.length - (text.length - offset)
+          ? written + renumbered(at.after, after, offset - behind)
           : Math.min(offset, before.length),
     ],
   )

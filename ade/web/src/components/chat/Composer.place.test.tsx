@@ -4,6 +4,7 @@ import {
   $isRangeSelection,
   $selectAll,
   type LexicalEditor,
+  REDO_COMMAND,
   UNDO_COMMAND,
 } from 'lexical'
 import { Composer } from './Composer'
@@ -49,6 +50,7 @@ describePlaces(Composer, {
     )
   },
   undo: (dom) => editorOf(dom).dispatchCommand(UNDO_COMMAND, undefined),
+  redo: (dom) => editorOf(dom).dispatchCommand(REDO_COMMAND, undefined),
   selectAll(dom) {
     dom.focus()
     editorOf(dom).update(() => void $selectAll(), { discrete: true })

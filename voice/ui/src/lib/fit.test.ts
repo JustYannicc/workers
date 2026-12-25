@@ -76,6 +76,7 @@ describe('capitals', () => {
     ['Please check |', 'The log.', 'Please check the log.'],
     ['Please check, |', 'And tell me.', 'Please check, and tell me.'],
     ['and then |', 'I left.', 'and then I left.'],
+    ['We need |', 'Bread.', 'We need bread.'],
     ['and then |', "I'm gone.", "and then I'm gone."],
     ['call the |', 'API now.', 'call the API now.'],
     ['open the |', 'N8 page.', 'open the N8 page.'],
@@ -116,7 +117,15 @@ describe('capitals', () => {
     ['Ich habe den |', 'Hund gesehen.', 'Ich habe den Hund gesehen.'],
     ['Thomas will an |', 'Ostern kommen.', 'Thomas will an Ostern kommen.'],
     ['Login with Google |', 'Fehler beim Start.', 'Login with Google Fehler beim Start.'],
-  ])('leaves German as it was written: %j', (draft, heard, text) => {
+    ['Deploy is |', 'Freitag geplant.', 'Deploy is Freitag geplant.'],
+    ['Ik denk dat |', 'Jan is ziek.', 'Ik denk dat Jan is ziek.'],
+    ['Ik kom niet, want |', 'Jan is ziek.', 'Ik kom niet, want Jan is ziek.'],
+    ['Has visto a |', 'Ana en la calle.', 'Has visto a Ana en la calle.'],
+    ['Dove sono i |', 'Rossi?', 'Dove sono i Rossi?'],
+    ['Il a un but, |', 'Marie aussi.', 'Il a un but, Marie aussi.'],
+    ['Je crois que |', 'Marie, on y va.', 'Je crois que Marie, on y va.'],
+    ['Creo que |', 'Ana no me ha visto, he ido.', 'Creo que Ana no me ha visto, he ido.'],
+  ])('leaves other languages as they were written: %j', (draft, heard, text) => {
     expect(reads(draft, heard)).toBe(text)
   })
 
@@ -138,6 +147,11 @@ describe('the full stop', () => {
     ['I said | and left', 'is it done?', 'I said is it done? and left'],
     ['Ich nehme | und gehe', 'Das Brot.', 'Ich nehme Das Brot und gehe'],
     ['One. | Three.', 'Two.', 'One. Two. Three.'],
+    // A question stays one: only a full stop goes, or a mark that stands there already.
+    ['I asked |.', 'is it done?', 'I asked is it done?.'],
+    ['They shouted |.', 'Stop!', 'They shouted stop!.'],
+    ['Is it done |?', 'by today?', 'Is it done by today?'],
+    ['Is it done |?', 'by today.', 'Is it done by today?'],
     ['Check |\nand go', 'the log.', 'Check the log.\nand go'],
   ])('%j and %j read %j', (draft, heard, text) => {
     expect(reads(draft, heard)).toBe(text)

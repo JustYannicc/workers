@@ -40,19 +40,21 @@ export function SendButton({
   const sendKey = useSendKey()
   if (streaming && !(queues && hasContent)) {
     return (
-      <Action
-        label={stopping ? 'stopping' : 'stop generating'}
-        tooltip={stopping ? 'Stopping' : 'Stop generating'}
-        variant="destructive"
-        disabled={stopping}
-        onClick={onStop}
-      >
-        {stopping ? (
-          <Loader2 aria-hidden className="animate-spin" />
-        ) : (
-          <Square aria-hidden className="fill-current" />
-        )}
-      </Action>
+      <SendLockLatch lock={lock} sends={false}>
+        <Action
+          label={stopping ? 'stopping' : 'stop generating'}
+          tooltip={stopping ? 'Stopping' : 'Stop generating'}
+          variant="destructive"
+          disabled={stopping}
+          onClick={onStop}
+        >
+          {stopping ? (
+            <Loader2 aria-hidden className="animate-spin" />
+          ) : (
+            <Square aria-hidden className="fill-current" />
+          )}
+        </Action>
+      </SendLockLatch>
     )
   }
   const platform = shortcutPlatform()

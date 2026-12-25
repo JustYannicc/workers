@@ -96,42 +96,57 @@ function useShiftHeld(
 }
 
 /**
- * A finger that rests on the send button turns the lock too: the shackle is a
- * small target. The click that ends the press neither sends nor turns it back.
+ * A finger or a pen that rests on the send button turns the lock too: the
+ * shackle is a small target. A press that long never sends as well, whether it
+ * turned the lock or slid a little.
  */
-function useLongPress(toggle: () => void) {
+function useLongPress(toggle: () => void, enabled: boolean) {
+  const press = useRef({ x: 0, y: 0, at: 0, rests: false })
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
-  const from = useRef({ x: 0, y: 0 })
-  const turned = useRef(false)
-  const cancel = () => clearTimeout(timer.current)
+  const wasLong = useRef(false)
+  const cancel = () => {
+    clearTimeout(timer.current)
+    press.current.rests = false
+  }
   useEffect(() => () => clearTimeout(timer.current), [])
+  const turn = () => {
+    cancel()
+    wasLong.current = true
+    toggle()
+  }
+  if (!enabled) return {}
   return {
     onPointerDown: (event: PointerEvent) => {
-      turned.current = false
-      if (event.pointerType !== 'touch') return
-      from.current = { x: event.clientX, y: event.clientY }
+      wasLong.current = false
       cancel()
-      timer.current = setTimeout(() => {
-        turned.current = true
-        toggle()
-      }, LONG_PRESS_MS)
+      if (event.pointerType === 'mouse') return
+      const { clientX: x, clientY: y, timeStamp: at } = event
+      press.current = { x, y, at, rests: true }
+      timer.current = setTimeout(turn, LONG_PRESS_MS)
     },
     onPointerMove: (event: PointerEvent) => {
-      const { x, y } = from.current
+      const { x, y } = press.current
       // A finger that scrolls is not resting.
       if (Math.hypot(event.clientX - x, event.clientY - y) > 10) cancel()
     },
-    onPointerUp: cancel,
+    onPointerUp: (event: PointerEvent) => {
+      if (event.pointerType === 'mouse') return
+      const { at, rests } = press.current
+      if (event.timeStamp - at < LONG_PRESS_MS) return cancel()
+      wasLong.current = true
+      // A busy page can hear of the end before its timer runs.
+      if (rests) turn()
+    },
     onPointerCancel: cancel,
     onClickCapture: (event: MouseEvent) => {
-      if (!turned.current) return
-      turned.current = false
+      if (!wasLong.current) return
+      wasLong.current = false
       event.preventDefault()
       event.stopPropagation()
     },
     // The browser's own long press: a menu, or a selection.
     onContextMenu: (event: MouseEvent) => {
-      if (turned.current) event.preventDefault()
+      if (wasLong.current) event.preventDefault()
     },
   }
 }
@@ -139,42 +154,85 @@ function useLongPress(toggle: () => void) {
 /** The lock's shortcut, while the focus is in this composer. */
 function useLockShortcut(
   anchor: RefObject<HTMLElement | null>,
+  shackle: RefObject<HTMLElement | null>,
   toggle: () => void,
 ): void {
   useEffect(() => {
     const root = composerAround(anchor)
     if (!root) return
     const onKeyDown = (event: KeyboardEvent) => {
+      // Ctrl+L is a key of the Japanese input method as well.
+      if (event.isComposing || event.keyCode === 229) return
       if (!matchesKeybinding('composer.toggleSendLock', event)) return
       event.preventDefault()
       // Not only for the page: the old composer mounts a second, hidden lock.
       event.stopImmediatePropagation()
-      if (!event.repeat) toggle()
+      if (event.repeat) return
+      // A locked send button is disabled and hears no key any more.
+      if (anchor.current?.contains(document.activeElement))
+        shackle.current?.focus()
+      toggle()
     }
     root.addEventListener('keydown', onKeyDown, true)
     return () => root.removeEventListener('keydown', onKeyDown, true)
-  }, [anchor, toggle])
+  }, [anchor, shackle, toggle])
 }
 
-/** The send button as a padlock. Without a `lock` it is the button alone. */
+/**
+ * The send button as a padlock. Without a `lock` it is the button alone. It
+ * stays around the button when that is Stop, so that what is queued next can
+ * be locked first, and the button keeps the focus as it changes.
+ */
 export function SendLockLatch({
   lock,
+  sends = true,
   children,
 }: {
   lock: SendLock | undefined
+  /** False while the button does something else: a long press is no lock then. */
+  sends?: boolean
   children: ReactNode
 }) {
-  return lock ? <Latch lock={lock}>{children}</Latch> : children
+  return lock ? (
+    <Latch lock={lock} sends={sends}>
+      {children}
+    </Latch>
+  ) : (
+    children
+  )
 }
 
-function Latch({ lock, children }: { lock: SendLock; children: ReactNode }) {
+/** What a screen reader hears when it turns, wherever the focus is. */
+function useSpokenLock(on: boolean): string {
+  const [shown, setShown] = useState(on)
+  const [words, setWords] = useState('')
+  if (shown !== on) {
+    setShown(on)
+    setWords(
+      on ? 'Sending is locked. Enter adds a line.' : 'Sending is unlocked.',
+    )
+  }
+  return words
+}
+
+function Latch({
+  lock,
+  sends,
+  children,
+}: {
+  lock: SendLock
+  sends: boolean
+  children: ReactNode
+}) {
   const { on, toggle } = lock
   const anchorRef = useRef<HTMLSpanElement>(null)
+  const shackleRef = useRef<HTMLButtonElement>(null)
+  const words = useSpokenLock(on)
   // With Shift+Enter as the send key, Shift is on the way to sending.
   const previews = useSendKey() !== 'shift-enter'
   const latched = useShiftHeld(anchorRef, previews) || on
-  useLockShortcut(anchorRef, toggle)
-  const longPress = useLongPress(toggle)
+  useLockShortcut(anchorRef, shackleRef, toggle)
+  const longPress = useLongPress(toggle, sends)
   const platform = shortcutPlatform()
   const keys = formatBinding(
     bindingsFor('composer.toggleSendLock', platform)[0] ?? '',
@@ -192,6 +250,7 @@ function Latch({ lock, children }: { lock: SendLock; children: ReactNode }) {
         <TooltipTrigger
           render={
             <Pressable
+              ref={shackleRef}
               aria-pressed={on}
               aria-label="Lock sending"
               // The caret stays where the person writes.
@@ -240,6 +299,9 @@ function Latch({ lock, children }: { lock: SendLock; children: ReactNode }) {
             : `Lock sending: Enter adds a line until you unlock · ${keys}`}
         </TooltipContent>
       </Tooltip>
+      <span role="status" className="sr-only">
+        {words}
+      </span>
       <StruckContext value={latched}>{children}</StruckContext>
     </span>
   )

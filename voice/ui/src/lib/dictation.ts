@@ -294,6 +294,7 @@ export class DictationController {
     if (this.starting || this.stopping || this.sessionId) return this.startPromise ?? Promise.resolve()
     this.starting = true
     this.said = null
+    this.lastDiscard = false
     const generation = ++this.generation
     this.seq = 0
     this.queue = []

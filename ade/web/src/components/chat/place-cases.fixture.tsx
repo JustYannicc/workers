@@ -18,7 +18,10 @@ export interface EditorDriver {
   selection(dom: HTMLElement): [number, number]
   type(dom: HTMLElement, text: string): void
   undo(dom: HTMLElement): void
+  redo(dom: HTMLElement): void
   selectAll(dom: HTMLElement): void
+  /** Make what is selected bold, where the box has that. */
+  bold?(dom: HTMLElement): void
   /** The caret on the page moves, and the editor doesn't hear of it. */
   moveUnheard?(dom: HTMLElement, to: number): void
 }
@@ -879,6 +882,150 @@ export function describePlaces(
       expect(draft()).toBe('- one and uh two')
       await swap(words, ' and\ntwo')
       expect(draft()).toBe(lines)
+    })
+
+    it('beside bold words, with lines, and nothing of them is taken', async () => {
+      await open('Please read **this file** today')
+      await caretBefore('this file')
+      const words = await dictate('the notes.\n\nThen ')
+      const tidied = draft()
+      expect(tidied?.replaceAll('*', '')).toBe(
+        'Please read the notes.\n\nThen this file today',
+      )
+      await swap(words, 'the notes then ')
+      expect(draft()?.replaceAll('*', '')).toBe(
+        'Please read the notes then this file today',
+      )
+      await swap(words, 'the notes.\n\nThen ')
+      expect(draft()?.replaceAll('*', '')).toBe(tidied?.replaceAll('*', ''))
+    })
+
+    it('in a numbered list the numbers go back too', async () => {
+      await open('1. a\n2. b\n3. c\n4. d')
+      await select((await lettersNow()).indexOf('c'))
+      const words = await dictate('One.\n\nTwo. ')
+      expect(draft()).toBe('1. a\n2. b\n3. One.\n4. Two. c\n5. d')
+      await swap(words, 'one two ')
+      expect(draft()).toBe('1. a\n2. b\n3. one two c\n4. d')
+      await swap(words, 'One.\n\nTwo. ')
+      expect(draft()).toBe('1. a\n2. b\n3. One.\n4. Two. c\n5. d')
+    })
+
+    it('a done task stays done', async () => {
+      await open('- [x] now\n- [ ] later')
+      await select((await lettersNow()).indexOf('now'))
+      const words = await dictate('one\ntwo ')
+      // Today's box makes a plain item below a task, as Enter does there.
+      expect(draft()).toMatch(
+        /^- \[x\] one\n- (\[ \] )?two now\n- \[ \] later$/,
+      )
+      await swap(words, 'one two ')
+      expect(draft()).toBe('- [x] one two now\n- [ ] later')
+    })
+
+    it('a list in front of the words of a line', async () => {
+      await open('Check now')
+      await select(0)
+      const words = await dictate('- milk\n- bread')
+      expect(words.text()).toBe('- milk\n- bread')
+      await swap(words, 'uh milk and bread ')
+      expect(draft()?.replace(/\s+/g, ' ')).toBe('uh milk and bread Check now')
+    })
+
+    it.each([
+      ['a line', 'Check now', 0, 'One.\n\nTwo. ', 'one two '],
+      ['a list in front', 'Check now', 0, '- milk\n- bread', 'uh milk '],
+      ['an item', '1. a\n2. b\n3. c', 2, 'One.\n\nTwo. ', 'one two '],
+      ['a task', '- [x] a\n- [ ] b', 0, 'One.\n\nTwo. ', 'one two '],
+      ['an empty box', '', 0, '- milk\n- bread', 'uh milk and bread'],
+    ])(
+      'at the start of %s, through undo and back',
+      async (_name, text, at, tidied, raw) => {
+        await open(text)
+        await select(at)
+        const words = await dictate(tidied)
+        const first = draft()
+        await swap(words, raw)
+        const second = draft()
+        await run(() => driver.undo(box()))
+        expect([draft(), words.text()]).toEqual([first, tidied])
+        await swap(words, raw)
+        expect([draft(), words.text()]).toEqual([second, raw])
+        await swap(words, tidied)
+        await run(() => driver.undo(box()))
+        expect([draft(), words.text()]).toEqual([second, raw])
+      },
+    )
+
+    it.each([
+      ['in front', 'the log ', 'uh the log '],
+      ['behind', 'the log ', 'the log yeah '],
+      ['on both sides', 'the log ', 'uh the log yeah '],
+      ['less', 'the log is fine ', 'the log '],
+    ])(
+      'more or fewer words %s, there and back, through undo and redo',
+      async (_name, tidied, raw) => {
+        await open('Check now')
+        await select(6)
+        const words = await dictate(tidied)
+        await swap(words, raw)
+        await swap(words, tidied)
+        const is = (text: string) =>
+          expect([draft(), words.text()]).toEqual([`Check ${text}now`, text])
+        await run(() => driver.undo(box()))
+        is(raw)
+        await run(() => driver.undo(box()))
+        is(tidied)
+        await run(() => driver.redo(box()))
+        is(raw)
+        await swap(words, tidied)
+        is(tidied)
+        await run(() => driver.undo(box()))
+        await swap(words, tidied)
+        is(tidied)
+      },
+    )
+
+    it('takes no "uh" for its own that the person typed', async () => {
+      await open('Check now')
+      await select(6)
+      const words = await dictate('the log ')
+      await select(6)
+      await type('uh ')
+      expect(words.text()).toBe('the log ')
+      await swap(words, 'uh the log ')
+      expect(draft()).toBe('Check uh uh the log now')
+      await swap(words, 'the log ')
+      expect(draft()).toBe('Check uh the log now')
+    })
+
+    it('lines beside bold words, with the caret elsewhere by then', async () => {
+      await open('Please read **this file** today')
+      await caretBefore('this file')
+      const place = await hold()
+      await select(0)
+      let words: PlacedWords | undefined
+      const text = 'One.\n\nTwo. '
+      await run(() => {
+        place.insert(text, { heard: text, placed: (each) => (words = each) })
+      })
+      expect(words?.text()).toBe(text)
+      await swap(words as PlacedWords, 'one two ')
+      expect(draft()?.replaceAll('*', '')).toBe(
+        'Please read one two this file today',
+      )
+    })
+
+    it.runIf(driver.bold)('keeps the style they were given since', async () => {
+      await open('Check now')
+      await select(6)
+      const words = await dictate('the log ')
+      await select(6, 13)
+      await run(() => driver.bold?.(box()))
+      await select(0)
+      expect(words.text()).toBe('the log ')
+      await swap(words, 'uh the log ')
+      expect(draft()).toMatch(/^Check \*\*uh the log ?\*\* ?now$/)
     })
 
     it('another chat with the same words keeps its own', async () => {

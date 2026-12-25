@@ -87,5 +87,6 @@ export function answerHost(host: ComposerHost, box: AnswerBox): ComposerHost {
     },
     queue: undefined,
     editQueuedRequest: undefined,
+    sent: undefined,
   }
 }

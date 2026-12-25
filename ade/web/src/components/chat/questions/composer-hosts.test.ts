@@ -23,6 +23,7 @@ const host = {
   },
   queue: { messages: [{ id: 'm1' }] },
   editQueuedRequest: { id: 'm1', nonce: 1 },
+  sent: { prompts: () => [], waits: false },
 } as unknown as ComposerHost
 
 it('leaves everything that is about the message out of the answer box', () => {
@@ -49,6 +50,7 @@ it('leaves everything that is about the message out of the answer box', () => {
   expect(answer.commands.functions).toEqual([])
   expect(answer.queue).toBeUndefined()
   expect(answer.editQueuedRequest).toBeUndefined()
+  expect(answer.sent).toBeUndefined()
   expect(answer.send).toMatchObject({
     submit,
     submitBlocked: false,
