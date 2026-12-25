@@ -92,11 +92,12 @@ export function useModelPickerSource(
       setCatalogLoading(false)
       return
     }
-    // Only the first read shows as loading. A background re-read (a key was
-    // stored, a provider registered) keeps the current list on screen: a
-    // loading picker is disabled, and a disabled picker closes under the
-    // person configuring it.
-    if (listed.current !== harness) setCatalogLoading(true)
+    // Only a harness's first read shows as loading, and going back to one
+    // whose list is still here ends what another one started. A background
+    // re-read (a key was stored, a provider registered) keeps the current list
+    // on screen: a loading picker is disabled, and a disabled picker closes
+    // under the person configuring it.
+    setCatalogLoading(listed.current !== harness)
     try {
       // Asked beside the lists, never after them: it only narrows them.
       // Only iii's groups are provider workers: another harness names its own.
@@ -122,6 +123,7 @@ export function useModelPickerSource(
       if (listed.current !== harness) {
         listed.current = null
         setListHarness(null)
+        setPresentProviders([])
         setModelOptions([])
         setCatalogKeys([])
       }
