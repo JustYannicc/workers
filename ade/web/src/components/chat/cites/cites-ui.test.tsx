@@ -227,7 +227,12 @@ describe('the bar', () => {
       select(node, 0, node, node.textContent?.length ?? 0)
       document.dispatchEvent(new Event('selectionchange'))
     })
-    await wait()
+    // A busy machine takes longer than one look.
+    await vi.waitFor(async () => {
+      await wait()
+      if (!document.querySelector('[data-selection-toolbar]'))
+        throw new Error('no bar')
+    })
   }
 
   it('cites what is marked, and goes', async () => {

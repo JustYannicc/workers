@@ -221,7 +221,7 @@ export function CiteChip({
             data-cite-comment=""
             render={<CommentButton />}
           >
-            <Pencil size={14} aria-hidden />
+            <Pencil size={16} aria-hidden />
           </PopoverTrigger>
           {open ? (
             <PopoverContent
