@@ -75,6 +75,19 @@ impl ActInput {
         i64::from(self.click_count.unwrap_or(1).clamp(1, MAX_CLICK_COUNT))
     }
 
+    /// Whether this can set something off on the page, as opposed to moving,
+    /// typing and looking.
+    pub fn sets_off(&self) -> bool {
+        match self.action.as_str() {
+            "click" | "select" | "drag" => true,
+            "press" => !matches!(
+                self.key.as_deref(),
+                Some("Tab" | "Escape" | "Backspace" | "Delete")
+            ),
+            _ => false,
+        }
+    }
+
     /// The wheel deltas of a `scroll`: `(delta_x, delta_y)`, each held to
     /// ±`MAX_SCROLL_DELTA`. A bare scroll pages down 600px; one that only
     /// names `delta_x` moves sideways only.

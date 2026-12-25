@@ -4121,6 +4121,197 @@ async fn an_approved_click_does_what_the_person_was_told() {
     person.shutdown_async().await;
 }
 
+/// A control the page marks with `data-agent-confirm` brings its sentence to
+/// the gate that asks, however the action reaches it. An agent's click on one
+/// nobody was shown tells the gate so, and one approval of a run is not enough.
+#[tokio::test]
+async fn a_marked_control_brings_its_sentence() {
+    let Some(h) = boot().await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let url = serve_html(
+        "<!doctype html><title>t</title><body style=\"margin:0\">\
+         <button id=a onclick=\"document.title += 'A'\">Refresh</button>\
+         <button id=b data-agent-confirm=\"Deletes the bucket\" onclick=\"document.title += 'B'\">Delete</button>\
+         <form onsubmit=\"document.title += 'C'; return false\"><input id=c aria-label=\"Amount\">\
+         <button data-agent-confirm=\"Sends the money\">Send</button></form>\
+         <div style=\"height:3000px\"></div>\
+         <button id=d data-agent-confirm=\"Far below\">Last</button>",
+    );
+    let person = register_worker(&h.engine_ws, InitOptions::default());
+    let agent = an_agent(&h);
+    sleep(Duration::from_millis(500)).await;
+    let try_call = |client: &IIIClient, function_id: &'static str, payload: serde_json::Value| {
+        let client = client.clone();
+        async move {
+            timeout(
+                Duration::from_secs(60),
+                client.call(CallRequest {
+                    function_id: function_id.into(),
+                    payload,
+                    action: None,
+                    timeout_ms: Some(60_000),
+                }),
+            )
+            .await
+            .expect("call timed out")
+        }
+    };
+    let tab = try_call(&person, "browser::sessions::start", json!({ "url": url }))
+        .await
+        .expect("start");
+    let id = tab["session_id"].as_str().expect("id").to_string();
+    let script = |expression: &str| {
+        let payload = json!({ "session_id": id, "expression": expression });
+        let call = try_call(&person, "browser::evaluate", payload);
+        async move { call.await.expect("evaluate")["value"].clone() }
+    };
+    let check = |arguments: &serde_json::Value| {
+        let payload = json!({ "arguments": arguments, "check": true });
+        let call = try_call(&person, "browser::approval::act", payload);
+        async move { call.await.expect("describe") }
+    };
+    let read = try_call(&person, "browser::elements", json!({ "session_id": id }))
+        .await
+        .expect("elements");
+    let on = |label: &str, action: &str| {
+        let element = read["elements"]
+            .as_array()
+            .and_then(|all| all.iter().find(|e| e["label"] == label))
+            .unwrap_or_else(|| panic!("no {label} in {read}"));
+        json!({ "session_id": id, "action": action, "ref": element["ref"] })
+    };
+
+    // No mark: no sentence, and the call is not kept, so it goes on although
+    // the button says something else by then.
+    let refresh = on("Refresh", "click");
+    assert!(check(&refresh).await.get("needs_human").is_none());
+    script("a.textContent = 'Reload'").await;
+    try_call(&agent, "browser::act", refresh)
+        .await
+        .expect("nobody was asked");
+    assert_eq!(script("document.title").await, "tA");
+
+    // A mark: what the person was told is what happens, or nothing.
+    let delete = on("Delete", "click");
+    let told = check(&delete).await;
+    assert_eq!(told["needs_human"], "Deletes the bucket");
+    assert_eq!(told["summary"], "Click “Delete” (button) on 127.0.0.1");
+    try_call(&agent, "browser::act", delete.clone())
+        .await
+        .expect("act");
+    assert_eq!(script("document.title").await, "tAB");
+    check(&delete).await;
+    script("b.dataset.agentConfirm = 'Deletes everything'").await;
+    try_call(&agent, "browser::act", delete.clone())
+        .await
+        .expect_err("another sentence was never shown to anybody");
+
+    // Nobody was shown this one: the gate hears the sentence and decides.
+    let heard = Arc::new(std::sync::Mutex::new(None));
+    let hears = heard.clone();
+    person.register_function(
+        "approval::evaluate",
+        RegisterFunction::new_async(move |asked: serde_json::Value| {
+            *hears.lock().unwrap() = Some(asked["needs_human"].clone());
+            async move { Ok::<_, iii_sdk::errors::Error>(json!({ "verdict": "needs_approval" })) }
+        }),
+    );
+    sleep(Duration::from_millis(500)).await;
+    let refused = try_call(&agent, "browser::act", delete)
+        .await
+        .expect_err("nobody was shown the sentence");
+    assert!(refused.to_string().contains("needs_human"), "{refused}");
+    assert_eq!(*heard.lock().unwrap(), Some(json!("Deletes everything")));
+    assert_eq!(script("document.title").await, "tAB");
+
+    // By coordinates, with Enter in the form's field, and out of view without
+    // moving the page. Typing and pointing set nothing off.
+    let at =
+        script("(() => { const r = b.getBoundingClientRect(); return [r.x + 5, r.y + 5]; })()")
+            .await;
+    let by_point = json!({ "session_id": id, "action": "click", "x": at[0], "y": at[1] });
+    assert_eq!(check(&by_point).await["needs_human"], "Deletes everything");
+    script("c.focus()").await;
+    let enter = json!({ "session_id": id, "action": "press", "key": "Enter" });
+    assert_eq!(check(&enter).await["needs_human"], "Sends the money");
+    assert_eq!(
+        check(&on("Last", "click")).await["needs_human"],
+        "Far below"
+    );
+    assert_eq!(script("scrollY").await, 0);
+    let onto =
+        json!({ "session_id": id, "action": "drag", "x": 5, "y": 5, "x2": at[0], "y2": at[1] });
+    assert_eq!(check(&onto).await["needs_human"], "Deletes everything");
+    for quiet in [on("Delete", "hover"), on("Amount", "type")] {
+        assert!(check(&quiet).await.get("needs_human").is_none());
+    }
+    assert_eq!(script("document.title").await, "tAB");
+    agent.shutdown_async().await;
+    person.shutdown_async().await;
+}
+
+/// One approval of a whole run says nothing about a button the page marks: an
+/// agent's run stops before it. A person's run goes on.
+#[tokio::test]
+async fn a_run_stops_before_a_marked_control() {
+    let Some(h) = boot().await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let person = register_worker(&h.engine_ws, InitOptions::default());
+    person.register_function(
+        "judge::evaluate",
+        RegisterFunction::new_async(|request: serde_json::Value| async move {
+            Ok::<_, iii_sdk::errors::Error>(scripted_judge(&request))
+        }),
+    );
+    let agent = an_agent(&h);
+    sleep(Duration::from_millis(800)).await;
+    let call = |client: &IIIClient, function_id: &'static str, payload: serde_json::Value| {
+        let client = client.clone();
+        async move {
+            timeout(
+                Duration::from_secs(60),
+                client.call(CallRequest {
+                    function_id: function_id.into(),
+                    payload,
+                    action: None,
+                    timeout_ms: Some(50_000),
+                }),
+            )
+            .await
+            .expect("call timed out")
+            .expect("call failed")
+        }
+    };
+    let url = serve_html(FORM_HTML);
+    let tab = call(&person, "browser::sessions::start", json!({ "url": url })).await;
+    let id = tab["session_id"].as_str().unwrap().to_string();
+    let script = |expression: &str| {
+        let payload = json!({ "session_id": id, "expression": expression });
+        let answer = call(&person, "browser::evaluate", payload);
+        async move { answer.await["value"].clone() }
+    };
+    script("save.dataset.agentConfirm = 'Files the bug'").await;
+    let run = json!({
+        "session_id": id,
+        "goal": "File a Bug with the given title and save it.",
+        "inputs": { "title": "Crash on save" },
+    });
+    let stopped = call(&agent, "browser::run", run.clone()).await;
+    assert_eq!(stopped["status"], "blocked", "{stopped}");
+    let reason = stopped["reason"].as_str().unwrap_or_default();
+    assert!(reason.contains("“Files the bug”"), "{stopped}");
+    assert_eq!(script("document.title").await, "form");
+    let done = call(&person, "browser::run", run).await;
+    assert_eq!(done["status"], "done", "{done}");
+    assert_eq!(script("document.title").await, "saved:Crash on save:bug");
+    agent.shutdown_async().await;
+    person.shutdown_async().await;
+}
+
 /// The card names what the input really goes to, whatever the page answers its
 /// own scripts and whatever `role` it writes, and an approved action stops
 /// where the page moves on under it.

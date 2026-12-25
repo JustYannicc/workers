@@ -40,6 +40,10 @@ pub const DESCRIBED: &[&str] = &[
 pub const UNSEEN: &str = "(unseen)";
 /// Longest part of a page's own words that is shown.
 const NAME_CHARS: usize = 60;
+/// Longest sentence of a page's own that is shown.
+const SENTENCE_CHARS: usize = 200;
+/// For a mark without a sentence.
+const UNSAID: &str = "This needs a person.";
 /// What is kept of calls somebody was asked about; older ones go first.
 const MOST_ASKED: usize = 64;
 const CHANGED: &str = "The page has changed since this was asked. Allowing it will do nothing.";
@@ -59,12 +63,31 @@ pub struct DescribeInput {
     /// has changed since. The console's card asks this way.
     #[serde(default)]
     pub again: bool,
+    /// Asked before a call that may need nobody. Doesn't scroll, and the call
+    /// is remembered only if the answer has `needs_human`; that answer is the
+    /// card's as well.
+    #[serde(default)]
+    pub check: bool,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct DescribeOutput {
     /// One line. The element's name in it is the page's own text.
     pub summary: String,
+    /// The page marked this control as one a person decides about
+    /// (`data-agent-confirm`), and this is its sentence: the page's own
+    /// words, as one plain line. Left out when there is no mark.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub needs_human: Option<String>,
+}
+
+impl From<String> for DescribeOutput {
+    fn from(summary: String) -> Self {
+        Self {
+            summary,
+            needs_human: None,
+        }
+    }
 }
 
 /// The element an action would land on, in the page's own words.
@@ -72,6 +95,17 @@ pub struct DescribeOutput {
 pub struct Target {
     pub role: String,
     pub name: String,
+    /// The page's `data-agent-confirm` for using the element, for Enter there
+    /// and for the arrow keys. Empty when it says nothing more.
+    #[serde(default)]
+    pub mark: Option<String>,
+    #[serde(default)]
+    pub enter: Option<String>,
+    #[serde(default)]
+    pub turn: Option<String>,
+    /// The same for what a drag is dropped on.
+    #[serde(skip)]
+    pub dropped_on: Option<String>,
     /// The browser's id of the node, so another element of the same name is
     /// not taken for it.
     #[serde(skip)]
@@ -83,8 +117,8 @@ impl Target {
     pub fn unseen(node: Option<i64>) -> Self {
         Self {
             role: UNSEEN.to_string(),
-            name: String::new(),
             node,
+            ..Self::default()
         }
     }
 
@@ -93,6 +127,9 @@ impl Target {
     pub fn still(&self, now: &Self) -> bool {
         self.node == now.node
             && self.role == now.role
+            && self.mark == now.mark
+            && self.enter == now.enter
+            && self.turn == now.turn
             && (self.name == now.name || now.name.is_empty())
     }
 }
@@ -102,6 +139,30 @@ impl Target {
 pub struct Asked {
     pub url: String,
     pub target: Option<Target>,
+}
+
+impl Asked {
+    /// The page's sentence for the person, if it marked what the action sets
+    /// off.
+    pub fn needs_human(&self, req: &ActInput) -> Option<String> {
+        let target = self.target.as_ref().filter(|_| req.sets_off())?;
+        let mark = match (req.action.as_str(), req.key.as_deref()) {
+            ("press", Some("Enter")) => &target.enter,
+            ("press", _) => &target.turn,
+            ("drag", _) if target.mark.is_none() => &target.dropped_on,
+            _ => &target.mark,
+        };
+        let words = plain(mark.as_deref()?, usize::MAX)
+            .split(' ')
+            .filter(|word| !word.contains("://") && !word.starts_with("www."))
+            .collect::<Vec<_>>()
+            .join(" ");
+        Some(if words.is_empty() {
+            UNSAID.to_string()
+        } else {
+            plain(&words, SENTENCE_CHARS)
+        })
+    }
 }
 
 /// The calls somebody was asked about and that have not run, oldest first.
@@ -341,10 +402,10 @@ async fn whole_tab(sessions: &Sessions, session_id: &str) -> Option<Asked> {
 
 /// What the call would act on now; None while the page is changing. A
 /// sleeping tab is not woken.
-async fn now(sessions: &Sessions, req: &ActInput) -> Option<Asked> {
+async fn now(sessions: &Sessions, req: &ActInput, check: bool) -> Option<Asked> {
     let url = address(sessions, &req.session_id).await?;
     let target = match sessions.get(&req.session_id) {
-        Some(session) => super::act_target(&session, req).await,
+        Some(session) => super::act_target(&session, req, check).await,
         None => None,
     };
     let still = address(sessions, &req.session_id).await?;
@@ -355,24 +416,30 @@ async fn now(sessions: &Sessions, req: &ActInput) -> Option<Asked> {
 /// while it still holds.
 fn say(
     sessions: &Sessions,
-    again: bool,
+    input: &DescribeInput,
     call: String,
     current: Option<Asked>,
-    line: impl Fn(&Asked) -> String,
-) -> String {
+    line: impl Fn(&Asked) -> DescribeOutput,
+) -> DescribeOutput {
     let Some(current) = current else {
-        return "Nothing to act on: this tab is closed or still loading.".to_string();
+        return "Nothing to act on: this tab is closed or still loading."
+            .to_string()
+            .into();
     };
     let mut asked = sessions.asked.lock().unwrap_or_else(|p| p.into_inner());
-    if again {
+    if input.again {
         return match asked.get(&call) {
             Some(before) if *before == current => line(&current),
-            Some(_) => CHANGED.to_string(),
-            None => FORGOTTEN.to_string(),
+            Some(_) => CHANGED.to_string().into(),
+            None => FORGOTTEN.to_string().into(),
         };
     }
     let said = line(&current);
-    asked.put(call, current);
+    // A call that needs nobody is not kept: it would be refused because the
+    // page moved on in the meantime, and nobody was told anything.
+    if !input.check || said.needs_human.is_some() {
+        asked.put(call, current);
+    }
     said
 }
 
@@ -380,43 +447,54 @@ async fn describe(
     sessions: &Sessions,
     function_id: &str,
     input: DescribeInput,
-) -> Result<String, String> {
-    let (again, arguments) = (input.again, &input.arguments);
+) -> Result<DescribeOutput, String> {
+    let arguments = &input.arguments;
     let tab = arguments.get("session_id").and_then(Value::as_str);
     if tab.is_some_and(|id| sessions.is_the_persons(id)) {
-        return Ok(THEIR_TAB.to_string());
+        return Ok(THEIR_TAB.to_string().into());
     }
     Ok(match function_id {
         super::ACT_ID => {
             let req: ActInput = read(arguments)?;
-            let current = now(sessions, &req).await;
-            say(sessions, again, key(function_id, &req), current, |asked| {
-                act_summary(&req, asked)
+            if input.check && !req.sets_off() {
+                return Ok("Nothing the page can ask a person about."
+                    .to_string()
+                    .into());
+            }
+            let current = now(sessions, &req, input.check).await;
+            say(sessions, &input, key(function_id, &req), current, |asked| {
+                DescribeOutput {
+                    summary: act_summary(&req, asked),
+                    needs_human: asked.needs_human(&req),
+                }
             })
         }
         super::SESSIONS_STOP_ID => {
             let req: StopInput = read(arguments)?;
             let current = whole_tab(sessions, &req.session_id).await;
-            say(sessions, again, key(function_id, &req), current, |asked| {
-                format!("Close the tab on {}", site(&asked.url))
+            say(sessions, &input, key(function_id, &req), current, |asked| {
+                format!("Close the tab on {}", site(&asked.url)).into()
             })
         }
         super::CLEAR_DATA_ID => {
             let req: ClearDataInput = read(arguments)?;
             let current = whole_tab(sessions, &req.session_id).await;
-            say(sessions, again, key(function_id, &req), current, |asked| {
-                format!("Sign out of {} and delete what it stored", site(&asked.url))
+            say(sessions, &input, key(function_id, &req), current, |asked| {
+                format!("Sign out of {} and delete what it stored", site(&asked.url)).into()
             })
         }
         super::CLEAR_BROWSER_DATA_ID if sessions.any_tab_is_the_persons() => {
             "A tab of iii's browser is waiting for you. Allowing this will do nothing; the agent \
              can ask again when you are done."
                 .to_string()
+                .into()
         }
         super::CLEAR_BROWSER_DATA_ID => {
-            "Sign out of every site in iii's browser and delete everything stored there".to_string()
+            "Sign out of every site in iii's browser and delete everything stored there"
+                .to_string()
+                .into()
         }
-        _ => downloaded_file(sessions, arguments),
+        _ => downloaded_file(sessions, arguments).into(),
     })
 }
 
@@ -427,12 +505,13 @@ pub async fn act_as_asked(sessions: &Sessions, req: &ActInput) -> Result<Option<
     if !super::from_an_agent() {
         return Ok(None);
     }
-    let current = now(sessions, req).await;
+    let current = now(sessions, req, false).await;
     // What nobody can name, nobody agreed to.
     let known = current
         .as_ref()
         .filter(|asked| asked.target.is_some() || req.action == "scroll");
-    as_asked(sessions, super::ACT_ID, req, known).await?;
+    let needs_human = known.and_then(|known| known.needs_human(req));
+    as_asked(sessions, super::ACT_ID, req, known, needs_human).await?;
     match known {
         Some(known) => Ok(Some(known.clone())),
         None => Err(
@@ -454,7 +533,7 @@ pub async fn tab_as_asked(
         return Ok(());
     }
     let current = whole_tab(sessions, session_id).await;
-    as_asked(sessions, function_id, req, current.as_ref()).await
+    as_asked(sessions, function_id, req, current.as_ref(), None).await
 }
 
 async fn as_asked(
@@ -462,6 +541,7 @@ async fn as_asked(
     function_id: &str,
     req: &impl Serialize,
     current: Option<&Asked>,
+    needs_human: Option<String>,
 ) -> Result<(), String> {
     let settled = sessions
         .asked
@@ -477,17 +557,21 @@ async fn as_asked(
         ),
         // Nobody had to be asked, or what they were told is lost (a restart,
         // too many questions): only the gate can tell.
-        None => nobody_had_to_be_asked(sessions, function_id, req).await,
+        None => nobody_had_to_be_asked(sessions, function_id, req, needs_human).await,
     }
 }
 
 /// Ask the approval gate whether this call goes on without a person: its
 /// rules allow it, or they chose "Approve always". Without a gate nobody is
 /// ever asked, but one that has asked before and is gone now is only down.
+/// The gate hears the page's sentence, which the page can have put there since
+/// it was last asked: such a call goes on only where the gate's owner said
+/// that it never needs anybody.
 async fn nobody_had_to_be_asked(
     sessions: &Sessions,
     function_id: &str,
     req: &impl Serialize,
+    needs_human: Option<String>,
 ) -> Result<(), String> {
     let chat = iii_sdk::current_invocation()
         .and_then(|call| call.metadata)
@@ -497,17 +581,21 @@ async fn nobody_had_to_be_asked(
         .ok()
         .filter(|name| !name.is_empty())
         .unwrap_or_else(|| "default".to_string());
+    let mut payload = json!({
+        "session_id": chat,
+        "function_id": function_id,
+        "namespace": namespace,
+        "implicit_namespace": namespace,
+        "arguments": req,
+    });
+    if let Some(sentence) = &needs_human {
+        payload["needs_human"] = json!(sentence);
+    }
     let answer = sessions
         .iii
         .call(CallRequest {
             function_id: "approval::evaluate".to_string(),
-            payload: json!({
-                "session_id": chat,
-                "function_id": function_id,
-                "namespace": namespace,
-                "implicit_namespace": namespace,
-                "arguments": req,
-            }),
+            payload,
             action: None,
             timeout_ms: Some(5_000),
         })
@@ -520,6 +608,11 @@ async fn nobody_had_to_be_asked(
     match answer {
         Ok(answer) if answer.get("verdict").and_then(Value::as_str) == Some("allow") => Ok(()),
         Err(Error::Remote { code, .. }) if code == "function_not_found" && !gate_expected => Ok(()),
+        _ if needs_human.is_some() => Err(
+            "needs_human: nothing was done. The page says that a person decides about this. Make \
+             the same call again and they are asked."
+                .to_string(),
+        ),
         _ => Err(
             "nothing was done: iii no longer knows what the person was told about this call. Ask \
              again."
@@ -553,10 +646,9 @@ pub fn register_all(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
             RegisterFunction::new_async(move |input: DescribeInput| {
                 let sx = sx.clone();
                 async move {
-                    let summary = describe(&sx, function_id, input)
+                    describe(&sx, function_id, input)
                         .await
-                        .map_err(Error::Handler)?;
-                    Ok::<_, Error>(DescribeOutput { summary })
+                        .map_err(Error::Handler)
                 }
             })
             .description(DESCRIPTION)
@@ -585,6 +677,7 @@ mod tests {
                 role: "button".into(),
                 name: name.into(),
                 node: Some(7),
+                ..Target::default()
             }),
         }
     }
@@ -620,6 +713,79 @@ mod tests {
             assert!(!line.contains("bank") && !line.contains('\n'), "{line}");
             assert!(line.contains("element"), "{line}");
         }
+    }
+
+    #[test]
+    fn a_marked_button_brings_its_sentence_as_one_plain_line() {
+        let marked = |sentence: &str| {
+            let mut card = asked("https://shop.example/", "Delete");
+            card.target.as_mut().unwrap().mark = Some(sentence.into());
+            card
+        };
+        let card = asked("https://shop.example/", "Delete");
+        assert_eq!(card.needs_human(&click()), None);
+        assert_eq!(
+            marked("Deletes the\n\u{202E}bucket, see https://evil.example/x or www.evil.example")
+                .needs_human(&click())
+                .as_deref(),
+            Some("Deletes the bucket, see or")
+        );
+        for nothing in ["", " \n", "https://evil.example"] {
+            let said = marked(nothing).needs_human(&click());
+            assert_eq!(said.as_deref(), Some(UNSAID), "{nothing:?}");
+        }
+        let long = marked(&"a".repeat(5_000)).needs_human(&click()).unwrap();
+        assert_eq!(long.chars().count(), SENTENCE_CHARS);
+    }
+
+    #[test]
+    fn only_what_sets_the_control_off_needs_a_person() {
+        let mut card = asked("https://shop.example/", "Amount");
+        card.target.as_mut().unwrap().mark = Some("Uses it".into());
+        card.target.as_mut().unwrap().enter = Some("Sends the money".into());
+        card.target.as_mut().unwrap().turn = Some("Chooses".into());
+        let with = |action: &str, key: Option<&str>| {
+            card.needs_human(&ActInput {
+                action: action.into(),
+                key: key.map(Into::into),
+                ..ActInput::default()
+            })
+        };
+        for action in ["click", "select", "drag"] {
+            assert_eq!(with(action, None).as_deref(), Some("Uses it"));
+        }
+        let enter = with("press", Some("Enter"));
+        assert_eq!(enter.as_deref(), Some("Sends the money"));
+        assert_eq!(with("press", Some("End")).as_deref(), Some("Chooses"));
+        assert_eq!(with("press", Some("Tab")), None);
+        for action in ["type", "hover", "scroll"] {
+            assert_eq!(with(action, None), None);
+        }
+    }
+
+    #[test]
+    fn another_sentence_is_another_target() {
+        let told = asked("https://shop.example/", "Delete").target.unwrap();
+        for now in [
+            Target {
+                mark: Some("Deletes all".into()),
+                ..told.clone()
+            },
+            Target {
+                enter: Some("Deletes all".into()),
+                ..told.clone()
+            },
+        ] {
+            assert!(told.still(&told.clone()) && !told.still(&now));
+        }
+        let mut drag = asked("https://shop.example/", "File");
+        drag.target.as_mut().unwrap().dropped_on = Some("Deletes it".into());
+        let onto = ActInput {
+            action: "drag".into(),
+            ..ActInput::default()
+        };
+        assert_eq!(drag.needs_human(&onto).as_deref(), Some("Deletes it"));
+        assert_eq!(drag.needs_human(&click()), None);
     }
 
     #[test]

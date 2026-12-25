@@ -147,8 +147,12 @@ pub const CONTROL_FN: &str = r#"function () {
 }"#;
 
 /// Runs with `this` = that element. What a person is told an action lands on:
-/// its role and name, never a field's value. The tab's site is on the card, so
-/// nothing is told of a frame that belongs to another one (`approval::UNSEEN`).
+/// its role and name, never a field's value, and what the page says a person
+/// decides about (`data-agent-confirm`): `mark` for using the element, `enter`
+/// for Enter there, which in a form's field presses the submit button, and
+/// `turn` for the arrow keys, which choose in a list, a radio group and a
+/// slider. The tab's site is on the card, so nothing is told of a frame that belongs to
+/// another one (`approval::UNSEEN`).
 pub const TARGET_FN: &str = r#"function () {
   const e = this;
   try { e.ownerDocument.defaultView.top.document; } catch { return { role: '(unseen)', name: '' }; }
@@ -171,7 +175,29 @@ pub const TARGET_FN: &str = r#"function () {
     button ? e.value : '', wordless ? '' : e.innerText || e.shadowRoot?.textContent, e.getAttribute('alt'),
     e.querySelector('img[alt]')?.alt, e.getAttribute('title'), e.getAttribute('placeholder')];
   const name = words.map((w) => String(w || '').replace(/\s+/g, ' ').trim()).find(Boolean) || '';
-  return { role: role.slice(0, 40), name: name.slice(0, 200) };
+  // From the prototypes: a form's own properties give way to fields of that name.
+  const of = (type, name, on, ...args) => type.prototype[name].call(on, ...args);
+  const mark = (at) => {
+    for (; at; at = of(Node, 'getRootNode', at).host) {
+      const marked = of(Element, 'closest', at, '[data-agent-confirm]');
+      if (marked) return of(Element, 'getAttribute', marked, 'data-agent-confirm').slice(0, 1000);
+    }
+    return null;
+  };
+  const form = ['INPUT', 'SELECT', 'TEXTAREA', 'BUTTON'].includes(tag) ? e.form : null;
+  // `elements` leaves out picture buttons, which submit as well.
+  const fields = form ? [...Object.getOwnPropertyDescriptor(HTMLFormElement.prototype, 'elements').get.call(form),
+    ...of(Element, 'querySelectorAll', form, 'input[type=image]')] : [];
+  const submits = tag === 'INPUT' && !button && fields.filter((b) => ['submit', 'image'].includes(b.type))
+    .sort((a, b) => (a.compareDocumentPosition(b) & 4 ? -1 : 1))[0];
+  // An arrow key on a radio button chooses another one of its group.
+  const root = of(Node, 'getRootNode', e);
+  const group = type !== 'radio' ? [e] : (form ? fields : [...of(root.host ? DocumentFragment : Document,
+    'querySelectorAll', root, 'input[type=radio]')].filter((r) => !r.form))
+    .filter((r) => r.type === 'radio' && r.name === e.name);
+  const turns = tag === 'SELECT' || ['radio', 'range'].includes(type) || ['radio', 'slider'].includes(role);
+  return { role: role.slice(0, 40), name: name.slice(0, 200), mark: mark(e), enter: mark(submits || e),
+    turn: turns ? group.map(mark).find((said) => said !== null) ?? null : null };
 }"#;
 
 /// The registry id behind an `n` ref (`n12` → 12), or None for other refs.

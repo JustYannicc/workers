@@ -1742,8 +1742,13 @@ fn register_act(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
 /// The element an action would land on, in the page's own words, for the
 /// person who approves it (`approval`): the one at the point it goes to, the
 /// focused one, or the ref's own where the input goes to that. None when there
-/// is none. Scrolls a ref into view, as the action would.
-async fn act_target(session: &Session, req: &act::ActInput) -> Option<approval::Target> {
+/// is none. Scrolls a ref into view, as the action would; a `check` leaves the
+/// page where it is and takes the ref's own element, whatever covers it.
+async fn act_target(
+    session: &Session,
+    req: &act::ActInput,
+    check: bool,
+) -> Option<approval::Target> {
     // Its words could be the login or the code itself. What has no name is not
     // done (`approval::act_as_asked`), and `perform` refuses it as well.
     crate::logins::guard(session, Use::Read).await.ok()?;
@@ -1751,13 +1756,13 @@ async fn act_target(session: &Session, req: &act::ActInput) -> Option<approval::
         return Some(approval::Target::unseen(None));
     }
     let group = object_group();
-    let found = async {
+    let mut found = async {
         match (req.action.as_str(), &req.r#ref) {
             ("scroll", _) => None,
             // Where `perform_in` sends it: a key goes to the focused element
             // whatever else is given, and so does text without a ref.
             ("press", _) | ("type", None) => landing(session, None, &group).await,
-            ("type" | "select", Some(r)) => {
+            (action, Some(r)) if check || matches!(action, "type" | "select") => {
                 let node = cdp_dom::BackendNodeId::new(ref_backend_id(session, r).await.ok()?);
                 let frame = session.page.mainframe().await.ok()??;
                 node_target(session, node, frame, &group).await
@@ -1770,6 +1775,12 @@ async fn act_target(session: &Session, req: &act::ActInput) -> Option<approval::
         }
     }
     .await;
+    if let ("drag", Some(target), Some(x), Some(y)) =
+        (req.action.as_str(), &mut found, req.x2, req.y2)
+    {
+        let under = landing(session, Some((x, y)), &group).await;
+        target.dropped_on = under.and_then(|under| under.mark);
+    }
     release_group(session, &group).await;
     found
 }
@@ -2324,6 +2335,20 @@ async fn drive(
             tokio::time::sleep(Duration::from_millis(150)).await;
             Ok(String::new())
         } else {
+            // One approval of the whole run says nothing about such a button.
+            if from_an_agent() && matches!(act.action.as_str(), "click" | "select") {
+                let asked = approval::Asked {
+                    url: String::new(),
+                    target: act_target(session, &act, false).await,
+                };
+                if let Some(sentence) = asked.needs_human(&act) {
+                    let reason = format!(
+                        "the page says that a person decides about this: “{sentence}”. Do it with \
+                         browser::act, and they are asked"
+                    );
+                    break (RunStatus::Blocked, Some(reason), None);
+                }
+            }
             perform(session, &act, None).await
         };
         // Read the page only once what the action started has finished: a
